@@ -64,11 +64,12 @@ final class HeldGuard
 
     /**
      * Switches archiving on for the binding's domain (archive-enable), if
-     * the guard is open, and marks the binding bound.
+     * the guard is open, and marks the binding bound: under the row lock,
+     * and only while the row is still a live binding of the same GUID.
      *
      * @throws HeldArchiveException the guard is closed; nothing was sent
      * @throws DomainLostException
-     * @throws BindingRefusedException
+     * @throws BindingRefusedException CHANGED when another request changed the binding meanwhile (recorded, group 8)
      */
     public function enable(ControlClient $client, BindingRow $binding, ?Usage $usage = null, ?ServiceProperties $properties = null): Answer
     {
@@ -106,10 +107,33 @@ final class HeldGuard
             static fn (Target $target) => $client->archiveEnable($target, $addonId),
             $properties
         );
-        $bound = $answer->binding;
-        if ($bound->state === BindingRow::CHOSEN) {
-            $bound = $bound->with(['state' => BindingRow::BOUND, 'boundAt' => ($this->now)()->format('Y-m-d H:i:s')]);
+        $sent = $answer->binding;
+        $boundAt = ($this->now)()->format('Y-m-d H:i:s');
+        /** @var array{BindingRow|null, BindingRow|null} $result */
+        $result = $this->whmcs->transaction(function () use ($sent, $boundAt): array {
+            $now = $this->whmcs->lockBinding($sent->addonId);
+            if ($now === null || !$now->live() || $now->domainGuid !== $sent->domainGuid) {
+                return [null, $now];
+            }
+            if ($now->state !== BindingRow::CHOSEN) {
+                // Bound already (another create of the same addon), or marked
+                // moved-away or not-found by a call: nothing to change.
+                return [$now, $now];
+            }
+            $bound = $now->with(['state' => BindingRow::BOUND, 'boundAt' => $boundAt]);
             $this->whmcs->saveBinding($bound);
+
+            return [$bound, $now];
+        });
+        [$bound, $now] = $result;
+        if ($bound === null) {
+            // Archiving is on in Plesk for a domain this addon no longer
+            // holds: the administrator is told, and the create fails.
+            $this->binding->changedMeanwhile($sent, $now, sprintf(
+                'archive-enable was sent for %s; switch it off in Plesk or bind it again, and its state bound',
+                $sent->domainName
+            ));
+            throw $this->binding->changed($sent);
         }
 
         return new Answer($answer->status, $bound);

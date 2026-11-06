@@ -15,6 +15,7 @@ use WHMCS\Module\Server\Relical\Api\Target;
 use WHMCS\Module\Server\Relical\Support\DifferenceRecorder;
 use WHMCS\Module\Server\Relical\Support\ServiceProperties;
 use WHMCS\Module\Server\Relical\Whmcs\BindingRow;
+use WHMCS\Module\Server\Relical\Whmcs\GuidTakenException;
 use WHMCS\Module\Server\Relical\Whmcs\Repository;
 
 /**
@@ -33,10 +34,19 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   subscription and billing goes on.
  * - moved (another account) and not_found (removed, also after the GUID was
  *   looked for): the binding becomes moved-away or not-found, keeps its lock
- *   and its addon stays billed until a person decides.
+ *   and its addon stays billed until a person decides. A binding still in
+ *   state chosen (its addon never archived) is refused and stays chosen, so
+ *   the release rules of D2.5 still apply to it.
  *
  * Each of these is also recorded for the reconciliation (group 8). The
  * WHMCS service's own domain is never changed here.
+ *
+ * The binding a caller hands in is a copy read before a call to Plesk, and
+ * another request may change the row meanwhile (a terminate, a choice, the
+ * converger). Every change is therefore saved as a compare-and-set
+ * (compareAndSet): under the row lock, and only while the row still has the
+ * state and GUID of the copy; otherwise nothing is written over it and the
+ * difference is recorded.
  */
 final class Binding
 {
@@ -81,7 +91,8 @@ final class Binding
      *
      * @param \Closure(Target): ArchiveStatus $operation the call, given the binding's target
      * @throws DomainLostException moved to another account, or not found
-     * @throws BindingRefusedException another GUID where the domain was, or names Plesk keeps refusing
+     * @throws BindingRefusedException another GUID where the domain was, names Plesk keeps refusing, a
+     *         chosen domain moved away or not found (NOT_IN_SUBSCRIPTION), or the binding changed meanwhile (CHANGED)
      */
     public function call(ControlClient $client, BindingRow $binding, \Closure $operation, ?ServiceProperties $properties = null): Answer
     {
@@ -200,8 +211,28 @@ final class Binding
             }
             if ($changes !== []) {
                 $before = $binding;
-                $binding = $binding->with($changes);
-                $this->whmcs->saveBinding($binding);
+                try {
+                    $saved = $this->compareAndSet($binding, $changes, 'the usage document\'s ' . implode(', ', array_keys($changes)));
+                } catch (GuidTakenException $taken) {
+                    $this->differences->record(self::GROUP_DOMAINS, 'guid-taken', sprintf(
+                        '%s of add-on %d: its GUID %s is locked by add-on %s, so its usage entry was not matched',
+                        $binding->domainName,
+                        $binding->addonId,
+                        $binding->domainGuid,
+                        $taken->holder === null ? 'another' : (string) $taken->holder
+                    ), $binding->addonId);
+                    continue;
+                }
+                if ($saved === null) {
+                    // Changed meanwhile: the entry is still this addon's
+                    // while its binding is live on the same GUID and server.
+                    $now = $this->whmcs->binding($binding->addonId);
+                    if ($now !== null && $now->live() && $now->domainGuid === $binding->domainGuid && $now->serverId === $serverId) {
+                        $matched[$binding->addonId] = $entry;
+                    }
+                    continue;
+                }
+                $binding = $saved;
                 if ($notes !== []) {
                     $this->log($binding, implode('; ', $notes));
                 }
@@ -264,7 +295,12 @@ final class Binding
                 $binding->domainName
             ));
         }
-        $this->whmcs->saveBinding($followed);
+        $followed = $this->compareAndSet($binding, [
+            'subscriptionId' => $followed->subscriptionId,
+            'subscriptionName' => $followed->subscriptionName,
+            'domainId' => $followed->domainId,
+            'domainName' => $followed->domainName,
+        ], 'the names and ids followed in Plesk') ?? throw $this->changed($binding);
         $this->log($followed, sprintf(
             'followed in Plesk: %s (%s) of subscription %s (%s) is now %s (%s) of %s (%s)',
             $binding->domainName,
@@ -316,8 +352,7 @@ final class Binding
             return $binding;
         }
 
-        $aligned = $binding->with($changes);
-        $this->whmcs->saveBinding($aligned);
+        $aligned = $this->compareAndSet($binding, $changes, 'the names and ids Plesk answered with') ?? throw $this->changed($binding);
         if ($status->movedFrom !== null) {
             $detail = sprintf(
                 '%s of add-on %d moved in Plesk from subscription %s (%s) to %s (%s)',
@@ -351,11 +386,31 @@ final class Binding
         return $aligned;
     }
 
-    private function lose(BindingRow $binding, string $state, string $code, string $what): DomainLostException
+    private function lose(BindingRow $binding, string $state, string $code, string $what): DomainLostException|BindingRefusedException
     {
-        $lost = $binding->state === $state ? $binding : $binding->with(['state' => $state]);
-        if ($lost !== $binding) {
-            $this->whmcs->saveBinding($lost);
+        if ($binding->state === BindingRow::CHOSEN) {
+            // Never archived and never billed: it stays a choice, which the
+            // D2.5 rules release, and the client or administrator chooses again.
+            $this->differences->record(self::GROUP_DOMAINS, 'chosen-lost', sprintf(
+                '%s, chosen for add-on %d, is %s (%s): nothing was archived; choose the domain again',
+                $binding->domainName,
+                $binding->addonId,
+                $what,
+                $code
+            ), $binding->addonId);
+
+            return new BindingRefusedException(BindingRefusedException::NOT_IN_SUBSCRIPTION, sprintf(
+                'The chosen %s is %s: choose the domain again',
+                $binding->domainName,
+                $what
+            ));
+        }
+        $lost = $binding;
+        if ($binding->state !== $state) {
+            $lost = $this->compareAndSet($binding, ['state' => $state], 'the state ' . $state);
+            if ($lost === null) {
+                return $this->changed($binding);
+            }
             $this->log($lost, $what . '; the add-on stays billed until it is terminated or the archive adopted in Plesk');
         }
         $this->differences->record(self::GROUP_DOMAINS, $state, sprintf(
@@ -367,6 +422,76 @@ final class Binding
         ), $lost->addonId);
 
         return new DomainLostException($lost, $code);
+    }
+
+    /**
+     * Whether the binding row as it is now is still the one a copy was read
+     * from: both absent, or the same state and GUID.
+     */
+    public static function unchanged(?BindingRow $now, ?BindingRow $copy): bool
+    {
+        if ($now === null || $copy === null) {
+            return $now === $copy;
+        }
+
+        return $now->state === $copy->state && $now->domainGuid === $copy->domainGuid;
+    }
+
+    /**
+     * Saves changes to a binding read earlier as a compare-and-set: in one
+     * transaction the row is locked, and the changed fields are written onto
+     * it only while it still has the copy's state and GUID. Otherwise
+     * nothing is written, the difference is recorded (group 8) and null
+     * returned.
+     *
+     * @param array<string, int|string|null> $changes property name => value
+     * @param string $what what would have been saved, for the record
+     * @return BindingRow|null the binding as saved
+     * @throws GuidTakenException another addon holds the GUID; nothing was written
+     */
+    public function compareAndSet(BindingRow $copy, array $changes, string $what): ?BindingRow
+    {
+        /** @var array{BindingRow|null, BindingRow|null} $result */
+        $result = $this->whmcs->transaction(function () use ($copy, $changes): array {
+            $now = $this->whmcs->lockBinding($copy->addonId);
+            if ($now === null || !self::unchanged($now, $copy)) {
+                return [null, $now];
+            }
+            $saved = $now->with($changes);
+            $this->whmcs->saveBinding($saved);
+
+            return [$saved, $now];
+        });
+        [$saved, $now] = $result;
+        if ($saved === null) {
+            $this->changedMeanwhile($copy, $now, $what);
+        }
+
+        return $saved;
+    }
+
+    /** Records (group 8) that a change to the binding was not saved because the row changed meanwhile. */
+    public function changedMeanwhile(BindingRow $copy, ?BindingRow $now, string $what): void
+    {
+        $this->differences->record(self::GROUP_DOMAINS, 'changed', sprintf(
+            '%s of add-on %d was %s (GUID %s) when read and is %s now: %s was not saved over it',
+            $copy->domainName,
+            $copy->addonId,
+            $copy->state,
+            $copy->domainGuid,
+            $now === null ? 'gone' : sprintf('%s %s (GUID %s)', $now->state, $now->domainName, $now->domainGuid),
+            $what
+        ), $copy->addonId);
+    }
+
+    /** The refusal of a request whose binding another request changed meanwhile. */
+    public function changed(BindingRow $copy): BindingRefusedException
+    {
+        return new BindingRefusedException(BindingRefusedException::CHANGED, sprintf(
+            'The binding of add-on %d (%s) was changed by another request meanwhile: nothing was saved over it; try again',
+            $copy->addonId,
+            $copy->domainName
+        ));
     }
 
     private function guidMismatch(BindingRow $binding, string $found): BindingRefusedException

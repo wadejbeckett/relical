@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Relical\Whmcs\Tests\Unit\Binding;
 
 use Relical\Whmcs\Tests\Support\FakeRelicalPlesk;
+use Relical\Whmcs\Tests\Support\InterleavingTransport;
 use WHMCS\Module\Server\Relical\Api\ControlClient;
 use WHMCS\Module\Server\Relical\Api\Credentials;
 use WHMCS\Module\Server\Relical\Api\Envelope;
@@ -12,8 +13,10 @@ use WHMCS\Module\Server\Relical\Api\Exception\TransportException;
 use WHMCS\Module\Server\Relical\Api\HttpTransportInterface;
 use WHMCS\Module\Server\Relical\Api\Result\Usage;
 use WHMCS\Module\Server\Relical\Binding\Binding;
+use WHMCS\Module\Server\Relical\Binding\BindingRefusedException;
 use WHMCS\Module\Server\Relical\Binding\HeldArchiveException;
 use WHMCS\Module\Server\Relical\Binding\HeldGuard;
+use WHMCS\Module\Server\Relical\Binding\Resolver;
 use WHMCS\Module\Server\Relical\Whmcs\BindingRow;
 
 /**
@@ -245,6 +248,87 @@ final class HeldGuardTest extends BindingTestCase
         self::assertSame([$this->held], $this->closed($client, $binding)->archiveIds);
         $this->recovery();
         self::assertSame(BindingRow::BOUND, $this->guard()->enable($client, $binding)->binding->state);
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('coreStatesBesideAHold')]
+    public function testAHeldArchiveNamedOnlyInHeldArchiveClosesTheGuard(?string $coreState): void
+    {
+        // archive-get names the hold in held_archive alone: the domain record
+        // was created again with the same GUID while the old archive is held,
+        // and the core says nothing (or something else) about the domain.
+        $binding = $this->heldScene();
+        $client = $this->client(new class ($this->fake, $coreState) implements HttpTransportInterface {
+            public function __construct(private readonly FakeRelicalPlesk $fake, private readonly ?string $coreState)
+            {
+            }
+
+            public function post(Credentials $credentials, string $packet): string
+            {
+                $body = $this->fake->post($credentials, $packet);
+                if (!str_contains($packet, 'archive-get')) {
+                    return $body;
+                }
+                $answer = json_decode(Envelope::parseResponseJson($body, 'archive-get'), true, 512, JSON_THROW_ON_ERROR);
+                if (!is_array($answer) || !is_array($answer['held_archive'] ?? null) || !is_array($answer['archive'] ?? null)) {
+                    throw new \LogicException('the scene has no held archive');
+                }
+                $answer['archive']['core_state'] = $this->coreState;
+                $answer['archive']['core_state_at'] = $this->coreState === null ? null : '2026-11-06T15:30:00Z';
+                $answer['archive']['archive_id'] = null;
+                $answer['archive']['held_since'] = null;
+                return Envelope::response('archive-get', json_encode($answer, JSON_THROW_ON_ERROR));
+            }
+        });
+        self::assertSame([$this->held], $this->guard()->closedBy($client, $binding));
+        self::assertSame([$this->held], $this->closed($client, $binding)->archiveIds);
+        self::assertSame(BindingRow::CHOSEN, $this->repo->binding(202)?->state);
+    }
+
+    /** @return array<string, array{?string}> */
+    public static function coreStatesBesideAHold(): array
+    {
+        return ['no core state' => [null], 'core state active' => ['active']];
+    }
+
+    public function testABindingChangedWhileArchivingIsSwitchedOnIsNotOverwritten(): void
+    {
+        // While the converger switches archiving on for shop.example.test,
+        // the client page chooses example.test for the same addon.
+        $chosen = $this->saved(201, self::SHOP, 23, 'shop.example.test', BindingRow::CHOSEN);
+        $resolver = new Resolver($this->repo, $this->clock());
+        $page = $this->client();
+        $transport = new InterleavingTransport($this->fake, 'archive-enable', function () use ($resolver, $page): void {
+            $resolver->choose($page, $this->addon(201), $this->service(), 1, 'example.test', 'client');
+        });
+        try {
+            $this->guard()->enable($this->client($transport), $chosen);
+            self::fail('the changed binding was overwritten');
+        } catch (BindingRefusedException $changed) {
+            self::assertSame(BindingRefusedException::CHANGED, $changed->reason);
+        }
+        self::assertTrue($transport->ran());
+        $saved = $this->repo->binding(201);
+        self::assertSame([BindingRow::CHOSEN, self::MAIN], [$saved?->state, $saved?->domainGuid]);
+        self::assertSame(201, $this->repo->guidHolder(self::MAIN));
+        self::assertNull($this->repo->guidHolder(self::SHOP));
+        // The administrator is told that shop.example.test is archived without a binding.
+        self::assertSame(['changed'], $this->differenceKinds());
+        self::assertSame(Binding::GROUP_DOMAINS, $this->differences->recorded[0]['group']);
+        self::assertStringContainsString('shop.example.test', $this->differences->recorded[0]['detail']);
+    }
+
+    public function testTwoCreatesOfOneAddonBothBindIt(): void
+    {
+        $chosen = $this->saved(201, self::SHOP, 23, 'shop.example.test', BindingRow::CHOSEN);
+        $other = $this->client();
+        $transport = new InterleavingTransport($this->fake, 'archive-enable', function () use ($other, $chosen): void {
+            $this->guard()->enable($other, $chosen);
+        });
+        $answer = $this->guard()->enable($this->client($transport), $chosen);
+        self::assertTrue($transport->ran());
+        self::assertSame([BindingRow::BOUND, self::SHOP], [$answer->binding->state, $answer->binding->domainGuid]);
+        self::assertSame(BindingRow::BOUND, $this->repo->binding(201)?->state);
+        self::assertSame([], $this->differenceKinds());
     }
 
     public function testOnlyTheGuardSwitchesArchivingOn(): void

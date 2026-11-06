@@ -6,8 +6,10 @@ namespace Relical\Whmcs\Tests\Unit\Binding;
 
 use Relical\Whmcs\Tests\Stubs\ActivityLog;
 use Relical\Whmcs\Tests\Stubs\ServicePropertiesDouble;
+use Relical\Whmcs\Tests\Support\InterleavingTransport;
 use Relical\Whmcs\Tests\Support\WhmcsTables;
 use WHMCS\Module\Server\Relical\Binding\BindingRefusedException;
+use WHMCS\Module\Server\Relical\Binding\HeldGuard;
 use WHMCS\Module\Server\Relical\Binding\Resolver;
 use WHMCS\Module\Server\Relical\Support\ServiceProperties;
 use WHMCS\Module\Server\Relical\Whmcs\BindingRow;
@@ -262,6 +264,51 @@ final class ResolverTest extends BindingTestCase
         $this->fake->renameSubscription('17', 'renamed.example.test');
         $binding = $this->resolver()->resolve($this->client(), $this->addon(202), $this->service(), 1);
         self::assertSame([17, 'renamed.example.test', self::SHOP], [$binding->subscriptionId, $binding->subscriptionName, $binding->domainGuid]);
+    }
+
+    public function testAChosenDomainWhoseMailWasSwitchedOffIsRefusedAtCreate(): void
+    {
+        $this->resolver()->choose($this->client(), $this->addon(202), $this->service(), 1, 'shop.example.test', 'client');
+        // The order is paid after the domain's mail was switched off in Plesk.
+        $this->fake->setMail(self::SHOP, false);
+        $refused = $this->refusal(fn () => $this->resolver()->resolve($this->client(), $this->addon(202), $this->service(), 1));
+        self::assertSame(BindingRefusedException::NO_MAIL, $refused->reason);
+        self::assertSame('shop.example.test has no mail service in Plesk', $refused->getMessage());
+        self::assertSame(BindingRow::CHOSEN, $this->repo->binding(202)?->state);
+    }
+
+    public function testAChoiceDoesNotOverwriteABindingSwitchedOnMeanwhile(): void
+    {
+        // The client page chooses example.test for addon 201, which has
+        // chosen shop.example.test; while the page asks Plesk, the converger
+        // switches archiving on for shop.example.test and binds it.
+        $chosen = $this->saved(201, self::SHOP, 23, 'shop.example.test', BindingRow::CHOSEN);
+        $guard = new HeldGuard($this->repo, $this->binding(), $this->clock());
+        $converger = $this->client();
+        $transport = new InterleavingTransport($this->fake, 'subscription-get', static function () use ($guard, $converger, $chosen): void {
+            $guard->enable($converger, $chosen);
+        });
+
+        $refused = $this->refusal(fn () => $this->resolver()->choose($this->client($transport), $this->addon(201), $this->service(), 1, 'example.test', 'client'));
+        self::assertTrue($transport->ran());
+        self::assertSame(BindingRefusedException::CHANGED, $refused->reason);
+        self::assertSame(['subscription-get', 'archive-get', 'archive-enable'], $this->operations());
+        $saved = $this->repo->binding(201);
+        self::assertSame([BindingRow::BOUND, self::SHOP], [$saved?->state, $saved?->domainGuid]);
+        self::assertSame(201, $this->repo->guidHolder(self::SHOP));
+        self::assertNull($this->repo->guidHolder(self::MAIN));
+    }
+
+    public function testAChoiceReplacedMeanwhileIsNotOverwritten(): void
+    {
+        $this->resolver()->choose($this->client(), $this->addon(202), $this->service(), 1, 'shop.example.test', 'client');
+        $transport = new InterleavingTransport($this->fake, 'subscription-get', function (): void {
+            $this->resolver()->choose($this->client(), $this->addon(202), $this->service(), 1, 'example.test', 'admin');
+        });
+        $refused = $this->refusal(fn () => $this->resolver()->choose($this->client($transport), $this->addon(202), $this->service(), 1, 'shop.example.test', 'client'));
+        self::assertSame(BindingRefusedException::CHANGED, $refused->reason);
+        self::assertSame([self::MAIN, 'admin'], [$this->repo->binding(202)?->domainGuid, $this->repo->binding(202)?->chosenBy]);
+        self::assertNull($this->repo->guidHolder(self::SHOP));
     }
 
     // ---- releasing a choice (D2.5) ----

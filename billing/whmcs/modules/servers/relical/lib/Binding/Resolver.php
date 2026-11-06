@@ -32,7 +32,8 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
  * domain is sent to Plesk in punycode; without PHP's intl extension a
  * non-ASCII name is refused.
  *
- * A resolved binding is saved as chosen with every Plesk id; it becomes
+ * A resolved binding is saved as chosen with every Plesk id, under the
+ * binding's row lock and only while the row is as it was read; it becomes
  * bound when archiving is switched on (HeldGuard::enable). A chosen binding
  * whose order did not go ahead is released (D2.5) and gives up its GUID.
  */
@@ -154,7 +155,7 @@ final class Resolver
         } elseif ($existing !== null && $existing->state === BindingRow::CHOSEN) {
             $binding = $this->verifyChosen($client, $existing, $service, $serverId);
         } else {
-            $binding = $this->mainDomain($client, $addon, $service, $serverId);
+            $binding = $this->mainDomain($client, $addon, $service, $serverId, $existing);
         }
         $properties?->write($binding);
 
@@ -192,7 +193,7 @@ final class Resolver
         }
         $this->requireMail($domain);
 
-        return $this->saveChosen($this->chosen($addon, $service, $serverId, $subscription, $domain, $chosenBy), true);
+        return $this->saveChosen($existing, $this->chosen($addon, $service, $serverId, $subscription, $domain, $chosenBy), true);
     }
 
     /**
@@ -288,10 +289,10 @@ final class Resolver
             'domainName' => $domain->domain->name,
         ]);
 
-        return $verified == $chosen ? $chosen : $this->saveChosen($verified, false);
+        return $verified == $chosen ? $chosen : $this->saveChosen($chosen, $verified, false);
     }
 
-    private function mainDomain(ControlClient $client, AddonRow $addon, ServiceRow $service, int $serverId): BindingRow
+    private function mainDomain(ControlClient $client, AddonRow $addon, ServiceRow $service, int $serverId, ?BindingRow $existing): BindingRow
     {
         $subscription = $this->subscriptionOf($client, $service, $addon->id, null);
         $main = null;
@@ -309,8 +310,11 @@ final class Resolver
         }
 
         try {
-            return $this->saveChosen($this->chosen($addon, $service, $serverId, $subscription, $main, self::CHOSEN_BY_CREATE), false);
+            return $this->saveChosen($existing, $this->chosen($addon, $service, $serverId, $subscription, $main, self::CHOSEN_BY_CREATE), false);
         } catch (BindingRefusedException $taken) {
+            if ($taken->reason !== BindingRefusedException::TAKEN) {
+                throw $taken;
+            }
             throw $this->needsDomain($service);
         }
     }
@@ -363,15 +367,36 @@ final class Resolver
         );
     }
 
-    /** Saves a chosen binding; another live binding on the GUID refuses it. */
-    private function saveChosen(BindingRow $binding, bool $log): BindingRow
+    /**
+     * Saves a chosen binding as a compare-and-set: under the row lock, and
+     * only while the row is still as it was read ($read: absent, or the
+     * same state and GUID), so a binding bound, released or chosen again by
+     * another request meanwhile is never overwritten. Another live binding
+     * on the GUID refuses it.
+     *
+     * @throws BindingRefusedException TAKEN, or CHANGED when the row changed meanwhile
+     */
+    private function saveChosen(?BindingRow $read, BindingRow $binding, bool $log): BindingRow
     {
         try {
-            $this->whmcs->saveBinding($binding);
+            $changed = $this->whmcs->transaction(function () use ($read, $binding): bool {
+                if (!Binding::unchanged($this->whmcs->lockBinding($binding->addonId), $read)) {
+                    return true;
+                }
+                $this->whmcs->saveBinding($binding);
+
+                return false;
+            });
         } catch (GuidTakenException $taken) {
             throw new BindingRefusedException(BindingRefusedException::TAKEN, sprintf(
                 '%s is already archived by another add-on',
                 $binding->domainName
+            ));
+        }
+        if ($changed) {
+            throw new BindingRefusedException(BindingRefusedException::CHANGED, sprintf(
+                'The binding of add-on %d was changed by another request meanwhile: nothing was saved over it; try again',
+                $binding->addonId
             ));
         }
         if ($log) {

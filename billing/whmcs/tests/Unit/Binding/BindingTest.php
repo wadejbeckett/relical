@@ -6,6 +6,7 @@ namespace Relical\Whmcs\Tests\Unit\Binding;
 
 use Relical\Whmcs\Tests\Stubs\ActivityLog;
 use Relical\Whmcs\Tests\Stubs\ServicePropertiesDouble;
+use Relical\Whmcs\Tests\Support\InterleavingTransport;
 use WHMCS\Module\Server\Relical\Api\ControlClient;
 use WHMCS\Module\Server\Relical\Api\Exception\ControlRefusedException;
 use WHMCS\Module\Server\Relical\Api\Target;
@@ -13,6 +14,8 @@ use WHMCS\Module\Server\Relical\Binding\Answer;
 use WHMCS\Module\Server\Relical\Binding\Binding;
 use WHMCS\Module\Server\Relical\Binding\BindingRefusedException;
 use WHMCS\Module\Server\Relical\Binding\DomainLostException;
+use WHMCS\Module\Server\Relical\Binding\HeldGuard;
+use WHMCS\Module\Server\Relical\Binding\Resolver;
 use WHMCS\Module\Server\Relical\Support\ServiceProperties;
 use WHMCS\Module\Server\Relical\Whmcs\BindingRow;
 
@@ -220,6 +223,97 @@ final class BindingTest extends BindingTestCase
         $this->get($this->client(), $binding);
     }
 
+    private function refused(\Closure $work): BindingRefusedException
+    {
+        try {
+            $work();
+        } catch (BindingRefusedException $refused) {
+            return $refused;
+        }
+        self::fail('nothing was refused');
+    }
+
+    public function testAChosenDomainMovedAwayStaysAChoiceAndIsReleased(): void
+    {
+        // A Pending addon that never archived: its chosen domain moves to another account.
+        $chosen = $this->saved(201, self::SHOP, 23, 'shop.example.test', BindingRow::CHOSEN);
+        $this->fake->moveDomain(self::SHOP, '50');
+        $guard = new HeldGuard($this->repo, $this->binding(), $this->clock());
+
+        $refused = $this->refused(fn () => $guard->closedBy($this->client(), $chosen));
+        self::assertSame(BindingRefusedException::NOT_IN_SUBSCRIPTION, $refused->reason);
+        self::assertSame(BindingRow::CHOSEN, $this->repo->binding(201)?->state);
+        self::assertSame(['chosen-lost'], $this->differenceKinds());
+        self::assertStringNotContainsString('billed', $this->differences->recorded[0]['detail']);
+
+        // The addon is deleted: the choice is released and gives its GUID up (D2.5).
+        self::assertSame([201], (new Resolver($this->repo, $this->clock()))->releaseStale());
+        self::assertSame(BindingRow::RELEASED, $this->repo->binding(201)?->state);
+        self::assertNull($this->repo->guidHolder(self::SHOP));
+    }
+
+    public function testAChosenDomainRemovedStaysAChoice(): void
+    {
+        $chosen = $this->saved(201, self::SHOP, 23, 'shop.example.test', BindingRow::CHOSEN);
+        $this->fake->removeDomain(self::SHOP);
+        $refused = $this->refused(fn () => $this->get($this->client(), $chosen));
+        self::assertSame(BindingRefusedException::NOT_IN_SUBSCRIPTION, $refused->reason);
+        self::assertSame(BindingRow::CHOSEN, $this->repo->binding(201)?->state);
+        self::assertSame(201, $this->repo->guidHolder(self::SHOP));
+    }
+
+    public function testAStaleCopyOfAnEndedBindingIsNotMarkedMovedAway(): void
+    {
+        $stale = $this->saved(201, self::SHOP, 23, 'shop.example.test');
+        // The addon is terminated after the copy was read.
+        $this->repo->saveBinding($stale->with(['state' => BindingRow::ENDED]));
+        $this->fake->moveDomain(self::SHOP, '50');
+
+        $refused = $this->refused(fn () => $this->get($this->client(), $stale));
+        self::assertSame(BindingRefusedException::CHANGED, $refused->reason);
+        self::assertSame(BindingRow::ENDED, $this->repo->binding(201)?->state);
+        self::assertNull($this->repo->guidHolder(self::SHOP));
+        self::assertSame(['changed'], $this->differenceKinds());
+    }
+
+    public function testAStaleCopyOfAnEndedBindingIsNotFollowedThroughARename(): void
+    {
+        $stale = $this->saved(201, self::SHOP, 23, 'shop.example.test');
+        $this->repo->saveBinding($stale->with(['state' => BindingRow::ENDED]));
+        $this->fake->renameDomain(self::SHOP, 'store.example.test');
+
+        $refused = $this->refused(fn () => $this->get($this->client(), $stale));
+        self::assertSame(BindingRefusedException::CHANGED, $refused->reason);
+        $saved = $this->repo->binding(201);
+        self::assertSame([BindingRow::ENDED, 'shop.example.test'], [$saved?->state, $saved?->domainName]);
+        self::assertNull($this->repo->guidHolder(self::SHOP));
+    }
+
+    public function testAStaleCopyOfAnEndedBindingIsNotBoundAgainByAnAnswer(): void
+    {
+        $stale = $this->saved(201, self::SHOP, 23, 'shop.example.test', BindingRow::MOVED_AWAY);
+        $this->repo->saveBinding($stale->with(['state' => BindingRow::ENDED]));
+
+        $refused = $this->refused(fn () => $this->get($this->client(), $stale));
+        self::assertSame(BindingRefusedException::CHANGED, $refused->reason);
+        self::assertSame(BindingRow::ENDED, $this->repo->binding(201)?->state);
+        self::assertNull($this->repo->guidHolder(self::SHOP));
+    }
+
+    public function testACallTerminatedMeanwhileDoesNotTakeTheGuidBack(): void
+    {
+        // The binding ends while its archive-get is on its way to Plesk.
+        $binding = $this->saved(201, self::SHOP, 23, 'shop.example.test');
+        $this->fake->moveDomain(self::SHOP, '50');
+        $transport = new InterleavingTransport($this->fake, 'archive-get', function () use ($binding): void {
+            $this->repo->saveBinding($binding->with(['state' => BindingRow::ENDED]));
+        });
+        $refused = $this->refused(fn () => $this->get($this->client($transport), $binding));
+        self::assertSame(BindingRefusedException::CHANGED, $refused->reason);
+        self::assertSame(BindingRow::ENDED, $this->repo->binding(201)?->state);
+        self::assertNull($this->repo->guidHolder(self::SHOP));
+    }
+
     // ---- matching usage entries (D2.12) ----
 
     public function testUsageEntriesAreMatchedByGuidAndFillTheArchiveId(): void
@@ -302,5 +396,81 @@ final class BindingTest extends BindingTestCase
         $matched = $this->binding()->matchUsage($client->usage(), 1, [$old]);
         self::assertSame([], $matched);
         self::assertNull($this->repo->binding(202)?->archiveId);
+    }
+
+    public function testAStaleCopyOfABindingEndedMeanwhileIsNotSavedByTheUsageMatch(): void
+    {
+        $client = $this->client();
+        $binding = $this->saved(201, self::SHOP, 23, 'shop.example.test');
+        $client->archiveEnable(Binding::target($binding), 201);
+        $this->fake->coreRun('2026-11-06T14:00:00Z');
+        $usage = $client->usage();
+        $stale = $this->repo->liveBindings();
+        // The addon is terminated after the usage job read the bindings.
+        $this->repo->saveBinding($binding->with(['state' => BindingRow::ENDED]));
+
+        $matched = $this->binding()->matchUsage($usage, 1, $stale);
+        self::assertSame([], $matched);
+        $saved = $this->repo->binding(201);
+        self::assertSame([BindingRow::ENDED, null], [$saved?->state, $saved?->archiveId]);
+        self::assertNull($this->repo->guidHolder(self::SHOP));
+        self::assertSame(['changed'], $this->differenceKinds());
+    }
+
+    public function testAGuidTakenByAnotherAddonStopsOnlyItsOwnMatch(): void
+    {
+        $client = $this->client();
+        $shop = $this->saved(201, self::SHOP, 23, 'shop.example.test');
+        $main = $this->saved(203, self::MAIN, 17, 'example.test');
+        $client->archiveEnable(Binding::target($shop), 201);
+        $client->archiveEnable(Binding::target($main), 203);
+        $this->fake->coreRun('2026-11-06T14:00:00Z');
+        $usage = $client->usage();
+        $stale = $this->repo->liveBindings();
+        // Addon 201 is terminated and addon 202 takes shop.example.test.
+        $this->repo->saveBinding($shop->with(['state' => BindingRow::ENDED]));
+        $this->saved(202, self::SHOP, 23, 'shop.example.test');
+
+        $matched = $this->binding()->matchUsage($usage, 1, $stale);
+        self::assertSame([203], array_keys($matched));
+        self::assertNotNull($this->repo->binding(203)?->archiveId);
+        self::assertSame(BindingRow::ENDED, $this->repo->binding(201)?->state);
+        self::assertSame(202, $this->repo->guidHolder(self::SHOP));
+        self::assertSame(['changed'], $this->differenceKinds());
+    }
+
+    public function testALockHeldByAnotherAddonIsRecordedAndTheRestMatched(): void
+    {
+        $client = $this->client();
+        $shop = $this->saved(201, self::SHOP, 23, 'shop.example.test');
+        $main = $this->saved(203, self::MAIN, 17, 'example.test');
+        $client->archiveEnable(Binding::target($shop), 201);
+        $client->archiveEnable(Binding::target($main), 203);
+        $this->fake->coreRun('2026-11-06T14:00:00Z');
+        // The GUID lock of shop.example.test names another addon than its live binding.
+        $this->db->table('mod_relical_guid_locks')->where('domain_guid', self::SHOP)->update(['addon_id' => 202]);
+
+        $matched = $this->binding()->matchUsage($client->usage(), 1, $this->repo->liveBindings());
+        self::assertSame([203], array_keys($matched));
+        self::assertNotNull($this->repo->binding(203)?->archiveId);
+        self::assertNull($this->repo->binding(201)?->archiveId);
+        self::assertSame(['guid-taken'], $this->differenceKinds());
+    }
+
+    public function testAnEntryIsStillMatchedWhenOnlyTheStateChangedMeanwhile(): void
+    {
+        $client = $this->client();
+        $binding = $this->saved(201, self::SHOP, 23, 'shop.example.test');
+        $client->archiveEnable(Binding::target($binding), 201);
+        $this->fake->coreRun('2026-11-06T14:00:00Z');
+        $stale = $this->repo->liveBindings();
+        // A control call marks it moved-away meanwhile; it stays live and billed.
+        $this->repo->saveBinding($binding->with(['state' => BindingRow::MOVED_AWAY]));
+
+        $matched = $this->binding()->matchUsage($client->usage(), 1, $stale);
+        self::assertSame([201], array_keys($matched));
+        self::assertSame(BindingRow::MOVED_AWAY, $this->repo->binding(201)?->state);
+        self::assertSame(201, $this->repo->guidHolder(self::SHOP));
+        self::assertSame(['changed'], $this->differenceKinds());
     }
 }

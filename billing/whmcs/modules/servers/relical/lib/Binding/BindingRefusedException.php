@@ -46,6 +46,12 @@ final class BindingRefusedException extends \RuntimeException
     /** Plesk kept refusing the names after they were followed once. */
     public const UNRESOLVED = 'unresolved';
 
+    /**
+     * Another request changed the binding (its state or its GUID) between
+     * this one's read and its save: nothing was saved over it.
+     */
+    public const CHANGED = 'changed';
+
     public function __construct(public readonly string $reason, string $message)
     {
         parent::__construct($message);
