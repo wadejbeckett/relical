@@ -161,12 +161,17 @@ func TestRestoreFailsWhenDoveadmLogsErrorDespiteExitZero(t *testing.T) {
 	}
 }
 
+// doveadm import exits 0 and nothing arrived: the restore fails, saying
+// which folders are short, and the (empty) target is removed.
 func TestRestoreFailsWhenNoRestoredFolderExists(t *testing.T) {
-	e, env, _ := setup(t)
+	e, env, log := setup(t)
 	env["FAKE_STATUS_EMPTY"] = "1"
 	_, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
-	if err == nil || !strings.Contains(err.Error(), "no \"Restored 2026-10-15 fedcba98\" folder exists") {
+	if err == nil || !strings.Contains(err.Error(), `brought back fewer messages than snapshot fedcba98 holds: "INBOX" 0 of 1, "Sent" 0 of 1`) {
 		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(log(), "mailbox delete -r -s -u alice@example.test -- Restored 2026-10-15 fedcba98") {
+		t.Errorf("the target was not removed:\n%s", log())
 	}
 	if n := stagingEntries(e); len(n) != 0 {
 		t.Errorf("staging left behind: %v", n)
@@ -585,5 +590,308 @@ func TestRestoreMailboxWithGlobCharacters(t *testing.T) {
 	}
 	if !strings.Contains(log(), "--include "+filepath.Join(mail, "example.test")+`/a\[b\*/Maildir`) {
 		t.Errorf("include not escaped:\n%s", log())
+	}
+}
+
+// maildirTree writes a Maildir for the fake restic to restore: each key is
+// a folder directory ("" for INBOX, ".Sent" and so on) and each value the
+// message file names in it ("new/" before a name puts it in new/).
+func maildirTree(t *testing.T, folders map[string][]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for dir, files := range folders {
+		for _, sub := range []string{"cur", "new", "tmp"} {
+			if err := os.MkdirAll(filepath.Join(root, dir, sub), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, f := range files {
+			sub := "cur"
+			if n, ok := strings.CutPrefix(f, "new/"); ok {
+				sub, f = "new", n
+			}
+			if err := os.WriteFile(filepath.Join(root, dir, sub, f), []byte("Subject: "+dir+" "+f+"\n\nx\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return root
+}
+
+// messages returns n message file names.
+func messages(n int) []string {
+	var out []string
+	for i := 1; i <= n; i++ {
+		out = append(out, fmt.Sprintf("17000000%02d.M%dP1.host,S=10:2,S", i, i))
+	}
+	return out
+}
+
+// utf8Mailbox is the mailbox of the production fault, as Dovecot 2.4 with
+// mailbox_list_utf8 = yes stores it: folder directories in UTF-8.
+func utf8Mailbox(t *testing.T) string {
+	return maildirTree(t, map[string][]string{
+		"":                    messages(2),
+		".Sent":               messages(3),
+		".Träger":             messages(4),
+		".Projekte.Übersicht": messages(5),
+		".Plain Folder":       messages(6),
+		".R&D":                messages(2),
+		".Trash":              nil,
+	})
+}
+
+// The core asks Dovecot whether folder names are stored in UTF-8, and
+// passes -p mailbox_list_utf8=yes to doveadm import, before "--", only
+// when the answer is exactly yes. Dovecot 2.3 answers an empty line for a
+// setting it does not know, and refuses -p.
+func TestRestoreAsksDovecotWhetherFolderNamesAreUTF8(t *testing.T) {
+	for answer, want := range map[string]bool{"yes": true, "no": false, "": false, "YES": false, "yes please": false} {
+		t.Run(fmt.Sprintf("%q", answer), func(t *testing.T) {
+			e, env, log := setup(t)
+			env["FAKE_CONFIG_UTF8"] = answer
+			if !want {
+				env["FAKE_NO_P"] = "1"
+			}
+			if _, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"}); err != nil {
+				t.Fatal(err)
+			}
+			l := log()
+			if !strings.Contains(l, "config -h mailbox_list_utf8\n") {
+				t.Errorf("Dovecot was not asked:\n%s", l)
+			}
+			passed := strings.Contains(l, "import -s -u alice@example.test -p mailbox_list_utf8=yes -- maildir:")
+			if passed != want || (!want && strings.Contains(l, "-p ")) {
+				t.Errorf("answer %q: option passed %v, want %v:\n%s", answer, passed, want, l)
+			}
+		})
+	}
+}
+
+// When Dovecot cannot be asked, the restore fails plainly before anything
+// is restored or imported: guessing wrong loses folders or names them wrongly.
+func TestRestoreFailsWhenDovecotCannotBeAsked(t *testing.T) {
+	e, env, log := setup(t)
+	env["FAKE_CONFIG_EXIT"] = "89"
+	_, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
+	if err == nil || !strings.Contains(err.Error(), "cannot tell whether Dovecot stores folder names in UTF-8") || !strings.Contains(err.Error(), "nothing was restored") {
+		t.Fatalf("err = %v", err)
+	}
+	if l := log(); strings.Contains(l, "restore fedcba98") || strings.Contains(l, "import ") {
+		t.Errorf("restored or imported without the answer:\n%s", l)
+	}
+}
+
+// The production fault: Dovecot 2.4 with mailbox_list_utf8 = yes. With
+// the option every folder arrives, under its exact name.
+func TestRestoreBringsBackNonASCIIFoldersOnDovecot24(t *testing.T) {
+	e, env, log := setup(t)
+	e.Cfg.MailFolderPrefix = "INBOX."
+	env["FAKE_DOVECOT24"] = "1"
+	env["FAKE_CONFIG_UTF8"] = "yes"
+	env["FAKE_RESTORE_TREE"] = utf8Mailbox(t)
+	res, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Messages != 22 || res.RestoredTo != "INBOX.Restored 2026-10-15 fedcba98" {
+		t.Errorf("%+v", res)
+	}
+	if l := log(); !strings.Contains(l, "-f tab mailbox status -u alice@example.test -- messages INBOX.Restored 2026-10-15 fedcba98 INBOX.Restored 2026-10-15 fedcba98.*") {
+		t.Errorf("status args:\n%s", l)
+	}
+}
+
+// Without the option Dovecot 2.4 leaves the UTF-8 folders out and exits
+// 0, as on the production server. The check after the import catches
+// it: the restore fails naming each short folder and its counts, and the
+// incomplete target is removed.
+func TestRestoreFailsWhenFoldersAreLeftOut(t *testing.T) {
+	e, env, log := setup(t)
+	e.Cfg.MailFolderPrefix = "INBOX."
+	env["FAKE_DOVECOT24"] = "1"
+	env["FAKE_RESTORE_TREE"] = utf8Mailbox(t)
+	_, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
+	if err == nil {
+		t.Fatal("a restore that left folders out succeeded")
+	}
+	for _, want := range []string{
+		`the restore of alice@example.test brought back fewer messages than snapshot fedcba98 holds: `,
+		`"Projekte.Übersicht" 0 of 5`, `"Träger" 0 of 4`,
+		`the incomplete folder "INBOX.Restored 2026-10-15 fedcba98" was removed`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v\nwant %s", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), `"Sent"`) || strings.Contains(err.Error(), `"Trash"`) {
+		t.Errorf("a folder that arrived, or an empty one, is named: %v", err)
+	}
+	if !strings.Contains(log(), "mailbox delete -r -s -u alice@example.test -- INBOX.Restored 2026-10-15 fedcba98") {
+		t.Errorf("the incomplete target was not removed:\n%s", log())
+	}
+	if n := stagingEntries(e); len(n) != 0 {
+		t.Errorf("staging left behind: %v", n)
+	}
+}
+
+// Folders are compared one by one: a total that matches can hide one
+// folder's loss behind another's surplus.
+func TestRestoreShortFolderFailsEvenWhenTheTotalMatches(t *testing.T) {
+	e, env, log := setup(t)
+	out := filepath.Join(t.TempDir(), "status")
+	os.WriteFile(out, []byte("mailbox\tmessages\nRestored 2026-10-15 fedcba98\t0\nRestored 2026-10-15 fedcba98.INBOX\t2\n"), 0o600)
+	env["FAKE_STATUS_OUT"] = out
+	_, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
+	if err == nil || !strings.Contains(err.Error(), `holds: "Sent" 0 of 1;`) {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(log(), "mailbox delete -r -s -u alice@example.test -- Restored 2026-10-15 fedcba98") {
+		t.Errorf("the incomplete target was not removed:\n%s", log())
+	}
+}
+
+// An unexpected status answer is not read as success.
+func TestRestoreRefusesAStatusWithoutItsHeader(t *testing.T) {
+	e, env, log := setup(t)
+	out := filepath.Join(t.TempDir(), "status")
+	os.WriteFile(out, []byte("Restored 2026-10-15 fedcba98.INBOX messages=1\nRestored 2026-10-15 fedcba98.Sent messages=1\n"), 0o600)
+	env["FAKE_STATUS_OUT"] = out
+	if _, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"}); err == nil || !strings.Contains(err.Error(), "mailbox status") {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(log(), "mailbox delete -r -s -u alice@example.test") {
+		t.Errorf("the unverified target was not removed:\n%s", log())
+	}
+}
+
+// Two files with one base name in a folder are one message whose flags
+// changed while the backup ran. Dovecot would rename one in the stage and
+// leave it out of the import; the core keeps one of them (in cur/, with
+// the most flags) before the import, so the count it checks is the
+// number of messages.
+func TestRestoreKeepsOneFilePerMessageInTheStage(t *testing.T) {
+	e, env, log := setup(t)
+	env["FAKE_RESTORE_TREE"] = maildirTree(t, map[string][]string{
+		"":      {"1700000001.M1P1.host,S=10:2,S", "1700000001.M1P1.host,S=10:2,FS", "1700000002.M2P1.host,S=10:2,S", "new/1700000003.M3P1.host,S=10", "new/1700000002.M2P1.host,S=10"},
+		".Sent": {"1700000004.M4P1.host,S=10:2,S", ".hidden"},
+	})
+	res, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Messages != 4 {
+		t.Errorf("%+v", res)
+	}
+	l := log()
+	if !strings.Contains(l, "1700000001.M1P1.host,S=10:2,FS") || strings.Contains(l, "1700000001.M1P1.host,S=10:2,S\n") {
+		t.Errorf("the file with the most flags was not the one kept:\n%s", l)
+	}
+	if !strings.Contains(l, "1700000002.M2P1.host,S=10:2,S") || strings.Contains(l, "\n1700000002.M2P1.host,S=10\n") {
+		t.Errorf("the file in cur/ was not the one kept:\n%s", l)
+	}
+	if !strings.Contains(l, "1700000003.M3P1.host,S=10") {
+		t.Errorf("a message in new/ was dropped:\n%s", l)
+	}
+}
+
+// A single-folder restore of a non-ASCII folder on Dovecot 2.4: the
+// option is passed, the folder is selected by its name without the
+// namespace prefix, and its messages are checked.
+func TestRestoreOneNonASCIIFolder(t *testing.T) {
+	for _, folder := range []string{"INBOX.Träger", "INBOX.Projekte.Übersicht", "INBOX.R&D"} {
+		t.Run(folder, func(t *testing.T) {
+			e, env, log := setup(t)
+			e.Cfg.MailFolderPrefix = "INBOX."
+			env["FAKE_DOVECOT24"] = "1"
+			env["FAKE_CONFIG_UTF8"] = "yes"
+			env["FAKE_RESTORE_TREE"] = utf8Mailbox(t)
+			res, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest", Folder: folder})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]int{"INBOX.Träger": 4, "INBOX.Projekte.Übersicht": 5, "INBOX.R&D": 2}[folder]
+			if res.Messages != want {
+				t.Errorf("%+v, want %d messages", res, want)
+			}
+			if l := log(); !strings.Contains(l, "-p mailbox_list_utf8=yes -- maildir:") || !strings.Contains(l, "INBOX.Restored 2026-10-15 fedcba98 mailbox "+strings.TrimPrefix(folder, "INBOX.")+"\n") {
+				t.Errorf("import args:\n%s", l)
+			}
+		})
+	}
+}
+
+// The same folder without the option is left out by Dovecot 2.4; the
+// restore says so instead of "no folder exists".
+func TestRestoreOneFolderLeftOutSaysWhich(t *testing.T) {
+	e, env, _ := setup(t)
+	e.Cfg.MailFolderPrefix = "INBOX."
+	env["FAKE_DOVECOT24"] = "1"
+	env["FAKE_RESTORE_TREE"] = utf8Mailbox(t)
+	_, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest", Folder: "INBOX.Träger"})
+	if err == nil || !strings.Contains(err.Error(), `holds: "Träger" 0 of 4;`) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A folder that is in the snapshot but holds no messages is refused
+// plainly before the import, as is a mailbox without any.
+func TestRestoreOfAnEmptyFolderSaysSo(t *testing.T) {
+	e, env, log := setup(t)
+	e.Cfg.MailFolderPrefix = "INBOX."
+	env["FAKE_RESTORE_TREE"] = utf8Mailbox(t)
+	_, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest", Folder: "INBOX.Trash"})
+	if err == nil || err.Error() != `folder "INBOX.Trash" in snapshot fedcba98 of alice@example.test holds no messages; nothing to restore` {
+		t.Fatalf("err = %v", err)
+	}
+	env["FAKE_RESTORE_TREE"] = maildirTree(t, map[string][]string{"": nil, ".Sent": nil})
+	_, err = Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
+	if err == nil || err.Error() != `mailbox alice@example.test in snapshot fedcba98 holds no messages; nothing to restore` {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(log(), "import ") {
+		t.Errorf("doveadm import ran:\n%s", log())
+	}
+}
+
+// On a store with modified UTF-7 directory names (Dovecot 2.3's default)
+// the folder Dovecot restores is the decoded name; on a UTF-8 store the
+// directory name is the folder name, "&" and all.
+func TestStagedFolderNames(t *testing.T) {
+	m := maildirTree(t, map[string][]string{
+		"": messages(1), ".Tr&AOQ-ger": messages(2), ".R&-D": messages(3), ".Projekte.&ANw-bersicht": messages(4), ".Bad&Zm9v": messages(1),
+	})
+	os.Symlink(filepath.Join(m, ".Tr&AOQ-ger"), filepath.Join(m, ".Link"))
+	os.WriteFile(filepath.Join(m, ".file"), []byte("x"), 0o600)
+	for _, c := range []struct {
+		utf8 bool
+		sep  string
+		want map[string]int
+	}{
+		{false, ".", map[string]int{"INBOX": 1, "Träger": 2, "R&D": 3, "Projekte.Übersicht": 4, "Bad&Zm9v": 1}},
+		{true, ".", map[string]int{"INBOX": 1, "Tr&AOQ-ger": 2, "R&-D": 3, "Projekte.&ANw-bersicht": 4, "Bad&Zm9v": 1}},
+		{false, "/", map[string]int{"INBOX": 1, "Träger": 2, "R&D": 3, "Projekte/Übersicht": 4, "Bad&Zm9v": 1}},
+	} {
+		folders, err := prepareStage(m, c.utf8, c.sep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int{}
+		for _, f := range folders {
+			got[f.Name] = f.Messages
+		}
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("utf8 %v sep %q: %v, want %v", c.utf8, c.sep, got, c.want)
+		}
+	}
+	for in, want := range map[string]string{"Entw&APw-rfe": "Entwürfe", "A&-B": "A&B", "&ZeVnLIqe-": "日本語", "plain": "plain"} {
+		if got, ok := decodeMUTF7(in); !ok || got != want {
+			t.Errorf("decodeMUTF7(%q) = %q, %v, want %q", in, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"&", "&AOQ", "Tr&AOQ", "&Zm9v-", "&-x&"} {
+		if got, ok := decodeMUTF7(bad); ok {
+			t.Errorf("decodeMUTF7(%q) = %q, accepted", bad, got)
+		}
 	}
 }
