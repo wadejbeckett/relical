@@ -173,14 +173,83 @@ add_hook('InvoiceUnpaid', 10, static function (array $vars): void {
 });
 
 /*
- * AfterCronJob ("after all scheduled tasks finish", each cron call): the
- * storage rows left `adding` for more than 30 minutes (a crash between the
- * ledger and the invoice) are confirmed with the line found on the
- * invoice, or released when it is not there (plan D3.3).
+ * AfterCronJob ("after all scheduled tasks finish", each cron call), two
+ * guarded steps in one hook, so a fault in either leaves the other to run:
+ * - the storage rows left `adding` for more than 30 minutes (a crash
+ *   between the ledger and the invoice) are confirmed with the line found
+ *   on the invoice, or released when it is not there (plan D3.3);
+ * - the converger (Lifecycle\Converger, plan D4): every open intent that
+ *   is due is sent to Plesk after the addon's status is read again, the
+ *   creates the module owes run, and an intent open for an hour is mailed,
+ *   then daily.
  * https://developers.whmcs.com/hooks-reference/cron/
  */
 add_hook('AfterCronJob', 10, static function (array $vars): void {
-    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('AfterCronJob', static function (): void {
+    $guard = \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs();
+    $guard->run('AfterCronJob', static function (): void {
         \WHMCS\Module\Server\Relical\Billing\InvoiceCharger::trackerFromWhmcs()->resolveAdding();
+    });
+    $guard->run('AfterCronJob', static function (): void {
+        \WHMCS\Module\Server\Relical\Lifecycle\Converger::fromWhmcs()->run();
+    });
+});
+
+/*
+ * DailyCronJob, priority 20, after the schema repair ("at the very end of
+ * the daily automation cron execution", so after WHMCS's own suspensions
+ * and terminations): the overdue fallback (plan D4 "Non-payment
+ * automation") suspends and terminates the overdue archiving addons WHMCS
+ * left alone, at WHMCS's own days and only while its switches are on; then
+ * the daily status sweep sets every addon's intent from its status (Fraud
+ * and Completed fire no hook) and hands every ended addon to the final
+ * charger. The converger sends what they recorded at the next AfterCronJob.
+ * https://developers.whmcs.com/hooks-reference/cron/
+ */
+add_hook('DailyCronJob', 20, static function (array $vars): void {
+    $guard = \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs();
+    $guard->run('DailyCronJob', static function (): void {
+        \WHMCS\Module\Server\Relical\Lifecycle\OverdueFallback::fromWhmcs()->run();
+    });
+    $guard->run('DailyCronJob', static function (): void {
+        \WHMCS\Module\Server\Relical\Lifecycle\StatusSweep::fromWhmcs()->sweep();
+    });
+});
+
+/*
+ * The addon status hooks (AddonActivated, AddonSuspended, AddonUnsuspended,
+ * AddonTerminated, AddonCancelled with id, userid, serviceid, addonid;
+ * AddonDeleted with id only): the addon's status as WHMCS now has it is
+ * recorded as its intent (Lifecycle\StatusSweep::followOne, plan D4), so a
+ * status set by hand reaches Plesk through the converger; an addon that
+ * ends is handed to the final charger.
+ * https://developers.whmcs.com/hooks-reference/addon/
+ */
+foreach (['AddonActivated', 'AddonSuspended', 'AddonUnsuspended', 'AddonTerminated', 'AddonCancelled', 'AddonDeleted'] as $relicalHook) {
+    add_hook($relicalHook, 10, static function (array $vars) use ($relicalHook): void {
+        $addonId = (int) ($vars['id'] ?? 0);
+        if ($addonId <= 0) {
+            return;
+        }
+        \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run($relicalHook, static function () use ($addonId): void {
+            \WHMCS\Module\Server\Relical\Lifecycle\StatusSweep::fromWhmcs()->followOne($addonId);
+        }, null, $addonId);
+    });
+}
+unset($relicalHook);
+
+/*
+ * InvoicePaid ("Executes when an invoice is Paid"): an archiving addon on
+ * the invoice that the overdue fallback suspended is made Active again when
+ * WHMCS's Enable Unsuspension is on and no other invoice of it is overdue
+ * by Suspend Days (Lifecycle\OverdueFallback, plan D4).
+ * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
+ */
+add_hook('InvoicePaid', 10, static function (array $vars): void {
+    $invoiceId = (int) ($vars['invoiceid'] ?? 0);
+    if ($invoiceId <= 0) {
+        return;
+    }
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('InvoicePaid', static function () use ($invoiceId): void {
+        \WHMCS\Module\Server\Relical\Lifecycle\OverdueFallback::fromWhmcs()->onInvoicePaid($invoiceId);
     });
 });

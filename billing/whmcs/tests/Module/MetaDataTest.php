@@ -47,7 +47,7 @@ final class MetaDataTest extends ModuleTestCase
         ], Settings::KEYS);
     }
 
-    public function testHooksFileRegistersTheSchemaRepairTheTermsFreezeTheUsageReadsAndTheInvoiceHooks(): void
+    public function testHooksFileRegistersTheSchemaRepairTheTermsFreezeTheUsageReadsTheInvoiceAndTheStatusHooks(): void
     {
         $this->loadHooks();
 
@@ -55,10 +55,12 @@ final class MetaDataTest extends ModuleTestCase
             [
                 'DailyCronJob', 'AdminAreaPage', 'PreCronJob', 'PreInvoicingGenerateInvoiceItems',
                 'InvoiceCreation', 'InvoiceCancelled', 'InvoiceRefunded', 'InvoiceSplit', 'InvoiceUnpaid', 'AfterCronJob',
+                'AddonActivated', 'AddonSuspended', 'AddonUnsuspended', 'AddonTerminated', 'AddonCancelled', 'AddonDeleted',
+                'InvoicePaid',
             ],
             array_keys(HookRegistry::all())
         );
-        self::assertCount(1, HookRegistry::for('DailyCronJob'));
+        self::assertCount(2, HookRegistry::for('DailyCronJob'));
         self::assertCount(1, HookRegistry::for('AdminAreaPage'));
         self::assertCount(1, HookRegistry::for('PreCronJob'));
         self::assertCount(1, HookRegistry::for('PreInvoicingGenerateInvoiceItems'));
@@ -68,6 +70,8 @@ final class MetaDataTest extends ModuleTestCase
     {
         self::assertNull(Factory::$transportFactory);
         self::assertNull(Factory::$clock);
+        self::assertNull(Factory::$finalChargerFactory);
+        self::assertInstanceOf(\WHMCS\Module\Server\Relical\Billing\NullFinalCharger::class, Factory::finalCharger());
     }
 
     /**
@@ -122,6 +126,8 @@ final class MetaDataTest extends ModuleTestCase
         self::assertSame(
             "HOOK DailyCronJob\nHOOK AdminAreaPage\nHOOK PreCronJob\nHOOK PreInvoicingGenerateInvoiceItems\n"
             . "HOOK InvoiceCreation\nHOOK InvoiceCancelled\nHOOK InvoiceRefunded\nHOOK InvoiceSplit\nHOOK InvoiceUnpaid\nHOOK AfterCronJob\n"
+            . "HOOK DailyCronJob\nHOOK AddonActivated\nHOOK AddonSuspended\nHOOK AddonUnsuspended\nHOOK AddonTerminated\n"
+            . "HOOK AddonCancelled\nHOOK AddonDeleted\nHOOK InvoicePaid\n"
             . '[{"DisplayName":"Relical for WHMCS","APIVersion":"1.1","RequiresServer":true},[],"0.1.0",false]',
             $out
         );
@@ -173,6 +179,8 @@ final class MetaDataTest extends ModuleTestCase
         self::assertSame(
             "HOOK DailyCronJob\nHOOK AdminAreaPage\nHOOK PreCronJob\nHOOK PreInvoicingGenerateInvoiceItems\n"
             . "HOOK InvoiceCreation\nHOOK InvoiceCancelled\nHOOK InvoiceRefunded\nHOOK InvoiceSplit\nHOOK InvoiceUnpaid\nHOOK AfterCronJob\n"
+            . "HOOK DailyCronJob\nHOOK AddonActivated\nHOOK AddonSuspended\nHOOK AddonUnsuspended\nHOOK AddonTerminated\n"
+            . "HOOK AddonCancelled\nHOOK AddonDeleted\nHOOK InvoicePaid\n"
             . '[false,true,true,false]',
             $out
         );

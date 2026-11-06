@@ -264,6 +264,9 @@ final class Schema
                     'last_error' => static fn (Blueprint $t) => $t->text('last_error')->nullable(),
                     'created_at' => static fn (Blueprint $t) => $t->dateTime('created_at'),
                     'confirmed_at' => static fn (Blueprint $t) => $t->dateTime('confirmed_at')->nullable(),
+                    // When the administrator was last mailed that the intent
+                    // is still not applied (W12b: after one hour, then daily).
+                    'alerted_at' => static fn (Blueprint $t) => $t->dateTime('alerted_at')->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->primary(['addon_id']);

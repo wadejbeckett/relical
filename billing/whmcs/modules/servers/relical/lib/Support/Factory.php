@@ -8,6 +8,8 @@ namespace WHMCS\Module\Server\Relical\Support;
 
 use WHMCS\Module\Server\Relical\Api\CurlTransport;
 use WHMCS\Module\Server\Relical\Api\HttpTransportInterface;
+use WHMCS\Module\Server\Relical\Billing\FinalChargerInterface;
+use WHMCS\Module\Server\Relical\Billing\NullFinalCharger;
 
 /**
  * Builds what an entry point needs to talk to Relical for Plesk, and the
@@ -18,9 +20,12 @@ use WHMCS\Module\Server\Relical\Api\HttpTransportInterface;
  * transport for every call, so the real entry points run end to end against
  * the fake Relical for Plesk. $clock is its seam for time: the module tests
  * play days of WHMCS cron runs through the real hooks (W13's acceptance,
- * example 4 of D3), which read the time from now(). Production code never
- * assigns either; null, the default, means the real transport and the real
- * time.
+ * example 4 of D3), which read the time from now(). $finalChargerFactory
+ * is its seam for the final storage charge: the module functions, the
+ * addon hooks, the status sweep and the overdue fallback hand every ending
+ * addon to finalCharger(). Production code never assigns any of them;
+ * null, the default, means the real transport, the real time and the
+ * module's own final charger.
  */
 final class Factory
 {
@@ -29,6 +34,9 @@ final class Factory
 
     /** @var (\Closure(): \DateTimeImmutable)|null */
     public static ?\Closure $clock = null;
+
+    /** @var (\Closure(): FinalChargerInterface)|null */
+    public static ?\Closure $finalChargerFactory = null;
 
     /** The transport every call to Relical for Plesk goes through. */
     public static function transport(): HttpTransportInterface
@@ -46,6 +54,18 @@ final class Factory
             return new \DateTimeImmutable('now');
         }
         return (self::$clock)();
+    }
+
+    /**
+     * The final charger every ending addon is handed to (plan D3.3 "The
+     * end"): the null one until W15 puts its own here.
+     */
+    public static function finalCharger(): FinalChargerInterface
+    {
+        if (self::$finalChargerFactory === null) {
+            return new NullFinalCharger();
+        }
+        return (self::$finalChargerFactory)();
     }
 
     private function __construct()

@@ -14,7 +14,6 @@ use WHMCS\Module\Server\Relical\Api\Target;
 use WHMCS\Module\Server\Relical\Billing\Cycle;
 use WHMCS\Module\Server\Relical\Billing\Day;
 use WHMCS\Module\Server\Relical\Billing\FinalChargerInterface;
-use WHMCS\Module\Server\Relical\Billing\NullFinalCharger;
 use WHMCS\Module\Server\Relical\Billing\Reading;
 use WHMCS\Module\Server\Relical\Billing\ReadingStore;
 use WHMCS\Module\Server\Relical\Billing\TermsStore;
@@ -171,7 +170,7 @@ final class Actions
 
     /**
      * The functions on WHMCS's own database, settings, time zone and clock.
-     * $finals is the final charger; the null one until W15 wires its own.
+     * $finals is the final charger; Factory::finalCharger() by default.
      */
     public static function fromWhmcs(?FinalChargerInterface $finals = null): self
     {
@@ -192,7 +191,7 @@ final class Actions
             new TermsStore($db, $whmcs, $clock),
             new DifferenceTable(static fn (): Connection => $db, $zone, $clock),
             new ServerResolver($whmcs, $settings->tlsPins()),
-            $finals ?? new NullFinalCharger(),
+            $finals ?? Factory::finalCharger(),
             new AdminMail($settings->alertType()),
             $zone,
         );
@@ -225,8 +224,15 @@ final class Actions
 
     // ---- the module functions --------------------------------------------
 
-    /** @param array<string, mixed> $params */
-    public function create(array $params): string
+    /**
+     * CreateAccount. $alert false is the converger's create (W12b): a
+     * failure is listed and logged as always but not mailed, because the
+     * converger retries on the back-off and mails an unapplied intent
+     * after an hour and then daily.
+     *
+     * @param array<string, mixed> $params
+     */
+    public function create(array $params, bool $alert = true): string
     {
         $addonId = self::addonId($params);
         if ($addonId === null) {
@@ -235,7 +241,7 @@ final class Actions
         try {
             $addon = $this->whmcs->addon($addonId);
             if ($addon === null) {
-                return $this->createFailed($addonId, sprintf('Add-on %d does not exist in WHMCS', $addonId), $params);
+                return $this->createFailed($addonId, sprintf('Add-on %d does not exist in WHMCS', $addonId), $params, $alert);
             }
             $outside = $this->outsideScope($addon);
             if ($outside !== null) {
@@ -243,11 +249,11 @@ final class Actions
             }
             $refusal = $this->refusal($addon);
             if ($refusal !== null) {
-                return $this->createFailed($addonId, $refusal, $params);
+                return $this->createFailed($addonId, $refusal, $params, $alert);
             }
             $this->switchOn($addon, $params);
         } catch (\Throwable $e) {
-            $why = $this->createFailed($addonId, $e->getMessage(), $params);
+            $why = $this->createFailed($addonId, $e->getMessage(), $params, $alert);
             if (isset($addon)) {
                 $this->leaveForConverger($addon);
             }
@@ -286,34 +292,44 @@ final class Actions
      */
     public function apply(AddonRow $addon, IntentRow $intent, array $params = [], ?ServiceProperties $properties = null): bool
     {
+        return $this->applyTo($addon->id, $intent, $params, $properties);
+    }
+
+    /**
+     * apply() for an addon named by its id alone: the converger's, for an
+     * addon WHMCS may have deleted (its binding says where it archives).
+     *
+     * @param array<string, mixed> $params
+     */
+    public function applyTo(int $addonId, IntentRow $intent, array $params = [], ?ServiceProperties $properties = null): bool
+    {
         $desired = $intent->desired;
         try {
-            $binding = $this->whmcs->binding($addon->id);
+            $binding = $this->whmcs->binding($addonId);
             if ($binding !== null && $binding->state === BindingRow::CHOSEN) {
                 // Chosen, never switched on: nothing in Plesk is this
                 // addon's. An end gives the choice and its GUID up (D2.5).
                 if ($desired === IntentStore::ENDED) {
-                    $this->resolver->release($addon->id, 'the add-on ended before its domain was archived');
+                    $this->resolver->release($addonId, 'the add-on ended before its domain was archived');
                 }
 
-                return $this->confirm($intent, null, $addon->id, sprintf(
+                return $this->confirm($intent, null, $addonId, sprintf(
                     '%s was chosen but never archived, so nothing is %s in Plesk',
                     $binding->domainName,
                     self::PAST[$desired]
                 ));
             }
             if ($binding === null || !$binding->live()) {
-                return $this->confirm($intent, null, $addon->id, sprintf(
+                return $this->confirm($intent, null, $addonId, sprintf(
                     'archives no domain in Plesk, so nothing is %s there',
                     self::PAST[$desired]
                 ));
             }
-            if ($desired === IntentStore::ON && $this->whmcs->addon($addon->id)?->status === 'Pending') {
-                return $this->awaitCreate($addon, $intent, $binding);
+            if ($desired === IntentStore::ON && $this->whmcs->addon($addonId)?->status === 'Pending') {
+                return $this->awaitCreate($addonId, $intent, $binding);
             }
 
             $client = ($this->clients)($this->serverFor($binding, $params)->credentials);
-            $addonId = $addon->id;
             $operation = match ($desired) {
                 IntentStore::ON => static fn (Target $target): ArchiveStatus => $client->archiveUnfreeze($target, $addonId),
                 IntentStore::FROZEN => static fn (Target $target): ArchiveStatus => $client->archiveFreeze($target, $addonId),
@@ -330,7 +346,7 @@ final class Actions
                     $this->binding->compareAndSet($lost->binding, ['state' => BindingRow::ENDED], 'the state ended');
                 }
 
-                return $this->confirm($intent, null, $addon->id, sprintf(
+                return $this->confirm($intent, null, $addonId, sprintf(
                     '%s is %s in Plesk; the state %s holds and nothing was sent',
                     $lost->binding->domainName,
                     $lost->binding->state === BindingRow::MOVED_AWAY ? 'moved to another account' : 'not found',
@@ -356,21 +372,21 @@ final class Actions
                 $this->record(self::GROUP_STATE, self::KIND_OVERRIDDEN, sprintf(
                     '%s of add-on %d: the Plesk administrator\'s switch (%s) decides whether it is archived, not WHMCS\'s status; archiving is %s',
                     $answer->binding->domainName,
-                    $addon->id,
+                    $addonId,
                     $status->sources->adminSwitch,
                     $status->on ? 'on' : 'off'
-                ), $addon->id);
+                ), $addonId);
             }
 
             return $this->confirm(
                 $intent,
                 $status->requestId,
-                $addon->id,
+                $addonId,
                 ($status->changed ? 'archiving ' : 'archiving was already ') . self::DONE[$desired],
                 $answer->binding->domainName
             );
         } catch (\Throwable $e) {
-            $this->notApplied($addon, $intent, self::mask($e->getMessage(), $params));
+            $this->notApplied($addonId, $intent, self::mask($e->getMessage(), $params));
 
             return false;
         }
@@ -383,12 +399,12 @@ final class Actions
      * addon becoming Active, never by an unfreeze. Nothing is sent; the
      * intent stays open with the reason, and the addon is listed (group 2).
      */
-    private function awaitCreate(AddonRow $addon, IntentRow $intent, BindingRow $binding): bool
+    private function awaitCreate(int $addonId, IntentRow $intent, BindingRow $binding): bool
     {
         $why = sprintf(
             'Add-on %d is Pending in WHMCS, so archiving of %s is switched on by its create, not by an unfreeze: '
             . 'nothing was sent to Plesk; press Create in WHMCS',
-            $addon->id,
+            $addonId,
             $binding->domainName
         );
         $detail = $why;
@@ -397,8 +413,8 @@ final class Actions
         } catch (\Throwable $e) {
             $detail .= '; the attempt could not be recorded: ' . $e->getMessage();
         }
-        $this->record(self::GROUP_PENDING, self::KIND_CREATE_AWAITED, $detail, $addon->id);
-        $this->log($addon->id, $binding->domainName, 'the state on waits for the add-on\'s create; nothing was sent to Plesk');
+        $this->record(self::GROUP_PENDING, self::KIND_CREATE_AWAITED, $detail, $addonId);
+        $this->log($addonId, $binding->domainName, 'the state on waits for the add-on\'s create; nothing was sent to Plesk');
 
         return false;
     }
@@ -579,11 +595,14 @@ final class Actions
      *
      * @param array<string, mixed> $params
      */
-    private function createFailed(int $addonId, string $why, array $params): string
+    private function createFailed(int $addonId, string $why, array $params, bool $alert): string
     {
         $why = self::mask($why, $params);
         $this->record(self::GROUP_PENDING, self::KIND_CREATE_FAILED, sprintf('Add-on %d could not be created: %s', $addonId, $why), $addonId);
         $this->activity(sprintf('%s: add-on %d could not be created: %s', Module::DISPLAY_NAME, $addonId, $why));
+        if (!$alert) {
+            return $why;
+        }
         $this->mail->send(
             sprintf('%s: add-on %d could not be created', Module::DISPLAY_NAME, $addonId),
             $why . "\n\nThe add-on stays Pending in WHMCS until it is created."
@@ -672,7 +691,7 @@ final class Actions
             return self::SUCCESS;
         }
 
-        $this->apply($addon, $intent, $params, ServiceProperties::of($params['model'] ?? null));
+        $this->applyTo($addonId, $intent, $params, ServiceProperties::of($params['model'] ?? null));
         if ($desired === IntentStore::ENDED) {
             $this->settleFinal($addonId, $endedAt);
         }
@@ -721,7 +740,7 @@ final class Actions
         return true;
     }
 
-    private function notApplied(AddonRow $addon, IntentRow $intent, string $why): void
+    private function notApplied(int $addonId, IntentRow $intent, string $why): void
     {
         try {
             $this->intents->failed($intent, $why);
@@ -731,10 +750,10 @@ final class Actions
         $this->record(self::GROUP_INTENTS, self::KIND_NOT_APPLIED, sprintf(
             'Plesk has not confirmed the state %s of add-on %d: %s. It is sent again by the cron.',
             $intent->desired,
-            $addon->id,
+            $addonId,
             $why
-        ), $addon->id);
-        $this->log($addon->id, null, sprintf('the state %s is recorded and is sent to Plesk again by the cron: %s', $intent->desired, $why));
+        ), $addonId);
+        $this->log($addonId, null, sprintf('the state %s is recorded and is sent to Plesk again by the cron: %s', $intent->desired, $why));
     }
 
     private function settleFinal(int $addonId, \DateTimeImmutable $endedAt): void

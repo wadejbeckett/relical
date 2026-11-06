@@ -1,0 +1,285 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Relical\Whmcs\Tests\Module;
+
+use Relical\Whmcs\Tests\Stubs\HookRegistry;
+use WHMCS\Module\Server\Relical\Lifecycle\IntentStore;
+use WHMCS\Module\Server\Relical\Lifecycle\OverdueFallback;
+
+/**
+ * The overdue fallback (plan W12b, D4 "Non-payment automation"): once a
+ * day it suspends an Active archiving addon whose oldest unpaid invoice is
+ * overdue by WHMCS's Suspend Days and terminates one overdue by its
+ * Termination Days, each only while WHMCS's own switch for it is on; when
+ * such an invoice is paid it makes an addon it suspended Active again. The
+ * automation settings are those observed at the owner's installation
+ * (plan 5.2): suspension at 20 days, termination at 84, unsuspension on.
+ */
+final class OverdueFallbackTest extends LifecycleSceneTestCase
+{
+    private const DUE = '2026-11-06';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->configuration('AutoSuspension', 'on');
+        $this->configuration('AutoSuspensionDays', '20');
+        $this->configuration('AutoTermination', 'on');
+        $this->configuration('AutoTerminationDays', '84');
+        $this->configuration('AutoUnsuspend', 'on');
+    }
+
+    /** Addon 201 archiving example.test, with an unpaid invoice due on DUE; returns the invoice. */
+    private function overdue(): int
+    {
+        $this->created(201);
+        $this->invoice(201, 'Paid', '2026-10-06');
+
+        return $this->invoice(201, 'Unpaid', self::DUE);
+    }
+
+    /** The day's automation at 00:10 on the given day. */
+    private function dailyOn(string $day): void
+    {
+        $this->now = new \DateTimeImmutable($day . ' 00:10:00', new \DateTimeZone(self::ZONE));
+        $this->dailyCron();
+    }
+
+    private function paid(int $invoiceId): void
+    {
+        $this->setInvoiceStatus($invoiceId, 'Paid');
+        self::assertSame([null], HookRegistry::fire('InvoicePaid', ['invoiceid' => $invoiceId]));
+    }
+
+    public function testNineteenDaysOverdueIsLeftAlone(): void
+    {
+        $this->overdue();
+
+        $this->dailyOn('2026-11-25');
+
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([], $this->statusUpdates());
+    }
+
+    public function testTwentyDaysOverdueIsSuspendedAndFrozen(): void
+    {
+        $this->overdue();
+
+        $this->dailyOn('2026-11-26');
+
+        self::assertSame([[201, 'Suspended']], $this->statusUpdates());
+        self::assertSame('Suspended', $this->addonStatus(201));
+        self::assertSame([IntentStore::FROZEN, IntentStore::REASON_OVERDUE, true], $this->intentState(201));
+        $this->cron();
+        self::assertTrue($this->record(self::MAIN)['api_frozen']);
+        self::assertSame([IntentStore::FROZEN, IntentStore::REASON_OVERDUE, false], $this->intentState(201));
+
+        // The next day finds it Suspended and does nothing again.
+        $this->dailyOn('2026-11-27');
+        self::assertCount(1, $this->statusUpdates());
+    }
+
+    public function testEightyFourDaysOverdueIsTerminatedEndedAndItsFinalPlanned(): void
+    {
+        $this->overdue();
+        $this->dailyOn('2026-11-26');
+        $this->cron();
+
+        $this->dailyOn('2027-01-29');
+
+        self::assertSame([[201, 'Suspended'], [201, 'Terminated']], $this->statusUpdates());
+        self::assertSame('Terminated', $this->addonStatus(201));
+        self::assertSame([IntentStore::ENDED, IntentStore::REASON_OVERDUE, true], $this->intentState(201));
+        self::assertSame([201], array_values(array_unique($this->finals->addons())));
+        self::assertSame('2027-01-29 00:10:00', $this->finals->settled[0][1]);
+        $this->cron();
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+    }
+
+    public function testEightyThreeDaysOverdueIsNotTerminated(): void
+    {
+        $this->overdue();
+        $this->dailyOn('2026-11-26');
+
+        $this->dailyOn('2027-01-28');
+
+        self::assertSame([[201, 'Suspended']], $this->statusUpdates());
+    }
+
+    public function testPayingTheOverdueInvoiceUnsuspendsAnAddonTheFallbackSuspended(): void
+    {
+        $invoice = $this->overdue();
+        $this->dailyOn('2026-11-26');
+        $this->cron();
+        $this->later('+3 hours');
+
+        $this->paid($invoice);
+
+        self::assertSame([[201, 'Suspended'], [201, 'Active']], $this->statusUpdates());
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([IntentStore::ON, IntentStore::REASON_STATUS, true], $this->intentState(201));
+        $this->cron();
+        self::assertFalse($this->record(self::MAIN)['api_frozen']);
+    }
+
+    public function testAnotherOverdueInvoiceKeepsTheAddonSuspended(): void
+    {
+        $this->created(201);
+        $older = $this->invoice(201, 'Unpaid', '2026-10-06');
+        $newer = $this->invoice(201, 'Unpaid', self::DUE);
+        $this->dailyOn('2026-11-26');
+        self::assertSame('Suspended', $this->addonStatus(201));
+
+        // The newer invoice is 20 days overdue as well.
+        $this->paid($older);
+
+        self::assertSame('Suspended', $this->addonStatus(201));
+        $this->paid($newer);
+        self::assertSame('Active', $this->addonStatus(201));
+    }
+
+    public function testAnAddonWhmcsAlreadySuspendedIsNotSuspendedTwiceNorUnsuspendedByTheFallback(): void
+    {
+        $invoice = $this->overdue();
+        // WHMCS's own cron suspended it at 20 days.
+        $this->now = new \DateTimeImmutable('2026-11-26 00:05:00', new \DateTimeZone(self::ZONE));
+        self::assertSame('success', $this->call('SuspendAccount', 201));
+
+        $this->dailyOn('2026-11-26');
+
+        self::assertSame([], $this->statusUpdates());
+        self::assertSame([IntentStore::FROZEN, IntentStore::REASON_STATUS, false], $this->intentState(201));
+
+        $this->paid($invoice);
+        self::assertSame([], $this->statusUpdates(), 'WHMCS unsuspends what it suspended');
+        self::assertSame('Suspended', $this->addonStatus(201));
+    }
+
+    public function testAnAddonWhmcsAlreadyTerminatedIsLeftAlone(): void
+    {
+        $this->overdue();
+        $this->now = new \DateTimeImmutable('2027-01-29 00:05:00', new \DateTimeZone(self::ZONE));
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+        $settled = count($this->finals->settled);
+
+        $this->dailyOn('2027-01-29');
+
+        self::assertSame([], $this->statusUpdates());
+        self::assertSame([IntentStore::ENDED, IntentStore::REASON_STATUS, false], $this->intentState(201));
+        self::assertGreaterThanOrEqual($settled, count($this->finals->settled));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function switchedOff(): iterable
+    {
+        yield 'the module\'s fallback' => ['setting', 'overdue_fallback'];
+        yield 'WHMCS\'s suspension' => ['configuration', 'AutoSuspension'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('switchedOff')]
+    public function testNothingIsSuspendedWithTheAutomationSwitchedOff(string $where, string $name): void
+    {
+        $this->overdue();
+        $where === 'setting' ? $this->setting($name, '') : $this->configuration($name, '');
+
+        $this->dailyOn('2026-11-26');
+
+        self::assertSame([], $this->statusUpdates());
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([IntentStore::ON, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
+    }
+
+    public function testNothingIsTerminatedWithWhmcsTerminationSwitchedOff(): void
+    {
+        $this->overdue();
+        $this->configuration('AutoTermination', '');
+        $this->dailyOn('2026-11-26');
+
+        $this->dailyOn('2027-02-26');
+
+        self::assertSame([[201, 'Suspended']], $this->statusUpdates());
+        self::assertSame([], $this->finals->settled);
+    }
+
+    public function testNothingIsUnsuspendedWithWhmcsUnsuspensionSwitchedOff(): void
+    {
+        $invoice = $this->overdue();
+        $this->dailyOn('2026-11-26');
+        $this->configuration('AutoUnsuspend', '');
+
+        $this->paid($invoice);
+
+        self::assertSame('Suspended', $this->addonStatus(201));
+        self::assertSame([[201, 'Suspended']], $this->statusUpdates());
+    }
+
+    public function testAnAddonOutsideTheScopeGuardIsLeftAlone(): void
+    {
+        $this->overdue();
+        $this->setting('scope_client_ids', '999');
+
+        $this->dailyOn('2026-11-26');
+
+        self::assertSame([], $this->statusUpdates());
+        self::assertSame('Active', $this->addonStatus(201));
+    }
+
+    public function testAScopeThatCannotBeReadStopsTheFallback(): void
+    {
+        $this->overdue();
+        $this->setting('scope_client_ids', '301, a test client');
+
+        $this->dailyOn('2026-11-26');
+
+        self::assertSame([], $this->statusUpdates());
+    }
+
+    public function testACancelledLineOrAnInvoiceNoLongerUnpaidIsNotOverdue(): void
+    {
+        $this->created(201);
+        $this->invoice(201, 'Unpaid', '2026-10-01', true);
+        $this->invoice(201, 'Cancelled', '2026-10-02');
+        $this->invoice(201, 'Refunded', '2026-10-03');
+
+        $this->dailyOn('2026-11-26');
+
+        self::assertSame([], $this->statusUpdates());
+    }
+
+    public function testASuspendDaysSettingThatIsNotANumberIsListedAndNothingIsDone(): void
+    {
+        $this->overdue();
+        $this->configuration('AutoSuspensionDays', 'twenty');
+
+        $this->dailyOn('2026-11-26');
+
+        self::assertSame([], $this->statusUpdates());
+        self::assertContains('11:automation-setting', array_map(
+            static fn (object $r): string => $r->group . ':' . $r->kind,
+            $this->db->table('mod_relical_differences')->get()->all()
+        ));
+    }
+
+    public function testAStatusUpdateWhmcsRefusesIsListedAndTriedAgainTheNextDay(): void
+    {
+        $this->overdue();
+        $this->updateFails[201] = 'Addon ID Not Found';
+
+        $this->dailyOn('2026-11-26');
+
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertContains('5:overdue-not-suspended', $this->differences(201));
+        $this->cron();
+        self::assertFalse($this->record(self::MAIN)['api_frozen'], 'frozen while WHMCS keeps the addon Active');
+
+        $this->dailyOn('2026-11-27');
+        self::assertSame('Suspended', $this->addonStatus(201));
+    }
+
+    public function testTheFallbackIsBuiltFromWhmcs(): void
+    {
+        self::assertInstanceOf(OverdueFallback::class, OverdueFallback::fromWhmcs());
+    }
+}

@@ -248,6 +248,19 @@ final class IntentStore
     }
 
     /**
+     * Marks that the administrator was mailed, at $at (now by default), that
+     * $sent is still not applied, when it is still the addon's open intent;
+     * false when it is not. The converger mails an intent an hour after it
+     * was recorded and then once a day (D4), from this mark.
+     */
+    public function alerted(IntentRow $sent, ?\DateTimeImmutable $at = null): bool
+    {
+        $at = ($at ?? ($this->clock)())->format(self::FORMAT);
+
+        return $this->sameOpen($sent)->update(['alerted_at' => $at]) > 0;
+    }
+
+    /**
      * The addon's row while it is still the open intent $sent: same state,
      * same generation, not yet confirmed (the compare of a compare-and-set).
      */
@@ -296,6 +309,31 @@ final class IntentStore
         }
 
         return self::rows($query->orderBy('created_at')->orderBy('addon_id')->get());
+    }
+
+    /**
+     * Every intent, open or confirmed, whose state is $desired, by addon id:
+     * the daily status sweep hands every ended addon to the final charger.
+     *
+     * @return list<IntentRow>
+     */
+    public function inState(string $desired): array
+    {
+        if (!in_array($desired, self::DESIRED, true)) {
+            throw new \InvalidArgumentException('not a desired state: ' . json_encode($desired));
+        }
+
+        return self::rows($this->db->table(self::TABLE)->where('desired', $desired)->orderBy('addon_id')->get());
+    }
+
+    /**
+     * Every addon's intent, open or confirmed, by addon id.
+     *
+     * @return list<IntentRow>
+     */
+    public function all(): array
+    {
+        return self::rows($this->db->table(self::TABLE)->orderBy('addon_id')->get());
     }
 
     /**
@@ -389,6 +427,7 @@ final class IntentStore
             'last_error' => null,
             'created_at' => $now,
             'confirmed_at' => null,
+            'alerted_at' => null,
         ];
     }
 
@@ -473,6 +512,7 @@ final class IntentStore
             $lastError,
             $createdAt,
             self::moment($r['confirmed_at'] ?? null, 'confirmed_at', $addonId),
+            self::moment($r['alerted_at'] ?? null, 'alerted_at', $addonId),
         );
     }
 

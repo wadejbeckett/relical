@@ -14,7 +14,9 @@ namespace WHMCS\Module\Server\Relical\Lifecycle;
  * the intents the addon has had: each new intent (a new state, or a state
  * opened again) takes the next one, so an answer to an intent that was
  * since replaced, even by the same state, is told apart from an answer to
- * the intent now open.
+ * the intent now open. $alertedAt is when the administrator was last
+ * mailed that this intent is still not applied (the converger's alert
+ * after one hour and daily); a new intent starts with none.
  */
 final class IntentRow
 {
@@ -29,6 +31,7 @@ final class IntentRow
         public readonly ?string $lastError,
         public readonly \DateTimeImmutable $createdAt,
         public readonly ?\DateTimeImmutable $confirmedAt,
+        public readonly ?\DateTimeImmutable $alertedAt = null,
     ) {
     }
 

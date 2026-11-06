@@ -542,4 +542,40 @@ final class IntentStoreTest extends TestCase
         $this->expectException(\UnexpectedValueException::class);
         $this->store->get(7);
     }
+    // ---- the converger's alert (W12b) ----
+
+    public function testAnAlertIsMarkedOnTheOpenIntentOnly(): void
+    {
+        $sent = $this->open($this->store->follow(7, 'Suspended'));
+        self::assertNull($sent->alertedAt);
+
+        $this->at('2026-11-03 11:05:00');
+        self::assertTrue($this->store->alerted($sent));
+        $row = $this->open(7);
+        self::assertEquals(new \DateTimeImmutable('2026-11-03 11:05:00'), $row->alertedAt);
+        self::assertSame([0, true], [$row->attempts, $row->isOpen()], 'an alert changes nothing else');
+
+        // A new state is a new intent: its own alert, an hour after it.
+        $this->store->follow(7, 'Active');
+        $next = $this->open(7);
+        self::assertNull($next->alertedAt);
+        self::assertFalse($this->store->alerted($sent), 'the replaced freeze');
+        self::assertNull($this->open(7)->alertedAt);
+
+        $this->store->confirm($next);
+        self::assertFalse($this->store->alerted($next), 'a confirmed intent is not alerted');
+    }
+
+    public function testTheIntentsOfOneStateAreListedOpenAndConfirmed(): void
+    {
+        $this->store->follow(7, 'Terminated');
+        $this->store->confirm($this->open(7));
+        $this->store->follow(8, 'Fraud');
+        $this->store->follow(9, 'Active');
+        $this->store->follow(6, null);
+
+        self::assertSame([6, 7, 8], array_map(static fn (IntentRow $r): int => $r->addonId, $this->store->inState(IntentStore::ENDED)));
+        self::assertSame([9], array_map(static fn (IntentRow $r): int => $r->addonId, $this->store->inState(IntentStore::ON)));
+        self::assertSame([6, 7, 8, 9], array_map(static fn (IntentRow $r): int => $r->addonId, $this->store->all()));
+    }
 }
