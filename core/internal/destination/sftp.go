@@ -12,91 +12,16 @@ import (
 // noConfig is what every ssh and sftp argument list starts with.
 const noConfig = "-F /dev/null"
 
-// sshArgOptions are the ssh options that take an argument (OpenSSH's
-// getopt string "1246ab:c:e:fgi:kl:m:no:p:qstvxAB:CD:E:F:GI:J:KL:MNO:P:Q:R:S:TVw:W:XYy");
-// sshFlags are those that take none.
-const (
-	sshArgOptions = "bceilmopBDEFIJLOPQRSwW"
-	sshFlags      = "1246afgknqstvxACGKMNTVXYy"
-)
-
-// sshOptions is what the transport needs from a destination's sftp_args.
-type sshOptions struct {
-	port       string   // the first -p or -o Port
-	identities []string // every -i and -o IdentityFile, in order
-	knownHosts string   // the first -o UserKnownHostsFile
-}
-
-// sftpArgs returns the destination's sftp_args with -F /dev/null first:
-// kept when the arguments already start with it (as -F /dev/null or
-// -F/dev/null), prepended otherwise. Any other -F is refused, because ssh
-// uses the last -F it is given, so a later one would bring a
-// configuration file back. Quotes, backslashes and control characters are
-// refused as well: restic splits sftp.args like a shell would, and the
-// scan here must see the same arguments as ssh.
-func sftpArgs(args string) (string, sshOptions, error) {
-	var opts sshOptions
-	for _, r := range args {
-		if r == '"' || r == '\'' || r == '\\' || (unicode.IsControl(r) && r != ' ') {
-			return "", opts, errors.New("sftp_args must not contain quotes, backslashes or control characters")
-		}
+// sftpArgs returns the destination's sftp_args, read with the config's
+// rules (config.ParseSftpArgs, the same that config.Validate applies),
+// with one -F /dev/null first and every other -F /dev/null left out (ssh
+// keeps the last -F, and every one there names /dev/null).
+func sftpArgs(args string) (string, config.SSHOptions, error) {
+	opts, err := config.ParseSftpArgs(args)
+	if err != nil {
+		return "", opts, err
 	}
-	f := strings.Fields(args)
-	switch {
-	case len(f) >= 2 && f[0] == "-F" && f[1] == "/dev/null":
-		f = f[2:]
-	case len(f) >= 1 && f[0] == "-F/dev/null":
-		f = f[1:]
-	}
-	for i := 0; i < len(f); i++ {
-		a := f[i]
-		if len(a) < 2 || a[0] != '-' {
-			continue // not an option; scanned past, so no -F hides behind it
-		}
-		for j := 1; j < len(a); j++ {
-			c := a[j]
-			if strings.IndexByte(sshFlags, c) >= 0 {
-				continue
-			}
-			if strings.IndexByte(sshArgOptions, c) < 0 {
-				return "", opts, fmt.Errorf("sftp_args: unknown ssh option -%c in %q", c, a)
-			}
-			val := a[j+1:]
-			if val == "" {
-				if i+1 >= len(f) {
-					return "", opts, fmt.Errorf("sftp_args: ssh option -%c needs a value", c)
-				}
-				i++
-				val = f[i]
-			}
-			switch c {
-			case 'F':
-				return "", opts, errors.New("sftp_args may name a configuration file only as a leading -F /dev/null (ssh would read another one instead)")
-			case 'p':
-				if opts.port == "" {
-					opts.port = val
-				}
-			case 'i':
-				opts.identities = append(opts.identities, val)
-			case 'o':
-				k, v, _ := strings.Cut(val, "=")
-				switch strings.ToLower(k) {
-				case "port":
-					if opts.port == "" {
-						opts.port = v
-					}
-				case "identityfile":
-					opts.identities = append(opts.identities, v)
-				case "userknownhostsfile":
-					if opts.knownHosts == "" {
-						opts.knownHosts = v
-					}
-				}
-			}
-			break // the rest of a was this option's value
-		}
-	}
-	return strings.Join(append([]string{noConfig}, f...), " "), opts, nil
+	return strings.Join(append([]string{noConfig}, opts.Args...), " "), opts, nil
 }
 
 // sftpAddress is an sftp: repository string taken apart.
@@ -204,8 +129,8 @@ func buildSFTP(t *Target, dest config.Destination, dir string) error {
 
 	port := base.port
 	if port == "" {
-		port = opts.port
-	} else if opts.port != "" {
+		port = opts.Port
+	} else if opts.Port != "" {
 		return errors.New("the repository URL has a port, so sftp_args must not set one")
 	}
 	if port == "" {
@@ -215,17 +140,17 @@ func buildSFTP(t *Target, dest config.Destination, dir string) error {
 	case !validPort(port):
 		t.Transport = noTransport("sftp_args port %q must be 1-65535", port)
 		return nil
-	case len(opts.identities) == 0:
+	case len(opts.Identities) == 0:
 		t.Transport = noTransport("sftp_args name no identity file (-i), so a batch could only use ssh's default keys")
 		return nil
-	case opts.knownHosts == "":
+	case opts.KnownHosts == "":
 		t.Transport = noTransport("sftp_args name no known hosts file (-o UserKnownHostsFile=...)")
 		return nil
 	case !plainPath(base.path):
 		t.Transport = noTransport("the base path %q must be made of plain components (letters, digits, ., _ and -, not starting with -)", base.path)
 		return nil
 	}
-	for _, f := range append([]string{opts.knownHosts}, opts.identities...) {
+	for _, f := range append([]string{opts.KnownHosts}, opts.Identities...) {
 		if !config.CleanAbs(f) {
 			t.Transport = noTransport("the ssh file %q must be a clean absolute path", f)
 			return nil
@@ -233,12 +158,12 @@ func buildSFTP(t *Target, dest config.Destination, dir string) error {
 	}
 
 	a := []string{"-F", "/dev/null", "-b", "-", "-P", port}
-	for _, id := range opts.identities {
+	for _, id := range opts.Identities {
 		a = append(a, "-i", id)
 	}
 	a = append(a,
 		"-o", "IdentitiesOnly=yes",
-		"-o", "UserKnownHostsFile="+opts.knownHosts,
+		"-o", "UserKnownHostsFile="+opts.KnownHosts,
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=30",

@@ -44,6 +44,13 @@ func Build(dest config.Destination, role Role, name string) (Target, error) {
 		if strings.Count(a, "{archive}") != 1 || !strings.HasSuffix(a, archiveSuffix) {
 			return Target{}, fmt.Errorf("archive_repository %q must end in %s and contain {archive} once", a, archiveSuffix)
 		}
+		if schemeOf(a) != schemeOf(dest.Repository) {
+			// The transport, and the checks on what reaches a command line,
+			// follow the repository's scheme; an archive_repository of
+			// another one (an sftp: one beside a local repository) would
+			// pass through unchecked and without -F /dev/null.
+			return Target{}, fmt.Errorf("archive_repository %q must have the same scheme as repository %q", a, dest.Repository)
+		}
 		base = strings.TrimSuffix(a, archiveSuffix)
 	}
 
@@ -116,6 +123,21 @@ func kindOf(repo string) string {
 		return TransportLocal
 	}
 	return ""
+}
+
+// schemeOf returns a repository string's scheme as config.Validate reads
+// it: TransportSFTP, TransportLocal (for a path, absolute or relative,
+// with or without local:) or the text before the first colon (rest, s3
+// and so on).
+func schemeOf(repo string) string {
+	if k := kindOf(repo); k != "" {
+		return k
+	}
+	s, _, ok := strings.Cut(repo, ":")
+	if !ok || strings.Contains(s, "/") {
+		return TransportLocal
+	}
+	return s
 }
 
 // noTransport records why t's transport cannot be used.

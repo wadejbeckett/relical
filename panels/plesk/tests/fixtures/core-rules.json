@@ -62,5 +62,47 @@
         "mail_domains": ["example.test", "shop.example.test"],
         "accept": ["example.test", "shop.example.test"],
         "refuse": ["other.test", "www.example.test", "Example.test", "example.test."]
+    },
+    "sftp_args": {
+        "about": "A destination's sftp_args (core config.ParseSftpArgs, applied by config.Validate and destination.Build alike). Only options: the letters -4 -6 -C -q -v, and with a value -p, -i, -c, -m, -o Key=Value with an allowed key, and -F only as -F /dev/null wherever it stands; no quote, backslash, bare word or control character other than a tab. Options that could take restic to another server, account or host key than Relical's plain-file transport, or run a program, are refused. The extension renders sftp_args itself (ConfigWriter::sftpArgs), and its rendering for port 23 must be in accept; the 0.2.x rendering stays in accept so an upgraded config keeps loading.",
+        "accept": [
+            "-F /dev/null -p 23 -i /etc/relical/ssh/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/relical/ssh/known_hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes",
+            "-p 23 -i /etc/relical/ssh/id_ed25519 -o UserKnownHostsFile=/etc/relical/ssh/known_hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes",
+            "",
+            "-p 23 -F /dev/null",
+            "-F/dev/null -p23 -i/k -oUserKnownHostsFile=/kh",
+            "-p 23\t-i /k",
+            "-4 -C -qv -o Ciphers=aes128-ctr,aes256-ctr -c aes256-ctr -m hmac-sha2-256"
+        ],
+        "refuse": [
+            "-o ProxyCommand=nc",
+            "-o HostName=other.example.test",
+            "-o ProxyJump=jump.example.test",
+            "-J jump.example.test",
+            "-W other.example.test:22",
+            "-o HostKeyAlias=other.example.test",
+            "-o User=other",
+            "-l other",
+            "-S /tmp/c",
+            "-o ControlPath=/tmp/c",
+            "-o KnownHostsCommand=/bin/true",
+            "-o LocalCommand=id",
+            "-I /lib/x.so",
+            "-A",
+            "-G",
+            "-Z",
+            "-qZ",
+            "-o Port",
+            "-F /root/.ssh/config",
+            "-F /dev/null -F /root/.ssh/config",
+            "-qF /dev/null",
+            "-F",
+            "x",
+            "-p 23 x",
+            "-o 'Port=23'",
+            "-o \"Port=23\"",
+            "-i /k\\ x",
+            "-p 23\n-i /k"
+        ]
     }
 }

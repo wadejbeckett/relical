@@ -268,7 +268,6 @@ func TestBuildEmptySftpArgsGainNoConfig(t *testing.T) {
 func TestBuildRefusesAnotherConfigFile(t *testing.T) {
 	for _, args := range []string{
 		"-F /root/.ssh/config",
-		"-p 23 -F /dev/null",
 		"-F /dev/null -p 23 -F /root/.ssh/config",
 		"-F /dev/null -F/root/.ssh/config",
 		"-qF /root/.ssh/config",
@@ -295,7 +294,7 @@ func TestBuildRefusesAnotherConfigFile(t *testing.T) {
 	}
 	// An option argument that happens to contain F is not an -F.
 	d := storageBox
-	d.SftpArgs = "-i /etc/relical/ssh/F -o UserKnownHostsFile=/etc/relical/ssh/known_hosts -l F"
+	d.SftpArgs = "-i /etc/relical/ssh/F -o UserKnownHostsFile=/etc/relical/ssh/known_hosts -c F"
 	if _, err := Build(d, RoleBackup, "example.test"); err != nil {
 		t.Errorf("an F inside an option argument: %v", err)
 	}
@@ -537,5 +536,201 @@ func TestTransportPath(t *testing.T) {
 	}
 	if none.Ready() == nil {
 		t.Error("the zero Transport is ready")
+	}
+}
+
+// A -F /dev/null that is not first (config.Validate accepts it) is moved
+// first rather than refused, and a tab separates arguments for restic as
+// it does here, so both load and build alike.
+func TestBuildAcceptsWhatValidateAccepts(t *testing.T) {
+	for args, want := range map[string]string{
+		"-p 23 -F /dev/null":              "-F /dev/null -p 23",
+		"-p 23 -F/dev/null -q":            "-F /dev/null -p 23 -q",
+		"-F /dev/null -p 23 -F /dev/null": "-F /dev/null -p 23",
+		"-p 23\t-i /k":                    "-F /dev/null -p 23 -i /k",
+	} {
+		d := storageBox
+		d.SftpArgs = args
+		got, err := Build(d, RoleBackup, "example.test")
+		if err != nil {
+			t.Errorf("%q: %v", args, err)
+			continue
+		}
+		if got.SftpArgs != want {
+			t.Errorf("%q: SftpArgs = %q, want %q", args, got.SftpArgs, want)
+		}
+	}
+}
+
+// sftp_args options that would make restic reach another server, account
+// or host key than the plain-file transport (which is built from the
+// port, identities and known hosts only), or run a program.
+func TestBuildRefusesRedirectingSSHOptions(t *testing.T) {
+	const ok = " -i /etc/relical/ssh/id_ed25519 -o UserKnownHostsFile=/etc/relical/ssh/known_hosts"
+	for _, opt := range []string{
+		"-o ProxyCommand=nc", "-oProxyCommand=nc", "-o HostName=other.example.test", "-o hostname=other.example.test",
+		"-o ProxyJump=jump.example.test", "-J jump.example.test", "-Jjump.example.test", "-W other.example.test:22",
+		"-o HostKeyAlias=other.example.test", "-o User=other", "-l other", "-lother",
+		"-o ControlPath=/tmp/c", "-o ControlMaster=auto", "-S /tmp/c", "-o KnownHostsCommand=/bin/true",
+		"-o GlobalKnownHostsFile=/kh", "-o LocalCommand=id", "-o PermitLocalCommand=yes",
+		"-o PKCS11Provider=/lib/x.so", "-I /lib/x.so", "-A", "-L 1:h:2", "-R 1:h:2", "-D 1080", "-G",
+		"-o CanonicalizeHostname=yes", "-o Include=/etc/x", "-o Match=all",
+	} {
+		for _, args := range []string{opt + ok, "-F /dev/null -p 23" + ok + " " + opt} {
+			d := storageBox
+			d.SftpArgs = args
+			for _, rn := range []struct {
+				role Role
+				name string
+			}{{RoleBackup, "example.test"}, {RoleArchive, aid}, {RoleEscrow, "host.example.test"}} {
+				if got, err := Build(d, rn.role, rn.name); err == nil {
+					t.Errorf("%q (%s): Build accepted it, transport %q", args, rn.role, got.Transport.Args)
+				}
+			}
+		}
+	}
+}
+
+// ssh takes the first -p or -o Port and the first UserKnownHostsFile; the
+// transport must use the same ones as restic.
+func TestBuildTakesTheFirstPortAndKnownHosts(t *testing.T) {
+	d := storageBox
+	d.SftpArgs = "-p 23 -o Port=24 -i /k -o UserKnownHostsFile=/kh1 -o UserKnownHostsFile=/kh2 -p 25"
+	got, err := Build(d, RoleArchive, aid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := strings.Join(got.Transport.Args, " ")
+	if !strings.Contains(a, "-P 23 ") || !strings.Contains(a, "UserKnownHostsFile=/kh1 ") || strings.Contains(a, "/kh2") {
+		t.Errorf("Transport.Args = %q, want -P 23 and UserKnownHostsFile=/kh1 only", got.Transport.Args)
+	}
+	d.SftpArgs = "-o Port=24 -p 23 -i /k -o UserKnownHostsFile=/kh"
+	if got, err = Build(d, RoleArchive, aid); err != nil {
+		t.Fatal(err)
+	}
+	if a := strings.Join(got.Transport.Args, " "); !strings.Contains(a, "-P 24 ") {
+		t.Errorf("Transport.Args = %q, want -P 24", got.Transport.Args)
+	}
+}
+
+func TestBuildRefusesUnknownSSHOptions(t *testing.T) {
+	for _, args := range []string{"-Z", "-qZ", "-p 23 -Z", "-i /k -o UserKnownHostsFile=/kh -%"} {
+		d := storageBox
+		d.SftpArgs = args
+		if _, err := Build(d, RoleBackup, "example.test"); err == nil {
+			t.Errorf("%q accepted", args)
+		}
+	}
+}
+
+// An identity or known hosts file that is not a clean absolute path
+// leaves the transport not ready (an sftp batch would resolve it against
+// the working directory).
+func TestBuildTransportNeedsCleanAbsoluteSSHFiles(t *testing.T) {
+	for _, args := range []string{
+		"-i relative/key -o UserKnownHostsFile=/etc/relical/ssh/known_hosts",
+		"-i /etc/relical/ssh/id_ed25519 -i ../key -o UserKnownHostsFile=/etc/relical/ssh/known_hosts",
+		"-i /etc/relical/ssh/id_ed25519 -o UserKnownHostsFile=../kh",
+		"-i /etc/relical/ssh/../id_ed25519 -o UserKnownHostsFile=/etc/relical/ssh/known_hosts",
+		"-i ~/.ssh/id_ed25519 -o UserKnownHostsFile=/etc/relical/ssh/known_hosts",
+	} {
+		d := storageBox
+		d.SftpArgs = args
+		got, err := Build(d, RoleArchive, aid)
+		if err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+		if err := got.Transport.Ready(); err == nil || !strings.Contains(err.Error(), "clean absolute path") {
+			t.Errorf("%q: Transport.Ready() = %v, want a clean absolute path asked for", args, err)
+		}
+		if got.Transport.Args != nil {
+			t.Errorf("%q: an unusable transport has Args %q", args, got.Transport.Args)
+		}
+	}
+}
+
+// The base, which escrow and purge write below, must be on the account
+// restic reaches through the repository.
+func TestBuildRefusesAnArchiveRepositoryOnAnotherAccount(t *testing.T) {
+	for _, c := range []struct{ repo, archive string }{
+		{"sftp:backup@box.example.test:relical/{subscription}", "sftp:other@box.example.test:relical/_archive/{archive}"},
+		{"sftp:backup@box.example.test:relical/{subscription}", "sftp:box.example.test:relical/_archive/{archive}"},
+		{"sftp:backup@box.example.test:relical/{subscription}", "sftp:backup@other.example.test:relical/_archive/{archive}"},
+		{"sftp://backup@box.example.test:2222/relical/{subscription}", "sftp://backup@box.example.test:2223/relical/_archive/{archive}"},
+		{"sftp://backup@box.example.test:2222/relical/{subscription}", "sftp://backup@box.example.test/relical/_archive/{archive}"},
+	} {
+		d := storageBox
+		d.Repository, d.ArchiveRepository = c.repo, c.archive
+		d.SftpArgs = "-i /k -o UserKnownHostsFile=/kh"
+		for _, rn := range []struct {
+			role Role
+			name string
+		}{{RoleBackup, "example.test"}, {RoleArchive, aid}, {RoleEscrow, "host.example.test"}} {
+			if _, err := Build(d, rn.role, rn.name); err == nil {
+				t.Errorf("repository %q, archive_repository %q (%s): accepted", c.repo, c.archive, rn.role)
+			}
+		}
+	}
+	// The short and the URL form of one account are the same server.
+	d := storageBox
+	d.Repository = "sftp:backup@box.example.test:relical/{subscription}"
+	d.ArchiveRepository = "sftp://backup@box.example.test/relical/_archive/{archive}"
+	d.SftpArgs = "-i /k -o UserKnownHostsFile=/kh"
+	if _, err := Build(d, RoleArchive, aid); err != nil {
+		t.Errorf("short and URL form of one account: %v", err)
+	}
+}
+
+// The transport kind comes from the repository, so an archive_repository
+// of another scheme would reach a command line unchecked.
+func TestBuildRefusesMixedSchemes(t *testing.T) {
+	for _, c := range []struct{ repo, archive string }{
+		{"/srv/a/{subscription}", "sftp:-oProxyCommand=id:relical/_archive/{archive}"},
+		{"/srv/a/{subscription}", "sftp:backup@box.example.test:relical/_archive/{archive}"},
+		{"local:/srv/a/{subscription}", "sftp://backup@box.example.test/relical/_archive/{archive}"},
+		{"rest:https://cloud.example.test/h/{subscription}", "sftp:-oProxyCommand=id:relical/_archive/{archive}"},
+		{"rest:https://cloud.example.test/h/{subscription}", "/srv/a/_archive/{archive}"},
+		{"rest:https://cloud.example.test/h/{subscription}", "s3:s3.example.test/b/_archive/{archive}"},
+		{"sftp:backup@box.example.test:relical/{subscription}", "/srv/a/_archive/{archive}"},
+		{"sftp:backup@box.example.test:relical/{subscription}", "rest:https://cloud.example.test/h/_archive/{archive}"},
+	} {
+		d := config.Destination{Repository: c.repo, ArchiveRepository: c.archive}
+		for _, rn := range []struct {
+			role Role
+			name string
+		}{{RoleBackup, "example.test"}, {RoleArchive, aid}, {RoleEscrow, "host.example.test"}} {
+			if got, err := Build(d, rn.role, rn.name); err == nil {
+				t.Errorf("repository %q, archive_repository %q (%s): accepted as %q with sftp args %q", c.repo, c.archive, rn.role, got.Repository, got.SftpArgs)
+			}
+		}
+	}
+	// Local paths with and without local: are one scheme.
+	d := config.Destination{Repository: "/srv/a/{subscription}", ArchiveRepository: "local:/srv/a/_archive/{archive}"}
+	if _, err := Build(d, RoleArchive, aid); err != nil {
+		t.Errorf("a path and a local: path: %v", err)
+	}
+}
+
+// Whatever the destination, an sftp: repository Build returns comes with
+// sftp args that start with -F /dev/null.
+func TestEverySftpRepositoryHasNoConfigArgs(t *testing.T) {
+	repos := []string{"/srv/a/{subscription}", "local:/srv/a/{subscription}", "rest:https://cloud.example.test/h/{subscription}", storageBox.Repository}
+	archives := []string{"", "/srv/a/_archive/{archive}", "sftp:-oProxyCommand=id:relical/_archive/{archive}", "rest:https://cloud.example.test/h/_archive/{archive}", storageBox.ArchiveRepository}
+	for _, r := range repos {
+		for _, a := range archives {
+			d := config.Destination{Repository: r, ArchiveRepository: a}
+			for _, rn := range []struct {
+				role Role
+				name string
+			}{{RoleBackup, "example.test"}, {RoleArchive, aid}} {
+				got, err := Build(d, rn.role, rn.name)
+				if err != nil {
+					continue
+				}
+				if strings.HasPrefix(got.Repository, "sftp:") && !strings.HasPrefix(got.SftpArgs, "-F /dev/null") {
+					t.Errorf("repository %q, archive_repository %q (%s): %q with sftp args %q", r, a, rn.role, got.Repository, got.SftpArgs)
+				}
+			}
+		}
 	}
 }

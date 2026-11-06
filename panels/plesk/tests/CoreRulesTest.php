@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Noiz\Relical\Tests;
 
+use Noiz\Relical\ConfigWriter;
 use Noiz\Relical\CoreRules;
 use PHPUnit\Framework\TestCase;
 
@@ -89,5 +90,15 @@ final class CoreRulesTest extends TestCase
             }
             self::assertSame(1, preg_match($coreRe, $user), $user);
         }
+    }
+
+    /**
+     * The sftp_args the extension renders are among those the core's
+     * config.Validate and destination.Build accept (the core reads the
+     * same fixture section in TestSharedSftpArgs).
+     */
+    public function testRenderedSftpArgsAreAcceptedByTheCore(): void
+    {
+        self::assertContains(ConfigWriter::sftpArgs(23), self::fixture()['sftp_args']['accept']);
     }
 }
