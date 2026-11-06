@@ -1,0 +1,18 @@
+{
+    "schema": "1.0",
+    "type": "whmcs-servers",
+    "name": "relical",
+    "version": "0.1.0",
+    "license": "GPL-3.0-or-later",
+    "category": "provisioning",
+    "description": {
+        "name": "Relical for WHMCS",
+        "tagline": "Sell and bill Email Archiving for Plesk as a product addon.",
+        "long": "Relical for WHMCS sells Email Archiving as a product addon on hosting services whose subscriptions live on a Plesk server running Relical for Plesk. Each addon archives one mail domain; WHMCS bills the addon's price, and the module adds the storage the archive uses to the client's invoices. Suspension, unsuspension and termination of the addon freeze, resume and end archiving in Plesk."
+    },
+    "authors": [
+        {
+            "name": "Noiz"
+        }
+    ]
+}

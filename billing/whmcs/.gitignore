@@ -1,0 +1,6 @@
+# Composer (development tooling only; the shipped modules need none of it)
+/vendor/
+
+# PHPUnit and PHPStan caches
+/.phpunit.cache/
+.phpunit.result.cache

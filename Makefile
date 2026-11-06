@@ -1,7 +1,7 @@
 VERSION ?= 0.2.1
 RELICAL_RESTIC ?= $(CURDIR)/.tools/restic
 RELICAL_REST_SERVER ?= $(CURDIR)/.tools/rest-server
-.PHONY: tools test contract integration e2e build plesk-ext
+.PHONY: tools test contract integration e2e build plesk-ext whmcs-test
 
 # The core's dependencies are vendored (core/vendor/): every go command
 # below passes -mod=vendor, so it reads them from the tree and needs neither
@@ -39,3 +39,14 @@ build:
 # (BUILD_REF, default HEAD), never from the working tree: commit first.
 plesk-ext:
 	build/build-panel.sh plesk $(VERSION)
+
+# Relical for WHMCS (billing/whmcs/): composer installs its development tools
+# from composer.lock (fetching them once; the shipped modules need none),
+# then both PHPUnit suites and PHPStan at level 6. `make test` stays Go only.
+WHMCS_DIR := billing/whmcs
+
+whmcs-test:
+	cd $(WHMCS_DIR) && composer install --no-interaction --no-progress --quiet
+	cd $(WHMCS_DIR) && vendor/bin/phpunit --testsuite unit
+	cd $(WHMCS_DIR) && vendor/bin/phpunit --testsuite module
+	cd $(WHMCS_DIR) && vendor/bin/phpstan analyse --no-progress --memory-limit=1G
