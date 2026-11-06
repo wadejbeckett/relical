@@ -342,8 +342,9 @@ final class Command
                 self::settingsArgs($args);
                 return $args;
             case 'archive-job.php':
-                // Identifiers only, by their ASCII patterns: the script takes
-                // no free text and never decodes RootArgs.
+                // Identifiers by their ASCII patterns, and an
+                // acknowledgement's reason as one ASCII JSON string: the
+                // script never decodes RootArgs.
                 ArchiveJob::parseArgs($args);
                 return $args;
             case 'archive-read.php':
