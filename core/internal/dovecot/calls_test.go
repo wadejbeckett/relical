@@ -72,6 +72,7 @@ func TestStatusRefusesWhatItCannotRead(t *testing.T) {
 	for name, out := range map[string]string{
 		"no header":         "INBOX messages=1\n",
 		"column missing":    "mailbox\tguid\nINBOX\t70ec6d1c11aced6a721000006811dde9\n",
+		"no mailbox column": "messages\tguid\n5\t70ec6d1c11aced6a721000006811dde9\n",
 		"short line":        "mailbox\tmessages\nINBOX\t5\nINBOX.Sent\n",
 		"long line":         "mailbox\tmessages\nINBOX\t5\tx\n",
 		"not a number":      "mailbox\tmessages\nINBOX\t-5\n",

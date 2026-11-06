@@ -38,17 +38,25 @@ func (c *Client) QuotaGet(ctx context.Context, login string) ([]Quota, error) {
 	var out []Quota
 	_, err := c.run(ctx, []string{"-f", "tab", "quota", "get", "-u", login}, func(r io.Reader) error {
 		return readTab(r, []string{quotaRootCol, quotaTypeCol, quotaValueCol, quotaLimitCol}, func(rw row) error {
-			q := Quota{Root: rw.get(quotaRootCol), Type: rw.get(quotaTypeCol)}
+			var cols [4]string
+			for i, name := range []string{quotaRootCol, quotaTypeCol, quotaValueCol, quotaLimitCol} {
+				v, err := rw.get(name)
+				if err != nil {
+					return err
+				}
+				cols[i] = v
+			}
+			q := Quota{Root: cols[0], Type: cols[1]}
 			if q.Type == "" {
 				return errors.New("the answer has a quota row without a type")
 			}
-			v, err := number("the quota value", rw.get(quotaValueCol), 63)
+			v, err := number("the quota value", cols[2], 63)
 			if err != nil {
 				return err
 			}
 			q.Value = int64(v)
 			q.Limit = -1
-			if l := rw.get(quotaLimitCol); l != "-" {
+			if l := cols[3]; l != "-" {
 				n, err := number("the quota limit", l, 63)
 				if err != nil {
 					return err

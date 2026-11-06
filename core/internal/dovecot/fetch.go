@@ -96,8 +96,10 @@ func (c *Client) Fetch(ctx context.Context, login, folderGUID string, fields []s
 func messageOf(rw row, fields []string) (Message, error) {
 	var m Message
 	for _, name := range fields {
-		v := rw.get(name)
-		var err error
+		v, err := rw.get(name)
+		if err != nil {
+			return m, err
+		}
 		var n uint64
 		switch name {
 		case "uid":

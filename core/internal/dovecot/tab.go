@@ -36,7 +36,15 @@ type row struct {
 	cols []string
 }
 
-func (r row) get(name string) string { return r.cols[r.col[name]] }
+// get is the value of the column the header names name. A name the
+// header lacks is an error, never another column's value.
+func (r row) get(name string) (string, error) {
+	i, ok := r.col[name]
+	if !ok {
+		return "", fmt.Errorf("the answer has no column %q", name)
+	}
+	return r.cols[i], nil
+}
 
 // readTab reads a "-f tab" answer from r as it arrives: a header line
 // naming the columns, then one line per row with exactly as many

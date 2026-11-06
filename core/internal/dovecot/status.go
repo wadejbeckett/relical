@@ -78,13 +78,19 @@ func (c *Client) Status(ctx context.Context, login string, fields []string, mask
 }
 
 func folderOf(rw row, fields []string) (Folder, error) {
-	f := Folder{Name: rw.get("mailbox")}
+	name, err := rw.get("mailbox")
+	if err != nil {
+		return Folder{}, err
+	}
+	f := Folder{Name: name}
 	if f.Name == "" {
 		return f, errors.New("the answer has a folder without a name")
 	}
 	for _, name := range fields {
-		v := rw.get(name)
-		var err error
+		v, err := rw.get(name)
+		if err != nil {
+			return f, err
+		}
 		var n uint64
 		switch name {
 		case "guid":
