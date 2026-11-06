@@ -426,24 +426,45 @@ head: first on the package built from `edc32cb` and again, with the two
 checks above, on the package built from `820ea74`. That branch had been
 cut from `963de55`, so neither run had the first fix's review changes.
 
+### Fixes from the final review
+
+- [x] With scope plan-items, a hosted webspace whose plan does not cover
+      website files (no Relical item, or `relical-mail` only) is no failure
+      when Plesk cannot report its system user or home: `PleskSource`
+      keeps the reason as `web_error`, and `Inventory::build()` makes it a
+      failure only when the subscription's coverage includes `files`.
+      Plesk cannot be made to throw from `getHomePath()` for a hosted
+      webspace here, so this is tested in PHPUnit only
+      (`PleskSourceTest::testWebsiteFilesNotInThePlanAreNoFailureWhenPleskCannotReportThem`).
+      **Result (2026-11-06):** Confirmed: the test failed before the change (an invalid `skipped` entry for `example.test` and for a webspace without Relical items) and passes after it; with scope all the failure is unchanged.
+- [x] The core's failed result for an invalid skipped entry ends with
+      "; the rest of the subscription is in this run" when the subscription
+      is still in the inventory, and with "; left out of this run" when it
+      is not (`TestInvalidResultsSayWhetherTheSubscriptionIsInTheRun`).
+      **Result (2026-11-06):** Confirmed: the test failed before the change and passes after it.
+
 ### Docker Plesk run of both fixes (final)
 
-`run.sh` passed end to end on branch `release/0.2.1` at `35c8bd9`
-("run.sh step 9: the earlier files snapshot is the newest one, which
-retention keeps"), the first run with both fixes and the first at the
-first fix's final code, and again on the package built from `94006c8`,
-which changes only comments in `PleskSource` and its test and this plan
-(the package's binaries are the same), against `plesk/plesk:latest` (Plesk Obsidian
-18.0.81.4, Dovecot 2.4.5). Commands, in order:
+Earlier runs on `release/0.2.1`: the first combined run stopped in step 9
+(see below); with that fixed, `run.sh` passed at the commit that is now
+`c904867` and again on the package built from `f15cbe0`. Those runs were
+made before the branch's history was reworded to leave out the production
+server's versions, which changed every commit id after `main` but no code.
+
+The final run was on the package built from `d2e7047` ("CHANGELOG and
+README: website files outside the plan, and the failure for part of a
+subscription"), the code head with both review fixes above, against
+`plesk/plesk:latest` (Plesk Obsidian 18.0.81.4, Dovecot 2.4.5). Commands,
+in order:
 
     make plesk-ext
     panels/plesk/tests/docker/run.sh
 
-It exited 0 and printed `PASS` (67 lines of output) both times after all ten steps:
-every check of both fixes above passed, step 9 at the first fix's final
-code (mail and `example_wp` backed up without web hosting, the earlier
-files snapshot listed from its own path, files and database restores
-refused with "nowhere to restore to").
+It exited 0 and printed `PASS` (67 lines of output) after all ten steps:
+every check of both fixes above passed, step 9 included (mail and
+`example_wp` backed up without web hosting, the earlier files snapshot
+listed from its own path, files and database restores refused with
+"nowhere to restore to").
 
 - [x] Found on the way: the first attempt stopped in step 9 with
       "the earlier files snapshot cannot be listed without web hosting:
@@ -461,10 +482,10 @@ refused with "nowhere to restore to").
 The same head passed the other suites:
 
 - `gofmt -l core`: 0 files to format
-- `make test` (`go vet` and `go test`): 240 top-level tests pass, 0 fail
-- `make integration` (and `go vet -tags integration`): 254 top-level tests pass, 0 fail, 0 skipped
+- `make test` (`go vet` and `go test`): 241 top-level tests pass, 0 fail
+- `make integration` (and `go vet -tags integration`): 255 top-level tests pass, 0 fail, 0 skipped
 - `make e2e` (`--network host`): E2E PASS
-- PHPUnit (`vendor/bin/phpunit`): OK (783 tests, 2005 assertions)
+- PHPUnit (`vendor/bin/phpunit`): OK (785 tests, 2017 assertions)
 - `php -l`: 100 of 100 files OK
 - `bash -n`: 5 of 5 scripts OK; `sh -n sbin/relical-root`: OK
 
