@@ -56,6 +56,9 @@ func TestTransitionsTable(t *testing.T) {
 		{name: "held off under another account becomes owner-changed", state: StateHeld, reason: HeldOff,
 			inv:       invJSON([]map[string]any{sub("40", "other.example.test", "9", "cust9", dom("17", guidA, "example.test"))}),
 			wantState: StateHeld, wantReason: HeldOwnerChanged, transition: true},
+		{name: "retired is not changed by another account", state: StateHeld, reason: HeldRetired,
+			inv:       invJSON([]map[string]any{sub("40", "other.example.test", "9", "cust9", dom("17", guidA, "example.test"))}),
+			wantState: StateHeld, wantReason: HeldRetired, note: "held: " + HeldRetired},
 		{name: "purged stays purged", state: StatePurged, inv: listedA(StateActive), wantState: StatePurged},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -303,6 +306,124 @@ func TestUnknownStateNeverHolds(t *testing.T) {
 				t.Errorf("ledger %+v", s)
 			}
 		})
+	}
+}
+
+// An invalid archive object of the archive's own subscription that does
+// not give a readable, valid GUID for every domain says nothing about
+// which domains are archived: no hold starts from it (contract 4.2), it
+// blocks every hold of the run, and inventory-last.json records it as
+// incomplete. Each is evaluated three times, hours apart.
+func TestAnUnreadableArchiveObjectNeverHolds(t *testing.T) {
+	other := sub("23", "shop.example.test", "5", "cust1", dom("23", guidB, "shop.example.test"))
+	mk := func(f func(s map[string]any)) string {
+		s := sub("17", "example.test", "5", "cust1", dom("17", guidA, "example.test"))
+		f(s)
+		return invJSON([]map[string]any{s, other})
+	}
+	domain := func(s map[string]any) map[string]any {
+		return s["archive"].(map[string]any)["domains"].([]map[string]any)[0]
+	}
+	for _, c := range []struct{ name, inv string }{
+		{"domains an object", mk(func(s map[string]any) { s["archive"].(map[string]any)["domains"] = map[string]any{} })},
+		{"guid a number", mk(func(s map[string]any) { domain(s)["guid"] = 5 })},
+		{"archive not an object", mk(func(s map[string]any) { s["archive"] = "x" })},
+		{"guid in upper case", mk(func(s map[string]any) { domain(s)["guid"] = strings.ToUpper(guidA) })},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := testPaths(t)
+			place(t, p, placed{aid: aid1, guid: guidA})
+			var ev Evaluation
+			for i := 0; i < 3; i++ {
+				ev = evaluateAny(t, p, c.inv, t0.Add(time.Duration(i)*2*time.Hour))
+				if ev.HoldsBlocked == "" || !strings.Contains(ev.HoldsBlocked, "example.test") {
+					t.Errorf("run %d: holds blocked %q", i, ev.HoldsBlocked)
+				}
+				if l := readLast(p); l == nil || l.Complete {
+					t.Errorf("run %d: inventory-last %+v", i, l)
+				}
+			}
+			o := outcome(t, ev, aid1)
+			m := meta(t, p, aid1)
+			if m.State != StateActive || m.AbsentCount != 0 || o.Changed || !o.Failed || !strings.HasPrefix(o.Note, "state unknown") {
+				t.Fatalf("%+v %+v", m, o)
+			}
+			if s := events(t, p, EventState); len(s) != 0 {
+				t.Errorf("ledger %+v", s)
+			}
+			// The other subscription's archive is still evaluated.
+			if ev.Outcomes[0].AID != aid1 || len(ev.Outcomes) != 1 {
+				t.Errorf("%+v", ev.Outcomes)
+			}
+		})
+	}
+}
+
+// The previous inventory must have been read in full: an archive that
+// was busy during an inventory that blocked every hold is not held by the
+// next absent one.
+func TestABusyArchiveDuringABlockedInventoryIsNotHeld(t *testing.T) {
+	p := testPaths(t)
+	place(t, p, placed{aid: aid1, guid: guidA})
+	evaluate(t, p, withoutA(), t0)
+	l, err := LockRun(p, aid1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := invJSON([]map[string]any{sub("17", "example.test", "5", "cust1")},
+		map[string]any{"name": "lost.example.test", "reason": "unreadable", "invalid": true})
+	if o := outcome(t, evaluate(t, p, blocked, t0.Add(time.Hour)), aid1); !o.Busy {
+		t.Fatalf("%+v", o)
+	}
+	l.Release()
+	evaluate(t, p, withoutA(), t0.Add(2*time.Hour))
+	if m := meta(t, p, aid1); m.State != StateActive || m.AbsentCount != 1 || m.AbsentFirst != t0.Add(2*time.Hour).Unix() {
+		t.Fatalf("held across a blocked inventory: %+v", m)
+	}
+}
+
+// An unknown state resets the archive's own absence count, whatever the
+// previous inventory recorded: here inventory-last.json says, after the
+// unknown run, that a complete inventory missed the binding, and still
+// the next absence starts a new count.
+func TestAnUnknownStateResetsTheAbsenceCount(t *testing.T) {
+	p := testPaths(t)
+	place(t, p, placed{aid: aid1, guid: guidA})
+	evaluate(t, p, withoutA(), t0)
+	unknown := invJSON([]map[string]any{sub("17", "example.test", "5", "cust1")},
+		map[string]any{"name": "example.test", "reason": "Plesk could not report it", "invalid": true, "id": "17", "guids": []string{guidA}})
+	o := outcome(t, evaluate(t, p, unknown, t0.Add(time.Hour)), aid1)
+	if m := meta(t, p, aid1); m.AbsentCount != 0 || m.AbsentFirst != 0 || !o.Changed || !o.Failed {
+		t.Fatalf("the unknown run kept the count: %+v %+v", m, o)
+	}
+	l := lastInventory{Format: lastFormat, Version: 1, Loaded: stamp(t0.Add(time.Hour)), Complete: true,
+		Listed: []string{}, Unknown: []string{}, UnknownSubscriptions: []string{}}
+	if err := writeLast(p, l); err != nil {
+		t.Fatal(err)
+	}
+	evaluate(t, p, withoutA(), t0.Add(2*time.Hour))
+	if m := meta(t, p, aid1); m.State != StateActive || m.AbsentCount != 1 || m.AbsentFirst != t0.Add(2*time.Hour).Unix() {
+		t.Fatalf("%+v", m)
+	}
+}
+
+// Ruling 1 for absence: an invalid entry for a listed subscription's
+// website files (by id, without GUIDs) leaves that subscription's archive
+// object to say which of its domains are archived, so an archive of the
+// subscription that the object no longer lists is absent and is held in
+// time.
+func TestAnInvalidEntryForWebsiteFilesDoesNotStopTheAbsence(t *testing.T) {
+	p := testPaths(t)
+	place(t, p, placed{aid: aid1, guid: guidA})
+	inv := invJSON([]map[string]any{sub("17", "example.test", "5", "cust1", dom("23", guidB, "shop.example.test"))},
+		map[string]any{"name": "example.test", "reason": "website files unreadable", "invalid": true, "id": "17"})
+	ev := evaluate(t, p, inv, t0)
+	if o := outcome(t, ev, aid1); o.Failed || ev.HoldsBlocked != "" || o.To != StateActive {
+		t.Fatalf("%+v %q", o, ev.HoldsBlocked)
+	}
+	evaluate(t, p, inv, t0.Add(time.Hour))
+	if m := meta(t, p, aid1); m.State != StateHeld || m.HeldReason != HeldOff {
+		t.Fatalf("%+v", m)
 	}
 }
 

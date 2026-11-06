@@ -194,6 +194,13 @@ func evaluate(t *testing.T, p Paths, out string, now time.Time) Evaluation {
 			t.Fatalf("the test inventory's archive of %s is invalid: %s", s.Name, s.ArchiveInvalid)
 		}
 	}
+	return evaluateAny(t, p, out, now)
+}
+
+// evaluateAny is evaluate for an inventory whose archive objects may be
+// invalid in any way.
+func evaluateAny(t *testing.T, p Paths, out string, now time.Time) Evaluation {
+	t.Helper()
 	due, err := LockDue(p)
 	if err != nil {
 		t.Fatal(err)

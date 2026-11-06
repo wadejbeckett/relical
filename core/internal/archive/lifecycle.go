@@ -252,8 +252,10 @@ type look struct {
 // the state is unknown when an invalid archive object lists the binding,
 // a skipped entry names it, an invalid entry names the archive's
 // subscription by id while the inventory does not list that
-// subscription, or an invalid entry does not say which domains it is
-// about (no archive can then be declared missing). Only what is left is
+// subscription, the archive object of the archive's own subscription does
+// not say which domains it is about, or an invalid entry or another
+// archive object does not say which domains it is about (no archive can
+// then be declared missing). Only what is left is
 // absent. The name and the domain id never bind.
 func classify(inv inventory.Inventory, o keys.Owner, blocked []inventory.Skip) look {
 	if s, d, ok := inv.ArchivedDomain(o.Binding); ok {
@@ -275,6 +277,11 @@ func classify(inv inventory.Inventory, o keys.Owner, blocked []inventory.Skip) l
 	for _, k := range inv.Skipped {
 		if k.Invalid && k.ID != "" && k.ID == o.SubscriptionID && !listsSubscription(inv, k.ID) {
 			return look{unknown: fmt.Sprintf("the invalid inventory entry %q names the archive's subscription id %s (%s)", k.Name, k.ID, k.Reason), failed: true}
+		}
+	}
+	for _, s := range inv.Subscriptions {
+		if s.ID == o.SubscriptionID && s.ArchiveDomainsUnknown() {
+			return look{unknown: fmt.Sprintf("the archive settings of its subscription %s do not say which domains they are about (%s)", s.Name, s.ArchiveInvalid), failed: true}
 		}
 	}
 	if len(blocked) > 0 {
