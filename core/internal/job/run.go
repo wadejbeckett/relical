@@ -246,6 +246,7 @@ func (e Env) Prepare() error {
 		{filepath.Join(e.Cfg.StateDir, "tmp"), 0o700},
 		{filepath.Join(e.Cfg.StateDir, "restore"), 0o711},
 		{e.StagingDir(), 0o700},
+		{filepath.Join(e.Cfg.StateDir, "locks"), 0o700},
 	} {
 		if err := os.MkdirAll(d.p, d.m); err != nil {
 			return err
