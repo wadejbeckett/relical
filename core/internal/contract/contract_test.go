@@ -51,8 +51,8 @@ type coreFixture struct {
 // fixtures and the two settings files are the extension's alone (the core
 // never reads them) and are checked by ContractFixturesTest only.
 var coreFixtures = map[string]coreFixture{
-	"config.json":                      {waiting: "", decode: loadConfig},
-	"inventory.json":                   {waiting: "C4", decode: loadInventory},
+	"config.json":                      {decode: loadConfig},
+	"inventory.json":                   {decode: loadInventory},
 	"report.json":                      {waiting: "C14", decode: decodeInto[job.Report]},
 	"usage.json":                       {waiting: "C14"},
 	"cli/archive.json":                 {waiting: "C14"},
@@ -64,6 +64,7 @@ var coreFixtures = map[string]coreFixture{
 	"cli/archive-points.json":          {waiting: "C15"},
 	"cli/archive-restore.json":         {waiting: "C15"},
 	"cli/archive-restore-partial.json": {waiting: "C15"},
+	"cli/archive-restore-inbox.json":   {waiting: "C15"},
 	"cli/archive-list-held.json":       {waiting: "C15"},
 	"cli/archive-cleanup-dry-run.json": {waiting: "C20"},
 	"cli/archive-cleanup.json":         {waiting: "C20"},
@@ -335,6 +336,41 @@ func TestInventoryFixtureValidatesWithoutTheNewKeys(t *testing.T) {
 	invalid := inv.Invalid()
 	if len(invalid) != 1 || invalid[0].Name != "broken.example.test" {
 		t.Errorf("invalid entries: %+v, want only the adapter's", invalid)
+	}
+}
+
+// The whole inventory fixture passes the core's validation: every
+// subscription is kept with a valid archive object, the only invalid entry
+// is the adapter's (which names its domain's GUID, so nothing blocks the
+// holds of the others), and domains_off is usable.
+func TestInventoryFixtureValidatesWithItsArchives(t *testing.T) {
+	doc := object(t, read(t, "inventory.json"))
+	want := len(doc["subscriptions"].([]any))
+	inv, err := loadInventoryDoc(t, read(t, "inventory.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.Subscriptions) != want {
+		t.Fatalf("%d of %d subscriptions kept; skipped: %+v", len(inv.Subscriptions), want, inv.Skipped)
+	}
+	archives := 0
+	for _, s := range inv.Subscriptions {
+		if s.ArchiveInvalid != "" {
+			t.Errorf("%s: %s", s.Name, s.ArchiveInvalid)
+		}
+		if s.Archive != nil {
+			archives++
+		}
+	}
+	if archives != want-1 {
+		t.Errorf("%d archive objects, want %d", archives, want-1)
+	}
+	invalid := inv.Invalid()
+	if len(invalid) != 1 || invalid[0].Name != "broken.example.test" || invalid[0].GUIDs == "" || len(inv.HoldsBlocked()) != 0 {
+		t.Errorf("invalid entries: %+v, holds blocked by %+v", invalid, inv.HoldsBlocked())
+	}
+	if inv.DomainsOff == nil || inv.DomainsOffInvalid != "" {
+		t.Errorf("domains_off: %+v %q", inv.DomainsOff, inv.DomainsOffInvalid)
 	}
 }
 

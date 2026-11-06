@@ -63,5 +63,26 @@
             {"name": "example.test", "home": "/home/example.test"},
             {"name": "example.test", "home": ""}
         ]
+    },
+    "domain_guids": {
+        "about": "The GUID of a domain in the inventory's archive.domains[], domains_off and skipped[].guids: lower case, as Plesk prints it.",
+        "accept": ["6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f", "9b034f3f-e725-481e-90c2-48960bd2916e", "0a1b2c3d", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"],
+        "refuse": ["", "6F1C2D3E-4B5A-4C6D-8E7F-9A0B1C2D3E4F", "-f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f", "0a1b2c3", "{6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f}", "6f1c2d3e 4b5a", "6f1c2d3e,4b5a4c6d", "g0a1b2c3d", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"]
+    },
+    "panel_ids": {
+        "about": "The id of a domain in archive.domains[] and of the owner account (owner.id).",
+        "accept": ["1", "17", "4294967295", "9999999999"],
+        "refuse": ["", "0", "017", "-1", "+1", "1.0", "12345678901", "1 ", "x1"]
+    },
+    "owner_logins": {
+        "about": "owner.login, the panel account's login.",
+        "accept": ["admin", "cust1", "Cust.One", "res_1", "jo+mail@example.test", "a", "1abc"],
+        "refuse": ["", "-cust", ".cust", "_cust", "cu st", "cust/1", "cust;rm", "cüst"]
+    },
+    "archive_domain_names": {
+        "about": "archive.domains[].name must be one of the subscription's mail_domains.",
+        "mail_domains": ["example.test", "shop.example.test"],
+        "accept": ["example.test", "shop.example.test"],
+        "refuse": ["other.test", "www.example.test", "Example.test", "example.test."]
     }
 }

@@ -31,6 +31,22 @@ type sharedRules struct {
 		Accept     []homeCase `json:"accept"`
 		Refuse     []homeCase `json:"refuse"`
 	} `json:"homes"`
+	DomainGUIDs        aboutRule `json:"domain_guids"`
+	PanelIDs           aboutRule `json:"panel_ids"`
+	OwnerLogins        aboutRule `json:"owner_logins"`
+	ArchiveDomainNames struct {
+		About       string   `json:"about"`
+		MailDomains []string `json:"mail_domains"`
+		Accept      []string `json:"accept"`
+		Refuse      []string `json:"refuse"`
+	} `json:"archive_domain_names"`
+}
+
+// aboutRule is an accept/refuse section with its explanation.
+type aboutRule struct {
+	About  string   `json:"about"`
+	Accept []string `json:"accept"`
+	Refuse []string `json:"refuse"`
 }
 
 type acceptRefuse struct {
@@ -158,6 +174,66 @@ func TestSharedRulesFixture(t *testing.T) {
 			check(t, "home of "+c.Name, c.Home, false, over(c), r.Homes.FilesRoots)
 		}
 	})
+}
+
+// archiveAccepted loads one subscription with an archive object changed by
+// set and reports whether the archive part passed validation, with the
+// reason when it did not. The backup part must pass either way.
+func archiveAccepted(t *testing.T, mailDomains []string, set func(owner map[string]any, domain map[string]any)) (bool, string) {
+	t.Helper()
+	owner := map[string]any{"id": "5", "login": "cust1", "type": "customer"}
+	domain := map[string]any{"id": "17", "guid": "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f", "name": mailDomains[0], "state": "active", "enabled_by": []string{"plan"}, "frozen_by": []string{}}
+	set(owner, domain)
+	a := archiveObj(map[string]any{"domains": []map[string]any{domain}})
+	inv, err := Load(context.Background(), cfgWith(list(archived(a, map[string]any{"owner": owner, "mail_domains": mailDomains}))))
+	if err != nil || len(inv.Subscriptions) != 1 {
+		t.Fatalf("Load: %v %+v", err, inv.Skipped)
+	}
+	return inv.Subscriptions[0].ArchiveInvalid == "", inv.Subscriptions[0].ArchiveInvalid
+}
+
+// The archive rules the extension's CoreRules mirrors: each value is
+// checked by the validator and by loading an archive object that uses it.
+func TestSharedArchiveRules(t *testing.T) {
+	r := readSharedRules(t)
+	if len(r.DomainGUIDs.Refuse) == 0 || len(r.PanelIDs.Refuse) == 0 || len(r.OwnerLogins.Refuse) == 0 || len(r.ArchiveDomainNames.Refuse) == 0 {
+		t.Fatal("shared rules fixture is missing an archive section")
+	}
+	mail := []string{"example.test", "shop.example.test"}
+	check := func(what, v string, want, valid bool, set func(owner, domain map[string]any), mailDomains []string) {
+		t.Helper()
+		if valid != want {
+			t.Errorf("%s %q: validator says %v, fixture says %v", what, v, valid, want)
+		}
+		if got, why := archiveAccepted(t, mailDomains, set); got != want {
+			t.Errorf("%s %q: archive accepted %v (%s), fixture says %v", what, v, got, why, want)
+		}
+	}
+	for want, values := range map[bool][]string{true: r.DomainGUIDs.Accept, false: r.DomainGUIDs.Refuse} {
+		for _, g := range values {
+			check("domain GUID", g, want, ValidGUID(g), func(_, d map[string]any) { d["guid"] = g }, mail)
+		}
+	}
+	for want, values := range map[bool][]string{true: r.PanelIDs.Accept, false: r.PanelIDs.Refuse} {
+		for _, id := range values {
+			check("domain id", id, want, ValidPanelID(id), func(_, d map[string]any) { d["id"] = id }, mail)
+			check("owner id", id, want, ValidPanelID(id), func(o, _ map[string]any) { o["id"] = id }, mail)
+		}
+	}
+	for want, values := range map[bool][]string{true: r.OwnerLogins.Accept, false: r.OwnerLogins.Refuse} {
+		for _, l := range values {
+			check("owner login", l, want, ValidLogin(l), func(o, _ map[string]any) { o["login"] = l }, mail)
+		}
+	}
+	n := r.ArchiveDomainNames
+	for want, values := range map[bool][]string{true: n.Accept, false: n.Refuse} {
+		for _, name := range values {
+			ok, _ := archiveAccepted(t, n.MailDomains, func(_, d map[string]any) { d["name"] = name })
+			if ok != want {
+				t.Errorf("archive domain name %q with mail_domains %q: accepted %v, fixture says %v", name, n.MailDomains, ok, want)
+			}
+		}
+	}
 }
 
 // sftpConfig is a configuration whose one destination is an sftp:
