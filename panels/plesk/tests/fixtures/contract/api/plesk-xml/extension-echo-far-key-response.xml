@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+	<packet version="1.6.9.1">
+		<system>
+			<status>error</status>
+			<errcode>11003</errcode>
+			<errtext>PleskAPIInvalidSecretKeyException : Invalid secret key usage. Please check logs for details.</errtext>
+		</system>	</packet>
