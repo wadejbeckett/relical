@@ -60,6 +60,14 @@ interface Repository
     /** @return list<InvoiceItemRow> the invoice's lines in id order */
     public function invoiceItems(int $invoiceId): array;
 
+    /**
+     * The invoice's lines as far as the scope guard may read them before
+     * it has passed one: id, type, relid and client only (plan D8).
+     *
+     * @return list<InvoiceLineRef> in id order
+     */
+    public function invoiceLineRefs(int $invoiceId): array;
+
     public function invoiceItem(int $itemId): ?InvoiceItemRow;
 
     /** @return list<InvoiceItemRow> every "Addon" line of this addon, on any invoice, in id order */

@@ -32,6 +32,7 @@ final class Schema
         'mod_relical_terms',
         'mod_relical_slots',
         'mod_relical_charges',
+        'mod_relical_rebills',
         'mod_relical_intents',
         'mod_relical_differences',
         'mod_relical_recoveries',
@@ -212,6 +213,10 @@ final class Schema
                     // The text of the line or billable item the charge was
                     // added as, so it is found again on the invoice (W14).
                     'line_description' => static fn (Blueprint $t) => $t->text('line_description')->nullable(),
+                    // The slot's charged blocks once the charge was added:
+                    // the most a slot was ever charged for is the highest
+                    // of these, so an excess after an un-void is seen (W14).
+                    'blocks_after' => static fn (Blueprint $t) => $t->unsignedInteger('blocks_after')->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->index(['addon_id', 'slot_start']);
@@ -219,6 +224,23 @@ final class Schema
                     $t->index(['invoice_item_id']);
                     $t->index(['billable_id']);
                     $t->index(['state']);
+                },
+            ],
+            // Which void charges a charge bills again, and how many of
+            // their blocks: one charge can bill again the blocks of several
+            // void ones, and one void charge can be billed again in parts
+            // (W14). A charge counts as billed again only while the charge
+            // that bills it is live.
+            'mod_relical_rebills' => [
+                'identity' => ['rebill_id', 'void_id'],
+                'columns' => [
+                    'rebill_id' => static fn (Blueprint $t) => $t->unsignedInteger('rebill_id'),
+                    'void_id' => static fn (Blueprint $t) => $t->unsignedInteger('void_id'),
+                    'blocks' => static fn (Blueprint $t) => $t->unsignedInteger('blocks'),
+                ],
+                'keys' => static function (Blueprint $t): void {
+                    $t->primary(['rebill_id', 'void_id']);
+                    $t->index(['void_id']);
                 },
             ],
             'mod_relical_intents' => [

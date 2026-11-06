@@ -23,6 +23,14 @@ use Illuminate\Database\Connection;
  *   refuses to write outside a transaction. confirm() changes no count: it
  *   is a compare-and-set on the rows' state alone, so a hook and the
  *   resolver can race on it and exactly one wins.
+ * - A charge added to a slot that holds void charges bills their blocks
+ *   again: mod_relical_rebills records which void charges it covers and
+ *   how many blocks of each, oldest first, up to its own blocks. A void
+ *   charge counts as billed again only for what live charges cover, so
+ *   when the charge that billed it is voided in turn, the next charge on
+ *   the slot covers it again. rebill_of keeps the first void charge
+ *   covered. Charges voided as duplicates (rebill-withdrawn) or replaced
+ *   by billable copies (paid-before-lines) are never billed again.
  * - Times are 'Y-m-d H:i:s' in the installation's time zone.
  */
 final class ChargeLedger
@@ -37,6 +45,10 @@ final class ChargeLedger
 
     private const SLOTS = 'mod_relical_slots';
     private const CHARGES = 'mod_relical_charges';
+    private const REBILLS = 'mod_relical_rebills';
+
+    /** Void charges whose blocks are never billed again. */
+    private const NOT_BILLED_AGAIN = [self::VOID_REBILL_WITHDRAWN, self::VOID_PAID_BEFORE_LINES];
     private const TIME = 'Y-m-d H:i:s';
 
     /** @var \Closure(): \DateTimeImmutable */
@@ -130,16 +142,78 @@ final class ChargeLedger
         return $this->list($this->db->table(self::CHARGES)->where('invoice_id', $invoiceId)->orderBy('id')->get());
     }
 
-    /** @return list<ChargeRow> the live rows that bill again what $chargeId billed */
+    /** @return list<ChargeRow> the live rows that bill again blocks $chargeId billed */
     public function rebillsOf(int $chargeId): array
     {
+        $ids = array_map(
+            static fn (mixed $id): int => self::whole($id),
+            $this->db->table(self::REBILLS)->where('void_id', $chargeId)->orderBy('rebill_id')->pluck('rebill_id')->all(),
+        );
+        if ($ids === []) {
+            return [];
+        }
+
         return $this->list(
             $this->db->table(self::CHARGES)
-                ->where('rebill_of', $chargeId)
+                ->whereIn('id', $ids)
                 ->where('state', '<>', Charge::STATE_VOID)
                 ->orderBy('id')
                 ->get()
         );
+    }
+
+    /**
+     * What a charge bills again: [void charge id => blocks], whatever the
+     * state of either charge.
+     *
+     * @return array<int, int>
+     */
+    public function covers(int $chargeId): array
+    {
+        $out = [];
+        foreach ($this->db->table(self::REBILLS)->where('rebill_id', $chargeId)->orderBy('void_id')->get() as $row) {
+            $r = (array) $row;
+            $out[self::whole($r['void_id'] ?? null)] = self::whole($r['blocks'] ?? null);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Every re-bill link of the addon's charges: [re-bill id, void id,
+     * blocks], in re-bill order.
+     *
+     * @return list<array{0: int, 1: int, 2: int}>
+     */
+    public function links(int $addonId): array
+    {
+        $rows = $this->db->table(self::REBILLS)
+            ->join(self::CHARGES, self::CHARGES . '.id', '=', self::REBILLS . '.rebill_id')
+            ->where(self::CHARGES . '.addon_id', $addonId)
+            ->orderBy(self::REBILLS . '.rebill_id')
+            ->orderBy(self::REBILLS . '.void_id')
+            ->get([self::REBILLS . '.rebill_id', self::REBILLS . '.void_id', self::REBILLS . '.blocks']);
+        $out = [];
+        foreach ($rows as $row) {
+            $r = (array) $row;
+            $out[] = [self::whole($r['rebill_id'] ?? null), self::whole($r['void_id'] ?? null), self::whole($r['blocks'] ?? null)];
+        }
+
+        return $out;
+    }
+
+    /**
+     * The most blocks the slot was ever charged up to (the highest
+     * blocks_after of its rows, any state); null when no row records it.
+     */
+    public function slotHighest(int $addonId, string $slotStart): ?int
+    {
+        $value = $this->db->table(self::CHARGES)
+            ->where('addon_id', $addonId)
+            ->where('slot_start', Day::check($slotStart))
+            ->max('blocks_after');
+
+        return $value === null ? null : self::whole(is_int($value) ? $value : (string) $value);
     }
 
     /**
@@ -165,51 +239,29 @@ final class ChargeLedger
         return array_values($out);
     }
 
-    /**
-     * The void row of a slot that no live row bills again yet, oldest
-     * first, leaving out $taken: what a new charge on the slot re-bills.
-     *
-     * @param list<int> $taken
-     */
-    public function rebillTarget(int $addonId, string $slotStart, array $taken = []): ?ChargeRow
-    {
-        $rows = $this->db->table(self::CHARGES)
-            ->where('addon_id', $addonId)
-            ->where('slot_start', Day::check($slotStart))
-            ->where('state', Charge::STATE_VOID)
-            ->orderBy('id')
-            ->get();
-        foreach ($this->list($rows) as $void) {
-            if (in_array($void->id, $taken, true) || $this->rebillsOf($void->id) !== []) {
-                continue;
-            }
-
-            return $void;
-        }
-
-        return null;
-    }
-
     // ---- writes, under the binding row lock ----
 
     /**
      * Stores the planned charges as `adding` rows of one line group (with
-     * any slot they need), and the slots' new counts. $rebillOf maps the
-     * index of a planned charge to the void row it bills again.
+     * any slot they need), and the slots' new counts. Each charge covers
+     * the blocks of its slot's void charges that no live charge bills again
+     * yet, oldest first, up to its own blocks.
      *
      * @param list<PlannedCharge>  $charges
-     * @param array<int, int>      $rebillOf
      * @return list<int> the new row ids, in the order given
      */
-    public function add(int $addonId, array $charges, ?int $invoiceId, string $lineGroup, string $description, array $rebillOf = []): array
+    public function add(int $addonId, array $charges, ?int $invoiceId, string $lineGroup, string $description): array
     {
         $this->inTransaction();
         $ids = [];
         $touched = [];
-        foreach ($charges as $i => $planned) {
+        foreach ($charges as $planned) {
             $slot = $planned->slot();
             $this->storeSlot($addonId, $slot);
-            $ids[] = $this->insert($addonId, $slot->start(), $planned->deltaBlocks(), $planned->amountCents(), $planned->kind(), $invoiceId, $lineGroup, $description, $rebillOf[$i] ?? null);
+            $covers = $this->uncovered($addonId, $slot->start(), $planned->deltaBlocks());
+            $id = $this->insert($addonId, $slot->start(), $planned->deltaBlocks(), $planned->amountCents(), $planned->kind(), $invoiceId, $lineGroup, $description, array_key_first($covers), $planned->blocksAfter());
+            $this->link($id, $covers);
+            $ids[] = $id;
             $touched[$slot->start()] = true;
         }
         $this->recount($addonId, array_keys($touched));
@@ -219,7 +271,9 @@ final class ChargeLedger
 
     /**
      * New `adding` rows for a billable item that bill exactly what $of
-     * billed, each marked as the re-bill of its row.
+     * billed, each marked as the re-bill of its row (rebill_of) and taking
+     * over what its row billed again, so a void charge it covered stays
+     * covered.
      *
      * @param list<ChargeRow> $of
      * @return list<int>
@@ -233,7 +287,9 @@ final class ChargeLedger
             if ($row->addonId !== $addonId) {
                 throw new \InvalidArgumentException('Charge #' . $row->id . ' is not of addon #' . $addonId);
             }
-            $ids[] = $this->insert($addonId, $row->slotStart, $row->deltaBlocks, $row->amountCents, $row->kind, null, $lineGroup, $description, $row->id);
+            $id = $this->insert($addonId, $row->slotStart, $row->deltaBlocks, $row->amountCents, $row->kind, null, $lineGroup, $description, $row->id, $row->blocksAfter);
+            $this->link($id, $this->covers($row->id));
+            $ids[] = $id;
             $touched[$row->slotStart] = true;
         }
         $this->recount($addonId, array_keys($touched));
@@ -345,6 +401,54 @@ final class ChargeLedger
 
     // ---- internals ----
 
+    /**
+     * The void rows of a slot whose blocks no live charge bills again, up
+     * to $blocks in all, oldest first: [void id => blocks].
+     *
+     * @return array<int, int>
+     */
+    private function uncovered(int $addonId, string $slotStart, int $blocks): array
+    {
+        $voids = $this->list(
+            $this->db->table(self::CHARGES)
+                ->where('addon_id', $addonId)
+                ->where('slot_start', $slotStart)
+                ->where('state', Charge::STATE_VOID)
+                ->orderBy('id')
+                ->get()
+        );
+        $out = [];
+        foreach ($voids as $void) {
+            if ($blocks < 1) {
+                break;
+            }
+            if (in_array($void->voidReason, self::NOT_BILLED_AGAIN, true)) {
+                continue;
+            }
+            $covered = 0;
+            foreach ($this->rebillsOf($void->id) as $live) {
+                $covered += $this->covers($live->id)[$void->id] ?? 0;
+            }
+            $free = $void->deltaBlocks - $covered;
+            if ($free < 1) {
+                continue;
+            }
+            $take = min($free, $blocks);
+            $out[$void->id] = $take;
+            $blocks -= $take;
+        }
+
+        return $out;
+    }
+
+    /** @param array<int, int> $covers void id => blocks */
+    private function link(int $rebillId, array $covers): void
+    {
+        foreach ($covers as $voidId => $blocks) {
+            $this->db->table(self::REBILLS)->insert(['rebill_id' => $rebillId, 'void_id' => $voidId, 'blocks' => $blocks]);
+        }
+    }
+
     private function storeSlot(int $addonId, Slot $slot): void
     {
         $exists = $this->db->table(self::SLOTS)->where('addon_id', $addonId)->where('slot_start', $slot->start())->exists();
@@ -380,6 +484,7 @@ final class ChargeLedger
         string $lineGroup,
         string $description,
         ?int $rebillOf,
+        ?int $blocksAfter,
     ): int {
         if ($delta < 1 || $cents < 1) {
             throw new \InvalidArgumentException('A charge adds at least one block at a price above zero');
@@ -402,6 +507,7 @@ final class ChargeLedger
             'confirmed_at' => null,
             'voided_at' => null,
             'line_description' => $description,
+            'blocks_after' => $blocksAfter,
         ]);
     }
 
@@ -509,6 +615,7 @@ final class ChargeLedger
             isset($r['confirmed_at']) ? self::text($r['confirmed_at']) : null,
             isset($r['voided_at']) ? self::text($r['voided_at']) : null,
             isset($r['line_description']) ? self::text($r['line_description']) : '',
+            self::maybe($r['blocks_after'] ?? null),
         );
     }
 

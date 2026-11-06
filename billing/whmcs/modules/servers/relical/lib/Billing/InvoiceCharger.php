@@ -45,7 +45,9 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *    difference, matched by text and amount, and each group is confirmed
  *    with a compare-and-set. A group that cannot be confirmed (the resolver
  *    released it meanwhile) has its line removed again, so a line never
- *    exists without a live charge.
+ *    exists without a live charge; when WHMCS keeps the line, that is
+ *    listed. A new line that matches no group by its text is listed, and
+ *    the resolver does not release a group while it stands.
  * 5. An invoice already Paid gets no lines: the same charges are raised at
  *    once as billable items. One found Paid after the lines were added has
  *    them removed, their charges voided (paid-before-lines), and the same
@@ -54,13 +56,16 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *
  * Rows a crash leaves `adding` count as charged, so nothing is planned
  * twice; the resolver (ItemTracker::resolveAdding) settles them. The scope
- * guard is applied before anything but the invoice's line types and relids
- * is read, and billing_paused adds nothing (the slots wait, nothing is
- * lost).
+ * guard is applied before anything but the invoice's line types, relids
+ * and clients is read, and billing_paused adds nothing (the slots wait,
+ * nothing is lost). A slot first charged in a currency the client no
+ * longer uses is not added (its terms are in that currency) and its
+ * amount is listed as storage not collected.
  */
 final class InvoiceCharger
 {
     public const GROUP_NOT_COLLECTED = 3;
+    public const GROUP_CLIENT_WRONGED = 6;
     public const GROUP_SETTINGS = 11;
     public const GROUP_REBILLS = 12;
 
@@ -70,8 +75,10 @@ final class InvoiceCharger
     public const KIND_OTHER_CURRENCY = 'slot-in-another-currency';
     public const KIND_OTHER_CLIENT = 'addon-line-of-another-client';
     public const KIND_LINE_FAILED = 'storage-line-failed';
-    public const KIND_LINES_ON_PAID = 'storage-lines-on-paid-invoice';
-    public const KIND_REBILLED = 'storage-rebilled';
+    public const KIND_LINES_ON_PAID = ItemTracker::KIND_LINES_ON_PAID;
+    public const KIND_REBILLED = ItemTracker::KIND_REBILLED;
+    public const KIND_LINE_UNMATCHED = ItemTracker::KIND_LINE_UNMATCHED;
+    public const KIND_LINE_WITHOUT_CHARGE = 'storage-line-without-charge';
 
     public const MODULE = 'relical';
 
@@ -153,9 +160,9 @@ final class InvoiceCharger
         // Only the line types, relids and clients are read before the scope
         // guard has passed a line (plan D8).
         $candidates = [];
-        foreach ($this->whmcs->invoiceItems($invoiceId) as $item) {
-            if ($item->type === 'Addon' && $item->relId > 0 && $settings->inScope($item->clientId)) {
-                $candidates[] = $item;
+        foreach ($this->whmcs->invoiceLineRefs($invoiceId) as $ref) {
+            if ($ref->type === 'Addon' && $ref->relId > 0 && $settings->inScope($ref->clientId)) {
+                $candidates[] = $ref->id;
             }
         }
         if ($candidates === []) {
@@ -167,7 +174,11 @@ final class InvoiceCharger
         }
 
         $lines = [];
-        foreach ($candidates as $item) {
+        foreach ($candidates as $itemId) {
+            $item = $this->whmcs->invoiceItem($itemId);
+            if ($item === null || $item->invoiceId !== $invoiceId) {
+                continue;
+            }
             $addon = $this->whmcs->addon($item->relId);
             if ($addon === null || $this->whmcs->addonProduct($addon->addonProductId)?->module !== self::MODULE) {
                 continue;
@@ -201,11 +212,12 @@ final class InvoiceCharger
                 // One addon's failure never stops another's storage; rows
                 // left `adding` are settled by the resolver.
                 $this->record(self::GROUP_NOT_COLLECTED, self::KIND_LINE_FAILED, sprintf(
-                    'The storage of addon #%d could not be added to invoice #%d: %s: %s',
+                    'Adding the storage of addon #%d to invoice #%d stopped (%s: %s); its lines may or may not stand, and the check after %d minutes confirms or releases them.',
                     $addon->id,
                     $invoice->id,
                     $fault::class,
-                    $fault->getMessage()
+                    $fault->getMessage(),
+                    ItemTracker::RESOLVE_AFTER_MINUTES
                 ), $addon->id);
             }
         }
@@ -257,7 +269,7 @@ final class InvoiceCharger
             return 0;
         }
         if ($before->isPaid()) {
-            return $this->raiseBillable($addon, $groups);
+            return $this->tracker->raiseBillable($addon->id, $addon->clientId, $groups);
         }
 
         return $this->addLines($invoice, $item, $addon, $before, $groups);
@@ -267,7 +279,7 @@ final class InvoiceCharger
      * Writes the plan as `adding` rows, one line group per line; the lines
      * to add, in order.
      *
-     * @return list<array{group: string, description: string, amountCents: int, ids: list<int>, rebills: list<int>}>
+     * @return list<array{group: string, description: string, amountCents: int, ids: list<int>}>
      */
     private function recordLines(
         ChargePlan $plan,
@@ -284,8 +296,8 @@ final class InvoiceCharger
         $topUps = [];
         foreach ($plan->charges() as $charge) {
             if ($charge->currency() !== $currency) {
-                $this->record(self::GROUP_SETTINGS, self::KIND_OTHER_CURRENCY, sprintf(
-                    '%s: the month slot from %s is billed in %s, the client now in %s; its %s %s is not added to invoice #%d.',
+                $this->record(self::GROUP_NOT_COLLECTED, self::KIND_OTHER_CURRENCY, sprintf(
+                    '%s: the month slot from %s is billed in %s, the client now in %s; its %s %s is not added to invoice #%d: collect it from the client.',
                     $binding->domainName,
                     $charge->slot()->start(),
                     $charge->currency(),
@@ -323,24 +335,14 @@ final class InvoiceCharger
         }
 
         $out = [];
-        $taken = [];
         foreach ($lines as [$charges, $description]) {
-            $rebillOf = [];
-            foreach ($charges as $i => $charge) {
-                $target = $this->ledger->rebillTarget($addon->id, $charge->slot()->start(), $taken);
-                if ($target !== null) {
-                    $rebillOf[$i] = $target->id;
-                    $taken[] = $target->id;
-                }
-            }
             $group = self::newGroup($addon->id);
-            $ids = $this->ledger->add($addon->id, $charges, $onInvoice, $group, $description, $rebillOf);
+            $ids = $this->ledger->add($addon->id, $charges, $onInvoice, $group, $description);
             $out[] = [
                 'group' => $group,
                 'description' => $description,
                 'amountCents' => Money::sum(array_map(static fn (PlannedCharge $c): int => $c->amountCents(), $charges)),
                 'ids' => $ids,
-                'rebills' => array_values($rebillOf),
             ];
         }
 
@@ -351,7 +353,7 @@ final class InvoiceCharger
      * Adds the lines with UpdateInvoice and confirms each group with its
      * item id.
      *
-     * @param list<array{group: string, description: string, amountCents: int, ids: list<int>, rebills: list<int>}> $groups
+     * @param list<array{group: string, description: string, amountCents: int, ids: list<int>}> $groups
      */
     private function addLines(InvoiceRow $invoice, InvoiceItemRow $item, AddonRow $addon, ApiInvoice $before, array $groups): int
     {
@@ -379,19 +381,55 @@ final class InvoiceCharger
             }
             if ($this->confirmed($addon->id, $g['group'], $g['ids'], $itemId)) {
                 $confirmed[] = $g + ['item' => $itemId];
-                $this->rebilled($addon, $g, 'invoice #' . $invoice->id);
+                $this->tracker->listRebills($addon->id, $g['ids'], 'invoice #' . $invoice->id, $g['description'], $g['amountCents']);
                 continue;
             }
             // The resolver released the rows meanwhile: no line may stand
             // without a live charge.
-            $this->api->deleteLines($invoice->id, [$itemId]);
+            $this->removeUncharged($invoice->id, $addon->id, $itemId, $g);
+        }
+        foreach ($new as $line) {
+            $this->record(self::GROUP_NOT_COLLECTED, self::KIND_LINE_UNMATCHED, sprintf(
+                'Invoice #%d gained line #%d "%s" (%s) when the storage of addon #%d was added, and its text matches none of the storage lines; the storage stays counted as charged and is not released while the line stands: check the line by hand.',
+                $invoice->id,
+                $line->id,
+                $line->description,
+                Money::format($line->amountCents),
+                $addon->id
+            ), $addon->id);
         }
 
         if ($confirmed !== [] && $after->isPaid()) {
-            return $this->movePaid($invoice, $addon, $confirmed);
+            return $this->tracker->movePaid($invoice->id, $addon->id, $addon->clientId, $confirmed);
         }
 
         return count($confirmed);
+    }
+
+    /**
+     * Removes a line whose charge was released meanwhile; when WHMCS keeps
+     * it, the line stands without a charge and its storage is charged
+     * again, so it is listed for the administrator.
+     *
+     * @param array{group: string, description: string, amountCents: int, ids: list<int>} $g
+     */
+    private function removeUncharged(int $invoiceId, int $addonId, int $itemId, array $g): void
+    {
+        try {
+            $this->api->deleteLines($invoiceId, [$itemId]);
+
+            return;
+        } catch (\Throwable $fault) {
+            $this->record(self::GROUP_CLIENT_WRONGED, self::KIND_LINE_WITHOUT_CHARGE, sprintf(
+                'Invoice #%d carries storage line #%d "%s" (%s) of addon #%d without a charge (WHMCS kept it: %s), and that storage is charged again on a later invoice: remove the line, or credit the client if it is paid.',
+                $invoiceId,
+                $itemId,
+                $g['description'],
+                Money::format($g['amountCents']),
+                $addonId,
+                $fault->getMessage()
+            ), $addonId);
+        }
     }
 
     /**
@@ -425,105 +463,6 @@ final class InvoiceCharger
         }
 
         return true;
-    }
-
-    /**
-     * The invoice was Paid when the lines were added (credit applied before
-     * the hook): the lines come off it again, their charges are voided, and
-     * the same blocks are raised as billable items.
-     *
-     * @param list<array{group: string, description: string, amountCents: int, ids: list<int>, rebills: list<int>, item: int}> $confirmed
-     */
-    private function movePaid(InvoiceRow $invoice, AddonRow $addon, array $confirmed): int
-    {
-        $itemIds = array_map(static fn (array $g): int => $g['item'], $confirmed);
-        try {
-            $this->api->deleteLines($invoice->id, $itemIds);
-            $left = array_values(array_intersect($itemIds, $this->api->invoice($invoice->id)->lineIds()));
-        } catch (\Throwable) {
-            $left = $itemIds;
-        }
-        $moved = [];
-        $added = 0;
-        foreach ($confirmed as $g) {
-            if (in_array($g['item'], $left, true)) {
-                $this->record(self::GROUP_NOT_COLLECTED, self::KIND_LINES_ON_PAID, sprintf(
-                    'Invoice #%d was paid before its storage line "%s" (%s) was added, and WHMCS kept the line: collect it from the client.',
-                    $invoice->id,
-                    $g['description'],
-                    Money::format($g['amountCents'])
-                ), $addon->id);
-                $added++;
-                continue;
-            }
-            $moved[] = $g;
-        }
-        if ($moved === []) {
-            return $added;
-        }
-        $groups = $this->whmcs->transaction(function () use ($addon, $moved): array {
-            if ($this->whmcs->lockBinding($addon->id) === null) {
-                return [];
-            }
-            $out = [];
-            foreach ($moved as $g) {
-                $rows = $this->ledger->group($g['group']);
-                $this->ledger->void($addon->id, $g['ids'], ChargeLedger::VOID_PAID_BEFORE_LINES);
-                $group = self::newGroup($addon->id);
-                $ids = $this->ledger->addCopies($addon->id, $rows, $group, $g['description']);
-                $out[] = ['group' => $group, 'description' => $g['description'], 'amountCents' => $g['amountCents'], 'ids' => $ids, 'rebills' => []];
-            }
-
-            return $out;
-        });
-
-        return $added + $this->raiseBillable($addon, $groups);
-    }
-
-    /**
-     * Raises each group as a billable item invoiced on the next cron run,
-     * and confirms it with the billable item's id.
-     *
-     * @param list<array{group: string, description: string, amountCents: int, ids: list<int>, rebills: list<int>}> $groups
-     */
-    private function raiseBillable(AddonRow $addon, array $groups): int
-    {
-        $raised = 0;
-        foreach ($groups as $g) {
-            $billableId = $this->api->addBillableItem($addon->clientId, $g['description'], $g['amountCents']);
-            if ($this->ledger->confirm($g['group'], null, $billableId) === count($g['ids'])) {
-                $raised++;
-                $this->rebilled($addon, $g, 'billable item #' . $billableId);
-            }
-        }
-
-        return $raised;
-    }
-
-    /**
-     * Lists a line that charges again what a void charge charged
-     * (reconciliation group 12), so a write-off can be undone.
-     *
-     * @param array{group: string, description: string, amountCents: int, ids: list<int>, rebills: list<int>} $g
-     */
-    private function rebilled(AddonRow $addon, array $g, string $where): void
-    {
-        foreach ($g['rebills'] as $voidId) {
-            $void = $this->ledger->row($voidId);
-            if ($void === null) {
-                continue;
-            }
-            $this->record(self::GROUP_REBILLS, self::KIND_REBILLED, sprintf(
-                'Storage of addon #%d for the month slot from %s, void (%s) on %s, is charged again on %s in "%s" (%s).',
-                $addon->id,
-                $void->slotStart,
-                (string) $void->voidReason,
-                $void->invoiceId !== null ? 'invoice #' . $void->invoiceId : 'billable item #' . (int) $void->billableId,
-                $where,
-                $g['description'],
-                Money::format($g['amountCents'])
-            ), $addon->id);
-        }
     }
 
     /**

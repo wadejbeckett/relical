@@ -163,6 +163,20 @@ final class CapsuleRepository implements Repository
         return $this->items($this->db->table('tblinvoiceitems')->where('invoiceid', $invoiceId)->orderBy('id')->get());
     }
 
+    public function invoiceLineRefs(int $invoiceId): array
+    {
+        $out = [];
+        $rows = $this->db->table('tblinvoiceitems')
+            ->where('invoiceid', $invoiceId)
+            ->orderBy('id')
+            ->get(['id', 'type', 'relid', 'userid']);
+        foreach ($rows as $row) {
+            $r = (array) $row;
+            $out[] = new InvoiceLineRef(self::int($r['id']), self::str($r['type']), self::int($r['relid']), self::int($r['userid']));
+        }
+        return $out;
+    }
+
     public function invoiceItem(int $itemId): ?InvoiceItemRow
     {
         $row = $this->db->table('tblinvoiceitems')->where('id', $itemId)->first();

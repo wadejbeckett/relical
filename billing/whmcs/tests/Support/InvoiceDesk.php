@@ -31,8 +31,10 @@ use WHMCS\Module\Server\Relical\Whmcs\CapsuleRepository;
  *
  * $beforeUpdate runs inside UpdateInvoice before anything is written (a
  * slow hook, a process that dies), $refuseDeleteOnPaid makes WHMCS keep
- * lines on a Paid invoice, and $failGetInvoiceAfterUpdate makes the
- * process die after the lines were added and before they are read back.
+ * lines on a Paid invoice, $refuseDelete makes it keep lines on any
+ * invoice, $storedDescription changes the text WHMCS stores for a new
+ * line, and $failGetInvoiceAfterUpdate makes the process die after the
+ * lines were added and before they are read back.
  */
 final class InvoiceDesk
 {
@@ -58,6 +60,11 @@ final class InvoiceDesk
     public ?\Closure $beforeUpdate = null;
 
     public bool $refuseDeleteOnPaid = false;
+
+    public bool $refuseDelete = false;
+
+    /** @var (\Closure(string): string)|null */
+    public ?\Closure $storedDescription = null;
 
     public bool $failGetInvoiceAfterUpdate = false;
 
@@ -330,7 +337,7 @@ final class InvoiceDesk
             }
             $delete = $values['deletelineids'] ?? [];
             if (is_array($delete) && $delete !== []) {
-                if ($this->refuseDeleteOnPaid && $invoice['status'] === 'Paid') {
+                if ($this->refuseDelete || ($this->refuseDeleteOnPaid && $invoice['status'] === 'Paid')) {
                     return ['result' => 'error', 'message' => 'Paid invoices cannot be changed'];
                 }
                 $this->db->table('tblinvoiceitems')->where('invoiceid', $id)->whereIn('id', $delete)->delete();
@@ -339,7 +346,7 @@ final class InvoiceDesk
             foreach (is_array($descriptions) ? $descriptions : [] as $i => $description) {
                 WhmcsTables::insert($this->db, 'tblinvoiceitems', [
                     'invoiceid' => $id, 'userid' => (int) $invoice['userid'], 'type' => '', 'relid' => 0,
-                    'description' => (string) $description, 'amount' => (string) $values['newitemamount'][$i],
+                    'description' => $this->storedDescription === null ? (string) $description : ($this->storedDescription)((string) $description), 'amount' => (string) $values['newitemamount'][$i],
                     'taxed' => (int) $values['newitemtaxed'][$i], 'paymentmethod' => (string) $invoice['paymentmethod'],
                 ]);
                 $this->updated = true;

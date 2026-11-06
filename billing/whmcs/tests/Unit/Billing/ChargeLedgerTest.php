@@ -108,13 +108,40 @@ final class ChargeLedgerTest extends TestCase
         self::assertSame(2, $this->ledger->slotCharged(self::ADDON, '2026-12-03'));
         self::assertSame(0, $this->db->transaction(fn (): int => $this->ledger->void(self::ADDON, [$b], ChargeLedger::VOID_ITEM_GONE)), 'void once');
         self::assertSame(ChargeLedger::VOID_INVOICE_CANCELLED, $this->ledger->row($b)?->voidReason);
-        self::assertSame($b, $this->ledger->rebillTarget(self::ADDON, '2026-12-03')?->id);
-        self::assertNull($this->ledger->rebillTarget(self::ADDON, '2026-12-03', [$b]));
 
         self::assertSame(1, $this->db->transaction(fn (): int => $this->ledger->unvoid(self::ADDON, [$b])));
         self::assertSame(3, $this->ledger->slotCharged(self::ADDON, '2026-12-03'));
         self::assertSame(5, $this->ledger->slots(self::ADDON)[0]->version(), 'each count is a new version');
         self::assertSame(Charge::STATE_CONFIRMED, $this->ledger->row($a)?->state);
+    }
+
+    public function testANewChargeBillsAgainTheBlocksOfItsSlotsVoidChargesOldestFirst(): void
+    {
+        [$a] = $this->add(2, 'g1');
+        [$b] = $this->add(1, 'g2');
+        $this->ledger->confirm('g1', 55);
+        $this->ledger->confirm('g2', 56);
+        $this->db->transaction(fn (): int => $this->ledger->void(self::ADDON, [$a, $b], ChargeLedger::VOID_INVOICE_CANCELLED));
+
+        [$c] = $this->add(3, 'g3');
+        self::assertSame([$a => 2, $b => 1], $this->ledger->covers($c), 'one charge covers two void ones');
+        self::assertSame($a, $this->ledger->row($c)?->rebillOf);
+        self::assertSame([$c], array_map(static fn (ChargeRow $r): int => $r->id, $this->ledger->rebillsOf($b)));
+        self::assertSame([[$c, $a, 2], [$c, $b, 1]], $this->ledger->links(self::ADDON));
+
+        [$d] = $this->add(1, 'g4');
+        self::assertSame([], $this->ledger->covers($d), 'nothing void is left uncovered');
+
+        $this->db->transaction(fn (): int => $this->ledger->void(self::ADDON, [$c], ChargeLedger::VOID_ITEM_GONE));
+        self::assertSame([], $this->ledger->rebillsOf($a), 'a void re-bill bills nothing again');
+        [$e] = $this->add(2, 'g5');
+        self::assertSame([$a => 2], $this->ledger->covers($e));
+
+        $this->db->transaction(fn (): int => $this->ledger->void(self::ADDON, [$e], ChargeLedger::VOID_REBILL_WITHDRAWN));
+        [$f] = $this->add(3, 'g6');
+        self::assertSame([$a => 2, $b => 1], $this->ledger->covers($f), 'a withdrawn duplicate is never billed again');
+        self::assertSame(3, $this->ledger->slotHighest(self::ADDON, '2026-12-03'));
+        self::assertNull($this->ledger->slotHighest(self::ADDON, '2027-01-03'));
     }
 
     public function testARowReleasedBeforeItWasConfirmedIsNeverBroughtBack(): void
@@ -222,6 +249,7 @@ final class ChargeLedgerTest extends TestCase
         $copy = $this->ledger->group('g3')[0];
         self::assertTrue($copy->isBillable());
         self::assertSame($rows[0]->id, $copy->rebillOf);
+        self::assertSame($rows[0]->blocksAfter, $copy->blocksAfter);
         self::assertSame(2, $this->ledger->slotCharged(self::ADDON, '2026-12-03'));
         self::assertSame(1, $this->ledger->confirm('g3', null, 44));
         self::assertSame(44, $this->ledger->onBillables([44])[0]->billableId);

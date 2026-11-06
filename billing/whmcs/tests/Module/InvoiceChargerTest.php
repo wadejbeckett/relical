@@ -7,6 +7,7 @@ namespace Relical\Whmcs\Tests\Module;
 use Relical\Whmcs\Tests\Stubs\HookRegistry;
 use Relical\Whmcs\Tests\Stubs\LocalApi;
 use Relical\Whmcs\Tests\Support\InvoiceDesk;
+use Relical\Whmcs\Tests\Support\WhmcsTables;
 use WHMCS\Module\Server\Relical\Billing\Blocks;
 use WHMCS\Module\Server\Relical\Billing\Charge;
 use WHMCS\Module\Server\Relical\Billing\ChargeLedger;
@@ -464,11 +465,20 @@ final class InvoiceChargerTest extends StorageTestCase
         self::assertSame([], LocalApi::calls());
         self::assertSame([], $this->desk->storage($b));
         self::assertSame([], $this->rows($addon));
+        $itemReads = 0;
         foreach ($queries as $query) {
             foreach (['tblhostingaddons', 'tblinvoices"', 'tblclients', 'mod_relical_bindings', 'mod_relical_readings', 'mod_relical_charges'] as $table) {
                 self::assertStringNotContainsString($table, $query['query']);
             }
+            if (str_contains($query['query'], 'tblinvoiceitems')) {
+                $itemReads++;
+                self::assertStringNotContainsString('*', $query['query'], 'only the line types are read');
+                foreach (['"description"', '"amount"', '"notes"', '"duedate"'] as $column) {
+                    self::assertStringNotContainsString($column, $query['query']);
+                }
+            }
         }
+        self::assertSame(1, $itemReads);
     }
 
     public function testPausedBillingAddsNothingAndLosesNothing(): void
@@ -533,6 +543,239 @@ final class InvoiceChargerTest extends StorageTestCase
 
         self::assertSame([], $this->desk->storage($b));
         self::assertContains(InvoiceCharger::KIND_LINE_FAILED, $this->differenceKinds());
+    }
+
+    // ---- terms, currencies and prices ----
+
+    public function testASettingsChangeNotYetFrozenPricesTheSlotsThatStartAfterIt(): void
+    {
+        $addon = $this->orderedAddon();
+        $this->desk->settings(['archive_block_price' => '12.00']);
+        $rows = $this->db->table('mod_relical_terms')->count();
+
+        $b = $this->renewal($addon);
+        self::assertSame([self::ADVANCE_DEC => 2400, self::TOPUP_NOV => 2000], $this->desk->storage($b), 'slot 03/11 keeps the terms it began with');
+        self::assertSame($rows + 1, $this->db->table('mod_relical_terms')->count());
+        self::assertSame('invoice', $this->db->table('mod_relical_terms')->orderByDesc('id')->value('saved_by'));
+    }
+
+    public function testASlotKeepsItsCurrencyWhenTheClientsCurrencyChangesAndItsShortfallIsListed(): void
+    {
+        $addon = $this->orderedAddon();
+        $b = $this->renewal($addon);
+        $this->desk->setStatus($b, 'Paid');
+        $this->desk->setNextDue($addon, '2027-01-03');
+        $this->desk->read($addon, '2026-12-15 03:40', self::THREE);
+        $other = WhmcsTables::insert($this->db, 'tblcurrencies', ['code' => 'XTE', 'rate' => '2.00000', 'default' => 0]);
+        $this->db->table('tblclients')->where('id', InvoiceDesk::CLIENT)->update(['currency' => $other]);
+
+        $this->at('2026-12-27 00:10');
+        $c = $this->desk->invoice('2026-12-27', [['addon' => $addon, 'from' => '2027-01-03', 'to' => '2027-02-02']]);
+        $this->create($c);
+
+        self::assertSame(['Email archiving storage for example.test: 300 GB, 03/01/2027 - 02/02/2027' => 6000], $this->desk->storage($c), 'the new slot in the client\'s new currency');
+        $listed = $this->differenceDetails(InvoiceCharger::KIND_OTHER_CURRENCY);
+        self::assertCount(1, $listed);
+        self::assertStringContainsString('XTS 10.00', $listed[0]);
+        self::assertSame(
+            InvoiceCharger::GROUP_NOT_COLLECTED,
+            (int) $this->db->table('mod_relical_differences')->where('kind', InvoiceCharger::KIND_OTHER_CURRENCY)->value('group'),
+        );
+        self::assertSame(2, $this->ledger()->slotCharged($addon, '2026-12-03'), 'nothing written for the slot in its old currency');
+    }
+
+    public function testAClientWithoutACurrencyGetsNoStorageUntilItHasOne(): void
+    {
+        $addon = $this->orderedAddon();
+        $currency = $this->db->table('tblclients')->where('id', InvoiceDesk::CLIENT)->value('currency');
+        $this->db->table('tblclients')->where('id', InvoiceDesk::CLIENT)->update(['currency' => 999]);
+        $b = $this->renewal($addon);
+
+        self::assertSame([], $this->desk->storage($b));
+        self::assertSame([], $this->rows($addon));
+        self::assertSame(
+            InvoiceCharger::GROUP_SETTINGS,
+            (int) $this->db->table('mod_relical_differences')->where('kind', InvoiceCharger::KIND_NO_CURRENCY)->value('group'),
+        );
+
+        $this->db->table('tblclients')->where('id', InvoiceDesk::CLIENT)->update(['currency' => $currency]);
+        $this->at('2026-12-27 00:10');
+        $c = $this->desk->invoice('2026-12-27', [['addon' => $addon, 'from' => '2027-01-03', 'to' => '2027-02-02']]);
+        $this->create($c);
+        self::assertSame([
+            'Email archiving storage for example.test: 200 GB, 03/01/2027 - 02/02/2027' => 2000,
+            self::TOPUP_NOV => 2000,
+            'Email archiving storage for example.test: additional 200 GB used, 03/12/2026 - 02/01/2027' => 2000,
+        ], $this->desk->storage($c), 'nothing lost meanwhile');
+    }
+
+    public function testASlotWithoutABlockPriceIsListedAndTheOthersAreCharged(): void
+    {
+        $addon = $this->orderedAddon();
+        $this->desk->settings(['archive_block_price' => '']);
+        $b = $this->renewal($addon);
+
+        self::assertSame([self::TOPUP_NOV => 2000], $this->desk->storage($b), 'slot 03/11 began priced');
+        $listed = $this->differenceDetails(InvoiceCharger::KIND_UNPRICED);
+        self::assertCount(1, $listed);
+        self::assertStringContainsString('2026-12-03', $listed[0]);
+        self::assertSame(0, (int) $this->ledger()->slotCharged($addon, '2026-12-03'));
+    }
+
+    // ---- re-bills that cover more than one void charge ----
+
+    /**
+     * Example 11 with A unpaid: A's advance of slot 03/12 and B's top-up
+     * are both cancelled, so C's top-up of 03/12 to 3 blocks charges both
+     * again. Each one reopened makes that part of C's line a second charge,
+     * which shares its line with the other's blocks and is listed.
+     */
+    public function testATopUpThatChargesTwoVoidChargesAgainIsListedForEachOneReopened(): void
+    {
+        $addon = $this->desk->addon('example.test', '2026-12-03', '2026-12-03');
+        $this->desk->bind($addon, 'example.test');
+        $this->desk->read($addon, '2026-11-20 03:40', self::TWO);
+        $a = $this->renewal($addon);
+        $this->desk->setNextDue($addon, '2027-01-03');
+        $this->desk->read($addon, '2026-12-15 03:40', self::THREE);
+        $this->at('2026-12-20 10:00');
+        $b = $this->desk->invoice('2026-12-20', [['addon' => $addon, 'from' => '2026-12-03', 'to' => '2027-01-02']]);
+        $this->create($b);
+        self::assertSame([self::TOPUP_DEC => 1000], $this->desk->storage($b));
+
+        $this->cancel($b);
+        $this->cancel($a);
+        $c = $this->exampleElevenC($addon);
+        self::assertSame([
+            'Email archiving storage for example.test: 300 GB, 03/01/2027 - 02/02/2027' => 3000,
+            'Email archiving storage for example.test: additional 300 GB used, 03/12/2026 - 02/01/2027' => 3000,
+        ], $this->desk->storage($c));
+        self::assertCount(2, $this->differenceDetails(InvoiceCharger::KIND_REBILLED), 'both void charges are listed as charged again');
+
+        $this->reopen($b);
+        $twice = $this->differenceDetails(ItemTracker::KIND_CHARGED_TWICE);
+        self::assertCount(1, $twice);
+        self::assertStringContainsString('invoice #' . $b, $twice[0]);
+        self::assertStringContainsString('invoice #' . $c, $twice[0]);
+        self::assertStringContainsString('10.00', $twice[0]);
+
+        $this->reopen($a);
+        $twice = $this->differenceDetails(ItemTracker::KIND_CHARGED_TWICE);
+        self::assertCount(2, $twice);
+        self::assertStringContainsString('invoice #' . $a, $twice[1]);
+        self::assertStringContainsString('20.00', $twice[1]);
+    }
+
+    // ---- lines whose outcome the hook could not see ----
+
+    public function testLinesConfirmedByTheResolverOnAnInvoicePaidMeanwhileAreMovedToBillableItems(): void
+    {
+        $addon = $this->orderedAddon();
+        $this->desk->failGetInvoiceAfterUpdate = true;
+        $this->desk->beforeUpdate = function (array $values): void {
+            if (isset($values['newitemdescription'])) {
+                $this->desk->setStatus((int) $values['invoiceid'], 'Paid');
+            }
+        };
+        $b = $this->renewal($addon);
+        $this->desk->failGetInvoiceAfterUpdate = false;
+        $this->desk->beforeUpdate = null;
+        self::assertSame([self::ADVANCE_DEC => 2000, self::TOPUP_NOV => 2000], $this->desk->storage($b));
+        $failed = $this->differenceDetails(InvoiceCharger::KIND_LINE_FAILED);
+        self::assertCount(1, $failed);
+        self::assertStringNotContainsString('could not be added', $failed[0], 'the lines may well stand');
+
+        $this->later('+31 minutes');
+        $this->cron();
+
+        self::assertSame([], $this->desk->storage($b));
+        self::assertSame([[self::ADVANCE_DEC, 2000], [self::TOPUP_NOV, 2000]], array_map(
+            static fn (array $b): array => [$b['description'], $b['cents']],
+            $this->desk->billables(),
+        ));
+        $rows = $this->rows($addon);
+        self::assertCount(4, $rows);
+        self::assertSame([ChargeLedger::VOID_PAID_BEFORE_LINES, ChargeLedger::VOID_PAID_BEFORE_LINES], [$rows[0]->voidReason, $rows[1]->voidReason]);
+        self::assertSame(array_column($this->desk->billables(), 'id'), [$rows[2]->billableId, $rows[3]->billableId]);
+        self::assertSame(2, $this->ledger()->slotCharged($addon, '2026-12-03'));
+    }
+
+    public function testLinesConfirmedByTheResolverThatWhmcsKeepsOnAPaidInvoiceAreListed(): void
+    {
+        $addon = $this->orderedAddon();
+        $this->desk->refuseDeleteOnPaid = true;
+        $this->desk->failGetInvoiceAfterUpdate = true;
+        $this->desk->beforeUpdate = function (array $values): void {
+            if (isset($values['newitemdescription'])) {
+                $this->desk->setStatus((int) $values['invoiceid'], 'Paid');
+            }
+        };
+        $b = $this->renewal($addon);
+        $this->desk->failGetInvoiceAfterUpdate = false;
+        $this->desk->beforeUpdate = null;
+
+        $this->later('+31 minutes');
+        $this->cron();
+
+        self::assertSame([self::ADVANCE_DEC => 2000, self::TOPUP_NOV => 2000], $this->desk->storage($b));
+        self::assertSame([], $this->desk->billables(), 'never billed twice');
+        $listed = $this->differenceDetails(InvoiceCharger::KIND_LINES_ON_PAID);
+        self::assertCount(2, $listed);
+        self::assertStringContainsString('20.00', $listed[0]);
+        foreach ($this->rows($addon) as $row) {
+            self::assertSame(Charge::STATE_CONFIRMED, $row->state);
+        }
+    }
+
+    public function testANewLineWhmcsStoredUnderOtherTextIsListedAndItsChargeKept(): void
+    {
+        $addon = $this->orderedAddon();
+        $this->desk->storedDescription = static fn (string $text): string => 'Storage: ' . $text;
+        $b = $this->renewal($addon);
+        $this->desk->storedDescription = null;
+
+        self::assertSame(['Storage: ' . self::ADVANCE_DEC => 2000, 'Storage: ' . self::TOPUP_NOV => 2000], $this->desk->storage($b));
+        $unmatched = $this->differenceDetails(InvoiceCharger::KIND_LINE_UNMATCHED);
+        self::assertCount(2, $unmatched);
+        $items = array_column(array_filter($this->desk->lines($b), static fn (array $l): bool => $l['type'] === ''), 'id');
+        self::assertStringContainsString('#' . $items[0], $unmatched[0]);
+        self::assertStringContainsString('20.00', $unmatched[0]);
+
+        $this->later('+31 minutes');
+        $this->cron();
+        self::assertSame([Charge::STATE_ADDING, Charge::STATE_ADDING], array_map(static fn ($r): string => $r->state, $this->rows($addon)), 'never released while its line may stand');
+        self::assertNotContains(ItemTracker::KIND_RELEASED, $this->differenceKinds());
+
+        $this->at('2026-12-27 00:10');
+        $c = $this->desk->invoice('2026-12-27', [['addon' => $addon, 'from' => '2027-01-03', 'to' => '2027-02-02']]);
+        $this->create($c);
+        self::assertSame(['Email archiving storage for example.test: 200 GB, 03/01/2027 - 02/02/2027' => 2000], $this->desk->storage($c), 'nothing charged twice');
+    }
+
+    public function testALineWhoseChargeWasReleasedAndThatWhmcsKeepsIsListedAsALineWithoutACharge(): void
+    {
+        $addon = $this->orderedAddon();
+        $this->desk->refuseDelete = true;
+        $this->desk->beforeUpdate = function (array $values): void {
+            if (isset($values['newitemdescription'])) {
+                $this->later('+40 minutes');
+                $this->cron();
+            }
+        };
+        $b = $this->renewal($addon);
+        $this->desk->beforeUpdate = null;
+
+        self::assertSame([self::ADVANCE_DEC => 2000, self::TOPUP_NOV => 2000], $this->desk->storage($b));
+        $listed = $this->differenceDetails(InvoiceCharger::KIND_LINE_WITHOUT_CHARGE);
+        self::assertCount(2, $listed, 'each line, the second not stopped by the first');
+        $items = array_column(array_filter($this->desk->lines($b), static fn (array $l): bool => $l['type'] === ''), 'id');
+        self::assertStringContainsString('#' . $items[1], $listed[1]);
+        self::assertStringContainsString('20.00', $listed[1]);
+        self::assertSame(
+            ItemTracker::GROUP_CLIENT_WRONGED,
+            (int) $this->db->table('mod_relical_differences')->where('kind', InvoiceCharger::KIND_LINE_WITHOUT_CHARGE)->value('group'),
+        );
+        self::assertNotContains(InvoiceCharger::KIND_LINE_FAILED, $this->differenceKinds());
     }
 
     public function testTheHooksAreRegistered(): void

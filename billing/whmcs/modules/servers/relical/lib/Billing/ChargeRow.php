@@ -14,7 +14,9 @@ namespace WHMCS\Module\Server\Relical\Billing;
  * The rows of one line group were added as one invoice line or one
  * billable item: they are confirmed, released or voided together.
  * $invoiceId is where the line was first added and is never used to judge
- * the charge: WHMCS may move the item (plan D3.4).
+ * the charge: WHMCS may move the item (plan D3.4). $blocksAfter is the
+ * slot's charged blocks once the charge was planned (null on a row written
+ * before the column existed).
  */
 final class ChargeRow
 {
@@ -36,6 +38,7 @@ final class ChargeRow
         public readonly ?string $confirmedAt,
         public readonly ?string $voidedAt,
         public readonly string $lineDescription,
+        public readonly ?int $blocksAfter = null,
     ) {
     }
 
