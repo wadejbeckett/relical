@@ -384,8 +384,8 @@ final class ContractFixturesTest extends TestCase
             }
             $movedFrom = $movedFrom || isset($r['moved_from']);
             if (in_array($f['operation'], ['archive-get', 'archive-enable', 'archive-freeze', 'archive-unfreeze', 'archive-end'], true)) {
-                $keys = array_values(array_diff(array_keys($r), ['moved_from', 'overridden']));
-                self::assertSame(array_values(array_diff($shape, ['moved_from', 'overridden'])), $keys, $file . ' has the archive-get shape');
+                $keys = array_values(array_diff(array_keys($r), ['moved_from']));
+                self::assertSame(array_values(array_diff($shape, ['moved_from'])), $keys, $file . ' has the archive-get shape');
                 $archiveKeys = array_keys($r['archive']);
                 self::assertSame(array_keys($this->archiveGetShape()['archive']), $archiveKeys, $file . ' archive keys');
                 if ($f['operation'] !== 'archive-get') {
@@ -520,6 +520,143 @@ final class ContractFixturesTest extends TestCase
             }
         }
         self::assertGreaterThan(0, $refused);
+    }
+
+    /**
+     * The archive-get shape every control call answers carries
+     * `held_archive` (null or {id, held_since, purge_due}) and
+     * `overridden` (always a bool, false for archive-get) beside
+     * `request.changed`, and the fixtures show a held archive read and
+     * resumed by archive-enable (delta section 8, Relical for WHMCS).
+     */
+    public function testEveryArchiveAnswerCarriesHeldArchiveAndOverridden(): void
+    {
+        $section = self::section('### 7b.2 Operations (exact JSON)', '### 7b.3 Precedence');
+        self::assertStringContainsString('`overridden` is present in every answer of this shape', $section);
+        self::assertStringContainsString('`held_archive`', $section);
+
+        $control = ['archive-get', 'archive-enable', 'archive-freeze', 'archive-unfreeze', 'archive-end'];
+        $n = 0;
+        $heldGet = 0;
+        $resumed = 0;
+        $overridden = 0;
+        foreach (self::fixtureFiles() as $file) {
+            if (!str_starts_with($file, 'api/')) {
+                continue;
+            }
+            $f = self::loadArray($file);
+            $r = $f['response'];
+            if (!in_array($f['operation'], $control, true) || $r['ok'] !== true) {
+                continue;
+            }
+            $n++;
+            self::assertArrayHasKey('held_archive', $r, $file);
+            self::assertArrayHasKey('overridden', $r, $file);
+            self::assertIsBool($r['overridden'], $file);
+            self::assertSame(['request_id', 'changed'], array_keys($r['request']), $file);
+            self::assertIsBool($r['request']['changed'], $file);
+            if ($f['operation'] === 'archive-get') {
+                self::assertFalse($r['overridden'], $file . ': archive-get is never overridden');
+                self::assertFalse($r['request']['changed'], $file);
+            }
+            if ($r['overridden']) {
+                $overridden++;
+            }
+            $a = $r['archive'];
+            $h = $r['held_archive'];
+            if ($h !== null) {
+                self::assertSame(['id', 'held_since', 'purge_due'], array_keys($h), $file);
+                foreach ($h as $k => $v) {
+                    self::assertIsString($v, $file . ': held_archive.' . $k);
+                }
+                self::assertSame($a['archive_id'], $h['id'], $file . ': the held archive is the domain\'s own');
+                self::assertSame($a['held_since'], $h['held_since'], $file);
+            }
+            if ($a['core_state'] === 'held') {
+                self::assertIsString($a['held_since'], $file . ': a held archive has held_since');
+                self::assertNotNull($h, $file . ': a held archive is named in held_archive');
+                if ($f['operation'] === 'archive-get') {
+                    self::assertSame('off', $a['state'], $file);
+                    $heldGet++;
+                }
+                if ($f['operation'] === 'archive-enable' && $r['request']['changed'] && $a['state'] === 'active') {
+                    self::assertSame('on', $a['sources']['api'], $file);
+                    self::assertContains($a['destination_owner'], ['provider', 'client'], $file);
+                    $resumed++;
+                }
+            } else {
+                self::assertNull($a['held_since'], $file);
+            }
+        }
+        self::assertGreaterThan(5, $n);
+        self::assertGreaterThan(0, $heldGet, 'an archive-get of a domain whose archive is held');
+        self::assertGreaterThan(0, $resumed, 'an archive-enable that resumes a held archive of the same GUID');
+        self::assertGreaterThan(0, $overridden, 'an overridden control call');
+
+        foreach (self::loadArray('usage.json')['held_archives'] as $h) {
+            if ($h['archive'] === 'a1b2c3d4e5f607189') {
+                self::assertNotSame('5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b', $h['last_domain']['guid'], 'the old domain held archive is not the new domain\'s');
+            }
+        }
+    }
+
+    /**
+     * What Relical for WHMCS reads from the control interface is in the
+     * fixtures (delta section 8): every domain of subscription-get, every
+     * usage entry and every held archive carry the keys it relies on.
+     */
+    public function testTheFixturesCarryWhatRelicalForWhmcsReads(): void
+    {
+        $sub = self::loadArray('api/subscription-get.json')['response']['subscription'];
+        self::assertNotEmpty($sub['domains']);
+        foreach ($sub['domains'] as $d) {
+            self::assertSame(['id', 'name', 'guid', 'main', 'mail', 'archive'], array_keys($d));
+            self::assertContains($d['archive'], ['active', 'frozen', 'off']);
+        }
+
+        $usage = self::loadArray('api/usage.json')['response'];
+        $blocked = 0;
+        foreach ($usage['domains'] as $d) {
+            foreach (['id', 'guid'] as $k) {
+                self::assertArrayHasKey($k, $d['domain']);
+            }
+            foreach (['id', 'state', 'stored_bytes', 'stored_bytes_measured_at', 'archived_bytes', 'archived_bytes_measured_at', 'bytes_at_provider', 'destination_owner'] as $k) {
+                self::assertArrayHasKey($k, $d['archive'], $d['domain']['name'] . ': archive.' . $k);
+            }
+            if ($d['archive']['state'] === 'blocked') {
+                self::assertArrayHasKey('blocked_reason', $d['archive']);
+                $blocked++;
+            }
+        }
+        self::assertGreaterThan(0, $blocked, 'a usage entry in the blocked state');
+        self::assertNotEmpty($usage['held_archives']);
+        foreach ($usage['held_archives'] as $h) {
+            foreach (['archive', 'last_domain', 'last_account', 'held_since', 'purge_due', 'archived_bytes', 'stored_bytes', 'bytes_at_provider'] as $k) {
+                self::assertArrayHasKey($k, $h, $h['archive'] . ': ' . $k);
+            }
+            self::assertArrayHasKey('guid', $h['last_domain']);
+        }
+    }
+
+    /**
+     * A restored folder lands below `restored_to`, never in it, and mail
+     * of the source INBOX lands as `<restored_to>.INBOX` (D9, A5).
+     */
+    public function testRestoredFoldersLandBelowTheTarget(): void
+    {
+        $inbox = 0;
+        foreach (['cli/archive-restore.json', 'cli/archive-restore-partial.json', 'cli/archive-restore-inbox.json'] as $file) {
+            $f = self::loadArray($file);
+            $target = $f['restored_to'];
+            self::assertNotEmpty($f['folders'], $file);
+            foreach ($f['folders'] as $folder) {
+                self::assertStringStartsWith($target . '.', $folder['name'], $file);
+                if ($folder['name'] === $target . '.INBOX') {
+                    $inbox++;
+                }
+            }
+        }
+        self::assertGreaterThan(0, $inbox, 'a restore of an INBOX folder names <restored_to>.INBOX');
     }
 
     /** @return array<string, mixed> the archive-get answer the document shows */

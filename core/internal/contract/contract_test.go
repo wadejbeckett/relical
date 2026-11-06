@@ -64,6 +64,7 @@ var coreFixtures = map[string]coreFixture{
 	"cli/archive-points.json":          {waiting: "C15"},
 	"cli/archive-restore.json":         {waiting: "C15"},
 	"cli/archive-restore-partial.json": {waiting: "C15"},
+	"cli/archive-restore-inbox.json":   {waiting: "C15"},
 	"cli/archive-list-held.json":       {waiting: "C15"},
 	"cli/archive-cleanup-dry-run.json": {waiting: "C20"},
 	"cli/archive-cleanup.json":         {waiting: "C20"},
