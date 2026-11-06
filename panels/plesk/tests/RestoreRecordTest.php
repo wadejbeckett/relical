@@ -240,6 +240,56 @@ final class RestoreRecordTest extends TestCase
         self::assertNull(RestoreRecord::startRefusal($full, 'files', true), 'administrators are exempt');
     }
 
+    /**
+     * The screens ask restore-run.php, through relical-root and Plesk's
+     * mod_wrapper, whether it accepts the start (`--check`) before they
+     * start it detached: a detached start's refusal would go to /dev/null,
+     * and the customer would see "running" and then "no restore with this
+     * reference". A refusal is shown at once, as a plain sentence to a
+     * customer and in the server's words to an administrator.
+     */
+    public function testARefusedStartIsShownAtOnce(): void
+    {
+        $accepted = ['code' => 0, 'data' => ['ok' => true], 'stdout' => "{\"ok\":true}\n", 'stderr' => '', 'timed_out' => false];
+        self::assertNull(RestoreRecord::startError($accepted, false));
+        self::assertNull(RestoreRecord::startError($accepted, true));
+
+        $wrapper = ['code' => 1, 'data' => null, 'stdout' => '', 'stderr' => "relical-root: Command line argument number 15 contains unprintable characters\nSystem error 2: No such file or directory\n", 'timed_out' => false];
+        self::assertSame(RestoreRecord::REFUSED_START, RestoreRecord::startError($wrapper, false));
+        self::assertSame(
+            'The restore was not started: relical-root: Command line argument number 15 contains unprintable characters; System error 2: No such file or directory',
+            RestoreRecord::startError($wrapper, true)
+        );
+
+        $validation = ['code' => 2, 'data' => ['error' => 'refused: folder must be printable text of at most 255 bytes'], 'stdout' => '', 'stderr' => "refused: folder must be printable text of at most 255 bytes\n", 'timed_out' => false];
+        self::assertSame(RestoreRecord::REFUSED_START, RestoreRecord::startError($validation, false));
+        self::assertSame('The restore was not started: refused: folder must be printable text of at most 255 bytes', RestoreRecord::startError($validation, true));
+
+        // Anything but a clear yes refuses; a check that did not answer in time is "try again later".
+        $silent = ['code' => 0, 'data' => null, 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+        self::assertSame(RestoreRecord::REFUSED_START, RestoreRecord::startError($silent, false));
+        self::assertSame('The restore was not started: exit 0', RestoreRecord::startError($silent, true));
+        $slow = ['code' => -1, 'data' => null, 'stdout' => '', 'stderr' => '', 'timed_out' => true];
+        self::assertSame(RestoreRecord::CANNOT_START, RestoreRecord::startError($slow, false));
+        self::assertSame('The restore was not started: the server did not finish in time', RestoreRecord::startError($slow, true));
+
+        self::assertStringNotContainsString('relical-root', RestoreRecord::REFUSED_START);
+        self::assertStringContainsString('Nothing was restored', RestoreRecord::REFUSED_START);
+    }
+
+    public function testTheScreensCheckAStartBeforeTheyDetachIt(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/RestoreController.php');
+        self::assertSame(1, preg_match('/private function start\(array \$args\): void\n    \{(.*?)\n    \}\n/s', $source, $m));
+        $check = strpos($m[1], "RootScripts::run('restore-run.php', array_merge([Command::CHECK_FLAG, \$id]");
+        $error = strpos($m[1], 'RestoreRecord::startError(');
+        $detach = strpos($m[1], "RootScripts::startScriptInBackground('restore-run.php', array_merge([\$id]");
+        self::assertIsInt($check, 'the start is checked through relical-root');
+        self::assertIsInt($error);
+        self::assertIsInt($detach);
+        self::assertTrue($check < $error && $error < $detach, 'checked, and a refusal shown, before the detached start');
+    }
+
     public function testAnUnreadableStateRefuses(): void
     {
         self::assertSame(RestoreRecord::CANNOT_START, RestoreRecord::startRefusal(null, 'mail', true));

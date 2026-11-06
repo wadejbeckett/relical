@@ -38,6 +38,13 @@ final class Command
     /** restore-run.php's marker for a restore an administrator started (not held to the daily limit). */
     public const ADMIN_FLAG = '--admin';
 
+    /**
+     * restore-run.php's first argument when the screens only ask whether it
+     * accepts a start (through relical-root, as the start itself will run),
+     * before they start it detached.
+     */
+    public const CHECK_FLAG = '--check';
+
     /** The units a customer restores (the panel configuration is the administrator's). */
     public const CUSTOMER_UNITS = ['mail', 'files', 'db'];
 
@@ -157,10 +164,11 @@ final class Command
 
     /**
      * Validates a root script's arguments (each script calls this on its own
-     * argv as well): cli.php as parse() does, hostkey.php `scan` or
-     * `trust <SHA256 fingerprint>`, restore-run.php `<id> [--admin] restore ...`
-     * (a customer restore, see customerRestore(); `--admin` when an
-     * administrator started it), restore-result.php `<id>`,
+     * argv as well, after RootArgs::decode()): cli.php as parse() does,
+     * hostkey.php `scan` or `trust <SHA256 fingerprint>`,
+     * restore-run.php `[--check] <id> [--admin] restore ...` (a customer
+     * restore, see customerRestore(); `--admin` when an administrator
+     * started it; `--check` to ask only whether it would start), restore-result.php `<id>`,
      * restore-running.php `<subscription>`, every other script none.
      *
      * @param list<string> $args the arguments after the script name
@@ -187,11 +195,12 @@ final class Command
                 }
                 throw new InvalidArgumentException('hostkey.php takes "scan" or "trust <fingerprint>"');
             case 'restore-run.php':
-                $rest = array_slice($args, ($args[1] ?? '') === self::ADMIN_FLAG ? 2 : 1);
-                if (count($args) < 2 || $rest === []) {
-                    throw new InvalidArgumentException('restore-run.php takes <id> [--admin] restore <flags>');
+                $run = array_slice($args, ($args[0] ?? '') === self::CHECK_FLAG ? 1 : 0);
+                $rest = array_slice($run, ($run[1] ?? '') === self::ADMIN_FLAG ? 2 : 1);
+                if (count($run) < 2 || $rest === []) {
+                    throw new InvalidArgumentException('restore-run.php takes [--check] <id> [--admin] restore <flags>');
                 }
-                self::restoreId($args[0]);
+                self::restoreId($run[0]);
                 self::customerRestore($rest);
                 return $args;
             case 'restore-result.php':

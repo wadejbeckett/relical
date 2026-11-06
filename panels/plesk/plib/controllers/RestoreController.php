@@ -337,6 +337,15 @@ class RestoreController extends pm_Controller_Action
         }
         $id = RestoreRequest::newId(time(), random_bytes(12));
         $marker = $this->access->isAdmin() ? [Command::ADMIN_FLAG] : [];
+        // The detached start's own refusal goes nowhere: ask first, the same
+        // way, so a refused start is shown now and not as "running".
+        $check = RootScripts::run('restore-run.php', array_merge([Command::CHECK_FLAG, $id], $marker, $args), self::SCRIPT_TIMEOUT);
+        $error = RestoreRecord::startError($check, $this->access->isAdmin());
+        if ($error !== null) {
+            $this->_status->addMessage('error', $error);
+            $this->_helper->json(['redirect' => $this->url('index')]);
+            return;
+        }
         if (!RootScripts::startScriptInBackground('restore-run.php', array_merge([$id], $marker, $args))) {
             $this->_status->addMessage('error', RestoreRecord::CANNOT_START);
             $this->_helper->json(['redirect' => $this->url('index')]);

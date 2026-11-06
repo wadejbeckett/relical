@@ -459,6 +459,8 @@ final class CommandTest extends TestCase
         yield 'restore-read mailboxes' => ['restore-read.php', ['mailboxes', 'example.test']];
         yield 'restore-read ls top' => ['restore-read.php', ['ls', 'example.test', 'abcdef12']];
         yield 'restore-read ls path' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', 'httpdocs/fotos/ano']];
+        yield 'restore-run check' => ['restore-run.php', ['--check', self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12']];
+        yield 'restore-run check by an administrator' => ['restore-run.php', ['--check', self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12']];
         yield 'cache-clear all' => ['cache-clear.php', []];
         yield 'cache-clear one' => ['cache-clear.php', ['example.test']];
     }
@@ -508,6 +510,11 @@ final class CommandTest extends TestCase
         yield 'restore-run without a unit' => ['restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--domain', 'example.test', '--mailbox', 'info']];
         yield 'restore-run a refused flag' => ['restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'files', '--database', 'x']];
         yield 'restore-run an option as a value' => ['restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'files', '--path', '-x']];
+        yield 'restore-run check alone' => ['restore-run.php', ['--check']];
+        yield 'restore-run check without a command' => ['restore-run.php', ['--check', self::RESTORE_ID]];
+        yield 'restore-run check twice' => ['restore-run.php', ['--check', '--check', self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'files']];
+        yield 'restore-run check after the id' => ['restore-run.php', [self::RESTORE_ID, '--check', 'restore', '--subscription', 'example.test', '--unit', 'files']];
+        yield 'restore-run check of a backup' => ['restore-run.php', ['--check', self::RESTORE_ID, 'backup', '--subscription', 'example.test']];
         yield 'restore-result without an id' => ['restore-result.php', []];
         yield 'restore-result with a path' => ['restore-result.php', ['../../etc/shadow']];
         yield 'restore-result twice' => ['restore-result.php', [self::RESTORE_ID, self::RESTORE_ID]];
