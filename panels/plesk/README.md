@@ -142,6 +142,10 @@ mail, website files and databases, and restores:
 - a database as `<database>.sql` in such a folder, to import with
   phpMyAdmin.
 
+A subscription without web hosting (a mail-only customer) is backed up for
+mail only, and its restore page offers mail only: it has no home directory
+to restore website files or databases into, and those screens say so.
+
 Nothing live is overwritten. A restore runs in the background
 (`restore-run.php`, one at a time per subscription and two at a time on the
 server) and a status page shows
@@ -165,9 +169,9 @@ subscription switches the screens off for it.
 
 From the repository root, with Go, zip and the pinned tools (`make tools`):
 
-    build/build-panel.sh plesk 0.2.0
+    build/build-panel.sh plesk 0.2.1
 
-This writes `dist/relical-0.2.0.zip` and `dist/relical.zip`. The version
+This writes `dist/relical-0.2.1.zip` and `dist/relical.zip`. The version
 must match `meta.xml`. The package is built from the committed tree only:
 the core is compiled from the same commit, restic is extracted from the
 release archive pinned in `tools/SHA256SUMS.pinned`, and both checksums go

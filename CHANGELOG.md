@@ -2,6 +2,17 @@
 
 All notable changes to Relical. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.2.1 (unreleased)
+
+A fix for Plesk servers with subscriptions that have no web hosting.
+
+### Plesk extension (`panels/plesk/`)
+
+- The inventory no longer fails with "Site without PhysicalHosting cannot be Webspace" on a server with a subscription that has no web hosting (hosting type "none" or forwarding, such as a mail-only customer). Plesk throws that from `pm_Domain::getHomePath()` and `getSysUserLogin()` for such a subscription; both are now read only when `hasHosting()` is true, and the subscription is backed up for mail only.
+- A subscription that Plesk cannot report (any `pm_Domain` call for it throws) is left out of the inventory and listed under `skipped` with what could not be read and Plesk's message, so the report and the settings page show it, and every other subscription is still backed up. The inventory still fails when not one subscription can be read.
+- The restore screens of a subscription without web hosting offer mail only, for customers and administrators: the restore page says there is no web hosting, and the website files and database screens show a page that says there is no home directory to restore into, instead of starting a restore the core refuses.
+- `run.sh` step 9 switches web hosting off for the test subscription and checks the inventory, a mail backup, a mail restore and the restore screens without it.
+
 ## 0.2.0 (unreleased)
 
 Phase 2: full backup per hosting subscription, and the core the Plesk extension calls.
