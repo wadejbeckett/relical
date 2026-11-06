@@ -300,7 +300,40 @@ has not yet seen. Each line is open until the next `run.sh` run.
       and each ls folder, five minutes). `post-install.php upgrade 0.2.0`
       still runs; `inventory.php` and `pre-uninstall.php` refuse arguments
       (confirm Plesk passes none to pre-uninstall: `plesk bin extension -u`
-      in step 9).
+      in step 9, step 10 since 0.2.1).
+
+## 0.2.1: a subscription without web hosting (6 November 2026)
+
+On a production Plesk server (Plesk Obsidian 18.0.82.2) the first
+`relical inventory` of 0.2.0 failed with "Site without PhysicalHosting
+cannot be Webspace": `pm_Domain::getHomePath()` throws that for every
+webspace whose hosting type is "none" or forwarding (59 of 332 there, most
+of them mail-only customers), and `PleskSource::webspaces()` called it
+unguarded. Every subscription in this test had web hosting, so it was never
+seen here.
+
+- [ ] A subscription without web hosting, end to end on real Plesk
+      (`run.sh` step 9). The trial licence allows one domain, so the test
+      subscription has its web hosting switched off late in the run, after
+      every step that needs it: Plesk refuses
+      `plesk bin subscription --update example.test -hosting false` while the
+      subscription has sites ("Subscription contains sites, therefore, you
+      cannot change hosting type or delete it"), so the subdomain is removed
+      first. Then: hosting type `none`, no webspace directory or system user,
+      `getHomePath()` still throws (so the step proves the fix), mail kept;
+      the inventory (`relical-root inventory.php`) lists `example.test`
+      with `"features":["mail"]`, no home or system user, its mail domain
+      and the note "website files and databases: the subscription has no
+      system user (no web hosting)" (Plesk keeps the database `example_wp`
+      listed), for scope all and for scope plan-items with `relical-mail`
+      and `relical-web`, and the core accepts it; a backup of the
+      subscription makes a new mail snapshot and nothing else; an INBOX
+      restore from it works; an administrator's files restore is refused
+      ("nowhere to restore to"); for the administrator and the owning
+      customer the restore index offers mail and says there is no web
+      hosting, the files and database screens show the plain "has no web
+      hosting" page, and the mail screen and the settings page open; no PHP
+      error from the extension in panel.log.
 
 ## Docker Plesk run, 29 October 2026 (final)
 
