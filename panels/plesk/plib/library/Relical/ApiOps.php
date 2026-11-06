@@ -217,6 +217,10 @@ final class ApiOps
         [$sub, $domain, $movedFrom] = $this->target($f, $this->subscription($f));
         $requestId = $f['request_id'] ?? null;
         $changed = false;
+        // Everything the answer needs is read before a control call writes,
+        // so a call is either refused with nothing changed or carried out
+        // and answered as carried out.
+        $read = $this->read($sub);
         if ($op === 'archive-get') {
             $usage = $this->usage(false);
         } else {
@@ -243,6 +247,9 @@ final class ApiOps
                 throw new ApiError('internal', 'the archiving settings of the domain could not be saved', $e);
             }
             $changed = $write['changed'];
+            if ($changed) {
+                $read['records'][$domain['guid']] = $write['record'];
+            }
             $line['before'] = $write['before'];
             $line['after'] = $write['after'];
             if ($unread !== null) {
@@ -250,7 +257,7 @@ final class ApiOps
             }
         }
 
-        return $this->archiveAnswer($op, $sub, $domain, $usage, $requestId, $changed, $movedFrom);
+        return $this->archiveAnswer($op, $sub, $domain, $read, $usage, $requestId, $changed, $movedFrom);
     }
 
     /**
@@ -467,27 +474,43 @@ final class ApiOps
     }
 
     /**
+     * The settings file of a subscription, the record of each of its
+     * domains (null where there is none) and the global settings, or
+     * `internal` when any of them cannot be read.
+     *
+     * @param array<string, mixed> $sub
+     * @return array{doc: array<string, mixed>, records: array<string, ?array<string, mixed>>, effective: EffectiveSettings}
+     */
+    private function read(array $sub): array
+    {
+        try {
+            $doc = $this->store->subscription($sub['id'])['settings'];
+            $records = [];
+            foreach ($sub['domains'] as $d) {
+                $found = $this->store->domain($d['guid']);
+                $records[$d['guid']] = $found['exists'] ? $found['record'] : null;
+            }
+            $effective = $this->store->effectiveSettings();
+        } catch (Throwable $e) {
+            throw new ApiError('internal', 'the archiving settings could not be read', $e);
+        }
+
+        return ['doc' => $doc, 'records' => $records, 'effective' => $effective];
+    }
+
+    /**
      * The settings and records of one subscription and how each domain
      * resolves (4.6). `panel_status` is `suspended` when Plesk suspended
      * the webspace, its main domain, or a domain that archives (amendment
      * A3); the resolution of each domain is then taken with that status.
      *
      * @param array<string, mixed> $sub
+     * @param array{doc: array<string, mixed>, records: array<string, ?array<string, mixed>>, effective: EffectiveSettings} $read from read()
      * @return array{doc: array<string, mixed>, records: array<string, ?array<string, mixed>>, resolved: array<string, array<string, mixed>>, panel_status: string, mode: string}
      */
-    private function view(array $sub): array
+    private function view(array $sub, array $read): array
     {
-        try {
-            $doc = $this->store->subscription($sub['id'])['settings'];
-            $records = [];
-            foreach ($sub['domains'] as $d) {
-                $read = $this->store->domain($d['guid']);
-                $records[$d['guid']] = $read['exists'] ? $read['record'] : null;
-            }
-        } catch (Throwable $e) {
-            throw new ApiError('internal', 'the archiving settings could not be read', $e);
-        }
-        $effective = $this->store->effectiveSettings();
+        ['doc' => $doc, 'records' => $records, 'effective' => $effective] = $read;
         $facts = static fn (array $d, bool $suspended): array => [
             'account_id' => $sub['account']['id'],
             'main' => $d['main'],
@@ -522,7 +545,7 @@ final class ApiOps
      */
     private function subscriptionAnswer(array $sub): array
     {
-        $view = $this->view($sub);
+        $view = $this->view($sub, $this->read($sub));
         $domains = [];
         foreach ($sub['domains'] as $d) {
             $domains[] = [
@@ -549,12 +572,13 @@ final class ApiOps
      *
      * @param array<string, mixed>               $sub
      * @param array<string, mixed>               $domain
+     * @param array<string, mixed>               $read     from read(), with the record a control call wrote
      * @param ?array{id: string, name: string}   $movedFrom
      * @return array<string, mixed>
      */
-    private function archiveAnswer(string $op, array $sub, array $domain, ?UsageDocument $usage, ?string $requestId, bool $changed, ?array $movedFrom): array
+    private function archiveAnswer(string $op, array $sub, array $domain, array $read, ?UsageDocument $usage, ?string $requestId, bool $changed, ?array $movedFrom): array
     {
-        $view = $this->view($sub);
+        $view = $this->view($sub, $read);
         $guid = $domain['guid'];
         $r = $view['resolved'][$guid];
         $record = $r['record_applies'] ? $view['records'][$guid] : null;

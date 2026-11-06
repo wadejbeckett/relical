@@ -467,6 +467,38 @@ final class ApiOpsTest extends TestCase
     }
 
     /**
+     * Another domain's record that cannot be read refuses a control call
+     * before anything is written, so the answer, the audit and the domain
+     * record never disagree and a retry is answered the same way.
+     */
+    public function testAControlCallWritesNothingWhenAnotherDomainsRecordCannotBeRead(): void
+    {
+        $w = $this->world;
+        file_put_contents($w->recordPath(ApiWorld::SHOP_GUID), '{"format":');
+        $hook = $w->hook();
+        for ($i = 0; $i < 2; $i++) {
+            $out = $hook->call(['archive-freeze' => ['subscription_id' => '17', 'domain_id' => '17', 'request_id' => 'billing-54-freeze-20261106']], true, 'admin', ApiWorld::ADDRESS);
+            self::assertSame(
+                ['ok' => false, 'error' => ['code' => 'internal', 'message' => 'the archiving settings could not be read']],
+                json_decode($out['archive-freeze']['json'], true)
+            );
+        }
+        self::assertFileDoesNotExist($w->recordPath(ApiWorld::SUB_GUID), 'nothing is written');
+        self::assertSame('{"format":', file_get_contents($w->recordPath(ApiWorld::SHOP_GUID)));
+        self::assertSame([], $w->actionLog);
+        foreach ($w->auditLines() as $line) {
+            self::assertStringStartsWith('internal: the archiving settings could not be read', $line['result']);
+            self::assertSame([null, null], [$line['before'], $line['after']]);
+        }
+
+        // Once it can be read again the call is carried out and logged once.
+        copy(ApiWorld::fixture('domain-settings.json'), $w->recordPath(ApiWorld::SHOP_GUID));
+        $out = json_decode($hook->call(['archive-freeze' => ['subscription_id' => '17', 'domain_id' => '17', 'request_id' => 'billing-54-freeze-20261106']], true, 'admin', ApiWorld::ADDRESS)['archive-freeze']['json'], true);
+        self::assertSame([true, true, true], [$out['ok'], $out['request']['changed'], $out['archive']['sources']['api_frozen']]);
+        self::assertCount(1, $w->actionLog);
+    }
+
+    /**
      * A subscription Plesk read only in part (an add-on listing or a mail
      * service it could not report) is Plesk not answering: never a domain
      * left out and answered not_found, never mail read as false.
