@@ -39,6 +39,16 @@ final class HookGuard
     }
 
     /**
+     * The guard of a hook in a running WHMCS: faults are recorded in
+     * mod_relical_differences and logged with logActivity(). Building it
+     * touches nothing, so a hook builds it before anything can fail.
+     */
+    public static function forWhmcs(): self
+    {
+        return new self(new DifferenceTable());
+    }
+
+    /**
      * Runs $body once and returns its answer, or $fallback when it threw.
      *
      * @template T

@@ -18,7 +18,8 @@ require_once __DIR__ . '/../../modules/addons/relicalbilling/relicalbilling.php'
  * Base of the module tests: they call the real entry points (relical_*(),
  * relicalbilling_*(), the callbacks hooks.php registers) with WHMCS doubled
  * and, once the control client exists, only the HTTP transport replaced
- * through Factory::$transportFactory. Every double and the seam are reset
+ * through Factory::$transportFactory (and the time through Factory::$clock
+ * where a test plays days of cron runs). Every double and the seams are reset
  * around each test, so no test sees another's calls.
  */
 abstract class ModuleTestCase extends TestCase
@@ -42,6 +43,7 @@ abstract class ModuleTestCase extends TestCase
         ActivityLog::reset();
         LocalApi::reset();
         Factory::$transportFactory = null;
+        Factory::$clock = null;
     }
 
     /**
