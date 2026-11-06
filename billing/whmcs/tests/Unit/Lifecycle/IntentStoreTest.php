@@ -140,6 +140,47 @@ final class IntentStoreTest extends TestCase
         self::assertEquals(new \DateTimeImmutable('2026-11-03 10:00:00'), $row->createdAt, 'a repeat does not make an old intent look new');
     }
 
+    public function testTheFallbacksReasonReplacesTheHooksWhenTheHookWroteFirst(): void
+    {
+        // The overdue fallback sets the addon Suspended with
+        // UpdateClientAddon; if WHMCS fires AddonSuspended during that call,
+        // the hook records frozen (status) before the fallback records frozen
+        // (overdue). The reason must end "overdue", or the fallback's
+        // unsuspension on payment would not find the addon; the open
+        // intent's age and back-off stay as they were.
+        $this->store->follow(7, 'Suspended');
+        $this->store->failed(7, IntentStore::FROZEN, 'busy', 'whmcs-7-archive-freeze-20261103100000');
+        $before = $this->store->get(7);
+        self::assertNotNull($before);
+
+        $this->at('2026-11-03 10:02:00');
+        $row = $this->store->record(7, IntentStore::FROZEN, IntentStore::REASON_OVERDUE);
+
+        self::assertSame(IntentStore::REASON_OVERDUE, $row->reason);
+        self::assertSame([IntentStore::FROZEN, 1, 'busy', 'whmcs-7-archive-freeze-20261103100000'], [
+            $row->desired, $row->attempts, $row->lastError, $row->requestId,
+        ]);
+        self::assertEquals($before->createdAt, $row->createdAt);
+        self::assertEquals($before->nextAt, $row->nextAt);
+        self::assertTrue($row->isOpen());
+        self::assertEquals($row, $this->store->get(7));
+    }
+
+    public function testAModuleCallForTheSameOpenStateKeepsTheFallbacksReason(): void
+    {
+        // The other order: the fallback records first, then the
+        // UpdateClientAddon it makes runs SuspendAccount, which requests the
+        // same state with reason "status". The reason stays "overdue".
+        $this->store->record(7, IntentStore::FROZEN, IntentStore::REASON_OVERDUE);
+        $before = $this->store->get(7);
+
+        $this->at('2026-11-03 10:01:00');
+        $row = $this->store->record(7, IntentStore::FROZEN, IntentStore::REASON_STATUS);
+
+        self::assertEquals($before, $row);
+        self::assertSame(IntentStore::REASON_OVERDUE, $row->reason);
+    }
+
     public function testTheSameStatusAfterConfirmationChangesNothing(): void
     {
         $this->store->follow(7, 'Suspended');
@@ -291,9 +332,12 @@ final class IntentStoreTest extends TestCase
 
     public function testTwoWritersRacingForOneAddonLeaveOneRowWithTheLaterState(): void
     {
-        // Another request (a hook) inserts the addon's first intent between
-        // this write's read and its insert: the insert breaks the key, and
-        // the write is decided again against the row now there.
+        // Another request (a hook) inserted the addon's first intent just
+        // before this write's insert: the insert breaks the key, and the
+        // write is decided again against the row now there. On MariaDB this
+        // is the second of two first inserts, which waits for the first to
+        // commit and then breaks the key; the deadlock that a locking read
+        // before the insert would cause there is retried (tests below).
         $raced = false;
         $this->db->beforeExecuting(function (string $query) use (&$raced): void {
             if (!$raced && str_starts_with(strtolower($query), 'insert into "mod_relical_intents"')) {
@@ -322,6 +366,91 @@ final class IntentStoreTest extends TestCase
 
         self::assertSame([IntentStore::FROZEN, IntentStore::REASON_OVERDUE], [$row?->desired, $row?->reason]);
         self::assertSame(1, $this->db->table('mod_relical_intents')->count());
+    }
+
+    /**
+     * @param array<mixed> $bindings
+     */
+    private static function deadlock(string $query, array $bindings): QueryException
+    {
+        $e = new \PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock; try restarting transaction');
+        $e->errorInfo = ['40001', 1213, 'Deadlock found when trying to get lock; try restarting transaction'];
+
+        return new QueryException('mysql', $query, $bindings, $e);
+    }
+
+    public function testADeadlockOnTheFirstWriteIsRetriedAndDecidedAgainstTheWinnersRow(): void
+    {
+        // MariaDB chose this write as the deadlock victim and rolled it
+        // back; the other writer (the sweep, recording frozen) committed.
+        // The write is made again in a new transaction and decided against
+        // the committed row, so TerminateAccount's "ended" is not lost.
+        $inserts = 0;
+        $winnerCommitted = false;
+        $this->db->beforeExecuting(function (string $query, array $bindings) use (&$inserts, &$winnerCommitted): void {
+            $q = strtolower($query);
+            if (str_starts_with($q, 'insert into "mod_relical_intents"')) {
+                $inserts++;
+                if ($inserts === 1) {
+                    throw self::deadlock($query, $bindings);
+                }
+            }
+            if ($inserts === 1 && !$winnerCommitted && str_starts_with($q, 'select')) {
+                $winnerCommitted = true;
+                $this->db->getPdo()->exec("INSERT INTO mod_relical_intents (addon_id, desired, reason, attempts, next_at, created_at) VALUES (7, 'frozen', 'status', 0, '2026-11-03 10:00:00', '2026-11-03 10:00:00')");
+            }
+        });
+
+        $row = $this->store->record(7, IntentStore::ENDED, IntentStore::REASON_STATUS);
+
+        self::assertTrue($winnerCommitted);
+        self::assertSame(1, $inserts, 'the retry finds the committed row and updates it');
+        self::assertSame([IntentStore::ENDED, IntentStore::REASON_STATUS, 0], [$row->desired, $row->reason, $row->attempts]);
+        self::assertTrue($row->isOpen());
+        self::assertSame(1, $this->db->table('mod_relical_intents')->count());
+        self::assertEquals($row, $this->store->get(7));
+    }
+
+    public function testADeadlockThatRecursIsThrownAfterTheLastAttempt(): void
+    {
+        $inserts = 0;
+        $this->db->beforeExecuting(function (string $query, array $bindings) use (&$inserts): void {
+            if (str_starts_with(strtolower($query), 'insert into "mod_relical_intents"')) {
+                $inserts++;
+                throw self::deadlock($query, $bindings);
+            }
+        });
+
+        try {
+            $this->store->follow(7, 'Terminated');
+            self::fail('a write that never succeeds was reported recorded');
+        } catch (QueryException $e) {
+            self::assertSame('40001', $e->errorInfo[0] ?? null);
+        }
+        self::assertSame(IntentStore::ATTEMPTS, $inserts);
+        self::assertSame(0, $this->db->table('mod_relical_intents')->count());
+        self::assertSame(0, $this->db->transactionLevel());
+    }
+
+    public function testADeadlockInsideTheCallersTransactionIsNotRetriedThere(): void
+    {
+        // MariaDB rolled back the caller's whole transaction, so a retry
+        // inside it would write on top of work that is gone; the caller
+        // gets the error.
+        $inserts = 0;
+        $this->db->beforeExecuting(function (string $query, array $bindings) use (&$inserts): void {
+            if (str_starts_with(strtolower($query), 'insert into "mod_relical_intents"')) {
+                $inserts++;
+                throw self::deadlock($query, $bindings);
+            }
+        });
+
+        try {
+            $this->db->transaction(fn () => $this->store->follow(7, 'Terminated'));
+            self::fail('a deadlock inside a caller\'s transaction was retried in it');
+        } catch (\PDOException) {
+            self::assertSame(1, $inserts);
+        }
     }
 
     public function testAnotherDatabaseErrorOnTheInsertIsNotTakenForARace(): void

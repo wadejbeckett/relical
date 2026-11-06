@@ -24,8 +24,10 @@ use WHMCS\Module\Server\Relical\Whmcs\DuplicateKey;
  * - record() is a request for a state (a module function, the overdue
  *   fallback, a recovery, a chosen domain): a different state replaces the
  *   intent, due at once; the same state already confirmed is opened again,
- *   so that it is sent again; the same state still open keeps its age, its
- *   reason and its back-off.
+ *   so that it is sent again; the same state still open keeps its age and
+ *   its back-off, and takes the request's reason unless that reason is
+ *   "status" (a module call never hides why the fallback, a recovery or a
+ *   chosen domain asked for the state, whichever wrote first).
  * - follow() is WHMCS's status as a hook or the sweep sees it: it changes
  *   the intent only when the status maps to another state, so the sweep
  *   does not send every confirmed state again each day, and a hook firing
@@ -34,10 +36,19 @@ use WHMCS\Module\Server\Relical\Whmcs\DuplicateKey;
  *   intent was replaced while the call was under way, the answer to the old
  *   state confirms nothing and delays nothing.
  *
- * Every write reads the row under a row lock in one transaction; the first
- * write for an addon inserts, and an insert that breaks the primary key
- * (another request inserted first) is decided again against the row now
- * there, so two writers never leave two rows or lose the later state.
+ * Every write is one transaction. When no committed row is seen, the write
+ * inserts the addon's first intent without a locking read first: on
+ * MariaDB's REPEATABLE READ two locking reads of a missing row both take
+ * gap locks, and their two inserts then deadlock. Two plain inserts do not:
+ * the second waits for the first to commit and then breaks the primary
+ * key, and is decided again against that row under a row lock. Any other
+ * write reads the row under a row lock before it decides. A deadlock
+ * (SQLSTATE 40001: MariaDB rolled the transaction back) is retried in a
+ * new transaction, up to ATTEMPTS in all, and decided again against the
+ * committed row there, so two writers never leave two rows or lose the
+ * later state. MariaDB rolls back the whole transaction on a deadlock, so
+ * a write made inside a caller's transaction is not retried and the error
+ * goes to the caller: callers do not wrap these writes in a transaction.
  */
 final class IntentStore
 {
@@ -73,6 +84,9 @@ final class IntentStore
 
     /** The longest error kept, in characters. */
     public const ERROR_LENGTH = 1000;
+
+    /** Transactions tried for one write when MariaDB reports a deadlock. */
+    public const ATTEMPTS = 3;
 
     private const TABLE = 'mod_relical_intents';
     private const FORMAT = 'Y-m-d H:i:s';
@@ -130,6 +144,7 @@ final class IntentStore
      * Records a request for $desired and returns the addon's intent after it.
      *
      * @throws \InvalidArgumentException for an addon id below 1, an unknown state or reason
+     * @throws QueryException when the write fails, a deadlock included after ATTEMPTS transactions
      */
     public function record(int $addonId, string $desired, string $reason): IntentRow
     {
@@ -137,7 +152,14 @@ final class IntentStore
 
         return $this->upsert($addonId, function (?IntentRow $current) use ($desired, $reason): ?array {
             if ($current !== null && $current->desired === $desired && $current->isOpen()) {
-                return null;
+                // The same request again, or a module call for the state
+                // the fallback asked for, keeps the row; a reason that says
+                // more than "status" replaces it, nothing else changes.
+                if ($reason === self::REASON_STATUS || $current->reason === $reason) {
+                    return null;
+                }
+
+                return ['reason' => $reason];
             }
 
             return $this->fresh($desired, $reason);
@@ -151,6 +173,7 @@ final class IntentStore
      * which is null for a Pending addon that never had one.
      *
      * @throws \InvalidArgumentException for an addon id below 1 or a status WHMCS does not have
+     * @throws QueryException when the write fails, a deadlock included after ATTEMPTS transactions
      */
     public function follow(int $addonId, ?string $status): ?IntentRow
     {
@@ -265,48 +288,73 @@ final class IntentStore
 
     /**
      * Writes the addon's row as $decide says, from the row as it stands
-     * under the lock; $decide returns the values to write, or null to keep
-     * the row.
+     * under the lock (null when there is none); $decide returns the values
+     * to write, or null to keep the row. A deadlock is retried in a new
+     * transaction, unless the write runs inside a caller's transaction.
      *
      * @param \Closure(?IntentRow): (array<string, mixed>|null) $decide
      */
     private function upsert(int $addonId, \Closure $decide): IntentRow
     {
-        /** @var IntentRow */
-        return $this->db->transaction(function () use ($addonId, $decide): IntentRow {
-            $current = $this->locked($addonId);
-            $values = $decide($current);
-            if ($values === null) {
-                return $current ?? throw new \LogicException("no intent was decided for addon $addonId");
+        $inCallersTransaction = $this->db->transactionLevel() > 0;
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                /** @var IntentRow */
+                return $this->db->transaction(fn (): IntentRow => $this->write($addonId, $decide));
+            } catch (QueryException $e) {
+                if ($inCallersTransaction || $attempt >= self::ATTEMPTS || !self::isDeadlock($e)) {
+                    throw $e;
+                }
             }
-            if ($current !== null) {
-                $this->db->table(self::TABLE)->where('addon_id', $addonId)->update($values);
+        }
+    }
 
-                return $this->mustGet($addonId);
-            }
+    /**
+     * One attempt at upsert(), inside its transaction.
+     *
+     * @param \Closure(?IntentRow): (array<string, mixed>|null) $decide
+     */
+    private function write(int $addonId, \Closure $decide): IntentRow
+    {
+        if ($this->get($addonId) === null) {
+            // No committed row: insert first, with no locking read before
+            // it (see the class comment).
+            $values = $decide(null) ?? throw new \LogicException("no intent was decided for addon $addonId");
             try {
                 $this->db->table(self::TABLE)->insert(['addon_id' => $addonId] + $values);
+
+                return $this->mustGet($addonId);
             } catch (QueryException $e) {
                 if (!DuplicateKey::is($e)) {
                     throw $e;
                 }
-                // Another request inserted the addon's first intent since
-                // the read above. A locking read sees the latest committed
+                // Another request inserted the addon's first intent and
+                // committed it. A locking read sees the latest committed
                 // row (MariaDB's REPEATABLE READ snapshot does not), and the
-                // write is decided again against it.
-                $current = $this->locked($addonId);
-                if ($current === null) {
-                    throw $e;
-                }
-                $values = $decide($current);
-                if ($values === null) {
-                    return $current;
-                }
-                $this->db->table(self::TABLE)->where('addon_id', $addonId)->update($values);
+                // write is decided against it below.
             }
+        }
+        $current = $this->locked($addonId)
+            ?? throw new \UnexpectedValueException("the intent of addon $addonId is not there although a row was seen");
+        $values = $decide($current);
+        if ($values === null) {
+            return $current;
+        }
+        $this->db->table(self::TABLE)->where('addon_id', $addonId)->update($values);
 
-            return $this->mustGet($addonId);
-        });
+        return $this->mustGet($addonId);
+    }
+
+    /**
+     * Whether MariaDB rolled the transaction back to end a deadlock (or
+     * another serialization failure): SQLSTATE 40001, driver code 1213 for
+     * a deadlock.
+     */
+    private static function isDeadlock(QueryException $e): bool
+    {
+        $info = is_array($e->errorInfo) ? $e->errorInfo : [];
+
+        return ($info[0] ?? null) === '40001' || (int) ($info[1] ?? 0) === 1213;
     }
 
     /**
