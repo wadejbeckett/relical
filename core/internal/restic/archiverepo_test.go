@@ -705,9 +705,26 @@ func TestRestoreIncludeFailure(t *testing.T) {
 	a, f := fakeArchive(t)
 	rb := readBack(t, a)
 	f.set("restore", "", "Fatal: unable to create lock in backend: repository is already locked exclusively\n", 11)
-	_, err := rb.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "v"), []string{shaA})
-	if ExitCode(err) != ExitLocked {
-		t.Errorf("%v", err)
+	res, err := rb.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "v"), []string{shaA})
+	if ExitCode(err) != ExitLocked || res.Requested != 0 || res.Found != nil {
+		t.Errorf("%v %+v", err, res)
+	}
+}
+
+// A restore that exits 1 having restored part of the files (restic's
+// "There were N errors" for a damaged blob) still counts what arrived
+// and returns the error beside the counts.
+func TestRestoreIncludePartial(t *testing.T) {
+	a, f := fakeArchive(t)
+	rb := readBack(t, a)
+	os.WriteFile(filepath.Join(f.dir, "restore.files"), []byte("c/ab/"+shaA+"\n"), 0o600)
+	f.set("restore", "", "ignoring error for /c/cd/"+shaB+": decrypting blob failed\nFatal: There were 1 errors\n", 1)
+	res, err := rb.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "v"), []string{shaA, shaB})
+	if ExitCode(err) != 1 {
+		t.Fatalf("the exit error is not returned: %v", err)
+	}
+	if res.Requested != 2 || !reflect.DeepEqual(res.Found, []string{shaA}) || !reflect.DeepEqual(res.Missing, []string{shaB}) {
+		t.Errorf("%+v", res)
 	}
 }
 

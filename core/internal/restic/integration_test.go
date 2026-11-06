@@ -1049,6 +1049,74 @@ func TestRealArchiveReadBackSeesDamagedTrees(t *testing.T) {
 	}
 }
 
+// A restore that meets a damaged data pack restores the other files,
+// reports the damaged one missing and returns restic's exit 1 beside the
+// counts (the archive restore keeps what arrived, plan 5.5 step 4).
+func TestRealRestoreIncludeKeepsWhatArrivedPastADamagedPack(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	a := realArchive(t, root)
+	if err := a.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	packs := func() map[string]bool {
+		out := map[string]bool{}
+		filepath.WalkDir(filepath.Join(archiveRepoDir(root), "data"), func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				out[p] = true
+			}
+			return nil
+		})
+		return out
+	}
+	stage := filepath.Join(t.TempDir(), "stage")
+	first := stageContents(t, stage, "Subject: kept\n\nkept\n")
+	if _, err := a.BackupDir(ctx, stage, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := packs()
+	shas := stageContents(t, stage, "Subject: kept\n\nkept\n", "Subject: damaged\n\ndamaged\n")
+	res, err := a.BackupDir(ctx, stage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached := map[string]bool{}
+	filepath.WalkDir(a.r.CacheDir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			cached[d.Name()] = true
+		}
+		return nil
+	})
+	damaged := 0
+	for p := range packs() {
+		if before[p] || cached[filepath.Base(p)] {
+			continue
+		}
+		os.Chmod(p, 0o600)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range b {
+			b[i] ^= 0xff
+		}
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		damaged++
+	}
+	if damaged == 0 {
+		t.Fatal("the second backup wrote no data pack")
+	}
+	got, err := readBack(t, a).RestoreInclude(ctx, res.Summary.SnapshotID, stage, filepath.Join(t.TempDir(), "v"), shas)
+	if ExitCode(err) != 1 {
+		t.Fatalf("restic restore past a damaged pack: %v (the counts are kept only for exit 1)", err)
+	}
+	if !reflect.DeepEqual(got.Found, first) || !reflect.DeepEqual(got.Missing, shas[1:]) {
+		t.Errorf("%+v", got)
+	}
+}
+
 // restic check is exclusive: while it runs, the archive's backup and dump
 // exit 11 once their (here shortened) --retry-lock has passed.
 func TestRealArchiveCheckIsExclusive(t *testing.T) {

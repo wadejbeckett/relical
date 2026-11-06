@@ -470,6 +470,13 @@ func contentPath(sha string) string { return "c/" + sha[:2] + "/" + sha }
 // never taken alone as proof that the snapshot lacks it. It runs through
 // the ReadBack's fresh cache, so what it restores proves what the
 // destination holds now (the removal's R5 reads back only this way).
+//
+// restic restores what it can read and exits 1 ("There were N errors")
+// when some files could not be read (a damaged blob): then the counts
+// are filled all the same and the error is returned beside them, so a
+// caller can keep what did arrive (an archive restore, plan 5.5 step 4)
+// or, as every read-back that proves something must, take the error
+// alone. Any other failure returns no counts.
 func (b *ReadBack) RestoreInclude(ctx context.Context, snapshot, dir, target string, shas []string) (IncludeRestore, error) {
 	r, err := b.runner()
 	if err != nil {
@@ -522,8 +529,9 @@ func (b *ReadBack) RestoreInclude(ctx context.Context, snapshot, dir, target str
 	if err := f.Close(); err != nil {
 		return IncludeRestore{}, err
 	}
-	if _, err := r.run(ctx, "restore", subfolder(snapshot, dir), "--target", target, "--include-file", f.Name()); err != nil {
-		return IncludeRestore{}, err
+	_, runErr := r.run(ctx, "restore", subfolder(snapshot, dir), "--target", target, "--include-file", f.Name())
+	if runErr != nil && !partialRestore(runErr) {
+		return IncludeRestore{}, runErr
 	}
 
 	res := IncludeRestore{Requested: len(want)}
@@ -560,7 +568,14 @@ func (b *ReadBack) RestoreInclude(ctx context.Context, snapshot, dir, target str
 		}
 	}
 	sort.Strings(res.Extra)
-	return res, nil
+	return res, runErr
+}
+
+// partialRestore reports whether err is a restore that ran to its end
+// and could not read some files: exit 1, not cancelled.
+func partialRestore(err error) bool {
+	var ee *ExitError
+	return errors.As(err, &ee) && ee.Code == 1 && ee.Cancelled == nil
 }
 
 // ListSnapshotFiles returns the names of the snapshot files at the
