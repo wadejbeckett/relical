@@ -4,9 +4,10 @@
 
 declare(strict_types=1);
 
-namespace Relical\Tests\Unit\Billing;
+namespace Relical\Whmcs\Tests\Unit\Billing;
 
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use WHMCS\Module\Server\Relical\Billing\Convert;
 use WHMCS\Module\Server\Relical\Billing\Money;
@@ -124,5 +125,24 @@ final class ConvertTest extends TestCase
     {
         $this->expectException(\OverflowException::class);
         Convert::cents(PHP_INT_MAX, '0.5');
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function oversizedRates(): array
+    {
+        return [
+            'one above the largest integer' => ['9223372036854775808'],
+            'more digits than an integer' => ['99999999999999999999'],
+            'too large with a fraction' => ['92233720368547758.08'],
+        ];
+    }
+
+    #[DataProvider('oversizedRates')]
+    public function testRateBeyondAnIntegerIsRefusedNotSaturated(string $rate): void
+    {
+        $this->expectException(\OverflowException::class);
+        Convert::cents(1, $rate);
     }
 }

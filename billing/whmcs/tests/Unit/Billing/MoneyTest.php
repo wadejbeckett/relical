@@ -4,7 +4,7 @@
 
 declare(strict_types=1);
 
-namespace Relical\Tests\Unit\Billing;
+namespace Relical\Whmcs\Tests\Unit\Billing;
 
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
@@ -119,6 +119,18 @@ final class MoneyTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
         Money::times(1000, -1);
+    }
+
+    public function testTimesRefusesNegativePrice(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        Money::times(-1, 1);
+    }
+
+    public function testFormatRefusesTheSmallestIntegerNotTypeErrors(): void
+    {
+        $this->expectException(\OverflowException::class);
+        Money::format(PHP_INT_MIN);
     }
 
     public function testSum(): void

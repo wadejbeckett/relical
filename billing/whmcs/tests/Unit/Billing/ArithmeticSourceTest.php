@@ -4,7 +4,7 @@
 
 declare(strict_types=1);
 
-namespace Relical\Tests\Unit\Billing;
+namespace Relical\Whmcs\Tests\Unit\Billing;
 
 use PHPUnit\Framework\Attributes\CoversNothing;
 use PHPUnit\Framework\TestCase;
