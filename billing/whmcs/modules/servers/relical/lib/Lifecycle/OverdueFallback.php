@@ -36,13 +36,19 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   charger;
  * - when such an invoice is paid (InvoicePaid, with AutoUnsuspend on), an
  *   addon the fallback suspended (Suspended, intent frozen for "overdue")
- *   with no other invoice overdue by Suspend Days is set Active, intent on.
+ *   with no invoice overdue by Suspend Days is set Active, intent on; the
+ *   daily run does the same for every such addon, so a status update WHMCS
+ *   refused, a payment made while the run was under way, or an InvoicePaid
+ *   hook that failed leaves no paid addon suspended for good.
  *
  * Where WHMCS has acted already, the fallback finds the status set and does
  * nothing; an addon WHMCS suspended is unsuspended by WHMCS. The converger
- * sends the states to Plesk. Nothing is done while the setting is off, for
- * a client outside the scope guard (D8), or while the scope cannot be read.
- * A day setting that is not a whole number stops its step and is listed.
+ * sends the states to Plesk. No suspension or termination is made while
+ * the setting is off; a suspension the fallback made is still lifted once
+ * paid, because switching the fallback off must not leave a paying client
+ * frozen. Nothing is done for a client outside the scope guard (D8), for
+ * another module's addon, or while the scope cannot be read. A day setting
+ * that is not a whole number stops its step and is listed.
  */
 final class OverdueFallback
 {
@@ -116,14 +122,19 @@ final class OverdueFallback
     }
 
     /**
-     * The daily run. Returns the addons it suspended and terminated.
+     * The daily run. Returns the addons it unsuspended, suspended and
+     * terminated.
      *
-     * @return array{suspended: list<int>, terminated: list<int>}
+     * @return array{unsuspended: list<int>, suspended: list<int>, terminated: list<int>}
      */
     public function run(): array
     {
-        $done = ['suspended' => [], 'terminated' => []];
-        if (!$this->acts()) {
+        $done = ['unsuspended' => [], 'suspended' => [], 'terminated' => []];
+        if (!$this->settings->scopeValid()) {
+            return $done;
+        }
+        $done['unsuspended'] = $this->liftPaid();
+        if (!$this->settings->overdueFallback()) {
             return $done;
         }
         $suspendDays = $this->switchedDays(self::SUSPEND, self::SUSPEND_DAYS);
@@ -172,7 +183,7 @@ final class OverdueFallback
     public function onInvoicePaid(int $invoiceId): array
     {
         $done = [];
-        if ($invoiceId < 1 || !$this->acts() || !self::on($this->whmcs->configuration(self::UNSUSPEND))) {
+        if ($invoiceId < 1 || !$this->unsuspends()) {
             return $done;
         }
         $invoice = $this->whmcs->invoice($invoiceId);
@@ -189,37 +200,84 @@ final class OverdueFallback
         }
         foreach (array_keys($addonIds) as $addonId) {
             $addon = $this->whmcs->addon($addonId);
-            if ($addon === null || $addon->status !== 'Suspended' || !$this->settings->inScope($addon->clientId)) {
+            if ($addon === null || $this->whmcs->addonProduct($addon->addonProductId)?->module !== Module::SERVER_MODULE) {
                 continue;
             }
-            if ($this->whmcs->addonProduct($addon->addonProductId)?->module !== Module::SERVER_MODULE) {
-                continue;
+            if ($this->unsuspend($addon, $suspendDays, $today, sprintf('invoice %d is paid', $invoiceId))) {
+                $done[] = $addonId;
             }
-            $intent = $this->intents->get($addonId);
-            if ($intent === null || $intent->desired !== IntentStore::FROZEN || $intent->reason !== IntentStore::REASON_OVERDUE) {
-                continue;
-            }
-            $left = $this->daysOverdue($addonId, $today);
-            if ($left !== null && $left >= $suspendDays) {
-                continue;
-            }
-            try {
-                $this->addons->setStatus($addonId, 'Active');
-            } catch (\Throwable $e) {
-                $this->record(self::GROUP_OVERDUE, self::KIND_NOT_UNSUSPENDED, sprintf(
-                    'Invoice %d is paid, but add-on %d, which the overdue fallback suspended, could not be set Active: %s',
-                    $invoiceId,
-                    $addonId,
-                    $e->getMessage()
-                ), $addonId);
-                continue;
-            }
-            $this->intents->record($addonId, IntentStore::ON, IntentStore::REASON_STATUS);
-            $this->log($addonId, sprintf('invoice %d is paid, so the add-on the overdue fallback suspended is Active again', $invoiceId));
-            $done[] = $addonId;
         }
 
         return $done;
+    }
+
+    /**
+     * The daily run's unsuspension: every Relical addon the fallback
+     * suspended that has no invoice overdue by Suspend Days any more is set
+     * Active, as onInvoicePaid() does when its hook runs.
+     *
+     * @return list<int>
+     */
+    private function liftPaid(): array
+    {
+        $done = [];
+        if (!$this->unsuspends()) {
+            return $done;
+        }
+        $suspendDays = $this->days(self::SUSPEND_DAYS) ?? 0;
+        $today = Day::of(($this->clock)(), $this->zone);
+        foreach ($this->whmcs->relicalAddons($this->settings->scopeClientIds()) as $addon) {
+            try {
+                if ($this->unsuspend($addon, $suspendDays, $today, 'nothing is overdue any more')) {
+                    $done[] = $addon->id;
+                }
+            } catch (\Throwable $e) {
+                $this->record(self::GROUP_OVERDUE, self::KIND_NOT_UNSUSPENDED, sprintf(
+                    'The overdue fallback could not check whether add-on %d is paid: %s',
+                    $addon->id,
+                    $e->getMessage()
+                ), $addon->id);
+            }
+        }
+
+        return $done;
+    }
+
+    /**
+     * Sets Active a Relical addon the fallback suspended (Suspended, intent
+     * frozen for "overdue", client in scope) once no invoice carrying its
+     * line is overdue by Suspend Days. Returns whether it did.
+     */
+    private function unsuspend(AddonRow $addon, int $suspendDays, string $today, string $why): bool
+    {
+        if ($addon->status !== 'Suspended' || !$this->settings->inScope($addon->clientId)) {
+            return false;
+        }
+        $intent = $this->intents->get($addon->id);
+        if ($intent === null || $intent->desired !== IntentStore::FROZEN || $intent->reason !== IntentStore::REASON_OVERDUE) {
+            return false;
+        }
+        $left = $this->daysOverdue($addon->id, $today);
+        if ($left !== null && $left >= $suspendDays) {
+            return false;
+        }
+        try {
+            $this->addons->setStatus($addon->id, 'Active');
+        } catch (\Throwable $e) {
+            $this->record(self::GROUP_OVERDUE, self::KIND_NOT_UNSUSPENDED, sprintf(
+                'Add-on %d, which the overdue fallback suspended, is paid (%s), but could not be set Active: %s; '
+                . 'the daily run tries again',
+                $addon->id,
+                $why,
+                $e->getMessage()
+            ), $addon->id);
+
+            return false;
+        }
+        $this->intents->record($addon->id, IntentStore::ON, IntentStore::REASON_STATUS);
+        $this->log($addon->id, sprintf('%s, so the add-on the overdue fallback suspended is Active again', $why));
+
+        return true;
     }
 
     private function suspend(AddonRow $addon, int $overdue): bool
@@ -266,7 +324,7 @@ final class OverdueFallback
         $intent = $this->intents->record($addon->id, IntentStore::ENDED, IntentStore::REASON_OVERDUE);
         $this->log($addon->id, sprintf('%d days overdue: terminated by the overdue fallback', $overdue));
         try {
-            $this->finals->settle($addon->id, $intent->createdAt);
+            $this->finals->settle($addon->id, $intent->end());
         } catch (\Throwable $e) {
             $this->record(Actions::GROUP_STORAGE, Actions::KIND_FINAL, sprintf(
                 'The final storage charge of add-on %d could not be recorded: %s; the daily status sweep raises it again',
@@ -308,10 +366,14 @@ final class OverdueFallback
         return $from > $to ? 0 : (int) $from->diff($to)->days;
     }
 
-    /** Whether the fallback may act at all: the setting on, the scope readable. */
-    private function acts(): bool
+    /**
+     * Whether a suspension the fallback made may be lifted: the scope
+     * readable and WHMCS's unsuspension switch on, whether or not the
+     * fallback itself is still switched on.
+     */
+    private function unsuspends(): bool
     {
-        return $this->settings->overdueFallback() && $this->settings->scopeValid();
+        return $this->settings->scopeValid() && self::on($this->whmcs->configuration(self::UNSUSPEND));
     }
 
     /** The days of a step whose WHMCS switch is on, or null when it is off or unreadable. */

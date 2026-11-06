@@ -16,7 +16,11 @@ namespace WHMCS\Module\Server\Relical\Lifecycle;
  * since replaced, even by the same state, is told apart from an answer to
  * the intent now open. $alertedAt is when the administrator was last
  * mailed that this intent is still not applied (the converger's alert
- * after one hour and daily); a new intent starts with none.
+ * after one hour and daily); a new intent starts with none. $endedAt is,
+ * for an ended intent, when the addon's end was first recorded: an end
+ * recorded again while the intent is ended keeps it. $activationFailedAt is
+ * set while the converger's status update to Active after its create has
+ * failed and not yet been made.
  */
 final class IntentRow
 {
@@ -32,7 +36,18 @@ final class IntentRow
         public readonly \DateTimeImmutable $createdAt,
         public readonly ?\DateTimeImmutable $confirmedAt,
         public readonly ?\DateTimeImmutable $alertedAt = null,
+        public readonly ?\DateTimeImmutable $endedAt = null,
+        public readonly ?\DateTimeImmutable $activationFailedAt = null,
     ) {
+    }
+
+    /**
+     * The end the final charge bills up to: when the end was first
+     * recorded (a row written before ended_at existed: its creation).
+     */
+    public function end(): \DateTimeImmutable
+    {
+        return $this->endedAt ?? $this->createdAt;
     }
 
     /** Whether Plesk has yet to confirm this state. */

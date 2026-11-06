@@ -199,7 +199,8 @@ add_hook('AfterCronJob', 10, static function (array $vars): void {
  * the daily automation cron execution", so after WHMCS's own suspensions
  * and terminations): the overdue fallback (plan D4 "Non-payment
  * automation") suspends and terminates the overdue archiving addons WHMCS
- * left alone, at WHMCS's own days and only while its switches are on; then
+ * left alone, at WHMCS's own days and only while its switches are on, and
+ * makes Active again a paid addon it suspended that is still Suspended; then
  * the daily status sweep sets every addon's intent from its status (Fraud
  * and Completed fire no hook) and hands every ended addon to the final
  * charger. The converger sends what they recorded at the next AfterCronJob.

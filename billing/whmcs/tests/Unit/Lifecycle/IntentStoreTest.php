@@ -578,4 +578,62 @@ final class IntentStoreTest extends TestCase
         self::assertSame([9], array_map(static fn (IntentRow $r): int => $r->addonId, $this->store->inState(IntentStore::ON)));
         self::assertSame([6, 7, 8, 9], array_map(static fn (IntentRow $r): int => $r->addonId, $this->store->all()));
     }
+
+    public function testAnEndRecordedAgainKeepsTheMomentItWasFirstRecorded(): void
+    {
+        $first = $this->store->record(7, IntentStore::ENDED, IntentStore::REASON_STATUS);
+        self::assertEquals(new \DateTimeImmutable('2026-11-03 10:00:00'), $first->endedAt);
+        $this->store->confirm($first);
+
+        $this->at('2026-12-13 10:00:00');
+        $again = $this->store->record(7, IntentStore::ENDED, IntentStore::REASON_OVERDUE);
+
+        self::assertTrue($again->isOpen(), 'sent again');
+        self::assertSame($first->generation + 1, $again->generation);
+        self::assertEquals(new \DateTimeImmutable('2026-12-13 10:00:00'), $again->createdAt);
+        self::assertEquals(new \DateTimeImmutable('2026-11-03 10:00:00'), $again->end());
+    }
+
+    public function testAnEndAfterAnotherStateIsANewEnd(): void
+    {
+        $this->store->confirm($this->open($this->store->record(7, IntentStore::ENDED, IntentStore::REASON_STATUS)));
+        $this->at('2026-11-05 10:00:00');
+        $on = $this->open($this->store->follow(7, 'Active'));
+        self::assertNull($on->endedAt);
+
+        $this->at('2026-11-08 10:00:00');
+        $ended = $this->open($this->store->follow(7, 'Cancelled'));
+
+        self::assertEquals(new \DateTimeImmutable('2026-11-08 10:00:00'), $ended->end());
+    }
+
+    public function testARowWithoutAnEndMomentEndsWhenItWasRecorded(): void
+    {
+        $this->db->table('mod_relical_intents')->insert([
+            'addon_id' => 7, 'desired' => 'ended', 'reason' => 'status', 'generation' => 1, 'attempts' => 0,
+            'created_at' => '2026-11-01 08:00:00', 'confirmed_at' => '2026-11-01 08:00:01',
+        ]);
+
+        self::assertEquals(new \DateTimeImmutable('2026-11-01 08:00:00'), $this->open(7)->end());
+    }
+
+    public function testAFailedActivationIsMarkedOnTheAddonsIntentUntilSettled(): void
+    {
+        $created = $this->open($this->store->record(7, IntentStore::ON, IntentStore::REASON_CHOSEN));
+        $this->store->confirm($created);
+        $created = $this->open(7);
+
+        self::assertTrue($this->store->activationFailed($created));
+        self::assertEquals(new \DateTimeImmutable('2026-11-03 10:00:00'), $this->open(7)->activationFailedAt);
+        self::assertFalse($this->open(7)->isOpen(), 'the mark leaves the intent confirmed');
+
+        self::assertTrue($this->store->activationSettled($this->open(7)));
+        self::assertNull($this->open(7)->activationFailedAt);
+
+        // A new intent starts without the mark, and the old one cannot set it.
+        $this->store->activationFailed($this->open(7));
+        $this->store->follow(7, 'Suspended');
+        self::assertNull($this->open(7)->activationFailedAt);
+        self::assertFalse($this->store->activationFailed($created));
+    }
 }

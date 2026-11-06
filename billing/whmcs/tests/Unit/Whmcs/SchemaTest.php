@@ -28,7 +28,7 @@ final class SchemaTest extends TestCase
         'mod_relical_slots' => ['addon_id', 'slot_start', 'slot_end', 'terms_id', 'currency_code', 'block_cents', 'block_bytes', 'floor_blocks', 'charged_blocks', 'shortfall_since', 'version'],
         'mod_relical_charges' => ['id', 'addon_id', 'slot_start', 'delta_blocks', 'amount_cents', 'kind', 'state', 'invoice_id', 'invoice_item_id', 'billable_id', 'line_group', 'rebill_of', 'void_reason', 'created_at', 'confirmed_at', 'voided_at', 'line_description', 'blocks_after', 'sent_at', 'seen_item_id'],
         'mod_relical_rebills' => ['rebill_id', 'void_id', 'blocks'],
-        'mod_relical_intents' => ['addon_id', 'desired', 'reason', 'generation', 'request_id', 'attempts', 'next_at', 'last_error', 'created_at', 'confirmed_at', 'alerted_at'],
+        'mod_relical_intents' => ['addon_id', 'desired', 'reason', 'generation', 'request_id', 'attempts', 'next_at', 'last_error', 'created_at', 'confirmed_at', 'alerted_at', 'ended_at', 'activation_failed_at'],
         'mod_relical_differences' => ['id', 'day', 'group', 'kind', 'addon_id', 'domain_guid', 'detail', 'amount_cents', 'currency_code', 'resolved_at'],
         'mod_relical_recoveries' => ['id', 'archive_id', 'domain_guid', 'domain_name', 'client_id', 'pending_addon_id', 'billable_id', 'invoice_id', 'amount_cents', 'currency_code', 'raised_by', 'raised_at', 'paid_at', 'used_at'],
         'mod_relical_cache' => ['server_id', 'cache_key', 'body', 'expires_at'],
@@ -89,7 +89,7 @@ final class SchemaTest extends TestCase
         self::assertSame(['added column last_error to mod_relical_intents'], Schema::install($this->db));
         // an added column comes last on an existing table
         self::assertSame(
-            ['addon_id', 'desired', 'reason', 'generation', 'request_id', 'attempts', 'next_at', 'created_at', 'confirmed_at', 'alerted_at', 'last_error'],
+            ['addon_id', 'desired', 'reason', 'generation', 'request_id', 'attempts', 'next_at', 'created_at', 'confirmed_at', 'alerted_at', 'ended_at', 'activation_failed_at', 'last_error'],
             $this->db->getSchemaBuilder()->getColumnListing('mod_relical_intents'),
         );
         self::assertSame(1, $this->db->table('mod_relical_intents')->count());

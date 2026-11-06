@@ -201,7 +201,8 @@ final class StatusSweep
 
     /**
      * Hands an ended addon to the final charger from the moment its end
-     * was first recorded; a charge that cannot be recorded is listed and
+     * was first recorded (IntentRow::end(), kept when the end is recorded
+     * again); a charge that cannot be recorded is listed and
      * the status change stands (the next sweep hands it over again).
      * Returns whether the addon was handed over.
      */
@@ -211,7 +212,7 @@ final class StatusSweep
             return false;
         }
         try {
-            $this->finals->settle($intent->addonId, $intent->createdAt);
+            $this->finals->settle($intent->addonId, $intent->end());
         } catch (\Throwable $e) {
             $this->record(Actions::GROUP_STORAGE, Actions::KIND_FINAL, sprintf(
                 'The final storage charge of add-on %d could not be recorded: %s; the daily status sweep raises it again',

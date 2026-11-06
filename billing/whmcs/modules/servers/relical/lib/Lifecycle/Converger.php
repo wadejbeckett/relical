@@ -27,9 +27,11 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * 1. The creates the module owes: a Pending addon whose binding is chosen
  *    and whose order invoice is paid, or whose recovery fee is paid, gets
  *    an open "on" intent (reason chosen or recovery), so it is created on
- *    the intents' back-off. A Pending addon whose archiving the module has
- *    already switched on (its create succeeded but WHMCS did not take the
- *    status Active) is set Active again.
+ *    the intents' back-off. A Pending addon whose archiving the converger
+ *    switched on, and whose status update to Active then failed, is set
+ *    Active again while that failure stands (IntentRow::activationFailedAt);
+ *    a Pending status set after a successful activation is WHMCS's and
+ *    stands.
  * 2. Every open intent that is due is sent: the addon is read again first
  *    (a deleted one means ended) and, when its WHMCS status now asks for
  *    another state than the intent, the intent follows the status, so a
@@ -39,7 +41,12 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *    never fought. An "on" intent of a Pending addon, or of an Active addon
  *    that archives no domain yet, is a create (Actions::create, without its
  *    mail), and a Pending addon created this way is then set Active with
- *    UpdateClientAddon.
+ *    UpdateClientAddon. An intent that asks nothing of the module any more
+ *    is closed and listed instead of retried: the "on" of a Pending addon
+ *    whose create is no longer owed (its order invoice no longer paid, its
+ *    choice released; group 2), and any state of an addon outside the
+ *    scope guard that archives no domain (group 11). The creates the module
+ *    owes open it again when they are owed again.
  * 3. Once a server has answered in the run, every other open intent on it
  *    is sent too, whatever its back-off: after Plesk comes back, every
  *    addon converges in one run.
@@ -55,6 +62,8 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
 final class Converger
 {
     public const KIND_ACTIVATION = 'activation-failed';
+
+    public const KIND_NOT_OWED = 'create-not-owed';
 
     /** An intent still open this long after it was recorded is mailed. */
     public const ALERT_AFTER = '-1 hour';
@@ -161,26 +170,35 @@ final class Converger
         foreach ($this->whmcs->liveBindings() as $binding) {
             $this->each($binding->addonId, function () use ($binding): void {
                 $addon = $this->whmcs->addon($binding->addonId);
-                if ($addon === null || $addon->status !== 'Pending') {
+                if ($addon === null) {
                     return;
                 }
                 if ($binding->state === BindingRow::CHOSEN) {
-                    if ($this->settings->inScope($addon->clientId) && $this->orderPaid($addon->id)) {
+                    if ($addon->status === 'Pending' && $this->settings->inScope($addon->clientId) && $this->orderPaid($addon->id)) {
                         $this->owe($addon->id, IntentStore::REASON_CHOSEN);
                     }
 
                     return;
                 }
                 $intent = $this->intents->get($addon->id);
-                if ($intent !== null && $intent->desired === IntentStore::ON && !$intent->isOpen()
-                    && $intent->reason !== IntentStore::REASON_STATUS) {
-                    // Created by the converger (reason chosen or recovery),
-                    // archiving on and confirmed, yet WHMCS still has the
-                    // addon Pending: its status update failed, and WHMCS
-                    // does not invoice it until it is Active. An addon
-                    // WHMCS's own Create switched on (reason status) is
-                    // WHMCS's to set Active.
-                    $this->activate($addon);
+                if ($intent === null || $intent->activationFailedAt === null) {
+                    return;
+                }
+                if ($addon->status !== 'Pending' || $intent->desired !== IntentStore::ON || $intent->isOpen()) {
+                    // Set Active (or another status) since, or a new
+                    // intent: nothing is left to retry.
+                    $this->intents->activationSettled($intent);
+
+                    return;
+                }
+                // Created by the converger, archiving on and confirmed, yet
+                // its status update to Active failed: WHMCS does not
+                // invoice the addon until it is Active. Only that failure
+                // is retried; a Pending status set by hand after a
+                // successful activation, or after WHMCS's own Create, is
+                // WHMCS's and stands.
+                if ($this->activate($addon)) {
+                    $this->intents->activationSettled($intent);
                 }
             });
         }
@@ -256,7 +274,7 @@ final class Converger
         }
         $bound = $binding !== null && $binding->state !== BindingRow::RELEASED;
         if (!$bound && !$this->settings->inScope($addon->clientId)) {
-            return false;
+            return $this->outsideScope($addon, $intent);
         }
         $wanted = IntentStore::desiredFor($addon->status);
         if ($wanted === null) {
@@ -298,12 +316,7 @@ final class Converger
     private function create(AddonRow $addon, IntentRow $intent, ?BindingRow $binding, bool $pending): bool
     {
         if ($pending && !$this->owed($addon, $binding)) {
-            $this->intents->failed($intent, sprintf(
-                'Add-on %d is Pending and waits for its order invoice or recovery fee to be paid, or for Create in WHMCS',
-                $addon->id
-            ));
-
-            return false;
+            return $this->notOwed($addon, $intent);
         }
         $result = $this->actions->create(['addonId' => $addon->id], false);
         if ($result !== Actions::SUCCESS) {
@@ -317,9 +330,56 @@ final class Converger
                 $this->reached[$now->serverId] = true;
             }
         }
-        if ($pending) {
-            $this->activate($addon);
+        if ($pending && !$this->activate($addon)) {
+            $created = $this->intents->get($addon->id);
+            if ($created !== null && $created->desired === IntentStore::ON) {
+                $this->intents->activationFailed($created);
+            }
         }
+
+        return true;
+    }
+
+    /**
+     * The "on" of a Pending addon whose create the module no longer owes
+     * (its order invoice no longer paid, its choice released, no paid
+     * recovery): closed with nothing switched on, and listed, so it is not
+     * retried and mailed day after day. owedCreates() opens it again when
+     * the create is owed again; Create in WHMCS records it again.
+     */
+    private function notOwed(AddonRow $addon, IntentRow $intent): bool
+    {
+        if (!$this->intents->confirm($intent)) {
+            return false;
+        }
+        $this->record(Actions::GROUP_PENDING, self::KIND_NOT_OWED, sprintf(
+            'Add-on %d is Pending and its create is not owed: its order invoice is not paid and no recovery fee is paid, '
+            . 'so nothing was switched on in Plesk. Press Create in WHMCS, or the cron creates it once the invoice is paid.',
+            $addon->id
+        ), $addon->id);
+        $this->log(sprintf('add-on %d: nothing to switch on in Plesk, its create is not owed', $addon->id));
+
+        return true;
+    }
+
+    /**
+     * An intent of an addon outside the scope guard (D8) that archives no
+     * domain: nothing in Plesk is its to change, so the state is closed as
+     * holding, as SuspendAccount and the other module functions do, and the
+     * setting is listed.
+     */
+    private function outsideScope(AddonRow $addon, IntentRow $intent): bool
+    {
+        if (!$this->intents->confirm($intent)) {
+            return false;
+        }
+        $this->record(Actions::GROUP_SETTINGS, Actions::KIND_OUT_OF_SCOPE, sprintf(
+            'Add-on %d of client %d is outside the scope guard and archives no domain, so its state %s was not sent to Plesk',
+            $addon->id,
+            $addon->clientId,
+            $intent->desired
+        ), $addon->id);
+        $this->log(sprintf('add-on %d: outside the scope guard and archives no domain, so nothing was sent to Plesk', $addon->id));
 
         return true;
     }
@@ -336,12 +396,14 @@ final class Converger
         return $this->recoveryPaid($addon->id);
     }
 
-    /** Sets a Pending addon whose archiving is on Active in WHMCS. */
-    private function activate(AddonRow $addon): void
+    /** Sets a Pending addon whose archiving is on Active in WHMCS; returns whether WHMCS took it. */
+    private function activate(AddonRow $addon): bool
     {
         try {
             $this->addons->setStatus($addon->id, 'Active');
             $this->log(sprintf('add-on %d is archived in Plesk and is set Active', $addon->id));
+
+            return true;
         } catch (\Throwable $e) {
             $this->record(Actions::GROUP_PENDING, self::KIND_ACTIVATION, sprintf(
                 'Archiving of add-on %d is on in Plesk, but WHMCS keeps it Pending: %s. The cron tries again.',
@@ -349,6 +411,8 @@ final class Converger
                 $e->getMessage()
             ), $addon->id);
             $this->log(sprintf('add-on %d could not be set Active: %s', $addon->id, $e->getMessage()));
+
+            return false;
         }
     }
 

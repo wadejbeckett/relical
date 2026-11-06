@@ -638,7 +638,6 @@ final class Actions
         if ($addonId === null) {
             return self::NOT_AN_ADDON;
         }
-        $endedAt = ($this->clock)();
         try {
             $addon = $this->whmcs->addon($addonId);
         } catch (\Throwable $e) {
@@ -693,7 +692,7 @@ final class Actions
 
         $this->applyTo($addonId, $intent, $params, ServiceProperties::of($params['model'] ?? null));
         if ($desired === IntentStore::ENDED) {
-            $this->settleFinal($addonId, $endedAt);
+            $this->settleFinal($addonId, $intent->end());
         }
 
         return self::SUCCESS;

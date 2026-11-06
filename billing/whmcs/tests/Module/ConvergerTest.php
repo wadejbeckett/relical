@@ -188,16 +188,122 @@ final class ConvergerTest extends LifecycleSceneTestCase
         $this->fake->failNext(FakeRelicalPlesk::FAULT_TIMEOUT);
         $this->cron();
         self::assertSame([IntentStore::ON, IntentStore::REASON_CHOSEN, true], $this->intentState(202));
+        $before = count($this->operations());
 
-        // The payment is reversed before the next try.
+        // The payment is reversed before the next try: the create is no
+        // longer owed, so the intent is closed and the addon listed.
         $this->setInvoiceStatus($order, 'Unpaid');
         $this->later('+5 minutes');
         $this->cron();
 
-        self::assertSame([], $this->operations());
+        self::assertSame([], $this->operationsSince($before));
         self::assertSame('Pending', $this->addonStatus(202));
         self::assertSame(BindingRow::CHOSEN, $this->repo->binding(202)?->state);
-        self::assertStringContainsString('waits for its order invoice', (string) $this->intent(202)?->lastError);
+        self::assertSame([IntentStore::ON, IntentStore::REASON_CHOSEN, false], $this->intentState(202));
+        self::assertContains('2:create-not-owed', $this->differences(202));
+
+        // Paid again: the create is owed again and runs.
+        $this->later('+1 hour');
+        $this->setInvoiceStatus($order, 'Paid');
+        $this->cron();
+        self::assertSame('on', $this->record(self::SHOP)['api']);
+        self::assertSame('Active', $this->addonStatus(202));
+    }
+
+    public function testACreateNoLongerOwedIsNotMailedDayAfterDay(): void
+    {
+        $this->addon(202, ['nextduedate' => '2026-11-06']);
+        $this->chosen(202, self::SHOP, 23, 'shop.example.test');
+        $order = $this->invoice(202, 'Paid', '2026-11-06');
+        $this->configuration('AutoSuspensionDays', '20');
+        $this->fake->failNext(FakeRelicalPlesk::FAULT_TIMEOUT);
+        $this->cron();
+        $this->setInvoiceStatus($order, 'Unpaid');
+
+        // Forty days of hourly cron calls and daily automation: the sweep
+        // releases the choice once the order is overdue.
+        $start = $this->now;
+        while ($this->now < $start->modify('+40 days')) {
+            if ($this->now->format('H') === '00') {
+                $this->dailyCron();
+            }
+            $this->cron();
+            $this->later('+1 hour');
+        }
+
+        self::assertSame([], $this->mails());
+        self::assertFalse($this->intent(202)?->isOpen());
+        self::assertSame('Pending', $this->addonStatus(202));
+    }
+
+    public function testAnOpenIntentOutsideTheScopeIsClosedAndNotMailed(): void
+    {
+        $this->addon(201);
+        $this->setStatus(201, 'Active');
+        $this->addonHook('AddonActivated', 201);
+        self::assertSame([IntentStore::ON, IntentStore::REASON_STATUS, true], $this->intentState(201));
+        $this->setting('scope_client_ids', '999');
+
+        $start = $this->now;
+        while ($this->now < $start->modify('+2 days')) {
+            $this->cron();
+            $this->later('+1 hour');
+        }
+
+        self::assertSame([], $this->operations());
+        self::assertSame([], $this->mails());
+        self::assertSame([IntentStore::ON, IntentStore::REASON_STATUS, false], $this->intentState(201));
+        self::assertContains('11:out-of-scope', $this->differences(201));
+        self::assertCount(1, array_filter($this->differences(201), static fn (string $d): bool => $d === '11:out-of-scope'));
+    }
+
+    public function testAPendingStatusSetByHandAfterTheConvergerActivatedTheAddonStands(): void
+    {
+        $this->addon(202);
+        $this->chosen(202, self::SHOP, 23, 'shop.example.test');
+        $this->invoice(202, 'Paid', '2026-11-06');
+        $this->cron();
+        self::assertSame('Active', $this->addonStatus(202));
+
+        $this->setStatus(202, 'Pending');
+        $this->later('+10 minutes');
+        $this->cron();
+        $this->later('+1 day');
+        $this->cron();
+
+        self::assertSame('Pending', $this->addonStatus(202));
+        self::assertSame([[202, 'Active']], $this->statusUpdates());
+    }
+
+    public function testAPendingStatusSetByHandAfterWhmcsOwnCreateStands(): void
+    {
+        $this->created(201);
+        self::assertSame([IntentStore::ON, IntentStore::REASON_STATUS, false], $this->intentState(201));
+
+        $this->setStatus(201, 'Pending');
+        $this->cron();
+
+        self::assertSame('Pending', $this->addonStatus(201));
+        self::assertSame([], $this->statusUpdates());
+    }
+
+    public function testAPendingStatusSetByHandAfterARetriedActivationStands(): void
+    {
+        $this->addon(202);
+        $this->chosen(202, self::SHOP, 23, 'shop.example.test');
+        $this->invoice(202, 'Paid', '2026-11-06');
+        $this->updateFails[202] = 'Addon ID Not Found';
+        $this->cron();
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertSame('Active', $this->addonStatus(202));
+
+        $this->setStatus(202, 'Pending');
+        $this->later('+5 minutes');
+        $this->cron();
+
+        self::assertSame('Pending', $this->addonStatus(202));
+        self::assertSame([[202, 'Active'], [202, 'Active']], $this->statusUpdates());
     }
 
     public function testAChosenPendingAddonOutsideTheScopeIsNotCreated(): void
