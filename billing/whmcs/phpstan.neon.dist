@@ -1,0 +1,10 @@
+parameters:
+    level: 6
+    phpVersion: 80200
+    paths:
+        - modules
+        - tests
+    bootstrapFiles:
+        - tests/stubs/whmcs-functions.php
+        - tests/stubs/WhmcsClassDoubles.php
+    treatPhpDocTypesAsCertain: false

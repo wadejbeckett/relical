@@ -28,8 +28,25 @@ use Throwable;
  * is not shown). An older core sends a count there instead, and both are
  * read. `skipped_rows` counts the units that were skipped rather than
  * backed up (a database of a type the core cannot dump). Warnings are a
- * stale backup or check, or an inventory that could not be loaded.
- * Unknown keys are ignored.
+ * stale backup or check, or an inventory that could not be loaded, and
+ * from 0.3.0 also archive warnings (held, purge due, behind, escrow).
+ *
+ * 0.3.0 adds two keys (docs/contract/0.3.0.md 4.4, fixture
+ * tests/fixtures/contract/report.json):
+ *
+ *     archives: [{domain, subscription, archive, state, ok, last_run,
+ *                 last_success, messages, stored_bytes, behind_bytes,
+ *                 removed_24h, warning, error}]
+ *     critical: [string]
+ *
+ * `archives` are not rows: an archive that is not ok is not a backup
+ * failure and is not counted in `failures`; Status builds the Archive
+ * column from them. `critical` is the banner at the top of the main page,
+ * so nothing in it is ever dropped: an entry that is not text is shown as
+ * JSON. A key this extension does not read (at the top or in an archive
+ * entry) is named in `unknown`, and an archive entry without its domain,
+ * subscription, state or ok is counted in `archives_unreadable`, so a newer
+ * core's additions are seen instead of silently left out.
  */
 final class Report
 {
@@ -42,15 +59,21 @@ final class Report
         'skipped_rows' => 'Units skipped',
     ];
 
+    /** Every top-level key of the report this class reads (the 0.2.1 keys and 0.3.0's two). */
+    private const KEYS = ['generated', 'subscriptions', 'ok', 'failed', 'skipped_rows', 'stored_bytes', 'rows', 'renamed', 'skipped', 'warnings', 'archives', 'critical'];
+
+    /** Every key of an `archives` entry. */
+    private const ARCHIVE_KEYS = ['domain', 'subscription', 'archive', 'state', 'ok', 'last_run', 'last_success', 'messages', 'stored_bytes', 'behind_bytes', 'removed_24h', 'warning', 'error'];
+
     /** The unit of a failed row for an invalid inventory entry (core job.InventoryUnit). */
     public const INVENTORY_UNIT = 'inventory';
 
     /**
-     * @return array{available: bool, message: string, generated: string, summary: list<array{label: string, value: string}>, warnings: list<string>, failures: list<string>, renamed: list<string>, skipped: list<string>, skipped_count: int, skipped_rows: int, failed_count: int}
+     * @return array{available: bool, message: string, generated: string, summary: list<array{label: string, value: string}>, warnings: list<string>, failures: list<string>, renamed: list<string>, skipped: list<string>, skipped_count: int, skipped_rows: int, failed_count: int, archives: list<array{domain: string, subscription: string, archive: ?string, state: string, ok: bool, last_run: ?string, last_success: ?string, messages: ?int, stored_bytes: ?int, behind_bytes: ?int, removed_24h: ?int, warning: string, error: string}>, archives_unreadable: int, critical: list<string>, unknown: list<string>}
      */
     public static function fromCli(int $code, string $stdout, string $stderr): array
     {
-        $empty = ['available' => false, 'message' => '', 'generated' => '', 'summary' => [], 'warnings' => [], 'failures' => [], 'renamed' => [], 'skipped' => [], 'skipped_count' => 0, 'skipped_rows' => 0, 'failed_count' => 0];
+        $empty = ['available' => false, 'message' => '', 'generated' => '', 'summary' => [], 'warnings' => [], 'failures' => [], 'renamed' => [], 'skipped' => [], 'skipped_count' => 0, 'skipped_rows' => 0, 'failed_count' => 0, 'archives' => [], 'archives_unreadable' => 0, 'critical' => [], 'unknown' => []];
 
         if ($code === 2 && str_contains($stderr, 'unknown command')) {
             return ['message' => 'This version of the Relical core has no report yet.'] + $empty;
@@ -127,6 +150,100 @@ final class Report
             'skipped_count' => is_int($data['skipped'] ?? null) ? max(0, $data['skipped']) : 0,
             'skipped_rows' => is_int($data['skipped_rows'] ?? null) ? max(0, $data['skipped_rows']) : 0,
             'failed_count' => is_int($data['failed'] ?? null) ? max(0, $data['failed']) : count($failures),
+        ] + self::archiveParts($data);
+    }
+
+    /**
+     * `archives`, `critical` and the keys nothing here reads.
+     *
+     * @param array<mixed> $data the decoded report
+     * @return array{archives: list<array<string, mixed>>, archives_unreadable: int, critical: list<string>, unknown: list<string>}
+     */
+    private static function archiveParts(array $data): array
+    {
+        $unknown = [];
+        foreach (array_keys($data) as $key) {
+            if (!in_array($key, self::KEYS, true)) {
+                $unknown[] = (string) $key;
+            }
+        }
+
+        $archives = [];
+        $unreadable = 0;
+        $entryUnknown = [];
+        $list = $data['archives'] ?? [];
+        if (!is_array($list) || !array_is_list($list)) {
+            $list = [];
+            $unreadable++;
+        }
+        foreach ($list as $entry) {
+            $archive = is_array($entry) ? self::archive($entry) : null;
+            if ($archive === null) {
+                $unreadable++;
+                continue;
+            }
+            $archives[] = $archive;
+            foreach (array_keys($entry) as $key) {
+                if (!in_array($key, self::ARCHIVE_KEYS, true)) {
+                    $entryUnknown['archives[].' . $key] = true;
+                }
+            }
+        }
+        $entryUnknown = array_keys($entryUnknown);
+        sort($entryUnknown);
+
+        $critical = [];
+        $entries = $data['critical'] ?? [];
+        foreach (is_array($entries) ? $entries : [$entries] as $entry) {
+            if ($entry === null || $entry === '') {
+                continue;
+            }
+            $critical[] = is_string($entry) ? $entry : (string) json_encode($entry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        }
+
+        return [
+            'archives' => $archives,
+            'archives_unreadable' => $unreadable,
+            'critical' => $critical,
+            'unknown' => array_merge($unknown, $entryUnknown),
+        ];
+    }
+
+    /**
+     * One `archives` entry, or null when it lacks what the Archive column
+     * needs (a domain, its subscription, a state and ok). Other fields of
+     * the wrong type read as null (numbers, times, the archive id) or ''.
+     *
+     * @param array<mixed> $entry
+     * @return ?array<string, mixed>
+     */
+    private static function archive(array $entry): ?array
+    {
+        foreach (['domain', 'subscription', 'state'] as $key) {
+            if (!is_string($entry[$key] ?? null) || $entry[$key] === '') {
+                return null;
+            }
+        }
+        if (!is_bool($entry['ok'] ?? null)) {
+            return null;
+        }
+        $text = static fn (string $key): ?string => is_string($entry[$key] ?? null) && $entry[$key] !== '' ? $entry[$key] : null;
+        $count = static fn (string $key): ?int => is_int($entry[$key] ?? null) ? $entry[$key] : null;
+
+        return [
+            'domain' => $entry['domain'],
+            'subscription' => $entry['subscription'],
+            'archive' => $text('archive'),
+            'state' => $entry['state'],
+            'ok' => $entry['ok'],
+            'last_run' => $text('last_run'),
+            'last_success' => $text('last_success'),
+            'messages' => $count('messages'),
+            'stored_bytes' => $count('stored_bytes'),
+            'behind_bytes' => $count('behind_bytes'),
+            'removed_24h' => $count('removed_24h'),
+            'warning' => $text('warning') ?? '',
+            'error' => $text('error') ?? '',
         ];
     }
 }

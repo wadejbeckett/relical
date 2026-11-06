@@ -789,8 +789,16 @@ func ReadState(stateDir string) (State, error) {
 	return st, nil
 }
 
-// Record merges results into state.json, written atomically.
+// Record merges results into state.json, written atomically. The read,
+// the merge and the write run under state.lock (LockState), so two
+// processes recording at the same time never drop each other's results.
+// Record is the only writer of state.json.
 func (e Env) Record(results []Result) error {
+	unlock, err := LockState(e.Cfg.StateDir, StateLockWait)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st, err := ReadState(e.Cfg.StateDir)
 	if err != nil {
 		return err

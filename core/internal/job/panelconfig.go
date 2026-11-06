@@ -19,8 +19,11 @@ import (
 )
 
 // PanelConfigTimeout limits server.config_command; a variable so tests
-// can shorten it.
-var PanelConfigTimeout = 30 * time.Minute
+// can shorten it. The limit ends a command that hangs; it is not a
+// budget. A panel's own configuration backup works through every
+// subscription in turn and runs for close to half an hour on a server
+// with several hundred of them, so the limit stays far above that.
+var PanelConfigTimeout = 3 * time.Hour
 
 // maxCommandStderr is how much of config_command's stderr is kept.
 const maxCommandStderr = 64 << 10

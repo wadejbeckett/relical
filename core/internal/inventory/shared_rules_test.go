@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/wadejbeckett/relical/core/internal/config"
 )
 
 // sharedRules is panels/plesk/tests/fixtures/core-rules.json: the names the
@@ -14,10 +16,13 @@ import (
 // extension's CoreRulesTest reads the same file, so the two copies of the
 // rules cannot drift; the core is canonical.
 type sharedRules struct {
-	About             string       `json:"about"`
-	SubscriptionNames acceptRefuse `json:"subscription_names"`
-	SysUsers          acceptRefuse `json:"sys_users"`
-	Databases         acceptRefuse `json:"databases"`
+	About             string            `json:"about"`
+	SubscriptionNames acceptRefuse      `json:"subscription_names"`
+	SysUsers          acceptRefuse      `json:"sys_users"`
+	Databases         acceptRefuse      `json:"databases"`
+	SftpHosts         aboutAcceptRefuse `json:"sftp_hosts"`
+	SftpUsers         aboutAcceptRefuse `json:"sftp_users"`
+	RepositoryPaths   aboutAcceptRefuse `json:"repository_paths"`
 	Homes             struct {
 		FilesRoots []string   `json:"files_roots"`
 		Accept     []homeCase `json:"accept"`
@@ -46,6 +51,12 @@ type acceptRefuse struct {
 	Refuse []string `json:"refuse"`
 }
 
+type aboutAcceptRefuse struct {
+	About  string   `json:"about"`
+	Accept []string `json:"accept"`
+	Refuse []string `json:"refuse"`
+}
+
 type homeCase struct {
 	Name string `json:"name"`
 	Home string `json:"home"`
@@ -63,7 +74,7 @@ func readSharedRules(t *testing.T) sharedRules {
 	if err := dec.Decode(&r); err != nil {
 		t.Fatalf("shared rules fixture: %v", err)
 	}
-	if len(r.SubscriptionNames.Accept) == 0 || len(r.SysUsers.Accept) == 0 || len(r.Databases.Accept) == 0 || len(r.Homes.Accept) == 0 || len(r.Homes.FilesRoots) == 0 {
+	if len(r.SubscriptionNames.Accept) == 0 || len(r.SysUsers.Accept) == 0 || len(r.Databases.Accept) == 0 || len(r.SftpHosts.Accept) == 0 || len(r.SftpHosts.Refuse) == 0 || len(r.SftpUsers.Accept) == 0 || len(r.SftpUsers.Refuse) == 0 || len(r.RepositoryPaths.Accept) == 0 || len(r.RepositoryPaths.Refuse) == 0 || len(r.Homes.Accept) == 0 || len(r.Homes.FilesRoots) == 0 {
 		t.Fatal("shared rules fixture is missing a section")
 	}
 	return r
@@ -218,6 +229,108 @@ func TestSharedArchiveRules(t *testing.T) {
 			if ok != want {
 				t.Errorf("archive domain name %q with mail_domains %q: accepted %v, fixture says %v", name, n.MailDomains, ok, want)
 			}
+		}
+	}
+}
+
+// sftpConfig is a configuration whose one destination is an sftp:
+// repository and archive repository with the given user and host.
+func sftpConfig(user, host string) string {
+	at := user + "@" + host
+	return `{"version": 2, "server_id": "host.example.test", "state_dir": "/var/lib/relical", "keys_dir": "/etc/relical/keys",
+  "inventory_command": ["/usr/local/sbin/inventory"], "default_destination": "box",
+  "destinations": {"box": {"repository": ` + quote("sftp:"+at+":relical/{subscription}") + `,
+    "archive_repository": ` + quote("sftp:"+at+":relical/_archive/{archive}") + `, "prune": "local"}}}`
+}
+
+func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+func loadsSftp(t *testing.T, user, host string) error {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(p, []byte(sftpConfig(user, host)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := config.Load(p)
+	return err
+}
+
+// The sftp host and user rules of the config (4.1), which the extension's
+// ConfigWriter mirrors: each value is checked by the validator and by
+// loading a configuration whose repository and archive repository use it.
+func TestSharedSftpRules(t *testing.T) {
+	r := readSharedRules(t)
+	for _, h := range r.SftpHosts.Accept {
+		if !config.ValidSftpHost(h) {
+			t.Errorf("sftp host %q: core refuses it, fixture says accept", h)
+		}
+		if err := loadsSftp(t, "backup", h); err != nil {
+			t.Errorf("sftp host %q: config refused: %v", h, err)
+		}
+	}
+	for _, h := range r.SftpHosts.Refuse {
+		if config.ValidSftpHost(h) {
+			t.Errorf("sftp host %q: core accepts it, fixture says refuse", h)
+		}
+		if err := loadsSftp(t, "backup", h); err == nil {
+			t.Errorf("sftp host %q: config accepted", h)
+		}
+	}
+	for _, u := range r.SftpUsers.Accept {
+		if !config.ValidSftpUser(u) {
+			t.Errorf("sftp user %q: core refuses it, fixture says accept", u)
+		}
+		if err := loadsSftp(t, u, "box.example.test"); err != nil {
+			t.Errorf("sftp user %q: config refused: %v", u, err)
+		}
+	}
+	for _, u := range r.SftpUsers.Refuse {
+		if config.ValidSftpUser(u) {
+			t.Errorf("sftp user %q: core accepts it, fixture says refuse", u)
+		}
+		// An empty user is no user at all in the repository string
+		// ("sftp:@host:..."), which the config refuses as well.
+		if err := loadsSftp(t, u, "box.example.test"); err == nil {
+			t.Errorf("sftp user %q: config accepted", u)
+		}
+	}
+	// The research's injections are among the refusals.
+	refused := map[string]bool{}
+	for _, h := range r.SftpHosts.Refuse {
+		refused[h] = true
+	}
+	for _, h := range []string{"-oProxyCommand=x", "-Fx", "a@b", "h%x", "box.example.test.", "box-.example.test"} {
+		if !refused[h] {
+			t.Errorf("the fixture's sftp_hosts.refuse lacks %q", h)
+		}
+	}
+}
+
+// The repository path rules of the config (4.1), which the extension's
+// ConfigWriter::path() must mirror: each path is loaded in the repository
+// form the extension renders, sftp:<user>@<host>:<path>/{subscription}.
+func TestSharedRepositoryPaths(t *testing.T) {
+	r := readSharedRules(t)
+	loads := func(path string) error {
+		t.Helper()
+		body := `{"version": 2, "server_id": "host.example.test", "state_dir": "/var/lib/relical", "keys_dir": "/etc/relical/keys",
+  "inventory_command": ["/usr/local/sbin/inventory"], "default_destination": "box",
+  "destinations": {"box": {"repository": ` + quote("sftp:backup@box.example.test:"+path+"/{subscription}") + `, "prune": "local"}}}`
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := config.Load(p)
+		return err
+	}
+	for _, path := range r.RepositoryPaths.Accept {
+		if err := loads(path); err != nil {
+			t.Errorf("repository path %q: config refused: %v", path, err)
+		}
+	}
+	for _, path := range r.RepositoryPaths.Refuse {
+		if err := loads(path); err == nil {
+			t.Errorf("repository path %q: config accepted", path)
 		}
 	}
 }

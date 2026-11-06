@@ -16,7 +16,7 @@
 #   make plesk-ext && panels/plesk/tests/docker/run.sh
 #
 # Environment:
-#   ZIP=<path>   the package to install (default dist/relical-0.2.1.zip)
+#   ZIP=<path>   the package to install (default dist/relical-0.2.2.zip)
 #   KEEP=1       leave the containers running afterwards (removed otherwise)
 #
 # Re-running is safe: containers and the network from an earlier run are
@@ -31,7 +31,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
-ZIP=${ZIP:-$ROOT/dist/relical-0.2.1.zip}
+ZIP=${ZIP:-$ROOT/dist/relical-0.2.2.zip}
 NET=relical-test
 P=relical-plesk
 SFTP=relical-sftp
@@ -678,7 +678,7 @@ if px 'plesk bin extension --exec relical post-install.php' > "$WORK/bad-install
 grep -q 'installation failed: Storage Box port must be between 1 and 65535' "$WORK/bad-install.txt" || fail "invalid settings: $(cat "$WORK/bad-install.txt")"
 [ "$(px 'stat -c %Y /etc/relical/config.json')" = "$before" ] || fail "config.json changed although post-install stopped"
 px '/opt/psa/admin/bin/php -dauto_prepend_file=sdk.php /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php 2222; rm /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
-px 'plesk bin extension --exec relical post-install.php upgrade 0.2.1' | grep -q 'Relical: done' || fail "post-install upgrade run"
+px 'plesk bin extension --exec relical post-install.php upgrade 0.2.2' | grep -q 'Relical: done' || fail "post-install upgrade run"
 ok "invalid saved settings stop post-install before anything changes; a re-run as upgrade finishes"
 
 px 'touch /usr/local/lib/relical/local-note.txt'
