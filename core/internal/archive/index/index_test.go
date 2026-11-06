@@ -275,6 +275,13 @@ func TestTransactionsRefuseWhatContradictsTheIndex(t *testing.T) {
 			_, err := w.CommitBatch(b)
 			return err
 		},
+		"a content named twice in one batch": func() error {
+			b := s.batches["b6"]
+			b.Snapshot = snapID("x")
+			b.Lines = []manifest.Line{&manifest.Content{SHA: shaHex("new"), Size: 1}, &manifest.Content{SHA: shaHex("new"), Size: 1}}
+			_, err := w.CommitBatch(b)
+			return err
+		},
 		"an add of an unknown content": func() error {
 			b := s.batches["b6"]
 			b.Snapshot = snapID("x")
@@ -283,10 +290,10 @@ func TestTransactionsRefuseWhatContradictsTheIndex(t *testing.T) {
 			return err
 		},
 		"a removal of a gone instance": func() error {
-			return w.RecordRemoval(Removal{Rseq: 3, Why: GoneRemoved, FGUID: guidOf("F2"), Pairs: []Pair{{UID: 2, GUID: "g4"}}})
+			return w.RecordRemoval(Removal{Rseq: 3, Why: GoneRemoved, FGUID: guidOf("F2"), UIDValidity: 200, Pairs: []Pair{{UID: 2, GUID: "g4"}}})
 		},
 		"a removal with the wrong GUID": func() error {
-			return w.RecordRemoval(Removal{Rseq: 3, Why: GoneRemoved, FGUID: guidOf("F2"), Pairs: []Pair{{UID: 1, GUID: "other"}}})
+			return w.RecordRemoval(Removal{Rseq: 3, Why: GoneRemoved, FGUID: guidOf("F2"), UIDValidity: 200, Pairs: []Pair{{UID: 1, GUID: "other"}}})
 		},
 		"an ack twice":                    func() error { return w.Ack(s.alarmID, "admin", 5) },
 		"an exempt for an unknown folder": func() error { return w.ApplyExempt(guidOf("none"), restoreID) },

@@ -1,8 +1,10 @@
 package index
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"time"
@@ -164,6 +166,10 @@ type ReplayResult struct {
 	// Unreadable: manifests whose header could not be read; nothing of
 	// them is in the index, so reconcile still sees them.
 	Unreadable []SnapID
+	// Foreign: manifests of another archive (their header's aid is not the
+	// index's); nothing of them is in the index, so reconcile still sees
+	// them.
+	Foreign []SnapID
 	// Skipped: lines that contradicted what came before (lenient replay).
 	Skipped int
 	// Lost: contents named by the files that their snapshot does not hold.
@@ -173,34 +179,47 @@ type ReplayResult struct {
 // ErrNotFresh: Replay was given an index that already records snapshots.
 var ErrNotFresh = errors.New("archive index: replay needs a freshly created index")
 
+// ErrForeign: Replay was given a checkpoint of another archive.
+var ErrForeign = errors.New("archive index: the checkpoint is of another archive")
+
+// replayChunk is how many records one rebuild transaction writes. A
+// rebuild writes `cref` and `content` entries at random places in their
+// buckets, so nearly every record can dirty a page of its own; the chunk
+// bounds the pages, and so the heap, of one transaction. A rebuild that
+// fails is discarded, so its transactions need not be atomic per snapshot.
+const replayChunk = 2000
+
 // Replay fills a freshly created index (Create, at the rebuild's own path)
 // from the newest valid checkpoint and the manifests of the snapshots after
 // it (5.6 rebuild). Manifests are applied in rseq, batch and prev order;
-// snapshots the checkpoint lists already are skipped. Every run id found
-// gets its `runs` row. Every content starts pending (or lost when its
-// snapshot does not hold it), every folder dirty, and meta records
-// full_listing_needed and rebuilt_at without mode_seen or age_seen, so a
-// copy-and-delete archive starts a grace.
+// snapshots the checkpoint lists already are skipped, and so are manifests
+// of another archive (ReplayResult.Foreign). Every run id found gets its
+// `runs` row. Every content starts pending (or lost when its snapshot does
+// not hold it), and every snapshot holding pending contents gets its pend
+// row with their count (and the manifest's sum when its manifest was read),
+// so the normal runs confirm them again. Every folder starts dirty, and
+// meta records full_listing_needed and rebuilt_at without mode_seen or
+// age_seen, so a copy-and-delete archive starts a grace.
 //
-// A checkpoint whose trailer does not validate is refused before anything
-// is written (manifest.ErrTruncated or manifest.ErrInvalid), so the caller
-// can try an older one. Any other failure leaves a partial file: the
-// caller discards the rebuild file and keeps the old index.
+// A checkpoint whose trailer does not validate, or that is of another
+// archive, is refused before anything is written (manifest.ErrTruncated,
+// manifest.ErrInvalid or ErrForeign), so the caller can try an older one.
+// Any other failure leaves a partial file: the caller discards the rebuild
+// file and keeps the old index.
 func Replay(path string, cp *ReplaySource, later []ReplaySource, opt ReplayOptions) (ReplayResult, error) {
 	var res ReplayResult
 	if opt.chunk <= 0 {
-		opt.chunk = 20000
-	}
-	if cp != nil {
-		if err := validateCheckpoint(cp.Checkpoint); err != nil {
-			return res, err
-		}
+		opt.chunk = replayChunk
 	}
 	db, err := openDB(path, false, WriterTimeout)
 	if err != nil {
 		return res, err
 	}
 	defer db.Close()
+	// A failed rebuild is discarded, so its commits are synced once, at
+	// the end, instead of one by one.
+	db.NoSync = true
+	var aid string
 	if err := db.View(func(tx *bolt.Tx) error {
 		if err := checkSchema(tx); err != nil {
 			return err
@@ -208,17 +227,22 @@ func Replay(path string, cp *ReplaySource, later []ReplaySource, opt ReplayOptio
 		if k, _ := tx.Bucket(bSnap).Cursor().First(); k != nil {
 			return ErrNotFresh
 		}
-		return nil
+		m, err := getMeta(tx.Bucket(bMeta))
+		aid = m.AID
+		return err
 	}); err != nil {
 		return res, err
 	}
 	if cp != nil {
+		if err := validateCheckpoint(cp.Checkpoint, aid); err != nil {
+			return res, err
+		}
 		if err := replayCheckpoint(db, cp, opt); err != nil {
 			return res, err
 		}
 		later = append([]ReplaySource{*cp}, later...)
 	}
-	srcs, err := orderSources(db, later, &res)
+	srcs, err := orderSources(db, aid, later, &res)
 	if err != nil {
 		return res, err
 	}
@@ -253,17 +277,26 @@ func Replay(path string, cp *ReplaySource, later []ReplaySource, opt ReplayOptio
 		}
 		return nil
 	})
-	return res, err
+	if err != nil {
+		return res, err
+	}
+	return res, db.Sync()
 }
 
-func validateCheckpoint(path string) error {
+func validateCheckpoint(path, aid string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	_, _, err = manifest.ReadCheckpoint(f, nil)
-	return err
+	h, _, err := manifest.ReadCheckpoint(f, nil)
+	if err != nil {
+		return err
+	}
+	if h.AID != aid {
+		return fmt.Errorf("%w (%s is of archive %s, the index of %s)", ErrForeign, path, h.AID, aid)
+	}
+	return nil
 }
 
 // chunkTx commits a long write every n records, so a rebuild of a large
@@ -306,12 +339,16 @@ func replayCheckpoint(db *bolt.DB, cp *ReplaySource, opt ReplayOptions) error {
 	if err := c.begin(); err != nil {
 		return err
 	}
+	pending := map[uint32]uint32{}
 	_, _, err = manifest.ReadCheckpoint(f, func(l manifest.CkLine) error {
-		if err := applyCkLine(c.t, l, opt); err != nil {
+		if err := applyCkLine(c.t, l, opt, pending); err != nil {
 			return err
 		}
 		return c.step()
 	})
+	if err == nil {
+		err = putPending(c.t, pending)
+	}
 	if err != nil {
 		_ = c.tx.Rollback()
 		return err
@@ -319,7 +356,31 @@ func replayCheckpoint(db *bolt.DB, cp *ReplaySource, opt ReplayOptions) error {
 	return c.tx.Commit()
 }
 
-func applyCkLine(t *wtx, l manifest.CkLine, opt ReplayOptions) error {
+// putPending writes the pend rows of the snapshots a checkpoint listed:
+// the count of their pending contents, the manifest's sum unknown.
+func putPending(t *wtx, pending map[uint32]uint32) error {
+	ns := make([]uint32, 0, len(pending))
+	for n := range pending {
+		ns = append(ns, n)
+	}
+	sort.Slice(ns, func(i, j int) bool { return ns[i] < ns[j] })
+	for _, n := range ns {
+		s, ok, err := t.SnapshotN(n)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w (snapshot %d is referenced but missing)", errCorrupt, n)
+		}
+		p := Pending{Snap: s.ID, Contents: pending[n]}
+		if err := t.put(bPend, s.ID[:], p.encode()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyCkLine(t *wtx, l manifest.CkLine, opt ReplayOptions, pending map[uint32]uint32) error {
 	switch v := l.(type) {
 	case *manifest.CkSnap:
 		id, _ := ParseSnapID(v.ID)
@@ -381,6 +442,9 @@ func applyCkLine(t *wtx, l manifest.CkLine, opt ReplayOptions) error {
 		}
 		if err := t.put(bContent, sha[:], u32key(c.N)); err != nil {
 			return err
+		}
+		if c.State == ContentPending {
+			pending[c.Snap]++
 		}
 		return t.putContent(&c)
 	case *manifest.CkInst:
@@ -444,9 +508,9 @@ type orderedSource struct {
 }
 
 // orderSources reads each manifest's header, drops the snapshots the index
-// already has (those the checkpoint lists) and repeats, and orders the rest
-// by rseq, batch and prev.
-func orderSources(db *bolt.DB, srcs []ReplaySource, res *ReplayResult) ([]orderedSource, error) {
+// already has (those the checkpoint lists), repeats and manifests of
+// another archive, and orders the rest by rseq, batch and prev.
+func orderSources(db *bolt.DB, aid string, srcs []ReplaySource, res *ReplayResult) ([]orderedSource, error) {
 	var out []orderedSource
 	seen := map[SnapID]bool{}
 	err := db.View(func(tx *bolt.Tx) error {
@@ -463,6 +527,10 @@ func orderSources(db *bolt.DB, srcs []ReplaySource, res *ReplayResult) ([]ordere
 			f.Close()
 			if err != nil {
 				res.Unreadable = append(res.Unreadable, s.Snapshot)
+				continue
+			}
+			if h.AID != aid {
+				res.Foreign = append(res.Foreign, s.Snapshot)
 				continue
 			}
 			out = append(out, orderedSource{src: s, h: h})
@@ -488,74 +556,60 @@ func orderSources(db *bolt.DB, srcs []ReplaySource, res *ReplayResult) ([]ordere
 	return out, err
 }
 
+// replayManifest applies one manifest in chunked transactions: its events
+// and contents when the whole file validates, else only its contents.
 func replayManifest(db *bolt.DB, s orderedSource, opt ReplayOptions, res *ReplayResult) error {
-	holds := func(sid SnapID) func(SHA) (bool, error) {
-		if opt.Holds == nil {
-			return nil
-		}
-		return func(sha SHA) (bool, error) { return opt.Holds(sid, sha) }
-	}
-	run := func(fn func(a *applier) error) error {
-		tx, err := db.Begin(true)
-		if err != nil {
-			return err
-		}
-		t := newWtx(tx, nil)
-		a, err := t.beginSnapshot(s.src.Snapshot, s.src.Time, s.src.DataAddedPacked, s.h, false)
-		if err == nil {
-			a.holds = holds(s.src.Snapshot)
-			err = fn(a)
-		}
-		if err == nil {
-			err = a.finish()
-		}
-		if err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		res.Snapshots++
-		res.Skipped += a.skipped
-		res.Lost += a.lost
-		return nil
-	}
-	readFile := func(fn func(manifest.Line) error) error {
+	readFile := func(fn func(manifest.Line) error) (manifest.Sum, error) {
+		var sum manifest.Sum
 		f, err := os.Open(s.src.Manifest)
 		if err != nil {
-			return err
+			return sum, err
 		}
 		defer f.Close()
-		_, _, err = manifest.Read(f, fn)
-		return err
+		hs := sha256.New()
+		cr := &countingReader{r: io.TeeReader(f, hs)}
+		if _, _, err := manifest.Read(cr, fn); err != nil {
+			return sum, err
+		}
+		copy(sum.SHA256[:], hs.Sum(nil))
+		sum.Size = cr.n
+		return sum, nil
 	}
-	err := run(func(a *applier) error {
-		return readFile(func(l manifest.Line) error {
-			if _, ok := l.(*manifest.Header); ok {
-				return nil
-			}
-			return a.line(l)
-		})
-	})
+	// The whole file is checked first, so no chunk of a manifest that
+	// turns out to be cut short is committed.
+	sum, err := readFile(nil)
 	if err == nil {
-		return drainDB(db)
+		return applyManifest(db, s, opt, res, sum, func(a *applier) error {
+			_, err := readFile(func(l manifest.Line) error {
+				if _, ok := l.(*manifest.Header); ok {
+					return nil
+				}
+				return a.line(l)
+			})
+			return err
+		})
 	}
 	if !errors.Is(err, manifest.ErrTruncated) && !errors.Is(err, manifest.ErrInvalid) {
 		return err
 	}
 	// Not a whole manifest: its events are not applied, its contents are.
 	res.Truncated = append(res.Truncated, s.src.Snapshot)
-	if err := run(func(a *applier) error {
+	return applyManifest(db, s, opt, res, manifest.Sum{}, func(a *applier) error {
+		content := func(c *manifest.Content) error {
+			if err := a.content(c); err != nil {
+				return err
+			}
+			return a.step()
+		}
 		if opt.List != nil {
 			a.holds = nil
 			return opt.List(s.src.Snapshot, func(sha SHA, size uint64) error {
-				return a.content(&manifest.Content{SHA: sha.String(), Size: size})
+				return content(&manifest.Content{SHA: sha.String(), Size: size})
 			})
 		}
-		err := readFile(func(l manifest.Line) error {
+		_, err := readFile(func(l manifest.Line) error {
 			if c, ok := l.(*manifest.Content); ok {
-				return a.content(c)
+				return content(c)
 			}
 			return nil
 		})
@@ -563,9 +617,49 @@ func replayManifest(db *bolt.DB, s orderedSource, opt ReplayOptions, res *Replay
 			return err
 		}
 		return nil
-	}); err != nil {
+	})
+}
+
+// applyManifest records one snapshot from fn's lines, committing every
+// opt.chunk lines, then its pend row and its run, then moves its new
+// contents into `content`.
+func applyManifest(db *bolt.DB, s orderedSource, opt ReplayOptions, res *ReplayResult, sum manifest.Sum, fn func(a *applier) error) error {
+	c := &chunkTx{db: db, n: opt.chunk}
+	if err := c.begin(); err != nil {
 		return err
 	}
+	a, err := c.t.beginSnapshot(s.src.Snapshot, s.src.Time, s.src.DataAddedPacked, s.h, false)
+	if err == nil {
+		if opt.Holds != nil {
+			sid := s.src.Snapshot
+			a.holds = func(sha SHA) (bool, error) { return opt.Holds(sid, sha) }
+		}
+		a.step = func() error {
+			if err := c.step(); err != nil {
+				return err
+			}
+			a.t = c.t
+			return nil
+		}
+		err = fn(a)
+	}
+	if err == nil {
+		err = a.finish()
+	}
+	if err == nil && a.pending > 0 {
+		p := Pending{Snap: a.snap.ID, Contents: a.pending, ManifestSHA: sum.SHA256, ManifestSize: sum.Size}
+		err = a.t.put(bPend, p.Snap[:], p.encode())
+	}
+	if err != nil {
+		_ = c.tx.Rollback()
+		return err
+	}
+	if err := c.tx.Commit(); err != nil {
+		return err
+	}
+	res.Snapshots++
+	res.Skipped += a.skipped
+	res.Lost += a.lost
 	return drainDB(db)
 }
 

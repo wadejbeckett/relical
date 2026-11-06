@@ -43,7 +43,7 @@ func everyLine() []Line {
 		&Add{FGUID: tF1, UID: 12, GUID: "1678874400.M1P100.host.example.test,S=180", SHA: tSHA, Size: 180, Recv: 1678874400, Flags: "S"},
 		&Flags{FGUID: tF1, UID: 12, Flags: "FS"},
 		&Exempt{FGUID: tF2, Restore: "20261106091200-4f2a9c1e0b3d4f5e6a7b8c9d"},
-		&Removal{FGUID: tF1, UID: 12, GUID: "1678874400.M1P100.host.example.test,S=180", SHA: tSHA,
+		&Removal{FGUID: tF1, UIDValidity: 1793960977, UID: 12, GUID: "1678874400.M1P100.host.example.test,S=180", SHA: tSHA,
 			Job: "j20261106T041000Z-aa11bb", Removed: "2026-11-06T04:10:22Z", VerifiedSnapshot: tSnap, Reason: ReasonAge},
 		&Gone{FGUID: tF1, UID: 12, Why: WhyRemoved},
 		&FolderGone{FGUID: tF1},
@@ -220,7 +220,9 @@ func TestManifestWriterRefusesWhatTheReaderWould(t *testing.T) {
 		&Content{SHA: "54E5" + tSHA[4:], Size: 1},
 		&Gone{FGUID: tF1, UID: 1, Why: "deleted"},
 		&Folder{Mbx: 1, FGUID: tF1, UIDValidity: 1, Name: "a\nb"},
-		&Removal{FGUID: tF1, UID: 1, GUID: "g", SHA: tSHA, Job: "j1", Removed: "2026-11-06T04:10:22Z", VerifiedSnapshot: tSnap, Reason: ReasonAge},
+		&Removal{FGUID: tF1, UIDValidity: 1, UID: 1, GUID: "g", SHA: tSHA, Job: "j1", Removed: "2026-11-06T04:10:22Z", VerifiedSnapshot: tSnap, Reason: ReasonAge},
+		&Removal{FGUID: tF1, UID: 12, GUID: "1678874400.M1P100.host.example.test,S=180", SHA: tSHA,
+			Job: "j20261106T041000Z-aa11bb", Removed: "2026-11-06T04:10:22Z", VerifiedSnapshot: tSnap, Reason: ReasonAge},
 		&Header{},
 	}
 	for _, l := range refused {
@@ -358,5 +360,25 @@ func TestCheckpointRefusesAThroughRseqOlderThanItsRuns(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the refused checkpoint is left")
+	}
+}
+
+func TestHexIdentifiers(t *testing.T) {
+	for s, want := range map[string]bool{
+		tSHA:              true,
+		tSHA[:63]:         false,
+		tSHA + "0":        false,
+		"54E5" + tSHA[4:]: false,
+		"g" + tSHA[1:]:    false,
+		"":                false,
+	} {
+		if ValidSHA(s) != want {
+			t.Errorf("ValidSHA(%q) = %v", s, !want)
+		}
+	}
+	for s, want := range map[string]bool{tF1: true, tF1[:31]: false, tF1[:31] + "A": false, tF1[:31] + "/": false} {
+		if ValidGUID(s) != want {
+			t.Errorf("ValidGUID(%q) = %v", s, !want)
+		}
 	}
 }

@@ -433,7 +433,11 @@ func decodeRun(n uint32, v []byte) (Run, error) {
 // Pending is a `pend` row: a batch recorded but not yet confirmed. It keeps
 // the manifest's sum, so a confirmation after a restart can still compare
 // the manifest it reads back (5.2 step 2), and the paths restic named in
-// `error` messages of an exit-3 backup.
+// `error` messages of an exit-3 backup. Contents is the number of contents
+// the snapshot holds that its read-back must classify; a content staged
+// again in a later snapshot leaves the count. A rebuild writes pend rows
+// without a stage, and with ManifestSize 0 (the sum not known) for a
+// snapshot it took from a checkpoint.
 type Pending struct {
 	Snap         SnapID
 	Contents     uint32

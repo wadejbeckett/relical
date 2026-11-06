@@ -70,7 +70,9 @@ func scaleSHA(i int) string {
 // millionInstances records one million message instances of one mailbox in
 // ten folders, in batches of 50,000 new contents, then merge-joins every
 // folder against a listing in which every thousandth message is gone and a
-// hundred are new. It fails when the Go heap exceeds 100 MB at any sample.
+// hundred are new. It then writes a checkpoint and rebuilds the index twice,
+// from the checkpoint and from the twenty manifests alone. It fails when the
+// Go heap exceeds 100 MB at any sample of any of these steps.
 func millionInstances(tb testing.TB) {
 	path := newIndex(tb)
 	w := NewWriter(path)
@@ -85,6 +87,7 @@ func millionInstances(tb testing.TB) {
 	}
 	inbox := hexOf("inbox scale", 32)
 	stage := tb.TempDir()
+	var sources []ReplaySource
 
 	heap := watchHeap()
 	start := time.Now()
@@ -126,9 +129,7 @@ func millionInstances(tb testing.TB) {
 			Pending: &Pending{Stage: "/stage", ManifestSHA: sum.SHA256, ManifestSize: sum.Size}}); err != nil {
 			tb.Fatalf("batch %d: %v", batch, err)
 		}
-		if err := os.Remove(mpath); err != nil {
-			tb.Fatal(err)
-		}
+		sources = append(sources, ReplaySource{Snapshot: id, Time: 1, Manifest: mpath})
 		prev = id.String()
 	}
 	inserted := time.Since(start)
@@ -170,6 +171,7 @@ func millionInstances(tb testing.TB) {
 	}
 	joined := time.Since(start)
 	peak := heap.done()
+	checkHeap(tb, "recording and joining", peak)
 
 	gone := scaleFolders * (perFolder / 1000)
 	if both != scaleInstances-gone || indexOnly != gone || listed != scaleFolders*100 {
@@ -181,8 +183,66 @@ func millionInstances(tb testing.TB) {
 	}
 	tb.Logf("%d instances: index.db %d MB, inserted in %v, joined in %v, peak Go heap %d MB",
 		scaleInstances, st.Size()>>20, inserted.Round(time.Millisecond), joined.Round(time.Millisecond), peak>>20)
+
+	// The checkpoint, written from one read transaction and recorded as
+	// the run's last snapshot.
+	cpID := snapID("scale checkpoint")
+	cpManifest := filepath.Join(stage, "manifest-cp.jsonl")
+	mw, err := manifest.Create(cpManifest, header(rid, 1, len(sources)+1, manifest.KindCheckpoint, prev, 20))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if _, err := mw.Close(); err != nil {
+		tb.Fatal(err)
+	}
+	cp := &ReplaySource{Snapshot: cpID, Time: 2, Manifest: cpManifest, Checkpoint: filepath.Join(stage, manifest.CheckpointName)}
+	heap = watchHeap()
+	start = time.Now()
+	if err := w.View(func(r *ReadTx) error {
+		_, _, err := r.WriteCheckpoint(cp.Checkpoint, time.Unix(1700000000, 0))
+		return err
+	}); err != nil {
+		tb.Fatal(err)
+	}
+	peak = heap.done()
+	tb.Logf("checkpoint written in %v, peak Go heap %d MB", time.Since(start).Round(time.Millisecond), peak>>20)
+	checkHeap(tb, "writing the checkpoint", peak)
+	if _, err := w.CommitBatch(Batch{Snapshot: cpID, Time: 2, Manifest: cpManifest}); err != nil {
+		tb.Fatal(err)
+	}
+
+	rebuild := func(name string, cp *ReplaySource) {
+		path := newIndex(tb)
+		heap := watchHeap()
+		start := time.Now()
+		res, err := Replay(path, cp, sources, ReplayOptions{Now: 3})
+		peak := heap.done()
+		if err != nil {
+			tb.Fatalf("rebuild %s: %v", name, err)
+		}
+		if res.Skipped != 0 || len(res.Truncated) != 0 || len(res.Unreadable) != 0 {
+			tb.Fatalf("rebuild %s: %+v", name, res)
+		}
+		n := 0
+		if err := Read(path, func(r *ReadTx) error {
+			return r.ForEachInstanceAll(func(Instance) error { n++; return nil })
+		}); err != nil {
+			tb.Fatal(err)
+		}
+		if n != scaleInstances {
+			tb.Fatalf("rebuild %s: %d instances", name, n)
+		}
+		tb.Logf("rebuilt %s in %v, peak Go heap %d MB", name, time.Since(start).Round(time.Millisecond), peak>>20)
+		checkHeap(tb, "rebuilding "+name, peak)
+	}
+	rebuild("from the checkpoint", cp)
+	rebuild("from the manifests", nil)
+}
+
+func checkHeap(tb testing.TB, what string, peak uint64) {
+	tb.Helper()
 	if peak > heapLimit {
-		tb.Fatalf("peak Go heap %d MB, limit %d MB", peak>>20, heapLimit>>20)
+		tb.Fatalf("%s: peak Go heap %d MB, limit %d MB", what, peak>>20, heapLimit>>20)
 	}
 }
 

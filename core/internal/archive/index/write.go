@@ -338,7 +338,11 @@ type Batch struct {
 // cref, inst, folder and mailbox rows, and the snapshot in its run's row.
 // It returns the snapshot's number. The new contents' lookup entries are
 // then moved from `cnew` into `content` in bounded transactions (see the
-// package comment); a move a crash interrupted is finished first.
+// package comment); a move a crash interrupted is finished first. Once the
+// batch's transaction has committed, CommitBatch returns its number and no
+// error: a failure of that move afterwards leaves every content readable
+// (lookups read `cnew` beside `content`), and the next CommitBatch finishes
+// it.
 func (w *Writer) CommitBatch(b Batch) (uint32, error) {
 	if (b.Manifest != "") == (b.Header.Format != "" || b.Lines != nil) {
 		return 0, fmt.Errorf("archive index: a batch has either a manifest file or a header and lines")
@@ -350,16 +354,7 @@ func (w *Writer) CommitBatch(b Batch) (uint32, error) {
 	err := w.update(func(t *wtx) error {
 		var a *applier
 		begin := func(h *manifest.Header) error {
-			m, err := t.meta()
-			if err != nil {
-				return err
-			}
-			if h.AID != m.AID {
-				return conflict("the manifest is of archive %s, the index of %s", h.AID, m.AID)
-			}
-			if _, err := t.mustRun(h.Rseq); err != nil {
-				return err
-			}
+			var err error
 			a, err = t.beginSnapshot(b.Snapshot, b.Time, b.DataAddedPacked, h, true)
 			return err
 		}
@@ -415,7 +410,10 @@ func (w *Writer) CommitBatch(b Batch) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	return n, w.drain()
+	// The batch is recorded: what is left of the move waits for the next
+	// CommitBatch, whose first step it is.
+	_ = w.drain()
+	return n, nil
 }
 
 type countingReader struct {
@@ -445,10 +443,13 @@ type Confirmation struct {
 	Alarm *Alarm
 }
 
-// Confirm records a read-back: good contents confirmed, bad ones bad with
-// every folder holding a live instance of them dirty, the snapshot
-// confirmed, its pend row deleted. It returns the alarm id, if one was
-// raised.
+// Confirm records a read-back of a pending snapshot: good contents
+// confirmed, bad ones bad with every folder holding a live instance of them
+// dirty, the snapshot confirmed, its pend row deleted. Good and Bad
+// together name every content the index records in the snapshot, each
+// once (the pend row's count): a read-back that left one unclassified is
+// refused, so no content stays pending without a pend row to confirm it.
+// It returns the alarm id, if one was raised.
 func (w *Writer) Confirm(c Confirmation) (string, error) {
 	var id string
 	err := w.update(func(t *wtx) error {
@@ -459,13 +460,32 @@ func (w *Writer) Confirm(c Confirmation) (string, error) {
 		if !ok {
 			return notFound("snapshot %s", c.Snapshot)
 		}
-		for _, sha := range c.Good {
+		p, ok, err := t.Pending(c.Snapshot)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return notFound("snapshot %s is not pending", c.Snapshot)
+		}
+		named := map[SHA]bool{}
+		held := func(sha SHA) (Content, error) {
+			if named[sha] {
+				return Content{}, conflict("content %s is named twice", sha)
+			}
+			named[sha] = true
 			ct, err := t.contentOf(sha)
 			if err != nil {
-				return err
+				return Content{}, err
 			}
 			if ct.Snap != s.N {
-				return conflict("content %s is held by another snapshot", sha)
+				return Content{}, conflict("content %s is held by another snapshot", sha)
+			}
+			return ct, nil
+		}
+		for _, sha := range c.Good {
+			ct, err := held(sha)
+			if err != nil {
+				return err
 			}
 			ct.State, ct.ConfirmedAt = ContentConfirmed, c.At
 			if err := t.putContent(&ct); err != nil {
@@ -473,9 +493,15 @@ func (w *Writer) Confirm(c Confirmation) (string, error) {
 			}
 		}
 		for _, bad := range c.Bad {
+			if _, err := held(bad.SHA); err != nil {
+				return err
+			}
 			if err := t.markBad(bad.SHA, bad.Why); err != nil {
 				return err
 			}
+		}
+		if len(named) != int(p.Contents) {
+			return conflict("the read-back of snapshot %s names %d contents, the snapshot holds %d", c.Snapshot, len(named), p.Contents)
 		}
 		s.ConfirmedAt, s.DumpFailures = c.At, 0
 		if err := t.putSnap(&s); err != nil {
@@ -661,10 +687,14 @@ func (t *wtx) loseContent(ct *Content) error {
 	return t.dirtyHolders(ct.N)
 }
 
-// Unlose returns a lost snapshot to ok, and those of its lost contents that
-// its read-back matched to confirmed (5.6 step 6).
-func (w *Writer) Unlose(id SnapID, confirmed []SHA, at int64) error {
-	return w.update(func(t *wtx) error {
+// Unlose returns a lost snapshot to ok, and those of its contents that its
+// read-back matched to confirmed (5.6 step 6). A content staged again in
+// another snapshot since is that snapshot's now: it is left as it is and
+// returned.
+func (w *Writer) Unlose(id SnapID, confirmed []SHA, at int64) ([]SHA, error) {
+	var skipped []SHA
+	err := w.update(func(t *wtx) error {
+		skipped = nil
 		s, ok, err := t.Snapshot(id)
 		if err != nil {
 			return err
@@ -682,7 +712,8 @@ func (w *Writer) Unlose(id SnapID, confirmed []SHA, at int64) error {
 				return err
 			}
 			if ct.Snap != s.N {
-				return conflict("content %s is held by another snapshot", sha)
+				skipped = append(skipped, sha)
+				continue
 			}
 			ct.State, ct.ConfirmedAt = ContentConfirmed, at
 			if err := t.putContent(&ct); err != nil {
@@ -691,6 +722,10 @@ func (w *Writer) Unlose(id SnapID, confirmed []SHA, at int64) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return skipped, nil
 }
 
 // JournalRemoval writes the removal journal before an expunge (5.3 R6d).
@@ -700,16 +735,22 @@ func (w *Writer) JournalRemoval(j Journal) error {
 	})
 }
 
-// Removal is the outcome of one expunge batch: the pairs now gone.
+// Removal is the outcome of one expunge batch: the pairs now gone from
+// the folder generation UIDValidity names (the journal's).
 type Removal struct {
-	Rseq  uint32
-	Why   GoneWhy // GoneRemoved or GoneCleanup
-	FGUID GUID
-	Pairs []Pair
+	Rseq        uint32
+	Why         GoneWhy // GoneRemoved or GoneCleanup
+	FGUID       GUID
+	UIDValidity uint32
+	Pairs       []Pair
 }
 
 // RecordRemoval marks the removed instances gone and clears the journal in
-// one transaction (5.3 R6g).
+// one transaction (5.3 R6g). The instances are found under the removal's
+// own UIDVALIDITY. One that a listing has meanwhile recorded gone with why
+// `folder` or `mailbox` (the folder was recreated, or the mailbox went,
+// between the expunge and this record) is recorded as removed, since
+// Relical removed it.
 func (w *Writer) RecordRemoval(r Removal) error {
 	if r.Why != GoneRemoved && r.Why != GoneCleanup {
 		return fmt.Errorf("archive index: removal why %s", r.Why)
@@ -719,29 +760,31 @@ func (w *Writer) RecordRemoval(r Removal) error {
 		if err != nil {
 			return err
 		}
-		f, ok, err := t.Folder(r.FGUID)
-		if err != nil {
+		if _, ok, err := t.Folder(r.FGUID); err != nil {
 			return err
-		}
-		if !ok {
+		} else if !ok {
 			return notFound("folder %s", r.FGUID)
 		}
 		for _, p := range r.Pairs {
-			in, ok, err := t.instance(r.FGUID, f.UIDValidity, p.UID)
+			in, ok, err := t.instance(r.FGUID, r.UIDValidity, p.UID)
 			if err != nil {
 				return err
 			}
 			if !ok || in.GUID != p.GUID {
-				return notFound("instance %s/%d with GUID %s", r.FGUID, p.UID, p.GUID)
+				return notFound("instance %s/%d/%d with GUID %s", r.FGUID, r.UIDValidity, p.UID, p.GUID)
 			}
-			if !in.Live() {
-				return conflict("instance %s/%d is already gone", r.FGUID, p.UID)
+			switch {
+			case in.Live():
+				run.Gones++
+			case in.GoneWhy == GoneFolder || in.GoneWhy == GoneMailbox:
+				// Counted gone already, by the run whose listing saw it go.
+			default:
+				return conflict("instance %s/%d/%d is already gone as %s", r.FGUID, r.UIDValidity, p.UID, in.GoneWhy)
 			}
 			in.GoneRseq, in.GoneWhy = r.Rseq, r.Why
 			if err := t.putInst(&in); err != nil {
 				return err
 			}
-			run.Gones++
 		}
 		if err := t.putRun(&run); err != nil {
 			return err

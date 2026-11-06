@@ -80,8 +80,6 @@ var (
 	reRID     = regexp.MustCompile(`^r[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$`)
 	reID      = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
 	reBinding = regexp.MustCompile(`^[0-9a-f][0-9a-f-]{7,63}$`)
-	reHex32   = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	reHex64   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	reLocal   = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,63}$`)
 	reRestore = regexp.MustCompile(`^[0-9]{14}-[0-9a-f]{24}$`)
 	reJob     = regexp.MustCompile(`^j[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$`)
@@ -95,10 +93,25 @@ func ValidAID(s string) bool { return reAID.MatchString(s) }
 func ValidRID(s string) bool { return reRID.MatchString(s) }
 
 // ValidSHA reports whether s is a lower-case SHA-256 or restic id.
-func ValidSHA(s string) bool { return reHex64.MatchString(s) }
+func ValidSHA(s string) bool { return lowerHex(s, 64) }
 
 // ValidGUID reports whether s is a Dovecot folder or INBOX GUID.
-func ValidGUID(s string) bool { return reHex32.MatchString(s) }
+func ValidGUID(s string) bool { return lowerHex(s, 32) }
+
+// lowerHex reports whether s is n lower-case hex digits. It is a loop, not
+// a regular expression: every line of a manifest or checkpoint names one or
+// two of them, and a rebuild reads millions of lines.
+func lowerHex(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 // ValidFlags reports whether s holds only system flag letters, each once,
 // in the order DFPRST.
@@ -243,10 +256,15 @@ type Exempt struct {
 	Restore string `json:"restore"`
 }
 
-// Removal records a message Relical removed from the mailbox.
+// Removal records a message Relical removed from the mailbox. It names the
+// folder's UIDVALIDITY at the expunge (from the removal journal), because
+// the line can be written after the folder got a new one: a `folder` line
+// of the same manifest, or a listing after a crash, may already have made
+// that generation gone.
 type Removal struct {
 	T                string `json:"t"`
 	FGUID            string `json:"fguid"`
+	UIDValidity      uint32 `json:"uidvalidity"`
 	UID              uint32 `json:"uid"`
 	GUID             string `json:"guid"`
 	SHA              string `json:"sha"`
@@ -442,6 +460,8 @@ func (l *Removal) check() error {
 	switch {
 	case !ValidGUID(l.FGUID):
 		return invalid("removal fguid %q", l.FGUID)
+	case l.UIDValidity < 1:
+		return invalid("removal uidvalidity %d", l.UIDValidity)
 	case l.UID < 1:
 		return invalid("removal uid %d", l.UID)
 	case !validMessageGUID(l.GUID):

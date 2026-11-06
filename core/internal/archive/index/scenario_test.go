@@ -67,7 +67,7 @@ func newScenario(t testing.TB) *scenario {
 		&manifest.FolderGone{FGUID: g("F4")},
 	})
 	s.prepare("b4", header(ridOf(2), 2, 2, manifest.KindEvents, snapHex("b3"), 21), 10, []manifest.Line{
-		&manifest.Removal{FGUID: g("F2"), UID: 2, GUID: "g4", SHA: sh("c1"), Job: "j20261106T041000Z-aa11bb",
+		&manifest.Removal{FGUID: g("F2"), UIDValidity: 200, UID: 2, GUID: "g4", SHA: sh("c1"), Job: "j20261106T041000Z-aa11bb",
 			Removed: "2026-11-06T04:10:22Z", VerifiedSnapshot: snapHex("b1"), Reason: manifest.ReasonAge},
 		&manifest.MailboxGone{Mbx: 2},
 	})
@@ -166,7 +166,10 @@ func (s *scenario) steps() []step {
 			_, err := w.MarkLost([]SnapID{snapID("b3")}, nil, &Alarm{Kind: AlarmRollback, Raised: at(11)})
 			return err
 		}},
-		{"unlose b3", func(w *Writer) error { return w.Unlose(snapID("b3"), []SHA{shaOf("c3"), shaOf("c4")}, at(12)) }},
+		{"unlose b3", func(w *Writer) error {
+			_, err := w.Unlose(snapID("b3"), []SHA{shaOf("c3"), shaOf("c4")}, at(12))
+			return err
+		}},
 		{"confirm b3", func(w *Writer) error {
 			_, err := w.Confirm(Confirmation{Snapshot: snapID("b3"), At: at(12), Good: []SHA{shaOf("c3"), shaOf("c4")}})
 			return err
@@ -176,7 +179,7 @@ func (s *scenario) steps() []step {
 				UIDValidity: 200, Pairs: []Pair{{UID: 2, GUID: "g4"}}})
 		}},
 		{"record removal", func(w *Writer) error {
-			return w.RecordRemoval(Removal{Rseq: 2, Why: GoneRemoved, FGUID: g("F2"), Pairs: []Pair{{UID: 2, GUID: "g4"}}})
+			return w.RecordRemoval(Removal{Rseq: 2, Why: GoneRemoved, FGUID: g("F2"), UIDValidity: 200, Pairs: []Pair{{UID: 2, GUID: "g4"}}})
 		}},
 		s.commit("b4"),
 		{"raise foreign alarm", func(w *Writer) error {

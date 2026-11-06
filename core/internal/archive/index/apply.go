@@ -21,11 +21,15 @@ type applier struct {
 	created int64
 	strict  bool
 	holds   func(SHA) (bool, error)
+	// step, when set, is called after every line (Replay commits there in
+	// chunks).
+	step func() error
 	// fresh holds the batch's new contents until finish writes their
 	// lookup entries to `cnew` in key order: random keys inserted one by
 	// one into one bbolt node would cost quadratic time.
 	fresh    map[SHA]uint32
-	contents uint32
+	contents uint32 // the content lines applied
+	pending  uint32 // those now pending in this snapshot
 	skipped  int
 	lost     int
 }
@@ -42,6 +46,13 @@ func (a *applier) fail(err error) error {
 func (t *wtx) beginSnapshot(id SnapID, at int64, dataAdded uint64, h *manifest.Header, strict bool) (*applier, error) {
 	if err := manifest.Validate(h); err != nil {
 		return nil, err
+	}
+	m, err := t.meta()
+	if err != nil {
+		return nil, err
+	}
+	if h.AID != m.AID {
+		return nil, conflict("the manifest of snapshot %s is of archive %s, the index of %s", id, h.AID, m.AID)
 	}
 	if v := t.b(bSnapID).Get(id[:]); v != nil {
 		return nil, conflict("snapshot %s is already recorded", id)
@@ -127,6 +138,16 @@ func (a *applier) finish() error {
 }
 
 func (a *applier) line(l manifest.Line) error {
+	if err := a.apply(l); err != nil {
+		return err
+	}
+	if a.step != nil {
+		return a.step()
+	}
+	return nil
+}
+
+func (a *applier) apply(l manifest.Line) error {
 	if err := manifest.Validate(l); err != nil {
 		return err
 	}
@@ -314,12 +335,15 @@ func (a *applier) folderGone(l *manifest.FolderGone) error {
 
 func (a *applier) content(l *manifest.Content) error {
 	t := a.t
-	a.contents++
 	sha := mustSHA(l.SHA)
 	c, ok, err := a.lookup(sha)
 	if err != nil {
 		return err
 	}
+	if ok && c.Snap == a.snap.N {
+		return a.fail(conflict("content %s is named twice", sha))
+	}
+	a.contents++
 	state := ContentPending
 	if a.holds != nil {
 		held, err := a.holds(sha)
@@ -337,6 +361,9 @@ func (a *applier) content(l *manifest.Content) error {
 	if !ok {
 		c = Content{N: nextKey(t.b(bCnum)), SHA: sha, Size: l.Size, Snap: a.snap.N, State: state}
 		a.fresh[sha] = c.N
+		if state == ContentPending {
+			a.pending++
+		}
 		return t.putContent(&c)
 	}
 	if c.State == ContentConfirmed {
@@ -345,8 +372,29 @@ func (a *applier) content(l *manifest.Content) error {
 	if c.Size != l.Size {
 		return a.fail(conflict("content %s has size %d, the manifest says %d", sha, c.Size, l.Size))
 	}
+	if err := a.leave(c.Snap); err != nil {
+		return err
+	}
 	c.Snap, c.State, c.BadWhy, c.ConfirmedAt = a.snap.N, ContentPending, 0, 0
+	a.pending++
 	return t.putContent(&c)
+}
+
+// leave takes a content staged again out of the pend count of the snapshot
+// that held it, so that snapshot's read-back covers what it still holds.
+func (a *applier) leave(n uint32) error {
+	s, ok, err := a.t.SnapshotN(n)
+	if err != nil || !ok {
+		return err
+	}
+	p, ok, err := a.t.Pending(s.ID)
+	if err != nil || !ok {
+		return err
+	}
+	if p.Contents > 0 {
+		p.Contents--
+	}
+	return a.t.put(bPend, s.ID[:], p.encode())
 }
 
 func (a *applier) add(l *manifest.Add) error {
@@ -437,21 +485,24 @@ func (a *applier) exempt(l *manifest.Exempt) error {
 	return a.t.putFolder(&f)
 }
 
-// removal applies a `removal` line. In the live index RecordRemoval marked
-// the instance gone already, so the line changes nothing there; replayed
-// onto a rebuilt index it marks the instance gone.
+// removal applies a `removal` line, finding the instance under the line's
+// own UIDVALIDITY. In the live index RecordRemoval marked the instance gone
+// already, so the line changes nothing there; replayed onto a rebuilt index
+// it marks the instance gone, and as removed even when an earlier line
+// (a `folder` line of a new UIDVALIDITY, a `mailbox-gone`) made it gone
+// with why `folder` or `mailbox`, as RecordRemoval does.
 func (a *applier) removal(l *manifest.Removal) error {
 	t := a.t
 	f, ok, err := a.knownFolder(l.FGUID)
 	if !ok {
 		return err
 	}
-	in, ok, err := t.instance(f.FGUID, f.UIDValidity, l.UID)
+	in, ok, err := t.instance(f.FGUID, l.UIDValidity, l.UID)
 	if err != nil {
 		return err
 	}
 	if !ok || in.GUID != l.GUID {
-		return a.fail(notFound("removed UID %d of folder %s with GUID %s", l.UID, f.FGUID, l.GUID))
+		return a.fail(notFound("removed UID %d/%d of folder %s with GUID %s", l.UIDValidity, l.UID, f.FGUID, l.GUID))
 	}
 	c, cok, err := t.ContentN(in.Content)
 	if err != nil {
@@ -464,13 +515,16 @@ func (a *applier) removal(l *manifest.Removal) error {
 	if l.Reason == manifest.ReasonCleanup {
 		why = GoneCleanup
 	}
-	if !in.Live() {
-		if in.GoneWhy == why {
-			return nil
-		}
-		return a.fail(conflict("removed UID %d of folder %s went as %s", l.UID, f.FGUID, in.GoneWhy))
+	switch {
+	case in.Live():
+		a.run.Gones++
+	case in.GoneWhy == why:
+		return nil
+	case in.GoneWhy == GoneFolder || in.GoneWhy == GoneMailbox:
+		// Counted gone already by the line that made it gone.
+	default:
+		return a.fail(conflict("removed UID %d/%d of folder %s went as %s", l.UIDValidity, l.UID, f.FGUID, in.GoneWhy))
 	}
 	in.GoneRseq, in.GoneWhy = a.snap.Rseq, why
-	a.run.Gones++
 	return t.putInst(&in)
 }
