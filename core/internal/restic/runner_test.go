@@ -97,9 +97,48 @@ func TestForgetArgs(t *testing.T) {
 	if err := r.Forget(context.Background(), "tags", config.Retention{Daily: 14, Weekly: 8, Monthly: 12}, true); err != nil {
 		t.Fatal(err)
 	}
-	want := "--retry-lock 30m forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune"
-	if !strings.Contains(log(), want) {
+	want := "--retry-lock 30m forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune\n"
+	if !strings.HasSuffix(log(), want) {
 		t.Errorf("%s\nwant %s", log(), want)
+	}
+	// keep-last only when it is above 0; keep-tag archive always, also
+	// without prune.
+	if err := r.Forget(context.Background(), "tags", config.Retention{Last: 40}, false); err != nil {
+		t.Fatal(err)
+	}
+	want = "--retry-lock 30m forget --group-by tags --keep-daily 0 --keep-weekly 0 --keep-monthly 0 --keep-last 40 --keep-tag archive\n"
+	if !strings.HasSuffix(log(), want) {
+		t.Errorf("%s\nwant %s", log(), want)
+	}
+}
+
+func TestForgetArgsMatchTheRun(t *testing.T) {
+	for _, k := range []config.Retention{{Daily: 14, Weekly: 8, Monthly: 12}, {Daily: 1, Last: 3}, {Last: 10000}} {
+		for _, prune := range []bool{true, false} {
+			r, _, log := fake(t)
+			if err := r.Forget(context.Background(), "tags", k, prune); err != nil {
+				t.Fatal(err)
+			}
+			args := ForgetArgs("tags", k, prune)
+			if args[0] != "forget" || !strings.HasSuffix(log(), " "+strings.Join(args, " ")+"\n") {
+				t.Errorf("%+v %v: ran\n%s\nForgetArgs %q", k, prune, log(), args)
+			}
+			n := 0
+			for i, a := range args {
+				if a == "--keep-tag" {
+					n++
+					if i+1 >= len(args) || args[i+1] != ArchiveTag {
+						t.Errorf("%q: --keep-tag without %s", args, ArchiveTag)
+					}
+				}
+			}
+			if n != 1 || ArchiveTag != "archive" {
+				t.Errorf("%q: %d --keep-tag", args, n)
+			}
+			if got := strings.Contains(strings.Join(args, " "), "--keep-last"); got != (k.Last > 0) {
+				t.Errorf("%q: --keep-last present %v with last %d", args, got, k.Last)
+			}
+		}
 	}
 }
 
