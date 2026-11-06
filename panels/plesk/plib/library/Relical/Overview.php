@@ -9,8 +9,8 @@ use Throwable;
 
 /**
  * The settings page's read-only data in one root call (overview.php): the
- * extension's public key, `relical status`, `relical report` and the last
- * failure notify.php recorded. One
+ * extension's public key, `relical status`, `relical report`, the last
+ * failure notify.php recorded and the last verified key escrow upload. One
  * `extension --exec` instead of three in a row, each core call cut short
  * (timeout()) so a slow or hung core cannot hold the page.
  */
@@ -82,7 +82,7 @@ final class Overview
      * why ($error: RootScripts::error() of the whole call).
      *
      * @param ?array<mixed> $data
-     * @return array{public_key: array{key: string, error: string}, status: array{code: int, stdout: string, stderr: string, timed_out: bool}, report: array{code: int, stdout: string, stderr: string, timed_out: bool}, last_failure: ?array{unit: string, time: string}, config_destination: string}
+     * @return array{public_key: array{key: string, error: string}, status: array{code: int, stdout: string, stderr: string, timed_out: bool}, report: array{code: int, stdout: string, stderr: string, timed_out: bool}, last_failure: ?array{unit: string, time: string}, config_destination: string, escrow_record: ?array{name: string, time: string}}
      */
     public static function parse(?array $data, string $error): array
     {
@@ -94,6 +94,7 @@ final class Overview
         ];
         $out['last_failure'] = Notify::parseRecord($data['last_failure'] ?? null);
         $out['config_destination'] = is_string($data['config_destination'] ?? null) ? $data['config_destination'] : '';
+        $out['escrow_record'] = self::parseEscrowRecord($data['escrow_record'] ?? null);
         foreach (['status', 'report'] as $part) {
             $call = $data[$part] ?? null;
             $out[$part] = is_array($call) && is_int($call['code'] ?? null) && is_string($call['stdout'] ?? null) && is_string($call['stderr'] ?? null)
@@ -120,6 +121,50 @@ final class Overview
         }
 
         return Notify::parseRecord(json_decode((string) @file_get_contents($path, false, null, 0, 4096), true));
+    }
+
+    /** The largest escrow.json read: it lists every key file's hash, two per archive. */
+    private const ESCROW_RECORD_LIMIT = 16 << 20;
+
+    /**
+     * The last verified key escrow upload from the core's escrow.json
+     * (`{name, time, recipients, files}`): its bundle name and time, or
+     * null when there is none or it cannot be read. The recipients and
+     * hashes stay behind.
+     *
+     * @return ?array{name: string, time: string}
+     */
+    public static function escrowRecord(string $path): ?array
+    {
+        if (is_link($path) || !is_file($path)) {
+            return null;
+        }
+        $text = @file_get_contents($path, false, null, 0, self::ESCROW_RECORD_LIMIT);
+        if (!is_string($text) || strlen($text) >= self::ESCROW_RECORD_LIMIT) {
+            return null;
+        }
+
+        return self::parseEscrowRecord(json_decode($text, true, 8));
+    }
+
+    /**
+     * A record's name and time, each by its pattern (the core's bundle name
+     * `relical-keys-<server_id>-<UTC YYYYMMDDTHHMMSSZ>.tar.age`, an RFC 3339
+     * time), else null.
+     *
+     * @return ?array{name: string, time: string}
+     */
+    public static function parseEscrowRecord(mixed $data): ?array
+    {
+        if (!is_array($data) || !is_string($data['name'] ?? null) || !is_string($data['time'] ?? null)) {
+            return null;
+        }
+        if (preg_match('/^relical-keys-[A-Za-z0-9][A-Za-z0-9.-]{0,252}-[0-9]{8}T[0-9]{6}Z\.tar\.age$/D', $data['name']) !== 1
+            || \DateTimeImmutable::createFromFormat(\DateTimeInterface::RFC3339, $data['time']) === false) {
+            return null;
+        }
+
+        return ['name' => $data['name'], 'time' => $data['time']];
     }
 
     /**

@@ -103,6 +103,9 @@ class IndexController extends pm_Controller_Action
         // The report first: its `archives` fill the status table's Archive column, and its `critical` the banner.
         $this->view->report = Report::fromCli($parts['report']['code'], $parts['report']['stdout'], $parts['report']['stderr']);
         $this->view->status = $this->statusRows($parts['status'], $this->view->report['archives']);
+        $this->view->escrow = $this->escrowSummary($parts['status'], $parts['escrow_record']);
+        $this->view->escrowRecipients = count($settings->escrowRecipients());
+        $this->view->escrowUrl = pm_Context::getActionUrl('index', 'escrow');
         $this->view->configDestination = $parts['config_destination'];
         $this->view->headline = Overview::headline($this->view->status['rows'], $this->view->report, $parts['last_failure']);
         $this->view->connectionUrl = pm_Context::getActionUrl('index', 'connection');
@@ -279,6 +282,45 @@ class IndexController extends pm_Controller_Action
         $this->view->pageTitle = 'Relical Backup: back up now';
         $this->view->what = $all ? 'every subscription, then the Plesk configuration' : $subscription;
         $this->view->running = $this->runInProgress();
+        $this->view->form = $form;
+        $this->view->backUrl = pm_Context::getBaseUrl();
+    }
+
+    /**
+     * "Upload now" of the key escrow. GET: asks to confirm. POST: starts the
+     * daily upload unit through escrow-run.php, which returns at once; the
+     * settings page shows the result when it has finished. A POST, so a
+     * link from elsewhere cannot make the server upload.
+     */
+    public function escrowAction()
+    {
+        $recipients = count(Settings::fromPlesk()->escrowRecipients());
+        $form = new pm_Form_Simple();
+        $form->setAction(pm_Context::getActionUrl('index', 'escrow'));
+        $form->addControlButtons([
+            'sendTitle' => 'Upload now',
+            'cancelLink' => pm_Context::getBaseUrl(),
+        ]);
+
+        if ($this->getRequest()->isPost()) {
+            if ($form->isValid($this->getRequest()->getPost())) {
+                if ($recipients === 0) {
+                    $this->_status->addMessage('error', 'Key escrow is not configured: add at least one escrow recipient in the email archiving settings first.');
+                } else {
+                    $result = RootScripts::run('escrow-run.php', [], self::SCRIPT_TIMEOUT);
+                    if ($result['code'] === 0) {
+                        $this->_status->addMessage('info', 'The key escrow upload has started in the background. The settings page shows the result when it has finished.');
+                    } else {
+                        $this->_status->addMessage('error', 'Upload now: ' . RootScripts::error($result));
+                    }
+                }
+            }
+            $this->_helper->json(['redirect' => pm_Context::getBaseUrl()]);
+            return;
+        }
+
+        $this->view->pageTitle = 'Relical Backup: key escrow upload';
+        $this->view->recipients = $recipients;
         $this->view->form = $form;
         $this->view->backUrl = pm_Context::getBaseUrl();
     }
@@ -794,6 +836,10 @@ class IndexController extends pm_Controller_Action
             foreach ($errors as $key => $message) {
                 $form->getElement($key)->addError(ucfirst($message) . '.');
             }
+            if (Settings::hasSecretKey((string) $values[Settings::ESCROW_RECIPIENTS])) {
+                // A pasted secret key is not sent back in the form.
+                $form->getElement(Settings::ESCROW_RECIPIENTS)->setValue('');
+            }
             return false;
         }
         foreach (Settings::archiveValidated($values) as $key => $value) {
@@ -924,6 +970,25 @@ class IndexController extends pm_Controller_Action
         }
         $error = is_string($results[0]['error'] ?? null) && $results[0]['error'] !== '' ? $results[0]['error'] : RootScripts::error($result);
         $this->_status->addMessage('error', sprintf('The repository of %s was not adopted: %s', $subscription, $error));
+    }
+
+    /**
+     * The key escrow part of the settings page (Status::escrow()), from the
+     * state overview.php read; nothing when the state cannot be read.
+     *
+     * @param array{code: int, stdout: string, stderr: string, timed_out: bool} $call `relical status`, from overview.php
+     * @param ?array{name: string, time: string} $record escrow.json, from overview.php
+     * @return array{last_verified: ?array{time: string, name: string}, last: ?array{ok: bool, time: string, error: string, note: string}}
+     */
+    private function escrowSummary(array $call, ?array $record): array
+    {
+        try {
+            $state = Status::parse($call['stdout']);
+        } catch (RuntimeException $e) {
+            $state = [];
+        }
+
+        return Status::escrow($state, $record);
     }
 
     private function runInProgress(): bool

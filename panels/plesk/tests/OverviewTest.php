@@ -159,4 +159,42 @@ final class OverviewTest extends TestCase
         self::assertSame('a@b.example:c (port 22)', Overview::parse(['config_destination' => 'a@b.example:c (port 22)'], 'x')['config_destination']);
         self::assertSame('', Overview::parse(null, 'x')['config_destination']);
     }
+    public function testTheLastVerifiedEscrowUploadIsReadFromItsRecord(): void
+    {
+        // escrow.json as the core writes it (json.MarshalIndent of escrow.Record).
+        $record = [
+            'name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age',
+            'time' => '2026-11-06T05:30:12Z',
+            'recipients' => ['age1g7apd8qgl6d74hu449egryzhlexa042ru6pk3agas24kvz24epjq8tk7kj'],
+            'files' => [],
+        ];
+        for ($i = 0; $i < 20000; $i++) {
+            // Many archives: the record is larger than any other file the page reads.
+            $record['files'][sprintf('archive/a%016x.key', $i)] = hash('sha256', (string) $i);
+        }
+        file_put_contents($this->dir . '/escrow.json', json_encode($record, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+        self::assertGreaterThan(1 << 20, filesize($this->dir . '/escrow.json'));
+
+        $expected = ['name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age', 'time' => '2026-11-06T05:30:12Z'];
+        self::assertSame($expected, Overview::escrowRecord($this->dir . '/escrow.json'));
+        self::assertSame($expected, Overview::parse(['escrow_record' => $expected], 'x')['escrow_record']);
+        self::assertNull(Overview::parse(null, 'x')['escrow_record']);
+
+        self::assertNull(Overview::escrowRecord($this->dir . '/none.json'));
+        symlink($this->dir . '/escrow.json', $this->dir . '/link.json');
+        self::assertNull(Overview::escrowRecord($this->dir . '/link.json'));
+        file_put_contents($this->dir . '/garbage.json', 'not json');
+        self::assertNull(Overview::escrowRecord($this->dir . '/garbage.json'));
+        foreach ([
+            ['name' => '../../etc/shadow', 'time' => '2026-11-06T05:30:12Z'],
+            ['name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age', 'time' => 'yesterday'],
+            ['name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age<script>', 'time' => '2026-11-06T05:30:12Z'],
+            ['name' => ['x'], 'time' => '2026-11-06T05:30:12Z'],
+            ['time' => '2026-11-06T05:30:12Z'],
+        ] as $i => $bad) {
+            file_put_contents($this->dir . "/bad$i.json", json_encode($bad));
+            self::assertNull(Overview::escrowRecord($this->dir . "/bad$i.json"), (string) json_encode($bad));
+            self::assertNull(Overview::parse(['escrow_record' => $bad], 'x')['escrow_record']);
+        }
+    }
 }

@@ -37,6 +37,7 @@ final class Command
         'restore-run.php', 'restore-result.php', 'restore-running.php',
         'restore-read.php', 'cache-clear.php', 'run-all.php',
         'subscription-settings.php', 'archive-job.php', 'archive-read.php',
+        'escrow-run.php',
     ];
 
     /**
@@ -450,6 +451,25 @@ final class Command
         }
 
         return ['mode' => 'detached', 'argv' => self::parse(['backup', '--all'])->argv()];
+    }
+
+    /**
+     * How escrow-run.php starts "Upload now" (the key escrow) as root: the
+     * daily unit when systemd runs this server, so the upload is the
+     * timer's in every respect (OnFailure= mails a failure, and systemd
+     * refuses a second start while one runs), else the core's `escrow`
+     * detached. Never a dry run: the button uploads.
+     *
+     * @param ?string $systemctl systemctl's path, or null when systemd is not running
+     * @return array{mode: string, argv: list<string>}
+     */
+    public static function escrowRun(?string $systemctl): array
+    {
+        if ($systemctl !== null) {
+            return ['mode' => 'systemd', 'argv' => [$systemctl, 'start', '--no-block', Units::ESCROW_SERVICE]];
+        }
+
+        return ['mode' => 'detached', 'argv' => self::parse(['escrow'])->argv()];
     }
 
     /**

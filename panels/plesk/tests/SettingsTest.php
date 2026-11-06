@@ -260,6 +260,71 @@ final class SettingsTest extends TestCase
         self::assertStringNotContainsString('AGE-SECRET-KEY', $errors['escrow_recipients'], 'a pasted secret key is not repeated');
     }
 
+    /**
+     * The contract's test identity (cli/escrow-keygen.txt): it protects
+     * nothing, and its public key is AGE1.
+     */
+    private const SECRET = 'AGE-SECRET-KEY-14NDUX5PLKL9P6RMGKYV9X6VGEM3XP89FA0W3U4GE06MFTLRA8YCS95QU7M';
+
+    /** @return iterable<string, array{string}> */
+    public static function pastedSecretKeys(): iterable
+    {
+        yield 'the identity alone' => [self::SECRET];
+        yield 'below a public key' => [self::AGE2 . "\n" . self::SECRET];
+        yield 'in lower case' => [strtolower(self::SECRET)];
+        yield 'with spaces around it' => ["  " . self::SECRET . " \r\n"];
+        yield 'the whole age-keygen output' => [(string) file_get_contents(__DIR__ . '/fixtures/contract/cli/escrow-keygen.txt')];
+        yield 'after a comma' => [self::AGE2 . ',' . self::SECRET];
+        yield 'run together with a public key' => [self::AGE2 . self::SECRET];
+    }
+
+    /**
+     * A secret key pasted into the recipients is refused on its own field,
+     * with a message that says what it is and never repeats it, and the
+     * form's value is never stored; copy and delete is not refused as
+     * "no recipient" on top.
+     *
+     * @dataProvider pastedSecretKeys
+     */
+    public function testASecretKeyIsNeverAcceptedAsARecipient(string $text): void
+    {
+        self::assertTrue(Settings::hasSecretKey($text));
+        $errors = Settings::archiveErrors(['escrow_recipients' => $text, 'archive_mode' => 'copy-delete'] + self::archiveForm());
+
+        self::assertSame(['escrow_recipients'], array_keys($errors));
+        self::assertStringContainsString('secret key', $errors['escrow_recipients']);
+        self::assertStringContainsString('public key', $errors['escrow_recipients']);
+        self::assertStringNotContainsStringIgnoringCase('AGE-SECRET-KEY-1', $errors['escrow_recipients']);
+        self::assertStringNotContainsStringIgnoringCase(substr(self::SECRET, 16, 20), $errors['escrow_recipients']);
+        try {
+            Settings::archiveValidated(['escrow_recipients' => $text] + self::archiveForm());
+            self::fail('a secret key was accepted');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringNotContainsStringIgnoringCase(substr(self::SECRET, 16, 20), $e->getMessage());
+        }
+    }
+
+    public function testPublicKeysAreNotTakenForSecretKeys(): void
+    {
+        self::assertFalse(Settings::hasSecretKey(self::AGE1 . "\n" . self::AGE2));
+        self::assertFalse(Settings::hasSecretKey(''));
+        self::assertFalse(Settings::hasSecretKey('age1short'));
+        self::assertSame([], Settings::archiveErrors(['escrow_recipients' => self::AGE1 . "\n" . self::AGE2] + self::archiveForm()));
+    }
+
+    public function testAStoredSecretKeyIsNeverRenderedIntoTheConfiguration(): void
+    {
+        // A value stored by hand around the form is still refused by the configuration.
+        $settings = self::stored(['escrow_recipients' => self::AGE1 . ',' . self::SECRET]
+            + ['sftp_host' => 'u000000-sub1.your-storagebox.example', 'sftp_user' => 'u000000-sub1']);
+        try {
+            \Noiz\Relical\ConfigWriter::render($settings->configInput(), 'host.example.test');
+            self::fail('a stored secret key reached the configuration');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringNotContainsStringIgnoringCase(substr(self::SECRET, 16, 20), $e->getMessage());
+        }
+    }
+
     /** @return iterable<string, array{array<string, mixed>, string, string}> */
     public static function badArchiveForms(): iterable
     {

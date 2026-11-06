@@ -388,4 +388,56 @@ JSON;
 
         self::assertSame([true, false], array_column($rows, 'needs_adopt'));
     }
+    // ----- the key escrow on the settings page -----
+
+    public function testTheEscrowSummaryShowsTheLastVerifiedUploadAndTheLastRun(): void
+    {
+        $note = 'relical/_escrow/host.example.test/relical-keys-host.example.test-20261106T053012Z.tar.age, 214 files, 2 recipients, verified; rotated 1';
+        $state = Status::parse((string) json_encode([
+            '_server' => ['escrow' => ['escrow' => ['ok' => true, 'time' => '2026-11-06T05:30:12Z', 'note' => $note]]],
+        ]));
+        $record = ['name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age', 'time' => '2026-11-06T05:30:12Z'];
+
+        self::assertSame([
+            'last_verified' => ['time' => '2026-11-06 05:30', 'name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age'],
+            'last' => ['ok' => true, 'time' => '2026-11-06 05:30', 'error' => '', 'note' => $note],
+        ], Status::escrow($state, $record, new DateTimeZone('UTC')));
+    }
+
+    public function testAFailedRunKeepsTheLastVerifiedUploadInView(): void
+    {
+        $state = Status::parse((string) json_encode([
+            '_server' => ['escrow' => ['escrow' => ['ok' => false, 'time' => '2026-11-07T05:30:00Z', 'error' => 'the escrow destination: connection refused']]],
+        ]));
+        $record = ['name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age', 'time' => '2026-11-06T05:30:12Z'];
+
+        $summary = Status::escrow($state, $record, new DateTimeZone('Africa/Johannesburg'));
+        self::assertSame(['time' => '2026-11-06 07:30', 'name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age'], $summary['last_verified']);
+        self::assertSame(['ok' => false, 'time' => '2026-11-07 07:30', 'error' => 'the escrow destination: connection refused', 'note' => ''], $summary['last']);
+    }
+
+    public function testWithoutARecordAnOkRunIsTheLastVerifiedUpload(): void
+    {
+        $state = Status::parse((string) json_encode([
+            '_server' => ['escrow' => [
+                'escrow' => ['ok' => true, 'time' => '2026-11-06T05:30:12Z', 'note' => 'verified'],
+                'older' => ['ok' => false, 'time' => '2026-11-05T05:30:00Z', 'error' => 'refused'],
+            ]],
+        ]));
+        $summary = Status::escrow($state, null, new DateTimeZone('UTC'));
+        self::assertSame(['time' => '2026-11-06 05:30', 'name' => ''], $summary['last_verified']);
+        self::assertTrue($summary['last']['ok']);
+
+        // Nothing run yet, and nothing for the server at all.
+        self::assertSame(['last_verified' => null, 'last' => null], Status::escrow([], null, new DateTimeZone('UTC')));
+        self::assertSame(['last_verified' => null, 'last' => null], Status::escrow(Status::parse(self::SAMPLE), null, new DateTimeZone('UTC')));
+
+        // A failure without a record has no verified upload.
+        $failed = Status::parse((string) json_encode([
+            '_server' => ['escrow' => ['escrow' => ['ok' => false, 'time' => '2026-11-06T05:30:00Z', 'error' => 'key escrow is not configured']]],
+        ]));
+        $summary = Status::escrow($failed, null, new DateTimeZone('UTC'));
+        self::assertNull($summary['last_verified']);
+        self::assertSame('key escrow is not configured', $summary['last']['error']);
+    }
 }

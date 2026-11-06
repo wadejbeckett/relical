@@ -19,7 +19,7 @@ use PHPUnit\Framework\TestCase;
 final class IndexViewTest extends TestCase
 {
     /** @param array<string, mixed> $report Report::fromCli() */
-    private static function render(array $report, array $rows, ?array $archiveDefaults = null): string
+    private static function render(array $report, array $rows, ?array $archiveDefaults = null, ?array $escrow = null, int $recipients = 1): string
     {
         foreach ($rows as &$row) {
             $row += ['stored' => Status::bytes($row['stored_bytes']), 'backup_url' => '', 'adopt_url' => ''];
@@ -40,6 +40,9 @@ final class IndexViewTest extends TestCase
             'report' => $report,
             'archiveForm' => '<form id="archive"></form>',
             'archiveDefaults' => $archiveDefaults ?? self::defaults()->withoutOwnSettings(),
+            'escrow' => $escrow ?? ['last_verified' => null, 'last' => null],
+            'escrowRecipients' => $recipients,
+            'escrowUrl' => '/e',
         ];
         $file = __DIR__ . '/../plib/views/scripts/index/index.phtml';
         $render = function () use ($file): void {
@@ -181,5 +184,51 @@ final class IndexViewTest extends TestCase
         $html = self::render($report, []);
 
         self::assertStringContainsString('quarantine', $html);
+    }
+    // ----- the key escrow -----
+
+    public function testTheKeyEscrowShowsTheLastVerifiedUploadAndOffersUploadNow(): void
+    {
+        $escrow = [
+            'last_verified' => ['time' => '2026-11-06 05:30', 'name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age'],
+            'last' => ['ok' => true, 'time' => '2026-11-06 05:30', 'error' => '', 'note' => '214 files, 2 recipients, verified; rotated 1'],
+        ];
+        $html = self::render(Report::fromCli(2, '', 'no report'), [], null, $escrow, 2);
+
+        self::assertStringContainsString('Key escrow</h4>', $html);
+        self::assertLessThan(strpos($html, 'Key escrow</h4>'), strpos($html, '<form id="archive"></form>'), 'below the email archiving form');
+        self::assertLessThan(strpos($html, 'Storage Box access'), strpos($html, 'Key escrow</h4>'));
+        self::assertMatchesRegularExpression('#Last verified upload</td><td class="relical-ok">2026-11-06 05:30 \(relical-keys-host\.example\.test-20261106T053012Z\.tar\.age\)</td>#', $html);
+        self::assertMatchesRegularExpression('#Last run</td><td class="relical-ok">2026-11-06 05:30: 214 files, 2 recipients, verified; rotated 1</td>#', $html);
+        self::assertStringContainsString('<tr><td>Recipients</td><td>2 public keys</td></tr>', $html);
+        self::assertStringContainsString('<a class="relical-button" href="/e">Upload now</a>', $html);
+        self::assertStringNotContainsString('relical-error', substr($html, (int) strpos($html, 'Key escrow</h4>'), (int) strpos($html, 'Storage Box access') - (int) strpos($html, 'Key escrow</h4>')));
+    }
+
+    public function testAFailedEscrowRunShowsItsErrorBesideTheLastVerifiedUpload(): void
+    {
+        $escrow = [
+            'last_verified' => ['time' => '2026-11-06 05:30', 'name' => ''],
+            'last' => ['ok' => false, 'time' => '2026-11-07 05:30', 'error' => 'the escrow destination: <refused> & gone', 'note' => ''],
+        ];
+        $html = self::render(Report::fromCli(2, '', 'no report'), [], null, $escrow);
+
+        self::assertMatchesRegularExpression('#Last verified upload</td><td class="relical-ok">2026-11-06 05:30</td>#', $html);
+        self::assertStringContainsString('<td class="relical-error">2026-11-07 05:30: failed: the escrow destination: &lt;refused&gt; &amp; gone</td>', $html);
+        self::assertStringContainsString('href="/e">Upload now</a>', $html);
+    }
+
+    public function testWithoutARecipientThereIsNothingToUpload(): void
+    {
+        $html = self::render(Report::fromCli(2, '', 'no report'), [], null, null, 0);
+
+        self::assertStringContainsString('Key escrow</h4>', $html);
+        self::assertStringContainsString('Key escrow is not configured', $html);
+        self::assertStringNotContainsString('Upload now', $html);
+        self::assertStringNotContainsString('Last verified upload', $html);
+
+        $html = self::render(Report::fromCli(2, '', 'no report'), [], null, null, 1);
+        self::assertMatchesRegularExpression('#Last verified upload</td><td class="relical-error">none yet</td>#', $html);
+        self::assertStringContainsString('Upload now', $html);
     }
 }

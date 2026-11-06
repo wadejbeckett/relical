@@ -264,14 +264,8 @@ final class Status
             $column[] = ['label' => 'Failed', 'count' => $failed, 'bad' => true];
         }
 
-        // The latest result under the escrow key (the core records action `escrow`).
         $escrow = null;
-        $result = null;
-        foreach ($results[self::ESCROW_KEY] ?? [] as $candidate) {
-            if ($result === null || self::time($candidate['time'] ?? null) > self::time($result['time'] ?? null)) {
-                $result = $candidate;
-            }
-        }
+        $result = self::latestEscrow($results);
         if (is_array($result)) {
             $ok = ($result['ok'] ?? false) === true;
             $escrow = [
@@ -282,6 +276,60 @@ final class Status
         }
 
         return ['domains' => $archived, 'states' => $column, 'errors' => $errors, 'warnings' => $warnings, 'escrow' => $escrow];
+    }
+
+    /**
+     * The latest result under the escrow key of one subscription's state
+     * (the core records action `escrow`), or null.
+     *
+     * @param array<string, array<string, array<string, mixed>>> $results
+     * @return ?array<string, mixed>
+     */
+    private static function latestEscrow(array $results): ?array
+    {
+        $result = null;
+        foreach ($results[self::ESCROW_KEY] ?? [] as $candidate) {
+            if ($result === null || self::time($candidate['time'] ?? null) > self::time($result['time'] ?? null)) {
+                $result = $candidate;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * The key escrow on the settings page: the last verified upload, from
+     * the core's escrow.json (Overview::escrowRecord()), or, without one,
+     * the last run when it succeeded (a dry run is never recorded); and the
+     * last run under `_server`/`escrow` in the state, with its note or
+     * error, so a failure shows beside the upload that still holds.
+     *
+     * @param array<string, array<string, array<string, array<string, mixed>>>> $state Status::parse()
+     * @param ?array{name: string, time: string} $record
+     * @return array{last_verified: ?array{time: string, name: string}, last: ?array{ok: bool, time: string, error: string, note: string}}
+     */
+    public static function escrow(array $state, ?array $record, ?DateTimeZone $zone = null): array
+    {
+        $zone ??= new DateTimeZone(date_default_timezone_get());
+        $result = self::latestEscrow($state[Paths::SERVER_REPO] ?? []);
+        $last = null;
+        if (is_array($result)) {
+            $ok = ($result['ok'] ?? false) === true;
+            $last = [
+                'ok' => $ok,
+                'time' => self::show(self::time($result['time'] ?? null), $zone),
+                'error' => $ok ? '' : (trim((string) ($result['error'] ?? '')) ?: 'failed'),
+                'note' => $ok && is_string($result['note'] ?? null) ? trim($result['note']) : '',
+            ];
+        }
+        $verified = null;
+        if ($record !== null && self::time($record['time']) !== null) {
+            $verified = ['time' => self::show(self::time($record['time']), $zone), 'name' => $record['name']];
+        } elseif ($last !== null && $last['ok'] && $last['time'] !== '') {
+            $verified = ['time' => $last['time'], 'name' => ''];
+        }
+
+        return ['last_verified' => $verified, 'last' => $last];
     }
 
     /** Bytes for people: 1023 B, 1.5 KiB, 2.0 GiB. */
