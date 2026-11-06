@@ -69,6 +69,13 @@ final class OverdueFallback
     public const TERMINATE_DAYS = 'AutoTerminationDays';
     public const UNSUSPEND = 'AutoUnsuspend';
 
+    /**
+     * The invoice statuses that owe nothing: every other status (Unpaid,
+     * Collections, Payment Pending, or one a later WHMCS adds) is still
+     * owed and counts as unpaid.
+     */
+    private const NOT_OWED = ['Paid', 'Cancelled', 'Draft', 'Refunded'];
+
     /** @var \Closure(): \DateTimeImmutable */
     private readonly \Closure $clock;
 
@@ -338,7 +345,9 @@ final class OverdueFallback
 
     /**
      * Days between the due date of the addon's oldest unpaid invoice that
-     * carries its line and $today; null when it has none.
+     * carries its line and $today; null when it has none. An invoice in
+     * Collections or Payment Pending is still unpaid: moving it there
+     * neither lifts a suspension nor stops a termination.
      */
     private function daysOverdue(int $addonId, string $today): ?int
     {
@@ -350,7 +359,7 @@ final class OverdueFallback
             }
             $seen[$item->invoiceId] = true;
             $invoice = $this->whmcs->invoice($item->invoiceId);
-            if ($invoice === null || $invoice->status !== 'Unpaid' || $invoice->dueDate === null) {
+            if ($invoice === null || in_array($invoice->status, self::NOT_OWED, true) || $invoice->dueDate === null) {
                 continue;
             }
             if ($oldest === null || $invoice->dueDate < $oldest) {

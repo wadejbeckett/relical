@@ -44,9 +44,11 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *    UpdateClientAddon. An intent that asks nothing of the module any more
  *    is closed and listed instead of retried: the "on" of a Pending addon
  *    whose create is no longer owed (its order invoice no longer paid, its
- *    choice released; group 2), and any state of an addon outside the
- *    scope guard that archives no domain (group 11). The creates the module
- *    owes open it again when they are owed again.
+ *    choice released; group 2), any state of an addon outside the scope
+ *    guard that was never bound or whose choice is released, and the "on"
+ *    (a create) of one whose archive ended or has not started (group
+ *    11). The creates the module owes open it again when they are owed
+ *    again.
  * 3. Once a server has answered in the run, every other open intent on it
  *    is sent too, whatever its back-off: after Plesk comes back, every
  *    addon converges in one run.
@@ -315,6 +317,11 @@ final class Converger
      */
     private function create(AddonRow $addon, IntentRow $intent, ?BindingRow $binding, bool $pending): bool
     {
+        if (!$this->settings->inScope($addon->clientId)) {
+            // Its archive ended or never started (a chosen domain): the
+            // create would be refused for as long as the scope stays.
+            return $this->outsideScope($addon, $intent);
+        }
         if ($pending && !$this->owed($addon, $binding)) {
             return $this->notOwed($addon, $intent);
         }
@@ -364,7 +371,8 @@ final class Converger
 
     /**
      * An intent of an addon outside the scope guard (D8) that archives no
-     * domain: nothing in Plesk is its to change, so the state is closed as
+     * domain (no binding, a released or an ended one, or an "on" whose
+     * create would start from a chosen domain): nothing in Plesk is its to change, so the state is closed as
      * holding, as SuspendAccount and the other module functions do, and the
      * setting is listed.
      */

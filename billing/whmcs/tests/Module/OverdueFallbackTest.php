@@ -342,6 +342,66 @@ final class OverdueFallbackTest extends LifecycleSceneTestCase
         self::assertSame([], $this->statusUpdates());
     }
 
+    /**
+     * WHMCS's invoice statuses that are still owed besides Unpaid.
+     *
+     * @return iterable<string, array{string}>
+     */
+    public static function stillOwed(): iterable
+    {
+        yield 'Collections' => ['Collections'];
+        yield 'Payment Pending' => ['Payment Pending'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('stillOwed')]
+    public function testAStillOwedInvoiceIsSuspendedAtSuspendDaysAndTerminatedAtTerminationDays(string $status): void
+    {
+        $invoice = $this->overdue();
+        $this->setInvoiceStatus($invoice, $status);
+
+        $this->dailyOn('2026-11-26');
+        self::assertSame([[201, 'Suspended']], $this->statusUpdates());
+        $this->dailyOn('2027-01-29');
+
+        self::assertSame([[201, 'Suspended'], [201, 'Terminated']], $this->statusUpdates());
+        self::assertSame([IntentStore::ENDED, IntentStore::REASON_OVERDUE, true], $this->intentState(201));
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('stillOwed')]
+    public function testAnOverdueInvoiceMovedToAStillOwedStatusKeepsTheAddonSuspendedUntilItIsTerminated(string $status): void
+    {
+        $invoice = $this->overdue();
+        $this->dailyOn('2026-11-26');
+        $this->cron();
+        $this->setInvoiceStatus($invoice, $status);
+
+        $this->dailyOn('2026-11-27');
+        $this->cron();
+
+        self::assertSame('Suspended', $this->addonStatus(201));
+        self::assertSame([IntentStore::FROZEN, IntentStore::REASON_OVERDUE, false], $this->intentState(201));
+        self::assertTrue($this->record(self::MAIN)['api_frozen']);
+        $this->dailyOn('2027-01-29');
+        $this->cron();
+        self::assertSame([[201, 'Suspended'], [201, 'Terminated']], $this->statusUpdates());
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('stillOwed')]
+    public function testPayingANewerInvoiceLeavesTheAddonSuspendedWhileAStillOwedOneIsOverdue(string $status): void
+    {
+        $older = $this->overdue();
+        $this->dailyOn('2026-11-26');
+        $newer = $this->invoice(201, 'Unpaid', '2026-12-06');
+        $this->setInvoiceStatus($older, $status);
+        $this->later('+3 hours');
+
+        $this->paid($newer);
+
+        self::assertSame('Suspended', $this->addonStatus(201));
+        self::assertSame([[201, 'Suspended']], $this->statusUpdates());
+    }
+
     public function testACancelledLineOrAnInvoiceNoLongerUnpaidIsNotOverdue(): void
     {
         $this->created(201);

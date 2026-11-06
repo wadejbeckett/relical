@@ -257,6 +257,32 @@ final class ConvergerTest extends LifecycleSceneTestCase
         self::assertCount(1, array_filter($this->differences(201), static fn (string $d): bool => $d === '11:out-of-scope'));
     }
 
+    public function testAnAddonOutsideTheScopeWhoseArchiveEndedIsClosedAndNotMailed(): void
+    {
+        $this->created(201);
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+        $this->cron();
+        self::assertSame(BindingRow::ENDED, $this->repo->binding(201)?->state);
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+        $this->setting('scope_client_ids', '999');
+        $this->setStatus(201, 'Active');
+        $this->addonHook('AddonActivated', 201);
+        $before = count($this->operations());
+        $mails = count($this->mails());
+
+        $start = $this->now;
+        while ($this->now < $start->modify('+2 days')) {
+            $this->cron();
+            $this->later('+1 hour');
+        }
+
+        self::assertSame([], $this->operationsSince($before));
+        self::assertSame([], array_slice($this->mails(), $mails));
+        self::assertSame([IntentStore::ON, IntentStore::REASON_STATUS, false], $this->intentState(201));
+        self::assertCount(1, array_filter($this->differences(201), static fn (string $d): bool => $d === '11:out-of-scope'));
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+    }
+
     public function testAPendingStatusSetByHandAfterTheConvergerActivatedTheAddonStands(): void
     {
         $this->addon(202);
