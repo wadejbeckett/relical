@@ -332,4 +332,101 @@ final class PleskSourceTest extends TestCase
             ['name' => 'webonly.example.test', 'reason' => 'nothing to back up: the subscription has no system user (no web hosting)'],
         ], $inventory['skipped']);
     }
+
+    /**
+     * @return array<string, array{0: string, 1: object, 2: array{name: string, reason: string}}>
+     */
+    public static function unreadableProvider(): array
+    {
+        $boom = static fn (): RuntimeException => new RuntimeException('boom');
+
+        return [
+            'hosting' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['hasHosting' => $boom()]),
+                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report whether it has web hosting (boom)']],
+            'system user' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getSysUserLogin' => $boom()]),
+                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its system user (boom)']],
+            'home' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getHomePath' => $boom()]),
+                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its home directory (boom)']],
+            'plan items' => ['plan-items', self::webspaceDomain(5, 'broken.example.test', false, [], ['getPlanItems' => $boom()]),
+                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its plan items (boom)']],
+            'name' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getName' => $boom()]),
+                ['name' => '', 'reason' => 'the webspace with Plesk id 5 is left out of the backup: Plesk could not report its name (boom)']],
+            'id' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getId' => new \Error('no id')]),
+                ['name' => '', 'reason' => 'a webspace is left out of the backup: Plesk could not report its id (no id)']],
+        ];
+    }
+
+    /**
+     * One webspace Plesk cannot report no longer takes the whole inventory
+     * down: it is left out and listed in the inventory's skipped list (the
+     * report and the settings page's "Left out of the backup"), and every
+     * other subscription is still backed up.
+     *
+     * @dataProvider unreadableProvider
+     * @param array{name: string, reason: string} $note
+     */
+    public function testAWebspacePleskCannotReportIsLeftOutAndTheRestAreListed(string $scope, object $broken, array $note): void
+    {
+        $domains = self::mixedServer();
+        array_splice($domains, 1, 0, [$broken]);
+        $source = self::server($domains);
+
+        $webspaces = $source->webspaces($scope);
+
+        self::assertSame(['example.test', 'mailonly.example.test', 'mailweb.example.test', 'webonly.example.test'], array_column($webspaces, 'name'));
+        self::assertSame([$note], $source->notes());
+        $inventory = Inventory::build($webspaces, $scope);
+        self::assertSame(self::hosted(), self::byName($inventory)['example.test']);
+        self::assertSame(self::mailOnly('2', 'mailonly.example.test', ['mailonly.example.test', 'other-mail.example.test']), self::byName($inventory)['mailonly.example.test']);
+    }
+
+    public function testNoApiRpcCallNamesAWebspaceThatWasLeftOut(): void
+    {
+        $requests = [];
+        $source = new PleskSource(
+            static fn (): array => [
+                self::webspaceDomain(1, 'example.test', true),
+                self::webspaceDomain(5, 'broken.example.test', true, [], ['getHomePath' => new RuntimeException('boom')]),
+            ],
+            static function (string $request) use (&$requests): SimpleXMLElement {
+                $requests[] = $request;
+
+                return self::rpc($request);
+            },
+            static fn (string $login) => ['uid' => 10001, 'gid' => 1004]
+        );
+
+        self::assertSame(['example.test'], array_column($source->webspaces('all'), 'name'));
+        self::assertNotSame([], $requests);
+        foreach ($requests as $request) {
+            self::assertStringNotContainsString('>5<', $request);
+        }
+    }
+
+    public function testWhenNoWebspaceCanBeReportedTheInventoryFails(): void
+    {
+        $source = new PleskSource(
+            static fn (): array => [self::webspaceDomain(5, 'broken.example.test', true, [], ['hasHosting' => new RuntimeException('boom')])],
+            static function (string $request): SimpleXMLElement {
+                throw new RuntimeException('no API-RPC call is needed');
+            }
+        );
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Plesk could not report any webspace (1 tried); the first: broken.example.test left out of the backup: Plesk could not report whether it has web hosting (boom)');
+        $source->webspaces('all');
+    }
+
+    public function testAServerWithoutWebspacesStillGivesAnEmptyInventory(): void
+    {
+        $source = new PleskSource(
+            static fn (): array => [],
+            static function (string $request): SimpleXMLElement {
+                throw new RuntimeException('no API-RPC call is needed');
+            }
+        );
+
+        self::assertSame([], $source->webspaces('all'));
+        self::assertSame([], $source->notes());
+    }
 }

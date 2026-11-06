@@ -6,17 +6,20 @@ namespace Noiz\Relical;
 
 use RuntimeException;
 use SimpleXMLElement;
+use Throwable;
 
 /**
  * Gathers the webspaces from Plesk as the plain arrays Inventory::build()
- * takes. Every Plesk call the inventory depends on is in this class; it is
- * exercised in the Docker Plesk test (Task 10), not in PHPUnit.
+ * takes. Every Plesk call the inventory depends on is in this class; the
+ * calls themselves are exercised in the Docker Plesk test, and PHPUnit
+ * drives this class with stand-ins that answer as Plesk does.
  *
  * Calls used:
  *  - pm_Domain::getAllDomains(true): the webspaces (subscriptions' main
- *    domains), with getId(), getName(), getHomePath(), getSysUserLogin(),
- *    hasHosting() and, for scope "plan-items" only, getPlanItems() (which
- *    is slow on a large server and logs two notices per call in panel.log);
+ *    domains), with getId(), getName(), hasHosting(), getSysUserLogin()
+ *    and getHomePath() (only with hosting: see webspace()) and, for scope
+ *    "plan-items" only, getPlanItems() (which is slow on a large server
+ *    and logs two notices per call in panel.log);
  *  - posix_getpwnam(): the system user's uid and gid;
  *  - API-RPC <site><get><filter><parent-id>…</parent-id></filter>
  *    <dataset><gen_info/></dataset></get></site>: the addon domains and
@@ -71,29 +74,20 @@ final class PleskSource
     {
         $planItems = $scope !== Coverage::SCOPE_ALL;
         $webspaces = [];
+        $unreadable = [];
         foreach (($this->domains)() as $domain) {
-            $id = (int) $domain->getId();
-            $sysUser = $domain->hasHosting() ? (string) $domain->getSysUserLogin() : '';
-            $uid = null;
-            $gid = null;
-            if ($sysUser !== '') {
-                $pw = ($this->users)($sysUser);
-                if (is_array($pw)) {
-                    $uid = (int) $pw['uid'];
-                    $gid = (int) $pw['gid'];
-                }
+            $webspace = $this->webspace($domain, $planItems);
+            if ($webspace === null) {
+                $unreadable[] = end($this->notes);
+                continue;
             }
-            $webspaces[$id] = [
-                'id' => $id,
-                'name' => (string) $domain->getName(),
-                'sys_user' => $sysUser,
-                'uid' => $uid,
-                'gid' => $gid,
-                'home' => rtrim((string) $domain->getHomePath(), '/'),
-                'mail_domains' => [],
-                'databases' => [],
-                'plan_items' => $planItems ? array_values(array_map('strval', (array) $domain->getPlanItems())) : [],
-            ];
+            $webspaces[$webspace['id']] = $webspace;
+        }
+        if ($webspaces === [] && $unreadable !== []) {
+            // Not one webspace could be read: that is Plesk failing, not one
+            // odd subscription, and an empty list would back up nothing.
+            $first = $unreadable[0];
+            throw new RuntimeException(sprintf('Plesk could not report any webspace (%d tried); the first: %s', count($unreadable), trim($first['name'] . ' ' . $first['reason'])));
         }
         if ($webspaces === []) {
             return [];
@@ -135,8 +129,77 @@ final class PleskSource
     }
 
     /**
-     * Problems that did not stop the inventory (a domain whose mail status
-     * could not be read), in Inventory's `skipped` shape.
+     * One webspace as Inventory::build() takes it, before its domains and
+     * databases are added; null when Plesk could not report it.
+     *
+     * A webspace without physical hosting (hosting type "none" or
+     * forwarding: a mail-only customer) has no system user and no home:
+     * Plesk 18.0.82 throws "Site without PhysicalHosting cannot be
+     * Webspace" from getHomePath() and getSysUserLogin() for it, so they
+     * are only called when hasHosting() is true. Anything else a call
+     * throws leaves this one webspace out, reported in notes(), and every
+     * other webspace is still listed.
+     *
+     * @return ?array<string, mixed>
+     */
+    private function webspace(object $domain, bool $planItems): ?array
+    {
+        $id = null;
+        $name = null;
+        $reading = 'its id';
+        try {
+            $id = (int) $domain->getId();
+            $reading = 'its name';
+            $name = (string) $domain->getName();
+            $reading = 'whether it has web hosting';
+            $hosting = (bool) $domain->hasHosting();
+            $sysUser = '';
+            $home = '';
+            if ($hosting) {
+                $reading = 'its system user';
+                $sysUser = (string) $domain->getSysUserLogin();
+                $reading = 'its home directory';
+                $home = rtrim((string) $domain->getHomePath(), '/');
+            }
+            $reading = 'its plan items';
+            $items = $planItems ? array_values(array_map('strval', (array) $domain->getPlanItems())) : [];
+        } catch (Throwable $e) {
+            $why = sprintf('left out of the backup: Plesk could not report %s (%s)', $reading, trim($e->getMessage()));
+            if ($name === null || $name === '') {
+                $why = ($id === null ? 'a webspace' : sprintf('the webspace with Plesk id %d', $id)) . ' is ' . $why;
+            }
+            $this->notes[] = Inventory::skip((string) $name, $why);
+
+            return null;
+        }
+
+        $uid = null;
+        $gid = null;
+        if ($sysUser !== '') {
+            $pw = ($this->users)($sysUser);
+            if (is_array($pw)) {
+                $uid = (int) $pw['uid'];
+                $gid = (int) $pw['gid'];
+            }
+        }
+
+        return [
+            'id' => $id,
+            'name' => $name,
+            'sys_user' => $sysUser,
+            'uid' => $uid,
+            'gid' => $gid,
+            'home' => $home,
+            'mail_domains' => [],
+            'databases' => [],
+            'plan_items' => $items,
+        ];
+    }
+
+    /**
+     * Problems that did not stop the inventory (a webspace Plesk could not
+     * report, a domain whose mail status could not be read), in Inventory's
+     * `skipped` shape.
      *
      * @return list<array{name: string, reason: string}>
      */
