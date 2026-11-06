@@ -272,6 +272,7 @@ func TestStaleRestoreStagingIsCleaned(t *testing.T) {
 		filepath.Join(stage, "example.test-aaaaaaaa-456"):            false,
 		filepath.Join(restoreDir, "files-example.test-20261001"):     true,
 		filepath.Join(restoreDir, "run-123"):                         true,
+		filepath.Join(restoreDir, "archive-20261106091200-4f2a"):     true,
 		filepath.Join(restoreDir, ".panel-config-x.tar.abcdef.part"): true,
 		filepath.Join(restoreDir, "panel-config-2026-10-01-x.tar"):   true, // a restore's result: kept
 	}
