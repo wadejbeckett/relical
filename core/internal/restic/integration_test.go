@@ -629,7 +629,7 @@ func realArchive(t *testing.T, root string) ArchiveRepo {
 	}
 	pw := filepath.Join(t.TempDir(), "pw")
 	os.WriteFile(pw, []byte("archive-test-password\n"), 0o600)
-	a, err := NewArchiveRepo(tg, ArchiveSettings{Bin: bin, PasswordFile: pw, Host: "itest", CacheDir: t.TempDir()})
+	a, err := NewArchiveRepo(tg, ArchiveSettings{Bin: bin, PasswordFile: pw, Host: "itest", CacheDir: t.TempDir(), TmpDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -671,6 +671,7 @@ func TestRealArchiveStageRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	a := realArchive(t, root)
+	rb := readBack(t, a)
 	if ok, err := a.Exists(ctx); ok || err != nil {
 		t.Fatalf("before init: %v %v", ok, err)
 	}
@@ -719,7 +720,7 @@ func TestRealArchiveStageRoundTrip(t *testing.T) {
 
 	// dump: the members are relative to the stage.
 	var tarball bytes.Buffer
-	if err := a.DumpTar(ctx, b1.Summary.SnapshotID, stage, &tarball); err != nil {
+	if err := rb.DumpTar(ctx, b1.Summary.SnapshotID, stage, &tarball); err != nil {
 		t.Fatal(err)
 	}
 	var names []string
@@ -745,14 +746,14 @@ func TestRealArchiveStageRoundTrip(t *testing.T) {
 	// dump of one file: the manifest of each snapshot, as it was staged.
 	for i, b := range []ArchiveBackup{b1, b2} {
 		var m bytes.Buffer
-		if err := a.DumpFile(ctx, b.Summary.SnapshotID, stage+"/manifest.jsonl", &m); err != nil {
+		if err := rb.DumpFile(ctx, b.Summary.SnapshotID, stage+"/manifest.jsonl", &m); err != nil {
 			t.Fatal(err)
 		}
 		if m.String() != `{"t":"batch","n":2}`+"\n" {
 			t.Errorf("manifest of snapshot %d: %q", i+1, m.String())
 		}
 	}
-	if err := a.DumpFile(ctx, b1.Summary.SnapshotID, stage+"/absent.jsonl", io.Discard); err == nil {
+	if err := rb.DumpFile(ctx, b1.Summary.SnapshotID, stage+"/absent.jsonl", io.Discard); err == nil {
 		t.Error("dump of an absent file succeeded")
 	}
 
@@ -785,7 +786,7 @@ func TestRealArchiveStageRoundTrip(t *testing.T) {
 		{b2.Summary.SnapshotID, []string{second[0], first[0]}, []string{second[0]}, []string{first[0]}},
 	} {
 		target := filepath.Join(t.TempDir(), "verify")
-		res, err := a.RestoreInclude(ctx, c.snap, stage, target, c.ask)
+		res, err := rb.RestoreInclude(ctx, c.snap, stage, target, c.ask)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -801,14 +802,14 @@ func TestRealArchiveStageRoundTrip(t *testing.T) {
 	}
 
 	// ls: a present path gives a node, an absent one none; both exit 0.
-	if ok, err := a.LsPath(ctx, b1.Summary.SnapshotID, stage+"/"+contentPath(first[0])); !ok || err != nil {
+	if ok, err := rb.LsPath(ctx, b1.Summary.SnapshotID, stage+"/"+contentPath(first[0])); !ok || err != nil {
 		t.Errorf("present: %v %v", ok, err)
 	}
-	if ok, err := a.LsPath(ctx, b1.Summary.SnapshotID, stage+"/"+contentPath(second[0])); ok || err != nil {
+	if ok, err := rb.LsPath(ctx, b1.Summary.SnapshotID, stage+"/"+contentPath(second[0])); ok || err != nil {
 		t.Errorf("absent: %v %v", ok, err)
 	}
 	var listed []string
-	if err := a.LsFiles(ctx, b2.Summary.SnapshotID, stage+"/c", func(n Node) error {
+	if err := rb.LsFiles(ctx, b2.Summary.SnapshotID, stage+"/c", func(n Node) error {
 		if n.Type == "file" {
 			listed = append(listed, n.Path)
 		}
@@ -903,7 +904,7 @@ func TestRealArchiveBackupExit3(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	target := filepath.Join(t.TempDir(), "verify")
-	got, err := a.RestoreInclude(ctx, res.Summary.SnapshotID, stage, target, shas)
+	got, err := readBack(t, a).RestoreInclude(ctx, res.Summary.SnapshotID, stage, target, shas)
 	if err != nil || !reflect.DeepEqual(got.Found, shas[:1]) || !reflect.DeepEqual(got.Missing, shas[1:]) {
 		t.Errorf("%+v %v", got, err)
 	}
@@ -979,9 +980,10 @@ func TestRealArchiveUnreadableSnapshotFiles(t *testing.T) {
 
 // restic keeps the tree packs it wrote in its cache and reads them from
 // there, so a tree pack damaged at the destination is seen only through a
-// fresh cache: a read-back through FreshCache fails where the archive's
-// own cache still restores and lists the file.
-func TestRealArchiveFreshCacheSeesDamagedTrees(t *testing.T) {
+// fresh cache: a restore through the archive's own cache still brings the
+// file back, while every read-back, which runs through a ReadBack's own
+// cache, fails.
+func TestRealArchiveReadBackSeesDamagedTrees(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	a := realArchive(t, root)
@@ -996,7 +998,8 @@ func TestRealArchiveFreshCacheSeesDamagedTrees(t *testing.T) {
 	}
 	snap, file := res.Summary.SnapshotID, stage+"/"+contentPath(shas[0])
 
-	// The packs in the cache are the tree packs: damage each at the destination.
+	// The packs in the cache are the tree packs: damage every byte of each
+	// at the destination.
 	var damaged int
 	filepath.WalkDir(a.r.CacheDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() || filepath.Base(filepath.Dir(filepath.Dir(p))) != "data" {
@@ -1008,7 +1011,7 @@ func TestRealArchiveFreshCacheSeesDamagedTrees(t *testing.T) {
 		if rerr != nil {
 			t.Fatal(rerr)
 		}
-		for i := 10; i < 20 && i < len(b); i++ {
+		for i := range b {
 			b[i] ^= 0xff
 		}
 		if werr := os.WriteFile(dst, b, 0o600); werr != nil {
@@ -1021,26 +1024,28 @@ func TestRealArchiveFreshCacheSeesDamagedTrees(t *testing.T) {
 		t.Fatal("no tree pack in the cache")
 	}
 
-	if got, err := a.RestoreInclude(ctx, snap, stage, filepath.Join(t.TempDir(), "cached"), shas); err != nil || len(got.Found) != 1 {
-		t.Fatalf("through the archive's cache (restic's behaviour this test relies on): %+v %v", got, err)
+	cached := filepath.Join(t.TempDir(), "cached")
+	if _, err := a.r.run(ctx, "restore", subfolder(snap, stage), "--target", cached); err != nil {
+		t.Fatalf("through the archive's cache (restic's behaviour this test relies on): %v", err)
 	}
-	fresh, done, err := a.FreshCache()
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(cached, contentPath(shas[0]))); err != nil {
+		t.Fatalf("through the archive's cache (restic's behaviour this test relies on): %v", err)
 	}
-	defer func() {
-		if err := done(); err != nil {
-			t.Error(err)
-		}
-	}()
-	if fresh.r.CacheDir == a.r.CacheDir {
-		t.Fatal("FreshCache kept the cache")
+	rb := readBack(t, a)
+	if rb.r.CacheDir == a.r.CacheDir {
+		t.Fatal("the read-back uses the archive's cache")
 	}
-	if got, err := fresh.RestoreInclude(ctx, snap, stage, filepath.Join(t.TempDir(), "fresh"), shas); err == nil && len(got.Found) != 0 {
-		t.Errorf("a read-back through a fresh cache restored from a damaged tree: %+v", got)
+	if got, err := rb.RestoreInclude(ctx, snap, stage, filepath.Join(t.TempDir(), "fresh"), shas); err == nil && len(got.Found) != 0 {
+		t.Errorf("a read-back restored from a damaged tree: %+v", got)
 	}
-	if ok, err := fresh.LsPath(ctx, snap, file); err == nil {
-		t.Errorf("ls through a fresh cache of a damaged tree: %v, no error", ok)
+	if ok, err := rb.LsPath(ctx, snap, file); err == nil {
+		t.Errorf("a read-back's ls of a damaged tree: %v, no error", ok)
+	}
+	if err := rb.DumpTar(ctx, snap, stage, io.Discard); err == nil {
+		t.Error("a read-back's dump of a damaged tree: no error")
+	}
+	if err := rb.DumpFile(ctx, snap, stage+"/manifest.jsonl", io.Discard); err == nil {
+		t.Error("a read-back's dump of a file below a damaged tree: no error")
 	}
 }
 
@@ -1092,7 +1097,7 @@ func TestRealArchiveCheckIsExclusive(t *testing.T) {
 	if _, err := quick.BackupDir(ctx, stage, nil); ExitCode(err) != ExitLocked {
 		t.Errorf("backup during the check: %v", err)
 	}
-	if err := quick.DumpTar(ctx, res.Summary.SnapshotID, stage, io.Discard); ExitCode(err) != ExitLocked {
+	if err := readBack(t, quick).DumpTar(ctx, res.Summary.SnapshotID, stage, io.Discard); ExitCode(err) != ExitLocked {
 		t.Errorf("dump during the check: %v", err)
 	}
 	select {

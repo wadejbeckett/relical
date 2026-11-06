@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/destination"
@@ -25,15 +26,19 @@ import (
 // destination.Target, and it has no Forget or Prune method, so no code
 // that holds one can thin or prune an archive (plan 5.7). Its runner is
 // unexported, so the generic Runner, which can, is never reachable
-// through it.
+// through it. It has no read of a snapshot's trees or contents either:
+// those exist only on the ReadBack it opens.
 type ArchiveRepo struct {
-	r Runner
+	r   Runner
+	aid string
 }
 
 // ArchiveSettings are what an ArchiveRepo needs beyond its Target: the
 // restic binary, the archive's key, the host name its backups are
 // recorded under (the server_id), restic's cache and temporary
-// directories, and the upload limit and priority of the configuration.
+// directories (the temporary directory, which must exist, also holds
+// every ReadBack's cache), and the upload limit and priority of the
+// configuration.
 // Env is added to the target's environment (tests pass their FAKE_*
 // variables there).
 type ArchiveSettings struct {
@@ -73,10 +78,14 @@ func NewArchiveRepo(t destination.Target, s ArchiveSettings) (ArchiveRepo, error
 	if t.Guarded {
 		return ArchiveRepo{}, errors.New("the archive's destination needs the egress guard, which this build does not have")
 	}
-	for name, v := range map[string]string{"restic binary": s.Bin, "password file": s.PasswordFile, "host": s.Host, "cache directory": s.CacheDir} {
+	for name, v := range map[string]string{"restic binary": s.Bin, "password file": s.PasswordFile, "host": s.Host,
+		"cache directory": s.CacheDir, "temporary directory": s.TmpDir} {
 		if v == "" {
 			return ArchiveRepo{}, fmt.Errorf("an archive repository needs a %s", name)
 		}
+	}
+	if err := checkDir("the temporary directory", s.TmpDir); err != nil {
+		return ArchiveRepo{}, err
 	}
 	env := map[string]string{}
 	for _, m := range []map[string]string{t.Env, s.Env} {
@@ -92,25 +101,132 @@ func NewArchiveRepo(t destination.Target, s ArchiveSettings) (ArchiveRepo, error
 		CacheDir: s.CacheDir, TmpDir: s.TmpDir, Env: env, LimitUploadKiB: s.LimitUploadKiB,
 		LowPriority: s.LowPriority, SftpArgs: t.SftpArgs, Options: append([]string(nil), t.Options...),
 		retryLocks: archiveRetriesLock,
-	}}, nil
+	}, aid: m[1]}, nil
 }
 
-// FreshCache returns a copy of a whose restic cache is a new, empty
-// directory below the settings' TmpDir (the system's temporary directory
-// when none is set), and the function that removes that directory.
-// restic reads snapshot files and tree packs from its cache when it has
-// them, so a snapshot file or a tree pack damaged at the destination stays
-// hidden behind the cache that wrote it: a read-back that must prove what
-// the destination holds now (the removal's R5, plan 5.3) runs through a
-// fresh cache. The cache lasts as long as the caller keeps it, so one job
-// downloads the index once for all its reads.
-func (a ArchiveRepo) FreshCache() (ArchiveRepo, func() error, error) {
-	dir, err := os.MkdirTemp(a.r.TmpDir, "restic-cache-")
+// ReadBack reads an archive's snapshots (their trees and contents)
+// through a restic cache of its own: a new, empty directory that no
+// earlier command filled. restic reads snapshot files and tree packs from
+// its cache when it has them, so through the archive's own cache, which
+// the backups wrote, a snapshot file or tree pack damaged or missing at
+// the destination would stay hidden and a read-back would still succeed.
+// Every read that proves what the destination holds now (the copy-time
+// confirmation, plan 5.2; the removal's R5, plan 5.3; the restores and
+// the repair's "lost" proof, plans 5.5 and 5.7) therefore runs through a
+// ReadBack, and these reads exist on no other type. One job opens one
+// ReadBack and closes it when done, so it downloads the index once for
+// all its reads.
+type ReadBack struct {
+	r    Runner
+	lock *os.File // flocked while the ReadBack is open; nil once closed
+	dir  string
+}
+
+// readBackLockName is the file in a ReadBack's cache that its flock holds
+// while it is open: a cache whose lock nobody holds was left by a job
+// that died, and the archive's next ReadBack removes it.
+const readBackLockName = "relical-read-back.lock"
+
+// ReadBack opens a read-back of the archive with a fresh cache, a new
+// directory fresh-cache-<archive id>-* below the temporary directory.
+// It first removes every such directory of this archive that no open
+// ReadBack holds (a job killed during a read-back leaves its cache
+// behind: it holds the index and every tree pack it read). It takes
+// fresh-cache-<archive id>.lock there while it sweeps and creates, so a
+// cache is never swept between its creation and its lock. Several
+// ReadBacks of one archive may be open at once (a restore beside a
+// removal); each has its own cache.
+func (a ArchiveRepo) ReadBack() (*ReadBack, error) {
+	tmp, prefix := a.r.TmpDir, "fresh-cache-"+a.aid
+	guard, err := os.OpenFile(filepath.Join(tmp, prefix+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return ArchiveRepo{}, nil, fmt.Errorf("a fresh restic cache: %w", err)
+		return nil, fmt.Errorf("a read-back's cache: %w", err)
 	}
-	a.r.CacheDir = dir
-	return a, func() error { return os.RemoveAll(dir) }, nil
+	defer guard.Close()
+	if err := syscall.Flock(int(guard.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, fmt.Errorf("a read-back's cache: %w", err)
+	}
+	if err := sweepReadBackCaches(tmp, prefix+"-"); err != nil {
+		return nil, fmt.Errorf("a read-back's cache: removing a stale one: %w", err)
+	}
+	dir, err := os.MkdirTemp(tmp, prefix+"-")
+	if err != nil {
+		return nil, fmt.Errorf("a read-back's cache: %w", err)
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, readBackLockName), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			lock.Close()
+		}
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, fmt.Errorf("a read-back's cache: %w", err)
+	}
+	b := &ReadBack{r: a.r, lock: lock, dir: dir}
+	b.r.CacheDir = dir
+	return b, nil
+}
+
+// sweepReadBackCaches removes every directory prefix* in tmp whose lock
+// no open ReadBack holds, or which has no lock (its job died before it
+// made one: the caller holds the guard, so none is being made now).
+func sweepReadBackCaches(tmp, prefix string) error {
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		dir := filepath.Join(tmp, e.Name())
+		f, err := os.OpenFile(filepath.Join(dir, readBackLockName), os.O_RDWR, 0)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return err
+		default:
+			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				f.Close()
+				continue // an open ReadBack's
+			}
+			if err != nil {
+				f.Close()
+				return err
+			}
+		}
+		err = os.RemoveAll(dir)
+		if f != nil {
+			f.Close()
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Close removes the read-back's cache. A closed ReadBack runs nothing.
+func (b *ReadBack) Close() error {
+	if b.lock == nil {
+		return nil
+	}
+	err := os.RemoveAll(b.dir)
+	if cerr := b.lock.Close(); err == nil {
+		err = cerr
+	}
+	b.lock = nil
+	return err
+}
+
+// runner returns the read-back's runner, or an error once it is closed.
+func (b *ReadBack) runner() (Runner, error) {
+	if b == nil || b.lock == nil {
+		return Runner{}, errors.New("the archive's read-back is closed")
+	}
+	return b.r, nil
 }
 
 // forgetGuard makes the compiler refuse a Forget or Prune method on
@@ -287,36 +403,44 @@ func backupErrors(b []byte) []BackupError {
 // DumpTar streams the directory dir of snapshot as a tar archive to w
 // (restic dump --archive tar <snapshot>:<dir> /), its entries relative to
 // dir.
-func (a ArchiveRepo) DumpTar(ctx context.Context, snapshot, dir string, w io.Writer) error {
+func (b *ReadBack) DumpTar(ctx context.Context, snapshot, dir string, w io.Writer) error {
+	r, err := b.runner()
+	if err != nil {
+		return err
+	}
 	if err := checkID("snapshot", snapshot); err != nil {
 		return err
 	}
 	if err := checkDir("the directory to dump", dir); err != nil {
 		return err
 	}
-	cmd := a.r.command(ctx, "dump", "--archive", "tar", subfolder(snapshot, dir), "/")
+	cmd := r.command(ctx, "dump", "--archive", "tar", subfolder(snapshot, dir), "/")
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = w, &stderr
 	if err := cmd.Run(); err != nil {
-		return a.r.exitError(ctx, "dump", err, stderr.String())
+		return r.exitError(ctx, "dump", err, stderr.String())
 	}
 	return nil
 }
 
 // DumpFile streams the file path of snapshot to w (restic dump <snapshot>
 // <path>), such as a batch's manifest, without the rest of the snapshot.
-func (a ArchiveRepo) DumpFile(ctx context.Context, snapshot, path string, w io.Writer) error {
+func (b *ReadBack) DumpFile(ctx context.Context, snapshot, path string, w io.Writer) error {
+	r, err := b.runner()
+	if err != nil {
+		return err
+	}
 	if err := checkID("snapshot", snapshot); err != nil {
 		return err
 	}
 	if err := checkDir("the file to dump", path); err != nil {
 		return err
 	}
-	cmd := a.r.command(ctx, "dump", snapshot, path)
+	cmd := r.command(ctx, "dump", snapshot, path)
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = w, &stderr
 	if err := cmd.Run(); err != nil {
-		return a.r.exitError(ctx, "dump", err, stderr.String())
+		return r.exitError(ctx, "dump", err, stderr.String())
 	}
 	return nil
 }
@@ -343,8 +467,14 @@ func contentPath(sha string) string { return "c/" + sha[:2] + "/" + sha }
 // with the stage's own path matches nothing, and restic still exits 0).
 // target must not exist, or be an empty directory, so everything found
 // there came from this restore. A file that did not arrive is reported,
-// never taken alone as proof that the snapshot lacks it.
-func (a ArchiveRepo) RestoreInclude(ctx context.Context, snapshot, dir, target string, shas []string) (IncludeRestore, error) {
+// never taken alone as proof that the snapshot lacks it. It runs through
+// the ReadBack's fresh cache, so what it restores proves what the
+// destination holds now (the removal's R5 reads back only this way).
+func (b *ReadBack) RestoreInclude(ctx context.Context, snapshot, dir, target string, shas []string) (IncludeRestore, error) {
+	r, err := b.runner()
+	if err != nil {
+		return IncludeRestore{}, err
+	}
 	if err := checkID("snapshot", snapshot); err != nil {
 		return IncludeRestore{}, err
 	}
@@ -381,18 +511,18 @@ func (a ArchiveRepo) RestoreInclude(ctx context.Context, snapshot, dir, target s
 		return IncludeRestore{}, err
 	}
 	defer os.Remove(f.Name())
-	var b strings.Builder
+	var lines strings.Builder
 	for _, s := range want {
-		b.WriteString("/" + GlobEscape(contentPath(s)) + "\n")
+		lines.WriteString("/" + GlobEscape(contentPath(s)) + "\n")
 	}
-	if _, err := f.WriteString(b.String()); err != nil {
+	if _, err := f.WriteString(lines.String()); err != nil {
 		f.Close()
 		return IncludeRestore{}, err
 	}
 	if err := f.Close(); err != nil {
 		return IncludeRestore{}, err
 	}
-	if _, err := a.r.run(ctx, "restore", subfolder(snapshot, dir), "--target", target, "--include-file", f.Name()); err != nil {
+	if _, err := r.run(ctx, "restore", subfolder(snapshot, dir), "--target", target, "--include-file", f.Name()); err != nil {
 		return IncludeRestore{}, err
 	}
 
@@ -584,21 +714,30 @@ func (r Runner) streamNodes(ctx context.Context, snapshot string, fn func(Node) 
 
 // LsFiles calls fn for every node below path in snapshot, recursively
 // (restic ls --json --recursive), as restic streams them.
-func (a ArchiveRepo) LsFiles(ctx context.Context, snapshot, path string, fn func(Node) error) error {
+func (b *ReadBack) LsFiles(ctx context.Context, snapshot, path string, fn func(Node) error) error {
+	r, err := b.runner()
+	if err != nil {
+		return err
+	}
 	if err := checkID("snapshot", snapshot); err != nil {
 		return err
 	}
 	if err := checkDir("the path to list", path); err != nil {
 		return err
 	}
-	return a.r.streamNodes(ctx, snapshot, fn, "ls", "--json", "--recursive", snapshot, path)
+	return r.streamNodes(ctx, snapshot, fn, "ls", "--json", "--recursive", snapshot, path)
 }
 
 // LsPath reports whether snapshot holds path: restic ls --json prints a
 // node for a present path and only the snapshot for an absent one, exit 0
 // in both cases (plan 3.2). Absent needs that snapshot line: exit 0
-// without it is an error.
-func (a ArchiveRepo) LsPath(ctx context.Context, snapshot, path string) (bool, error) {
+// without it is an error. Through the ReadBack's fresh cache, "absent"
+// is what the destination's trees say now.
+func (b *ReadBack) LsPath(ctx context.Context, snapshot, path string) (bool, error) {
+	r, err := b.runner()
+	if err != nil {
+		return false, err
+	}
 	if err := checkID("snapshot", snapshot); err != nil {
 		return false, err
 	}
@@ -606,7 +745,7 @@ func (a ArchiveRepo) LsPath(ctx context.Context, snapshot, path string) (bool, e
 		return false, err
 	}
 	found := false
-	err := a.r.streamNodes(ctx, snapshot, func(n Node) error {
+	err = r.streamNodes(ctx, snapshot, func(n Node) error {
 		if n.Path == path {
 			found = true
 		}

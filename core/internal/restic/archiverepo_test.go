@@ -100,7 +100,7 @@ func fakeArchive(t *testing.T) (ArchiveRepo, fakeRepo) {
 	}
 	a, err := NewArchiveRepo(localTarget(t), ArchiveSettings{
 		Bin: bin, PasswordFile: "/keys/archive/" + testAID + ".key", Host: "host.example.test",
-		CacheDir: "/cache", Env: map[string]string{"FAKE_LOG": filepath.Join(dir, "log"), "FAKE_DIR": dir},
+		CacheDir: "/cache", TmpDir: t.TempDir(), Env: map[string]string{"FAKE_LOG": filepath.Join(dir, "log"), "FAKE_DIR": dir},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -108,39 +108,69 @@ func fakeArchive(t *testing.T) (ArchiveRepo, fakeRepo) {
 	return a, fakeRepo{dir: dir, t: t}
 }
 
-// ArchiveRepo has no Forget or Prune, nor any method beyond the ones the
-// archive needs: a new method fails this test and is reviewed here.
-func TestArchiveRepoHasNoForgetOrPrune(t *testing.T) {
-	want := []string{"BackupDir", "CheckSubset", "ConfigID", "DumpFile", "DumpTar", "Exists", "FindPacks", "FreshCache", "Init",
-		"ListSnapshotFiles", "LsFiles", "LsPath", "RepairIndex", "RepairPacks", "RestoreInclude",
-		"SnapshotsJSON", "StatsRaw", "Unlock"}
-	for _, typ := range []reflect.Type{reflect.TypeOf(ArchiveRepo{}), reflect.TypeOf(&ArchiveRepo{})} {
-		var got []string
-		for i := 0; i < typ.NumMethod(); i++ {
-			name := typ.Method(i).Name
-			l := strings.ToLower(name)
-			if strings.Contains(l, "forget") || strings.Contains(l, "prune") {
-				t.Errorf("%s has a method %s", typ, name)
-			}
-			got = append(got, name)
+// readBack opens a's read-back and closes it when the test ends.
+func readBack(t *testing.T, a ArchiveRepo) *ReadBack {
+	t.Helper()
+	b, err := a.ReadBack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := b.Close(); err != nil {
+			t.Error(err)
 		}
-		sort.Strings(got)
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s methods = %v, want exactly %v", typ, got, want)
+	})
+	return b
+}
+
+// ArchiveRepo has no Forget or Prune, nor any method beyond the ones the
+// archive needs: a new method fails this test and is reviewed here. The
+// reads of a snapshot's trees and contents (dump, restore, ls) are not
+// among them: they exist only on ReadBack, whose restic cache is its own,
+// so no read-back can prove what an older cache holds instead of what
+// the destination holds.
+func TestArchiveRepoHasNoForgetOrPrune(t *testing.T) {
+	for _, c := range []struct {
+		types []reflect.Type
+		want  []string
+	}{
+		{[]reflect.Type{reflect.TypeOf(ArchiveRepo{}), reflect.TypeOf(&ArchiveRepo{})}, []string{"BackupDir", "CheckSubset",
+			"ConfigID", "Exists", "FindPacks", "Init", "ListSnapshotFiles", "ReadBack", "RepairIndex", "RepairPacks",
+			"SnapshotsJSON", "StatsRaw", "Unlock"}},
+		{[]reflect.Type{reflect.TypeOf(&ReadBack{})}, []string{"Close", "DumpFile", "DumpTar", "LsFiles", "LsPath", "RestoreInclude"}},
+	} {
+		for _, typ := range c.types {
+			var got []string
+			for i := 0; i < typ.NumMethod(); i++ {
+				name := typ.Method(i).Name
+				l := strings.ToLower(name)
+				if strings.Contains(l, "forget") || strings.Contains(l, "prune") {
+					t.Errorf("%s has a method %s", typ, name)
+				}
+				got = append(got, name)
+			}
+			sort.Strings(got)
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("%s methods = %v, want exactly %v", typ, got, c.want)
+			}
 		}
 	}
-	// Its only field is the unexported runner: nothing outside this
-	// package can reach a generic Runner through it.
-	typ := reflect.TypeOf(ArchiveRepo{})
-	for i := 0; i < typ.NumField(); i++ {
-		if f := typ.Field(i); f.IsExported() || f.Anonymous {
-			t.Errorf("ArchiveRepo field %s is exported or embedded", f.Name)
+	if n := reflect.TypeOf(ReadBack{}).NumMethod(); n != 0 {
+		t.Errorf("ReadBack has %d value methods: a copy must not outlive Close", n)
+	}
+	// Their fields are unexported: nothing outside this package can reach
+	// a generic Runner through them.
+	for _, typ := range []reflect.Type{reflect.TypeOf(ArchiveRepo{}), reflect.TypeOf(ReadBack{})} {
+		for i := 0; i < typ.NumField(); i++ {
+			if f := typ.Field(i); f.IsExported() || f.Anonymous {
+				t.Errorf("%s field %s is exported or embedded", typ, f.Name)
+			}
 		}
 	}
 }
 
 func TestNewArchiveRepoTakesOnlyAnArchiveTarget(t *testing.T) {
-	s := ArchiveSettings{Bin: "/bin/restic", PasswordFile: "/k", Host: "h", CacheDir: "/c"}
+	s := ArchiveSettings{Bin: "/bin/restic", PasswordFile: "/k", Host: "h", CacheDir: "/c", TmpDir: "/state/tmp"}
 	backup, err := destination.Build(config.Destination{Repository: "/srv/relical/{subscription}",
 		ArchiveRepository: "/srv/relical/_archive/{archive}"}, destination.RoleBackup, "example.test")
 	if err != nil {
@@ -167,6 +197,9 @@ func TestNewArchiveRepoTakesOnlyAnArchiveTarget(t *testing.T) {
 		func(s *ArchiveSettings) { s.PasswordFile = "" },
 		func(s *ArchiveSettings) { s.Host = "" },
 		func(s *ArchiveSettings) { s.CacheDir = "" },
+		func(s *ArchiveSettings) { s.TmpDir = "" },
+		func(s *ArchiveSettings) { s.TmpDir = "state/tmp" },
+		func(s *ArchiveSettings) { s.TmpDir = "/state/../tmp" },
 	} {
 		c := s
 		miss(&c)
@@ -261,6 +294,7 @@ func TestArchiveRepoRunsTheTarget(t *testing.T) {
 // reads; none for init and unlock, which take no lock.
 func TestArchiveRepoArgvGoldens(t *testing.T) {
 	a, f := fakeArchive(t)
+	rb := readBack(t, a)
 	ctx := context.Background()
 	stage := "/var/qmail/mailnames/.relical-archive/" + testAID + "/stage"
 	f.set("backup", `{"message_type":"summary","files_new":1,"data_added_packed":10,"snapshot_id":"`+snapA+`"}`+"\n", "", 0)
@@ -282,19 +316,19 @@ func TestArchiveRepoArgvGoldens(t *testing.T) {
 			return err
 		}, "--retry-lock 30m backup --json --host host.example.test --one-file-system --tag archive --tag aid:" + testAID +
 			" --tag rid:r20261107T080000Z-abcdef.1 --tag kind:content " + stage},
-		{func() error { return a.DumpTar(ctx, snapA, stage, io.Discard) },
+		{func() error { return rb.DumpTar(ctx, snapA, stage, io.Discard) },
 			"--retry-lock 2m dump --archive tar " + snapA + ":" + strings.TrimPrefix(stage, "/") + " /"},
-		{func() error { return a.DumpFile(ctx, snapA, stage+"/manifest.jsonl", io.Discard) },
+		{func() error { return rb.DumpFile(ctx, snapA, stage+"/manifest.jsonl", io.Discard) },
 			"--retry-lock 2m dump " + snapA + " " + stage + "/manifest.jsonl"},
 		{func() error {
-			_, err := a.RestoreInclude(ctx, snapA, stage, filepath.Join(t.TempDir(), "verify"), []string{shaA})
+			_, err := rb.RestoreInclude(ctx, snapA, stage, filepath.Join(t.TempDir(), "verify"), []string{shaA})
 			return err
 		}, "--retry-lock 30m restore " + snapA + ":" + strings.TrimPrefix(stage, "/") + " --target "},
 		{func() error { _, err := a.ListSnapshotFiles(ctx); return err }, "--retry-lock 2m list snapshots"},
 		{func() error { _, err := a.SnapshotsJSON(ctx); return err }, "--retry-lock 2m snapshots --no-cache --json"},
-		{func() error { return a.LsFiles(ctx, snapA, stage+"/c", func(Node) error { return nil }) },
+		{func() error { return rb.LsFiles(ctx, snapA, stage+"/c", func(Node) error { return nil }) },
 			"--retry-lock 2m ls --json --recursive " + snapA + " " + stage + "/c"},
-		{func() error { _, err := a.LsPath(ctx, snapA, stage+"/c/ab/"+shaA); return err },
+		{func() error { _, err := rb.LsPath(ctx, snapA, stage+"/c/ab/"+shaA); return err },
 			"--retry-lock 2m ls --json " + snapA + " " + stage + "/c/ab/" + shaA},
 		{func() error { _, err := a.FindPacks(ctx, []string{snapA, snapB}); return err },
 			"--retry-lock 2m find --json --pack " + snapA + " " + snapB},
@@ -420,19 +454,20 @@ func TestArchiveBackupFailures(t *testing.T) {
 
 func TestDumpTarStreamsAndRefusesBadInput(t *testing.T) {
 	a, f := fakeArchive(t)
+	rb := readBack(t, a)
 	ctx := context.Background()
 	f.set("dump", "tar bytes", "", 0)
 	var b bytes.Buffer
-	if err := a.DumpTar(ctx, snapA, "/stage", &b); err != nil || b.String() != "tar bytes" {
+	if err := rb.DumpTar(ctx, snapA, "/stage", &b); err != nil || b.String() != "tar bytes" {
 		t.Fatalf("%q %v", b.String(), err)
 	}
 	for _, c := range [][2]string{{"0123", "/stage"}, {"-x", "/stage"}, {snapA, "stage"}, {snapA, "/"}, {snapA, "/a/../b"}} {
-		if err := a.DumpTar(ctx, c[0], c[1], io.Discard); err == nil {
+		if err := rb.DumpTar(ctx, c[0], c[1], io.Discard); err == nil {
 			t.Errorf("DumpTar(%q, %q) accepted", c[0], c[1])
 		}
 	}
 	f.set("dump", "", "Fatal: no such snapshot\n", 1)
-	if err := a.DumpTar(ctx, snapA, "/stage", io.Discard); ExitCode(err) != 1 {
+	if err := rb.DumpTar(ctx, snapA, "/stage", io.Discard); ExitCode(err) != 1 {
 		t.Errorf("failure: %v", err)
 	}
 	if n := len(f.lines()); n != 2 {
@@ -442,20 +477,21 @@ func TestDumpTarStreamsAndRefusesBadInput(t *testing.T) {
 
 func TestDumpFileStreamsAndRefusesBadInput(t *testing.T) {
 	a, f := fakeArchive(t)
+	rb := readBack(t, a)
 	ctx := context.Background()
 	f.set("dump", `{"t":"batch"}`+"\n", "", 0)
 	var b bytes.Buffer
-	if err := a.DumpFile(ctx, snapA, "/stage/manifest.jsonl", &b); err != nil || b.String() != `{"t":"batch"}`+"\n" {
+	if err := rb.DumpFile(ctx, snapA, "/stage/manifest.jsonl", &b); err != nil || b.String() != `{"t":"batch"}`+"\n" {
 		t.Fatalf("%q %v", b.String(), err)
 	}
 	for _, c := range [][2]string{{"0123", "/stage/manifest.jsonl"}, {"-x", "/stage/m"}, {snapA, "stage/manifest.jsonl"},
 		{snapA, "/"}, {snapA, "/a/../b"}, {snapA, ""}, {snapA, "-/x"}} {
-		if err := a.DumpFile(ctx, c[0], c[1], io.Discard); err == nil {
+		if err := rb.DumpFile(ctx, c[0], c[1], io.Discard); err == nil {
 			t.Errorf("DumpFile(%q, %q) accepted", c[0], c[1])
 		}
 	}
 	f.set("dump", "", "Fatal: cannot dump file: path \"/stage/manifest.jsonl\" not found in snapshot\n", 1)
-	if err := a.DumpFile(ctx, snapA, "/stage/manifest.jsonl", io.Discard); ExitCode(err) != 1 || !strings.Contains(err.Error(), "not found") {
+	if err := rb.DumpFile(ctx, snapA, "/stage/manifest.jsonl", io.Discard); ExitCode(err) != 1 || !strings.Contains(err.Error(), "not found") {
 		t.Errorf("failure: %v", err)
 	}
 	if n := len(f.lines()); n != 2 {
@@ -463,57 +499,133 @@ func TestDumpFileStreamsAndRefusesBadInput(t *testing.T) {
 	}
 }
 
-// FreshCache gives a copy of the repository whose restic cache is a new,
-// empty directory below the temporary directory, removed by its clean-up;
-// the original keeps its cache.
-func TestFreshCache(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "restic")
-	os.WriteFile(bin, []byte(archiveFake), 0o755)
-	tmp := t.TempDir()
-	a, err := NewArchiveRepo(localTarget(t), ArchiveSettings{Bin: bin, PasswordFile: "/k", Host: "h", CacheDir: "/cache", TmpDir: tmp,
-		Env: map[string]string{"FAKE_LOG": filepath.Join(dir, "log"), "FAKE_DIR": dir}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fresh, done, err := a.FreshCache()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	if err := fresh.Unlock(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Unlock(ctx); err != nil {
+// readBackCache runs one call through b and returns the cache restic was
+// given.
+func readBackCache(t *testing.T, b *ReadBack, dir string) string {
+	t.Helper()
+	os.Remove(filepath.Join(dir, "log.env"))
+	os.WriteFile(filepath.Join(dir, "ls.out"), []byte(`{"id":"`+snapA+`","message_type":"snapshot"}`+"\n"), 0o600)
+	if _, err := b.LsPath(context.Background(), snapA, "/stage/x"); err != nil {
 		t.Fatal(err)
 	}
 	env, _ := os.ReadFile(filepath.Join(dir, "log.env"))
-	var caches []string
 	for _, l := range strings.Split(string(env), "\n") {
 		if strings.HasPrefix(l, "RESTIC_CACHE_DIR=") {
-			caches = append(caches, strings.TrimPrefix(l, "RESTIC_CACHE_DIR="))
+			return strings.TrimPrefix(l, "RESTIC_CACHE_DIR=")
 		}
 	}
-	if len(caches) != 2 || caches[1] != "/cache" || filepath.Dir(caches[0]) != tmp {
-		t.Fatalf("caches %q, want one below %s, then /cache", caches, tmp)
-	}
-	if entries, err := os.ReadDir(caches[0]); err != nil || len(entries) != 0 {
-		t.Errorf("fresh cache %s: %v %v", caches[0], entries, err)
-	}
-	os.WriteFile(filepath.Join(caches[0], "x"), nil, 0o600)
-	if err := done(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(caches[0]); !os.IsNotExist(err) {
-		t.Errorf("fresh cache left behind: %v", err)
-	}
-	again, done2, err := a.FreshCache()
+	t.Fatalf("no RESTIC_CACHE_DIR in\n%s", env)
+	return ""
+}
+
+// A read-back runs restic with a new, empty cache of its own below the
+// temporary directory, never the archive's cache; Close removes it, and a
+// read-back after Close is refused.
+func TestReadBackHasItsOwnCache(t *testing.T) {
+	a, f := fakeArchive(t)
+	tmp := a.r.TmpDir
+	b, err := a.ReadBack()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer done2()
-	if again.r.CacheDir == caches[0] || again.r.CacheDir == "/cache" {
-		t.Errorf("second fresh cache %s", again.r.CacheDir)
+	cache := readBackCache(t, b, f.dir)
+	if filepath.Dir(cache) != tmp || !strings.HasPrefix(filepath.Base(cache), "fresh-cache-"+testAID+"-") {
+		t.Fatalf("cache %s, want fresh-cache-%s-* below %s", cache, testAID, tmp)
+	}
+	if entries, err := os.ReadDir(cache); err != nil || len(entries) != 1 || entries[0].Name() != readBackLockName {
+		t.Errorf("fresh cache %s holds %v (%v), want only its lock", cache, entries, err)
+	}
+	if err := a.Unlock(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	env, _ := os.ReadFile(filepath.Join(f.dir, "log.env"))
+	if !strings.Contains(string(env), "RESTIC_CACHE_DIR=/cache\n") {
+		t.Errorf("the archive's own calls left its cache:\n%s", env)
+	}
+	os.WriteFile(filepath.Join(cache, "x"), nil, 0o600)
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Errorf("fresh cache left behind: %v", err)
+	}
+	if err := b.Close(); err != nil {
+		t.Errorf("a second Close: %v", err)
+	}
+	ran := f.log()
+	if _, err := b.LsPath(context.Background(), snapA, "/stage/x"); err == nil {
+		t.Error("a read-back after Close ran")
+	}
+	if _, err := b.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "v"), []string{shaA}); err == nil {
+		t.Error("a restore after Close ran")
+	}
+	if f.log() != ran {
+		t.Errorf("restic ran after Close:\n%s", f.log())
+	}
+	if entries, _ := os.ReadDir(tmp); len(entries) != 1 || entries[0].Name() != "fresh-cache-"+testAID+".lock" {
+		t.Errorf("left in the temporary directory: %v", entries)
+	}
+}
+
+// A fresh cache that a killed job left behind is removed by the archive's
+// next read-back; one in use by a read-back that is still open (another
+// job of the same archive, such as a restore beside a removal) is kept,
+// and so is the cache of another archive.
+func TestReadBackSweepsOnlyStaleCaches(t *testing.T) {
+	a, f := fakeArchive(t)
+	tmp := a.r.TmpDir
+	// Left by a job killed after it locked its cache.
+	stale := filepath.Join(tmp, "fresh-cache-"+testAID+"-123")
+	os.MkdirAll(filepath.Join(stale, "0123", "data"), 0o700)
+	os.WriteFile(filepath.Join(stale, readBackLockName), nil, 0o600)
+	os.WriteFile(filepath.Join(stale, "0123", "data", "pack"), []byte("tree"), 0o600)
+	// Left by a job killed before it created its lock.
+	nolock := filepath.Join(tmp, "fresh-cache-"+testAID+"-456")
+	os.MkdirAll(nolock, 0o700)
+	// Another archive's cache, and something else entirely.
+	other := filepath.Join(tmp, "fresh-cache-a00000000000000ff-789")
+	os.MkdirAll(other, 0o700)
+	unrelated := filepath.Join(tmp, "restore-x")
+	os.MkdirAll(unrelated, 0o700)
+
+	live := readBack(t, a)
+	liveCache := readBackCache(t, live, f.dir)
+	for _, p := range []string{stale, nolock} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("stale cache %s kept: %v", p, err)
+		}
+	}
+	second := readBack(t, a)
+	secondCache := readBackCache(t, second, f.dir)
+	if secondCache == liveCache {
+		t.Fatalf("two open read-backs share the cache %s", liveCache)
+	}
+	for _, p := range []string{liveCache, secondCache, other, unrelated} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s removed: %v", p, err)
+		}
+	}
+	// Both still work after the other's sweep.
+	readBackCache(t, live, f.dir)
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(liveCache); err != nil {
+		t.Errorf("closing one read-back removed the other's cache: %v", err)
+	}
+}
+
+// A read-back whose temporary directory is missing fails, and leaves
+// nothing anywhere.
+func TestReadBackNeedsItsTemporaryDirectory(t *testing.T) {
+	a, _ := fakeArchive(t)
+	a.r.TmpDir = filepath.Join(t.TempDir(), "absent")
+	if b, err := a.ReadBack(); err == nil {
+		b.Close()
+		t.Fatal("a read-back without its temporary directory opened")
+	}
+	if _, err := os.Stat(a.r.TmpDir); !os.IsNotExist(err) {
+		t.Errorf("the temporary directory was created: %v", err)
 	}
 }
 
@@ -521,9 +633,10 @@ func TestFreshCache(t *testing.T) {
 // and counts what arrived against what it asked for.
 func TestRestoreIncludeCountsAgainstTheRequest(t *testing.T) {
 	a, f := fakeArchive(t)
+	rb := readBack(t, a)
 	os.WriteFile(filepath.Join(f.dir, "restore.files"), []byte("c/ab/"+shaA+"\nc/cd/"+shaB+"\nc/zz/stray\n"), 0o600)
 	target := filepath.Join(t.TempDir(), "verify")
-	res, err := a.RestoreInclude(context.Background(), snapA, "/stage", target, []string{shaA, shaB, shaC, shaA})
+	res, err := rb.RestoreInclude(context.Background(), snapA, "/stage", target, []string{shaA, shaB, shaC, shaA})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,8 +657,9 @@ func TestRestoreIncludeCountsAgainstTheRequest(t *testing.T) {
 	// A file named after a requested content that arrives at another path
 	// is not that content: it is Missing, and the file is Extra.
 	a, f = fakeArchive(t)
+	rb = readBack(t, a)
 	os.WriteFile(filepath.Join(f.dir, "restore.files"), []byte("c/zz/"+shaA+"\n"+shaB+"\n"), 0o600)
-	res, err = a.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "verify"), []string{shaA, shaB})
+	res, err = rb.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "verify"), []string{shaA, shaB})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,6 +671,7 @@ func TestRestoreIncludeCountsAgainstTheRequest(t *testing.T) {
 
 func TestRestoreIncludeRefusesBadInput(t *testing.T) {
 	a, f := fakeArchive(t)
+	rb := readBack(t, a)
 	ctx := context.Background()
 	full := t.TempDir()
 	os.WriteFile(filepath.Join(full, "x"), nil, 0o600)
@@ -573,7 +688,7 @@ func TestRestoreIncludeRefusesBadInput(t *testing.T) {
 		"not a sha":          {snapA, "/stage", fresh, []string{"ab*"}},
 		"upper case":         {snapA, "/stage", fresh, []string{strings.ToUpper(shaA)}},
 	} {
-		if _, err := a.RestoreInclude(ctx, c.snap, c.sub, c.target, c.shas); err == nil {
+		if _, err := rb.RestoreInclude(ctx, c.snap, c.sub, c.target, c.shas); err == nil {
 			t.Errorf("%s accepted", name)
 		}
 	}
@@ -581,15 +696,16 @@ func TestRestoreIncludeRefusesBadInput(t *testing.T) {
 		t.Errorf("restic ran:\n%s", f.log())
 	}
 	// An empty existing directory is a fine target.
-	if _, err := a.RestoreInclude(ctx, snapA, "/stage", t.TempDir(), []string{shaA}); err != nil {
+	if _, err := rb.RestoreInclude(ctx, snapA, "/stage", t.TempDir(), []string{shaA}); err != nil {
 		t.Error(err)
 	}
 }
 
 func TestRestoreIncludeFailure(t *testing.T) {
 	a, f := fakeArchive(t)
+	rb := readBack(t, a)
 	f.set("restore", "", "Fatal: unable to create lock in backend: repository is already locked exclusively\n", 11)
-	_, err := a.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "v"), []string{shaA})
+	_, err := rb.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "v"), []string{shaA})
 	if ExitCode(err) != ExitLocked {
 		t.Errorf("%v", err)
 	}
@@ -703,20 +819,21 @@ func TestConfigIDAndExists(t *testing.T) {
 
 func TestLsPathPresentAndAbsent(t *testing.T) {
 	a, f := fakeArchive(t)
+	rb := readBack(t, a)
 	ctx := context.Background()
 	p := "/stage/c/ab/" + shaA
 	snap := `{"time":"2026-11-07T08:00:00Z","paths":["/stage"],"id":"` + snapA + `","message_type":"snapshot","struct_type":"snapshot"}` + "\n"
 	f.set("ls", snap+`{"name":"`+shaA+`","type":"file","path":"`+p+`","size":4,"message_type":"node","struct_type":"node"}`+"\n", "", 0)
-	if ok, err := a.LsPath(ctx, snapA, p); !ok || err != nil {
+	if ok, err := rb.LsPath(ctx, snapA, p); !ok || err != nil {
 		t.Errorf("present: %v %v", ok, err)
 	}
 	f.set("ls", snap, "", 0)
-	if ok, err := a.LsPath(ctx, snapA, p); ok || err != nil {
+	if ok, err := rb.LsPath(ctx, snapA, p); ok || err != nil {
 		t.Errorf("absent: %v %v", ok, err)
 	}
 	// A node for another path (restic lists what it matched) is not the file.
 	f.set("ls", snap+`{"name":"x","type":"file","path":"/stage/c/ab/x","message_type":"node"}`+"\n", "", 0)
-	if ok, err := a.LsPath(ctx, snapA, p); ok || err != nil {
+	if ok, err := rb.LsPath(ctx, snapA, p); ok || err != nil {
 		t.Errorf("other node: %v %v", ok, err)
 	}
 	// Exit 0 without the line of the snapshot asked for proves nothing.
@@ -727,21 +844,22 @@ func TestLsPathPresentAndAbsent(t *testing.T) {
 		"a truncated line": `{"id":"` + snapA,
 	} {
 		f.set("ls", out, "", 0)
-		if ok, err := a.LsPath(ctx, snapA, p); ok || err == nil {
+		if ok, err := rb.LsPath(ctx, snapA, p); ok || err == nil {
 			t.Errorf("%s: %v %v", name, ok, err)
 		}
 	}
 	f.set("ls", "", "Fatal: no snapshot\n", 1)
-	if _, err := a.LsPath(ctx, snapA, p); ExitCode(err) != 1 {
+	if _, err := rb.LsPath(ctx, snapA, p); ExitCode(err) != 1 {
 		t.Errorf("%v", err)
 	}
-	if _, err := a.LsPath(ctx, snapA, "c/ab"); err == nil {
+	if _, err := rb.LsPath(ctx, snapA, "c/ab"); err == nil {
 		t.Error("relative path accepted")
 	}
 }
 
 func TestLsFilesStreamsAndStops(t *testing.T) {
 	a, f := fakeArchive(t)
+	rb := readBack(t, a)
 	ctx := context.Background()
 	var out strings.Builder
 	out.WriteString(`{"id":"` + snapA + `","message_type":"snapshot"}` + "\n")
@@ -754,7 +872,7 @@ func TestLsFilesStreamsAndStops(t *testing.T) {
 	}
 	f.set("ls", out.String(), "", 0)
 	var got []string
-	if err := a.LsFiles(ctx, snapA, "/stage/c", func(n Node) error { got = append(got, n.Type+" "+n.Path); return nil }); err != nil {
+	if err := rb.LsFiles(ctx, snapA, "/stage/c", func(n Node) error { got = append(got, n.Type+" "+n.Path); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"dir /stage/c", "dir /stage/c/ab", "file /stage/c/ab/" + shaA}; !reflect.DeepEqual(got, want) {
@@ -762,18 +880,18 @@ func TestLsFilesStreamsAndStops(t *testing.T) {
 	}
 	stop := io.ErrUnexpectedEOF
 	n := 0
-	if err := a.LsFiles(ctx, snapA, "/stage/c", func(Node) error { n++; return stop }); err != stop || n != 1 {
+	if err := rb.LsFiles(ctx, snapA, "/stage/c", func(Node) error { n++; return stop }); err != stop || n != 1 {
 		t.Errorf("%v after %d", err, n)
 	}
 	// Nodes without the snapshot's own line, or none at all, are an error.
 	for _, o := range []string{"", strings.SplitN(out.String(), "\n", 2)[1]} {
 		f.set("ls", o, "", 0)
-		if err := a.LsFiles(ctx, snapA, "/stage/c", func(Node) error { return nil }); err == nil {
+		if err := rb.LsFiles(ctx, snapA, "/stage/c", func(Node) error { return nil }); err == nil {
 			t.Errorf("ls output %q accepted", o)
 		}
 	}
 	f.set("ls", "", "Fatal: x\n", 1)
-	if err := a.LsFiles(ctx, snapA, "/stage/c", func(Node) error { return nil }); ExitCode(err) != 1 {
+	if err := rb.LsFiles(ctx, snapA, "/stage/c", func(Node) error { return nil }); ExitCode(err) != 1 {
 		t.Errorf("%v", err)
 	}
 }
