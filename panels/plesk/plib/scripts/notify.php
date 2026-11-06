@@ -13,7 +13,7 @@ declare(strict_types=1);
  * /var/lib/relical/last-failure.json for the settings page, and mails the
  * Plesk administrator (Notify explains where the address comes from),
  * unless the same failures of the same service were mailed less than six
- * hours ago (Notify::shouldMail(); what was mailed is kept in
+ * hours ago (Notify::decideAndRecord(); what was mailed is kept in
  * /var/lib/relical/notify-sent.json). What failed comes from systemd's
  * result for the unit and from `relical report`.
  * Without Plesk's SDK it logs only. Prints {"logged", "mailed", "to",
@@ -99,26 +99,13 @@ try {
 }
 $failures = Notify::failures($report, $result);
 
-// One lock for the record of mails sent: two services can fail at once.
-$lock = null;
-try {
-    if (is_link(Paths::NOTIFY_SENT) || is_link(Paths::NOTIFY_SENT . '.lock')) {
-        throw new RuntimeException(Paths::NOTIFY_SENT . ' or its lock is a symbolic link');
-    }
-    $lock = @fopen(Paths::NOTIFY_SENT . '.lock', 'c');
-    if ($lock === false || !flock($lock, LOCK_EX)) {
-        throw new RuntimeException('could not lock ' . Paths::NOTIFY_SENT);
-    }
-} catch (Throwable $e) {
-    $problems[] = $e->getMessage() . '; the failure is mailed without the repeat check';
-    $lock = null;
-}
-$sent = $lock === null ? [] : Notify::parseSent(json_decode((string) @file_get_contents(Paths::NOTIFY_SENT, false, null, 0, 65536), true));
+// The repeat check, the mail and its record (Notify::decideAndRecord()).
+$decided = Notify::decideAndRecord(Paths::NOTIFY_SENT, $unit, $failures['set'], $now, static function () use ($to, $unit, $now, $failures, &$out, &$problems): bool {
+    if ($to === '') {
+        $problems[] = 'no administrator address; logged only';
 
-if (!Notify::shouldMail($sent, $unit, $failures['set'], $now)) {
-    $out['repeat'] = true;
-    $problems[] = sprintf('the same failures of %s were mailed at %s; not mailed again within six hours', $unit, $sent[$unit]['time']);
-} elseif ($to !== '') {
+        return false;
+    }
     try {
         $tail = LogTail::read(Paths::LOG, Notify::MAIL_LOG_LINES) ?? [];
     } catch (Throwable $e) {
@@ -126,23 +113,16 @@ if (!Notify::shouldMail($sent, $unit, $failures['set'], $now)) {
     }
     $mail = Notify::message($unit, (string) gethostname(), $now, $tail, $failures['lines']);
     $out['to'] = $to;
-    $out['mailed'] = mail($to, $mail['subject'], $mail['body'], ['Content-Type' => 'text/plain; charset=UTF-8']);
-    if (!$out['mailed']) {
+    $sent = mail($to, $mail['subject'], $mail['body'], ['Content-Type' => 'text/plain; charset=UTF-8']);
+    if (!$sent) {
         $problems[] = 'mail() refused the message';
-    } elseif ($lock !== null) {
-        try {
-            RootFile::write(Paths::NOTIFY_SENT, json_encode(Notify::markSent($sent, $unit, $failures['set'], $now), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n");
-        } catch (Throwable $e) {
-            $problems[] = 'the mail was sent but not recorded: ' . $e->getMessage();
-        }
     }
-} else {
-    $problems[] = 'no administrator address; logged only';
-}
-if ($lock !== null) {
-    flock($lock, LOCK_UN);
-    fclose($lock);
-}
+
+    return $sent;
+});
+$out['mailed'] = $decided['mailed'];
+$out['repeat'] = $decided['repeat'];
+$problems = array_merge($problems, $decided['problems']);
 
 foreach ($problems as $problem) {
     fwrite(STDERR, 'notify: ' . $problem . "\n");

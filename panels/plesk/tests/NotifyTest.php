@@ -14,6 +14,36 @@ final class NotifyTest extends TestCase
 {
     private const NOW = 1793235600; // 2026-10-29T01:00:00Z
 
+    private ?string $dir = null;
+
+    protected function tearDown(): void
+    {
+        if ($this->dir !== null) {
+            foreach ((array) scandir($this->dir) as $name) {
+                if ($name !== '.' && $name !== '..') {
+                    @unlink($this->dir . '/' . $name);
+                }
+            }
+            @rmdir($this->dir);
+            $this->dir = null;
+        }
+    }
+
+    private function dir(): string
+    {
+        if ($this->dir === null) {
+            $this->dir = sys_get_temp_dir() . '/relical-notify-' . bin2hex(random_bytes(6));
+            mkdir($this->dir, 0700);
+        }
+
+        return $this->dir;
+    }
+
+    private function sentPath(): string
+    {
+        return $this->dir() . '/notify-sent.json';
+    }
+
     public function testOnlyTheFourServicesAreReported(): void
     {
         self::assertSame(Units::SERVICES, Notify::UNITS);
@@ -181,16 +211,166 @@ final class NotifyTest extends TestCase
 
         $back = Notify::parseSent(json_decode((string) json_encode($sent), true));
         self::assertSame($sent, $back);
-        self::assertSame('2026-10-29T01:00:00+00:00', $back['relical-archive.service']['time']);
-        self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/D', $back['relical-archive.service']['set']);
+        self::assertCount(1, $back['relical-archive.service']);
+        $fingerprint = (string) array_key_first($back['relical-archive.service']);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/D', $fingerprint);
+        self::assertSame('2026-10-29T01:00:00+00:00', $back['relical-archive.service'][$fingerprint]);
         self::assertFalse(Notify::shouldMail($back, 'relical-archive.service', $set, self::NOW + 60));
 
-        foreach ([null, 'x', [], ['sshd.service' => ['time' => '2026-10-29T01:00:00Z', 'set' => str_repeat('a', 64)]],
-            ['relical-archive.service' => ['time' => 'never', 'set' => str_repeat('a', 64)]],
-            ['relical-archive.service' => ['time' => '2026-10-29T01:00:00Z', 'set' => 'short']],
+        $good = str_repeat('a', 64);
+        foreach ([null, 'x', [], ['sshd.service' => [$good => '2026-10-29T01:00:00Z']],
+            ['relical-archive.service' => [$good => 'never']],
+            ['relical-archive.service' => ['short' => '2026-10-29T01:00:00Z']],
+            ['relical-archive.service' => [$good => 7]],
+            ['relical-archive.service' => ['time' => '2026-10-29T01:00:00Z', 'set' => $good]],
             ['relical-archive.service' => 'x']] as $bad) {
             self::assertSame([], Notify::parseSent($bad), json_encode($bad));
         }
+    }
+
+    public function testAlternatingFailureSetsAreEachMailedAtMostOnceInSixHours(): void
+    {
+        // The hourly archive run fails with archive X, then Y, then X again.
+        $unit = 'relical-archive.service';
+        $x = Notify::failures(self::report(['archives' => [['domain' => 'x.example.test', 'archive' => 'arx', 'ok' => false, 'error' => 'e']]]), 'exit-code')['set'];
+        $y = Notify::failures(self::report(['archives' => [['domain' => 'y.example.test', 'archive' => 'ary', 'ok' => false, 'error' => 'e']]]), 'exit-code')['set'];
+        self::assertNotSame($x, $y);
+
+        self::assertTrue(Notify::shouldMail([], $unit, $x, self::NOW));
+        $sent = Notify::markSent([], $unit, $x, self::NOW);
+        self::assertTrue(Notify::shouldMail($sent, $unit, $y, self::NOW + 3600), 'a different set is mailed at once');
+        $sent = Notify::markSent($sent, $unit, $y, self::NOW + 3600);
+        self::assertFalse(Notify::shouldMail($sent, $unit, $x, self::NOW + 7200), 'X was mailed two hours ago');
+        self::assertFalse(Notify::shouldMail($sent, $unit, $y, self::NOW + 7200), 'Y was mailed an hour ago');
+        self::assertTrue(Notify::shouldMail($sent, $unit, $x, self::NOW + 6 * 3600), 'X six hours after it was mailed');
+        self::assertFalse(Notify::shouldMail($sent, $unit, $y, self::NOW + 6 * 3600), 'Y only five hours after');
+    }
+
+    public function testExpiredEntriesAreDroppedWhenAMailIsRecorded(): void
+    {
+        $unit = 'relical-archive.service';
+        $sent = [];
+        for ($i = 0; $i < 10; $i++) {
+            $set = ['critical entry ' . $i];
+            $sent = Notify::markSent($sent, $unit, $set, self::NOW + $i * 3600);
+        }
+        // At NOW + 9 h, the entries of NOW .. NOW + 3 h are six hours old or more.
+        self::assertCount(6, $sent[$unit]);
+        self::assertTrue(Notify::shouldMail($sent, $unit, ['critical entry 3'], self::NOW + 9 * 3600));
+        self::assertFalse(Notify::shouldMail($sent, $unit, ['critical entry 4'], self::NOW + 9 * 3600));
+    }
+
+    public function testASecondIdenticalFailureIsNotMailedAgain(): void
+    {
+        $path = $this->sentPath();
+        $set = Notify::failures(self::report(), 'exit-code')['set'];
+        $calls = 0;
+        $send = static function () use (&$calls): bool {
+            $calls++;
+
+            return true;
+        };
+
+        $first = Notify::decideAndRecord($path, 'relical-archive.service', $set, self::NOW, $send);
+        self::assertSame(['mailed' => true, 'repeat' => false, 'problems' => []], $first);
+        self::assertFileExists($path);
+
+        $second = Notify::decideAndRecord($path, 'relical-archive.service', $set, self::NOW + 3600, $send);
+        self::assertFalse($second['mailed']);
+        self::assertTrue($second['repeat']);
+        self::assertStringContainsString('2026-10-29T01:00:00+00:00', $second['problems'][0]);
+        self::assertSame(1, $calls, 'the repeat is not sent');
+
+        $later = Notify::decideAndRecord($path, 'relical-archive.service', $set, self::NOW + 6 * 3600, $send);
+        self::assertTrue($later['mailed']);
+        self::assertSame(2, $calls, 'six hours later it is sent again');
+    }
+
+    public function testAFailedSendWritesNoRecord(): void
+    {
+        $path = $this->sentPath();
+        $set = Notify::failures(self::report(), 'exit-code')['set'];
+        $calls = 0;
+        $fails = static function () use (&$calls): bool {
+            $calls++;
+
+            return false;
+        };
+
+        $out = Notify::decideAndRecord($path, 'relical-archive.service', $set, self::NOW, $fails);
+        self::assertSame(['mailed' => false, 'repeat' => false, 'problems' => []], $out);
+        self::assertFileDoesNotExist($path);
+
+        $again = Notify::decideAndRecord($path, 'relical-archive.service', $set, self::NOW + 3600, $fails);
+        self::assertFalse($again['repeat'], 'a mail that did not go out is tried again');
+        self::assertSame(2, $calls);
+    }
+
+    public function testAMalformedRecordMails(): void
+    {
+        $path = $this->sentPath();
+        $set = Notify::failures(self::report(), 'exit-code')['set'];
+        $sent = Notify::markSent([], 'relical-archive.service', $set, self::NOW);
+        foreach (['not json', '[]', '{"relical-archive.service":{"short":"2026-10-29T01:00:00Z"}}', substr((string) json_encode($sent), 0, -2)] as $bad) {
+            file_put_contents($path, $bad);
+            $calls = 0;
+            $out = Notify::decideAndRecord($path, 'relical-archive.service', $set, self::NOW + 60, static function () use (&$calls): bool {
+                $calls++;
+
+                return true;
+            });
+            self::assertTrue($out['mailed'], $bad);
+            self::assertSame(1, $calls, $bad);
+            self::assertSame(Notify::markSent([], 'relical-archive.service', $set, self::NOW + 60), Notify::parseSent(json_decode((string) file_get_contents($path), true)), 'the record is written anew');
+        }
+    }
+
+    public function testTwoUnitsDoNotShareARecord(): void
+    {
+        $path = $this->sentPath();
+        $set = Notify::failures(self::report(), 'exit-code')['set'];
+        $send = static fn (): bool => true;
+
+        self::assertTrue(Notify::decideAndRecord($path, 'relical-archive.service', $set, self::NOW, $send)['mailed']);
+        self::assertTrue(Notify::decideAndRecord($path, 'relical-backup.service', $set, self::NOW + 60, $send)['mailed'], 'the same set of another unit is mailed');
+        self::assertTrue(Notify::decideAndRecord($path, 'relical-archive.service', $set, self::NOW + 120, $send)['repeat'], 'the archive unit keeps its own record');
+        self::assertTrue(Notify::decideAndRecord($path, 'relical-backup.service', $set, self::NOW + 180, $send)['repeat']);
+
+        $record = Notify::parseSent(json_decode((string) file_get_contents($path), true));
+        self::assertSame(['relical-archive.service', 'relical-backup.service'], array_keys($record));
+    }
+
+    public function testWithoutTheLockTheFailureIsMailedAndNotRecorded(): void
+    {
+        $path = $this->dir() . '/missing/notify-sent.json';
+        $set = Notify::failures(self::report(), 'exit-code')['set'];
+        $calls = 0;
+        $send = static function () use (&$calls): bool {
+            $calls++;
+
+            return true;
+        };
+
+        $out = Notify::decideAndRecord($path, 'relical-archive.service', $set, self::NOW, $send);
+        self::assertTrue($out['mailed']);
+        self::assertSame(1, $calls);
+        self::assertStringContainsString('mailed without the repeat check', $out['problems'][0]);
+        self::assertFileDoesNotExist($path);
+    }
+
+    public function testASymbolicLinkRecordIsNotFollowed(): void
+    {
+        $path = $this->sentPath();
+        $target = $this->dir() . '/elsewhere.json';
+        file_put_contents($target, 'keep');
+        symlink($target, $path);
+        $set = Notify::failures(self::report(), 'exit-code')['set'];
+
+        $out = Notify::decideAndRecord($path, 'relical-archive.service', $set, self::NOW, static fn (): bool => true);
+        self::assertTrue($out['mailed']);
+        self::assertStringContainsString('symbolic link', $out['problems'][0]);
+        self::assertSame('keep', file_get_contents($target));
+        self::assertTrue(is_link($path));
     }
 
     public function testTheAdministratorAddressComesFromApiRpc(): void

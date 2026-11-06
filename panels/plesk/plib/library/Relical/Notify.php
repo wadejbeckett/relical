@@ -5,20 +5,24 @@ declare(strict_types=1);
 namespace Noiz\Relical;
 
 use InvalidArgumentException;
+use RuntimeException;
 use SimpleXMLElement;
+use Throwable;
 
 /**
  * What notify.php does when a Relical service fails
  * (`OnFailure=relical-notify@%n.service`): a line in the run log, the
  * failure kept for the settings page, and a mail to the Plesk
- * administrator. Pure; notify.php does the reading and writing.
+ * administrator. Pure, but for decideAndRecord(), which keeps the record
+ * of mails sent; notify.php does the rest of the reading and writing.
  *
  * The archive run is hourly, so one lasting problem would otherwise mail
  * every hour. A mail therefore goes out at most once per service in
  * REPEAT_SECONDS for an identical failure set: what failed (the systemd
  * result, the failed rows and archives of `relical report`, and its
- * critical entries), not how the messages were worded. A different set,
- * and so any new critical entry, is mailed at once. The log line and the
+ * critical entries), not how the messages were worded. Every set mailed
+ * in that time is remembered, so failures that alternate are each mailed
+ * once. A different set, and so any new critical entry, is mailed at once. The log line and the
  * record for the settings page are written for every failure.
  *
  * The administrator's address comes from API-RPC
@@ -33,6 +37,12 @@ final class Notify
 
     /** An identical failure set is mailed again after this long (6 hours). */
     public const REPEAT_SECONDS = 21600;
+
+    /** Sets kept per unit in the record of mails sent. */
+    public const MAX_SENT_SETS = 64;
+
+    /** The record of mails sent is read up to this size; anything longer reads as malformed. */
+    public const SENT_MAX_BYTES = 65536;
 
     /** Lines of the failure list in the mail. */
     public const MAIL_FAILURE_LINES = 50;
@@ -156,46 +166,52 @@ final class Notify
 
     /**
      * Whether this failure of $unit is mailed: unless the same set was
-     * mailed for the same unit less than REPEAT_SECONDS ago. A record in the
-     * future (the clock went back) does not hold a mail back.
+     * mailed for the same unit less than REPEAT_SECONDS ago. Every set
+     * mailed in that time counts, not only the last one, so two failures
+     * that alternate are each mailed once. A record in the future (the
+     * clock went back) does not hold a mail back.
      *
-     * @param array<string, array{time: string, set: string}> $sent parseSent()
+     * @param array<string, array<string, string>> $sent parseSent()
      * @param list<string> $set failures()['set']
      */
     public static function shouldMail(array $sent, string $unit, array $set, int $now): bool
     {
-        $last = $sent[self::unit($unit)] ?? null;
-        if ($last === null || !hash_equals($last['set'], self::fingerprint($set))) {
-            return true;
-        }
-        $at = strtotime($last['time']);
-        if ($at === false || $at > $now) {
-            return true;
-        }
-
-        return $now - $at >= self::REPEAT_SECONDS;
+        return self::lastMailed($sent, $unit, $set, $now) === null;
     }
 
     /**
-     * The record after a mail for $unit went out.
+     * The record after a mail for $unit went out. Entries of $unit that no
+     * longer hold a mail back are dropped, and at most MAX_SENT_SETS are
+     * kept per unit, the newest.
      *
-     * @param array<string, array{time: string, set: string}> $sent
+     * @param array<string, array<string, string>> $sent
      * @param list<string> $set
-     * @return array<string, array{time: string, set: string}>
+     * @return array<string, array<string, string>>
      */
     public static function markSent(array $sent, string $unit, array $set, int $now): array
     {
-        $sent[self::unit($unit)] = ['time' => gmdate(DATE_ATOM, $now), 'set' => self::fingerprint($set)];
+        $unit = self::unit($unit);
+        $kept = [];
+        foreach ($sent[$unit] ?? [] as $fingerprint => $time) {
+            if (self::holds($time, $now)) {
+                $kept[$fingerprint] = $time;
+            }
+        }
+        $fingerprint = self::fingerprint($set);
+        unset($kept[$fingerprint]);
+        $kept[$fingerprint] = gmdate(DATE_ATOM, $now);
+        $sent[$unit] = array_slice($kept, -self::MAX_SENT_SETS, null, true);
 
         return $sent;
     }
 
     /**
-     * The record of mails sent, read back from disk; anything malformed
-     * reads as nothing sent, so a damaged file costs a mail, never one lost.
+     * The record of mails sent, read back from disk: for each unit, the
+     * fingerprint of every set mailed and when. Anything malformed reads as
+     * nothing sent, so a damaged file costs a mail, never one lost.
      *
      * @param mixed $data
-     * @return array<string, array{time: string, set: string}>
+     * @return array<string, array<string, string>>
      */
     public static function parseSent($data): array
     {
@@ -203,16 +219,107 @@ final class Notify
             return [];
         }
         $out = [];
-        foreach ($data as $unit => $entry) {
-            if (!is_string($unit) || !in_array($unit, self::UNITS, true) || !is_array($entry)
-                || !is_string($entry['time'] ?? null) || strtotime($entry['time']) === false
-                || !is_string($entry['set'] ?? null) || preg_match('/^[0-9a-f]{64}$/D', $entry['set']) !== 1) {
+        foreach ($data as $unit => $entries) {
+            if (!is_string($unit) || !in_array($unit, self::UNITS, true) || !is_array($entries)) {
                 return [];
             }
-            $out[$unit] = ['time' => $entry['time'], 'set' => $entry['set']];
+            $out[$unit] = [];
+            foreach ($entries as $fingerprint => $time) {
+                if (!is_string($fingerprint) || preg_match('/^[0-9a-f]{64}$/D', $fingerprint) !== 1
+                    || !is_string($time) || strtotime($time) === false) {
+                    return [];
+                }
+                $out[$unit][$fingerprint] = $time;
+            }
         }
 
         return $out;
+    }
+
+    /**
+     * Decides whether this failure of $unit is mailed, sends it through
+     * $send (which returns whether the mail went out) and records it, under
+     * an exclusive lock on "$sentPath.lock", since two services can fail at
+     * once. The record is written only after a mail went out. When the
+     * record cannot be locked (or it or its lock is a symbolic link), the
+     * failure is mailed without the repeat check and nothing is recorded.
+     *
+     * @param list<string> $set failures()['set']
+     * @param callable(): bool $send
+     * @return array{mailed: bool, repeat: bool, problems: list<string>}
+     */
+    public static function decideAndRecord(string $sentPath, string $unit, array $set, int $now, callable $send): array
+    {
+        $unit = self::unit($unit);
+        $out = ['mailed' => false, 'repeat' => false, 'problems' => []];
+        $lock = null;
+        try {
+            if (is_link($sentPath) || is_link($sentPath . '.lock')) {
+                throw new RuntimeException($sentPath . ' or its lock is a symbolic link');
+            }
+            $handle = @fopen($sentPath . '.lock', 'c');
+            if ($handle === false) {
+                throw new RuntimeException('could not lock ' . $sentPath);
+            }
+            if (!flock($handle, LOCK_EX)) {
+                fclose($handle);
+                throw new RuntimeException('could not lock ' . $sentPath);
+            }
+            $lock = $handle;
+        } catch (RuntimeException $e) {
+            $out['problems'][] = $e->getMessage() . '; the failure is mailed without the repeat check';
+        }
+
+        try {
+            $sent = [];
+            if ($lock !== null) {
+                $raw = @file_get_contents($sentPath, false, null, 0, self::SENT_MAX_BYTES);
+                $sent = self::parseSent(is_string($raw) ? json_decode($raw, true) : null);
+            }
+            $last = self::lastMailed($sent, $unit, $set, $now);
+            if ($last !== null) {
+                $out['repeat'] = true;
+                $out['problems'][] = sprintf('the same failures of %s were mailed at %s; not mailed again within six hours', $unit, $last);
+
+                return $out;
+            }
+            $out['mailed'] = (bool) $send();
+            if ($out['mailed'] && $lock !== null) {
+                try {
+                    RootFile::write($sentPath, json_encode(self::markSent($sent, $unit, $set, $now), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n");
+                } catch (Throwable $e) {
+                    $out['problems'][] = 'the mail was sent but not recorded: ' . $e->getMessage();
+                }
+            }
+
+            return $out;
+        } finally {
+            if ($lock !== null) {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+        }
+    }
+
+    /**
+     * When the same set of $unit was mailed within REPEAT_SECONDS, or null.
+     *
+     * @param array<string, array<string, string>> $sent
+     * @param list<string> $set
+     */
+    private static function lastMailed(array $sent, string $unit, array $set, int $now): ?string
+    {
+        $time = $sent[self::unit($unit)][self::fingerprint($set)] ?? null;
+
+        return is_string($time) && self::holds($time, $now) ? $time : null;
+    }
+
+    /** Whether a mail sent at $time still holds the same set back at $now. */
+    private static function holds(string $time, int $now): bool
+    {
+        $at = strtotime($time);
+
+        return $at !== false && $at <= $now && $now - $at < self::REPEAT_SECONDS;
     }
 
     /** @param list<string> $set */
