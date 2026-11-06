@@ -251,6 +251,26 @@ grep -q '"restored-\*"' "$WORK/inventory.json" || fail "restored-* is not exclud
 px 'systemctl show relical-backup.timer -p TimersCalendar' | grep -q '02:15:00' || fail "saving 02:15 did not reach systemd"
 ok "forgery token required, field errors, save writes config.json 0600, inventory resolves, timer moved to 02:15"
 
+# The email archiving section (design 4.6, level 1): its own form on the
+# same page, told apart by relical_form=archive; check boxes as name[].
+grep -q 'name="relical_form" value="archive"' "$WORK/admin.html" || fail "the settings page has no email archiving form"
+grep -q 'name="client_may\[\]"' "$WORK/admin.html" || fail "the email archiving form has no client_may check boxes"
+AFORM='relical_form=archive&archive_interval_hours=12&archive_mode=copy-delete&archive_age_days=400&archive_keep_flagged=1&client_may%5B%5D=interval&client_may%5B%5D=domain_off&client_intervals%5B%5D=24&client_intervals%5B%5D=12&client_min_age_days=180&backup_last_max=30&archive_hold_days=400&archive_auto_purge=0&escrow_recipients=&hidden='
+post admin /modules/relical/index.php/index/index "$WORK/admin.html" "$AFORM" > "$WORK/archive-refused.json"
+grep -q '"archive_mode":\["Copy and delete can be the default only once an escrow recipient' "$WORK/archive-refused.json" \
+    || fail "copy and delete without an escrow recipient was not a field error: $(head -c 600 "$WORK/archive-refused.json")"
+post admin /modules/relical/index.php/index/index "$WORK/admin.html" "${AFORM/archive_mode=copy-delete/archive_mode=copy}" > "$WORK/archive-saved.json"
+grep -q '"redirect":"\\/modules\\/relical\\/"' "$WORK/archive-saved.json" || fail "a valid email archiving save did not redirect: $(head -c 600 "$WORK/archive-saved.json")"
+[ "$(px 'stat -c %a:%U /etc/relical/panel-settings.json')" = 600:root ] || fail "panel-settings.json is not 0600 root"
+px 'cat /etc/relical/panel-settings.json' > "$WORK/mirror.json"
+for kv in '"sftp_host": "sftp.example.test"' '"backup_time": "02:15"' '"archive_interval_hours": "12"' '"archive_mode": "copy"' '"client_may": "interval,domain_off"' '"client_intervals": "24,12"' '"archive_hold_days": "400"'; do
+    grep -qF "$kv" "$WORK/mirror.json" || fail "the settings mirror lacks $kv"
+done
+px "grep -q '\"hold_days\": 400' /etc/relical/config.json" || fail "the hold period did not reach config.json"
+[ "$(get admin /modules/relical/index.php "$WORK/admin.html")" = 200 ] || fail "the settings page after the email archiving save"
+grep -q 'archives mail every 12 hours' "$WORK/admin.html" || fail "the settings page does not show what a subscription without settings gets"
+ok "email archiving form: copy and delete needs an escrow recipient, save writes the 0600 mirror and the hold period"
+
 px 'plesk bin extension --exec relical hostkey.php scan' > "$WORK/scan.json"
 FP=$(sed -n 's/.*"fingerprint":"\([^"]*\)".*/\1/p' "$WORK/scan.json")
 [ "$FP" = "$(docker exec "$SFTP" ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')" ] || fail "scanned fingerprint $FP differs from the server's"

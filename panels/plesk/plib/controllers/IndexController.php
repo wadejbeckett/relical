@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Noiz\Relical\Command;
 use Noiz\Relical\Coverage;
 use Noiz\Relical\Destination;
+use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\HostKey;
 use Noiz\Relical\Overview;
 use Noiz\Relical\Paths;
@@ -29,6 +30,10 @@ class IndexController extends pm_Controller_Action
     /** How long the screens wait for a root script (keyscan 15 s, probe 20 s inside). */
     private const SCRIPT_TIMEOUT = 60.0;
 
+    /** The hidden field that tells the email archiving form's POST from the main settings form's. */
+    private const FORM_FIELD = 'relical_form';
+    private const ARCHIVE_FORM = 'archive';
+
     public function init()
     {
         parent::init();
@@ -42,27 +47,41 @@ class IndexController extends pm_Controller_Action
         $this->view->pageTitle = 'Relical Backup';
     }
 
-    /** Settings, the public key, the connection, the status table and the last report. */
+    /** Settings, email archiving, the public key, the connection, the status table and the last report. */
     public function indexAction()
     {
         $form = $this->settingsForm();
+        $archiveForm = $this->archiveForm();
 
         if ($this->getRequest()->isPost()) {
-            if ($form->isValid($this->getRequest()->getPost()) && $this->saveSettings($form)) {
+            $post = $this->getRequest()->getPost();
+            $archive = ($post[self::FORM_FIELD] ?? '') === self::ARCHIVE_FORM;
+            $saved = $archive
+                ? $archiveForm->isValid($post) && $this->saveArchiveSettings($archiveForm)
+                : $form->isValid($post) && $this->saveSettings($form);
+            if ($saved) {
                 $this->_helper->json(['redirect' => pm_Context::getBaseUrl()]);
                 return;
             }
-            // Invalid: the form is shown again with its errors.
+            // Invalid: Plesk answers the AJAX POST with the field errors of
+            // the view's `form`, so that is the form that was sent (seen in
+            // the Docker Plesk test: with the main form there, the archive
+            // form's errors came back as "formMessages": null).
+            $posted = $archive ? $archiveForm : $form;
         }
 
         $settings = Settings::fromPlesk();
+        // What a subscription with no settings of its own gets, by the one resolution of design 4.6.
+        $this->view->archiveForm = $archiveForm;
+        $this->view->archiveDefaults = EffectiveSettings::fromSettings($settings)->withoutOwnSettings();
         try {
             $destination = Destination::fromInput($settings->configInput());
         } catch (InvalidArgumentException $e) {
             $destination = null;
         }
 
-        $this->view->form = $form;
+        $this->view->settingsForm = $form;
+        $this->view->form = $posted ?? $form;
         $this->view->destination = $destination?->display();
         $overview = RootScripts::run('overview.php', [], Overview::TIMEOUT);
         $parts = Overview::parse($overview['data'], RootScripts::error($overview));
@@ -404,6 +423,136 @@ class IndexController extends pm_Controller_Action
         }
         $this->_status->addMessage('info', 'Settings saved.');
 
+        if ($this->applySettings() && $store[Settings::BACKUP_TIME] !== $previousTime) {
+            $this->_status->addMessage('info', sprintf('The nightly backup now starts at %s.', $store[Settings::BACKUP_TIME]));
+        }
+
+        if ($store[Settings::SFTP_HOST] . ':' . $store[Settings::SFTP_PORT] !== $previousHost) {
+            $this->_status->addMessage('warning', 'The Storage Box changed: check the connection and trust its host key before the next backup.');
+        }
+
+        return true;
+    }
+
+    /**
+     * The email archiving section (design 4.6, level 1; 8.2): the global
+     * defaults, what clients may change and within which limits, the hold
+     * period, automatic purge and the escrow recipients.
+     */
+    private function archiveForm(): pm_Form_Simple
+    {
+        $settings = Settings::fromPlesk();
+        $defaults = $settings->archiveDefaults();
+        $limits = $settings->clientLimits();
+
+        $form = new pm_Form_Simple();
+        $form->addElement('hidden', self::FORM_FIELD, ['value' => self::ARCHIVE_FORM]);
+        $form->addElement('select', Settings::ARCHIVE_INTERVAL_HOURS, [
+            'label' => 'Archive mail every',
+            'multiOptions' => ['24' => '24 hours', '12' => '12 hours', '6' => '6 hours'],
+            'value' => (string) $defaults['interval_hours'],
+        ]);
+        $form->addElement('radio', Settings::ARCHIVE_MODE, [
+            'label' => 'Default mode',
+            'multiOptions' => [
+                'copy' => 'Keep a copy and leave the mail in the mailboxes',
+                'copy-delete' => 'Keep a copy and remove mail older than the age below from the mailboxes',
+            ],
+            'value' => $defaults['mode'],
+            'description' => 'Copy and delete needs at least one escrow recipient below.',
+        ]);
+        $form->addElement('text', Settings::ARCHIVE_AGE_DAYS, [
+            'label' => 'Age in days',
+            'value' => (string) $defaults['age_days'],
+            'description' => 'With copy and delete, mail older than this is removed from the mailboxes once it is archived (30 to 36,500).',
+        ]);
+        $form->addElement('checkbox', Settings::ARCHIVE_KEEP_FLAGGED, [
+            'label' => 'Keep flagged messages in the mailboxes',
+            'value' => $defaults['keep_flagged'] ? '1' : '0',
+        ]);
+        $form->addElement('multiCheckbox', Settings::CLIENT_MAY, [
+            'label' => 'Clients may change',
+            'multiOptions' => [
+                'interval' => 'How often their mail is archived',
+                'mode' => 'Copy and delete, with the age',
+                'copies' => 'How many backup copies are kept',
+                'domain_off' => 'Switching archiving off for a domain',
+            ],
+            'value' => $limits['client_may'],
+        ]);
+        $form->addElement('multiCheckbox', Settings::CLIENT_INTERVALS, [
+            'label' => 'Intervals clients may choose',
+            'multiOptions' => ['24' => '24 hours', '12' => '12 hours', '6' => '6 hours'],
+            'value' => array_map('strval', $limits['client_intervals']),
+        ]);
+        $form->addElement('text', Settings::CLIENT_MIN_AGE_DAYS, [
+            'label' => 'Youngest age a client may choose (days)',
+            'value' => (string) $limits['client_min_age_days'],
+        ]);
+        $form->addElement('text', Settings::BACKUP_LAST_MAX, [
+            'label' => 'Most backup copies a client may keep',
+            'value' => (string) $limits['backup_last_max'],
+        ]);
+        $form->addElement('text', Settings::ARCHIVE_HOLD_DAYS, [
+            'label' => 'Hold period after archiving ends (days)',
+            'value' => (string) max($settings->archiveHoldDays(), 0),
+            'description' => 'When a domain is no longer archived, its archive is kept this long before it can be purged (30 to 3,650).',
+        ]);
+        $form->addElement('checkbox', Settings::ARCHIVE_AUTO_PURGE, [
+            'label' => 'Purge held archives automatically',
+            'value' => $settings->archiveAutoPurge() ? '1' : '0',
+            'description' => 'Warning: this permanently deletes every archive whose hold period has ended, with all the mail in it.',
+        ]);
+        $form->addElement('textarea', Settings::ESCROW_RECIPIENTS, [
+            'label' => 'Escrow recipients',
+            'value' => implode("\n", $settings->escrowRecipients()),
+            'rows' => 3,
+            'description' => 'One age1... public key per line. Generate a key pair on your own computer with "relical escrow-keygen" or "age-keygen" and paste only the public key here.',
+        ]);
+        $form->addControlButtons([
+            'sendTitle' => 'Save',
+            'cancelLink' => pm_Context::getModulesListUrl(),
+        ]);
+
+        return $form;
+    }
+
+    /**
+     * Stores the email archiving settings, then has root write the
+     * configuration (and its mirror) and re-install the timers.
+     *
+     * @return bool false when a value was refused (the form then carries the errors)
+     */
+    private function saveArchiveSettings(pm_Form_Simple $form): bool
+    {
+        $values = [];
+        foreach (Settings::ARCHIVE_KEYS as $key) {
+            $values[$key] = $form->getValue($key);
+        }
+        $errors = Settings::archiveErrors($values);
+        if ($errors !== []) {
+            foreach ($errors as $key => $message) {
+                $form->getElement($key)->addError(ucfirst($message) . '.');
+            }
+            return false;
+        }
+        foreach (Settings::archiveValidated($values) as $key => $value) {
+            pm_Settings::set($key, $value);
+        }
+        $this->_status->addMessage('info', 'Email archiving settings saved.');
+        $this->applySettings();
+
+        return true;
+    }
+
+    /**
+     * Has root write the configuration and its mirror (write-config.php)
+     * and install the timers, after every save.
+     *
+     * @return bool whether the timers were installed
+     */
+    private function applySettings(): bool
+    {
         $result = RootScripts::run('write-config.php', [], self::SCRIPT_TIMEOUT);
         if ($result['code'] !== 0) {
             $this->_status->addMessage('error', 'The configuration could not be written: ' . RootScripts::error($result));
@@ -415,12 +564,8 @@ class IndexController extends pm_Controller_Action
         $result = RootScripts::run('install-timers.php', [], self::SCRIPT_TIMEOUT);
         if ($result['code'] !== 0) {
             $this->_status->addMessage('error', 'The timers could not be updated: ' . RootScripts::error($result));
-        } elseif ($store[Settings::BACKUP_TIME] !== $previousTime) {
-            $this->_status->addMessage('info', sprintf('The nightly backup now starts at %s.', $store[Settings::BACKUP_TIME]));
-        }
 
-        if ($store[Settings::SFTP_HOST] . ':' . $store[Settings::SFTP_PORT] !== $previousHost) {
-            $this->_status->addMessage('warning', 'The Storage Box changed: check the connection and trust its host key before the next backup.');
+            return false;
         }
 
         return true;

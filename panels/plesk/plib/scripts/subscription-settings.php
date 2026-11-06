@@ -19,7 +19,8 @@ declare(strict_types=1);
  * argument is ASCII by its pattern: this script takes no free text and does
  * not decode RootArgs (Command::settingsArgs()).
  *
- * Prints {"exists": bool, "settings": {...}} or {"exists": bool,
+ * Prints {"exists": bool, "settings": {...}, "effective": {...}} (what is
+ * in force, EffectiveSettings::subscription()) or {"exists": bool,
  * "record": {...}} for a read, and {"ok": true, "settings"|"record": {...}}
  * with the file as written for a write (SettingsStore checks, as root,
  * that the subscription or domain is live and that the login may change

@@ -535,6 +535,24 @@ final class FakeRelicalPleskTest extends TestCase
         yield 'a usage domain without its subscription' => ['usage', ['domain_id' => '17'], 'domain_id or domain_name needs subscription_id or subscription_name'];
     }
 
+    /**
+     * A value ending in a new line is refused like Plesk's own field check
+     * (PCRE "$" without D would let it through). The client never builds
+     * such a packet, so this one is written by hand.
+     */
+    public function testAValueWithATrailingNewLineIsABadRequest(): void
+    {
+        $fake = FakeRelicalPlesk::sampleServer();
+        $packet = Envelope::request('archive-get', ['subscription_id' => '17', 'domain_id' => '17']);
+        $packet = str_replace('<subscription_id>17<', "<subscription_id>17\n<", $packet, $replaced);
+        self::assertSame(1, $replaced);
+
+        $answer = self::post($fake, $packet, 'archive-get');
+
+        self::assertSame('bad_request', $answer['error']['code'] ?? null);
+        self::assertNull($fake->domainRecord(self::MAIN));
+    }
+
     /** @param array<string, string> $fields */
     #[DataProvider('badRequests')]
     public function testABadRequestIsRefusedAndChangesNothing(string $operation, array $fields, string $message): void
