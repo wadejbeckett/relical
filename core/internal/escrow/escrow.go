@@ -7,9 +7,11 @@
 // The tar writer feeds age directly, so only the encrypted stream reaches
 // a file (0600, in <state_dir>/tmp). The upload goes under a .part- name
 // and is renamed, then read back and compared byte for byte; only then is
-// escrow.json written and old bundles rotated. The pipeline receives a
-// destination.Target and reaches the destination only through its
-// Transport (package sftpbatch); it never reads a destination's fields.
+// escrow.json written and old bundles rotated. A run that writes holds
+// <state_dir>/escrow.lock throughout, so two runs never overlap. The
+// pipeline receives a destination.Target and reaches the destination
+// only through its Transport (package sftpbatch); it never reads a
+// destination's fields.
 //
 // escrow-keygen (Keygen) and escrow-decrypt (Decrypt) need no Relical
 // configuration: they run on the administrator's own computer. Keygen
@@ -35,6 +37,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"filippo.io/age"
@@ -59,6 +62,10 @@ const UnchangedFor = 7 * 24 * time.Hour
 // partMaxAge is the age past which a .part- upload left by a failed run
 // is removed.
 const partMaxAge = 24 * time.Hour
+
+// LockWait is how long a run waits for another escrow run to release
+// escrow.lock; a variable so that tests can shorten it.
+var LockWait = 2 * time.Minute
 
 // maxKeyFile bounds one file of the keys directory.
 const maxKeyFile = 1 << 20
@@ -221,6 +228,9 @@ func readKeys(dir string) ([]keyEntry, []*keyFile, error) {
 			if err != nil {
 				return err
 			}
+			if fi.Size() == 0 {
+				return fmt.Errorf("%s is empty (being written?); run escrow again", p)
+			}
 			if fi.Size() > maxKeyFile {
 				return fmt.Errorf("%s is larger than %d bytes; it is not a key file", p, maxKeyFile)
 			}
@@ -294,6 +304,13 @@ func run(ctx context.Context, o Options, now time.Time) (string, error) {
 	dir, err := tr.Path()
 	if err != nil {
 		return "", fmt.Errorf("the escrow destination: %w", err)
+	}
+	if !o.DryRun {
+		unlock, err := lock(ctx, o.StateDir)
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
 	}
 	entries, files, err := readKeys(o.KeysDir)
 	if err != nil {
@@ -409,6 +426,9 @@ func writeBundle(tmp string, recipients []age.Recipient, m Manifest, entries []k
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
+		if err != nil {
+			os.Remove(tmp)
+		}
 	}()
 	aw, err := age.Encrypt(f, recipients...)
 	if err != nil {
@@ -473,8 +493,49 @@ func writeKey(tw *tar.Writer, k *keyFile, now time.Time) error {
 	return nil
 }
 
+// lockPoll is how often lock tries escrow.lock again.
+const lockPoll = 100 * time.Millisecond
+
+// lock takes <state_dir>/escrow.lock exclusively, waiting up to LockWait
+// for another escrow run (the daily timer, or the escrow that follows an
+// archive run which created a key) to release it, or until ctx is
+// cancelled. Everything a run writes (tmp, the destination, escrow.json)
+// happens under it, so one run never removes or verifies another's
+// temporary bundle, and a run that waited sees the other's record.
+func lock(ctx context.Context, stateDir string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(stateDir, "escrow.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(LockWait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() {
+				syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				f.Close()
+			}, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			f.Close()
+			return nil, fmt.Errorf("escrow.lock: %w", err)
+		}
+		if !time.Now().Before(deadline) {
+			f.Close()
+			return nil, fmt.Errorf("another escrow run is in progress (escrow.lock held for more than %s); nothing was escrowed", LockWait)
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, fmt.Errorf("another escrow run is in progress; stopped waiting for escrow.lock: %v", ctx.Err())
+		case <-time.After(lockPoll):
+		}
+	}
+}
+
 // removeStale removes the temporary bundles of a run that was killed;
-// they hold only ciphertext, but nothing else would remove them.
+// they hold only ciphertext, but nothing else would remove them. It runs
+// under escrow.lock, so no other run's bundle is in tmp.
 func removeStale(tmpDir, serverID string) {
 	re := bundleRE(serverID, `(\.verify)?`)
 	es, err := os.ReadDir(tmpDir)

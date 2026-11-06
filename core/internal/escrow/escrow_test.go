@@ -501,7 +501,7 @@ func TestNonRegularKeyFileFails(t *testing.T) {
 	s := newSetup(t, false)
 	os.Symlink("/etc/passwd", filepath.Join(s.o.KeysDir, "archive", "a4444444444444444.key"))
 	res := Run(context.Background(), s.o)
-	if res.OK || !strings.Contains(res.Error, "a4444444444444444.key") {
+	if res.OK || !strings.Contains(res.Error, "a4444444444444444.key is not a regular file or a directory") {
 		t.Errorf("%+v", res)
 	}
 	if _, err := os.Stat(s.localDir); err == nil {
