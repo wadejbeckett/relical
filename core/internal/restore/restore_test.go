@@ -2,6 +2,7 @@ package restore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1037,4 +1038,91 @@ func TestRestoreReadsTheSeparatorFromDovecot(t *testing.T) {
 			t.Fatalf("%+v, %v", res, err)
 		}
 	})
+}
+
+// A restore takes the target mailbox's lock before it looks at the
+// mailbox and holds it until the import is checked; another holder (a
+// restore into the same mailbox, or the removal of archived mail from it)
+// makes it wait, and after the wait it refuses as busy before anything is
+// read from the backup or imported.
+func TestRestoreWaitsForTheMailboxLockThenRefuses(t *testing.T) {
+	e, _, log := setup(t)
+	saved := MailboxLockWait
+	MailboxLockWait = 200 * time.Millisecond
+	t.Cleanup(func() { MailboxLockWait = saved })
+	unlock, err := job.LockMailbox(context.Background(), e.Cfg.StateDir, "alice@example.test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
+	if !errors.Is(err, job.ErrMailboxBusy) || !strings.Contains(err.Error(), "mailbox alice@example.test is busy") || !strings.Contains(err.Error(), "nothing was restored") {
+		t.Fatalf("err = %v", err)
+	}
+	if d := time.Since(start); d < 200*time.Millisecond {
+		t.Errorf("refused after %s, before its wait", d)
+	}
+	if l := log(); strings.Contains(l, "mailbox list") || strings.Contains(l, "restore ") || strings.Contains(l, "import ") {
+		t.Errorf("worked on the mailbox without its lock:\n%s", l)
+	}
+	if entries := stagingEntries(e); len(entries) != 0 {
+		t.Errorf("staged without the lock: %v", entries)
+	}
+	unlock()
+	if _, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"}); err != nil {
+		t.Fatalf("refused after the lock was released: %v", err)
+	}
+	// The lock is released when the restore ends.
+	u2, err := job.LockMailbox(context.Background(), e.Cfg.StateDir, "alice@example.test", 0)
+	if err != nil {
+		t.Fatalf("the restore kept the mailbox lock: %v", err)
+	}
+	u2()
+}
+
+// Two restores into one mailbox run one after the other: the second
+// starts its import only once the first has imported and been checked.
+func TestTwoRestoresIntoOneMailboxRunOneAfterTheOther(t *testing.T) {
+	e, env, log := setup(t)
+	env["FAKE_IMPORT_SLEEP"] = "1"
+	errs := make(chan error, 2)
+	for _, snap := range []string{"latest", "01234567"} {
+		go func(snap string) {
+			_, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: snap})
+			errs <- err
+		}(snap)
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var order []string
+	for _, l := range strings.Split(log(), "\n") {
+		switch {
+		case strings.HasPrefix(l, "import "):
+			order = append(order, "import")
+		case strings.HasPrefix(l, "-f tab mailbox status "):
+			order = append(order, "status")
+		}
+	}
+	if strings.Join(order, " ") != "import status import status" {
+		t.Errorf("the two restores overlapped: %v\n%s", order, log())
+	}
+}
+
+// A lock on another mailbox does not hold up this one.
+func TestRestoreIsNotHeldUpByAnotherMailboxLock(t *testing.T) {
+	e, _, _ := setup(t)
+	saved := MailboxLockWait
+	MailboxLockWait = 100 * time.Millisecond
+	t.Cleanup(func() { MailboxLockWait = saved })
+	unlock, err := job.LockMailbox(context.Background(), e.Cfg.StateDir, "bob@example.test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if _, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"}); err != nil {
+		t.Fatal(err)
+	}
 }
