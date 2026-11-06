@@ -60,12 +60,32 @@ interface Repository
     /** @return list<InvoiceItemRow> the invoice's lines in id order */
     public function invoiceItems(int $invoiceId): array;
 
+    /**
+     * The invoice's lines as far as the scope guard may read them before
+     * it has passed one: id, type, relid and client only (plan D8).
+     *
+     * @return list<InvoiceLineRef> in id order
+     */
+    public function invoiceLineRefs(int $invoiceId): array;
+
     public function invoiceItem(int $itemId): ?InvoiceItemRow;
 
     /** @return list<InvoiceItemRow> every "Addon" line of this addon, on any invoice, in id order */
     public function addonInvoiceItems(int $addonId): array;
 
     public function billableItem(int $billableId): ?BillableItemRow;
+
+    /** @return list<BillableItemRow> every billable item of the client, in id order */
+    public function billableItemsForClient(int $clientId): array;
+
+    /**
+     * Every line of the client's invoices with exactly this description, in
+     * id order: where a storage line is found again after WHMCS moved or
+     * replaced it (plan D3.4).
+     *
+     * @return list<InvoiceItemRow>
+     */
+    public function clientItemsByDescription(int $clientId, string $description): array;
 
     /** @return list<CurrencyRow> by id */
     public function currencies(): array;

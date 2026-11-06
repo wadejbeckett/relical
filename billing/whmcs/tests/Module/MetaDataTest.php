@@ -47,12 +47,15 @@ final class MetaDataTest extends ModuleTestCase
         ], Settings::KEYS);
     }
 
-    public function testHooksFileRegistersTheSchemaRepairTheTermsFreezeAndTheUsageReads(): void
+    public function testHooksFileRegistersTheSchemaRepairTheTermsFreezeTheUsageReadsAndTheInvoiceHooks(): void
     {
         $this->loadHooks();
 
         self::assertSame(
-            ['DailyCronJob', 'AdminAreaPage', 'PreCronJob', 'PreInvoicingGenerateInvoiceItems'],
+            [
+                'DailyCronJob', 'AdminAreaPage', 'PreCronJob', 'PreInvoicingGenerateInvoiceItems',
+                'InvoiceCreation', 'InvoiceCancelled', 'InvoiceRefunded', 'InvoiceSplit', 'InvoiceUnpaid', 'AfterCronJob',
+            ],
             array_keys(HookRegistry::all())
         );
         self::assertCount(1, HookRegistry::for('DailyCronJob'));
@@ -118,6 +121,7 @@ final class MetaDataTest extends ModuleTestCase
         self::assertSame(0, $exit, $out);
         self::assertSame(
             "HOOK DailyCronJob\nHOOK AdminAreaPage\nHOOK PreCronJob\nHOOK PreInvoicingGenerateInvoiceItems\n"
+            . "HOOK InvoiceCreation\nHOOK InvoiceCancelled\nHOOK InvoiceRefunded\nHOOK InvoiceSplit\nHOOK InvoiceUnpaid\nHOOK AfterCronJob\n"
             . '[{"DisplayName":"Relical for WHMCS","APIVersion":"1.1","RequiresServer":true},[],"0.1.0",false]',
             $out
         );
@@ -166,7 +170,12 @@ final class MetaDataTest extends ModuleTestCase
         [$exit, $out] = self::php($code);
 
         self::assertSame(0, $exit, $out);
-        self::assertSame("HOOK DailyCronJob\nHOOK AdminAreaPage\nHOOK PreCronJob\nHOOK PreInvoicingGenerateInvoiceItems\n[false,true,true,false]", $out);
+        self::assertSame(
+            "HOOK DailyCronJob\nHOOK AdminAreaPage\nHOOK PreCronJob\nHOOK PreInvoicingGenerateInvoiceItems\n"
+            . "HOOK InvoiceCreation\nHOOK InvoiceCancelled\nHOOK InvoiceRefunded\nHOOK InvoiceSplit\nHOOK InvoiceUnpaid\nHOOK AfterCronJob\n"
+            . '[false,true,true,false]',
+            $out
+        );
     }
 
     /**
