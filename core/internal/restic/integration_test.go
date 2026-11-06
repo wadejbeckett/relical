@@ -242,6 +242,83 @@ func TestForgetGroupsByTags(t *testing.T) {
 	}
 }
 
+// TestForgetKeepsArchiveTagged shows that backup retention never removes
+// a snapshot tagged archive: with keep-daily 1 and prune, every
+// archive-tagged snapshot survives (also in a group of its own tag set
+// where only one would otherwise be kept), and the files group keeps only
+// its newest. It also pins --keep-last: with keep-daily 0 and keep-last 2
+// the two newest snapshots of a group survive.
+func TestForgetKeepsArchiveTagged(t *testing.T) {
+	ctx := context.Background()
+	r := realRunner(t, filepath.Join(t.TempDir(), "repo"))
+	if err := r.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	archived := map[string]bool{}
+	var files []string
+	for i := 0; i < 3; i++ {
+		os.WriteFile(filepath.Join(src, "f"), []byte(fmt.Sprint(i)), 0o600)
+		sum, err := r.Backup(ctx, []string{src}, []string{"files"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, sum.SnapshotID)
+		for _, tags := range [][]string{{ArchiveTag, "aid:a1", "kind:content"}, {ArchiveTag, "aid:a1", fmt.Sprint("rid:r", i)}} {
+			sum, err := r.Backup(ctx, []string{src}, tags, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			archived[sum.SnapshotID] = true
+		}
+	}
+	if err := r.Forget(ctx, "tags", config.Retention{Daily: 1}, true); err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := r.Snapshots(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]bool{}
+	for _, s := range snaps {
+		kept[s.ID] = true
+	}
+	for id := range archived {
+		if !kept[id] {
+			t.Errorf("archive snapshot %s was forgotten", id)
+		}
+	}
+	if len(snaps) != len(archived)+1 || !kept[files[2]] {
+		t.Fatalf("kept %d snapshots, want the %d archive ones and the newest files one", len(snaps), len(archived))
+	}
+	if err := r.Check(ctx, ""); err != nil {
+		t.Fatalf("check after prune: %v", err)
+	}
+
+	// keep-last 2 with no other keep: the two newest of the files group.
+	for i := 3; i < 5; i++ {
+		os.WriteFile(filepath.Join(src, "f"), []byte(fmt.Sprint(i)), 0o600)
+		sum, err := r.Backup(ctx, []string{src}, []string{"files"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, sum.SnapshotID)
+	}
+	if err := r.Forget(ctx, "tags", config.Retention{Last: 2}, true); err != nil {
+		t.Fatal(err)
+	}
+	if snaps, err = r.Snapshots(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	kept = map[string]bool{}
+	for _, s := range snaps {
+		kept[s.ID] = true
+	}
+	if len(snaps) != len(archived)+2 || !kept[files[3]] || !kept[files[4]] {
+		t.Fatalf("keep-last 2 kept %d snapshots", len(snaps))
+	}
+}
+
 // TestBackupStdinFailingCommandSavesNothing shows restic 0.19 fails, and
 // saves no snapshot, when the --stdin-from-command command exits non-zero
 // after writing part of its output.

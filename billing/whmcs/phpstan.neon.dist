@@ -7,4 +7,5 @@ parameters:
     bootstrapFiles:
         - tests/stubs/whmcs-functions.php
         - tests/stubs/WhmcsClassDoubles.php
+        - tests/stubs/WhmcsCapsule.php
     treatPhpDocTypesAsCertain: false

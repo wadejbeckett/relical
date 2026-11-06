@@ -613,7 +613,7 @@ final class InstallerTest extends TestCase
             Paths::CONFIG_PRE_030 => self::CONFIG_02,
             Paths::PANEL_SETTINGS => PanelSettingsMirror::encode(['sftp_host' => 'u000000-sub1.your-storagebox.example']),
             Paths::ARCHIVE_KEYS_DIR => null,
-            Paths::DOMAINS_DIR => null,
+            Paths::DOMAIN_SETTINGS_DIR => null,
             Paths::EXEMPT_DIR => null,
         ];
         $plan = self::installer(new FakeProbe($server))->uninstall();

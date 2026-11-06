@@ -1,0 +1,23 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+declare(strict_types=1);
+
+namespace WHMCS\Module\Server\Relical\Whmcs;
+
+/**
+ * A currency (tblcurrencies). $rate is WHMCS's rate against the default
+ * currency as an exact decimal string without trailing zeros ("0.05"), never
+ * a float, so a converted price can be rounded up to the cent exactly.
+ */
+final class CurrencyRow
+{
+    public function __construct(
+        public readonly int $id,
+        public readonly string $code,
+        public readonly string $rate,
+        public readonly bool $isDefault,
+    ) {
+    }
+}

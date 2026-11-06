@@ -40,11 +40,12 @@ final class MetaDataTest extends ModuleTestCase
         self::assertSame([], $config['fields']);
     }
 
-    public function testHooksFileRegistersNothingYet(): void
+    public function testHooksFileRegistersOnlyTheSchemaRepairYet(): void
     {
         $this->loadHooks();
 
-        self::assertSame([], HookRegistry::all());
+        self::assertSame(['DailyCronJob'], array_keys(HookRegistry::all()));
+        self::assertCount(1, HookRegistry::for('DailyCronJob'));
     }
 
     public function testTransportSeamIsOffByDefault(): void
@@ -102,7 +103,8 @@ final class MetaDataTest extends ModuleTestCase
 
         self::assertSame(0, $exit, $out);
         self::assertSame(
-            '[{"DisplayName":"Relical for WHMCS","APIVersion":"1.1","RequiresServer":true},[],"0.1.0",false]',
+            "HOOK DailyCronJob\n"
+            . '[{"DisplayName":"Relical for WHMCS","APIVersion":"1.1","RequiresServer":true},[],"0.1.0",false]',
             $out
         );
     }
@@ -131,8 +133,9 @@ final class MetaDataTest extends ModuleTestCase
 
     /**
      * WHMCS includes an active addon's hooks.php on its own: loaded alone, in
-     * a fresh process with nothing from composer, it registers nothing yet
-     * and makes the shared library, HookGuard among it, loadable.
+     * a fresh process with nothing from composer, it registers only the
+     * daily schema repair yet and makes the shared library, HookGuard and
+     * Schema among it, loadable.
      */
     public function testHooksFileLoadsByItself(): void
     {
@@ -142,13 +145,14 @@ final class MetaDataTest extends ModuleTestCase
             . ' require %s;'
             . ' echo json_encode([function_exists("relicalbilling_config"),'
             . ' class_exists("WHMCS\\\\Module\\\\Server\\\\Relical\\\\Support\\\\HookGuard"),'
+            . ' class_exists("WHMCS\\\\Module\\\\Server\\\\Relical\\\\Whmcs\\\\Schema"),'
             . ' class_exists("Composer\\\\Autoload\\\\ClassLoader", false)]);',
             var_export(self::ROOT . '/modules/addons/relicalbilling/hooks.php', true)
         );
         [$exit, $out] = self::php($code);
 
         self::assertSame(0, $exit, $out);
-        self::assertSame('[false,true,false]', $out);
+        self::assertSame("HOOK DailyCronJob\n[false,true,true,false]", $out);
     }
 
     /**

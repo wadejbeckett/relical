@@ -37,7 +37,7 @@ final class Installer
      */
     public const DIRS = [
         Paths::ETC_DIR, Paths::KEYS_DIR, Paths::SSH_DIR, Paths::STATE_DIR,
-        Paths::ARCHIVE_KEYS_DIR, Paths::SUBSCRIPTIONS_DIR, Paths::DOMAINS_DIR,
+        Paths::ARCHIVE_KEYS_DIR, Paths::SUBSCRIPTION_SETTINGS_DIR, Paths::DOMAIN_SETTINGS_DIR,
         Paths::ARCHIVE_STATE_DIR, Paths::EXEMPT_DIR, Paths::LOCKS_DIR, Paths::PANEL_STATE_DIR,
     ];
 

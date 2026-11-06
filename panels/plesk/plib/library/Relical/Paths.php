@@ -48,10 +48,10 @@ final class Paths
     public const PANEL_SETTINGS = self::ETC_DIR . '/panel-settings.json';
     /** The archive keys and binding records; the core writes into it, the installer only creates it. */
     public const ARCHIVE_KEYS_DIR = self::KEYS_DIR . '/archive';
-    /** Per-subscription settings, `<plesk id>.json` (contract 4.6). */
-    public const SUBSCRIPTIONS_DIR = self::ETC_DIR . '/subscriptions';
-    /** Per-domain switches, `<domain guid>.json` (contract 4.6). */
-    public const DOMAINS_DIR = self::ETC_DIR . '/domains';
+    /** The per-subscription settings files (SubscriptionSettings), `<Plesk subscription id>.json`. */
+    public const SUBSCRIPTION_SETTINGS_DIR = self::ETC_DIR . '/subscriptions';
+    /** The per-domain records (DomainSettings), `<domain GUID>.json`. */
+    public const DOMAIN_SETTINGS_DIR = self::ETC_DIR . '/domains';
 
     public const STATE_DIR = '/var/lib/relical';
     /**
@@ -64,6 +64,9 @@ final class Paths
     public const LOCK = self::STATE_DIR . '/relical.lock';
     /** The last failed Relical service, written by notify.php, shown on the settings page. */
     public const LAST_FAILURE = self::STATE_DIR . '/last-failure.json';
+    /** The extension's audit trail of settings writes and control calls (PanelAudit). */
+    public const PANEL_AUDIT = self::STATE_DIR . '/panel/audit.jsonl';
+
     /** When notify.php last mailed each service's failures, and which (Notify::markSent()). */
     public const NOTIFY_SENT = self::STATE_DIR . '/notify-sent.json';
     /** The core's archive state, one directory per archive. */

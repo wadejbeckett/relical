@@ -465,6 +465,10 @@ func TestBackupAllRunsRetentionUnlessInterrupted(t *testing.T) {
 	cfg := cliSetup(t)
 	forgets := func() int {
 		b, _ := os.ReadFile(os.Getenv("FAKE_LOG"))
+		// Every forget the run makes keeps the archive tag.
+		if n := strings.Count(string(b), "forget --group-by"); n != strings.Count(string(b), "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune\n") {
+			t.Fatalf("a forget with other arguments:\n%s", b)
+		}
 		return strings.Count(string(b), "forget --group-by tags")
 	}
 	if code, out := runCLI("-config", cfg, "backup", "--all"); code != 0 || forgets() != 1 {
