@@ -487,12 +487,26 @@ final class Command
     }
 
     /**
-     * An IMAP folder name: valid UTF-8, no control characters, not "." or
+     * Whether $value is valid UTF-8 free text that shows as it reads: no
+     * control character (\p{Cc}), no line or paragraph separator (U+2028,
+     * U+2029), and none of the bidirectional embeddings, overrides and
+     * isolates (U+202A to U+202E, U+2066 to U+2069), which make a name such
+     * as "INBOX.<U+202E>txt.exe" show reversed in records, logs and errors.
+     * Other format characters stay allowed: the marks U+200E and U+200F in
+     * right-to-left text, the joiners in emoji, a soft hyphen.
+     */
+    private static function text(string $value): bool
+    {
+        return preg_match('/^[^\p{Cc}\p{Zl}\p{Zp}\x{202A}-\x{202E}\x{2066}-\x{2069}]+$/uD', $value) === 1;
+    }
+
+    /**
+     * An IMAP folder name: valid UTF-8 free text (see text()), not "." or
      * "..", and no leading "-" (it could read as an option further down).
      */
     public static function folder(string $value): string
     {
-        if ($value === '' || strlen($value) > 255 || preg_match('/^[^\p{Cc}]+$/uD', $value) !== 1) {
+        if ($value === '' || strlen($value) > 255 || !self::text($value)) {
             throw new InvalidArgumentException('folder must be printable text of at most 255 bytes');
         }
         if ($value[0] === '-' || $value === '.' || $value === '..') {
@@ -504,12 +518,12 @@ final class Command
 
     /**
      * A path inside the webspace or snapshot, written with or without a
-     * leading "/": no "." or ".." segments, no control characters, and no
+     * leading "/": no "." or ".." segments, free text (see text()), and no
      * leading "-" (it could read as an option further down).
      */
     public static function path(string $value): string
     {
-        if ($value === '' || strlen($value) > 4096 || preg_match('/^[^\p{Cc}]+$/uD', $value) !== 1) {
+        if ($value === '' || strlen($value) > 4096 || !self::text($value)) {
             throw new InvalidArgumentException('path must be printable text');
         }
         if ($value[0] === '-') {
