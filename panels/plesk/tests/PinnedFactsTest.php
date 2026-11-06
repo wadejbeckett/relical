@@ -15,6 +15,10 @@ use PHPUnit\Framework\TestCase;
  * amendment, and each one that could not be observed is a fact still open
  * with the task that settles it. A pinned file that gains a fact the
  * contract does not name fails this test.
+ *
+ * The image's trial licence allows one domain, so I2b could not show F25
+ * and F32 there. Both were observed afterwards on a Plesk whose licence
+ * allows more, and both agree with the plan: no fact is left unobserved.
  */
 final class PinnedFactsTest extends TestCase
 {
@@ -156,9 +160,47 @@ final class PinnedFactsTest extends TestCase
                 $unobserved[] = $id;
             }
         }
-        self::assertSame(['F25', 'F32'], $unobserved);
+        self::assertSame([], $unobserved);
         foreach ($unobserved as $id) {
             self::assertTrue(self::names($open, $id), $id . ' was not observed but is not open');
+        }
+    }
+
+    /**
+     * F25 (an add-on domain's GUID) and F32 (GUID and id across a move
+     * within an account) were observed outside the image and agree with
+     * the plan. The pinned file says where and what; the contract's rows
+     * are confirmed, its open fact O1 is closed, 4.6 and 7b.2 no longer
+     * call the move unobserved, and the test with a domain whose GUID or
+     * id changed in a move stays with the tasks that carry it.
+     */
+    public function testTheFactsTheImageCouldNotShowAreObservedAndAgree(): void
+    {
+        $facts = self::pleskFacts();
+        $rows = self::verdicts(self::PLESK);
+        foreach (['F25', 'F32'] as $id) {
+            self::assertStringContainsString('Verdict: agrees with the plan', $facts[$id], $id);
+            self::assertStringContainsString('licence allows', $facts[$id], $id . ' says where it was observed');
+            self::assertStringStartsWith('confirmed', $rows[$id], $id);
+        }
+        self::assertStringContainsString('the same id', $facts['F32']);
+        self::assertStringContainsString('the same GUID', $facts['F32']);
+
+        $pinned = self::read('0.3.0-pinned-plesk.md');
+        self::assertStringNotContainsString('Unconfirmed', $pinned);
+        self::assertStringNotContainsString('not yet confirmed', $pinned);
+
+        $doc = self::read('0.3.0.md');
+        self::assertStringNotContainsString('open (O1)', $doc);
+        self::assertStringNotContainsString('not yet observed', $doc);
+        self::assertStringNotContainsString('until O1 is settled', $doc);
+
+        $open = self::section(self::OPEN);
+        self::assertArrayNotHasKey('O1', self::entries($open, 'O'), 'O1 is settled and is no open fact');
+        self::assertSame(['O2', 'O3', 'O4', 'O5', 'O6', 'O7'], array_keys(self::entries($open, 'O')), 'the other open facts keep their numbers');
+        self::assertSame(1, preg_match('/^O1 \(.*$/m', $open, $settled), 'the section says how O1 was settled');
+        foreach (['F25', 'F32', 'C11', 'E4', 'E11', '`not_found`', 'never bound to the old record', 'never counted twice'] as $needle) {
+            self::assertStringContainsString($needle, $settled[0], 'the settled O1');
         }
     }
 
