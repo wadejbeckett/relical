@@ -3,15 +3,19 @@ RELICAL_RESTIC ?= $(CURDIR)/.tools/restic
 RELICAL_REST_SERVER ?= $(CURDIR)/.tools/rest-server
 .PHONY: tools test integration e2e build plesk-ext
 
+# The core's dependencies are vendored (core/vendor/): every go command
+# below passes -mod=vendor, so it reads them from the tree and needs neither
+# the network nor a module cache.
+
 tools:
 	tools/fetch.sh
 
 test:
-	cd core && go vet ./... && go test -count=1 ./...
+	cd core && go vet -mod=vendor ./... && go test -mod=vendor -count=1 ./...
 
 integration:
 	cd core && RELICAL_RESTIC=$(RELICAL_RESTIC) RELICAL_REST_SERVER=$(RELICAL_REST_SERVER) \
-		go test -tags integration -count=1 ./...
+		go test -mod=vendor -tags integration -count=1 ./...
 
 # The pinned restic is fetched (tools/fetch.sh) when e2e uses the default
 # RELICAL_RESTIC and .tools/ does not have it yet, as in a fresh checkout.
@@ -22,7 +26,7 @@ e2e: $(filter $(CURDIR)/.tools/restic,$(RELICAL_RESTIC))
 	RELICAL_RESTIC=$(RELICAL_RESTIC) core/tests/e2e/restore-dovecot.sh
 
 build:
-	cd core && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" \
+	cd core && CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags "-s -w -X main.version=$(VERSION)" \
 		-o ../dist/relical ./cmd/relical
 
 # The Plesk extension package (dist/relical-$(VERSION).zip). build-panel.sh
