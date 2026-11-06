@@ -1,0 +1,52 @@
+{
+  "operation": "archive-unfreeze",
+  "request": {
+    "subscription_id": "17",
+    "domain_id": "23",
+    "request_id": "billing-55-unfreeze-20261106"
+  },
+  "response": {
+    "ok": true,
+    "subscription": {
+      "id": "17",
+      "name": "example.test",
+      "panel_status": "active"
+    },
+    "domain": {
+      "id": "23",
+      "name": "shop.example.test",
+      "guid": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    },
+    "archive": {
+      "on": true,
+      "state": "active",
+      "enabled_by": [
+        "api"
+      ],
+      "frozen_by": [],
+      "sources": {
+        "plan_item": false,
+        "admin_switch": "auto",
+        "client_off": false,
+        "api": "on",
+        "api_frozen": false,
+        "admin_frozen": false
+      },
+      "mode": "copy",
+      "destination_owner": "provider",
+      "archive_id": "a5d07c3e9b1f24861",
+      "core_state": "frozen",
+      "core_state_at": "2026-11-05T09:00:00Z",
+      "on_since": "2026-11-01T09:00:00Z",
+      "frozen_since": "2026-11-05T09:00:00Z",
+      "held_since": null,
+      "last_run": "2026-11-05T07:30:00Z",
+      "last_success": "2026-11-05T07:30:00Z"
+    },
+    "applies": "at the next archive run, within one hour",
+    "request": {
+      "request_id": "billing-55-unfreeze-20261106",
+      "changed": true
+    }
+  }
+}

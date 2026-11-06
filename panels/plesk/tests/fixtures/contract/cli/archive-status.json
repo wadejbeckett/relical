@@ -1,0 +1,12 @@
+{"archive": "a3f9c2e17b4d5a608", "domain": {"id": "17", "name": "example.test", "guid": "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f"},
+ "subscription": {"id": "17", "name": "example.test"}, "state": "active", "state_since": "2026-10-30T03:05:12Z",
+ "held_since": null, "held_reason": null, "purge_due": null, "mode": "copy", "interval_hours": 12,
+ "last_run": "2026-11-06T03:41:12Z", "last_success": "2026-11-06T03:41:12Z", "next_due": "2026-11-06T15:05:12Z",
+ "messages": 1532001, "contents": 1490003, "archived_bytes": 165000000000, "stored_bytes": 141733920768,
+ "stored_bytes_at": "2026-11-06T03:41:12Z", "stored_bytes_method": "packed-sum",
+ "confirmed_percent": 100.0, "pending_batches": 0, "behind_bytes": 99213004800, "first_pass_complete": false,
+ "oldest_message": "2009-03-01T08:00:00Z", "newest_message": "2026-11-06T03:30:00Z",
+ "grace": null,
+ "alarms": [{"id": "al3f9c2e17b4d5", "kind": "integrity", "raised": "2026-11-06T04:00:00Z", "detail": "3 contents failed read-back"}],
+ "mailboxes": [{"mbx": 4, "logins": ["alice@example.test"], "live": true, "messages": 40211, "bytes": 3221225472,
+   "live_messages": 39000, "removed": 1211, "folders": 14, "oldest": "2012-03-01T08:00:00Z", "newest": "2026-11-06T03:12:44Z"}]}

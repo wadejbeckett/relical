@@ -1,0 +1,340 @@
+//go:build contract
+
+// Package contract checks the core against the shared fixtures of the
+// 0.3.0 contract (docs/contract/0.3.0.md, fixtures in
+// panels/plesk/tests/fixtures/contract/), which the extension's
+// ContractFixturesTest reads as well.
+//
+// Every fixture the core reads or prints is listed in coreFixtures with
+// the task that gives it its struct. While a fixture waits for that task,
+// the test checks that today's struct still refuses it (so the list cannot
+// go stale) and logs it; `go test -tags contract -v` therefore lists
+// exactly the fixtures still waiting. The task that adds the struct sets
+// waiting to "" and decode to the strict decoding of its struct; C22
+// removes the build tag.
+//
+//	cd core && go test -tags contract -count=1 -v ./internal/contract/
+package contract
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/wadejbeckett/relical/core/internal/config"
+	"github.com/wadejbeckett/relical/core/internal/inventory"
+	"github.com/wadejbeckett/relical/core/internal/job"
+)
+
+var fixtureDir = filepath.Join("..", "..", "..", "panels", "plesk", "tests", "fixtures", "contract")
+
+type coreFixture struct {
+	// waiting names the task that adds the struct ("" once it decodes).
+	waiting string
+	// decode decodes the fixture strictly into the struct the core uses
+	// for it today; nil when no such struct exists yet.
+	decode func(t *testing.T, b []byte) error
+}
+
+// coreFixtures are the fixtures of the core's input and output. The api/
+// fixtures and the two settings files are the extension's alone (the core
+// never reads them) and are checked by ContractFixturesTest only.
+var coreFixtures = map[string]coreFixture{
+	"config.json":                      {waiting: "C3", decode: loadConfig},
+	"inventory.json":                   {waiting: "C4", decode: loadInventory},
+	"report.json":                      {waiting: "C14", decode: decodeInto[job.Report]},
+	"usage.json":                       {waiting: "C14"},
+	"cli/archive.json":                 {waiting: "C14"},
+	"cli/archive-dry-run.json":         {waiting: "C19"},
+	"cli/archive-status.json":          {waiting: "C15"},
+	"cli/archive-points.json":          {waiting: "C15"},
+	"cli/archive-restore.json":         {waiting: "C15"},
+	"cli/archive-list-held.json":       {waiting: "C15"},
+	"cli/archive-cleanup-dry-run.json": {waiting: "C20"},
+	"cli/archive-cleanup.json":         {waiting: "C20"},
+	"cli/archive-purge-dry-run.json":   {waiting: "C21"},
+	"cli/escrow.json":                  {waiting: "C17"},
+	"cli/commands.json":                {waiting: "C2"},
+}
+
+// extensionFixtures are read by the extension only.
+var extensionFixtures = map[string]bool{
+	"subscription-settings.json": true,
+	"domain-settings.json":       true,
+}
+
+func read(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(fixtureDir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// strict decodes b into v, refusing unknown fields and trailing data, as
+// the core decodes its configuration and inventory.
+func strict(b []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected data after the JSON value")
+	}
+	return nil
+}
+
+func decodeInto[T any](_ *testing.T, b []byte) error {
+	var v T
+	return strict(b, &v)
+}
+
+// loadConfig loads b as /etc/relical/config.json through config.Load.
+func loadConfig(t *testing.T, b []byte) error {
+	_, err := loadConfigFile(t, b)
+	return err
+}
+
+func loadConfigFile(t *testing.T, b []byte) (*config.Config, error) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return config.Load(p)
+}
+
+// loadInventory runs inventory.Load with an inventory_command that prints
+// b, under the contract config without its 0.3.0 keys.
+func loadInventory(t *testing.T, b []byte) error {
+	_, err := loadInventoryDoc(t, b)
+	return err
+}
+
+func loadInventoryDoc(t *testing.T, b []byte) (inventory.Inventory, error) {
+	t.Helper()
+	cat, err := exec.LookPath("cat")
+	if err != nil || !config.CleanAbs(cat) {
+		t.Fatalf("cat: %q %v", cat, err)
+	}
+	out := filepath.Join(t.TempDir(), "inventory.json")
+	if err := os.WriteFile(out, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := object(t, read(t, "config.json"))
+	stripConfig(doc)
+	doc["inventory_command"] = []string{cat, out}
+	cfg, err := loadConfigFile(t, encode(t, doc))
+	if err != nil {
+		t.Fatalf("the contract config without its 0.3.0 keys: %v", err)
+	}
+	return inventory.Load(context.Background(), cfg)
+}
+
+func object(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func encode(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func sub(m map[string]any, key string) map[string]any {
+	v, _ := m[key].(map[string]any)
+	return v
+}
+
+// stripConfig removes the keys 4.1 adds, leaving a 0.2.x configuration.
+func stripConfig(doc map[string]any) {
+	delete(doc, "archive")
+	delete(doc, "escrow")
+	delete(sub(doc, "retention"), "last")
+	for _, d := range sub(doc, "destinations") {
+		if d, ok := d.(map[string]any); ok {
+			delete(d, "archive_repository")
+			delete(d, "owner")
+		}
+	}
+}
+
+// stripInventory removes the keys 4.2 adds, leaving a 0.2.1 inventory. A
+// retention override keeping only "last" (new in 0.3.0) keeps nothing
+// without it, so it goes as a whole.
+func stripInventory(doc map[string]any) {
+	delete(doc, "domains_off")
+	subs, _ := doc["subscriptions"].([]any)
+	for _, s := range subs {
+		s, _ := s.(map[string]any)
+		delete(s, "panel_status")
+		delete(s, "owner")
+		delete(s, "archive")
+		if r := sub(s, "retention"); r != nil {
+			if _, ok := r["last"]; ok {
+				delete(s, "retention")
+			}
+		}
+	}
+}
+
+func TestEveryCoreFixtureIsListed(t *testing.T) {
+	var found []string
+	for _, dir := range []string{"", "cli"} {
+		entries, err := os.ReadDir(filepath.Join(fixtureDir, dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			found = append(found, filepath.ToSlash(filepath.Join(dir, e.Name())))
+		}
+	}
+	var want []string
+	for name := range coreFixtures {
+		want = append(want, name)
+	}
+	for name := range extensionFixtures {
+		want = append(want, name)
+	}
+	sort.Strings(found)
+	sort.Strings(want)
+	if strings.Join(found, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("fixtures on disk:\n%s\nlisted here:\n%s", strings.Join(found, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestFixturesDecodeIntoTheCoreStructs(t *testing.T) {
+	names := make([]string, 0, len(coreFixtures))
+	for name := range coreFixtures {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var waiting []string
+	for _, name := range names {
+		f := coreFixtures[name]
+		b := read(t, name)
+		if !json.Valid(b) {
+			t.Errorf("%s is not valid JSON", name)
+			continue
+		}
+		if f.waiting != "" {
+			waiting = append(waiting, name+" (task "+f.waiting+")")
+			if f.decode != nil {
+				switch err := f.decode(t, b); {
+				case err == nil:
+					t.Errorf("%s now decodes into the core's struct: set its waiting to \"\"", name)
+				case !strings.Contains(err.Error(), "unknown field"):
+					t.Errorf("%s is refused by today's struct for another reason than a field it lacks: %v", name, err)
+				}
+			}
+			continue
+		}
+		if f.decode == nil {
+			t.Errorf("%s: no longer waiting but has no decode", name)
+			continue
+		}
+		if err := f.decode(t, b); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, w := range waiting {
+		t.Logf("waiting for its struct: %s", w)
+	}
+}
+
+// The 0.2.x part of the config fixture must already load, so the
+// fixture is a configuration the core accepts and not only a shape.
+func TestConfigFixtureLoadsWithoutTheNewKeys(t *testing.T) {
+	doc := object(t, read(t, "config.json"))
+	stripConfig(doc)
+	cfg, err := loadConfigFile(t, encode(t, doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, d := range cfg.Destinations {
+		if !strings.HasPrefix(d.SftpArgs, "-F /dev/null ") {
+			t.Errorf("destination %s: sftp_args %q does not start with -F /dev/null", name, d.SftpArgs)
+		}
+	}
+}
+
+// The 0.2.1 part of the inventory fixture must pass the core's
+// validation: every subscription is kept, and the only invalid entry is
+// the adapter's own.
+func TestInventoryFixtureValidatesWithoutTheNewKeys(t *testing.T) {
+	doc := object(t, read(t, "inventory.json"))
+	want := len(doc["subscriptions"].([]any))
+	stripInventory(doc)
+	inv, err := loadInventoryDoc(t, encode(t, doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.Subscriptions) != want {
+		t.Errorf("%d of %d subscriptions kept; skipped: %+v", len(inv.Subscriptions), want, inv.Skipped)
+	}
+	invalid := inv.Invalid()
+	if len(invalid) != 1 || invalid[0].Name != "broken.example.test" {
+		t.Errorf("invalid entries: %+v, want only the adapter's", invalid)
+	}
+}
+
+// The 0.2.x keys of the report fixture decode into today's Report.
+func TestReportFixtureWithoutTheNewKeysDecodes(t *testing.T) {
+	doc := object(t, read(t, "report.json"))
+	for _, k := range []string{"archives", "critical"} {
+		if _, ok := doc[k]; !ok {
+			t.Errorf("report.json has no %s", k)
+		}
+		delete(doc, k)
+	}
+	var r job.Report
+	if err := strict(encode(t, doc), &r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Rows) == 0 {
+		t.Fatal("report.json has no rows")
+	}
+}
+
+// escrow-keygen prints what age-keygen prints: two comment lines and the
+// identity.
+func TestEscrowKeygenFixtureMatchesItsPattern(t *testing.T) {
+	lines := strings.Split(strings.TrimSuffix(string(read(t, "cli/escrow-keygen.txt")), "\n"), "\n")
+	pattern := []*regexp.Regexp{
+		regexp.MustCompile(`^# created: [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`),
+		regexp.MustCompile(`^# public key: age1[02-9ac-hj-np-z]{58}$`),
+		regexp.MustCompile(`^AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}$`),
+	}
+	if len(lines) != len(pattern) {
+		t.Fatalf("%d lines, want %d: %q", len(lines), len(pattern), lines)
+	}
+	for i, re := range pattern {
+		if !re.MatchString(lines[i]) {
+			t.Errorf("line %d %q does not match %s", i+1, lines[i], re)
+		}
+	}
+}

@@ -1,0 +1,3 @@
+{"archive": "a3f9c2e17b4d5a608", "mbx": 4, "logins": ["alice@example.test"],
+ "folders": [{"guid": "d588773410aced6ade0d0000d23dd890", "names": ["INBOX.Sent"], "messages": 912, "live": true}],
+ "runs": [{"run": "r20261106T030500Z-3fa8c2", "time": "2026-11-06T03:41:12Z"}]}

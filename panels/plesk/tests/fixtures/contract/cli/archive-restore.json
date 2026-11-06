@@ -1,0 +1,5 @@
+{"domain": "example.test", "unit": "archive", "archive": "a3f9c2e17b4d5a608", "from": ["alice@example.test"],
+ "domain_target": "example.test", "mailbox": "bob", "restored_to": "INBOX.Restored archive of alice 2026-11-06 4f2a9c1e",
+ "messages": 912, "bytes": 81264640, "snapshots": 6,
+ "folders": [{"name": "INBOX.Restored archive of alice 2026-11-06 4f2a9c1e.Sent", "staged": 912, "imported": 912}],
+ "not_restored": []}

@@ -1,0 +1,14 @@
+{
+  "operation": "archive-enable",
+  "request": {
+    "subscription_id": "17",
+    "request_id": "billing-54-enable-20261106"
+  },
+  "response": {
+    "ok": false,
+    "error": {
+      "code": "bad_request",
+      "message": "domain_id or domain_name is required"
+    }
+  }
+}

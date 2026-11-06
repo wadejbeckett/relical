@@ -1,0 +1,37 @@
+{
+  "operation": "subscription-get",
+  "request": {
+    "subscription_name": "example.test"
+  },
+  "response": {
+    "ok": true,
+    "subscription": {
+      "id": "17",
+      "name": "example.test",
+      "panel_status": "active",
+      "account": {
+        "id": "5",
+        "login": "cust1",
+        "type": "customer"
+      },
+      "domains": [
+        {
+          "id": "17",
+          "name": "example.test",
+          "guid": "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+          "main": true,
+          "mail": true,
+          "archive": "active"
+        },
+        {
+          "id": "23",
+          "name": "shop.example.test",
+          "guid": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "main": false,
+          "mail": true,
+          "archive": "frozen"
+        }
+      ]
+    }
+  }
+}

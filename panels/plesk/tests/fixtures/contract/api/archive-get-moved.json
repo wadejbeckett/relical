@@ -1,0 +1,14 @@
+{
+  "operation": "archive-get",
+  "request": {
+    "subscription_id": "17",
+    "domain_id": "23"
+  },
+  "response": {
+    "ok": false,
+    "error": {
+      "code": "moved",
+      "message": "the domain now belongs to another account"
+    }
+  }
+}

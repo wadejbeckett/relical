@@ -1,0 +1,11 @@
+{
+  "operation": "usage",
+  "request": {},
+  "response": {
+    "ok": false,
+    "error": {
+      "code": "internal",
+      "message": "the usage document could not be read"
+    }
+  }
+}

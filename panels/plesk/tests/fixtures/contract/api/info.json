@@ -1,0 +1,25 @@
+{
+  "operation": "info",
+  "request": {},
+  "response": {
+    "ok": true,
+    "api_version": 1,
+    "extension_version": "0.3.0-1",
+    "server_id": "host.example.test",
+    "operations": [
+      "info",
+      "subscription-get",
+      "archive-get",
+      "archive-enable",
+      "archive-freeze",
+      "archive-unfreeze",
+      "archive-end",
+      "usage"
+    ],
+    "functions": [
+      "archive",
+      "backup"
+    ],
+    "plan_item": "relical-mail"
+  }
+}
