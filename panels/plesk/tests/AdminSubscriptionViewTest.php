@@ -9,6 +9,7 @@ use Noiz\Relical\AdminSubscriptionView;
 use Noiz\Relical\ArchiveJob;
 use Noiz\Relical\DomainSettings;
 use Noiz\Relical\EffectiveSettings;
+use Noiz\Relical\Report;
 use Noiz\Relical\Settings;
 use Noiz\Relical\SubscriptionSettings;
 use PHPUnit\Framework\TestCase;
@@ -80,7 +81,7 @@ final class AdminSubscriptionViewTest extends TestCase
      * @param array<string, array<string, mixed>> $records guid => record
      * @param array<string, array{data: ?array<mixed>, error: string}> $statuses
      */
-    private static function view(?array $facts = null, ?array $doc = null, array $records = [], array $statuses = [], array $global = []): array
+    private static function view(?array $facts = null, ?array $doc = null, array $records = [], array $statuses = [], array $global = [], ?array $report = null): array
     {
         $facts ??= self::facts();
         $out = [];
@@ -89,7 +90,13 @@ final class AdminSubscriptionViewTest extends TestCase
         }
         $settings = self::settings($global);
 
-        return AdminSubscriptionView::build($facts, $doc ?? self::doc(), $out, EffectiveSettings::fromSettings($settings), $settings->clientLimits(), $statuses);
+        return AdminSubscriptionView::build($facts, $doc ?? self::doc(), $out, EffectiveSettings::fromSettings($settings), $settings->clientLimits(), $statuses, $report ?? self::report());
+    }
+
+    /** The last report as the page reads it (Report::fromCli of the contract's report.json). */
+    private static function report(): array
+    {
+        return Report::fromCli(0, (string) file_get_contents(__DIR__ . '/fixtures/contract/report.json'), '');
     }
 
     private static function row(array $view, string $name): array
@@ -262,6 +269,70 @@ final class AdminSubscriptionViewTest extends TestCase
         self::assertContains('Panel: suspended', self::row($off, 'shop.example.test')['sources']);
     }
 
+    /** Amendment A3: the main domain suspended on its own suspends the subscription even while it is not archived. */
+    public function testASuspendedMainDomainSuspendsTheSubscriptionAlthoughItIsOff(): void
+    {
+        $facts = self::facts(['plan_item' => false]);
+        $facts['domains'][0]['suspended'] = true;
+        $view = self::view($facts, null, [self::SHOP => self::record('on')]);
+
+        self::assertSame('Off', self::row($view, 'example.test')['result'], 'the main domain is not archived');
+        self::assertSame('suspended', $view['header']['panel']);
+        self::assertSame('Frozen by: panel suspension', self::row($view, 'shop.example.test')['result'], 'the archived add-on domain is frozen by the panel');
+    }
+
+    public function testRepairIsOfferedOnlyForAnIntegrityAlarm(): void
+    {
+        $status = self::status('example.test', ['alarms' => [['id' => self::ALARM, 'kind' => 'index-behind', 'raised' => '2026-11-06T04:00:00Z', 'detail' => 'snapshots of this server that the index does not know']]]);
+        $row = self::row(self::view(null, null, [], ['example.test' => ['data' => $status, 'error' => '']]), 'example.test');
+
+        self::assertSame(['archive', 'removal-dry-run', 'rebuild-dry-run'], array_keys($row['actions']));
+        self::assertSame('index-behind', $row['archive']['alarms'][0]['kind'], 'the alarm is shown, with its acknowledgement');
+    }
+
+    /** Design 8.2: "removal in the last 24 hours", from the last report's `archives` (contract 4.4). */
+    public function testRemovalInTheLast24HoursComesFromTheLastReport(): void
+    {
+        $view = self::view(null, null, [], ['example.test' => ['data' => self::status(), 'error' => '']]);
+        self::assertSame('0', self::row($view, 'example.test')['archive']['removed_24h']);
+        self::assertSame('', $view['report_message']);
+
+        $grace = json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/cli/archive-status-grace.json'), true);
+        $facts = self::facts(['id' => '30', 'name' => 'mailonly.example.test', 'account' => ['id' => '6', 'login' => 'cust2'], 'domains' => [
+            ['id' => '30', 'guid' => '3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f', 'name' => 'mailonly.example.test', 'main' => true, 'mail' => true, 'suspended' => false],
+        ]]);
+        $mailonly = self::view($facts, SubscriptionSettings::blank('30'), [], ['mailonly.example.test' => ['data' => $grace, 'error' => '']]);
+        self::assertSame('412', self::row($mailonly, 'mailonly.example.test')['archive']['removed_24h'], 'the run of 02:00 removed 412 messages');
+
+        // Only this archive's own entry counts: another subscription's
+        // archive of the same domain name, or another archive id, is not it.
+        $other = self::report();
+        foreach ($other['archives'] as $i => $entry) {
+            if ($entry['archive'] === self::ARCHIVE) {
+                $other['archives'][$i]['subscription'] = 'other.example.test';
+            }
+        }
+        $missing = self::view(null, null, [], ['example.test' => ['data' => self::status(), 'error' => '']], [], $other);
+        self::assertSame('not in the last report', self::row($missing, 'example.test')['archive']['removed_24h']);
+
+        $none = self::view(null, null, [], ['example.test' => ['data' => self::status(), 'error' => '']], [], Report::fromCli(1, '', 'the core did not answer'));
+        self::assertSame('not known', self::row($none, 'example.test')['archive']['removed_24h']);
+        self::assertSame('The report could not be read (exit 1).', $none['report_message']);
+    }
+
+    public function testAnInvalidSwitchesFormSaysNothingWasSaved(): void
+    {
+        $view = self::view();
+        self::assertSame(
+            'Switches: the form was not valid, so nothing was saved (shop.example.test: \'maybe\' was not found in the haystack). Open the page again and choose Automatic, On or Off.',
+            AdminSubscriptionView::invalidSwitches($view['domains'], ['switch_1' => ['notInArray' => '\'maybe\' was not found in the haystack']])
+        );
+        self::assertSame(
+            'Switches: the form was not valid, so nothing was saved. Open the page again and choose Automatic, On or Off.',
+            AdminSubscriptionView::invalidSwitches($view['domains'], [])
+        );
+    }
+
     public function testAHeldArchiveIsShownWithItsDates(): void
     {
         $held = self::status('example.test', ['state' => 'held', 'held_since' => '2026-10-20T02:00:00Z', 'held_reason' => 'off', 'purge_due' => '2027-10-20T02:00:00Z']);
@@ -279,7 +350,7 @@ final class AdminSubscriptionViewTest extends TestCase
             self::MAIN => ['record' => DomainSettings::blank(self::MAIN), 'error' => ''],
             self::SHOP => ['record' => null, 'error' => '/etc/relical/domains/x.json cannot be read'],
         ];
-        $view = AdminSubscriptionView::build($facts, self::doc(), $records, EffectiveSettings::fromSettings($settings), $settings->clientLimits(), []);
+        $view = AdminSubscriptionView::build($facts, self::doc(), $records, EffectiveSettings::fromSettings($settings), $settings->clientLimits(), [], self::report());
         $r = self::row($view, 'shop.example.test');
 
         self::assertSame('/etc/relical/domains/x.json cannot be read', $r['record_error']);
@@ -521,6 +592,36 @@ final class AdminSubscriptionViewTest extends TestCase
         self::assertArrayNotHasKey('adopt', AdminSubscriptionView::JOB_LABELS);
     }
 
+    /** Design 8.2: the rebuild's comparison and the repair's dry run, in plain lines for the page that confirms the real run. */
+    public function testTheDryRunsOfRebuildAndRepairAreSummed(): void
+    {
+        $cli = __DIR__ . '/fixtures/contract/cli/';
+        $rebuild = AdminSubscriptionView::jobSummary('rebuild-dry-run', json_decode((string) file_get_contents($cli . 'archive-rebuild-dry-run.json'), true));
+        self::assertSame([
+            'The index of example.test was rebuilt beside the current one from a checkpoint and 4 later snapshots, and compared with it. Nothing was changed.',
+            'The rebuilt index agrees with the current one: 8801 messages still in the mailboxes, 39512 contents, 31422 removed.',
+        ], $rebuild['lines']);
+        self::assertSame(['Mailbox', 'Still in the mailbox (now / rebuilt)', 'Contents (now / rebuilt)', 'Removed (now / rebuilt)', 'Agrees'], $rebuild['table']['head']);
+        self::assertSame([['alice@example.test', '8801 / 8801', '39512 / 39512', '31422 / 31422', 'yes']], $rebuild['table']['rows']);
+
+        $differs = json_decode((string) file_get_contents($cli . 'archive-rebuild-dry-run.json'), true);
+        $differs['mailboxes'][0]['rebuilt']['removed'] = 31400;
+        $differs['total']['rebuilt']['removed'] = 31400;
+        $d = AdminSubscriptionView::jobSummary('rebuild-dry-run', $differs);
+        self::assertSame('The rebuilt index differs from the current one for 1 mailbox: now 8801 messages still in the mailboxes, 39512 contents, 31422 removed; rebuilt 8801, 39512, 31400.', $d['lines'][1]);
+        self::assertSame('no', $d['table']['rows'][0][4]);
+
+        $repair = AdminSubscriptionView::jobSummary('repair-dry-run', json_decode((string) file_get_contents($cli . 'archive-repair-dry-run.json'), true));
+        self::assertSame([
+            'The damaged packs of the archive of example.test hold 3 archived contents. Nothing was changed.',
+            '2 are still in the mailboxes and are archived again by the next run after the repair.',
+            '1 is no longer in any mailbox: its archived copy is the only one, and it is lost unless the repair can salvage it:',
+            'alice@example.test, INBOX.Work, received 2019-05-14T09:30:00Z, deleted from the mailbox (content 688fdb422d5c65da55cbf8950a2e2530179f03a942f2ab5e11889c007ad9a732)',
+        ], $repair['lines']);
+        self::assertSame([['alice@example.test', '2', '1']], $repair['table']['rows']);
+        self::assertSame(['Mailbox', 'Still in the mailbox', 'Lost'], $repair['table']['head']);
+    }
+
     public function testAJobsResultIsSummed(): void
     {
         $cli = __DIR__ . '/fixtures/contract/cli/';
@@ -533,7 +634,7 @@ final class AdminSubscriptionViewTest extends TestCase
         $stopped = AdminSubscriptionView::jobSummary('archive', json_decode((string) file_get_contents($cli . 'archive-stopped.json'), true));
         self::assertSame('Removal: stopped after 412 messages (the inventory could not be reloaded between folders (the panel did not answer)).', $stopped['lines'][1]);
 
-        $other = AdminSubscriptionView::jobSummary('rebuild-dry-run', ['archive' => self::ARCHIVE, 'note' => '<b>x</b>']);
+        $other = AdminSubscriptionView::jobSummary('ack', ['archive' => self::ARCHIVE, 'note' => '<b>x</b>']);
         self::assertSame([], $other['lines']);
         self::assertStringContainsString('"archive": "' . self::ARCHIVE . '"', $other['json']);
         self::assertSame(['lines' => [], 'table' => null, 'json' => ''], AdminSubscriptionView::jobSummary('archive', null));

@@ -20,7 +20,8 @@ use InvalidArgumentException;
  *   when the domain's record was written under another account.
  * - The settings table: each setting in force with its source, why a
  *   client's choice is not in force, the administrator's lock and override.
- * - The archive facts per domain, from `archive-status` (index only).
+ * - The archive facts per domain, from `archive-status` (index only), and
+ *   the removal of the last 24 hours from the last report (contract 4.4).
  * - The actions offered per domain, each a long job (ArchiveJob). The
  *   clean-up, the archives page and archive restores have their own pages.
  */
@@ -73,9 +74,10 @@ final class AdminSubscriptionView
      *        (DomainSettings::decode() or blank()), or null with the reason it could not be read
      * @param array{client_may: list<string>, client_intervals: list<int>, client_min_age_days: int, backup_last_max: int} $limits
      * @param array<string, array{data: ?array<mixed>, error: string}> $statuses by domain name: archive-status's answer, or the error
+     * @param array{available: bool, message: string, archives: list<array<string, mixed>>} $report the last report (Report::fromCli())
      * @return array<string, mixed>
      */
-    public static function build(array $facts, array $doc, array $records, EffectiveSettings $effective, array $limits, array $statuses): array
+    public static function build(array $facts, array $doc, array $records, EffectiveSettings $effective, array $limits, array $statuses, array $report): array
     {
         $locks = $doc['admin']['locks'];
         $mailDomains = array_values(array_filter($facts['domains'], static fn (array $d): bool => $d['mail'] === true));
@@ -98,7 +100,7 @@ final class AdminSubscriptionView
 
         $rows = [];
         foreach ($mailDomains as $index => $domain) {
-            $rows[] = self::domainRow($index, $facts, $domain, $doc, $records[$domain['guid']] ?? ['record' => null, 'error' => 'not read'], $effective, $suspended, $statuses[$domain['name']] ?? null, $settings);
+            $rows[] = self::domainRow($index, $facts, $domain, $doc, $records[$domain['guid']] ?? ['record' => null, 'error' => 'not read'], $effective, $suspended, $statuses[$domain['name']] ?? null, $settings, $report);
         }
 
         $graceCancel = false;
@@ -122,6 +124,7 @@ final class AdminSubscriptionView
             'locks' => $locks,
             'grace_cancel' => $graceCancel,
             'notes' => array_values(array_map('strval', $facts['notes'] ?? [])),
+            'report_message' => $report['available'] ? '' : $report['message'],
         ];
     }
 
@@ -137,9 +140,10 @@ final class AdminSubscriptionView
      * @param array{record: ?array<string, mixed>, error: string} $read
      * @param ?array{data: ?array<mixed>, error: string}           $status
      * @param array<string, mixed>                                 $settings EffectiveSettings::subscription()
+     * @param array<string, mixed>                                 $report   Report::fromCli()
      * @return array<string, mixed>
      */
-    private static function domainRow(int $index, array $facts, array $domain, array $doc, array $read, EffectiveSettings $effective, bool $suspended, ?array $status, array $settings): array
+    private static function domainRow(int $index, array $facts, array $domain, array $doc, array $read, EffectiveSettings $effective, bool $suspended, ?array $status, array $settings, array $report): array
     {
         $row = [
             'index' => $index,
@@ -202,6 +206,7 @@ final class AdminSubscriptionView
         $row['result'] = self::resultText($resolved);
         if ($status !== null && is_array($status['data'])) {
             $row['archive'] = self::archiveFacts($status['data'], $settings);
+            $row['archive']['removed_24h'] = self::removed24h($report, $facts['name'], $row['archive']['id']);
             if ($row['archive']['state'] === 'held') {
                 $row['result'] .= sprintf('; archive held since %s (purge due %s)', $row['archive']['held_since'], $row['archive']['purge_due']);
             }
@@ -436,6 +441,26 @@ final class AdminSubscriptionView
         ];
     }
 
+    /**
+     * The messages removed from the mailboxes in the last 24 hours, from
+     * the report's entry for this very archive of this subscription.
+     *
+     * @param array<string, mixed> $report Report::fromCli()
+     */
+    private static function removed24h(array $report, string $subscription, string $archive): string
+    {
+        if (!$report['available']) {
+            return 'not known';
+        }
+        foreach ($report['archives'] as $entry) {
+            if ($archive !== '' && $entry['archive'] === $archive && $entry['subscription'] === $subscription) {
+                return $entry['removed_24h'] === null ? 'not known' : (string) $entry['removed_24h'];
+            }
+        }
+
+        return 'not in the last report';
+    }
+
     // ----- the settings table -----
 
     /**
@@ -481,8 +506,10 @@ final class AdminSubscriptionView
 
     /**
      * What a finished job's status page says about the core's answer:
-     * plain lines for an archive run, a table for the removal dry run, and
-     * the answer itself (pretty JSON) for every kind, for the details.
+     * plain lines for an archive run, a table for the removal dry run, the
+     * comparison of the index rebuild's dry run and the repair's dry run
+     * (both shown again on the page that confirms the real run), and the
+     * answer itself (pretty JSON) for every kind, for the details.
      *
      * @param ?array<mixed> $result the core's answer (ArchiveJob::view()['result'])
      * @return array{lines: list<string>, table: ?array{head: list<string>, rows: list<list<string>>}, json: string}
@@ -509,6 +536,12 @@ final class AdminSubscriptionView
             $out['table'] = ['head' => ['Mailbox', 'Would be removed', 'Size', 'Flagged, kept', 'Not yet confirmed, kept', 'Exempt folders'], 'rows' => $rows];
 
             return $out;
+        }
+        if ($kind === 'rebuild-dry-run') {
+            return self::rebuildSummary($result) + $out;
+        }
+        if ($kind === 'repair-dry-run') {
+            return self::repairSummary($result) + $out;
         }
         if ($kind === 'archive' && array_is_list($result)) {
             foreach ($result as $r) {
@@ -539,6 +572,137 @@ final class AdminSubscriptionView
         }
 
         return $out;
+    }
+
+    /**
+     * `archive-rebuild --dry-run` (contract 4.3): the counts of the
+     * current index beside the rebuilt one, per mailbox and in total.
+     *
+     * @param array<mixed> $result
+     * @return array{lines: list<string>, table: array{head: list<string>, rows: list<list<string>>}}
+     */
+    private static function rebuildSummary(array $result): array
+    {
+        $text = static fn (mixed $v): string => is_scalar($v) ? (string) $v : '';
+        $keys = ['live_messages', 'contents', 'removed'];
+        $counts = static function (mixed $side) use ($keys): array {
+            $out = [];
+            foreach ($keys as $key) {
+                $out[$key] = is_array($side) && is_int($side[$key] ?? null) ? $side[$key] : 0;
+            }
+
+            return $out;
+        };
+        $lines = [sprintf(
+            'The index of %s was rebuilt beside the current one from a checkpoint and %d later snapshots, and compared with it. Nothing was changed.',
+            $text($result['domain'] ?? ''),
+            is_int($result['later_snapshots'] ?? null) ? $result['later_snapshots'] : 0
+        )];
+        $rows = [];
+        $differ = 0;
+        foreach (is_array($result['mailboxes'] ?? null) ? $result['mailboxes'] : [] as $m) {
+            if (!is_array($m)) {
+                continue;
+            }
+            $now = $counts($m['current'] ?? null);
+            $rebuilt = $counts($m['rebuilt'] ?? null);
+            $same = $now === $rebuilt;
+            $differ += $same ? 0 : 1;
+            $rows[] = [$text($m['login'] ?? ''), $now['live_messages'] . ' / ' . $rebuilt['live_messages'], $now['contents'] . ' / ' . $rebuilt['contents'], $now['removed'] . ' / ' . $rebuilt['removed'], $same ? 'yes' : 'no'];
+        }
+        $total = is_array($result['total'] ?? null) ? $result['total'] : [];
+        $now = $counts($total['current'] ?? null);
+        $rebuilt = $counts($total['rebuilt'] ?? null);
+        $lines[] = $differ === 0 && $now === $rebuilt
+            ? sprintf('The rebuilt index agrees with the current one: %d messages still in the mailboxes, %d contents, %d removed.', $now['live_messages'], $now['contents'], $now['removed'])
+            : sprintf(
+                'The rebuilt index differs from the current one for %d %s: now %d messages still in the mailboxes, %d contents, %d removed; rebuilt %d, %d, %d.',
+                $differ,
+                $differ === 1 ? 'mailbox' : 'mailboxes',
+                $now['live_messages'],
+                $now['contents'],
+                $now['removed'],
+                $rebuilt['live_messages'],
+                $rebuilt['contents'],
+                $rebuilt['removed']
+            );
+
+        return ['lines' => $lines, 'table' => ['head' => ['Mailbox', 'Still in the mailbox (now / rebuilt)', 'Contents (now / rebuilt)', 'Removed (now / rebuilt)', 'Agrees'], 'rows' => $rows]];
+    }
+
+    /**
+     * `archive-repair --dry-run` (contract 4.3): the affected contents
+     * still in the mailboxes (archived again) and, named, those that are
+     * not (lost unless the repair salvages them).
+     *
+     * @param array<mixed> $result
+     * @return array{lines: list<string>, table: array{head: list<string>, rows: list<list<string>>}}
+     */
+    private static function repairSummary(array $result): array
+    {
+        $text = static fn (mixed $v): string => is_scalar($v) ? (string) $v : '';
+        $int = static fn (mixed $v): int => is_int($v) ? $v : 0;
+        $causes = ['removed' => 'removed by archiving', 'deleted' => 'deleted from the mailbox'];
+        $rows = [];
+        $named = [];
+        foreach (is_array($result['mailboxes'] ?? null) ? $result['mailboxes'] : [] as $m) {
+            if (!is_array($m)) {
+                continue;
+            }
+            $lost = is_array($m['lost'] ?? null) ? array_values(array_filter($m['lost'], 'is_array')) : [];
+            $rows[] = [$text($m['login'] ?? ''), (string) $int($m['live'] ?? null), (string) count($lost)];
+            foreach ($lost as $l) {
+                $named[] = sprintf(
+                    '%s, %s, received %s, %s (content %s)',
+                    $text($m['login'] ?? ''),
+                    $text($l['folder'] ?? ''),
+                    $text($l['received'] ?? ''),
+                    $causes[$text($l['cause'] ?? '')] ?? 'no longer in the mailbox',
+                    $text($l['sha'] ?? '')
+                );
+            }
+        }
+        $total = is_array($result['total'] ?? null) ? $result['total'] : [];
+        $live = $int($total['live'] ?? null);
+        $lostCount = $int($total['lost'] ?? null);
+        $lines = [sprintf('The damaged packs of the archive of %s hold %d archived contents. Nothing was changed.', $text($result['domain'] ?? ''), $int($result['contents'] ?? null))];
+        $lines[] = sprintf('%d %s still in the mailboxes and %s archived again by the next run after the repair.', $live, $live === 1 ? 'is' : 'are', $live === 1 ? 'is' : 'are');
+        if ($lostCount > 0 || $named !== []) {
+            $lines[] = $lostCount === 1
+                ? '1 is no longer in any mailbox: its archived copy is the only one, and it is lost unless the repair can salvage it:'
+                : sprintf('%d are no longer in any mailbox: their archived copies are the only ones, and they are lost unless the repair can salvage them:', $lostCount);
+            array_push($lines, ...$named);
+        } else {
+            $lines[] = 'None is missing from the mailboxes, so no message is lost.';
+        }
+
+        return ['lines' => $lines, 'table' => ['head' => ['Mailbox', 'Still in the mailbox', 'Lost'], 'rows' => $rows]];
+    }
+
+    /**
+     * The message for a switches form that pm_Form_Simple refused: nothing
+     * was saved, and which domain's field was wrong.
+     *
+     * @param list<array<string, mixed>>               $rows     build()['domains']
+     * @param array<string, array<string, string>|mixed> $messages pm_Form_Simple::getMessages()
+     */
+    public static function invalidSwitches(array $rows, array $messages): string
+    {
+        $names = [];
+        foreach ($rows as $row) {
+            $names['switch_' . $row['index']] = $row['name'];
+        }
+        $parts = [];
+        foreach ($messages as $field => $errors) {
+            $texts = array_values(array_filter(is_array($errors) ? array_map(static fn ($e): string => is_scalar($e) ? (string) $e : '', $errors) : [], 'strlen'));
+            $parts[] = sprintf('%s: %s', $names[(string) $field] ?? (string) $field, $texts === [] ? 'not valid' : implode('; ', $texts));
+        }
+
+        return sprintf(
+            'Switches: the form was not valid, so nothing was saved%s. Open the page again and choose %s.',
+            $parts === [] ? '' : ' (' . implode(', ', $parts) . ')',
+            implode(', ', array_slice(self::SWITCHES, 0, -1)) . ' or ' . self::SWITCHES['off']
+        );
     }
 
     // ----- what the POSTs send -----

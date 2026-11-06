@@ -129,6 +129,27 @@ final class AdminSubscriptionPanelTest extends TestCase
         self::assertSame([], $suspended['notes'], 'no add-on domain is not a problem');
     }
 
+    /** The parent-id answer may hold a site of another subscription; it is never listed with this one's switches. */
+    public function testADomainOfAnotherSubscriptionIsNotListed(): void
+    {
+        $requests = [];
+        $foreign = str_replace(
+            ['<id>2</id>', '<webspace-id>1</webspace-id>', self::SUB_GUID, 'sub.example.test'],
+            ['<id>5</id>', '<webspace-id>4</webspace-id>', 'c0ffee00-1234-4abc-8def-0123456789ab', 'other.example.test'],
+            self::results('site-get-subdomain')
+        );
+        $facts = (new AdminSubscriptionPanel(self::sdk(), self::rpc($requests, [
+            'webspace' => self::results('webspace-get-domain-on'),
+            'site-id' => self::results('site-get-main-domain-on'),
+            'site-parent' => self::results('site-get-subdomain') . $foreign,
+            'mail' => self::mail([1 => true, 2 => true]),
+        ])))->read('1');
+
+        self::assertSame(['example.test', 'sub.example.test'], array_column($facts['domains'], 'name'));
+        self::assertSame([], $facts['notes']);
+        self::assertStringNotContainsString('<site-id>5</site-id>', $requests[3], 'its mail service is not even asked');
+    }
+
     public function testADomainWithoutAValidGUIDIsLeftOutAndNoted(): void
     {
         $requests = [];

@@ -67,6 +67,7 @@ $job = fn (array $query): string => $this->jobUrl . '?' . http_build_query(['id'
 <?php echo $this->settingsForm; ?>
 
 <h3 class="relical-section">Archives</h3>
+<?php if ($p['report_message'] !== ''): ?><p class="relical-muted"><?php echo $e($p['report_message']); ?></p><?php endif; ?>
 <?php foreach ($p['domains'] as $row): ?>
 <h4><?php echo $e($row['name']); ?></h4>
 <?php $a = $row['archive']; ?>
@@ -91,6 +92,7 @@ $job = fn (array $query): string => $this->jobUrl . '?' . http_build_query(['id'
         <tr><td>Oldest / newest message</td><td><?php echo $e($a['oldest']); ?> / <?php echo $e($a['newest']); ?></td></tr>
         <tr><td>Last run / next due</td><td><?php echo $e($a['last_run']); ?> / <?php echo $e($a['next_due']); ?></td></tr>
         <tr><td>Confirmed</td><td><?php echo $e($a['confirmed']); ?></td></tr>
+        <tr><td>Removed from the mailboxes in the last 24 hours</td><td><?php echo $e($a['removed_24h']); ?></td></tr>
     </tbody>
 </table>
 <?php if ($a['mailboxes'] !== []): ?>

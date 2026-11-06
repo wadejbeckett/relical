@@ -8,6 +8,7 @@ use Noiz\Relical\AdminSubscriptionView;
 use Noiz\Relical\ArchiveJob;
 use Noiz\Relical\DomainSettings;
 use Noiz\Relical\EffectiveSettings;
+use Noiz\Relical\Report;
 use Noiz\Relical\Settings;
 use Noiz\Relical\SubscriptionSettings;
 use PHPUnit\Framework\TestCase;
@@ -64,7 +65,8 @@ final class SubscriptionPageTest extends TestCase
             [self::GUID => ['record' => DomainSettings::blank(self::GUID), 'error' => '']],
             EffectiveSettings::fromSettings($settings),
             $settings->clientLimits(),
-            [$name => ['data' => $status, 'error' => '']]
+            [$name => ['data' => $status, 'error' => '']],
+            Report::fromCli(0, (string) file_get_contents(__DIR__ . '/fixtures/contract/report.json'), '')
         );
     }
 
@@ -101,6 +103,7 @@ final class SubscriptionPageTest extends TestCase
             self::assertStringContainsString('href="/modules/relical/index.php/index/job?id=17&amp;domain=example.test&amp;kind=' . $kind . '">' . $label . '</a>', $html);
         }
         self::assertStringContainsString('<td>alice@example.test</td><td>yes</td><td>40211</td>', $html);
+        self::assertStringContainsString('<tr><td>Removed from the mailboxes in the last 24 hours</td><td>0</td></tr>', $html);
         self::assertStringNotContainsString('Cancel (set the mode back to copy)', $html);
         self::assertStringNotContainsString('<form method', $html, 'the page has no form of its own: every change goes through pm_Form_Simple');
     }
@@ -148,6 +151,45 @@ final class SubscriptionPageTest extends TestCase
 
         $failed = self::render('index/job-status.phtml', array_replace($base, ['next' => '']) + ['status' => ['state' => 'failed', 'kind' => 'archive', 'domain' => '', 'result' => null, 'error' => 'the destination <did not> answer', 'refresh' => false]]);
         self::assertStringContainsString('The job did not complete.</strong> the destination &lt;did not&gt; answer', $failed);
+    }
+
+    /** Design 8.2: "dry run, then confirm": the page that confirms a real rebuild or repair shows its dry run. */
+    public function testTheConfirmationOfARebuildOrRepairShowsItsDryRun(): void
+    {
+        $cli = __DIR__ . '/fixtures/contract/cli/';
+        $row = ['name' => 'example.test'];
+        foreach (['rebuild' => ['archive-rebuild-dry-run.json', 'The rebuilt index agrees with the current one'], 'repair' => ['archive-repair-dry-run.json', 'INBOX.Work, received 2019-05-14T09:30:00Z']] as $kind => [$fixture, $line]) {
+            $html = self::render('index/job.phtml', [
+                'kind' => $kind, 'row' => $row, 'alarm' => '', 'form' => '<form id="confirm"></form>',
+                'dryRunSummary' => AdminSubscriptionView::jobSummary(AdminSubscriptionView::AFTER_DRY_RUN[$kind], json_decode((string) file_get_contents($cli . $fixture), true)),
+            ]);
+            self::assertStringContainsString($line, $html, $kind);
+            self::assertStringContainsString('<td>alice@example.test</td>', $html, $kind);
+            self::assertLessThan(strpos($html, '<form id="confirm">'), strpos($html, $line), $kind . ': the dry run is shown above the button');
+        }
+
+        $archive = self::render('index/job.phtml', ['kind' => 'archive', 'row' => $row, 'alarm' => '', 'form' => '<form id="confirm"></form>', 'dryRunSummary' => null]);
+        self::assertStringContainsString('<form id="confirm"></form>', $archive);
+        self::assertStringNotContainsString('relical-table', $archive);
+
+        $job = self::methods()['jobAction'];
+        self::assertStringContainsString("\$this->view->dryRunSummary = isset(AdminSubscriptionView::AFTER_DRY_RUN[\$kind]) && \$dryRun !== null", $job);
+        self::assertStringContainsString("AdminSubscriptionView::jobSummary(AdminSubscriptionView::AFTER_DRY_RUN[\$kind], is_array(\$dryRun['result'] ?? null) ? \$dryRun['result'] : null)", $job);
+    }
+
+    /** A switches form that fails pm_Form_Simple's validation is answered with a message, never silently. */
+    public function testAnInvalidSwitchesFormIsReported(): void
+    {
+        $body = self::methods()['subscriptionAction'];
+        self::assertMatchesRegularExpression('/if \(\$switches !== null && \$switches->isValid\(\$post\)\) \{\s*\$this->saveSwitchesPost\(\$page, \$post\);\s*\} else \{\s*\$this->_status->addMessage\(\'error\', AdminSubscriptionView::invalidSwitches\(\$page\[\'view\'\]\[\'domains\'\], \$switches\?->getMessages\(\) \?\? \[\]\)\);/', $body);
+    }
+
+    /** The removal of the last 24 hours comes from the last report, read for the page. */
+    public function testThePageReadsTheLastReport(): void
+    {
+        $body = self::methods()['subscriptionPage'];
+        self::assertStringContainsString("RootScripts::run('cli.php', ['report'], self::SCRIPT_TIMEOUT)", $body);
+        self::assertStringContainsString("Report::fromCli(\$call['code'], \$call['stdout'], \$call['stderr'])", $body);
     }
 
     // ----- the controller -----

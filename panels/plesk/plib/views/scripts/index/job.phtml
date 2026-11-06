@@ -13,5 +13,18 @@ $what = [
 ][$this->kind];
 ?>
 <p><?php echo $e(sprintf($what, $row['name'], $this->alarm)); ?></p>
+<?php $dry = $this->dryRunSummary ?? null; ?>
+<?php if ($dry !== null): ?>
+<p><strong>The dry run</strong></p>
+<?php foreach ($dry['lines'] as $line): ?><p><?php echo $e($line); ?></p><?php endforeach; ?>
+<?php if ($dry['table'] !== null && $dry['table']['rows'] !== []): ?>
+<table class="relical-table">
+    <thead><tr><?php foreach ($dry['table']['head'] as $head): ?><th><?php echo $e($head); ?></th><?php endforeach; ?></tr></thead>
+    <tbody>
+    <?php foreach ($dry['table']['rows'] as $cells): ?><tr><?php foreach ($cells as $cell): ?><td><?php echo $e($cell); ?></td><?php endforeach; ?></tr><?php endforeach; ?>
+    </tbody>
+</table>
+<?php endif; ?>
+<?php endif; ?>
 <p class="relical-muted">It runs in the background; the next page shows how it is getting on, and you can leave it at any time.</p>
 <?php echo $this->form; ?>

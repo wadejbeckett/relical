@@ -361,6 +361,8 @@ class IndexController extends pm_Controller_Action
             if (($post[self::FORM_FIELD] ?? '') === self::SWITCHES_FORM) {
                 if ($switches !== null && $switches->isValid($post)) {
                     $this->saveSwitchesPost($page, $post);
+                } else {
+                    $this->_status->addMessage('error', AdminSubscriptionView::invalidSwitches($page['view']['domains'], $switches?->getMessages() ?? []));
                 }
                 $this->_helper->json(['redirect' => $this->subscriptionUrl($id)]);
                 return;
@@ -467,7 +469,9 @@ class IndexController extends pm_Controller_Action
         $this->view->kind = $kind;
         $this->view->row = $row;
         $this->view->alarm = $alarm;
-        $this->view->dryRun = $dryRun;
+        $this->view->dryRunSummary = isset(AdminSubscriptionView::AFTER_DRY_RUN[$kind]) && $dryRun !== null
+            ? AdminSubscriptionView::jobSummary(AdminSubscriptionView::AFTER_DRY_RUN[$kind], is_array($dryRun['result'] ?? null) ? $dryRun['result'] : null)
+            : null;
         $this->view->form = $form;
         $this->view->backUrl = $this->subscriptionUrl($id);
     }
@@ -961,8 +965,9 @@ class IndexController extends pm_Controller_Action
     /**
      * Everything the page shows, read now: Plesk's facts, the settings
      * file, each mail domain's record, and (when $archives) each mail
-     * domain's archive status, or only $onlyDomain's. Null after an error
-     * message and a redirect to the main page.
+     * domain's archive status, or only $onlyDomain's, with the last
+     * report for the whole page. Null after an error message and a
+     * redirect to the main page.
      *
      * @return ?array{facts: array<string, mixed>, doc: array<string, mixed>, view: array<string, mixed>, settings: Settings}
      */
@@ -994,8 +999,15 @@ class IndexController extends pm_Controller_Action
                     : ['data' => null, 'error' => RootScripts::error($result)];
             }
         }
+        // The removal of the last 24 hours is in the last report only
+        // (contract 4.4); only the whole page shows it.
+        $report = ['available' => false, 'message' => '', 'archives' => []];
+        if ($archives && $onlyDomain === null) {
+            $call = RootScripts::run('cli.php', ['report'], self::SCRIPT_TIMEOUT);
+            $report = Report::fromCli($call['code'], $call['stdout'], $call['stderr']);
+        }
         $settings = Settings::fromPlesk();
-        $view = AdminSubscriptionView::build($facts, $doc, $records, EffectiveSettings::fromSettings($settings), $settings->clientLimits(), $statuses);
+        $view = AdminSubscriptionView::build($facts, $doc, $records, EffectiveSettings::fromSettings($settings), $settings->clientLimits(), $statuses, $report);
 
         return ['facts' => $facts, 'doc' => $doc, 'view' => $view, 'settings' => $settings];
     }
