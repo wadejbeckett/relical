@@ -92,9 +92,12 @@ final class Status
      * backup units only. Archive results (`archive:<domain>`) and the
      * escrow upload (`escrow`) go into `archive`, the Archive column: see
      * archiveColumn(). A subscription the report lists archives for has a
-     * row even when nothing of it was backed up.
+     * row even when nothing of it was backed up; `can_back_up` is set only
+     * on a subscription's row with backup results, so a row made from
+     * archives alone (an archive held after its subscription was deleted,
+     * a subscription with nothing to back up) offers no backup.
      *
-     * @return list<array{subscription: string, units: list<array{unit: string, ok: bool, time: string}>, last_success: string, last_error: string, stored_bytes: ?int, needs_adopt: bool, archive: array{domains: int, states: list<array{label: string, count: int, bad: bool}>, errors: list<string>, warnings: list<string>, escrow: ?array{ok: bool, time: string, error: string}}}>
+     * @return list<array{subscription: string, units: list<array{unit: string, ok: bool, time: string}>, last_success: string, last_error: string, stored_bytes: ?int, needs_adopt: bool, can_back_up: bool, archive: array{domains: int, states: list<array{label: string, count: int, bad: bool}>, errors: list<string>, warnings: list<string>, escrow: ?array{ok: bool, time: string, error: string}}}>
      */
     public static function rows(array $state, ?DateTimeZone $zone = null, array $archives = []): array
     {
@@ -146,6 +149,7 @@ final class Status
                 'last_error' => implode('; ', array_column($errors, 1)),
                 'stored_bytes' => $stored,
                 'needs_adopt' => $needsAdopt && $subscription !== Paths::SERVER_REPO,
+                'can_back_up' => $keys !== [] && $subscription !== Paths::SERVER_REPO,
                 'archive' => self::archiveColumn(
                     $results,
                     array_values(array_filter($archives, static fn (array $a): bool => $a['subscription'] === $subscription)),

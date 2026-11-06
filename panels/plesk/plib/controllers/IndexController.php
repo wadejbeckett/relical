@@ -491,9 +491,10 @@ class IndexController extends pm_Controller_Action
         }
         foreach ($rows as &$row) {
             $row['stored'] = Status::bytes($row['stored_bytes']);
-            $row['backup_url'] = $row['subscription'] === Paths::SERVER_REPO
-                ? ''
-                : pm_Context::getActionUrl('index', 'backup') . '?subscription=' . rawurlencode($row['subscription']);
+            // Not for `_server`, nor for a row the report's archives alone made.
+            $row['backup_url'] = $row['can_back_up']
+                ? pm_Context::getActionUrl('index', 'backup') . '?subscription=' . rawurlencode($row['subscription'])
+                : '';
             $row['adopt_url'] = $row['needs_adopt']
                 ? pm_Context::getActionUrl('index', 'adopt') . '?subscription=' . rawurlencode($row['subscription'])
                 : '';

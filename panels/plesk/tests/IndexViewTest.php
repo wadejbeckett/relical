@@ -101,6 +101,47 @@ final class IndexViewTest extends TestCase
         self::assertStringContainsString('twin.example.test: archives a0c1d2e3f4a5b6c7d and a0c2d3e4f5a6b7c8e carry the same binding; nothing is archived until an administrator resolves it', $html);
     }
 
+    public function testAHeldArchivesWarningIsInItsArchiveCell(): void
+    {
+        $report = self::contractReport();
+        $html = self::render($report, Status::rows([], new DateTimeZone('UTC'), $report['archives']));
+
+        self::assertMatchesRegularExpression(
+            '#<td>old\.example\.test</td>(?:(?!</tr>).)*<span class="relical-muted">old\.example\.test: held since 2025-10-20T02:00:00Z \(off\); purge due since 2026-10-20T02:00:00Z</span>#s',
+            $html,
+        );
+    }
+
+    public function testAFailedKeyEscrowIsShownWithItsErrorAndTime(): void
+    {
+        $state = Status::parse((string) json_encode([
+            '_server' => ['escrow' => ['escrow' => ['ok' => false, 'time' => '2026-11-06T05:30:00Z', 'error' => 'upload refused']]],
+        ]));
+        $html = self::render(self::contractReport(), Status::rows($state, new DateTimeZone('UTC')));
+
+        self::assertMatchesRegularExpression(
+            '#<td>Plesk configuration</td>(?:(?!</tr>).)*<span class="relical-error">key escrow failed: upload refused \(2026-11-06 05:30\)</span>#s',
+            $html,
+        );
+        self::assertStringNotContainsString('key escrow OK', $html);
+    }
+
+    public function testUnreadableArchiveEntriesAreCounted(): void
+    {
+        $report = Report::fromCli(0, (string) json_encode(['archives' => [
+            ['domain' => 'a.test', 'subscription' => 'a.test', 'state' => 'active', 'ok' => true],
+            ['domain' => 'b.test', 'state' => 'active', 'ok' => true],
+            ['domain' => 'c.test', 'subscription' => 'c.test', 'state' => 'active', 'ok' => 'yes'],
+        ]]), '');
+
+        self::assertStringContainsString('2 archive entries of the report could not be read.', self::render($report, []));
+
+        $one = Report::fromCli(0, (string) json_encode(['archives' => [['domain' => 'b.test', 'state' => 'active', 'ok' => true]]]), '');
+        self::assertStringContainsString('1 archive entry of the report could not be read.', self::render($one, []));
+
+        self::assertStringNotContainsString('could not be read', self::render(self::contractReport(), []));
+    }
+
     public function testUnknownReportPartsAreNamed(): void
     {
         $report = Report::fromCli(0, (string) json_encode(['rows' => [], 'quarantine' => []]), '');

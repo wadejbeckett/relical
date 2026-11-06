@@ -302,6 +302,62 @@ JSON;
         self::assertSame(1, $row['archive']['domains']);
     }
 
+    /** One report entry, with every key the contract gives it. */
+    private static function entry(string $domain, string $subscription, string $state, string $warning = ''): array
+    {
+        return [
+            'domain' => $domain, 'subscription' => $subscription, 'archive' => 'a0000000000000001', 'state' => $state, 'ok' => true,
+            'last_run' => null, 'last_success' => null, 'messages' => null, 'stored_bytes' => null, 'behind_bytes' => 0, 'removed_24h' => null,
+            'warning' => $warning, 'error' => '',
+        ];
+    }
+
+    public function testADomainWithOnlyAHeldArchiveIsNotArchived(): void
+    {
+        $rows = self::bySubscription(Status::rows([], new DateTimeZone('UTC'), [
+            self::entry('gone.example.test', 'gone.example.test', 'held', 'held since 2026-10-01T02:00:00Z (off)'),
+            self::entry('a.example.test', 'two.example.test', 'active'),
+            self::entry('b.example.test', 'two.example.test', 'held'),
+        ]));
+
+        $gone = $rows['gone.example.test']['archive'];
+        self::assertSame(0, $gone['domains'], 'a held archive is no longer an archived domain');
+        self::assertSame([['label' => 'Held', 'count' => 1, 'bad' => false]], $gone['states']);
+        self::assertSame(['gone.example.test: held since 2026-10-01T02:00:00Z (off)'], $gone['warnings']);
+
+        $two = $rows['two.example.test']['archive'];
+        self::assertSame(1, $two['domains'], 'the held domain does not count next to the active one');
+        self::assertSame([
+            ['label' => 'Active', 'count' => 1, 'bad' => false],
+            ['label' => 'Held', 'count' => 1, 'bad' => false],
+        ], $two['states']);
+    }
+
+    public function testTheNewestEscrowResultIsShown(): void
+    {
+        $state = Status::parse((string) json_encode([
+            '_server' => ['escrow' => [
+                'retry' => ['ok' => false, 'time' => '2026-11-05T05:30:00Z', 'error' => 'upload refused'],
+                'escrow' => ['ok' => true, 'time' => '2026-11-06T05:30:00Z'],
+                'manual' => ['ok' => false, 'time' => '2026-11-04T05:30:00Z', 'error' => 'destination unreachable'],
+            ]],
+        ]));
+        $row = Status::rows($state, new DateTimeZone('UTC'))[0];
+
+        self::assertSame(['ok' => true, 'time' => '2026-11-06 05:30', 'error' => ''], $row['archive']['escrow']);
+    }
+
+    public function testOnlyARowWithBackupResultsOffersABackup(): void
+    {
+        $rows = self::bySubscription(Status::rows(self::archiveState(), new DateTimeZone('UTC'), self::contractArchives()));
+
+        self::assertTrue($rows['example.test']['can_back_up']);
+        self::assertFalse($rows['mailonly.example.test']['can_back_up'], 'its state holds archive results only');
+        self::assertFalse($rows['twin.example.test']['can_back_up'], 'it is named only in the report\'s archives');
+        self::assertFalse($rows['old.example.test']['can_back_up'], 'it is named only in the report\'s archives');
+        self::assertFalse($rows['_server']['can_back_up'], 'the server backup runs with the whole run');
+    }
+
     public function testASubscriptionWithoutArchivesHasAnEmptyColumn(): void
     {
         $row = Status::rows(Status::parse(self::SAMPLE), new DateTimeZone('UTC'))[1];
