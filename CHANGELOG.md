@@ -6,7 +6,7 @@ All notable changes to Relical. Versions follow [Semantic Versioning](https://se
 
 ### Fixed
 
-- The panel's configuration backup (`panel-config`) gets 3 hours instead of 30 minutes. Plesk's configuration backup works through every subscription in turn, and on a server with several hundred subscriptions it ran for close to half an hour, so a slower night would have ended it at the limit and failed the unit. The limit is only there to end a command that hangs.
+- The panel's configuration backup (`panel-config`) gets 3 hours instead of 30 minutes. Plesk's configuration backup works through every subscription in turn, and on a server with several hundred subscriptions it can run for close to half an hour, so a slower night would have ended it at the limit and failed the unit. The limit is only there to end a command that hangs; a command that does hang now delays retention, and the weekly check waiting for the run to end, by up to 3 hours instead of 30 minutes.
 
 ## 0.2.1 (unreleased)
 
