@@ -7,6 +7,7 @@ declare(strict_types=1);
 namespace WHMCS\Module\Server\Relical\Binding;
 
 use WHMCS\Module\Server\Relical\Api\ControlClient;
+use WHMCS\Module\Server\Relical\Api\Result\ArchiveStatus;
 use WHMCS\Module\Server\Relical\Api\Result\Usage;
 use WHMCS\Module\Server\Relical\Api\Target;
 use WHMCS\Module\Server\Relical\Support\ServiceProperties;
@@ -20,7 +21,10 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * GUID resumes that archive (contract 7b.2), so before it is sent the
  * domain is read with archive-get, and the usage document's held_archives[]
  * is consulted when the caller has one: an archive held for the domain's
- * GUID keeps the guard closed unless mod_relical_recoveries holds a paid
+ * GUID, or one another addon ended that the core holds only at its next
+ * run (the API flag ended while the core still records the archive active
+ * or frozen, which archive-enable resumes all the same), keeps the guard
+ * closed unless mod_relical_recoveries holds a paid
  * recovery for that archive, raised for this addon's client and for no
  * other addon (or for one abandoned before its create: deleted, Cancelled,
  * Fraud, Terminated, Completed, or its choice released), and not used by
@@ -199,8 +203,33 @@ final class HeldGuard
                 $holds[$held->archiveId] ??= $held->heldSince;
             }
         }
+        if (self::endedNotYetHeld($status, $answer->binding)) {
+            // Ended by another addon, and held only at the core's next run:
+            // archive-enable would resume it now just as it would once held.
+            // The time the core last recorded its state stands in for the
+            // hold's start, so only a recovery taken after it counts.
+            $holds[(string) $status->archiveId] ??= $status->coreStateAt;
+        }
 
         return [$answer->binding, $holds];
+    }
+
+    /**
+     * Whether the domain's archive was ended through the API and the core
+     * has not held it yet (the API flag is ended while the core still
+     * records the archive active or frozen), for a binding that is only
+     * chosen: a new create of the GUID, so another addon (or this one,
+     * before it was ended and chosen again) ended the archive. A binding
+     * still bound is the addon that sent the end itself (an end whose
+     * answer was lost, then the addon set Active again), which may switch
+     * its own archive back on.
+     */
+    private static function endedNotYetHeld(ArchiveStatus $status, BindingRow $binding): bool
+    {
+        return $binding->state === BindingRow::CHOSEN
+            && $status->sources->api === 'ended'
+            && $status->archiveId !== null && $status->archiveId !== ''
+            && in_array($status->coreState, ['active', 'frozen'], true);
     }
 
     /**
