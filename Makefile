@@ -1,4 +1,4 @@
-VERSION ?= 0.2.2
+VERSION ?= 0.3.0
 RELICAL_RESTIC ?= $(CURDIR)/.tools/restic
 RELICAL_REST_SERVER ?= $(CURDIR)/.tools/rest-server
 .PHONY: tools test contract integration e2e build plesk-ext whmcs-test whmcs-module
