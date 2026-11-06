@@ -163,6 +163,20 @@ final class CapsuleRepository implements Repository
         return $this->items($this->db->table('tblinvoiceitems')->where('invoiceid', $invoiceId)->orderBy('id')->get());
     }
 
+    public function invoiceLineRefs(int $invoiceId): array
+    {
+        $out = [];
+        $rows = $this->db->table('tblinvoiceitems')
+            ->where('invoiceid', $invoiceId)
+            ->orderBy('id')
+            ->get(['id', 'type', 'relid', 'userid']);
+        foreach ($rows as $row) {
+            $r = (array) $row;
+            $out[] = new InvoiceLineRef(self::int($r['id']), self::str($r['type']), self::int($r['relid']), self::int($r['userid']));
+        }
+        return $out;
+    }
+
     public function invoiceItem(int $itemId): ?InvoiceItemRow
     {
         $row = $this->db->table('tblinvoiceitems')->where('id', $itemId)->first();
@@ -179,19 +193,26 @@ final class CapsuleRepository implements Repository
     public function billableItem(int $billableId): ?BillableItemRow
     {
         $row = $this->db->table('tblbillableitems')->where('id', $billableId)->first();
-        if ($row === null) {
-            return null;
+        return $row === null ? null : self::billableRow((array) $row);
+    }
+
+    public function billableItemsForClient(int $clientId): array
+    {
+        $out = [];
+        foreach ($this->db->table('tblbillableitems')->where('userid', $clientId)->orderBy('id')->get() as $row) {
+            $out[] = self::billableRow((array) $row);
         }
-        $r = (array) $row;
-        return new BillableItemRow(
-            id: self::int($r['id']),
-            clientId: self::int($r['userid']),
-            description: self::str($r['description']),
-            quantity: self::decimal($r['hours'], 'tblbillableitems.hours'),
-            amountCents: self::cents($r['amount'], 'tblbillableitems.amount'),
-            invoiceAction: self::int($r['invoiceaction']),
-            dueDate: self::date($r['duedate']),
-            invoiceCount: self::int($r['invoicecount']),
+        return $out;
+    }
+
+    public function clientItemsByDescription(int $clientId, string $description): array
+    {
+        return $this->items(
+            $this->db->table('tblinvoiceitems')
+                ->where('userid', $clientId)
+                ->where('description', $description)
+                ->orderBy('id')
+                ->get()
         );
     }
 
@@ -497,6 +518,21 @@ final class CapsuleRepository implements Repository
             dueDate: self::date($r['duedate']),
             paymentMethod: self::str($r['paymentmethod']),
             cancelled: self::flag($r['is_cancelled']),
+        );
+    }
+
+    /** @param array<mixed> $r */
+    private static function billableRow(array $r): BillableItemRow
+    {
+        return new BillableItemRow(
+            id: self::int($r['id']),
+            clientId: self::int($r['userid']),
+            description: self::str($r['description']),
+            quantity: self::decimal($r['hours'], 'tblbillableitems.hours'),
+            amountCents: self::cents($r['amount'], 'tblbillableitems.amount'),
+            invoiceAction: self::int($r['invoiceaction']),
+            dueDate: self::date($r['duedate']),
+            invoiceCount: self::int($r['invoicecount']),
         );
     }
 

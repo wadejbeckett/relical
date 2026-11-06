@@ -37,7 +37,7 @@ final class Command
         'restore-run.php', 'restore-result.php', 'restore-running.php',
         'restore-read.php', 'cache-clear.php', 'run-all.php',
         'subscription-settings.php', 'archive-job.php', 'archive-read.php',
-        'escrow-run.php',
+        'escrow-run.php', 'control.php', 'usage.php',
     ];
 
     /**
@@ -293,7 +293,9 @@ final class Command
      * restore-running.php `<subscription>`, subscription-settings.php one
      * of SETTINGS_OPERATIONS (see settingsArgs()), archive-job.php a job
      * (ArchiveJob::parseArgs), archive-read.php a read
-     * (ArchiveRead::parseArgs), every other script none.
+     * (ArchiveRead::parseArgs), control.php a call of the control
+     * interface (ApiCall::fromArgs), usage.php at most a subscription id
+     * and a domain id, every other script none.
      *
      * @param list<string> $args the arguments after the script name
      * @return list<string> the arguments, unchanged
@@ -361,6 +363,21 @@ final class Command
                 return $args;
             case 'archive-read.php':
                 ArchiveRead::parseArgs($args);
+                return $args;
+            case 'control.php':
+                // The hook's `--call <json>` or the local grammar of 7b.1,
+                // ASCII by every pattern: the script never decodes RootArgs.
+                ApiCall::fromArgs($args);
+                return $args;
+            case 'usage.php':
+                if (count($args) > 2) {
+                    throw new InvalidArgumentException('usage.php takes [<subscription id> [<domain id>]]');
+                }
+                foreach ($args as $id) {
+                    if (preg_match(ApiCall::ID, $id) !== 1) {
+                        throw new InvalidArgumentException('usage.php takes Plesk ids (digits, no leading zero)');
+                    }
+                }
                 return $args;
             case 'cache-clear.php':
                 if (count($args) > 1) {

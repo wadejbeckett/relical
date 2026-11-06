@@ -32,6 +32,7 @@ final class Schema
         'mod_relical_terms',
         'mod_relical_slots',
         'mod_relical_charges',
+        'mod_relical_rebills',
         'mod_relical_intents',
         'mod_relical_differences',
         'mod_relical_recoveries',
@@ -209,12 +210,45 @@ final class Schema
                     'created_at' => static fn (Blueprint $t) => $t->dateTime('created_at'),
                     'confirmed_at' => static fn (Blueprint $t) => $t->dateTime('confirmed_at')->nullable(),
                     'voided_at' => static fn (Blueprint $t) => $t->dateTime('voided_at')->nullable(),
+                    // The text of the line or billable item the charge was
+                    // added as, so it is found again on the invoice (W14).
+                    'line_description' => static fn (Blueprint $t) => $t->text('line_description')->nullable(),
+                    // The slot's charged blocks once the charge was added:
+                    // the most a slot was ever charged for is the highest
+                    // of these, so an excess after an un-void is seen (W14).
+                    'blocks_after' => static fn (Blueprint $t) => $t->unsignedInteger('blocks_after')->nullable(),
+                    // When the hook began sending the line or billable item,
+                    // under the binding row lock: the resolver counts a
+                    // row's age from here, and a row never sent has no line
+                    // anywhere (W14).
+                    'sent_at' => static fn (Blueprint $t) => $t->dateTime('sent_at')->nullable(),
+                    // The highest item id on the invoice when the rows were
+                    // written: only a line above it can be theirs (W14).
+                    'seen_item_id' => static fn (Blueprint $t) => $t->unsignedInteger('seen_item_id')->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->index(['addon_id', 'slot_start']);
+                    $t->index(['line_group']);
                     $t->index(['invoice_item_id']);
                     $t->index(['billable_id']);
                     $t->index(['state']);
+                },
+            ],
+            // Which void charges a charge bills again, and how many of
+            // their blocks: one charge can bill again the blocks of several
+            // void ones, and one void charge can be billed again in parts
+            // (W14). A charge counts as billed again only while the charge
+            // that bills it is live.
+            'mod_relical_rebills' => [
+                'identity' => ['rebill_id', 'void_id'],
+                'columns' => [
+                    'rebill_id' => static fn (Blueprint $t) => $t->unsignedInteger('rebill_id'),
+                    'void_id' => static fn (Blueprint $t) => $t->unsignedInteger('void_id'),
+                    'blocks' => static fn (Blueprint $t) => $t->unsignedInteger('blocks'),
+                ],
+                'keys' => static function (Blueprint $t): void {
+                    $t->primary(['rebill_id', 'void_id']);
+                    $t->index(['void_id']);
                 },
             ],
             'mod_relical_intents' => [
