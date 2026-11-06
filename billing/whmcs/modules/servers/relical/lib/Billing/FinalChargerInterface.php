@@ -19,6 +19,8 @@ namespace WHMCS\Module\Server\Relical\Billing;
  * - idempotent: a second call for the same addon plans nothing new, so the
  *   terminate function, a hook and the sweep together raise one item;
  * - never billed below the slots' peaks, never twice;
+ * - an end kept before the addon was live again never stands for a later
+ *   end;
  * - it throws only when the charge could not be recorded; the caller
  *   records that for the reconciliation and still completes the status
  *   change (a termination is never blocked by billing).
@@ -32,4 +34,16 @@ interface FinalChargerInterface
      *                                    recorded when earlier, and the first end kept stands
      */
     public function settle(int $addonId, \DateTimeImmutable $endedAt): void;
+
+    /**
+     * The addon is live again (its create or unsuspend ran, or the daily run
+     * finds WHMCS has it neither Pending nor ended): the end kept for it no
+     * longer stands, so a later end, however it comes, is settled to its
+     * own day and every month up to it is charged.
+     *
+     * @param bool $checkStatus true: only when WHMCS has the addon neither Pending nor
+     *                          ended, read under the binding row lock; false for a
+     *                          lifecycle function, called before WHMCS sets the status
+     */
+    public function liveAgain(int $addonId, bool $checkStatus): void;
 }

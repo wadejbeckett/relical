@@ -327,13 +327,19 @@ final class Schema
             // The local day each addon ended, as its final charge first
             // settled it (W15): a later settle (an addon hook, the daily
             // run) of an addon WHMCS gave no termination date never moves
-            // the end, so no month after it is ever charged.
+            // the end, so no month after it is ever charged. end_day is
+            // null once the addon is live again, from live_since, the day
+            // it was seen live (an older termination date no longer
+            // counts); settled_at is when the last complete settle of the
+            // end began.
             'mod_relical_ends' => [
                 'identity' => ['addon_id'],
                 'columns' => [
                     'addon_id' => static fn (Blueprint $t) => $t->unsignedInteger('addon_id'),
-                    'end_day' => static fn (Blueprint $t) => $t->date('end_day'),
+                    'end_day' => static fn (Blueprint $t) => $t->date('end_day')->nullable(),
                     'recorded_at' => static fn (Blueprint $t) => $t->dateTime('recorded_at'),
+                    'live_since' => static fn (Blueprint $t) => $t->date('live_since')->nullable(),
+                    'settled_at' => static fn (Blueprint $t) => $t->dateTime('settled_at')->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->primary(['addon_id']);

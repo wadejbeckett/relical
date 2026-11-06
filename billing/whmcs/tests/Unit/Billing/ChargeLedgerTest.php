@@ -97,6 +97,55 @@ final class ChargeLedgerTest extends TestCase
         $this->ledger->keepEnd(self::ADDON, '2027-02-01');
     }
 
+    public function testAnEndIsForgottenWhenTheAddonIsLiveAgainAndKeptAgainLater(): void
+    {
+        $this->db->transaction(fn () => $this->ledger->liveAgain(self::ADDON, '2026-12-22'));
+        self::assertSame(0, $this->db->table('mod_relical_ends')->count(), 'nothing to forget');
+
+        $this->db->transaction(fn () => $this->ledger->keepEnd(self::ADDON, '2026-12-20'));
+        self::assertSame([self::ADDON], $this->ledger->endedAddons());
+        $this->db->transaction(fn () => $this->ledger->liveAgain(self::ADDON, '2026-12-22'));
+        self::assertNull($this->ledger->endDay(self::ADDON));
+        self::assertSame('2026-12-22', $this->ledger->liveSince(self::ADDON));
+        self::assertSame([], $this->ledger->endedAddons());
+
+        $this->db->transaction(fn () => $this->ledger->keepEnd(self::ADDON, '2027-01-15'));
+        self::assertSame('2027-01-15', $this->ledger->endDay(self::ADDON));
+        self::assertSame('2026-12-22', $this->ledger->liveSince(self::ADDON));
+
+        $this->expectException(\LogicException::class);
+        $this->ledger->liveAgain(self::ADDON, '2027-02-01');
+    }
+
+    public function testAnEndIsDueUntilSettledThenForThirteenMonthsAndAfterAVoidOrAnAddingRow(): void
+    {
+        $zone = new \DateTimeZone('Europe/Berlin');
+        $at = static fn (string $local): \DateTimeImmutable => new \DateTimeImmutable($local, $zone);
+        self::assertTrue($this->ledger->finalDue(self::ADDON, $at('2028-06-01 09:00'), 13), 'no end kept');
+        $this->db->transaction(fn () => $this->ledger->keepEnd(self::ADDON, '2026-12-20'));
+        self::assertTrue($this->ledger->finalDue(self::ADDON, $at('2028-06-01 09:00'), 13), 'never settled');
+
+        // The ledger's clock stands at 26/11/2026 00:10: rows are written
+        // and voided then.
+        $this->db->transaction(fn () => $this->ledger->endSettled(self::ADDON, '2026-12-19', $at('2026-11-26 00:05')));
+        self::assertTrue($this->ledger->finalDue(self::ADDON, $at('2028-06-01 09:00'), 13), 'a settle of another end day');
+        $this->db->transaction(fn () => $this->ledger->endSettled(self::ADDON, '2026-12-20', $at('2026-11-26 00:05')));
+        self::assertTrue($this->ledger->finalDue(self::ADDON, $at('2028-01-20 09:00'), 13), 'the last day of the 13 months');
+        self::assertFalse($this->ledger->finalDue(self::ADDON, $at('2028-01-21 09:00'), 13));
+
+        [$id] = $this->add(1, 'g1', null);
+        self::assertTrue($this->ledger->finalDue(self::ADDON, $at('2028-01-21 09:00'), 13), 'a row still adding');
+        $this->ledger->confirm('g1', null, 44);
+        self::assertFalse($this->ledger->finalDue(self::ADDON, $at('2028-01-21 09:00'), 13));
+        $this->db->transaction(fn () => $this->ledger->void(self::ADDON, [$id], ChargeLedger::VOID_INVOICE_CANCELLED));
+        self::assertTrue($this->ledger->finalDue(self::ADDON, $at('2028-01-21 09:00'), 13), 'voided after the settle began');
+
+        $this->db->transaction(fn () => $this->ledger->endSettled(self::ADDON, '2026-12-20', $at('2026-11-26 00:11')));
+        self::assertFalse($this->ledger->finalDue(self::ADDON, $at('2028-01-21 09:00'), 13), 'voided before the last settle began');
+        $this->db->transaction(fn () => $this->ledger->keepEnd(self::ADDON, '2026-12-19'));
+        self::assertTrue($this->ledger->finalDue(self::ADDON, $at('2028-01-21 09:00'), 13), 'a new end is settled again');
+    }
+
     public function testABillableChargeIsLinkedToItsInvoiceItemOnce(): void
     {
         $this->add(1, 'g1', null);

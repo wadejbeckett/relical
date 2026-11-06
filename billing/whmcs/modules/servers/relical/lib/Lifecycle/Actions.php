@@ -118,6 +118,7 @@ final class Actions
     public const KIND_NOT_APPLIED = 'intent-not-applied';
     public const KIND_NOT_CONFIRMED = 'intent-not-recorded';
     public const KIND_FINAL = 'final-not-raised';
+    public const KIND_END_NOT_CLEARED = 'final-end-not-cleared';
     public const KIND_SERVER = 'server-differs';
     public const KIND_OUT_OF_SCOPE = 'out-of-scope';
 
@@ -255,6 +256,7 @@ final class Actions
 
             return $why;
         }
+        $this->liveAgain($addonId);
 
         return self::SUCCESS;
     }
@@ -677,6 +679,9 @@ final class Actions
         if ($desired === IntentStore::ENDED) {
             $this->settleFinal($addonId, $endedAt);
         }
+        if ($desired === IntentStore::ON) {
+            $this->liveAgain($addonId);
+        }
 
         return self::SUCCESS;
     }
@@ -736,6 +741,24 @@ final class Actions
             $why
         ), $addon->id);
         $this->log($addon->id, null, sprintf('the state %s is recorded and is sent to Plesk again by the cron: %s', $intent->desired, $why));
+    }
+
+    /**
+     * The addon is live again once WHMCS's call returns: the end kept for
+     * it no longer stands. A failure is listed; the daily run forgets the
+     * end once it sees the addon live.
+     */
+    private function liveAgain(int $addonId): void
+    {
+        try {
+            $this->finals->liveAgain($addonId, false);
+        } catch (\Throwable $e) {
+            $this->record(self::GROUP_STORAGE, self::KIND_END_NOT_CLEARED, sprintf(
+                'Add-on %d is live again, but the end kept for its final storage charge could not be cleared: %s; the daily run clears it once it sees the add-on live',
+                $addonId,
+                $e->getMessage()
+            ), $addonId);
+        }
     }
 
     private function settleFinal(int $addonId, \DateTimeImmutable $endedAt): void

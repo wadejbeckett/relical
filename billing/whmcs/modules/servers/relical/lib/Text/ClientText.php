@@ -71,6 +71,29 @@ final class ClientText
         );
     }
 
+    /**
+     * A final charge over several months, one part per run of months that
+     * charged the same extra space, so the amount follows from the text:
+     * `Email archiving storage for example.test: additional 200 GB a month used from 03/02/2027 to 28/03/2027`
+     *
+     * @param non-empty-list<array{0: int, 1: string, 2: string, 3: int}> $runs [GB, first day, last day, months]
+     */
+    public function finalMonths(string $domain, array $runs): string
+    {
+        $parts = [];
+        foreach ($runs as [$gb, $from, $to, $months]) {
+            $parts[] = sprintf(
+                'additional %d GB%s used from %s to %s',
+                $gb,
+                $months > 1 ? ' a month' : '',
+                $this->dates->format($from),
+                $this->dates->format($to),
+            );
+        }
+
+        return sprintf('Email archiving storage for %s: %s', self::domain($domain), implode('; ', $parts));
+    }
+
     /** `Email archive recovery for old.example.test` */
     public function recovery(string $domain): string
     {

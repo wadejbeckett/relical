@@ -33,7 +33,13 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   shortfall up first leaves nothing to catch up: both plan from the same
  *   live charges under the binding row lock.
  * - An addon that has ended is handed to the final charger instead, which
- *   settles every open slot to the end in one item (it is idempotent).
+ *   settles every open slot to the end in one item (it is idempotent),
+ *   while its end still needs it: not settled yet, within the FOLLOW_MONTHS
+ *   the reconciliation re-checks, or with a charge voided or left adding
+ *   since its last settle. So is an addon WHMCS deleted after its end was
+ *   kept.
+ * - An addon that is live again (neither Pending nor ended) has the end
+ *   kept for it forgotten, so a later end takes its own day.
  * - A Pending addon is not billed (it has no archive running yet).
  * - While billing is paused the shortfalls are still kept and nothing is
  *   raised; once it resumes, what is due is raised.
@@ -44,6 +50,13 @@ final class CatchUp
 {
     public const GROUP_NOT_COLLECTED = 3;
     public const GROUP_SETTINGS = 11;
+
+    /**
+     * The months back the daily reconciliation re-checks confirmed charges
+     * (plan D3.4): an ended addon is settled daily while its end is within
+     * them, so a charge WHMCS undid without a hook is charged again.
+     */
+    public const FOLLOW_MONTHS = 13;
 
     public const KIND_FAILED = 'catch-up-failed';
     public const KIND_FINAL_FAILED = 'final-not-raised';
@@ -103,24 +116,20 @@ final class CatchUp
         $this->terms->sync('cron');
         $now = ($this->clock)();
         $raised = 0;
+        $listed = [];
         foreach ($this->whmcs->relicalAddons($settings->scopeClientIds()) as $addon) {
+            $listed[$addon->id] = true;
             if ($addon->status === 'Pending' || $this->whmcs->binding($addon->id) === null) {
                 continue;
             }
             if (PlannerSource::isEnded($addon)) {
-                try {
-                    $this->finals->settle($addon->id, $now);
-                } catch (\Throwable $fault) {
-                    $this->record(self::GROUP_NOT_COLLECTED, self::KIND_FINAL_FAILED, sprintf(
-                        'The final storage charge of addon #%d could not be raised (%s: %s); the next daily run tries again.',
-                        $addon->id,
-                        $fault::class,
-                        $fault->getMessage()
-                    ), $addon->id);
-                }
+                $this->settle($addon->id, $now);
                 continue;
             }
             try {
+                // Live: an end kept before no longer stands (an addon made
+                // live again by hand, with no module function).
+                $this->finals->liveAgain($addon->id, true);
                 $raised += $this->forAddon($addon, $settings, $now);
             } catch (\Throwable $fault) {
                 $this->record(self::GROUP_NOT_COLLECTED, self::KIND_FAILED, sprintf(
@@ -132,7 +141,46 @@ final class CatchUp
             }
         }
 
+        // Addons WHMCS deleted after their end was kept: their charges are
+        // followed, and charged again when void, like any other end's.
+        try {
+            $ended = $this->ledger->endedAddons();
+        } catch (\Throwable $fault) {
+            $ended = [];
+            $this->record(self::GROUP_NOT_COLLECTED, self::KIND_FAILED, sprintf(
+                'The catch-up of the addons WHMCS deleted stopped (%s: %s); the next daily run tries again.',
+                $fault::class,
+                $fault->getMessage()
+            ), null);
+        }
+        foreach ($ended as $addonId) {
+            if (!isset($listed[$addonId]) && $this->whmcs->binding($addonId) !== null && $this->whmcs->addon($addonId) === null) {
+                $this->settle($addonId, $now);
+            }
+        }
+
         return $raised;
+    }
+
+    /**
+     * Hands an ended addon to the final charger when its end still needs
+     * it (ChargeLedger::finalDue): an end settled long ago that nothing
+     * touched since costs the daily run nothing.
+     */
+    private function settle(int $addonId, \DateTimeImmutable $now): void
+    {
+        try {
+            if ($this->ledger->finalDue($addonId, $now, self::FOLLOW_MONTHS)) {
+                $this->finals->settle($addonId, $now);
+            }
+        } catch (\Throwable $fault) {
+            $this->record(self::GROUP_NOT_COLLECTED, self::KIND_FINAL_FAILED, sprintf(
+                'The final storage charge of addon #%d could not be raised (%s: %s); the next daily run tries again.',
+                $addonId,
+                $fault::class,
+                $fault->getMessage()
+            ), $addonId);
+        }
     }
 
     /**
@@ -235,7 +283,7 @@ final class CatchUp
         }
     }
 
-    private function record(int $group, string $kind, string $detail, int $addonId): void
+    private function record(int $group, string $kind, string $detail, ?int $addonId): void
     {
         try {
             $this->differences->record($group, $kind, $detail, $addonId);

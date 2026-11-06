@@ -61,7 +61,10 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   made of it (type Item, relid the billable item), one on an invoice
  *   that is not cancelled first, and is from then on judged like any
  *   line. A billable item that is gone before WHMCS invoiced it is listed
- *   and its charge kept: the line it became may simply not be found.
+ *   and its charge kept: the line it became may simply not be found. One
+ *   WHMCS counts as invoiced while no such line of it is found is listed:
+ *   its charge cannot be followed. The client is the addon's, or the
+ *   binding's once WHMCS deleted the addon.
  *
  * Every change to an addon's charges is made in a transaction holding its
  * binding row lock. Calls to WHMCS's API are made outside it.
@@ -82,6 +85,7 @@ final class ItemTracker
     public const KIND_REBILLED = 'storage-rebilled';
     public const KIND_BILLABLE_WITHOUT_CHARGE = 'storage-billable-without-charge';
     public const KIND_BILLABLE_GONE = 'storage-billable-gone';
+    public const KIND_BILLABLE_LINE_UNFOUND = 'storage-billable-line-not-found';
 
     private const OPEN = ['Unpaid', 'Draft'];
 
@@ -120,8 +124,7 @@ final class ItemTracker
      */
     public function checkAddon(int $addonId): int
     {
-        $addon = $this->whmcs->addon($addonId);
-        $clientId = $addon?->clientId;
+        $clientId = $this->clientOf($addonId);
 
         return $this->whmcs->transaction(function () use ($addonId, $clientId): int {
             if ($this->whmcs->lockBinding($addonId) === null) {
@@ -235,8 +238,7 @@ final class ItemTracker
         // Lines that hold back a group in this run: each holds one.
         $held = [];
         foreach ($this->ledger->addingBefore($before) as [$group, $addonId]) {
-            $addon = $this->whmcs->addon($addonId);
-            $clientId = $addon?->clientId;
+            $clientId = $this->clientOf($addonId);
             if ($clientId !== null && !$settings->inScope($clientId)) {
                 continue;
             }
@@ -622,7 +624,8 @@ final class ItemTracker
                 $this->ledger->linkBillable($addonId, $billableId, $line->id);
                 continue;
             }
-            if ($this->whmcs->billableItem($billableId) === null) {
+            $billable = $this->whmcs->billableItem($billableId);
+            if ($billable === null) {
                 $this->record(self::GROUP_NOT_COLLECTED, self::KIND_BILLABLE_GONE, sprintf(
                     'Billable item #%d "%s" (%s) of addon #%d is gone and no invoice line of it was found; its storage stays counted as charged: check whether WHMCS invoiced it.',
                     $billableId,
@@ -630,8 +633,31 @@ final class ItemTracker
                     Money::format(self::sum($rows)),
                     $addonId
                 ), $addonId);
+                continue;
+            }
+            if ($billable->invoiceCount > 0) {
+                // WHMCS invoiced it, but under no line of type Item with
+                // its id as relid (plan 5.3 item 11 would be wrong): the
+                // charge cannot be followed, so a cancelled invoice would
+                // never charge it again.
+                $this->record(self::GROUP_NOT_COLLECTED, self::KIND_BILLABLE_LINE_UNFOUND, sprintf(
+                    'Storage of addon #%d: billable item #%d was invoiced but its invoice line was not found; its storage is not followed ("%s", %s): check the invoice it went on, and charge again by hand if that invoice is cancelled.',
+                    $addonId,
+                    $billableId,
+                    $rows[0]->lineDescription,
+                    Money::format(self::sum($rows))
+                ), $addonId);
             }
         }
+    }
+
+    /**
+     * The client whose invoices carry the addon's charges: WHMCS's addon's,
+     * or the binding's once WHMCS has deleted the addon.
+     */
+    private function clientOf(int $addonId): ?int
+    {
+        return $this->whmcs->addon($addonId)->clientId ?? $this->whmcs->binding($addonId)?->clientId;
     }
 
     /**

@@ -702,6 +702,10 @@ final class LifecycleTest extends ModuleTestCase
             {
                 $this->settled[] = $addonId;
             }
+
+            public function liveAgain(int $addonId, bool $checkStatus): void
+            {
+            }
         };
         $this->created(201);
         $this->addon(202);
@@ -1221,6 +1225,10 @@ final class LifecycleTest extends ModuleTestCase
             {
                 $this->settled[] = [$addonId, $endedAt->format('Y-m-d H:i:s')];
             }
+
+            public function liveAgain(int $addonId, bool $checkStatus): void
+            {
+            }
         };
         $this->created();
         $this->fake->failNext(FakeRelicalPlesk::FAULT_TIMEOUT);
@@ -1261,6 +1269,11 @@ final class LifecycleTest extends ModuleTestCase
             {
                 throw new \RuntimeException('the ledger could not be written');
             }
+
+            public function liveAgain(int $addonId, bool $checkStatus): void
+            {
+                throw new \RuntimeException('the ledger could not be written');
+            }
         };
         $this->created();
 
@@ -1268,5 +1281,52 @@ final class LifecycleTest extends ModuleTestCase
 
         self::assertSame('ended', $this->record(self::MAIN)['api']);
         self::assertContains('3:final-not-raised', $this->differences(201));
+    }
+
+    public function testCreateAndUnsuspendTellTheFinalChargerTheAddonIsLiveAgain(): void
+    {
+        $charger = new class () implements FinalChargerInterface {
+            /** @var list<array{int, bool}> */
+            public array $live = [];
+
+            public function settle(int $addonId, \DateTimeImmutable $endedAt): void
+            {
+            }
+
+            public function liveAgain(int $addonId, bool $checkStatus): void
+            {
+                $this->live[] = [$addonId, $checkStatus];
+            }
+        };
+        $this->addon(201);
+        $actions = $this->actions($charger);
+
+        self::assertSame('success', $actions->create($this->params(201)));
+        self::assertSame([[201, false]], $charger->live, 'whatever status WHMCS has until the call returns');
+        self::assertSame('success', $actions->suspend($this->params(201)));
+        self::assertSame('success', $actions->unsuspend($this->params(201)));
+        self::assertSame('success', $actions->terminate($this->params(201)));
+
+        self::assertSame([[201, false], [201, false]], $charger->live);
+    }
+
+    public function testAFinalChargerThatCannotForgetTheEndIsListedAndTheCreateStands(): void
+    {
+        $charger = new class () implements FinalChargerInterface {
+            public function settle(int $addonId, \DateTimeImmutable $endedAt): void
+            {
+            }
+
+            public function liveAgain(int $addonId, bool $checkStatus): void
+            {
+                throw new \RuntimeException('the ledger could not be written');
+            }
+        };
+        $this->addon(201);
+
+        self::assertSame('success', $this->actions($charger)->create($this->params(201)));
+
+        self::assertSame('on', $this->record(self::MAIN)['api']);
+        self::assertContains('3:final-end-not-cleared', $this->differences(201));
     }
 }

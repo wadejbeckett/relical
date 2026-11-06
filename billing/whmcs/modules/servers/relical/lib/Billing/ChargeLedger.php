@@ -277,22 +277,101 @@ final class ChargeLedger
         return $value === null ? null : substr(self::text($value), 0, 10);
     }
 
+    /**
+     * The local day the addon was last seen live again after an end
+     * (liveAgain()); null when it never was.
+     */
+    public function liveSince(int $addonId): ?string
+    {
+        $value = $this->db->table(self::ENDS)->where('addon_id', $addonId)->value('live_since');
+
+        return $value === null ? null : substr(self::text($value), 0, 10);
+    }
+
+    /** @return list<int> the addons whose end is kept, in id order */
+    public function endedAddons(): array
+    {
+        return array_map(
+            static fn (mixed $id): int => self::whole($id),
+            $this->db->table(self::ENDS)->whereNotNull('end_day')->orderBy('addon_id')->pluck('addon_id')->all(),
+        );
+    }
+
+    /**
+     * Whether the end of an addon still needs its final charger: no end is
+     * kept, or no settle of it completed; the end is within the $months the
+     * daily reconciliation re-checks charges for (a charge WHMCS undid
+     * without a hook is found only by checking it); or a charge of the
+     * addon is still `adding`, or was voided after the last settle began.
+     */
+    public function finalDue(int $addonId, \DateTimeImmutable $now, int $months): bool
+    {
+        $end = $this->db->table(self::ENDS)->where('addon_id', $addonId)->first();
+        $e = $end === null ? [] : (array) $end;
+        if (($e['end_day'] ?? null) === null || ($e['settled_at'] ?? null) === null) {
+            return true;
+        }
+        $since = Day::of($now->setTimezone($this->zone)->modify(sprintf('-%d months', $months)), $this->zone);
+        if (strcmp(substr(self::text($e['end_day']), 0, 10), $since) >= 0) {
+            return true;
+        }
+        $settled = self::text($e['settled_at']);
+
+        return $this->db->table(self::CHARGES)
+            ->where('addon_id', $addonId)
+            ->where(static function ($q) use ($settled): void {
+                $q->where('state', Charge::STATE_ADDING)->orWhere('voided_at', '>=', $settled);
+            })
+            ->exists();
+    }
+
     // ---- writes, under the binding row lock ----
 
     /**
-     * Keeps the local day the addon ended, replacing the one kept before.
+     * Keeps the local day the addon ended, replacing the one kept before;
+     * the end is to be settled again.
      */
     public function keepEnd(int $addonId, string $day): void
     {
         $this->inTransaction();
         Day::check($day);
-        $values = ['end_day' => $day, 'recorded_at' => $this->time(($this->clock)())];
+        $values = ['end_day' => $day, 'recorded_at' => $this->time(($this->clock)()), 'settled_at' => null];
         if ($this->db->table(self::ENDS)->where('addon_id', $addonId)->exists()) {
             $this->db->table(self::ENDS)->where('addon_id', $addonId)->update($values);
 
             return;
         }
         $this->db->table(self::ENDS)->insert(['addon_id' => $addonId] + $values);
+    }
+
+    /**
+     * The addon is live again on $day: the end kept for it no longer
+     * stands, so a later end is settled to its own day, and a termination
+     * date older than $day no longer counts. Nothing is written when no end
+     * is kept.
+     */
+    public function liveAgain(int $addonId, string $day): void
+    {
+        $this->inTransaction();
+        Day::check($day);
+        $this->db->table(self::ENDS)
+            ->where('addon_id', $addonId)
+            ->whereNotNull('end_day')
+            ->update(['end_day' => null, 'live_since' => $day, 'settled_at' => null, 'recorded_at' => $this->time(($this->clock)())]);
+    }
+
+    /**
+     * A settle of the kept end that began at $began completed: until a
+     * charge of the addon is voided or left `adding` after it, the end
+     * needs no settle once it is older than the re-check window.
+     */
+    public function endSettled(int $addonId, string $day, \DateTimeImmutable $began): void
+    {
+        $this->inTransaction();
+        $this->db->table(self::ENDS)
+            ->where('addon_id', $addonId)
+            ->where('end_day', Day::check($day))
+            ->update(['settled_at' => $this->time($began)]);
     }
 
     /**

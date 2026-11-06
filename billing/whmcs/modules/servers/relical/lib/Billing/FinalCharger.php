@@ -23,9 +23,15 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   date when WHMCS has it in an ended status and it is earlier. It is
  *   kept (ChargeLedger::keepEnd) the first time, so the terminate
  *   function, an addon hook and the daily run settle to the same day and
- *   no month after the end is charged; an addon that WHMCS made live
- *   again (it is not in an ended status when it ends again, or storage
- *   was invoiced for it after the kept day) takes the new end.
+ *   no month after the end is charged. An addon that is live again takes
+ *   its new end: liveAgain() forgets the kept end when its create or
+ *   unsuspend runs or the daily run finds it neither Pending nor ended,
+ *   and a termination date older than that day no longer counts; so does
+ *   one that is not in an ended status when it ends again, or that had
+ *   storage invoiced after the kept day.
+ * - A settle that completed (nothing left unpriced, billing not paused)
+ *   is kept with the time it began, so the daily run settles the end again
+ *   only while it needs it (ChargeLedger::finalDue).
  * - Idempotent: the charges are planned under the binding row lock from
  *   every live charge, `adding` ones included, so a second settle plans
  *   only what the slots are still owed, nothing when nothing changed.
@@ -40,7 +46,9 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   client outside the scope guard; nothing raised while billing is paused
  *   (the end is still kept, and the daily run raises the charge once
  *   billing resumes, so nothing is lost).
- * - Text from ClientText only: the domain, the space and the end day.
+ * - Text from ClientText only: the domain, the space and the end day;
+ *   over several month slots, the space a month of each run of slots
+ *   charged the same, with its days, so the amount follows from the text.
  *
  * It throws only when the charge could not be recorded or raised.
  */
@@ -140,12 +148,13 @@ final class FinalCharger implements FinalChargerInterface
 
         // A settings change not yet frozen takes effect before any charge
         // is planned (W4), and the charges WHMCS undid are charged again.
+        $now = ($this->clock)();
         $this->terms->sync('final');
         $this->tracker->checkAddon($addonId);
         $text = new ClientText(DateFormat::fromWhmcs($this->whmcs));
-        $now = ($this->clock)();
+        $complete = true;
 
-        $groups = $this->whmcs->transaction(function () use ($addonId, $addon, $currency, $endDay, $now, $text): array {
+        $groups = $this->whmcs->transaction(function () use ($addonId, $addon, $currency, $endDay, $now, $text, &$complete): array {
             $binding = $this->whmcs->lockBinding($addonId);
             if ($binding === null) {
                 return [];
@@ -158,6 +167,7 @@ final class FinalCharger implements FinalChargerInterface
             }
             $plan = $planner->final($now);
             if ($plan->unpricedSlots() !== []) {
+                $complete = false;
                 $this->record(self::GROUP_SETTINGS, self::KIND_UNPRICED, sprintf(
                     '%s: no block price is set in %s for the month slots from %s; their final storage charge is raised once one is.',
                     $binding->domainName,
@@ -166,7 +176,6 @@ final class FinalCharger implements FinalChargerInterface
                 ), $addonId);
             }
             $charges = [];
-            $gb = 0;
             foreach ($plan->charges() as $charge) {
                 if ($charge->currency() !== $currency->code) {
                     $this->record(self::GROUP_NOT_COLLECTED, self::KIND_OTHER_CURRENCY, sprintf(
@@ -181,12 +190,11 @@ final class FinalCharger implements FinalChargerInterface
                     continue;
                 }
                 $charges[] = $charge;
-                $gb = max($gb, ClientText::gb($charge->deltaBlocks(), $charge->slot()->blockBytes()));
             }
             if ($charges === []) {
                 return [];
             }
-            $description = $text->final($binding->domainName, $gb, $endDay);
+            $description = self::describe($text, $binding->domainName, $charges, $endDay);
             $group = 'a' . $addonId . '-' . bin2hex(random_bytes(8));
 
             return [[
@@ -198,6 +206,64 @@ final class FinalCharger implements FinalChargerInterface
         });
 
         $this->tracker->raiseBillable($addonId, $clientId, $groups);
+        if ($complete) {
+            $this->whmcs->transaction(function () use ($addonId, $endDay, $now): void {
+                if ($this->whmcs->lockBinding($addonId) !== null) {
+                    $this->ledger->endSettled($addonId, $endDay, $now);
+                }
+            });
+        }
+    }
+
+    public function liveAgain(int $addonId, bool $checkStatus): void
+    {
+        if ($this->ledger->endDay($addonId) === null) {
+            return;
+        }
+        $this->whmcs->transaction(function () use ($addonId, $checkStatus): void {
+            if ($this->whmcs->lockBinding($addonId) === null) {
+                return;
+            }
+            if ($checkStatus) {
+                // Read again under the lock: an end that came after the
+                // caller read the addon stands.
+                $addon = $this->whmcs->addon($addonId);
+                if ($addon === null || $addon->status === 'Pending' || PlannerSource::isEnded($addon)) {
+                    return;
+                }
+            }
+            $this->ledger->liveAgain($addonId, Day::of(($this->clock)(), $this->zone));
+        });
+    }
+
+    /**
+     * The client text of a final charge: the plan's text for one month
+     * slot; for several, the extra space of each run of consecutive slots
+     * charged the same, a month, so that the amount follows from it.
+     *
+     * @param non-empty-list<PlannedCharge> $charges in slot order
+     */
+    private static function describe(ClientText $text, string $domain, array $charges, string $endDay): string
+    {
+        if (count($charges) === 1) {
+            $only = $charges[0];
+
+            return $text->final($domain, ClientText::gb($only->deltaBlocks(), $only->slot()->blockBytes()), $endDay);
+        }
+        $runs = [];
+        foreach ($charges as $charge) {
+            $gb = ClientText::gb($charge->deltaBlocks(), $charge->slot()->blockBytes());
+            $to = Day::earlier($charge->slot()->end(), $endDay);
+            $last = count($runs) - 1;
+            if ($last >= 0 && $runs[$last][0] === $gb && Day::addDays($runs[$last][2], 1) === $charge->slot()->start()) {
+                $runs[$last][2] = $to;
+                $runs[$last][3]++;
+                continue;
+            }
+            $runs[] = [$gb, $charge->slot()->start(), $to, 1];
+        }
+
+        return $text->finalMonths($domain, $runs);
     }
 
     /**
@@ -208,10 +274,14 @@ final class FinalCharger implements FinalChargerInterface
     private function keepEnd(int $addonId, ?AddonRow $addon, \DateTimeImmutable $endedAt): string
     {
         $day = Day::of($endedAt, $this->zone);
-        if ($addon !== null && PlannerSource::isEnded($addon) && $addon->terminationDate !== null) {
-            $day = Day::earlier($day, substr($addon->terminationDate, 0, 10));
-        }
         $kept = $this->ledger->endDay($addonId);
+        if ($addon !== null && PlannerSource::isEnded($addon) && $addon->terminationDate !== null) {
+            $since = $this->ledger->liveSince($addonId);
+            $terminated = substr($addon->terminationDate, 0, 10);
+            if ($since === null || strcmp($terminated, $since) >= 0) {
+                $day = Day::earlier($day, $terminated);
+            }
+        }
         $live = $addon !== null && !PlannerSource::isEnded($addon) && $kept !== null;
         if ($kept !== null && !$live && !$this->invoicedAfter($addonId, $kept)) {
             $day = Day::earlier($day, $kept);

@@ -32,7 +32,7 @@ final class SchemaTest extends TestCase
         'mod_relical_differences' => ['id', 'day', 'group', 'kind', 'addon_id', 'domain_guid', 'detail', 'amount_cents', 'currency_code', 'resolved_at'],
         'mod_relical_recoveries' => ['id', 'archive_id', 'domain_guid', 'domain_name', 'client_id', 'pending_addon_id', 'billable_id', 'invoice_id', 'amount_cents', 'currency_code', 'raised_by', 'raised_at', 'paid_at', 'used_at'],
         'mod_relical_cache' => ['server_id', 'cache_key', 'body', 'expires_at'],
-        'mod_relical_ends' => ['addon_id', 'end_day', 'recorded_at'],
+        'mod_relical_ends' => ['addon_id', 'end_day', 'recorded_at', 'live_since', 'settled_at'],
     ];
 
     private Connection $db;

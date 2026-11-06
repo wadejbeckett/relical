@@ -7,6 +7,7 @@ namespace Relical\Whmcs\Tests\Module;
 use Relical\Whmcs\Tests\Stubs\HookRegistry;
 use Relical\Whmcs\Tests\Stubs\LocalApi;
 use Relical\Whmcs\Tests\Support\InvoiceDesk;
+use Relical\Whmcs\Tests\Support\WhmcsTables;
 use WHMCS\Module\Server\Relical\Billing\CatchUp;
 use WHMCS\Module\Server\Relical\Billing\Charge;
 use WHMCS\Module\Server\Relical\Billing\ChargeLedger;
@@ -111,7 +112,8 @@ final class FinalChargerTest extends StorageTestCase
 
         $this->terminate($addon, '2027-03-28 00:10');
 
-        self::assertSame([['Email archiving storage for example.test: additional 200 GB used to 28/03/2027', 4000]], $this->billables());
+        self::assertSame([['Email archiving storage for example.test: additional 200 GB a month used from 03/02/2027 to 28/03/2027', 4000]], $this->billables(), 'two months at 200 GB each');
+        self::assertDoesNotMatchRegularExpression('/tax|vat|block|slot|floor|relical|plesk/i', $this->billables()[0][0]);
         self::assertSame(2, $this->ledger()->slotCharged($addon, '2027-02-03'));
         self::assertSame(2, $this->ledger()->slotCharged($addon, '2027-03-03'));
         self::assertNull($this->ledger()->slotCharged($addon, '2027-04-03'), 'nothing after the end');
@@ -581,7 +583,320 @@ final class FinalChargerTest extends StorageTestCase
         self::assertSame([1, 20], array_map(static fn (array $hook): int => $hook['priority'], $daily));
     }
 
+    // ---- an addon made live again ----
+
+    /**
+     * An annual addon terminated by mistake on 20 January and set Active
+     * again: it grows to three blocks on 10 April, before the catch-up
+     * reaches that month, and is set Cancelled by hand on 1 May. The end
+     * kept in January no longer stands once the daily run saw the addon
+     * live: the month of 3 April is settled to its peak.
+     */
+    public function testAnAddonLiveAgainAndThenEndedByAStatusIsSettledToItsNewEnd(): void
+    {
+        $addon = $this->annualAdvanced();
+        $this->terminate($addon, '2027-01-20 10:00');
+        self::assertSame('2027-01-20', $this->ledger()->endDay($addon));
+        $this->desk->setAddonStatus($addon, 'Active');
+        $this->desk->read($addon, '2027-04-10 03:40', self::THREE);
+        $this->dailyFromTo('2027-01-21', '2027-04-30');
+        self::assertSame([], $this->billables(), 'not 40 days short yet');
+
+        $this->at('2027-05-01 18:00');
+        $this->desk->setAddonStatus($addon, 'Cancelled');
+        $this->daily('2027-05-02');
+
+        self::assertSame('2027-05-02', $this->ledger()->endDay($addon));
+        self::assertSame([['Email archiving storage for example.test: additional 100 GB used to 02/05/2027', 1000]], $this->billables());
+        self::assertSame(3, $this->ledger()->slotCharged($addon, '2027-04-03'));
+    }
+
+    /**
+     * The same when WHMCS keeps the old termination date on the addon made
+     * Active again and on its later cancellation: a termination date from
+     * before the addon was seen live again never moves its new end back.
+     */
+    public function testATerminationDateFromBeforeTheAddonWasLiveAgainDoesNotMoveItsEndBack(): void
+    {
+        $addon = $this->annualAdvanced();
+        $this->terminate($addon, '2027-01-20 10:00');
+        $this->desk->setAddonStatus($addon, 'Active', '2027-01-20');
+        $this->desk->read($addon, '2027-04-10 03:40', self::THREE);
+        $this->dailyFromTo('2027-01-21', '2027-04-30');
+
+        $this->at('2027-05-01 18:00');
+        $this->desk->setAddonStatus($addon, 'Cancelled', '2027-01-20');
+        $this->daily('2027-05-02');
+
+        self::assertSame('2027-05-02', $this->ledger()->endDay($addon));
+        self::assertSame([['Email archiving storage for example.test: additional 100 GB used to 02/05/2027', 1000]], $this->billables());
+    }
+
+    /**
+     * Created or unsuspended again (the lifecycle functions tell the final
+     * charger), then cancelled by hand before any daily run saw it live:
+     * it ends on its new end.
+     */
+    public function testAnAddonCreatedAgainAndCancelledBeforeADailyRunEndsOnItsNewEnd(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->terminate($addon, '2026-12-20 10:00');
+
+        $this->at('2026-12-22 10:00');
+        FinalCharger::fromWhmcs()->liveAgain($addon, false);
+        $this->desk->setAddonStatus($addon, 'Active');
+        self::assertNull($this->ledger()->endDay($addon));
+        $this->at('2027-01-15 12:00');
+        $this->desk->setAddonStatus($addon, 'Cancelled');
+        $this->daily('2027-01-16');
+
+        self::assertSame('2027-01-16', $this->ledger()->endDay($addon));
+        self::assertSame([
+            [self::FINAL_DEC, 1000],
+            ['Email archiving storage for example.test: additional 300 GB used to 16/01/2027', 3000],
+        ], $this->billables());
+    }
+
+    public function testTheDailyRunKeepsTheEndOfAnAddonThatIsStillEnded(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->terminate($addon, '2026-12-20 10:00');
+
+        $this->daily('2026-12-21');
+        FinalCharger::fromWhmcs()->liveAgain($addon, true);
+
+        self::assertSame('2026-12-20', $this->ledger()->endDay($addon));
+    }
+
+    // ---- the client's currency ----
+
+    public function testAClientWhoseCurrencyChangedGetsNoFinalInTheNewCurrency(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->otherCurrency();
+
+        $this->terminate($addon, '2026-12-20 10:00');
+
+        self::assertSame([], $this->billables());
+        self::assertSame([], LocalApi::callsOf('AddBillableItem'));
+        $listed = $this->differenceDetails(FinalCharger::KIND_OTHER_CURRENCY);
+        self::assertCount(1, $listed);
+        self::assertStringContainsString('XTS 10.00', $listed[0]);
+        self::assertSame(FinalCharger::GROUP_NOT_COLLECTED, (int) $this->db->table('mod_relical_differences')->where('kind', FinalCharger::KIND_OTHER_CURRENCY)->value('group'));
+        self::assertSame(2, $this->ledger()->slotCharged($addon, '2026-12-03'));
+    }
+
+    public function testAClientWhoseCurrencyChangedGetsNoCatchUpInTheNewCurrency(): void
+    {
+        $addon = $this->annualAdvanced();
+        $this->desk->read($addon, '2027-01-10 03:40', self::THREE);
+        $this->otherCurrency();
+
+        $this->dailyFromTo('2027-01-10', '2027-02-19');
+
+        self::assertSame([], $this->billables());
+        self::assertSame([], LocalApi::callsOf('AddBillableItem'));
+        $listed = $this->differenceDetails(CatchUp::KIND_OTHER_CURRENCY);
+        self::assertNotSame([], $listed);
+        self::assertStringContainsString('XTS 10.00', $listed[0]);
+        self::assertSame(2, $this->ledger()->slotCharged($addon, '2027-01-03'));
+    }
+
+    // ---- charges WHMCS undid without a hook ----
+
+    public function testAStorageLineDeletedByHandOnAnAnnualAddonIsCaughtUp(): void
+    {
+        $addon = $this->annualAdvanced();
+        $first = (int) $this->db->table('tblinvoiceitems')->where('description', 'Email archiving storage for example.test: 200 GB, 03/12/2026 - 02/12/2027')->value('id');
+        $this->desk->deleteLine($first);
+
+        $this->dailyFromTo('2026-12-03', '2027-01-11');
+        self::assertSame([], $this->billables(), 'not before 40 days');
+        $this->daily('2027-01-12');
+
+        self::assertSame([['Email archiving storage for example.test: additional 200 GB used, 03/12/2026 - 02/01/2027', 2000]], $this->billables());
+        self::assertSame(2, $this->ledger()->slotCharged($addon, '2026-12-03'));
+    }
+
+    public function testABillableItemsLineOnAnotherClientsInvoiceIsNotFollowed(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->terminate($addon, '2026-12-20 10:00');
+        $billable = $this->desk->billables()[0]['id'];
+        $foreign = $this->billableLineFor(InvoiceDesk::OTHER_CLIENT, $billable);
+
+        $this->daily('2026-12-21');
+        self::assertNull($this->rowsOfKind($addon, Charge::KIND_FINAL)[0]->invoiceItemId);
+
+        $invoice = $this->desk->invoiceBillables('2026-12-22');
+        self::assertNotNull($invoice);
+        $this->daily('2026-12-22');
+
+        $final = $this->rowsOfKind($addon, Charge::KIND_FINAL)[0];
+        self::assertSame($this->desk->lines($invoice)[0]['id'], $final->invoiceItemId);
+        self::assertNotSame($foreign, $final->invoiceItemId);
+    }
+
+    public function testAnInvoicedBillableItemWhoseLineIsNotFoundIsListed(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->terminate($addon, '2026-12-20 10:00');
+        $billable = $this->desk->billables()[0]['id'];
+        $invoice = $this->desk->invoiceBillables('2026-12-21');
+        self::assertNotNull($invoice);
+        // WHMCS made the line under another relid.
+        $this->db->table('tblinvoiceitems')->where('invoiceid', $invoice)->update(['relid' => $billable + 1000]);
+
+        $this->daily('2026-12-21');
+
+        $listed = $this->differenceDetails(ItemTracker::KIND_BILLABLE_LINE_UNFOUND);
+        self::assertCount(1, $listed);
+        self::assertStringContainsString('billable item #' . $billable . ' was invoiced but its invoice line was not found', $listed[0]);
+        self::assertSame(ItemTracker::GROUP_NOT_COLLECTED, (int) $this->db->table('mod_relical_differences')->where('kind', ItemTracker::KIND_BILLABLE_LINE_UNFOUND)->value('group'));
+        self::assertSame([], $this->differenceDetails(ItemTracker::KIND_BILLABLE_GONE));
+    }
+
+    // ---- a deleted addon ----
+
+    public function testADeletedAddonsFinalIsFollowedAndChargedAgainWhenItsInvoiceIsCancelled(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->db->table('tblhostingaddons')->where('id', $addon)->delete();
+        $this->at('2026-12-20 10:00');
+        FinalCharger::fromWhmcs()->settle($addon, $this->now);
+
+        $this->at('2026-12-21 00:10');
+        $invoice = $this->desk->invoiceBillables('2026-12-21');
+        self::assertNotNull($invoice);
+        $this->create($invoice);
+        self::assertSame($this->desk->lines($invoice)[0]['id'], $this->rowsOfKind($addon, Charge::KIND_FINAL)[0]->invoiceItemId);
+
+        $this->cancel($invoice);
+        self::assertSame(Charge::STATE_VOID, $this->rowsOfKind($addon, Charge::KIND_FINAL)[0]->state);
+        $this->daily('2026-12-22');
+
+        self::assertSame([[self::FINAL_DEC, 1000], [self::FINAL_DEC, 1000]], $this->billables());
+        self::assertSame(3, $this->ledger()->slotCharged($addon, '2026-12-03'));
+    }
+
+    public function testADeletedAddonsFinalLeftAddingIsConfirmedWithItsBillableItem(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->db->table('tblhostingaddons')->where('id', $addon)->delete();
+        $this->at('2026-12-20 10:00');
+        FinalCharger::fromWhmcs()->settle($addon, $this->now);
+        $billable = $this->desk->billables()[0]['id'];
+        // The process stopped after AddBillableItem and before the rows
+        // were confirmed.
+        $this->db->table('mod_relical_charges')->where('billable_id', $billable)->update(['state' => Charge::STATE_ADDING, 'billable_id' => null, 'confirmed_at' => null]);
+
+        $this->at('2026-12-20 10:31');
+        $this->cron();
+        $this->daily('2026-12-21');
+
+        $finals = $this->rowsOfKind($addon, Charge::KIND_FINAL);
+        self::assertCount(1, $finals);
+        self::assertSame([Charge::STATE_CONFIRMED, $billable], [$finals[0]->state, $finals[0]->billableId]);
+        self::assertCount(1, $this->billables(), 'raised once');
+    }
+
+    // ---- the daily run over ended addons ----
+
+    public function testTheDailyRunLeavesAnAddonSettledLongAgoAlone(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->terminate($addon, '2026-12-20 10:00');
+        $this->daily('2026-12-21');
+
+        $this->db->enableQueryLog();
+        $this->daily('2027-06-21');
+        self::assertNotSame([], $this->readingQueries(), 'within the 13 months the reconciliation re-checks, it is settled again');
+
+        $this->db->flushQueryLog();
+        $this->daily('2028-01-21');
+        self::assertSame([], $this->readingQueries(), 'settled more than 13 months ago and untouched since');
+        $this->db->disableQueryLog();
+        self::assertCount(1, $this->billables());
+    }
+
+    public function testAFinalVoidedLongAfterTheEndIsChargedAgain(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->terminate($addon, '2026-12-20 10:00');
+        $this->at('2026-12-21 00:10');
+        $invoice = $this->desk->invoiceBillables('2026-12-21');
+        self::assertNotNull($invoice);
+        $this->create($invoice);
+        $this->daily('2026-12-21');
+
+        $this->at('2028-02-01 10:00');
+        $this->cancel($invoice);
+        $this->daily('2028-02-02');
+
+        self::assertSame([[self::FINAL_DEC, 1000], [self::FINAL_DEC, 1000]], $this->billables());
+        self::assertSame(3, $this->ledger()->slotCharged($addon, '2026-12-03'));
+    }
+
+    /**
+     * A charge voided while the final was being settled (the renewal is
+     * cancelled as the billable item is raised) counts as voided after
+     * that settle: the end is settled again even once it is older than the
+     * 13 months the reconciliation re-checks.
+     */
+    public function testAChargeVoidedWhileTheFinalIsSettledIsChargedAgainLater(): void
+    {
+        $addon = $this->orderedAddon();
+        $b = $this->renewal($addon);
+        $this->desk->setStatus($b, 'Paid');
+        $this->desk->setNextDue($addon, '2027-01-03');
+        $this->desk->read($addon, '2026-12-15 03:40', self::THREE);
+        $this->desk->beforeBillable = function () use ($b): void {
+            $this->desk->beforeBillable = null;
+            $this->later('+1 minute');
+            $this->cancel($b);
+        };
+
+        $this->terminate($addon, '2026-12-20 10:00');
+        self::assertSame([[self::FINAL_DEC, 1000]], $this->billables());
+        self::assertSame(1, $this->ledger()->slotCharged($addon, '2026-12-03'), 'the renewal\'s advance is void');
+
+        $this->daily('2028-02-02');
+
+        self::assertSame([
+            [self::FINAL_DEC, 1000],
+            ['Email archiving storage for example.test: additional 200 GB a month used from 03/11/2026 to 20/12/2026', 4000],
+        ], $this->billables());
+        self::assertSame(3, $this->ledger()->slotCharged($addon, '2026-12-03'));
+    }
+
     // ---- scenes ----
+
+    /** The client now bills in another currency, XTE, at two to one. */
+    private function otherCurrency(): void
+    {
+        $other = WhmcsTables::insert($this->db, 'tblcurrencies', ['code' => 'XTE', 'rate' => '2.00000', 'default' => 0]);
+        $this->db->table('tblclients')->where('id', InvoiceDesk::CLIENT)->update(['currency' => $other]);
+    }
+
+    /** An invoice of $client carrying a line of type Item, relid $billable; the line's id. */
+    private function billableLineFor(int $client, int $billable): int
+    {
+        $invoice = $this->desk->invoice('2026-12-21', [], 'Unpaid', $client);
+
+        return WhmcsTables::insert($this->db, 'tblinvoiceitems', [
+            'invoiceid' => $invoice, 'userid' => $client, 'type' => 'Item', 'relid' => $billable,
+            'description' => self::FINAL_DEC, 'amount' => '10.00', 'taxed' => 0, 'duedate' => '2026-12-21', 'paymentmethod' => 'banktransfer',
+        ]);
+    }
+
+    /** @return list<string> the queries logged that read the stored readings */
+    private function readingQueries(): array
+    {
+        return array_values(array_filter(
+            array_map(static fn (array $q): string => (string) $q['query'], $this->db->getQueryLog()),
+            static fn (string $sql): bool => str_contains($sql, 'from "mod_relical_readings"'),
+        ));
+    }
 
     /**
      * Example 1 to 15 December: slot 03/11 topped up and slot 03/12
