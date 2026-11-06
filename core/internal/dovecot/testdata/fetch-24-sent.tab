@@ -1,0 +1,5 @@
+mailbox-guid	uid	guid	storageid	flags	date.received.unixtime	date.saved.unixtime
+72ec6d1c11aced6a721000006811dde9	1	1678874400.M5P100.lab.example.test,S=177	1678874400.M5P100.lab.example.test,S=177	\Seen \Recent	1678874400	1793960977
+72ec6d1c11aced6a721000006811dde9	2	1717243200.M6P100.lab.example.test,S=189	1717243200.M6P100.lab.example.test,S=189	\Flagged \Seen \Recent	1717243200	1793960977
+72ec6d1c11aced6a721000006811dde9	3	1762385400.M7P100.lab.example.test	1762385400.M7P100.lab.example.test	\Recent	1762385400	1793960977
+72ec6d1c11aced6a721000006811dde9	4	1762389000.M8P100.lab.example.test,S=207	1762389000.M8P100.lab.example.test,S=207	\Recent	1762389000	1793960977

@@ -1,0 +1,6 @@
+mailbox	mailbox-guid	uid	guid	flags	size.physical	size.virtual	date.received.unixtime	date.saved.unixtime	storageid
+INBOX	d588773410aced6ade0d0000d23dd890	1	1793960977.M365013P3948.d23.example.test,S=192,W=199	\Recent	192	199	1793960977	1793960977	1793960977.M365013P3948.d23.example.test,S=192,W=199
+INBOX	d588773410aced6ade0d0000d23dd890	2	1678874400.M1P100.lab.example.test,S=180	\Seen \Recent	180	187	1678874400	1793960976	1678874400.M1P100.lab.example.test,S=180
+INBOX	d588773410aced6ade0d0000d23dd890	3	1717243200.M2P100.lab.example.test,S=192	\Flagged \Seen \Recent $Important	192	199	1717243200	1793960977	1717243200.M2P100.lab.example.test,S=192
+INBOX	d588773410aced6ade0d0000d23dd890	4	1762385400.M3P100.lab.example.test	\Recent	201	208	1762385400	1793960976	1762385400.M3P100.lab.example.test
+INBOX	d588773410aced6ade0d0000d23dd890	5	1762389000.M4P100.lab.example.test,S=210	\Recent	210	217	1762389000	1793960976	1762389000.M4P100.lab.example.test,S=210
