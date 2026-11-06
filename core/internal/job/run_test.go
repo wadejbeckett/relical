@@ -104,7 +104,7 @@ func TestDestinationOverrideAndRetention(t *testing.T) {
 	if r := e.Forget(context.Background(), sub); !r.OK {
 		t.Fatalf("%+v", r)
 	}
-	if !strings.Contains(repoEnv(env), "RESTIC_REPOSITORY=/other/example.test") || !strings.Contains(log(), "forget --group-by tags --keep-daily 3 --keep-weekly 0 --keep-monthly 0 --prune") {
+	if !strings.Contains(repoEnv(env), "RESTIC_REPOSITORY=/other/example.test") || !strings.Contains(log(), "forget --group-by tags --keep-daily 3 --keep-weekly 0 --keep-monthly 0 --keep-tag archive --prune\n") {
 		t.Errorf("%s", log())
 	}
 }
@@ -114,14 +114,26 @@ func TestForgetRemoteSkips(t *testing.T) {
 	keysEnsure(t, e)
 	sub := mustSub(t, e, "example.test")
 	r := e.Forget(context.Background(), sub)
-	want := "for the repository /repo/example.test: restic forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune"
-	if !r.OK || !strings.Contains(r.Note, "prune: remote") || !strings.Contains(r.Note, want) || log() != "" {
+	want := "for the repository /repo/example.test: restic forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune"
+	if !r.OK || !strings.Contains(r.Note, "prune: remote") || !strings.HasSuffix(r.Note, want) || log() != "" {
 		t.Fatalf("%+v\n%s", r, log())
 	}
-	// A subscription's own retention is the one reported.
-	sub.Retention = &config.Retention{Daily: 3}
-	if r := e.Forget(context.Background(), sub); !strings.Contains(r.Note, "--keep-daily 3 --keep-weekly 0 --keep-monthly 0 --prune") {
+	// A subscription's own retention is the one reported, keep-last too.
+	sub.Retention = &config.Retention{Daily: 3, Last: 40}
+	if r := e.Forget(context.Background(), sub); !strings.HasSuffix(r.Note, ": restic forget --group-by tags --keep-daily 3 --keep-weekly 0 --keep-monthly 0 --keep-last 40 --keep-tag archive --prune") {
 		t.Errorf("%+v", r)
+	}
+	// The note prints exactly what a local forget runs.
+	e.Cfg.Destinations["d"] = config.Destination{Repository: "/repo/{subscription}", Prune: "local"}
+	if r := e.Forget(context.Background(), sub); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	e.Cfg.Destinations["d"] = config.Destination{Repository: "/repo/{subscription}", Prune: "remote"}
+	note := e.Forget(context.Background(), sub).Note
+	ran := strings.Split(strings.TrimSpace(log()), "\n")
+	last := ran[len(ran)-1]
+	if i := strings.Index(last, "forget "); i < 0 || !strings.HasSuffix(note, ": restic "+last[i:]) {
+		t.Errorf("note %q\nran %q", note, last)
 	}
 }
 
@@ -160,8 +172,51 @@ func TestForgetLocalRunsPrune(t *testing.T) {
 	e, _, log := setup(t, "local")
 	keysEnsure(t, e)
 	r := e.Forget(context.Background(), mustSub(t, e, "example.test"))
-	if !r.OK || !strings.Contains(log(), "--keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune") {
+	if !r.OK || r.Note != "" || !strings.Contains(log(), "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune\n") {
 		t.Fatalf("%+v\n%s", r, log())
+	}
+}
+
+// A subscription without units (one that became archive-only, say) still
+// has its retention applied to the snapshots its repository holds, once
+// a key exists; without a key nothing runs.
+func TestForgetWithoutUnitsRunsWhenKeyExists(t *testing.T) {
+	for _, prune := range []string{"local", "remote"} {
+		e, _, log := setup(t, prune)
+		sub := mustSub(t, e, "example.test")
+		sub.Features, sub.Databases, sub.MailDomains, sub.Files = nil, nil, nil, nil
+		if r := e.Forget(context.Background(), sub); !r.OK || r.Note != noUnits || log() != "" {
+			t.Fatalf("%s, no key: %+v\n%s", prune, r, log())
+		}
+		keysEnsure(t, e)
+		r := e.Forget(context.Background(), sub)
+		if !r.OK || r.Error != "" || !strings.HasPrefix(r.Note, NoUnitsRetentionNote) {
+			t.Fatalf("%s: %+v", prune, r)
+		}
+		argv := "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune"
+		switch prune {
+		case "local":
+			if r.Note != NoUnitsRetentionNote || !strings.Contains(log(), argv+"\n") || !strings.Contains(log(), "unlock") {
+				t.Errorf("%+v\n%s", r, log())
+			}
+		case "remote":
+			if !strings.Contains(r.Note, "prune: remote") || !strings.HasSuffix(r.Note, ": restic "+argv) || log() != "" {
+				t.Errorf("%+v\n%s", r, log())
+			}
+		}
+		// check is unchanged: nothing to check without units.
+		if c := e.Check(context.Background(), sub, ""); !c.OK || c.Note != noUnits {
+			t.Errorf("check: %+v", c)
+		}
+	}
+	// A key of the wrong mode fails rather than being taken for no key.
+	e, _, log := setup(t, "local")
+	sub := mustSub(t, e, "example.test")
+	sub.Features = nil
+	keysEnsure(t, e)
+	os.Chmod(filepath.Join(e.Cfg.KeysDir, "example.test.key"), 0o644)
+	if r := e.Forget(context.Background(), sub); r.OK || r.Error == "" || strings.Contains(log(), "forget") {
+		t.Errorf("bad key mode: %+v\n%s", r, log())
 	}
 }
 

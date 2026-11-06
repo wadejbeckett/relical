@@ -169,4 +169,52 @@ final class InstallRunnerTest extends TestCase
         self::assertFileDoesNotExist($this->dir . '/unit');
         self::assertStringContainsString('warning: run /bin/false failed: exit 1', self::contents($this->err));
     }
+
+    public function testCopyOnceCopiesTheBytesRootOnlyAndNeverReplacesACopy(): void
+    {
+        $from = $this->dir . '/config.json';
+        $to = $this->dir . '/config.json.pre-0.3.0';
+        file_put_contents($from, "{\"version\": 2}\n");
+        chmod($from, 0644);
+
+        (new InstallRunner($this->out, $this->err))->run([Action::copyOnce($from, $to, 0600)]);
+        self::assertSame("{\"version\": 2}\n", file_get_contents($to));
+        self::assertSame(0600, fileperms($to) & 0777);
+
+        file_put_contents($from, "{\"version\": 2, \"archive\": {}}\n");
+        (new InstallRunner($this->out, $this->err))->run([Action::copyOnce($from, $to, 0600)]);
+        self::assertSame("{\"version\": 2}\n", file_get_contents($to), 'the first copy is kept');
+        self::assertStringContainsString('kept the existing ' . $to, self::contents($this->out));
+        self::assertSame(['config.json', 'config.json.pre-0.3.0'], array_values(array_diff(scandir($this->dir), ['.', '..'])), 'no temporary file is left');
+    }
+
+    public function testCopyOnceRefusesASymbolicLink(): void
+    {
+        file_put_contents($this->dir . '/elsewhere', 'secret');
+        symlink($this->dir . '/elsewhere', $this->dir . '/config.json');
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('symbolic link');
+        (new InstallRunner($this->out, $this->err))->run([Action::copyOnce($this->dir . '/config.json', $this->dir . '/copy', 0600)]);
+    }
+
+    public function testRestoreSettingsPutsEachValueBack(): void
+    {
+        $set = [];
+        $runner = new InstallRunner($this->out, $this->err, 'Relical: ', static function (string $key, string $value) use (&$set): void {
+            $set[$key] = $value;
+        });
+        $runner->run([Action::restoreSettings(['sftp_host' => 'u000000-sub1.your-storagebox.example', 'sftp_port' => '23'], '/etc/relical/panel-settings.json')]);
+
+        self::assertSame(['sftp_host' => 'u000000-sub1.your-storagebox.example', 'sftp_port' => '23'], $set);
+        self::assertStringContainsString('restore 2 settings from /etc/relical/panel-settings.json', self::contents($this->out));
+        self::assertStringNotContainsString('your-storagebox', self::contents($this->out), 'the values are not printed');
+    }
+
+    public function testRestoreSettingsWithoutAStoreFails(): void
+    {
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Nothing was changed.');
+        (new InstallRunner($this->out, $this->err))->run([Action::restoreSettings(['sftp_port' => '23'], '/etc/relical/panel-settings.json')]);
+    }
 }

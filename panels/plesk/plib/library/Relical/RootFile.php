@@ -31,11 +31,46 @@ final class RootFile
 
     public static function write(string $path, string $content, int $mode = 0600): void
     {
-        $dir = dirname($path);
         if (is_link($path)) {
             throw new RuntimeException(sprintf('%s is a symbolic link', $path));
         }
-        $tmp = $dir . '/.' . basename($path) . '.' . bin2hex(random_bytes(6)) . '.tmp';
+        $tmp = self::temporaryCopy($path, $content, $mode);
+        if (!@rename($tmp, $path)) {
+            @unlink($tmp);
+            throw new RuntimeException(sprintf('could not write %s', $path));
+        }
+    }
+
+    /**
+     * Like write(), but never replaces anything: the complete file is
+     * linked into place only when nothing is at $path yet.
+     *
+     * @return bool false when something was already at $path (left as it is)
+     */
+    public static function writeNew(string $path, string $content, int $mode = 0600): bool
+    {
+        if (file_exists($path) || is_link($path)) {
+            return false;
+        }
+        $tmp = self::temporaryCopy($path, $content, $mode);
+        try {
+            if (@link($tmp, $path)) {
+                return true;
+            }
+            clearstatcache(true, $path);
+            if (file_exists($path) || is_link($path)) {
+                return false;
+            }
+            throw new RuntimeException(sprintf('could not write %s', $path));
+        } finally {
+            @unlink($tmp);
+        }
+    }
+
+    /** A complete, synced temporary file with $content beside $path; the caller moves or removes it. */
+    private static function temporaryCopy(string $path, string $content, int $mode): string
+    {
+        $tmp = dirname($path) . '/.' . basename($path) . '.' . bin2hex(random_bytes(6)) . '.tmp';
 
         $previousUmask = umask(0077);
         try {
@@ -46,15 +81,17 @@ final class RootFile
             $ok = @chmod($tmp, $mode)
                 && fwrite($handle, $content) === strlen($content)
                 && fflush($handle)
-                && fsync($handle); // on disk before the rename makes it live
+                && fsync($handle); // on disk before it is made live
             fclose($handle);
-            if (!$ok || !@rename($tmp, $path)) {
+            if (!$ok) {
                 @unlink($tmp);
                 throw new RuntimeException(sprintf('could not write %s', $path));
             }
         } finally {
             umask($previousUmask);
         }
+
+        return $tmp;
     }
 
     /**

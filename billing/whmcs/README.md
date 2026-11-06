@@ -13,19 +13,22 @@ Both folders are copied into the WHMCS installation's `modules/` folder as they 
 
 ## Development
 
-The tests and the static analysis need PHP 8.2 or later and composer; composer installs the development tools only (PHPUnit and PHPStan), never anything the modules ship with. From the repository root:
+The tests and the static analysis need PHP 8.2 or later and composer; composer installs the development tools only (PHPUnit, PHPStan and `illuminate/database`, the database component WHMCS's Capsule is built on), never anything the modules ship with. The tests keep WHMCS's tables in SQLite in memory, so PHPUnit needs PHP's `pdo_sqlite` extension; `tools/test-php` runs PHPUnit with the PHP on the PATH when it has the extension, and otherwise in a local `php:8.4-cli` image without network (it never pulls one; `RELICAL_WHMCS_PHP_IMAGE` names another). From the repository root:
 
     make whmcs-test
 
-installs the tools from `composer.lock` and runs both PHPUnit suites and PHPStan at level 6. From this folder the same steps are:
+installs the tools from `composer.lock` and runs the three PHPUnit suites and PHPStan at level 6. The release suite tests `tools/release.sh` with git, tar and zip and needs no database, so it runs on the PHP on the PATH. From this folder the same steps are:
 
     composer install
-    vendor/bin/phpunit --testsuite unit
-    vendor/bin/phpunit --testsuite module
+    tools/test-php vendor/bin/phpunit --testsuite unit
+    tools/test-php vendor/bin/phpunit --testsuite module
+    php vendor/bin/phpunit --testsuite release
     vendor/bin/phpstan analyse
 
-- `tests/Unit`: the library on its own.
+- `tests/Unit`: the library on its own, and `ReleaseScriptTest.php`, the release suite.
 - `tests/Module`: the real entry points (`relical_*()`, `relicalbilling_*()`, the callbacks `hooks.php` registers) with WHMCS doubled.
+- `tests/Support/schema`: the MariaDB structures of the WHMCS tables the module reads, structure only and never rows; `tests/Support/WhmcsTables.php` is the column list generated from them (`php tests/Support/schema/generate.php`), from which the tests build the same tables in SQLite, and a test fails while the two disagree.
+- `tests/Support/FakeRelicalPlesk.php`: the fake Relical for Plesk, a transport that answers the control interface as Plesk and the extension do, with the contract's sample server read in place from `panels/plesk/tests/fixtures/contract/`; renames, moves, removals, the core's next run and faults (busy, 1006, timeouts, malformed answers) are scripted by the tests. `tests/Unit/Fake/FakeRelicalPleskTest.php` replays every call under `api/` and fails when an answer differs from its fixture or a fixture has no scene.
 - `tests/stubs`: the doubles of WHMCS's functions (`logModuleCall`, `add_hook`, `logActivity`, `localAPI`) and of the models a module call receives. Each keeps the shape of its page on developers.whmcs.com, cited beside it, and nothing more; `localAPI` records every call and answers only what the test scripted.
 
 WHMCS itself is never needed to run the tests, and the tests contact nothing.
