@@ -623,6 +623,12 @@ setting scope all
 px 'rm /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
 ok "inventory, scope all and plan-items (relical-mail and relical-web): example.test with mail and example_wp, no home, system user or files, and no note; the core accepts it"
 
+# The earlier files snapshot is the newest one the repository holds: the
+# backups since step 6 (step 7's "Run everything now" among them) applied
+# retention, one snapshot a day per tag set, which forgets the older files
+# snapshots of today, FILES2 among them. restic lists the oldest first.
+FILES9=$(px '/usr/local/lib/relical/relical -config /etc/relical/config.json snapshots --subscription example.test --unit files' | grep -o '"id": *"[0-9a-f]*"' | tail -n 1 | grep -o '[0-9a-f]\{8,\}' | cut -c1-8)
+[ -n "$FILES9" ] || fail "no files snapshot of example.test is left for step 9"
 px 'plesk bin extension --exec relical cli.php backup --subscription example.test' > "$WORK/backup-nohost.json" || { cat "$WORK/backup-nohost.json"; fail "backup without web hosting"; }
 grep -q '"unit": "mail"' "$WORK/backup-nohost.json" && grep -q '"database": "example_wp"' "$WORK/backup-nohost.json" || { cat "$WORK/backup-nohost.json"; fail "no mail or database result without web hosting"; }
 if grep -q '"ok": false\|"unit": "files"' "$WORK/backup-nohost.json"; then cat "$WORK/backup-nohost.json"; fail "a failed result, or files, without web hosting"; fi
@@ -634,16 +640,16 @@ asPanel "restore-run.php $(newId) restore --subscription example.test --unit mai
     || fail "mail restore without web hosting: $(cat "$WORK/r-nohost.json")"
 px "doveadm fetch -u alice@example.test hdr.subject mailbox 'INBOX.Restored * $MAIL3.INBOX' ALL" | grep -q 'second message' || fail "the mail restored without web hosting is not there"
 ID=$(newId)
-if asPanel "restore-run.php $ID --admin restore --subscription example.test --unit files --snapshot $FILES2" >/dev/null 2>&1; then fail "a files restore without web hosting ran"; fi
+if asPanel "restore-run.php $ID --admin restore --subscription example.test --unit files --snapshot $FILES9" >/dev/null 2>&1; then fail "a files restore without web hosting ran"; fi
 asPanel "restore-result.php $ID" | grep -q 'nowhere to restore to' || fail "the refused files restore does not say why: $(asPanel "restore-result.php $ID")"
 ID=$(newId)
 if asPanel "restore-run.php $ID --admin restore --subscription example.test --unit db --database example_wp --snapshot $DB3" >/dev/null 2>&1; then fail "a database restore without web hosting ran"; fi
 asPanel "restore-result.php $ID" | grep -q 'nowhere to restore to' || fail "the refused database restore does not say why: $(asPanel "restore-result.php $ID")"
-px "/usr/local/lib/relical/relical -config /etc/relical/config.json ls --subscription example.test --snapshot $FILES2" > "$WORK/ls-nohost.json" \
+px "/usr/local/lib/relical/relical -config /etc/relical/config.json ls --subscription example.test --snapshot $FILES9" > "$WORK/ls-nohost.json" \
     || fail "the earlier files snapshot cannot be listed without web hosting: $(cat "$WORK/ls-nohost.json")"
 grep -q '"path": "/var/www/vhosts/example.test"' "$WORK/ls-nohost.json" && grep -q '"name": "httpdocs"' "$WORK/ls-nohost.json" \
     || fail "the earlier files snapshot is not listed from its own path: $(cat "$WORK/ls-nohost.json")"
-ok "mail $MAIL3 and database $DB3 backed up, no files; the earlier files snapshot $FILES2 is still listed; INBOX restored into INBOX.Restored <date> $MAIL3.INBOX; files and database restores are refused (nowhere to restore to)"
+ok "mail $MAIL3 and database $DB3 backed up, no files; the earlier files snapshot $FILES9 is still listed; INBOX restored into INBOX.Restored <date> $MAIL3.INBOX; files and database restores are refused (nowhere to restore to)"
 
 login admin admin
 login cust1 cust
@@ -652,7 +658,7 @@ for who in admin cust; do
     grep -q 'Restore mail' "$WORK/$who-nohost.html" && grep -q 'has no web hosting' "$WORK/$who-nohost.html" || fail "$who: the restore index does not offer mail and say there is no web hosting"
     grep -q 'Website files</h3>\|Databases</h3>' "$WORK/$who-nohost.html" && fail "$who: the restore index still offers files or databases"
     for screen in files database; do
-        [ "$(get $who "/modules/relical/index.php/restore/$screen?dom_id=$DOM&snapshot=$FILES2" "$WORK/$who-$screen.html")" = 200 ] || fail "$who: the $screen screen without web hosting"
+        [ "$(get $who "/modules/relical/index.php/restore/$screen?dom_id=$DOM&snapshot=$FILES9" "$WORK/$who-$screen.html")" = 200 ] || fail "$who: the $screen screen without web hosting"
         grep -q 'has no web hosting, so there is no home directory' "$WORK/$who-$screen.html" || fail "$who: the $screen screen does not say there is no web hosting"
     done
     [ "$(get $who "/modules/relical/index.php/restore/mail?dom_id=$DOM" "$WORK/$who-mail.html")" = 200 ] && grep -q 'alice@example.test' "$WORK/$who-mail.html" || fail "$who: the mail screen without web hosting"
