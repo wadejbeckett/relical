@@ -581,8 +581,9 @@ final class FakeRelicalPlesk implements HttpTransportInterface
      * held with reason off, one whose domain changed account with reason
      * owner-changed (4.6); a held archive whose own domain (same GUID, same
      * account) resolves on resumes (6.2); a domain that resolves on with
-     * mail and has no archive gets a new one; states, freezes and names
-     * follow the panel; the usage document is written at $at.
+     * mail and has no archive gets a new one; states, freezes, names, the
+     * mode and the destination owner (with bytes_at_provider) follow the
+     * panel; the usage document is written at $at.
      */
     public function coreRun(string $at): void
     {
@@ -623,24 +624,24 @@ final class FakeRelicalPlesk implements HttpTransportInterface
             $domains[] = $entry;
         }
 
+        // The last held archive of each GUID, found once per run.
+        $ownHeldOf = [];
+        foreach ($held as $i => $entry) {
+            $ownHeldOf[self::string($entry['last_domain']['guid'])] = $i;
+        }
         foreach ($this->domains as $guid => $domain) {
             $resolution = $this->resolve($guid);
             if (isset($archived[$guid]) || !$resolution['on']) {
                 continue;
             }
             $account = $this->subscriptions[$domain['subscription']]['account'];
-            $ownHeld = null;
-            foreach ($held as $i => $entry) {
-                if ($entry['last_domain']['guid'] === $guid) {
-                    $ownHeld = $i;
-                }
-            }
+            $ownHeld = $ownHeldOf[$guid] ?? null;
             if ($ownHeld !== null) {
                 $entry = $held[$ownHeld];
                 if ($entry['last_account']['id'] !== $account || !isset($this->heldEntries[self::string($entry['archive'])])) {
                     continue;
                 }
-                array_splice($held, $ownHeld, 1);
+                unset($held[$ownHeld]);
                 $resumed = $this->heldEntries[self::string($entry['archive'])];
                 unset($this->heldEntries[self::string($entry['archive'])]);
                 $resumed = $this->followPanel($resumed, $guid);
@@ -673,7 +674,7 @@ final class FakeRelicalPlesk implements HttpTransportInterface
         $this->usage['generated'] = $at;
         $this->usage['domains'] = $domains;
         $this->usage['subscriptions'] = $this->usageSubscriptions($domains);
-        $this->usage['held_archives'] = $held;
+        $this->usage['held_archives'] = array_values($held);
     }
 
     // ---- observation ---------------------------------------------------
@@ -847,6 +848,8 @@ final class FakeRelicalPlesk implements HttpTransportInterface
             $guid = self::string($found['guid']);
             if ($this->domains[$guid]['subscription'] !== $subscription['id']) {
                 $movedFrom = ['id' => $subscription['id'], 'name' => $subscription['name']];
+                // Every operation answers for the domain where it now is.
+                $subscription = $this->subscriptions[$this->domains[$guid]['subscription']];
             }
         }
         if (!$this->usageReadable) {
@@ -961,7 +964,14 @@ final class FakeRelicalPlesk implements HttpTransportInterface
         if ($record[$key] === $value) {
             return false;
         }
-        $this->writeRecord($guid, [$key => $value, 'since' => $this->now, 'last_request' => $requestId]);
+        // The write starts from the record as it applies: a record set under
+        // another account is replaced, so its switches never come to apply
+        // to the new owner (a freeze, an unfreeze or an end never turns
+        // archiving on, 4.6 and 7b.2).
+        $record[$key] = $value;
+        $record['since'] = $this->now;
+        $record['last_request'] = $requestId;
+        $this->records[$guid] = $record;
 
         return true;
     }
@@ -1168,6 +1178,11 @@ final class FakeRelicalPlesk implements HttpTransportInterface
         $entry['domain'] = ['id' => $domain['id'], 'name' => $domain['name'], 'guid' => $guid];
         $entry['subscription'] = ['id' => $subscription['id'], 'name' => $subscription['name']];
         $entry['account'] = $this->accounts[$subscription['account']];
+        $archive = $entry['archive'];
+        $archive['mode'] = $domain['mode'];
+        $archive['destination_owner'] = $domain['destination_owner'];
+        $archive['bytes_at_provider'] = $domain['destination_owner'] === 'provider' ? $archive['stored_bytes'] : 0;
+        $entry['archive'] = $archive;
 
         return $entry;
     }
@@ -1185,17 +1200,21 @@ final class FakeRelicalPlesk implements HttpTransportInterface
         foreach (self::listOf($this->usage['subscriptions'] ?? []) as $entry) {
             $before[self::string($entry['id'])] = $entry;
         }
+        // Indexed once per run, so a run is linear in the estate.
+        $listed = [];
+        foreach ($domains as $entry) {
+            $listed[self::string($entry['domain']['guid'])] = true;
+        }
+        $archivedOf = [];
+        foreach ($this->domains as $guid => $domain) {
+            if (isset($listed[$guid])) {
+                $archivedOf[$domain['subscription']][] = $domain['name'];
+            }
+        }
         $result = [];
         foreach ($this->subscriptions as $subscription) {
             $id = $subscription['id'];
-            $archivedDomains = [];
-            foreach ($this->domains as $guid => $domain) {
-                foreach ($domains as $entry) {
-                    if ($domain['subscription'] === $id && $entry['domain']['guid'] === $guid) {
-                        $archivedDomains[] = $domain['name'];
-                    }
-                }
-            }
+            $archivedDomains = $archivedOf[$id] ?? [];
             $result[] = [
                 'id' => $id, 'name' => $subscription['name'], 'panel_status' => $subscription['panel_status'],
                 'account' => $this->accounts[$subscription['account']], 'archived_domains' => $archivedDomains,

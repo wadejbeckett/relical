@@ -735,6 +735,215 @@ final class FakeRelicalPleskTest extends TestCase
         self::call($fake, 'archive-get', ['subscription_id' => '34', 'domain_id' => '34']);
     }
 
+    /** @return iterable<string, array{list<string>, string, bool}> */
+    public static function controlCallsOnARecordOfAnotherAccount(): iterable
+    {
+        yield 'a freeze' => [['archive-freeze'], 'none', true];
+        yield 'an unfreeze after a freeze' => [['archive-freeze', 'archive-unfreeze'], 'none', false];
+        yield 'an end' => [['archive-end'], 'ended', false];
+    }
+
+    /**
+     * Contract 4.6 and 7b.2: the old owner's switches (here the
+     * administrator's on and the api on and frozen of shop.example.test)
+     * never come to apply to the new owner through a control call.
+     *
+     * @param list<string> $operations
+     */
+    #[DataProvider('controlCallsOnARecordOfAnotherAccount')]
+    public function testAControlCallOnARecordOfAnotherAccountNeverTurnsArchivingOn(array $operations, string $api, bool $apiFrozen): void
+    {
+        $fake = FakeRelicalPlesk::sampleServer();
+        $fake->setAdminSwitch(self::SHOP, 'on');
+        $fake->setClientMayDomainOff('17', true);
+        $fake->setClientOff(self::SHOP, true);
+        $fake->addAccount('9', 'cust9');
+        $fake->addSubscription('50', 'other.example.test', '9', self::OTHER_MAIN);
+        $fake->moveDomain(self::SHOP, '50');
+        $fields = ['subscription_id' => '50', 'domain_id' => '23', 'request_id' => 'billing-90-x'];
+        self::assertFalse(self::call($fake, 'archive-get', $fields)['archive']['on']);
+
+        $answer = [];
+        foreach ($operations as $operation) {
+            $answer = self::call($fake, $operation, $fields);
+            self::assertTrue($answer['request']['changed'], $operation);
+        }
+        self::assertSame([false, 'off', [], []], [
+            $answer['archive']['on'], $answer['archive']['state'], $answer['archive']['enabled_by'], $answer['archive']['frozen_by'],
+        ]);
+        self::assertSame(
+            ['plan_item' => false, 'admin_switch' => 'auto', 'client_off' => false, 'api' => $api, 'api_frozen' => $apiFrozen, 'admin_frozen' => false],
+            $answer['archive']['sources']
+        );
+        self::assertFalse($answer['overridden']);
+        $record = $fake->domainRecord(self::SHOP);
+        self::assertNotNull($record);
+        self::assertSame(['9', 'auto', false, $api, $apiFrozen], [$record['account_id'], $record['admin'], $record['client_off'], $record['api'], $record['api_frozen']]);
+
+        $fake->coreRun('2026-11-07T03:00:00Z');
+        $usage = self::call($fake, 'usage', []);
+        self::assertNotContains(self::SHOP, array_map(static fn (array $e): string => $e['domain']['guid'], $usage['domains']));
+    }
+
+    public function testUsageAfterAMoveWithinTheAccountAnswersForTheDomainWhereItIsNow(): void
+    {
+        $fake = FakeRelicalPlesk::sampleServer();
+        $fake->addSubscription('40', 'second.example.test', '5', self::SECOND_MAIN);
+        $fake->moveDomain(self::SHOP, '40');
+        $fake->coreRun('2026-11-07T03:00:00Z');
+        $all = ['subscription_id' => '17', 'subscription_name' => 'example.test', 'domain_id' => '23', 'domain_name' => 'shop.example.test'];
+
+        $usage = self::call($fake, 'usage', $all);
+        self::assertSame(['id' => '17', 'name' => 'example.test'], $usage['moved_from']);
+        self::assertCount(1, $usage['domains']);
+        self::assertSame(self::SHOP, $usage['domains'][0]['domain']['guid']);
+        self::assertSame(['id' => '40', 'name' => 'second.example.test'], $usage['domains'][0]['subscription']);
+        self::assertSame('a5d07c3e9b1f24861', $usage['domains'][0]['archive']['id'], 'the archive follows the domain');
+        self::assertSame(1932735283, $usage['domains'][0]['archive']['stored_bytes']);
+        self::assertSame(1932735283, $usage['domains'][0]['archive']['bytes_at_provider']);
+        self::assertSame(['40'], array_column($usage['subscriptions'], 'id'));
+        self::assertSame(['shop.example.test'], $usage['subscriptions'][0]['archived_domains']);
+    }
+
+    public function testBytesAtProviderFollowTheDestinationOwner(): void
+    {
+        $fake = FakeRelicalPlesk::sampleServer();
+        $main = ['subscription_id' => '17', 'domain_id' => '17'];
+        $fake->setDestinationOwner(self::MAIN, 'client');
+        self::assertSame('client', self::call($fake, 'archive-get', $main)['archive']['destination_owner']);
+        $fake->coreRun('2026-11-07T03:00:00Z');
+        $archive = self::call($fake, 'usage', $main)['domains'][0]['archive'];
+        self::assertSame(['client', 141733920768, 0], [$archive['destination_owner'], $archive['stored_bytes'], $archive['bytes_at_provider']]);
+
+        $fake->setSizes(self::MAIN, 170000000000, 150000000000, '2026-11-07T03:41:00Z');
+        $archive = self::call($fake, 'usage', $main)['domains'][0]['archive'];
+        self::assertSame(['client', 150000000000, 0], [$archive['destination_owner'], $archive['stored_bytes'], $archive['bytes_at_provider']]);
+
+        $fake->setDestinationOwner(self::MAIN, 'provider');
+        $fake->coreRun('2026-11-08T03:00:00Z');
+        $archive = self::call($fake, 'usage', $main)['domains'][0]['archive'];
+        self::assertSame(['provider', 150000000000, 150000000000], [$archive['destination_owner'], $archive['stored_bytes'], $archive['bytes_at_provider']]);
+    }
+
+    public function testAHoldKeepsTheSizesAndUsesTheHoldPeriod(): void
+    {
+        $fake = FakeRelicalPlesk::sampleServer();
+        $fake->setHoldDays(30);
+        $fake->setSizes(self::SHOP, 2500000000, 2000000000, '2026-11-06T02:00:00Z');
+        self::call($fake, 'archive-end', ['subscription_id' => '17', 'domain_id' => '23']);
+        $fake->coreRun('2026-11-07T03:00:00Z');
+
+        $held = self::call($fake, 'usage', ['subscription_id' => '17'])['held_archives'];
+        self::assertSame([[
+            'archive' => 'a5d07c3e9b1f24861',
+            'last_domain' => ['id' => '23', 'name' => 'shop.example.test', 'guid' => self::SHOP],
+            'last_subscription' => ['id' => '17', 'name' => 'example.test'],
+            'last_account' => ['id' => '5', 'login' => 'cust1', 'type' => 'customer'],
+            'state' => 'held', 'held_reason' => 'off', 'held_since' => '2026-11-07T03:00:00Z', 'purge_due' => '2026-12-07T03:00:00Z',
+            'destination_owner' => 'provider', 'archived_bytes' => 2500000000, 'stored_bytes' => 2000000000, 'bytes_at_provider' => 2000000000,
+        ]], $held);
+        $answer = self::call($fake, 'archive-get', ['subscription_id' => '17', 'domain_id' => '23']);
+        self::assertSame(['id' => 'a5d07c3e9b1f24861', 'held_since' => '2026-11-07T03:00:00Z', 'purge_due' => '2026-12-07T03:00:00Z'], $answer['held_archive']);
+    }
+
+    public function testAHoldOfAnArchiveAtTheClientsDestinationHoldsNothingAtTheProvider(): void
+    {
+        $fake = FakeRelicalPlesk::sampleServer();
+        $fake->setDestinationOwner(self::SHOP, 'client');
+        $fake->coreRun('2026-11-07T03:00:00Z');
+        self::call($fake, 'archive-end', ['subscription_id' => '17', 'domain_id' => '23']);
+        $fake->coreRun('2026-11-07T04:00:00Z');
+
+        $held = self::call($fake, 'usage', ['subscription_id' => '17'])['held_archives'][0];
+        self::assertSame(['client', 1932735283, 0], [$held['destination_owner'], $held['stored_bytes'], $held['bytes_at_provider']]);
+    }
+
+    public function testABlockedEntryIsKeptAcrossRuns(): void
+    {
+        $fake = FakeRelicalPlesk::sampleServer();
+        $fake->coreRun('2026-11-07T03:00:00Z');
+        $fake->coreRun('2026-11-07T04:00:00Z');
+        $usage = self::call($fake, 'usage', ['subscription_id' => '34']);
+        self::assertCount(1, $usage['domains']);
+        self::assertSame('4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a', $usage['domains'][0]['domain']['guid']);
+        self::assertSame([null, 'blocked', 'duplicate-binding'], [
+            $usage['domains'][0]['archive']['id'], $usage['domains'][0]['archive']['state'], $usage['domains'][0]['archive']['blocked_reason'],
+        ]);
+        self::assertSame(['twin.example.test'], $usage['subscriptions'][0]['archived_domains']);
+    }
+
+    public function testADomainWithoutMailGetsNoArchive(): void
+    {
+        $fake = FakeRelicalPlesk::sampleServer();
+        $noMail = '7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d';
+        $withMail = '8b9c0d1e-2f3a-4b4c-9d5e-6f7a8b9c0d1e';
+        $fake->addDomain('17', '24', 'nomail.example.test', $noMail, false);
+        $fake->addDomain('17', '25', 'mail.example.test', $withMail, true);
+        self::call($fake, 'archive-enable', ['subscription_id' => '17', 'domain_id' => '24']);
+        self::call($fake, 'archive-enable', ['subscription_id' => '17', 'domain_id' => '25']);
+        $fake->coreRun('2026-11-07T03:00:00Z');
+
+        $guids = array_map(static fn (array $e): string => $e['domain']['guid'], self::call($fake, 'usage', ['subscription_id' => '17'])['domains']);
+        self::assertContains($withMail, $guids);
+        self::assertNotContains($noMail, $guids);
+        $answer = self::call($fake, 'archive-get', ['subscription_id' => '17', 'domain_id' => '24']);
+        self::assertTrue($answer['archive']['on']);
+        self::assertNull($answer['archive']['archive_id']);
+        self::assertNull($answer['archive']['core_state']);
+    }
+
+    public function testTheSwitchesAndFreezesOfAnArchiveFollowThePanelAtTheRun(): void
+    {
+        $fake = FakeRelicalPlesk::sampleServer();
+        $main = ['subscription_id' => '17', 'domain_id' => '17'];
+        $fake->setAdminSwitch(self::MAIN, 'on');
+        $fake->setPanelStatus('17', 'suspended');
+        $fake->coreRun('2026-11-07T03:00:00Z');
+        $archive = self::call($fake, 'usage', $main)['domains'][0]['archive'];
+        self::assertSame(['frozen', ['admin', 'plan'], ['panel'], '2026-11-07T03:00:00Z'], [
+            $archive['state'], $archive['enabled_by'], $archive['frozen_by'], $archive['frozen_since'],
+        ]);
+    }
+
+    public function testTheFreezeAndUnfreezeTimesAcrossRuns(): void
+    {
+        $fake = FakeRelicalPlesk::sampleServer();
+        $main = ['subscription_id' => '17', 'domain_id' => '17'];
+        self::call($fake, 'archive-freeze', $main);
+        $fake->coreRun('2026-11-07T03:00:00Z');
+        $fake->coreRun('2026-11-07T04:00:00Z');
+        $archive = self::call($fake, 'usage', $main)['domains'][0]['archive'];
+        self::assertSame(['frozen', ['api'], '2026-11-07T03:00:00Z'], [$archive['state'], $archive['frozen_by'], $archive['frozen_since']], 'a freeze keeps its first time');
+        $answer = self::call($fake, 'archive-get', $main);
+        self::assertSame(['frozen', '2026-11-07T03:00:00Z'], [$answer['archive']['core_state'], $answer['archive']['core_state_at']]);
+
+        self::call($fake, 'archive-unfreeze', $main);
+        $fake->coreRun('2026-11-07T05:00:00Z');
+        $archive = self::call($fake, 'usage', $main)['domains'][0]['archive'];
+        self::assertSame(['active', [], null], [$archive['state'], $archive['frozen_by'], $archive['frozen_since']]);
+    }
+
+    public function testAHeldArchiveDoesNotResumeForAnotherAccount(): void
+    {
+        $fake = FakeRelicalPlesk::sampleServer();
+        self::call($fake, 'archive-end', ['subscription_id' => '17', 'domain_id' => '23']);
+        $fake->coreRun('2026-11-07T03:00:00Z');
+        $fake->addAccount('9', 'cust9');
+        $fake->addSubscription('50', 'other.example.test', '9', self::OTHER_MAIN);
+        $fake->moveDomain(self::SHOP, '50');
+        self::assertTrue(self::call($fake, 'archive-enable', ['subscription_id' => '50', 'domain_id' => '23'])['archive']['on']);
+        $fake->coreRun('2026-11-07T04:00:00Z');
+
+        $usage = self::call($fake, 'usage', []);
+        self::assertNotContains(self::SHOP, array_map(static fn (array $e): string => $e['domain']['guid'], $usage['domains']));
+        self::assertContains('a5d07c3e9b1f24861', array_column($usage['held_archives'], 'archive'));
+        self::assertSame(
+            ['5', '17'],
+            [$usage['held_archives'][1]['last_account']['id'], $usage['held_archives'][1]['last_subscription']['id']],
+            'the held archive keeps the account it was held under'
+        );
+    }
+
     private function assertFixture(FakeRelicalPlesk $fake, string $name): void
     {
         $call = self::fixture(FakeRelicalPlesk::FIXTURES . '/api/' . $name . '.json');
