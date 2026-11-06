@@ -636,14 +636,6 @@ func realArchive(t *testing.T, root string) ArchiveRepo {
 	return a
 }
 
-// withFreshCache returns a with an empty cache of its own, so what it
-// reads comes from the repository and not from snapshot files that a
-// cached when it wrote them.
-func withFreshCache(t *testing.T, a ArchiveRepo) ArchiveRepo {
-	a.r.CacheDir = t.TempDir()
-	return a
-}
-
 // stageContents puts each body into stage as c/<h2>/<sha> (removing what
 // an earlier batch left there) with a manifest, and returns the shas.
 func stageContents(t *testing.T, stage string, bodies ...string) []string {
@@ -708,7 +700,7 @@ func TestRealArchiveStageRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	l, err := withFreshCache(t, a).SnapshotsJSON(ctx)
+	l, err := a.SnapshotsJSON(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -749,6 +741,19 @@ func TestRealArchiveStageRoundTrip(t *testing.T) {
 	sort.Strings(want)
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("dump names %q, want %q", names, want)
+	}
+	// dump of one file: the manifest of each snapshot, as it was staged.
+	for i, b := range []ArchiveBackup{b1, b2} {
+		var m bytes.Buffer
+		if err := a.DumpFile(ctx, b.Summary.SnapshotID, stage+"/manifest.jsonl", &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.String() != `{"t":"batch","n":2}`+"\n" {
+			t.Errorf("manifest of snapshot %d: %q", i+1, m.String())
+		}
+	}
+	if err := a.DumpFile(ctx, b1.Summary.SnapshotID, stage+"/absent.jsonl", io.Discard); err == nil {
+		t.Error("dump of an absent file succeeded")
 	}
 
 	// A line carrying the stage's own path matches nothing: 0 files, exit 0.
@@ -907,6 +912,9 @@ func TestRealArchiveBackupExit3(t *testing.T) {
 // A snapshot file restic cannot load (mode 000, or corrupted) is left out
 // of snapshots --json with exit 0 and a load error on stderr, and still
 // named by list snapshots, so the listing is not clean (plan 5.6 step 2).
+// The listing is read through the same ArchiveRepo that wrote the
+// snapshots, whose cache holds a good copy of every snapshot file: the
+// listing must read the destination, not that cache.
 func TestRealArchiveUnreadableSnapshotFiles(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode 000 file")
@@ -944,8 +952,7 @@ func TestRealArchiveUnreadableSnapshotFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fresh := withFreshCache(t, a)
-	l, err := fresh.SnapshotsJSON(ctx)
+	l, err := a.SnapshotsJSON(ctx)
 	if err != nil {
 		t.Fatalf("snapshots: %v", err)
 	}
@@ -958,7 +965,7 @@ func TestRealArchiveUnreadableSnapshotFiles(t *testing.T) {
 			t.Errorf("no Ignoring line for %s:\n%s", s, joined)
 		}
 	}
-	files, err := fresh.ListSnapshotFiles(ctx)
+	files, err := a.ListSnapshotFiles(ctx)
 	sort.Strings(files)
 	want := append([]string{}, snaps...)
 	sort.Strings(want)
@@ -967,6 +974,73 @@ func TestRealArchiveUnreadableSnapshotFiles(t *testing.T) {
 	}
 	if l.Clean(files) {
 		t.Error("a listing that could not load two snapshot files is clean")
+	}
+}
+
+// restic keeps the tree packs it wrote in its cache and reads them from
+// there, so a tree pack damaged at the destination is seen only through a
+// fresh cache: a read-back through FreshCache fails where the archive's
+// own cache still restores and lists the file.
+func TestRealArchiveFreshCacheSeesDamagedTrees(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	a := realArchive(t, root)
+	if err := a.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(t.TempDir(), "stage")
+	shas := stageContents(t, stage, "Subject: one\n\n1\n")
+	res, err := a.BackupDir(ctx, stage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, file := res.Summary.SnapshotID, stage+"/"+contentPath(shas[0])
+
+	// The packs in the cache are the tree packs: damage each at the destination.
+	var damaged int
+	filepath.WalkDir(a.r.CacheDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() || filepath.Base(filepath.Dir(filepath.Dir(p))) != "data" {
+			return nil
+		}
+		dst := filepath.Join(archiveRepoDir(root), "data", filepath.Base(filepath.Dir(p)), d.Name())
+		os.Chmod(dst, 0o600)
+		b, rerr := os.ReadFile(dst)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		for i := 10; i < 20 && i < len(b); i++ {
+			b[i] ^= 0xff
+		}
+		if werr := os.WriteFile(dst, b, 0o600); werr != nil {
+			t.Fatal(werr)
+		}
+		damaged++
+		return nil
+	})
+	if damaged == 0 {
+		t.Fatal("no tree pack in the cache")
+	}
+
+	if got, err := a.RestoreInclude(ctx, snap, stage, filepath.Join(t.TempDir(), "cached"), shas); err != nil || len(got.Found) != 1 {
+		t.Fatalf("through the archive's cache (restic's behaviour this test relies on): %+v %v", got, err)
+	}
+	fresh, done, err := a.FreshCache()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := done(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if fresh.r.CacheDir == a.r.CacheDir {
+		t.Fatal("FreshCache kept the cache")
+	}
+	if got, err := fresh.RestoreInclude(ctx, snap, stage, filepath.Join(t.TempDir(), "fresh"), shas); err == nil && len(got.Found) != 0 {
+		t.Errorf("a read-back through a fresh cache restored from a damaged tree: %+v", got)
+	}
+	if ok, err := fresh.LsPath(ctx, snap, file); err == nil {
+		t.Errorf("ls through a fresh cache of a damaged tree: %v, no error", ok)
 	}
 }
 

@@ -236,17 +236,20 @@ func (r Runner) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, full...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 60 * time.Second
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"RESTIC_REPOSITORY=" + r.Repository,
-		"RESTIC_PASSWORD_FILE=" + r.PasswordFile,
-		"RESTIC_CACHE_DIR=" + r.CacheDir,
-	}
-	if r.TmpDir != "" {
-		cmd.Env = append(cmd.Env, "TMPDIR="+r.TmpDir)
-	}
+	// r.Env first: exec keeps the last value of a variable, so the ones
+	// set here always win over an Env entry of the same name.
+	cmd.Env = []string{}
 	for k, v := range r.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	cmd.Env = append(cmd.Env,
+		"PATH="+os.Getenv("PATH"),
+		"RESTIC_REPOSITORY="+r.Repository,
+		"RESTIC_PASSWORD_FILE="+r.PasswordFile,
+		"RESTIC_CACHE_DIR="+r.CacheDir,
+	)
+	if r.TmpDir != "" {
+		cmd.Env = append(cmd.Env, "TMPDIR="+r.TmpDir)
 	}
 	return cmd
 }

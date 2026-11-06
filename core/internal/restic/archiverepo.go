@@ -79,11 +79,13 @@ func NewArchiveRepo(t destination.Target, s ArchiveSettings) (ArchiveRepo, error
 		}
 	}
 	env := map[string]string{}
-	for k, v := range t.Env {
-		env[k] = v
-	}
-	for k, v := range s.Env {
-		env[k] = v
+	for _, m := range []map[string]string{t.Env, s.Env} {
+		for k, v := range m {
+			if config.ReservedEnv(k) {
+				return ArchiveRepo{}, fmt.Errorf("an archive repository's environment must not set %s", k)
+			}
+			env[k] = v
+		}
 	}
 	return ArchiveRepo{r: Runner{
 		Bin: s.Bin, Repository: t.Repository, PasswordFile: s.PasswordFile, Host: s.Host,
@@ -91,6 +93,24 @@ func NewArchiveRepo(t destination.Target, s ArchiveSettings) (ArchiveRepo, error
 		LowPriority: s.LowPriority, SftpArgs: t.SftpArgs, Options: append([]string(nil), t.Options...),
 		retryLocks: archiveRetriesLock,
 	}}, nil
+}
+
+// FreshCache returns a copy of a whose restic cache is a new, empty
+// directory below the settings' TmpDir (the system's temporary directory
+// when none is set), and the function that removes that directory.
+// restic reads snapshot files and tree packs from its cache when it has
+// them, so a snapshot file or a tree pack damaged at the destination stays
+// hidden behind the cache that wrote it: a read-back that must prove what
+// the destination holds now (the removal's R5, plan 5.3) runs through a
+// fresh cache. The cache lasts as long as the caller keeps it, so one job
+// downloads the index once for all its reads.
+func (a ArchiveRepo) FreshCache() (ArchiveRepo, func() error, error) {
+	dir, err := os.MkdirTemp(a.r.TmpDir, "restic-cache-")
+	if err != nil {
+		return ArchiveRepo{}, nil, fmt.Errorf("a fresh restic cache: %w", err)
+	}
+	a.r.CacheDir = dir
+	return a, func() error { return os.RemoveAll(dir) }, nil
 }
 
 // forgetGuard makes the compiler refuse a Forget or Prune method on
@@ -283,6 +303,24 @@ func (a ArchiveRepo) DumpTar(ctx context.Context, snapshot, dir string, w io.Wri
 	return nil
 }
 
+// DumpFile streams the file path of snapshot to w (restic dump <snapshot>
+// <path>), such as a batch's manifest, without the rest of the snapshot.
+func (a ArchiveRepo) DumpFile(ctx context.Context, snapshot, path string, w io.Writer) error {
+	if err := checkID("snapshot", snapshot); err != nil {
+		return err
+	}
+	if err := checkDir("the file to dump", path); err != nil {
+		return err
+	}
+	cmd := a.r.command(ctx, "dump", snapshot, path)
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = w, &stderr
+	if err := cmd.Run(); err != nil {
+		return a.r.exitError(ctx, "dump", err, stderr.String())
+	}
+	return nil
+}
+
 // IncludeRestore says what a RestoreInclude brought back: Requested
 // distinct contents, those whose file arrived (Found) and those whose file
 // did not (Missing), both in the order asked, and every other file below
@@ -451,9 +489,14 @@ func (l SnapshotListing) Clean(files []string) bool {
 }
 
 // SnapshotsJSON returns every snapshot restic could load, whichever host
-// made it, with the load errors restic printed.
+// made it, with the load errors restic printed. It runs with --no-cache:
+// restic takes a snapshot file from its cache when it has one, so a file
+// unreadable or corrupt at the destination would still be listed, with no
+// load error, by the cache that wrote it (plan 5.6 step 2, F30). Without
+// the cache restic reads every snapshot file from the destination (a few
+// hundred bytes each) and loads no index.
 func (a ArchiveRepo) SnapshotsJSON(ctx context.Context) (SnapshotListing, error) {
-	out, stderr, err := a.r.runOut(ctx, "snapshots", "--json")
+	out, stderr, err := a.r.runOut(ctx, "snapshots", "--no-cache", "--json")
 	if err != nil {
 		return SnapshotListing{}, err
 	}
@@ -475,9 +518,11 @@ func (a ArchiveRepo) SnapshotsJSON(ctx context.Context) (SnapshotListing, error)
 	return l, nil
 }
 
-// streamNodes runs args (an ls --json) and calls fn for each node. An
-// error from fn stops restic and is returned.
-func (r Runner) streamNodes(ctx context.Context, fn func(Node) error, args ...string) error {
+// streamNodes runs args (an ls --json of snapshot) and calls fn for each
+// node. An error from fn stops restic and is returned. restic prints the
+// snapshot's own line first: exit 0 without that line, naming snapshot,
+// is an error, never an empty listing.
+func (r Runner) streamNodes(ctx context.Context, snapshot string, fn func(Node) error, args ...string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := r.command(ctx, args...)
@@ -493,11 +538,19 @@ func (r Runner) streamNodes(ctx context.Context, fn func(Node) error, args ...st
 	sc := bufio.NewScanner(out)
 	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	var stop error
+	seen := false
 	for sc.Scan() {
 		var m struct {
 			MessageType string `json:"message_type"`
+			ID          string `json:"id"`
 		}
-		if json.Unmarshal(sc.Bytes(), &m) != nil || m.MessageType != "node" {
+		if json.Unmarshal(sc.Bytes(), &m) != nil {
+			continue
+		}
+		if m.MessageType == "snapshot" && m.ID == snapshot {
+			seen = true
+		}
+		if m.MessageType != "node" {
 			continue
 		}
 		var n Node
@@ -523,6 +576,9 @@ func (r Runner) streamNodes(ctx context.Context, fn func(Node) error, args ...st
 	if err := cmd.Wait(); err != nil {
 		return r.exitError(ctx, "ls", err, stderr.String())
 	}
+	if !seen {
+		return fmt.Errorf("restic ls: exit 0 without the line of snapshot %s, so the listing proves nothing", snapshot)
+	}
 	return nil
 }
 
@@ -535,12 +591,13 @@ func (a ArchiveRepo) LsFiles(ctx context.Context, snapshot, path string, fn func
 	if err := checkDir("the path to list", path); err != nil {
 		return err
 	}
-	return a.r.streamNodes(ctx, fn, "ls", "--json", "--recursive", snapshot, path)
+	return a.r.streamNodes(ctx, snapshot, fn, "ls", "--json", "--recursive", snapshot, path)
 }
 
 // LsPath reports whether snapshot holds path: restic ls --json prints a
 // node for a present path and only the snapshot for an absent one, exit 0
-// in both cases (plan 3.2).
+// in both cases (plan 3.2). Absent needs that snapshot line: exit 0
+// without it is an error.
 func (a ArchiveRepo) LsPath(ctx context.Context, snapshot, path string) (bool, error) {
 	if err := checkID("snapshot", snapshot); err != nil {
 		return false, err
@@ -549,7 +606,7 @@ func (a ArchiveRepo) LsPath(ctx context.Context, snapshot, path string) (bool, e
 		return false, err
 	}
 	found := false
-	err := a.r.streamNodes(ctx, func(n Node) error {
+	err := a.r.streamNodes(ctx, snapshot, func(n Node) error {
 		if n.Path == path {
 			found = true
 		}

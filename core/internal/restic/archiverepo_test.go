@@ -111,7 +111,7 @@ func fakeArchive(t *testing.T) (ArchiveRepo, fakeRepo) {
 // ArchiveRepo has no Forget or Prune, nor any method beyond the ones the
 // archive needs: a new method fails this test and is reviewed here.
 func TestArchiveRepoHasNoForgetOrPrune(t *testing.T) {
-	want := []string{"BackupDir", "CheckSubset", "ConfigID", "DumpTar", "Exists", "FindPacks", "Init",
+	want := []string{"BackupDir", "CheckSubset", "ConfigID", "DumpFile", "DumpTar", "Exists", "FindPacks", "FreshCache", "Init",
 		"ListSnapshotFiles", "LsFiles", "LsPath", "RepairIndex", "RepairPacks", "RestoreInclude",
 		"SnapshotsJSON", "StatsRaw", "Unlock"}
 	for _, typ := range []reflect.Type{reflect.TypeOf(ArchiveRepo{}), reflect.TypeOf(&ArchiveRepo{})} {
@@ -177,6 +177,41 @@ func TestNewArchiveRepoTakesOnlyAnArchiveTarget(t *testing.T) {
 	if _, err := NewArchiveRepo(localTarget(t), s); err != nil {
 		t.Errorf("an archive target: %v", err)
 	}
+	// No environment variable may replace what NewArchiveRepo checked or
+	// set (the repository, the key, the cache, the temporary directory,
+	// the binary's search path) or turn the host into a snapshot filter.
+	for _, k := range []string{"RESTIC_REPOSITORY", "RESTIC_REPOSITORY_FILE", "RESTIC_PASSWORD", "RESTIC_PASSWORD_FILE",
+		"RESTIC_PASSWORD_COMMAND", "RESTIC_CACHE_DIR", "RESTIC_HOST", "TMPDIR", "PATH"} {
+		tg := localTarget(t)
+		tg.Env = map[string]string{k: "/srv/relical/example.test"}
+		if _, err := NewArchiveRepo(tg, s); err == nil {
+			t.Errorf("target env %s accepted", k)
+		}
+		c := s
+		c.Env = map[string]string{k: "/srv/relical/example.test"}
+		if _, err := NewArchiveRepo(localTarget(t), c); err == nil {
+			t.Errorf("settings env %s accepted", k)
+		}
+	}
+}
+
+// The variables a Runner sets itself win over its Env, so an Env entry
+// can never point it at another repository, key or cache.
+func TestRunnerEnvCannotReplaceTheFixedVariables(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "restic")
+	os.WriteFile(bin, []byte(archiveFake), 0o755)
+	r := Runner{Bin: bin, Repository: "/srv/relical/_archive/" + testAID, PasswordFile: "/keys/a.key", CacheDir: "/cache", TmpDir: "/state/tmp",
+		Env: map[string]string{"FAKE_LOG": filepath.Join(dir, "log"), "FAKE_DIR": dir, "RESTIC_REPOSITORY": "/srv/relical/example.test",
+			"RESTIC_PASSWORD_FILE": "/keys/other.key", "RESTIC_CACHE_DIR": "/other", "TMPDIR": "/other/tmp"}}
+	if err := r.Unlock(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	env, _ := os.ReadFile(filepath.Join(dir, "log.env"))
+	want := "RESTIC_CACHE_DIR=/cache\nRESTIC_PASSWORD_FILE=/keys/a.key\nRESTIC_REPOSITORY=/srv/relical/_archive/" + testAID + "\nTMPDIR=/state/tmp\n"
+	if string(env) != want {
+		t.Errorf("env\n%s\nwant\n%s", env, want)
+	}
 }
 
 // The target's repository, sftp arguments, options and environment, and
@@ -231,6 +266,7 @@ func TestArchiveRepoArgvGoldens(t *testing.T) {
 	f.set("backup", `{"message_type":"summary","files_new":1,"data_added_packed":10,"snapshot_id":"`+snapA+`"}`+"\n", "", 0)
 	f.set("cat", `{"version":2,"id":"8d253f8197057a02314cf002c305d7240bf9cce2e8bc815bf907dd632d03c0c5","chunker_polynomial":"3dd0217c18524f"}`, "", 0)
 	f.set("snapshots", "[]", "", 0)
+	f.set("ls", `{"id":"`+snapA+`","message_type":"snapshot"}`+"\n", "", 0)
 	f.set("stats", `{"total_size":4096}`, "", 0)
 	f.set("find", "[]", "", 0)
 	steps := []struct {
@@ -248,12 +284,14 @@ func TestArchiveRepoArgvGoldens(t *testing.T) {
 			" --tag rid:r20261107T080000Z-abcdef.1 --tag kind:content " + stage},
 		{func() error { return a.DumpTar(ctx, snapA, stage, io.Discard) },
 			"--retry-lock 2m dump --archive tar " + snapA + ":" + strings.TrimPrefix(stage, "/") + " /"},
+		{func() error { return a.DumpFile(ctx, snapA, stage+"/manifest.jsonl", io.Discard) },
+			"--retry-lock 2m dump " + snapA + " " + stage + "/manifest.jsonl"},
 		{func() error {
 			_, err := a.RestoreInclude(ctx, snapA, stage, filepath.Join(t.TempDir(), "verify"), []string{shaA})
 			return err
 		}, "--retry-lock 30m restore " + snapA + ":" + strings.TrimPrefix(stage, "/") + " --target "},
 		{func() error { _, err := a.ListSnapshotFiles(ctx); return err }, "--retry-lock 2m list snapshots"},
-		{func() error { _, err := a.SnapshotsJSON(ctx); return err }, "--retry-lock 2m snapshots --json"},
+		{func() error { _, err := a.SnapshotsJSON(ctx); return err }, "--retry-lock 2m snapshots --no-cache --json"},
 		{func() error { return a.LsFiles(ctx, snapA, stage+"/c", func(Node) error { return nil }) },
 			"--retry-lock 2m ls --json --recursive " + snapA + " " + stage + "/c"},
 		{func() error { _, err := a.LsPath(ctx, snapA, stage+"/c/ab/"+shaA); return err },
@@ -402,6 +440,83 @@ func TestDumpTarStreamsAndRefusesBadInput(t *testing.T) {
 	}
 }
 
+func TestDumpFileStreamsAndRefusesBadInput(t *testing.T) {
+	a, f := fakeArchive(t)
+	ctx := context.Background()
+	f.set("dump", `{"t":"batch"}`+"\n", "", 0)
+	var b bytes.Buffer
+	if err := a.DumpFile(ctx, snapA, "/stage/manifest.jsonl", &b); err != nil || b.String() != `{"t":"batch"}`+"\n" {
+		t.Fatalf("%q %v", b.String(), err)
+	}
+	for _, c := range [][2]string{{"0123", "/stage/manifest.jsonl"}, {"-x", "/stage/m"}, {snapA, "stage/manifest.jsonl"},
+		{snapA, "/"}, {snapA, "/a/../b"}, {snapA, ""}, {snapA, "-/x"}} {
+		if err := a.DumpFile(ctx, c[0], c[1], io.Discard); err == nil {
+			t.Errorf("DumpFile(%q, %q) accepted", c[0], c[1])
+		}
+	}
+	f.set("dump", "", "Fatal: cannot dump file: path \"/stage/manifest.jsonl\" not found in snapshot\n", 1)
+	if err := a.DumpFile(ctx, snapA, "/stage/manifest.jsonl", io.Discard); ExitCode(err) != 1 || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("failure: %v", err)
+	}
+	if n := len(f.lines()); n != 2 {
+		t.Errorf("%d calls:\n%s", n, f.log())
+	}
+}
+
+// FreshCache gives a copy of the repository whose restic cache is a new,
+// empty directory below the temporary directory, removed by its clean-up;
+// the original keeps its cache.
+func TestFreshCache(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "restic")
+	os.WriteFile(bin, []byte(archiveFake), 0o755)
+	tmp := t.TempDir()
+	a, err := NewArchiveRepo(localTarget(t), ArchiveSettings{Bin: bin, PasswordFile: "/k", Host: "h", CacheDir: "/cache", TmpDir: tmp,
+		Env: map[string]string{"FAKE_LOG": filepath.Join(dir, "log"), "FAKE_DIR": dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, done, err := a.FreshCache()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := fresh.Unlock(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Unlock(ctx); err != nil {
+		t.Fatal(err)
+	}
+	env, _ := os.ReadFile(filepath.Join(dir, "log.env"))
+	var caches []string
+	for _, l := range strings.Split(string(env), "\n") {
+		if strings.HasPrefix(l, "RESTIC_CACHE_DIR=") {
+			caches = append(caches, strings.TrimPrefix(l, "RESTIC_CACHE_DIR="))
+		}
+	}
+	if len(caches) != 2 || caches[1] != "/cache" || filepath.Dir(caches[0]) != tmp {
+		t.Fatalf("caches %q, want one below %s, then /cache", caches, tmp)
+	}
+	if entries, err := os.ReadDir(caches[0]); err != nil || len(entries) != 0 {
+		t.Errorf("fresh cache %s: %v %v", caches[0], entries, err)
+	}
+	os.WriteFile(filepath.Join(caches[0], "x"), nil, 0o600)
+	if err := done(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(caches[0]); !os.IsNotExist(err) {
+		t.Errorf("fresh cache left behind: %v", err)
+	}
+	again, done2, err := a.FreshCache()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done2()
+	if again.r.CacheDir == caches[0] || again.r.CacheDir == "/cache" {
+		t.Errorf("second fresh cache %s", again.r.CacheDir)
+	}
+}
+
 // RestoreInclude writes /c/<h2>/<sha> lines (relative to the subfolder)
 // and counts what arrived against what it asked for.
 func TestRestoreIncludeCountsAgainstTheRequest(t *testing.T) {
@@ -424,6 +539,19 @@ func TestRestoreIncludeCountsAgainstTheRequest(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Dir(target))
 	if len(entries) != 1 || entries[0].Name() != "verify" {
 		t.Errorf("left beside the target: %v", entries)
+	}
+
+	// A file named after a requested content that arrives at another path
+	// is not that content: it is Missing, and the file is Extra.
+	a, f = fakeArchive(t)
+	os.WriteFile(filepath.Join(f.dir, "restore.files"), []byte("c/zz/"+shaA+"\n"+shaB+"\n"), 0o600)
+	res, err = a.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "verify"), []string{shaA, shaB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Requested != 2 || len(res.Found) != 0 || !reflect.DeepEqual(res.Missing, []string{shaA, shaB}) ||
+		!reflect.DeepEqual(res.Extra, []string{"c/zz/" + shaA, shaB}) {
+		t.Errorf("misplaced: %+v", res)
 	}
 }
 
@@ -591,6 +719,18 @@ func TestLsPathPresentAndAbsent(t *testing.T) {
 	if ok, err := a.LsPath(ctx, snapA, p); ok || err != nil {
 		t.Errorf("other node: %v %v", ok, err)
 	}
+	// Exit 0 without the line of the snapshot asked for proves nothing.
+	for name, out := range map[string]string{
+		"nothing":          "",
+		"a node only":      `{"name":"` + shaA + `","type":"file","path":"` + p + `","message_type":"node"}` + "\n",
+		"another snapshot": `{"id":"` + snapB + `","message_type":"snapshot"}` + "\n",
+		"a truncated line": `{"id":"` + snapA,
+	} {
+		f.set("ls", out, "", 0)
+		if ok, err := a.LsPath(ctx, snapA, p); ok || err == nil {
+			t.Errorf("%s: %v %v", name, ok, err)
+		}
+	}
 	f.set("ls", "", "Fatal: no snapshot\n", 1)
 	if _, err := a.LsPath(ctx, snapA, p); ExitCode(err) != 1 {
 		t.Errorf("%v", err)
@@ -624,6 +764,13 @@ func TestLsFilesStreamsAndStops(t *testing.T) {
 	n := 0
 	if err := a.LsFiles(ctx, snapA, "/stage/c", func(Node) error { n++; return stop }); err != stop || n != 1 {
 		t.Errorf("%v after %d", err, n)
+	}
+	// Nodes without the snapshot's own line, or none at all, are an error.
+	for _, o := range []string{"", strings.SplitN(out.String(), "\n", 2)[1]} {
+		f.set("ls", o, "", 0)
+		if err := a.LsFiles(ctx, snapA, "/stage/c", func(Node) error { return nil }); err == nil {
+			t.Errorf("ls output %q accepted", o)
+		}
 	}
 	f.set("ls", "", "Fatal: x\n", 1)
 	if err := a.LsFiles(ctx, snapA, "/stage/c", func(Node) error { return nil }); ExitCode(err) != 1 {
