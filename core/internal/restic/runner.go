@@ -370,20 +370,38 @@ func (r Runner) Snapshots(ctx context.Context, tag string) ([]Snapshot, error) {
 	return s, nil
 }
 
-// Forget applies keep to every group of snapshots (groupBy, for example
-// "tags", so mail, files and each database are kept apart) and prunes
-// when prune is set. It considers every snapshot in the repository,
-// whichever host made it: the runner sets no RESTIC_HOST, which restic
-// would take as a host filter.
-func (r Runner) Forget(ctx context.Context, groupBy string, keep config.Retention, prune bool) error {
+// ArchiveTag is the tag of every archive snapshot. Backup retention
+// always keeps snapshots that carry it (--keep-tag), so even an archive
+// snapshot written into a backup repository by mistake is never pruned.
+const ArchiveTag = "archive"
+
+// ForgetArgs is the restic forget command line (without the global
+// flags the runner adds) that Forget runs: keep applied to every group
+// of snapshots, --keep-last only when keep.Last is above 0, --keep-tag
+// archive always, and --prune when prune is set. The note for a
+// destination that prunes on its own host prints the same arguments.
+func ForgetArgs(groupBy string, keep config.Retention, prune bool) []string {
 	args := []string{"forget", "--group-by", groupBy,
 		"--keep-daily", strconv.Itoa(keep.Daily),
 		"--keep-weekly", strconv.Itoa(keep.Weekly),
 		"--keep-monthly", strconv.Itoa(keep.Monthly)}
+	if keep.Last > 0 {
+		args = append(args, "--keep-last", strconv.Itoa(keep.Last))
+	}
+	args = append(args, "--keep-tag", ArchiveTag)
 	if prune {
 		args = append(args, "--prune")
 	}
-	_, err := r.run(ctx, args...)
+	return args
+}
+
+// Forget applies keep to every group of snapshots (groupBy, for example
+// "tags", so mail, files and each database are kept apart) and prunes
+// when prune is set (ForgetArgs). It considers every snapshot in the
+// repository, whichever host made it: the runner sets no RESTIC_HOST,
+// which restic would take as a host filter.
+func (r Runner) Forget(ctx context.Context, groupBy string, keep config.Retention, prune bool) error {
+	_, err := r.run(ctx, ForgetArgs(groupBy, keep, prune)...)
 	return err
 }
 

@@ -394,13 +394,9 @@ func (c *Config) Validate() error {
 		if dst.SftpArgs != "" && !strings.HasPrefix(dst.Repository, "sftp:") {
 			errs = append(errs, fmt.Errorf("destination %s: sftp_args is only for sftp: repositories", name))
 		}
-		if strings.ContainsAny(dst.SftpArgs, "\r\n\x00") {
-			errs = append(errs, fmt.Errorf("destination %s: sftp_args must be one line", name))
-		}
-		if strings.Contains(dst.SftpArgs, `"`) {
-			errs = append(errs, fmt.Errorf(`destination %s: sftp_args must not contain " (restic splits the value on spaces and cannot quote)`, name))
-		}
-		if sftpURLPort(dst.Repository) && setsPort(dst.SftpArgs) {
+		if opts, err := ParseSftpArgs(dst.SftpArgs); err != nil {
+			errs = append(errs, fmt.Errorf("destination %s: %w", name, err))
+		} else if sftpURLPort(dst.Repository) && opts.Port != "" {
 			errs = append(errs, fmt.Errorf("destination %s: the repository URL has a port, so sftp_args must not set one (-p or -o Port)", name))
 		}
 		if dst.Prune != "local" && dst.Prune != "remote" {
@@ -780,22 +776,6 @@ func sftpURLPort(repo string) bool {
 	}
 	_, p, ok := strings.Cut(host, ":")
 	return ok && p != ""
-}
-
-// setsPort reports whether ssh arguments set the port.
-func setsPort(args string) bool {
-	f := strings.Fields(args)
-	for i, a := range f {
-		switch {
-		case strings.HasPrefix(a, "-p"):
-			return true
-		case strings.HasPrefix(strings.ToLower(a), "-oport"):
-			return true
-		case a == "-o" && i+1 < len(f) && strings.HasPrefix(strings.ToLower(f[i+1]), "port"):
-			return true
-		}
-	}
-	return false
 }
 
 // DestinationFor returns the named destination (the default when name is

@@ -11,6 +11,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
+	"github.com/wadejbeckett/relical/core/internal/destination"
 )
 
 // sharedRules is panels/plesk/tests/fixtures/core-rules.json: the names the
@@ -25,6 +26,7 @@ type sharedRules struct {
 	SftpHosts         aboutAcceptRefuse `json:"sftp_hosts"`
 	SftpUsers         aboutAcceptRefuse `json:"sftp_users"`
 	RepositoryPaths   aboutAcceptRefuse `json:"repository_paths"`
+	SftpArgs          aboutAcceptRefuse `json:"sftp_args"`
 	EscrowRecipients  aboutAcceptRefuse `json:"escrow_recipients"`
 	Homes             struct {
 		FilesRoots []string   `json:"files_roots"`
@@ -305,6 +307,47 @@ func TestSharedSftpRules(t *testing.T) {
 	for _, h := range []string{"-oProxyCommand=x", "-Fx", "a@b", "h%x", "box.example.test.", "box-.example.test"} {
 		if !refused[h] {
 			t.Errorf("the fixture's sftp_hosts.refuse lacks %q", h)
+		}
+	}
+}
+
+// The sftp_args rules of the config (4.1): config.Validate and
+// destination.Build accept and refuse exactly the same arguments, so a
+// config that loads never fails only when an archive, escrow or purge
+// run builds its target.
+func TestSharedSftpArgs(t *testing.T) {
+	r := readSharedRules(t)
+	if len(r.SftpArgs.Accept) == 0 || len(r.SftpArgs.Refuse) == 0 {
+		t.Fatal("the fixture has no sftp_args cases")
+	}
+	for want, list := range map[bool][]string{true: r.SftpArgs.Accept, false: r.SftpArgs.Refuse} {
+		for _, args := range list {
+			body := `{"version": 2, "server_id": "host.example.test", "state_dir": "/var/lib/relical", "keys_dir": "/etc/relical/keys",
+  "inventory_command": ["/usr/local/sbin/inventory"], "default_destination": "box",
+  "destinations": {"box": {"repository": "sftp:backup@box.example.test:relical/{subscription}",
+    "archive_repository": "sftp:backup@box.example.test:relical/_archive/{archive}", "prune": "local", "sftp_args": ` + quote(args) + `}}}`
+			p := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := config.Load(p)
+			if (err == nil) != want {
+				t.Errorf("sftp_args %q: config.Load gives %v, fixture says accept %v", args, err, want)
+			}
+			d := config.Destination{
+				Repository:        "sftp:backup@box.example.test:relical/{subscription}",
+				ArchiveRepository: "sftp:backup@box.example.test:relical/_archive/{archive}",
+				SftpArgs:          args,
+				Prune:             "local",
+			}
+			for _, rn := range []struct {
+				role destination.Role
+				name string
+			}{{destination.RoleBackup, "example.test"}, {destination.RoleArchive, "a0123456789abcdef"}} {
+				if _, err := destination.Build(d, rn.role, rn.name); (err == nil) != want {
+					t.Errorf("sftp_args %q: destination.Build(%s) gives %v, fixture says accept %v", args, rn.role, err, want)
+				}
+			}
 		}
 	}
 }

@@ -629,14 +629,30 @@ func (e Env) Stats(ctx context.Context, sub inventory.Subscription) Result {
 	return res
 }
 
+// NoUnitsRetentionNote is the note of a forget for a subscription that
+// has no unit left but whose repository has a key: its existing
+// snapshots are still thinned to its retention.
+const NoUnitsRetentionNote = "no backup unit; retention still applies to existing snapshots"
+
 // Forget applies the subscription's retention to every tag group of its
 // repository (one call per repository) and prunes when prune is local.
+// A subscription without units is forgotten too once its key exists (a
+// subscription that became archive-only keeps old mail snapshots, which
+// are thinned to its retention); without a key there is nothing to
+// forget. The keep-daily, keep-weekly and keep-monthly rules count the
+// last days, weeks and months that have a snapshot, not time back from
+// now, so once no new snapshots arrive the newest of them are kept and
+// never age out entirely.
 func (e Env) Forget(ctx context.Context, sub inventory.Subscription) Result {
 	res := e.result(sub.Name, "", "forget")
+	note := ""
 	if !hasUnits(sub) {
-		res.OK = true
-		res.Note = noUnits
-		return res
+		if _, err := keys.Path(e.Cfg.KeysDir, sub.Name); errors.Is(err, keys.ErrNoKey) {
+			res.OK = true
+			res.Note = noUnits
+			return res
+		}
+		note = NoUnitsRetentionNote
 	}
 	r, dst, err := e.Runner(sub)
 	if err != nil {
@@ -645,12 +661,13 @@ func (e Env) Forget(ctx context.Context, sub inventory.Subscription) Result {
 	if dst.Prune == "remote" {
 		// The destination host must group and keep exactly as a local
 		// forget would; restic's default grouping (host, paths) differs.
-		k := e.RetentionFor(sub)
 		res.OK = true
 		repo, _ := config.RedactRepository(dst.Repository)
-		res.Note = fmt.Sprintf("pruning runs on the destination host (prune: remote); it must run, for the repository %s: "+
-			"restic forget --group-by %s --keep-daily %d --keep-weekly %d --keep-monthly %d --prune",
-			repo, GroupBy, k.Daily, k.Weekly, k.Monthly)
+		res.Note = fmt.Sprintf("pruning runs on the destination host (prune: remote); it must run, for the repository %s: restic %s",
+			repo, strings.Join(restic.ForgetArgs(GroupBy, e.RetentionFor(sub), true), " "))
+		if note != "" {
+			res.Note = note + "; " + res.Note
+		}
 		return res
 	}
 	// A restic killed mid-run (SIGKILL, OOM, power loss) leaves a stale lock
@@ -662,6 +679,7 @@ func (e Env) Forget(ctx context.Context, sub inventory.Subscription) Result {
 		return failed(res, err)
 	}
 	res.OK = true
+	res.Note = note
 	return res
 }
 
