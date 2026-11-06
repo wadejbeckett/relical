@@ -248,9 +248,29 @@ func TestTransactionsRefuseWhatContradictsTheIndex(t *testing.T) {
 	cases := map[string]func() error{
 		"a snapshot twice": func() error { _, err := w.CommitBatch(b5); return err },
 		"a run not started": func() error {
-			b := b5
+			// Lines the index would take from a started run: only the run
+			// refuses them.
+			b := s.batches["b6"]
 			b.Snapshot = snapID("x")
 			b.Header.Rseq, b.Header.RID = 9, ridOf(9)
+			b.Lines = []manifest.Line{&manifest.Content{SHA: shaHex("new"), Size: 1}}
+			_, err := w.CommitBatch(b)
+			return err
+		},
+		"an add into a gone folder": func() error {
+			b := s.batches["b6"]
+			b.Snapshot = snapID("x")
+			b.Lines = []manifest.Line{&manifest.Content{SHA: shaHex("new"), Size: 1},
+				&manifest.Add{FGUID: guidHex("F4"), UID: 9, GUID: "gX", SHA: shaHex("new"), Size: 1}}
+			_, err := w.CommitBatch(b)
+			return err
+		},
+		"a removal line naming another content": func() error {
+			b := s.batches["b6"]
+			b.Snapshot = snapID("x")
+			b.Lines = []manifest.Line{&manifest.Removal{FGUID: guidHex("F2"), UIDValidity: 200, UID: 1, GUID: "g3",
+				SHA: shaHex("c1"), Job: "j20261106T041000Z-aa11bb", Removed: "2026-11-06T04:10:22Z",
+				VerifiedSnapshot: snapHex("b1"), Reason: manifest.ReasonAge}}
 			_, err := w.CommitBatch(b)
 			return err
 		},

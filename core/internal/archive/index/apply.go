@@ -29,9 +29,12 @@ type applier struct {
 	// one into one bbolt node would cost quadratic time.
 	fresh    map[SHA]uint32
 	contents uint32 // the content lines applied
-	pending  uint32 // those now pending in this snapshot
-	skipped  int
-	lost     int
+	// pending counts the contents now recorded in this snapshot that its
+	// read-back must classify: pending ones and lost ones (which read back
+	// absent), as the live index counts every content of a batch.
+	pending uint32
+	skipped int
+	lost    int
 }
 
 func (a *applier) fail(err error) error {
@@ -361,9 +364,7 @@ func (a *applier) content(l *manifest.Content) error {
 	if !ok {
 		c = Content{N: nextKey(t.b(bCnum)), SHA: sha, Size: l.Size, Snap: a.snap.N, State: state}
 		a.fresh[sha] = c.N
-		if state == ContentPending {
-			a.pending++
-		}
+		a.pending++
 		return t.putContent(&c)
 	}
 	if c.State == ContentConfirmed {

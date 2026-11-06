@@ -1,6 +1,7 @@
 package index
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -176,7 +177,8 @@ type ReplayResult struct {
 	Lost int
 }
 
-// ErrNotFresh: Replay was given an index that already records snapshots.
+// ErrNotFresh: Replay was given an index that already holds records (one
+// that records snapshots, or the file of a rebuild that failed).
 var ErrNotFresh = errors.New("archive index: replay needs a freshly created index")
 
 // ErrForeign: Replay was given a checkpoint of another archive.
@@ -195,9 +197,10 @@ const replayChunk = 2000
 // snapshots the checkpoint lists already are skipped, and so are manifests
 // of another archive (ReplayResult.Foreign). Every run id found gets its
 // `runs` row. Every content starts pending (or lost when its snapshot does
-// not hold it), and every snapshot holding pending contents gets its pend
-// row with their count (and the manifest's sum when its manifest was read),
-// so the normal runs confirm them again. Every folder starts dirty, and
+// not hold it), and every snapshot holding contents gets its pend row with
+// their count, lost ones included as in the live index (and the manifest's
+// sum when its manifest was read), so the normal runs confirm them again:
+// a lost content reads back absent and is classified bad. Every folder starts dirty, and
 // meta records full_listing_needed and rebuilt_at without mode_seen or
 // age_seen, so a copy-and-delete archive starts a grace.
 //
@@ -224,8 +227,15 @@ func Replay(path string, cp *ReplaySource, later []ReplaySource, opt ReplayOptio
 		if err := checkSchema(tx); err != nil {
 			return err
 		}
-		if k, _ := tx.Bucket(bSnap).Cursor().First(); k != nil {
-			return ErrNotFresh
+		// Any record but meta means a used file: a rebuild that failed
+		// commits rows chunk by chunk before its first snapshot row.
+		for _, b := range allBuckets {
+			if bytes.Equal(b, bMeta) {
+				continue
+			}
+			if k, _ := tx.Bucket(b).Cursor().First(); k != nil {
+				return ErrNotFresh
+			}
 		}
 		m, err := getMeta(tx.Bucket(bMeta))
 		aid = m.AID
@@ -357,7 +367,8 @@ func replayCheckpoint(db *bolt.DB, cp *ReplaySource, opt ReplayOptions) error {
 }
 
 // putPending writes the pend rows of the snapshots a checkpoint listed:
-// the count of their pending contents, the manifest's sum unknown.
+// the count of the contents they hold (pending or lost), the manifest's
+// sum unknown.
 func putPending(t *wtx, pending map[uint32]uint32) error {
 	ns := make([]uint32, 0, len(pending))
 	for n := range pending {
@@ -443,9 +454,7 @@ func applyCkLine(t *wtx, l manifest.CkLine, opt ReplayOptions, pending map[uint3
 		if err := t.put(bContent, sha[:], u32key(c.N)); err != nil {
 			return err
 		}
-		if c.State == ContentPending {
-			pending[c.Snap]++
-		}
+		pending[c.Snap]++
 		return t.putContent(&c)
 	case *manifest.CkInst:
 		c, ok, err := t.Content(mustSHA(v.SHA))

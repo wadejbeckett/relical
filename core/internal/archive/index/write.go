@@ -447,8 +447,10 @@ type Confirmation struct {
 // confirmed, bad ones bad with every folder holding a live instance of them
 // dirty, the snapshot confirmed, its pend row deleted. Good and Bad
 // together name every content the index records in the snapshot, each
-// once (the pend row's count): a read-back that left one unclassified is
-// refused, so no content stays pending without a pend row to confirm it.
+// once (the pend row's count), a lost one included (it reads back absent,
+// so it is named bad): a read-back that left one unclassified is refused,
+// so no content stays pending without a pend row to confirm it. The rule
+// is the same on a live and on a rebuilt index.
 // It returns the alarm id, if one was raised.
 func (w *Writer) Confirm(c Confirmation) (string, error) {
 	var id string
@@ -728,9 +730,17 @@ func (w *Writer) Unlose(id SnapID, confirmed []SHA, at int64) ([]SHA, error) {
 	return skipped, nil
 }
 
-// JournalRemoval writes the removal journal before an expunge (5.3 R6d).
+// JournalRemoval writes the removal journal before an expunge (5.3 R6d):
+// every pair of the folder the expunge batches will take. A journal not
+// yet resolved by RecordRemoval is never replaced (ErrConflict), so no
+// pair in flight is forgotten.
 func (w *Writer) JournalRemoval(j Journal) error {
 	return w.update(func(t *wtx) error {
+		if old, err := t.Journal(); err != nil {
+			return err
+		} else if old != nil {
+			return conflict("the removal journal of job %s is not resolved", old.Job)
+		}
 		return t.put(bJournal, keyJournalRemoval, j.encode())
 	})
 }
@@ -743,11 +753,18 @@ type Removal struct {
 	FGUID       GUID
 	UIDValidity uint32
 	Pairs       []Pair
+	// Last ends the folder's removal: the journal's pairs this removal
+	// does not name were not removed (the guard left them, or a crash came
+	// before their expunge) and return to the candidate pool.
+	Last bool
 }
 
-// RecordRemoval marks the removed instances gone and clears the journal in
-// one transaction (5.3 R6g). The instances are found under the removal's
-// own UIDVALIDITY. One that a listing has meanwhile recorded gone with why
+// RecordRemoval marks the removed instances gone and takes them out of the
+// journal in one transaction (5.3 R6g), once per expunge batch. The journal
+// must name the removal's folder, its UIDVALIDITY and every pair
+// (ErrConflict otherwise). It is cleared when no pair is left in it, or by
+// the Last record, which returns the pairs it leaves to the candidate
+// pool. The instances are found under the removal's own UIDVALIDITY. One that a listing has meanwhile recorded gone with why
 // `folder` or `mailbox` (the folder was recreated, or the mailbox went,
 // between the expunge and this record) is recorded as removed, since
 // Relical removed it.
@@ -786,10 +803,40 @@ func (w *Writer) RecordRemoval(r Removal) error {
 				return err
 			}
 		}
+		j, err := t.Journal()
+		if err != nil {
+			return err
+		}
+		if j == nil {
+			return conflict("no removal journal names folder %s", r.FGUID)
+		}
+		if j.FGUID != r.FGUID || j.UIDValidity != r.UIDValidity {
+			return conflict("the removal journal names folder %s/%d, not %s/%d", j.FGUID, j.UIDValidity, r.FGUID, r.UIDValidity)
+		}
+		left := map[Pair]bool{}
+		for _, p := range j.Pairs {
+			left[p] = true
+		}
+		for _, p := range r.Pairs {
+			if !left[p] {
+				return conflict("the removal journal does not name UID %d with GUID %s, or names it once", p.UID, p.GUID)
+			}
+			delete(left, p)
+		}
 		if err := t.putRun(&run); err != nil {
 			return err
 		}
-		return t.del(bJournal, keyJournalRemoval)
+		if r.Last || len(left) == 0 {
+			return t.del(bJournal, keyJournalRemoval)
+		}
+		kept := j.Pairs[:0:0]
+		for _, p := range j.Pairs {
+			if left[p] {
+				kept = append(kept, p)
+			}
+		}
+		j.Pairs = kept
+		return t.put(bJournal, keyJournalRemoval, j.encode())
 	})
 }
 
