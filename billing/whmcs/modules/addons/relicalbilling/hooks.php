@@ -44,3 +44,42 @@ add_hook('DailyCronJob', 1, static function (array $vars): void {
         }
     }
 });
+
+/*
+ * AdminAreaPage on the addon modules page (configaddonmods.php): freezes
+ * the saved settings into terms (Billing\TermsStore, plan D3.2). WHMCS
+ * offers no documented hook for an addon module's settings save and shows
+ * this page again after one, so a save is frozen within seconds of it and
+ * a slot that starts later that day takes the new terms. An unchanged
+ * setting costs a few reads and writes nothing. saved_by is admin:<id> from
+ * WHMCS's admin session, or admin when the session carries none. The body
+ * has its own catch, like the schema repair above: no recorder of
+ * differences exists outside a hook body run by Support\HookGuard yet, and
+ * a fault here logs one line and never stops the page.
+ * https://developers.whmcs.com/hooks-reference/admin-area/#adminareapage
+ */
+add_hook('AdminAreaPage', 1, static function (array $vars): array {
+    if (($vars['filename'] ?? null) !== 'configaddonmods') {
+        return [];
+    }
+    $name = \WHMCS\Module\Server\Relical\Support\Module::DISPLAY_NAME;
+    try {
+        $db = \WHMCS\Database\Capsule::connection();
+        $adminId = $_SESSION['adminid'] ?? null;
+        $savedBy = (is_int($adminId) || (is_string($adminId) && ctype_digit($adminId))) && (int) $adminId > 0
+            ? 'admin:' . (int) $adminId
+            : 'admin';
+        (new \WHMCS\Module\Server\Relical\Billing\TermsStore(
+            $db,
+            new \WHMCS\Module\Server\Relical\Whmcs\CapsuleRepository($db),
+        ))->sync($savedBy);
+    } catch (\Throwable $e) {
+        try {
+            logActivity($name . ': could not freeze the saved settings into terms: ' . $e->getMessage());
+        } catch (\Throwable) {
+            // The activity log failed as well: nothing may reach the page.
+        }
+    }
+
+    return [];
+});
