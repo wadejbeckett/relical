@@ -517,7 +517,118 @@ final class InventoryArchiveTest extends TestCase
         $inventory = Inventory::build([$w], 'plan-items', ['/var/www/vhosts'], self::settings());
 
         self::assertSame([self::G_MAIN], array_column($inventory['subscriptions'][0]['archive']['domains'], 'guid'));
-        self::assertSame([['name' => 'shop.example.test', 'reason' => 'email archiving: the state of this domain of example.test is unknown: Plesk reported no usable GUID for it', 'invalid' => true]], $inventory['skipped']);
+        self::assertSame([['name' => '', 'reason' => 'email archiving: the state of the domain shop.example.test of example.test is unknown: Plesk reported no usable GUID for it', 'invalid' => true]], $inventory['skipped']);
+    }
+
+    /** @return iterable<string, array{0: string}> */
+    public static function unusableGuids(): iterable
+    {
+        yield 'empty' => [''];
+        yield 'malformed' => ['NOT-A-GUID'];
+    }
+
+    /**
+     * The main domain's GUID is the webspace's gen_info/guid. When Plesk
+     * gives none that is usable, the main domain's line must still block
+     * every hold: its name is the subscription's, which the inventory
+     * lists, so the line names no subscription at all. The core reads the
+     * same document (fixtures/inventory-unusable-main-guid.json) in
+     * core/internal/inventory/archive_test.go.
+     *
+     * @dataProvider unusableGuids
+     */
+    public function testAMainDomainWithoutAUsableGuidBlocksEveryHold(string $guid): void
+    {
+        $w = self::ws(17, 'example.test', $guid, [
+            'sys_user' => 'u17', 'uid' => 10017, 'gid' => 1004, 'home' => '/var/www/vhosts/example.test',
+            'mail_domains' => ['example.test', 'shop.example.test'],
+            'plan_items' => ['relical-mail', 'relical-web'],
+            'domains' => [
+                ['id' => 17, 'name' => 'example.test', 'guid' => $guid, 'status' => 0, 'main' => true, 'mail' => true],
+                ['id' => 23, 'name' => 'shop.example.test', 'guid' => self::G_SHOP, 'status' => 0, 'main' => false, 'mail' => true],
+            ],
+        ]);
+
+        $inventory = Inventory::build([$w], 'plan-items', ['/var/www/vhosts'], self::settings());
+
+        self::assertSame(['example.test'], array_column($inventory['subscriptions'], 'name'));
+        self::assertNull($inventory['subscriptions'][0]['archive']);
+        self::assertSame([['name' => '', 'reason' => 'email archiving: the state of the domain example.test of example.test is unknown: Plesk reported no usable GUID for it', 'invalid' => true]], $inventory['skipped']);
+        self::assertSame([['guid' => self::G_SHOP, 'off_by' => []]], $inventory['domains_off']);
+        if ($guid === '') {
+            self::assertSame(self::fixture('../inventory-unusable-main-guid.json'), $inventory);
+        }
+    }
+
+    /**
+     * A subscription that cannot be resolved and none of whose domains has
+     * a usable GUID: its line has no guids, so it must not name the listed
+     * subscription either.
+     */
+    public function testAProblemLineWithoutGuidsNamesNoSubscription(): void
+    {
+        $w = self::ws(17, 'example.test', '', [
+            'owner' => null, 'owner_error' => 'Plesk gave neither owner-id nor owner-login',
+            'sys_user' => 'u17', 'uid' => 10017, 'gid' => 1004, 'home' => '/var/www/vhosts/example.test',
+            'plan_items' => ['relical-mail', 'relical-web'],
+            'domains' => [['id' => 17, 'name' => 'example.test', 'guid' => '', 'status' => 0, 'main' => true, 'mail' => true]],
+        ]);
+
+        $inventory = Inventory::build([$w], 'plan-items', ['/var/www/vhosts'], self::settings());
+
+        self::assertSame(['example.test'], array_column($inventory['subscriptions'], 'name'));
+        self::assertSame([
+            ['name' => '', 'reason' => 'email archiving: the state of the domain example.test of example.test is unknown: Plesk reported no usable GUID for it', 'invalid' => true],
+            ['name' => '', 'reason' => 'email archiving: not run for example.test: Plesk did not report the owner of the subscription (Plesk gave neither owner-id nor owner-login)', 'invalid' => true],
+        ], $inventory['skipped']);
+    }
+
+    /**
+     * A3's safety rule: a status Plesk did not report counts as suspended,
+     * for the webspace and for a main domain that is not archived itself.
+     */
+    public function testAStatusPleskDidNotReportCountsAsSuspended(): void
+    {
+        $webspace = self::ws(17, 'example.test', self::G_MAIN, ['status' => null]);
+        $main = self::ws(18, 'other.example.test', self::G_OTHER, [
+            'plan_items' => [],
+            'mail_domains' => ['other.example.test', 'shop.other.example.test'],
+            'domains' => [
+                ['id' => 18, 'name' => 'other.example.test', 'guid' => self::G_OTHER, 'status' => null, 'main' => true, 'mail' => true],
+                ['id' => 23, 'name' => 'shop.other.example.test', 'guid' => self::G_SHOP, 'status' => 0, 'main' => false, 'mail' => true],
+            ],
+        ]);
+        $records = [self::G_SHOP => self::record(self::G_SHOP, ['api' => ['archive' => 'on']])];
+
+        $inventory = Inventory::build([$webspace, $main], 'plan-items', ['/var/www/vhosts'], self::settings($records));
+
+        $by = array_column($inventory['subscriptions'], null, 'name');
+        self::assertSame('suspended', $by['example.test']['panel_status']);
+        self::assertSame([['example.test', 'frozen', ['panel']]], array_map(static fn (array $d): array => [$d['name'], $d['state'], $d['frozen_by']], $by['example.test']['archive']['domains']));
+        self::assertSame('suspended', $by['other.example.test']['panel_status']);
+        self::assertSame([['shop.other.example.test', 'frozen', ['panel']]], array_map(static fn (array $d): array => [$d['name'], $d['state'], $d['frozen_by']], $by['other.example.test']['archive']['domains']));
+    }
+
+    /**
+     * A webspace the build leaves out whose domains are not all usable:
+     * its line names the GUIDs it can, and a second line that names no
+     * subscription blocks every hold for the domain it cannot.
+     */
+    public function testALeftOutWebspaceWithADomainWithoutAUsableGuidBlocksEveryHold(): void
+    {
+        $w = self::ws(17, 'Example.test', self::G_MAIN, [
+            'domains' => [
+                ['id' => 17, 'name' => 'Example.test', 'guid' => self::G_MAIN, 'status' => 0, 'main' => true, 'mail' => true],
+                ['id' => 23, 'name' => 'shop.example.test', 'guid' => '', 'status' => 0, 'main' => false, 'mail' => true],
+            ],
+        ]);
+
+        $inventory = Inventory::build([$w], 'plan-items', ['/var/www/vhosts'], self::settings());
+
+        self::assertSame([
+            ['name' => 'Example.test', 'reason' => 'the subscription name is not a lower-case (punycode) domain name', 'id' => '17', 'guids' => [self::G_MAIN]],
+            ['name' => '', 'reason' => 'email archiving: the state of the domain shop.example.test of Example.test is unknown: Plesk reported no usable GUID for it', 'invalid' => true],
+        ], $inventory['skipped']);
     }
 
     /** A webspace the build leaves out keeps its id and GUIDs in its line, so none of its domains is held. */

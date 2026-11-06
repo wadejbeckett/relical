@@ -105,7 +105,7 @@ final class Inventory
             $name = (string) ($webspace['name'] ?? '');
             $id = (string) ($webspace['id'] ?? '');
             $refuse = static function (string $reason) use (&$skipped, &$live, $webspace, $archive): void {
-                $skipped[] = self::about(self::skip((string) ($webspace['name'] ?? ''), $reason), $webspace, $archive, $live);
+                $skipped = array_merge($skipped, self::about(self::skip((string) ($webspace['name'] ?? ''), $reason), $webspace, $archive, $live));
             };
 
             if ($name === Paths::SERVER_REPO) {
@@ -510,13 +510,17 @@ final class Inventory
         $extra = ['panel_status' => 'active', 'owner' => self::owner($webspace['owner'] ?? null), 'archive' => null];
 
         foreach ($state['unusable'] as $domain) {
-            // Its state cannot be known: the line names no GUID and no
-            // subscription, so the core blocks every hold while it stands.
-            $lines[] = self::failure((string) ($domain['name'] ?? ''), sprintf('email archiving: the state of this domain of %s is unknown: Plesk reported no usable GUID for it', $subscription['name']));
+            $lines[] = self::unusable($domain, $subscription['name']);
         }
         if ($state['problem'] !== null) {
-            if ($state['problem'] !== '') {
-                $lines[] = self::withIds(self::failure($subscription['name'], 'email archiving: not run: ' . $state['problem']), $id, self::guidsOf($state));
+            $guids = self::guidsOf($state);
+            if ($state['problem'] !== '' && $guids === []) {
+                // No GUID to name: a line with the listed subscription's
+                // name or id would tell the core it is only about that
+                // subscription's archive object, so it names neither.
+                $lines[] = self::failure('', sprintf('email archiving: not run for %s: %s', $subscription['name'], $state['problem']));
+            } elseif ($state['problem'] !== '') {
+                $lines[] = self::withIds(self::failure($subscription['name'], 'email archiving: not run: ' . $state['problem']), $id, $guids);
             }
             $extra['panel_status'] = $suspended ? 'suspended' : 'active';
 
@@ -595,29 +599,50 @@ final class Inventory
     /**
      * Adds the subscription's id and the GUIDs of its live domains to the
      * skipped line of a webspace build() leaves out, so none of those
-     * domains is held or purged while it is left out.
+     * domains is held or purged while it is left out, and adds a line
+     * that blocks every hold for each domain without a usable GUID.
      *
      * @param array<string, mixed>        $entry
      * @param array<string, mixed>        $webspace
      * @param array<string, list<string>> $live GUID => off_by, extended with its domains
-     * @return array<string, mixed>
+     * @return list<array<string, mixed>> the entry, then the lines of the domains without a usable GUID
      */
     private static function about(array $entry, array $webspace, ?ArchiveSettings $archive, array &$live): array
     {
         if ($archive === null) {
-            return $entry;
+            return [$entry];
         }
         $guids = [];
+        $lines = [];
         foreach (is_array($webspace['domains'] ?? null) ? $webspace['domains'] : [] as $domain) {
-            $guid = is_array($domain) ? (string) ($domain['guid'] ?? '') : '';
+            if (!is_array($domain)) {
+                continue;
+            }
+            $guid = (string) ($domain['guid'] ?? '');
             if (CoreRules::validGuid($guid)) {
                 $guids[] = $guid;
                 $live[$guid] ??= [];
+            } else {
+                $lines[] = self::unusable($domain, (string) ($webspace['name'] ?? ''));
             }
         }
         $id = (string) ($webspace['id'] ?? '');
 
-        return self::withIds($entry, CoreRules::validId($id) ? $id : '', $guids);
+        return array_merge([self::withIds($entry, CoreRules::validId($id) ? $id : '', $guids)], $lines);
+    }
+
+    /**
+     * The line of a live domain without a usable GUID: its state cannot be
+     * known, and the line names no GUID, no id and no name a subscription
+     * could have (the main domain's name is its subscription's), so the
+     * core blocks every hold while it stands.
+     *
+     * @param array<string, mixed> $domain
+     * @return array<string, mixed>
+     */
+    private static function unusable(array $domain, string $subscription): array
+    {
+        return self::failure('', sprintf('email archiving: the state of the domain %s of %s is unknown: Plesk reported no usable GUID for it', (string) ($domain['name'] ?? ''), $subscription));
     }
 
     /**

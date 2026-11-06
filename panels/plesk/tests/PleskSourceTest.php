@@ -15,6 +15,8 @@ final class PleskSourceTest extends TestCase
 {
     private const ITEM_MAIL = 'urn:ext:relical:plan-item-sdk:relical-mail';
     private const ITEM_WEB = 'urn:ext:relical:plan-item-sdk:relical-web';
+    private const G5 = '5a5a5a5a-0000-4000-8000-000000000005';
+    private const G51 = '5b5b5b5b-0000-4000-8000-000000000051';
 
     public function testASubdomainWithoutMailServiceIsNotAProblem(): void
     {
@@ -524,8 +526,8 @@ final class PleskSourceTest extends TestCase
     public static function unreadableProvider(): array
     {
         return [
-            'hosting' => ['all', 'hasHosting', ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report whether it has web hosting (boom)', 'invalid' => true, 'id' => '5']],
-            'name' => ['all', 'getName', ['name' => '', 'reason' => 'the webspace with Plesk id 5 is left out of the backup: Plesk could not report its name (boom)', 'invalid' => true, 'id' => '5']],
+            'hosting' => ['all', 'hasHosting', ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report whether it has web hosting (boom)', 'invalid' => true, 'id' => '5', 'guids' => [self::G5, self::G51]]],
+            'name' => ['all', 'getName', ['name' => '', 'reason' => 'the webspace with Plesk id 5 is left out of the backup: Plesk could not report its name (boom)', 'invalid' => true, 'id' => '5', 'guids' => [self::G5, self::G51]]],
             'id' => ['plan-items', 'getId', ['name' => '', 'reason' => 'a webspace is left out of the backup: Plesk could not report its id (boom)', 'invalid' => true]],
         ];
     }
@@ -535,14 +537,16 @@ final class PleskSourceTest extends TestCase
      * down: it is left out and listed in the inventory's skipped list,
      * marked invalid, so the core fails the run for it (exit 1, a failed
      * report row, a failure notice) instead of quietly no longer backing
-     * it up; every other subscription is still backed up.
+     * it up; every other subscription is still backed up. When its id is
+     * known, the bulk webspace and site reads still ask for it, so its
+     * entry names the GUIDs of its domains and blocks only their holds.
      *
      * @dataProvider unreadableProvider
      * @param array<string, mixed> $note
      */
     public function testAWebspacePleskCannotReportIsLeftOutAndTheRestAreListed(string $scope, string $method, array $note): void
     {
-        $plesk = self::mixed()->add(5, ['name' => 'broken.example.test', 'hosting' => true, 'throws' => [$method => 'boom']]);
+        $plesk = self::mixed()->add(5, ['name' => 'broken.example.test', 'hosting' => true, 'guid' => self::G5, 'children' => [[51, 'sub.broken.example.test', self::G51, 0]], 'throws' => [$method => 'boom']]);
         $source = self::source($plesk);
 
         $webspaces = $source->webspaces($scope);
@@ -550,8 +554,63 @@ final class PleskSourceTest extends TestCase
         self::assertSame(['example.test', 'mailonly.example.test', 'mailweb.example.test', 'webonly.example.test'], array_column($webspaces, 'name'));
         self::assertSame([$note], $source->notes());
         foreach ($plesk->requests as $request) {
-            self::assertStringNotContainsString('>5<', $request, 'no API-RPC call names a webspace that was left out');
+            if (str_starts_with($request, '<mail>') || str_starts_with($request, '<database>')) {
+                self::assertStringNotContainsString('>5<', $request, 'no mail or database read names a webspace that was left out');
+                self::assertStringNotContainsString('>51<', $request, 'no mail read names a domain of a webspace that was left out');
+            }
         }
+    }
+
+    /**
+     * The GUIDs of a webspace left out before the bulk reads are given
+     * only when both reads answer for it and every one of its domains has
+     * a usable GUID; otherwise its entry names none, and blocks every hold.
+     *
+     * @return array<string, array{0: array<string, mixed>, 1: ?callable(string): ?string}>
+     */
+    public static function leftOutWithoutGuidsProvider(): array
+    {
+        return [
+            'webspace read fails' => [[], static fn (string $r): ?string => str_starts_with($r, '<webspace><get>') && str_contains($r, '<id>5</id>') ? 'busy' : null],
+            'site read fails' => [[], static fn (string $r): ?string => str_contains($r, '<parent-id>5</parent-id>') ? 'busy' : null],
+            'main domain GUID empty' => [['guid' => ''], null],
+            'subdomain GUID malformed' => [['children' => [[51, 'sub.broken.example.test', 'NOT-A-GUID', 0]]], null],
+        ];
+    }
+
+    /**
+     * @dataProvider leftOutWithoutGuidsProvider
+     * @param array<string, mixed> $webspace
+     */
+    public function testAWebspaceLeftOutBeforeTheBulkReadsNamesNoGuidsUnlessAllAreKnown(array $webspace, ?callable $fail): void
+    {
+        $plesk = self::mixed()->add(5, $webspace + ['name' => 'broken.example.test', 'hosting' => true, 'guid' => self::G5, 'children' => [[51, 'sub.broken.example.test', self::G51, 0]], 'throws' => ['hasHosting' => 'boom']]);
+        if ($fail !== null) {
+            $plesk->fail = $fail;
+        }
+        $source = self::source($plesk);
+
+        self::assertSame(['example.test', 'mailonly.example.test', 'mailweb.example.test', 'webonly.example.test'], array_column($source->webspaces('plan-items'), 'name'));
+        self::assertSame([['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report whether it has web hosting (boom)', 'invalid' => true, 'id' => '5']], $source->notes());
+    }
+
+    /** A webspace left out for its plan items names its GUIDs only when every one of its domains has a usable GUID. */
+    public function testAWebspaceLeftOutForItsPlanItemsNamesNoGuidsUnlessAllAreKnown(): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(1, ['items' => [self::ITEM_MAIL], 'children' => [[11, 'sub.w1.example.test', 'NOT-A-GUID', 0]]])
+            ->add(2, ['items' => [self::ITEM_MAIL], 'locked' => true]);
+        $plesk->fail = static fn (string $r): ?string => str_starts_with($r, '<service-plan-addon>') ? 'busy' : null;
+
+        $source = self::source($plesk);
+
+        self::assertSame([2], array_column($source->webspaces('plan-items'), 'id'));
+        self::assertSame([[
+            'name' => 'w1.example.test',
+            'reason' => 'left out of the backup: Plesk could not report its plan items (the plan ' . PleskStandIn::PLAN . ': Plesk API-RPC error: busy)',
+            'invalid' => true,
+            'id' => '1',
+        ]], $source->notes());
     }
 
     /** @return array<string, array{0: string, 1: string}> */

@@ -61,7 +61,10 @@ use Throwable;
  * at a time, so one webspace Plesk cannot report is left out with a
  * failure entry and the others are kept. An entry for a webspace whose
  * domains are not all known carries its id and no `guids`, so the core
- * concludes no hold from that inventory (contract 4.2).
+ * concludes no hold from that inventory (contract 4.2). A webspace whose
+ * pm_Domain getters fail after its id is known is still asked for in the
+ * webspace and site reads (and in no other), so its entry names its
+ * domains' GUIDs when both reads answer for it.
  */
 final class PleskSource
 {
@@ -108,10 +111,16 @@ final class PleskSource
         $planItems = $scope !== Coverage::SCOPE_ALL;
         $webspaces = [];
         $unreadable = [];
+        /** @var array<int, int> $broken webspace id => its note, for a webspace left out here whose id is known */
+        $broken = [];
         foreach (($this->domains)() as $domain) {
             $webspace = $this->webspace($domain);
             if ($webspace === null) {
                 $unreadable[] = end($this->notes);
+                $id = (int) (end($this->notes)['id'] ?? 0);
+                if ($id > 0) {
+                    $broken[$id] = (int) array_key_last($this->notes);
+                }
                 continue;
             }
             $webspaces[$webspace['id']] = $webspace;
@@ -120,15 +129,26 @@ final class PleskSource
         if ($webspaces === []) {
             return [];
         }
+        $broken = array_diff_key($broken, $webspaces);
 
-        // gen_info, owner, plans and the subscription's own items.
+        // gen_info, owner, plans and the subscription's own items. The
+        // webspaces left out above whose id is known are read too, with
+        // their domains below, only so that their entries can name their
+        // GUIDs and block no other domain's hold.
         $leftOut = [];
-        [$results, $failed] = $this->bulk(array_keys($webspaces), static fn (array $ids): string => '<webspace><get><filter>'
+        $brokenInfo = [];
+        [$results, $failed] = $this->bulk(array_merge(array_keys($webspaces), array_keys($broken)), static fn (array $ids): string => '<webspace><get><filter>'
             . implode('', array_map(static fn ($id): string => '<id>' . (int) $id . '</id>', $ids))
             . '</filter><dataset><gen_info/><subscriptions/>' . ($planItems ? '<plan-items/>' : '') . '</dataset></get></webspace>', '//webspace/get/result');
         $info = [];
         foreach ($results as $result) {
             $id = (int) ($result->id ?? 0) ?: (int) $result->{'filter-id'};
+            if (isset($broken[$id])) {
+                if ((string) $result->status === 'ok') {
+                    $brokenInfo[$id] = self::webspaceInfo($result->data, $planItems);
+                }
+                continue;
+            }
             if (!isset($webspaces[$id])) {
                 continue;
             }
@@ -162,7 +182,7 @@ final class PleskSource
         // Every domain of every webspace: the main domain from the webspace
         // read, the others from the site reads.
         $children = [];
-        [$results, $failed] = $this->bulk(array_keys($webspaces), static fn (array $ids): string => '<site><get><filter>'
+        [$results, $failed] = $this->bulk(array_merge(array_keys($webspaces), array_keys($brokenInfo)), static fn (array $ids): string => '<site><get><filter>'
             . implode('', array_map(static fn ($id): string => '<parent-id>' . (int) $id . '</parent-id>', $ids))
             . '</filter><dataset><gen_info/></dataset></get></site>', '//site/get/result');
         foreach ($results as $result) {
@@ -178,7 +198,7 @@ final class PleskSource
             $webspaceId = (int) $gen->{'webspace-id'};
             // A site without a name is kept: it is live, and if its
             // archiving is on it gets its skipped line instead of vanishing.
-            if ($siteId > 0 && isset($webspaces[$webspaceId])) {
+            if ($siteId > 0 && (isset($webspaces[$webspaceId]) || isset($brokenInfo[$webspaceId]))) {
                 $children[$webspaceId][$siteId] = [
                     'id' => $siteId,
                     'name' => $name,
@@ -189,6 +209,16 @@ final class PleskSource
                 ];
             }
         }
+        foreach ($brokenInfo as $id => $i) {
+            if (!isset($failed[$id])) {
+                $guids = self::allGuids([['guid' => $i['guid']], ...array_values($children[$id] ?? [])]);
+                if ($guids !== []) {
+                    $this->notes[$broken[$id]]['guids'] = $guids;
+                }
+            }
+            unset($children[$id], $failed[$id]);
+        }
+
         $mainStatus = [];
         [$results, $mainFailed] = $this->bulk(array_keys($webspaces), static fn (array $ids): string => '<site><get><filter>'
             . implode('', array_map(static fn ($id): string => '<id>' . (int) $id . '</id>', $ids))
@@ -211,7 +241,7 @@ final class PleskSource
             // The main domain's own entry wins, should a parent-id read ever
             // list the main domain too.
             $domains = [$id => $main] + ($children[$id] ?? []);
-            $guids = array_values(array_filter(array_column($domains, 'guid'), [CoreRules::class, 'validGuid']));
+            $guids = self::allGuids($domains);
             $items = [];
             if ($plans !== null) {
                 $missing = $i['own_items'] === null ? 'the answer has no plan-items' : null;
@@ -310,6 +340,26 @@ final class PleskSource
         }
 
         return $this->notes[] = $entry;
+    }
+
+    /**
+     * The GUIDs of a webspace's domains when every one is usable; none
+     * otherwise, since an entry that names some of them tells the core the
+     * others are not about it.
+     *
+     * @param array<int|string, array{guid: string}> $domains
+     * @return list<string>
+     */
+    private static function allGuids(array $domains): array
+    {
+        $guids = array_values(array_column($domains, 'guid'));
+        foreach ($guids as $guid) {
+            if (!CoreRules::validGuid($guid)) {
+                return [];
+            }
+        }
+
+        return $guids;
     }
 
     /**
