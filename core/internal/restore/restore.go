@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -240,11 +241,15 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 	}
 	var folder string
 	var expect []stagedFolder
+	twice := sameName(staged)
 	if req.Folder != "" {
 		folder = sourceFolder(req.Folder, env.Cfg.MailFolderPrefix)
 		f, ok := selectFolder(staged, folder, env.Cfg.MailFolderPrefix)
 		if !ok || !stagedFolderExists(stage, box.Path, folder, env.Cfg.MailFolderPrefix) {
 			return res, fmt.Errorf("folder %q is not in snapshot %s of %s", req.Folder, snap.Short(), box.Login)
+		}
+		if dirs, ok := twice[f.key()]; ok {
+			return res, twoFolders(snap.Short(), box.Login, f.key(), dirs)
 		}
 		if f.Messages == 0 {
 			return res, fmt.Errorf("folder %q in snapshot %s of %s holds no messages; nothing to restore", req.Folder, snap.Short(), box.Login)
@@ -252,6 +257,9 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 		expect = []stagedFolder{f}
 	} else {
 		for _, f := range staged {
+			if dirs, ok := twice[f.key()]; ok {
+				return res, twoFolders(snap.Short(), box.Login, f.key(), dirs)
+			}
 			if f.Messages > 0 {
 				expect = append(expect, f)
 			}
@@ -350,7 +358,51 @@ func separator(prefix string) string {
 type stagedFolder struct {
 	Name     string
 	Source   string
+	Dir      string // the directory in the staged Maildir: "" for INBOX, else "." + its name on disk
 	Messages int
+}
+
+// key is the folder's name as Dovecot tells folders apart: INBOX in any
+// case is INBOX.
+func (f stagedFolder) key() string {
+	if strings.EqualFold(f.Source, "INBOX") {
+		return "INBOX"
+	}
+	return f.Source
+}
+
+// sameName returns, for each folder name that more than one staged
+// directory maps to, those directories in byte order. Dovecot brings back
+// at most one of them under that name (a raw UTF-8 ".Träger" beside
+// ".Tr&AOQ-ger" on a store that is not UTF-8, a ".INBOX" beside the
+// Maildir's own INBOX), so the count of what arrived could not tell one
+// from the other: such a restore is refused before the import.
+func sameName(staged []stagedFolder) map[string][]string {
+	dirs := map[string][]string{}
+	for _, f := range staged {
+		dirs[f.key()] = append(dirs[f.key()], f.Dir)
+	}
+	out := map[string][]string{}
+	for k, d := range dirs {
+		if len(d) > 1 {
+			sort.Strings(d)
+			out[k] = d
+		}
+	}
+	return out
+}
+
+func twoFolders(short, login, name string, dirs []string) error {
+	q := make([]string, len(dirs))
+	for i, d := range dirs {
+		q[i] = strconv.Quote(d)
+	}
+	n := strconv.Itoa(len(dirs))
+	if len(dirs) == 2 {
+		n = "two"
+	}
+	return fmt.Errorf("snapshot %s of %s holds %s folders that Dovecot names %q (directories %s); nothing was restored",
+		short, login, n, name, strings.Join(q[:len(q)-1], ", ")+" and "+q[len(q)-1])
 }
 
 // prepareStage lists the folders of the staged Maildir at maildir (the
@@ -386,7 +438,7 @@ func prepareStage(maildir string, utf8 bool, sep string) ([]stagedFolder, error)
 		if err != nil {
 			return nil, err
 		}
-		f := stagedFolder{Name: "INBOX", Source: "INBOX", Messages: n}
+		f := stagedFolder{Name: "INBOX", Source: "INBOX", Dir: d, Messages: n}
 		if d != "" {
 			f.Source = d[1:]
 			if !utf8 {
@@ -730,10 +782,12 @@ func encodeMUTF7(s string) string {
 
 // decodeMUTF7 decodes IMAP modified UTF-7 (RFC 3501 5.1.3), the reverse
 // of encodeMUTF7. It reports false for a string that is not valid
-// modified UTF-7 (Dovecot then shows the directory name as it is).
+// modified UTF-7, including a base64 run that encodes printable ASCII or
+// follows another run directly, which Dovecot does not decode either.
 func decodeMUTF7(s string) (string, bool) {
 	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,"
 	var out strings.Builder
+	runEnd := -1 // the index just after the last base64 run
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c < 0x20 || c > 0x7e {
@@ -748,11 +802,16 @@ func decodeMUTF7(s string) (string, bool) {
 			return "", false
 		}
 		run := s[i+1 : i+1+end]
+		start := i
 		i += end + 1
 		if run == "" {
 			out.WriteByte('&')
 			continue
 		}
+		if start == runEnd {
+			return "", false // two runs side by side are one run
+		}
+		runEnd = i + 1
 		var bits, n uint32
 		var b []byte
 		for j := 0; j < len(run); j++ {
@@ -776,7 +835,9 @@ func decodeMUTF7(s string) (string, bool) {
 			u[j] = uint16(b[2*j])<<8 | uint16(b[2*j+1])
 		}
 		for _, r := range utf16.Decode(u) {
-			if r == unicode.ReplacementChar {
+			// RFC 3501 5.1.3: a printable ASCII character always stands
+			// for itself, and Dovecot refuses a name that encodes one.
+			if r == unicode.ReplacementChar || (r >= 0x20 && r <= 0x7e) {
 				return "", false
 			}
 			out.WriteRune(r)
