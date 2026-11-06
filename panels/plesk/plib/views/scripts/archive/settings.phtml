@@ -1,0 +1,33 @@
+<?php
+/** @var pm_View $this */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+echo $this->render('restore/_style.phtml');
+$p = $this->page;
+?>
+<?php if ($p === null): ?>
+<p class="relical-error"><?php echo $e($this->error); ?></p>
+<?php else: ?>
+<table class="relical-table">
+    <tbody>
+    <tr><th>How often mail is archived</th><td><?php echo $e($p['interval']['text']); ?><?php echo $p['interval']['allowed'] ? '' : ' (' . $e(\Noiz\Relical\CustomerArchiveView::SET_BY_PROVIDER) . ')'; ?></td></tr>
+    <tr><th>Mail in the mailboxes</th><td><?php echo $e($p['mode']['text']); ?><?php echo $p['mode']['allowed'] || $p['mode']['age_allowed'] ? '' : ' (' . $e(\Noiz\Relical\CustomerArchiveView::SET_BY_PROVIDER) . ')'; ?></td></tr>
+    <?php if ($p['copies']['shown']): ?>
+    <tr><th>Backup copies</th><td><?php echo $e($p['copies']['text']); ?><?php echo $p['copies']['allowed'] ? '' : ' (' . $e(\Noiz\Relical\CustomerArchiveView::SET_BY_PROVIDER) . ')'; ?></td></tr>
+    <?php endif; ?>
+    <?php foreach ($p['domains'] as $row): ?>
+    <tr><th><?php echo $e($row['name']); ?></th><td><?php echo $e($row['text']); ?></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+</table>
+<p><?php echo $e($p['flagged']); ?> Mail removed from the mailboxes stays in your archive, and you can restore it at any time.</p>
+<?php foreach ($p['notes'] as $note): ?><p class="relical-muted"><?php echo $e($note); ?></p><?php endforeach; ?>
+<?php if ($this->removalUrl !== ''): ?>
+<p><a class="relical-button" href="<?php echo $e($this->removalUrl); ?>">Show what would be removed now</a></p>
+<?php endif; ?>
+<?php if ($this->form !== null): ?>
+<p><?php echo $e(\Noiz\Relical\CustomerArchiveView::TAKES_EFFECT); ?></p>
+<?php if ($p['domains_allowed']): ?><p class="relical-muted"><?php echo $e($p['hold']); ?></p><?php endif; ?>
+<?php echo $this->form; ?>
+<?php endif; ?>
+<?php endif; ?>
+<p><a href="<?php echo $e($this->indexUrl); ?>">Back to the email archive</a></p>

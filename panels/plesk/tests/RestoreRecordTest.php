@@ -335,6 +335,7 @@ final class RestoreRecordTest extends TestCase
             self::record('files', '2026-10-29T09:00:00Z', ['state' => 'running']),
             self::record('files', '2026-10-28T12:00:00Z'),                                // 24 h ago: out
             self::record('mail', '2026-10-29T11:00:00Z'),                                 // mail: out
+            self::record('archive', '2026-10-29T11:00:00Z'),                              // the archive's own counter: out
             self::record('files', '2026-10-29T11:00:00Z', ['by_admin' => true]),          // administrator: out
             self::record('files', '2026-10-29T11:00:00Z', ['state' => 'failed', 'error' => RestoreRecord::BUSY]),
             self::record('files', '2026-10-29T11:00:00Z', ['state' => 'failed', 'error' => RestoreRecord::SERVER_BUSY]),
@@ -411,5 +412,130 @@ final class RestoreRecordTest extends TestCase
         self::assertNull(RestoreRecord::startRefusal($state, 'files', true), 'administrators are exempt');
         self::assertNull(RestoreRecord::startRefusal(['recent_restores' => 2] + $state, 'files', false));
         self::assertSame(RestoreRecord::TOO_MANY_RESTORES, RestoreRecord::customerError(RestoreRecord::TOO_MANY_RESTORES));
+    }
+    // ----- restores from the email archive -----
+
+    private const ARCHIVE_ID = '20261106091200-4f2a9c1e0b3d5a7c9e1f2a4b';
+
+    /** @return list<string> */
+    private static function archiveArgs(array $extra = []): array
+    {
+        return array_merge([
+            'archive-restore', '--subscription', 'example.test', '--domain', 'example.test', '--from', '4',
+            '--into', 'bob@example.test', '--folder-guid', 'd588773410aced6ade0d0000d23dd890', '--request', self::ARCHIVE_ID,
+        ], $extra);
+    }
+
+    public function testAnArchiveRestoreIsRecordedUnderItsSubscription(): void
+    {
+        $record = RestoreRecord::running(self::ARCHIVE_ID, self::archiveArgs(), self::NOW);
+
+        self::assertSame('example.test', $record['subscription']);
+        self::assertSame(RestoreRecord::ARCHIVE_UNIT, $record['unit']);
+        self::assertSame(['domain' => 'example.test', 'from' => '4', 'into' => 'bob@example.test', 'folder-guid' => 'd588773410aced6ade0d0000d23dd890', 'request' => self::ARCHIVE_ID], $record['request']);
+        self::assertSame('yes', RestoreRecord::running(self::ARCHIVE_ID, self::archiveArgs(['--ignore-quota']), self::NOW, true)['request']['ignore-quota']);
+
+        $this->expectException(InvalidArgumentException::class);
+        RestoreRecord::running(self::ARCHIVE_ID, self::archiveArgs(['--ignore-quota']), self::NOW, false);
+    }
+
+    public function testADoneArchiveRestoreSaysWhereTheMessagesAre(): void
+    {
+        $record = RestoreRecord::running(self::ARCHIVE_ID, self::archiveArgs(), self::NOW);
+        $done = RestoreRecord::finished($record, 0, (string) file_get_contents(__DIR__ . '/fixtures/contract/cli/archive-restore.json'), '', false, self::NOW + 60);
+        $view = RestoreRecord::view($done, 'example.test', null, self::NOW + 61, false);
+
+        self::assertSame('done', $view['state']);
+        self::assertSame('Restored archive of alice 2026-11-06 4f2a9c1e', $view['location']);
+        self::assertSame('912 messages', $view['count']);
+        self::assertSame('bob@example.test', $view['request']['into']);
+    }
+
+    public function testAPartialArchiveRestoreTellsTheCustomerWhatArrived(): void
+    {
+        $record = RestoreRecord::running(self::ARCHIVE_ID, self::archiveArgs(), self::NOW);
+        $partial = RestoreRecord::finished($record, 1, (string) file_get_contents(__DIR__ . '/fixtures/contract/cli/archive-restore-partial.json'), '', false, self::NOW + 60);
+
+        self::assertSame('failed', $partial['state']);
+        $customer = RestoreRecord::view($partial, 'example.test', null, self::NOW + 61, false)['error'];
+        self::assertSame('Not every message could be restored: 1494 messages are in the new folder Restored archive of alice 2026-11-06 7b1d3e5f of alice@example.test, 3 could not be restored. Contact your hosting provider and quote the reference on this page.', $customer);
+        self::assertStringNotContainsString('read-back', $customer, 'nothing of how the archive is checked');
+        self::assertStringContainsString('failed read-back', RestoreRecord::view($partial, 'example.test', null, self::NOW + 61, true)['error'], 'the core\'s words for an administrator');
+
+        $short = json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/cli/archive-restore.json'), true);
+        $short['folders'][0]['imported'] = 900;
+        $short['messages'] = 900;
+        $short['error'] = 'folder "INBOX.Restored archive of alice 2026-11-06 4f2a9c1e.Sent" came back short: 900 of 912';
+        self::assertStringContainsString('900 messages are in the new folder', RestoreRecord::customerArchiveError($short['error'], $short));
+        self::assertStringContainsString(', 12 could not be restored.', RestoreRecord::customerArchiveError($short['error'], $short));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function archiveRefusals(): iterable
+    {
+        yield 'frozen' => ['the archive of example.test is frozen (panel suspension); nothing was restored', RestoreRecord::ARCHIVE_NOT_AVAILABLE];
+        yield 'not active' => ['archive a3f9c2e17b4d5a608 is not active; nothing was restored', RestoreRecord::ARCHIVE_NOT_AVAILABLE];
+        yield 'quota' => ['the restore would exceed the mailbox\'s quota of 1.0 GiB (912 messages, 77.5 MiB; 12.0 MiB left); nothing was restored', RestoreRecord::ARCHIVE_QUOTA];
+        yield 'busy' => ['mailbox bob@example.test is busy: another restore into it, or a removal of archived mail from it, held its lock for more than 2m0s; nothing was restored, try again in a few minutes', RestoreRecord::ARCHIVE_MAILBOX_BUSY];
+        yield 'empty' => ['the selection is empty; nothing to restore', RestoreRecord::ARCHIVE_NOTHING_SELECTED];
+        yield 'locked' => ['restic: ' . RestoreRecord::CORE_LOCKED, RestoreRecord::LOCKED];
+        yield 'anything else' => ['restic restore of snapshot 8c1d0e5f in sftp:u000000-sub1@host.example.test:relical/_archive/a3f9c2e17b4d5a608: exit 1', RestoreRecord::ARCHIVE_FAILED];
+        yield 'over the limit' => [RestoreRecord::TOO_MANY_ARCHIVE_RESTORES, RestoreRecord::TOO_MANY_ARCHIVE_RESTORES];
+        yield 'busy subscription' => [RestoreRecord::BUSY, RestoreRecord::BUSY];
+    }
+
+    /** @dataProvider archiveRefusals */
+    public function testTheCoresWordsNeverReachTheCustomerOfAnArchiveRestore(string $core, string $shown): void
+    {
+        self::assertSame($shown, RestoreRecord::customerArchiveError($core, ['error' => $core]));
+        $record = RestoreRecord::failed(RestoreRecord::running(self::ARCHIVE_ID, self::archiveArgs(), self::NOW), $core, self::NOW + 1);
+        self::assertSame($shown, RestoreRecord::view($record, 'example.test', null, self::NOW + 2, false)['error']);
+        self::assertStringNotContainsString('sftp', $shown);
+    }
+
+    public function testArchiveRestoresHaveTheirOwnCounterOfThreeADay(): void
+    {
+        $now = strtotime('2026-11-06T12:00:00Z');
+        $failed = static fn (string $error, ?array $result): array => ['state' => 'failed', 'error' => $error, 'result' => $result];
+        $records = [
+            self::record('archive', '2026-11-06T11:00:00Z'),
+            self::record('archive', '2026-11-06T10:00:00Z', $failed('3 of 1497 messages were not restored', ['restored_to' => 'INBOX.Restored archive 2026-11-06 7b1d3e5f', 'messages' => 1494, 'error' => '3 of 1497 messages were not restored'])), // part arrived: counts
+            self::record('archive', '2026-11-06T09:00:00Z', $failed('the restore did not finish in time', null)),   // nobody knows what arrived: counts
+            self::record('archive', '2026-11-06T09:00:00Z', $failed('the selection is empty; nothing to restore', ['error' => 'the selection is empty; nothing to restore'])), // refused by the core: out
+            self::record('archive', '2026-11-06T09:00:00Z', $failed(RestoreRecord::BUSY, null)),
+            self::record('archive', '2026-11-06T09:00:00Z', $failed(RestoreRecord::SERVER_BUSY, null)),
+            self::record('archive', '2026-11-06T09:00:00Z', $failed(RestoreRecord::TOO_MANY_ARCHIVE_RESTORES, null)),
+            self::record('archive', '2026-11-06T11:00:00Z', ['by_admin' => true]),
+            self::record('archive', '2026-11-05T12:00:00Z'),
+            self::record('archive', '2026-11-06T11:00:00Z', ['subscription' => 'other.example.test']),
+            self::record('files', '2026-11-06T11:00:00Z'),
+            self::record('mail', '2026-11-06T11:00:00Z'),
+        ];
+
+        self::assertSame(3, RestoreRecord::recentArchiveRestores($records, 'example.test', $now));
+        self::assertSame(1, RestoreRecord::recentCustomerRestores($records, 'example.test', $now), 'files and databases count apart');
+
+        $state = ['running' => false, 'server_busy' => false, 'restored_folders' => 5, 'recent_restores' => 3, 'recent_archive_restores' => 3];
+        self::assertSame(RestoreRecord::TOO_MANY_ARCHIVE_RESTORES, RestoreRecord::startRefusal($state, RestoreRecord::ARCHIVE_UNIT, false));
+        self::assertNull(RestoreRecord::startRefusal($state, RestoreRecord::ARCHIVE_UNIT, true), 'administrators are exempt');
+        self::assertNull(RestoreRecord::startRefusal(['recent_archive_restores' => 2] + $state, RestoreRecord::ARCHIVE_UNIT, false), 'restored copies and the files counter do not stop an archive restore');
+        self::assertSame(RestoreRecord::CANNOT_START, RestoreRecord::startRefusal(['running' => false, 'server_busy' => false, 'restored_folders' => 0], RestoreRecord::ARCHIVE_UNIT, false), 'no counter: refused');
+        self::assertSame(RestoreRecord::TOO_MANY_RESTORES, RestoreRecord::startRefusal(['restored_folders' => 0, 'recent_archive_restores' => 0] + $state, 'files', false), 'the archive counter does not free a files restore');
+    }
+
+    public function testRestoreRunEnforcesTheArchiveCounterAndChecksTheDomainsAsRoot(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/restore-run.php');
+        $rootCheck = strpos($source, "ArchiveRequest::rootCheck(\$archive, [PleskDomains::class, 'subscriptionOfName'])");
+        $checkOk = strpos($source, "if (\$check) {\n    ScriptIO::ok(['ok' => true]);");
+        self::assertIsInt($rootCheck);
+        self::assertIsInt($checkOk);
+        self::assertTrue($rootCheck < $checkOk, 'the root check answers --check too');
+        self::assertStringContainsString('RestoreRecord::recentArchiveRestores($store->records(), $record[\'subscription\'], time()) >= RestoreRecord::MAX_ARCHIVE_RESTORES_PER_DAY', $source);
+        self::assertStringContainsString("in_array(\$record['unit'], ['files', 'db'], true)", $source, 'the files and databases counter counts only those');
+        self::assertStringContainsString('Command::parse($coreArgs)->argv()', $source, 'the core runs without the panel\'s --subscription');
+
+        $running = (string) file_get_contents(__DIR__ . '/../plib/scripts/restore-running.php');
+        self::assertStringContainsString("'recent_archive_restores' => RestoreRecord::recentArchiveRestores(\$records, \$args[0], time())", $running);
     }
 }

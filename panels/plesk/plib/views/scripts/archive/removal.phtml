@@ -1,0 +1,46 @@
+<?php
+/** @var pm_View $this */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+echo $this->render('restore/_style.phtml');
+$s = $this->status;
+?>
+<?php if ($s === null): ?>
+<p>
+    This shows which messages would be removed from the mailboxes if the
+    archive ran now with the settings in force. Nothing is removed.
+</p>
+<?php if ($this->error !== ''): ?>
+<p class="relical-error"><?php echo $e($this->error); ?></p>
+<?php elseif ($this->form === null): ?>
+<p>No domain of this subscription has an email archive that is available now.</p>
+<?php else: ?>
+<?php echo $this->form; ?>
+<?php endif; ?>
+<?php else: ?>
+<?php if ($s['refresh'] && $this->refreshUrl !== ''): ?>
+<meta http-equiv="refresh" content="<?php echo $e($this->refreshSeconds); ?>;url=<?php echo $e($this->refreshUrl); ?>">
+<?php endif; ?>
+<?php if ($s['state'] === 'starting' || $s['state'] === 'running' || $s['state'] === 'waiting'): ?>
+<p>
+    The mailboxes are being looked through. This page reloads itself every
+    <?php echo $e($this->refreshSeconds); ?> seconds until it has finished.
+</p>
+<p><a class="relical-button" href="<?php echo $e($this->refreshUrl); ?>">Reload now</a></p>
+<?php elseif ($s['state'] === 'done'): ?>
+<?php foreach ($this->summary['lines'] as $line): ?><p><?php echo $e($line); ?></p><?php endforeach; ?>
+<?php if ($this->summary['rows'] !== []): ?>
+<table class="relical-table">
+    <thead><tr><th>Mailbox</th><th>Would be removed</th><th>Size</th><th>Flagged, kept</th></tr></thead>
+    <tbody>
+    <?php foreach ($this->summary['rows'] as $cells): ?><tr><?php foreach ($cells as $cell): ?><td><?php echo $e($cell); ?></td><?php endforeach; ?></tr><?php endforeach; ?>
+    </tbody>
+</table>
+<?php endif; ?>
+<?php elseif ($s['state'] === 'failed' || $s['state'] === 'not-started'): ?>
+<p class="relical-error"><?php echo $e($s['error']); ?></p>
+<?php else: ?>
+<p>Nothing was found under this reference.</p>
+<?php endif; ?>
+<?php if ($this->job !== ''): ?><p class="relical-muted">Reference: <code><?php echo $e($this->job); ?></code></p><?php endif; ?>
+<?php endif; ?>
+<p><a href="<?php echo $e($this->settingsUrl !== '' ? $this->settingsUrl : $this->indexUrl); ?>">Back to the settings</a></p>

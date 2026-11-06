@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Noiz\Relical\Tests;
 
+use Noiz\Relical\ArchiveFlow;
 use Noiz\Relical\RestoreAccess;
 use Noiz\Relical\RestoreFlow;
 use PHPUnit\Framework\TestCase;
@@ -59,13 +60,46 @@ final class RestoreFlowTest extends TestCase
     }
 
     /**
-     * The controller cannot be built without Plesk, so its source is read:
-     * every action's first statement is the gate for that action, init()
-     * runs no root script, and the actions are exactly RestoreFlow's.
+     * The customer controllers and the flow class whose ACTIONS list their
+     * actions. A controller in plib/controllers/ that is neither here nor
+     * the administrators' IndexController fails the gate test below.
      */
-    public function testTheControllerGatesEveryActionBeforeAnythingElse(): void
+    private const CUSTOMER_CONTROLLERS = [
+        'RestoreController.php' => [RestoreFlow::class, 'PleskDomains::access'],
+        'ArchiveController.php' => [ArchiveFlow::class, 'PleskDomains::archiveAccess'],
+    ];
+
+    /** @return iterable<string, array{string}> */
+    public static function controllers(): iterable
     {
-        $source = (string) file_get_contents(self::CONTROLLER);
+        foreach (glob(__DIR__ . '/../plib/controllers/*.php') ?: [] as $file) {
+            yield basename($file) => [$file];
+        }
+    }
+
+    /**
+     * The controllers cannot be built without Plesk, so their source is
+     * read. Every customer controller: each action's first statement is the
+     * gate for that action, init() runs no root script and builds the
+     * access from the request, and the actions are exactly its flow's.
+     * IndexController: init() refuses every viewer who is not an
+     * administrator before anything else.
+     *
+     * @dataProvider controllers
+     */
+    public function testEveryControllerGatesEveryActionBeforeAnythingElse(string $file): void
+    {
+        $name = basename($file);
+        $source = (string) file_get_contents($file);
+        self::assertSame(1, preg_match('/public function init\(\)\s*\{(.*?)\n    \}/s', $source, $init), $name . ' has an init()');
+        self::assertStringNotContainsString('RootScripts', $init[1], $name . ': init() runs no root script');
+
+        if ($name === 'IndexController.php') {
+            self::assertMatchesRegularExpression('/^\s*parent::init\(\);\s*if \(!pm_Session::getClient\(\)->isAdmin\(\)\) \{\s*throw new pm_Exception\(\'Permission denied\'\);/', $init[1]);
+            return;
+        }
+        self::assertArrayHasKey($name, self::CUSTOMER_CONTROLLERS, $name . ' is a customer controller without a flow');
+        [$flow, $access] = self::CUSTOMER_CONTROLLERS[$name];
 
         preg_match_all('/public function (\w+)Action\(\)\s*\{\s*(.*?);/s', $source, $m, PREG_SET_ORDER);
         $actions = [];
@@ -74,14 +108,21 @@ final class RestoreFlowTest extends TestCase
             self::assertMatchesRegularExpression(
                 '/^if \(!\$this->gate\(\'' . preg_quote($action, '/') . '\'\)\) \{\s*return$/',
                 trim($first),
-                $action . 'Action must start with its gate'
+                $name . ': ' . $action . 'Action must start with its gate'
             );
         }
-        self::assertSame(array_keys(RestoreFlow::ACTIONS), $actions);
+        self::assertSame(array_keys($flow::ACTIONS), $actions, $name);
+        self::assertStringContainsString($access, $init[1]);
+        self::assertSame(1, substr_count($source, 'private function gate(string $action): bool'), $name . ' has one gate');
+    }
 
-        self::assertSame(1, preg_match('/public function init\(\)\s*\{(.*?)\n    \}/s', $source, $init));
-        self::assertStringNotContainsString('RootScripts', $init[1]);
-        self::assertStringContainsString('PleskDomains::access', $init[1]);
+    public function testEveryControllerIsKnown(): void
+    {
+        $names = array_map('basename', glob(__DIR__ . '/../plib/controllers/*.php') ?: []);
+        sort($names);
+        $known = array_merge(array_keys(self::CUSTOMER_CONTROLLERS), ['IndexController.php']);
+        sort($known);
+        self::assertSame($known, $names);
     }
 
     /**

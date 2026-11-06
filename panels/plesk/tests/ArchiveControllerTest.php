@@ -1,0 +1,174 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Noiz\Relical\Tests;
+
+use Noiz\Relical\ArchiveAccess;
+use DateTimeZone;
+use Noiz\Relical\ArchiveFlow;
+use Noiz\Relical\ArchiveRead;
+use Noiz\Relical\CustomerArchiveView;
+use Noiz\Relical\RestoreRecord;
+use Noiz\Relical\SubscriptionSettings;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The customer email archive screens as far as they can be read without
+ * Plesk: the controller's source, its views and the hooks that declare
+ * the permissions and the button (design 8.3).
+ */
+final class ArchiveControllerTest extends TestCase
+{
+    private const CONTROLLER = __DIR__ . '/../plib/controllers/ArchiveController.php';
+    private const HOOKS = __DIR__ . '/../plib/hooks/';
+
+    private static function source(): string
+    {
+        return (string) file_get_contents(self::CONTROLLER);
+    }
+
+    /** The body of one method of the controller. */
+    private static function method(string $signature): string
+    {
+        $source = self::source();
+        $at = strpos($source, $signature);
+        self::assertIsInt($at, $signature);
+        $end = strpos($source, "\n    }\n", $at);
+
+        return substr($source, $at, (int) $end - $at);
+    }
+
+    public function testEveryActionHasItsView(): void
+    {
+        foreach (array_keys(ArchiveFlow::ACTIONS) as $action) {
+            self::assertFileExists(__DIR__ . '/../plib/views/scripts/archive/' . $action . '.phtml');
+        }
+    }
+
+    public function testThePermissionsAreDeclaredOnByDefault(): void
+    {
+        $source = (string) file_get_contents(self::HOOKS . 'Permissions.php');
+        foreach (['ArchiveAccess::PERMISSION', 'ArchiveAccess::SETTINGS_PERMISSION', 'RestoreAccess::PERMISSION'] as $name) {
+            self::assertMatchesRegularExpression('/' . preg_quote($name, '/') . ' => \[\s*\'default\' => true,/', $source, $name);
+        }
+        self::assertSame('relical_archive', ArchiveAccess::PERMISSION);
+        self::assertSame('relical_archive_settings', ArchiveAccess::SETTINGS_PERMISSION);
+        self::assertSame(SubscriptionSettings::PERMISSION, ArchiveAccess::SETTINGS_PERMISSION, 'the one subscription-settings.php checks as root');
+    }
+
+    public function testTheButtonOpensTheArchiveScreensOnlyForAnArchivedSubscription(): void
+    {
+        $source = (string) file_get_contents(self::HOOKS . 'CustomButtons.php');
+        self::assertStringContainsString("'link' => pm_Context::getActionUrl('archive', 'index'),", $source);
+        self::assertStringContainsString("'visibility' => [\$this, 'isArchiveVisible'],", $source);
+        self::assertSame(1, preg_match('/public function isArchiveVisible\(\$params\): bool\n    \{(.*?)\n    \}\n/s', $source, $m));
+        $access = strpos($m[1], 'PleskDomains::archiveAccess($params)');
+        $allowed = strpos($m[1], 'if (!$access->allowed()) {');
+        $read = strpos($m[1], "RootScripts::run('archive-read.php', ['domains'");
+        self::assertTrue(is_int($access) && is_int($allowed) && is_int($read) && $access < $allowed && $allowed < $read, 'no root script for a viewer who is refused');
+        self::assertStringContainsString('ArchiveFlow::buttonVisible($access, ArchiveFlow::domains(', $m[1]);
+        self::assertStringContainsString('catch (Throwable $e)', $m[1]);
+    }
+
+    public function testTheSubscriptionNeverComesFromTheRequest(): void
+    {
+        $source = self::source();
+        self::assertStringNotContainsString("getParam('subscription')", $source);
+        self::assertStringNotContainsString("getParam('dom_id')", $source, 'the domain id is read once, through PleskDomains');
+        self::assertStringContainsString('ArchiveRequest::restore($this->subscription(), $form->getValues(), $domains[\'domains\'], $status, $points, $mailboxes, $this->access->isAdmin(), $id)', $source);
+        self::assertStringContainsString("['domains', (string) \$this->access->subscriptionId(), \$this->subscription()]", $source);
+        self::assertStringContainsString("['set-client', (string) \$this->access->subscriptionId(), \$actor,", $source);
+    }
+
+    public function testARestoreIsCheckedBeforeItIsDetached(): void
+    {
+        $start = self::method('private function start(string $id, array $args): void');
+        $refusal = strpos($start, 'RestoreRecord::startRefusal(');
+        $check = strpos($start, "RootScripts::run('restore-run.php', array_merge([Command::CHECK_FLAG, \$id], \$marker, \$args)");
+        $error = strpos($start, 'RestoreRecord::startError(');
+        $detach = strpos($start, "RootScripts::startScriptInBackground('restore-run.php', array_merge([\$id], \$marker, \$args))");
+        self::assertTrue(is_int($refusal) && is_int($check) && is_int($error) && is_int($detach));
+        self::assertTrue($refusal < $check && $check < $error && $error < $detach);
+        self::assertStringContainsString('RestoreRecord::ARCHIVE_UNIT', $start, 'the archive\'s own counter');
+    }
+
+    public function testACustomerStartsOnlyTheRemovalDryRun(): void
+    {
+        $removal = self::method('public function removalAction()');
+        self::assertSame(1, preg_match_all("/\\\$args = \\[\\\$id, '([a-z-]+)', \\\$this->subscription\\(\\), \\\$actor, '--domain', \\\$domain\\];/", $removal, $m));
+        self::assertSame(['removal-dry-run'], $m[1]);
+        self::assertStringContainsString('ArchiveRequest::restorableDomain($domains[\'domains\'], $domain)', $removal, 'only an active archive of the subscription');
+        self::assertStringContainsString("\$view['kind'] !== 'removal-dry-run'", self::method('private function removalStatus(string $job): void'), 'no other job of the subscription is shown');
+    }
+
+    public function testTheStatusPageShowsOnlyRestoresFromTheArchive(): void
+    {
+        self::assertStringContainsString("(\$result['data']['record']['unit'] ?? null) === RestoreRecord::ARCHIVE_UNIT", self::method('public function statusAction()'));
+    }
+
+    public function testTheAdministratorAloneIsOfferedToIgnoreTheQuota(): void
+    {
+        self::assertMatchesRegularExpression("/if \\(\\\$this->access->isAdmin\\(\\)\\) \\{\\s*\\\$form->addElement\\('checkbox', 'ignore_quota'/", self::method('private function restoreForm('));
+    }
+    /** @param array<string, mixed> $vars */
+    private static function render(string $script, array $vars): string
+    {
+        $view = new class ($vars) {
+            /** @param array<string, mixed> $vars */
+            public function __construct(array $vars)
+            {
+                foreach ($vars as $name => $value) {
+                    $this->$name = $value;
+                }
+            }
+
+            public function render(string $script): string
+            {
+                ob_start();
+                include __DIR__ . '/../plib/views/scripts/' . $script;
+
+                return (string) ob_get_clean();
+            }
+        };
+
+        return $view->render($script);
+    }
+
+    public function testTheOverviewPageShowsAFrozenArchiveAsOneSentence(): void
+    {
+        $domains = ArchiveRead::subscriptionDomains(json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/usage.json'), true), '17', 'example.test');
+        $status = json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/cli/archive-status.json'), true);
+        $html = self::render('archive/index.phtml', [
+            'error' => '', 'subscription' => 'example.test', 'restoreUrl' => '/r', 'settingsUrl' => '/s',
+            'overview' => CustomerArchiveView::overview($domains, ['example.test' => ['data' => $status, 'error' => '']], 365, new DateTimeZone('UTC')),
+        ]);
+
+        self::assertStringContainsString('<h3>shop.example.test</h3>' . "\n" . '<p>' . CustomerArchiveView::NOT_AVAILABLE . '</p>', $html);
+        self::assertStringContainsString('<tr><td>alice@example.test</td><td>40211</td><td>3.0 GiB</td><td>yes</td></tr>', $html);
+        self::assertStringContainsString('href="/r">Restore archived mail</a>', $html);
+        self::assertStringContainsString('href="/s">Settings</a>', $html);
+        self::assertStringNotContainsString('href="/s"', self::render('archive/index.phtml', [
+            'error' => '', 'subscription' => 'example.test', 'restoreUrl' => '/r', 'settingsUrl' => '',
+            'overview' => CustomerArchiveView::overview($domains, [], 365),
+        ]), 'no settings link without the permission');
+    }
+
+    public function testTheStatusPageSaysWhereTheRestoredMessagesAre(): void
+    {
+        $record = RestoreRecord::finished(
+            RestoreRecord::running('20261106091200-4f2a9c1e0b3d5a7c9e1f2a4b', ['archive-restore', '--subscription', 'example.test', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--request', '20261106091200-4f2a9c1e0b3d5a7c9e1f2a4b'], 1),
+            0,
+            (string) file_get_contents(__DIR__ . '/fixtures/contract/cli/archive-restore.json'),
+            '',
+            false,
+            2
+        );
+        $html = self::render('archive/status.phtml', [
+            'restore' => RestoreRecord::view($record, 'example.test', null, 3, false),
+            'refreshUrl' => '', 'refreshSeconds' => 5, 'readError' => '', 'id' => '20261106091200-4f2a9c1e0b3d5a7c9e1f2a4b', 'indexUrl' => '/i',
+        ]);
+
+        self::assertStringContainsString('The messages are in the new folder <code>Restored archive of alice 2026-11-06 4f2a9c1e</code>' . "\n" . '    of <code>bob@example.test</code> (912 messages).', $html);
+    }
+}

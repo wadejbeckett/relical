@@ -7,8 +7,10 @@ namespace Noiz\Relical;
 use Throwable;
 
 /**
- * The Plesk lookups RestoreAccess needs, shared by the "Backups" button
- * (CustomButtons) and the restore screens (RestoreController).
+ * The Plesk lookups RestoreAccess and ArchiveAccess need, shared by the
+ * "Backups" and "Email archive" buttons (CustomButtons) and the restore and
+ * archive screens (RestoreController, ArchiveController), and the one
+ * restore-run.php asks as root before a restore of archived mail.
  */
 final class PleskDomains
 {
@@ -43,6 +45,70 @@ final class PleskDomains
         } catch (Throwable $e) {
             return null;
         }
+    }
+
+    /**
+     * The subscription a domain id belongs to, by its id and name only: no
+     * plan items (pm_Domain::getPlanItems() runs every extension's hook,
+     * delta P1) and no hosting lookup.
+     *
+     * @return ?array{id: int, name: string} null when there is no such domain
+     */
+    public static function subscriptionOf(int $domainId): ?array
+    {
+        if ($domainId <= 0) {
+            return null;
+        }
+        try {
+            $domain = \pm_Domain::getByDomainId($domainId);
+            $webspaceId = (int) $domain->getProperty('webspace_id');
+            if ($webspaceId > 0 && $webspaceId !== $domainId) {
+                $domain = \pm_Domain::getByDomainId($webspaceId);
+            }
+
+            return ['id' => (int) $domain->getId(), 'name' => (string) $domain->getName()];
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
+     * The name of the subscription a domain belongs to now, from its name
+     * (pm_Domain::getByName() takes the punycode name, F31); null when
+     * Plesk does not know the domain.
+     */
+    public static function subscriptionOfName(string $name): ?string
+    {
+        try {
+            $domain = \pm_Domain::getByName($name);
+            if ((string) $domain->getName() !== $name) {
+                return null;
+            }
+            $found = self::subscriptionOf((int) $domain->getId());
+
+            return $found === null ? null : $found['name'];
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
+     * Decides access to the email archive screens for the current Plesk
+     * session and request.
+     *
+     * @param array<string, mixed> $params the request's (or button's) parameters
+     */
+    public static function archiveAccess(array $params): ArchiveAccess
+    {
+        $client = \pm_Session::getClient();
+
+        return ArchiveAccess::decide(
+            (bool) $client->isAdmin(),
+            static fn (int $id): bool => (bool) $client->hasAccessToDomain($id),
+            static fn (int $id, string $permission): bool => self::hasPermission($client, $id, $permission),
+            self::domainId($params),
+            [self::class, 'subscriptionOf']
+        );
     }
 
     /**
