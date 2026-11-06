@@ -23,6 +23,12 @@ use Throwable;
  * ASCII is written as its refusal, never raw. The audit file is opened
  * before anything else, so nothing is changed that cannot be audited.
  *
+ * A call refused because its session is not an administrator's goes to a
+ * file of its own (`audit-denied.jsonl`, DENIED_MAX_BYTES, DENIED_KEEP),
+ * as one short line without the values sent: anyone with valid Plesk
+ * credentials can send such calls, and they must never rotate the record
+ * of settings writes and control calls (`audit.jsonl`) out of existence.
+ *
  * A call through the hook names its caller and carries the verdict of
  * Plesk's session; before it reads or writes anything, root refuses the
  * call unless that verdict is "administrator" and Plesk also says the
@@ -59,6 +65,10 @@ final class ApiOps
     /** control.php's exit code when the caller is not an administrator (the hook answers 1006). */
     public const EXIT_DENIED = 3;
 
+    /** The size at which the audit of refusals is rotated, and how many rotated files are kept. */
+    public const DENIED_MAX_BYTES = 4 * 1024 * 1024;
+    public const DENIED_KEEP = 1;
+
     /** What each operation takes (the table of 7b.2): subscription, domain, request_id. */
     private const TAKES = [
         'info' => ['none', 'none', 'none'],
@@ -74,16 +84,22 @@ final class ApiOps
     private ControlPanel $panel;
     private SettingsStore $store;
     private PanelAudit $audit;
+    private PanelAudit $denied;
     private string $usagePath;
     /** @var callable(): string */
     private $serverId;
 
-    /** @param callable(): string $serverId this server's name (config.json `server_id`) */
-    public function __construct(ControlPanel $panel, SettingsStore $store, PanelAudit $audit, string $usagePath, callable $serverId)
+    /**
+     * @param PanelAudit         $audit    the audit of every call an administrator or this server's command line makes
+     * @param PanelAudit         $denied   the audit of calls refused because the session is not an administrator's
+     * @param callable(): string $serverId this server's name (config.json `server_id`)
+     */
+    public function __construct(ControlPanel $panel, SettingsStore $store, PanelAudit $audit, PanelAudit $denied, string $usagePath, callable $serverId)
     {
         $this->panel = $panel;
         $this->store = $store;
         $this->audit = $audit;
+        $this->denied = $denied;
         $this->usagePath = $usagePath;
         $this->serverId = $serverId;
     }
@@ -94,6 +110,7 @@ final class ApiOps
             ControlPanel::fromPlesk(),
             SettingsStore::fromPlesk(),
             PanelAudit::fromPlesk(),
+            new PanelAudit(Paths::PANEL_AUDIT_DENIED, null, self::DENIED_MAX_BYTES, self::DENIED_KEEP),
             Paths::USAGE,
             static function (): string {
                 $config = json_decode((string) @file_get_contents(Paths::CONFIG), true);
@@ -115,15 +132,14 @@ final class ApiOps
      */
     public function handle(ApiCall $call): array
     {
+        if (!$call->isLocal() && !($call->callerAdmin() === true && $this->panel->isAdmin((string) $call->callerLogin()))) {
+            $this->denied->append(self::deniedLine($call));
+
+            return ['code' => self::EXIT_DENIED, 'answer' => null];
+        }
         $handle = $this->audit->open();
         try {
             $line = self::auditLine($call);
-            if (!$call->isLocal() && !($call->callerAdmin() === true && $this->panel->isAdmin((string) $call->callerLogin()))) {
-                $line['result'] = 'permission_denied';
-                $this->audit->write($handle, $line);
-
-                return ['code' => self::EXIT_DENIED, 'answer' => null];
-            }
             try {
                 $answer = $this->dispatch($call, $line);
                 $line['result'] ??= 'ok';
@@ -642,6 +658,47 @@ final class ApiOps
     }
 
     // ----- audit -----
+
+    /**
+     * The line of a refused call (`audit-denied.jsonl`): who sent it, from
+     * where, the operation, and how many fields of how many bytes, never
+     * the values, so a refusal costs a few hundred bytes whatever was sent.
+     *
+     * @return array<string, mixed>
+     */
+    private static function deniedLine(ApiCall $call): array
+    {
+        $bytes = 0;
+        foreach ($call->fields() ?? [] as [$name, $value]) {
+            $bytes += self::size($name) + self::size($value);
+        }
+
+        return [
+            'op' => $call->op() === null ? null : ApiCall::audited($call->op()),
+            'caller_login' => ApiCall::audited(['text', (string) $call->callerLogin()]),
+            'caller_admin' => $call->callerAdmin(),
+            'source_address' => ApiCall::audited(['text', (string) $call->sourceAddress()]),
+            'fields' => count($call->fields() ?? []),
+            'more' => $call->hasMoreFields(),
+            'bytes' => $bytes,
+            'result' => 'permission_denied',
+        ];
+    }
+
+    /**
+     * How many bytes an item held as sent (a value that was not a string
+     * counts none).
+     *
+     * @param array{0: string, 1?: string|int} $item
+     */
+    private static function size(array $item): int
+    {
+        return match ($item[0]) {
+            'text' => strlen((string) $item[1]),
+            'long' => (int) $item[1],
+            default => 0,
+        };
+    }
 
     /**
      * The audit line of a call (7b.1), before its outcome: the fields as

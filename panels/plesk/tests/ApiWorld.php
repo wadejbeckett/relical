@@ -56,6 +56,10 @@ final class ApiWorld
 
     public float $lockWait = 0.3;
 
+    /** The size at which the control interface's audit files are rotated, and how many are kept. */
+    public int $auditMaxBytes = PanelAudit::MAX_BYTES;
+    public int $auditKeep = PanelAudit::KEEP;
+
     public function __construct()
     {
         $this->dir = sys_get_temp_dir() . '/relical-api-' . bin2hex(random_bytes(6));
@@ -118,6 +122,12 @@ final class ApiWorld
         return $this->dir . '/var/panel/audit.jsonl';
     }
 
+    /** Where the refused calls of a session that is not an administrator's are audited. */
+    public function deniedPath(): string
+    {
+        return $this->dir . '/var/panel/audit-denied.jsonl';
+    }
+
     public function recordPath(string $guid): string
     {
         return $this->dir . '/etc/domains/' . $guid . '.json';
@@ -157,11 +167,23 @@ final class ApiWorld
     /** @return list<array<string, mixed>> */
     public function auditLines(): array
     {
-        if (!is_file($this->auditPath())) {
+        return self::lines($this->auditPath());
+    }
+
+    /** @return list<array<string, mixed>> the refusals (deniedPath()) */
+    public function deniedLines(): array
+    {
+        return self::lines($this->deniedPath());
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function lines(string $path): array
+    {
+        if (!is_file($path)) {
             return [];
         }
         $out = [];
-        foreach (array_filter(explode("\n", (string) file_get_contents($this->auditPath())), 'strlen') as $line) {
+        foreach (array_filter(explode("\n", (string) file_get_contents($path)), 'strlen') as $line) {
             $out[] = json_decode($line, true, 32, JSON_THROW_ON_ERROR);
         }
 
@@ -242,7 +264,8 @@ final class ApiWorld
         return new ApiOps(
             $this->panel(),
             $this->store(),
-            new PanelAudit($this->auditPath(), static fn (): string => self::NOW),
+            new PanelAudit($this->auditPath(), static fn (): string => self::NOW, $this->auditMaxBytes, $this->auditKeep),
+            new PanelAudit($this->deniedPath(), static fn (): string => self::NOW, $this->auditMaxBytes, $this->auditKeep),
             $this->usagePath(),
             static fn (): string => 'host.example.test'
         );

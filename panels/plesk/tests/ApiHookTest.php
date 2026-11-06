@@ -7,6 +7,7 @@ namespace Noiz\Relical\Tests;
 use Noiz\Relical\ApiCall;
 use Noiz\Relical\ApiDenied;
 use Noiz\Relical\ApiOps;
+use Noiz\Relical\PanelAudit;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -115,9 +116,62 @@ final class ApiHookTest extends TestCase
             self::assertSame('Permission denied', $e->getMessage());
         }
         self::assertFileDoesNotExist($w->recordPath(ApiWorld::SUB_GUID));
-        $line = $w->auditLines()[0];
-        self::assertSame(['archive-end', 'cust1', ApiWorld::ADDRESS, 'permission_denied', null, null], [$line['op'], $line['caller_login'], $line['source_address'], $line['result'], $line['before'], $line['after']]);
+        self::assertSame([], $w->auditLines(), 'a refusal stays out of the audit of real records');
+        $line = $w->deniedLines()[0];
+        self::assertSame(['archive-end', 'cust1', false, ApiWorld::ADDRESS, 2, 'permission_denied'], [$line['op'], $line['caller_login'], $line['caller_admin'], $line['source_address'], $line['fields'], $line['result']]);
         self::assertSame([], $w->actionLog);
+    }
+
+    /**
+     * Refusals never push real records out of the audit: a customer who
+     * floods the control interface with refused calls, each as large as
+     * the hook carries, leaves an earlier settings line and an earlier
+     * administrator's control call where they were, and the refusals
+     * themselves stay bounded.
+     */
+    public function testRefusedCallsNeverRotateTheAuditOfRealRecords(): void
+    {
+        $w = $this->world;
+        $w->auditMaxBytes = 4096;
+        $w->auditKeep = 1;
+        (new PanelAudit($w->auditPath(), static fn (): string => ApiWorld::NOW))->append([
+            'actor' => 'cust1', 'kind' => 'set-client', 'subscription' => '17', 'domain' => null,
+            'before' => ['mode' => 'copy'], 'after' => ['mode' => 'copy-delete'], 'request' => null, 'source_address' => ApiWorld::ADDRESS, 'result' => 'ok',
+        ]);
+        $w->hook()->call(['archive-freeze' => ['subscription_id' => '17', 'domain_id' => '17', 'request_id' => 'billing-54-freeze-20261106']], true, 'admin', ApiWorld::ADDRESS);
+
+        $fields = [];
+        for ($i = 0; $i < ApiCall::MAX_FIELDS; $i++) {
+            $fields[str_repeat("\xfc", ApiCall::MAX_NAME_BYTES - 2) . sprintf('%02d', $i)] = str_repeat("\xfc", ApiCall::MAX_VALUE_BYTES);
+        }
+        for ($i = 0; $i < 60; $i++) {
+            try {
+                $w->hook()->call(["archive-end\xfc" => $fields], false, 'cust2', ApiWorld::ADDRESS);
+                self::fail('a customer\'s call was answered');
+            } catch (ApiDenied $e) {
+                self::assertSame('Permission denied', $e->getMessage());
+            }
+        }
+
+        clearstatcache();
+        self::assertFileDoesNotExist($w->auditPath() . '.1', 'refusals rotated the audit');
+        $lines = $w->auditLines();
+        self::assertCount(2, $lines);
+        self::assertSame(['set-client', 'ok'], [$lines[0]['kind'], $lines[0]['result']]);
+        self::assertSame(['archive-freeze', 'admin', 'ok'], [$lines[1]['op'], $lines[1]['caller_login'], $lines[1]['result']]);
+
+        $denied = $w->deniedLines();
+        self::assertNotSame([], $denied);
+        self::assertSame([
+            'time' => ApiWorld::NOW, 'op' => ['refused' => 'not-ascii', 'hex' => '617263686976652d656e64fc', 'bytes' => 12],
+            'caller_login' => 'cust2', 'caller_admin' => false, 'source_address' => ApiWorld::ADDRESS,
+            'fields' => ApiCall::MAX_FIELDS, 'more' => false, 'bytes' => ApiCall::MAX_FIELDS * (ApiCall::MAX_NAME_BYTES + ApiCall::MAX_VALUE_BYTES),
+            'result' => 'permission_denied',
+        ], end($denied));
+        foreach (glob($w->deniedPath() . '*') ?: [] as $file) {
+            self::assertLessThan(4096 + 512, filesize($file), basename($file) . ' is bounded');
+        }
+        self::assertLessThan(512, strlen((string) file_get_contents($w->deniedPath())) / max(1, count($denied)), 'a refusal is written without its values');
     }
 
     public function testRootRefusesALoginThatIsNotAnAdministratorWhateverTheHookSays(): void
@@ -128,7 +182,8 @@ final class ApiHookTest extends TestCase
             $w->hook()->call(['archive-enable' => ['subscription_id' => '17', 'domain_id' => '17']], true, 'cust1', ApiWorld::ADDRESS);
         } finally {
             self::assertFileDoesNotExist($w->recordPath(ApiWorld::SUB_GUID));
-            self::assertSame('permission_denied', $w->auditLines()[0]['result']);
+            self::assertSame([], $w->auditLines());
+            self::assertSame(['cust1', true, 'permission_denied'], [$w->deniedLines()[0]['caller_login'], $w->deniedLines()[0]['caller_admin'], $w->deniedLines()[0]['result']]);
         }
     }
 
@@ -153,16 +208,17 @@ final class ApiHookTest extends TestCase
             self::assertSame('Permission denied', $e->getMessage());
         }
         self::assertFileDoesNotExist($w->recordPath(ApiWorld::SUB_GUID));
-        $lines = $w->auditLines();
+        self::assertSame([], $w->auditLines());
+        $lines = $w->deniedLines();
         self::assertCount(1, $lines);
-        self::assertSame(['archive-end', 'admin', 'permission_denied', null, null], [$lines[0]['op'], $lines[0]['caller_login'], $lines[0]['result'], $lines[0]['before'], $lines[0]['after']]);
+        self::assertSame(['archive-end', 'admin', false, 'permission_denied'], [$lines[0]['op'], $lines[0]['caller_login'], $lines[0]['caller_admin'], $lines[0]['result']]);
         self::assertSame([], $w->actionLog);
 
         // Root reads the verdict from the argument, whoever made it.
         $out = $w->ops()->handle(ApiCall::fromArgs(['--call', ApiCall::fromPlesk(['archive-freeze' => ['subscription_id' => '17', 'domain_id' => '17']], false, 'admin', ApiWorld::ADDRESS)->toArg()]));
         self::assertSame(['code' => ApiOps::EXIT_DENIED, 'answer' => null], $out);
         self::assertFileDoesNotExist($w->recordPath(ApiWorld::SUB_GUID));
-        self::assertSame('permission_denied', $w->auditLines()[1]['result']);
+        self::assertSame('permission_denied', $w->deniedLines()[1]['result']);
     }
 
     public function testAChangeIsSubmittedToTheActionLogOnce(): void

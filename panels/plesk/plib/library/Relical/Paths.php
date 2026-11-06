@@ -68,6 +68,8 @@ final class Paths
     public const USAGE = self::STATE_DIR . '/usage.json';
     /** The extension's audit trail of settings writes and control calls (PanelAudit). */
     public const PANEL_AUDIT = self::STATE_DIR . '/panel/audit.jsonl';
+    /** The control interface's refusals of sessions that are not an administrator's, apart from PANEL_AUDIT (ApiOps). */
+    public const PANEL_AUDIT_DENIED = self::STATE_DIR . '/panel/audit-denied.jsonl';
 
     /** When notify.php last mailed each service's failures, and which (Notify::markSent()). */
     public const NOTIFY_SENT = self::STATE_DIR . '/notify-sent.json';

@@ -20,13 +20,15 @@ use RuntimeException;
  * write). A line is always valid UTF-8 JSON: bytes that are not UTF-8 are
  * replaced, so writing it never fails on a value.
  *
- * The file is bounded whoever sends calls (any customer with valid Plesk
- * credentials reaches the control interface's audit): once it holds
+ * The file is bounded: once it holds
  * MAX_BYTES, open() renames it to `audit.jsonl.1` (the older ones move up
  * to `.KEEP`, the oldest is dropped) under flock of `audit.jsonl.lock`,
  * so the audit takes at most (KEEP + 1) * MAX_BYTES plus one line each. A
  * writer that opened the file before it was renamed still appends to it
- * as `.1`, so no line is lost.
+ * as `.1`, so no line is lost. The control interface writes the calls it
+ * refuses to a session that is not an administrator's to a file of its
+ * own (ApiOps, Paths::PANEL_AUDIT_DENIED), so those calls, which anyone
+ * with valid Plesk credentials can send, never rotate this one.
  */
 final class PanelAudit
 {
