@@ -51,7 +51,7 @@ type coreFixture struct {
 // fixtures and the two settings files are the extension's alone (the core
 // never reads them) and are checked by ContractFixturesTest only.
 var coreFixtures = map[string]coreFixture{
-	"config.json":                      {waiting: "C3", decode: loadConfig},
+	"config.json":                      {waiting: "", decode: loadConfig},
 	"inventory.json":                   {waiting: "C4", decode: loadInventory},
 	"report.json":                      {waiting: "C14", decode: decodeInto[job.Report]},
 	"usage.json":                       {waiting: "C14"},
@@ -64,6 +64,7 @@ var coreFixtures = map[string]coreFixture{
 	"cli/archive-points.json":          {waiting: "C15"},
 	"cli/archive-restore.json":         {waiting: "C15"},
 	"cli/archive-restore-partial.json": {waiting: "C15"},
+	"cli/archive-restore-inbox.json":   {waiting: "C15"},
 	"cli/archive-list-held.json":       {waiting: "C15"},
 	"cli/archive-cleanup-dry-run.json": {waiting: "C20"},
 	"cli/archive-cleanup.json":         {waiting: "C20"},

@@ -12,6 +12,21 @@
         "accept": ["example_wp", "wp$1", "a-b", "_x", "9db", "Shop_DB", "phpmy", "sysadmin", "my_phpmyadmin", "mysql2", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
         "refuse": ["", "-x", "$x", "x y", "x`; DROP", "x.y", "mysql", "MySQL", "information_schema", "performance_schema", "SYS", "sys", "psa", "apsc", "horde", "roundcubemail", "atmail", "sitebuilder5", "phpmyadmin", "phpMyAdmin2", "phpmyadmin_old", "PHPMYADMINBACKUP", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
     },
+    "sftp_hosts": {
+        "about": "The host of every sftp: repository and archive_repository (core config.ValidSftpHost; the extension's ConfigWriter::host() must accept and refuse exactly these). An IPv4 literal matches the host name pattern.",
+        "accept": ["u000000-sub1.your-storagebox.example", "box.example.test", "localhost", "a", "1-2.example.test", "192.0.2.10", "xn--bcher-kva.example.test"],
+        "refuse": ["", "-oProxyCommand=x", "-Fx", "a@b", "h%x", "box.example.test.", "box-.example.test", "box.example-.test", "-box.example.test", "Box.example.test", "box..example.test", ".box.example.test", "box example.test", "box_1.example.test", "[::1]", "bücher.example.test"]
+    },
+    "sftp_users": {
+        "about": "The user of every sftp: repository and archive_repository (core config.ValidSftpUser). The extension's ConfigWriter::user() may be stricter (it refuses \".\"), but must refuse every value in refuse.",
+        "accept": ["u000000-sub1", "backup", "_svc", "u0", "john.smith", "j.s.", "web-user_1", "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"],
+        "refuse": ["", "-oProxyCommand=x", "-u", ".u", "Backup", "a@b", "u%x", "u x", "u:x", "jöhn", "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"]
+    },
+    "repository_paths": {
+        "about": "The Storage Box path of a repository as the extension renders it, sftp:<user>@<host>:<path>/{subscription} (core config.Validate). No path component may be empty, \".\", \"..\", _archive or _escrow (a leading / and one trailing / are allowed). The extension's ConfigWriter::path() must refuse every value in refuse; in 0.2.1 it accepts relical/_archive, _escrow/x, a/./b and a//b.",
+        "accept": ["relical", "/relical", "relical/_archived", "backups/relical-2", "a/.b/c", "x_escrow"],
+        "refuse": ["relical/_archive", "_escrow/x", "a/../b", "..", "a/./b", ".", "a//b", "_archive"]
+    },
     "homes": {
         "files_roots": ["/var/www/vhosts"],
         "accept": [
