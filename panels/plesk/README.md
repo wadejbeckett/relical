@@ -143,8 +143,10 @@ mail, website files and databases, and restores:
   phpMyAdmin.
 
 A subscription without web hosting (a mail-only customer) is backed up for
-mail only, and its restore page offers mail only: it has no home directory
-to restore website files or databases into, and those screens say so.
+mail and for any databases Plesk still lists for it (Plesk keeps them when
+web hosting is switched off). Its restore page offers mail only: it has no
+home directory to restore website files or databases into, and those
+screens say so.
 
 Nothing live is overwritten. A restore runs in the background
 (`restore-run.php`, one at a time per subscription and two at a time on the

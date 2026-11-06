@@ -49,6 +49,21 @@ func TestRestoreDBDroppedSinceIsRestorable(t *testing.T) {
 	}
 }
 
+// A subscription without web hosting has its databases backed up but no
+// home to restore them into: the restore is refused before anything runs.
+func TestRestoreDBWithoutAWebspaceIsRefused(t *testing.T) {
+	e, _, log := webSetup(t)
+	s := &e.Inv.Subscriptions[0]
+	s.SysUser, s.UID, s.GID, s.Home, s.Files, s.Features = "", 0, 0, "", nil, []string{"db"}
+	_, err := RunDB(context.Background(), e, DBRequest{Subscription: "example.test", Database: "example_wp", Snapshot: "latest"})
+	if err == nil || !strings.Contains(err.Error(), "nowhere to restore to") {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(log(), "dump ") {
+		t.Errorf("restic ran:\n%s", log())
+	}
+}
+
 func TestRestoreDBRefusesForeignName(t *testing.T) {
 	e, _, log := webSetup(t)
 	for _, tc := range []struct{ db, snap, want string }{

@@ -343,8 +343,8 @@ func TestMailOnlySubscriptionNeedsNoWebspace(t *testing.T) {
 			t.Errorf("mail-only with %s=%v accepted", k, v)
 		}
 	}
-	// With files or db the webspace fields are required.
-	for _, features := range [][]string{{"mail", "files"}, {"db"}} {
+	// With files the webspace fields are required.
+	for _, features := range [][]string{{"mail", "files"}, {"files", "db"}} {
 		for k, v := range map[string]any{"sys_user": "", "uid": 0, "gid": 0, "home": ""} {
 			over := map[string]any{"features": features, k: v}
 			_, err := load(context.Background(), cfgWith(list(sub(over))))
@@ -358,6 +358,31 @@ func TestMailOnlySubscriptionNeedsNoWebspace(t *testing.T) {
 	}
 	if _, err := load(context.Background(), cfgWith(list(sub(map[string]any{"features": []string{"db"}, "files": []string{}})))); err != nil {
 		t.Errorf("db-only without files refused: %v", err)
+	}
+}
+
+// TestDatabasesNeedNoWebspace: a database is dumped by the administrator's
+// credentials and streamed into restic, so backing it up needs no system
+// user or home; a subscription without web hosting that still has a
+// database (Plesk keeps them when hosting is switched off) is backed up
+// for mail and db. Only a restore needs the webspace, and it refuses
+// without one (see the restore package).
+func TestDatabasesNeedNoWebspace(t *testing.T) {
+	noWeb := map[string]any{"features": []string{"mail", "db"}, "sys_user": "", "uid": 0, "gid": 0, "home": "", "files": []string{}}
+	inv, err := load(context.Background(), cfgWith(list(sub(noWeb))))
+	if err != nil || len(inv.Subscriptions) != 1 || inv.Subscriptions[0].Home != "" || len(inv.Subscriptions[0].Databases) != 1 {
+		t.Fatalf("db without a webspace refused: %+v %v", inv, err)
+	}
+	// Values that are set are still validated.
+	for k, v := range map[string]any{"sys_user": "Bad User", "uid": -1, "home": "/etc"} {
+		over := map[string]any{}
+		for kk, vv := range noWeb {
+			over[kk] = vv
+		}
+		over[k] = v
+		if _, err := load(context.Background(), cfgWith(list(sub(over)))); err == nil {
+			t.Errorf("db without a webspace with %s=%v accepted", k, v)
+		}
 	}
 }
 

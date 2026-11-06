@@ -131,9 +131,10 @@ func TestSharedRulesFixture(t *testing.T) {
 	})
 
 	t.Run("homes", func(t *testing.T) {
-		// db needs a webspace but no files list, so only home is tested.
+		// files needs a webspace; the files list is the home itself, so
+		// only home decides.
 		over := func(c homeCase) map[string]any {
-			return map[string]any{"name": c.Name, "home": c.Home, "features": []string{"db"}, "files": nil,
+			return map[string]any{"name": c.Name, "home": c.Home, "features": []string{"files"}, "files": []string{c.Home},
 				"mail_domains": []string{}}
 		}
 		for _, c := range r.Homes.Accept {

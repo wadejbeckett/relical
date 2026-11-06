@@ -89,26 +89,33 @@ final class Inventory
                 continue; // not covered: nothing to back up, nothing to report
             }
 
-            // Website files and databases are restored into home as the
-            // system user, so they need a valid user, ids and home. Without
-            // them the subscription is backed up for mail only.
+            // Website files are backed up from home, so they need a valid
+            // system user, ids and home. Databases do not: the core dumps
+            // them with the administrator's credentials, and only their
+            // restore (into home) needs a webspace. So a subscription
+            // without web hosting is backed up for mail and for the
+            // databases Plesk still lists for it (Plesk keeps them when
+            // hosting is switched off).
             $sysUser = (string) ($webspace['sys_user'] ?? '');
             $uid = $webspace['uid'] ?? null;
             $gid = $webspace['gid'] ?? null;
             $home = (string) ($webspace['home'] ?? '');
             $rawDatabases = is_array($webspace['databases'] ?? null) ? $webspace['databases'] : [];
             $webProblem = self::webProblem($name, $sysUser, $uid, $gid, $home, $filesRoots);
-            $hasWeb = in_array(Coverage::FEATURE_FILES, $features, true) || in_array(Coverage::FEATURE_DB, $features, true);
 
             if ($webProblem !== null) {
                 $noted = false;
-                if ($hasWeb && ($sysUser !== '' || $rawDatabases !== [])) {
-                    // A hosted webspace with a broken user or home is worth
-                    // reporting; no hosting at all is normal for mail-only.
-                    $skipped[] = self::skip($name, 'website files and databases: ' . $webProblem);
+                if (in_array(Coverage::FEATURE_FILES, $features, true) && $sysUser !== '') {
+                    // No hosting at all is normal (a mail-only customer); a
+                    // hosted webspace whose files cannot be backed up is a
+                    // failure, so it is not quietly left out every night.
+                    $skipped[] = self::failure($name, 'website files: not backed up: ' . $webProblem);
                     $noted = true;
                 }
-                $features = array_values(array_diff($features, [Coverage::FEATURE_FILES, Coverage::FEATURE_DB]));
+                $features = array_values(array_diff($features, [Coverage::FEATURE_FILES]));
+                if ($rawDatabases === []) {
+                    $features = array_values(array_diff($features, [Coverage::FEATURE_DB]));
+                }
                 if ($features === []) {
                     if (!$noted) {
                         $skipped[] = self::skip($name, 'nothing to back up: ' . $webProblem);
@@ -119,7 +126,6 @@ final class Inventory
                 $uid = 0;
                 $gid = 0;
                 $home = '';
-                $rawDatabases = [];
             }
 
             $databases = [];
@@ -289,7 +295,8 @@ final class Inventory
     }
 
     /**
-     * Why files and databases cannot be backed up, or null when they can.
+     * Why website files cannot be backed up (and databases not restored),
+     * or null when they can.
      *
      * @param mixed        $uid
      * @param mixed        $gid

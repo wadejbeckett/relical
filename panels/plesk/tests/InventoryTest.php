@@ -238,6 +238,34 @@ final class InventoryTest extends TestCase
         self::assertSame(['example.test', 'shop.example.test'], $subscription['mail_domains']);
     }
 
+    /**
+     * Plesk keeps a subscription's databases when its web hosting is
+     * switched off. They are still backed up: a dump needs no home or
+     * system user (only a restore does, which the core refuses without
+     * one), so they are not dropped with the website files.
+     */
+    public function testDatabasesOfASubscriptionWithoutHostingAreStillBackedUp(): void
+    {
+        foreach (['all' => [], 'plan-items' => ['relical-mail', 'relical-web']] as $scope => $items) {
+            $inventory = Inventory::build([
+                self::webspace(['sys_user' => '', 'uid' => null, 'gid' => null, 'home' => '', 'plan_items' => $items]),
+            ], $scope);
+
+            self::assertSame([], $inventory['skipped'], $scope);
+            $subscription = $inventory['subscriptions'][0];
+            self::assertSame(['mail', 'db'], $subscription['features'], $scope);
+            self::assertSame([['type' => 'mysql', 'name' => 'example_wp']], $subscription['databases'], $scope);
+            self::assertSame(['', 0, 0, ''], [$subscription['sys_user'], $subscription['uid'], $subscription['gid'], $subscription['home']], $scope);
+            self::assertSame([], $subscription['files'], $scope);
+        }
+        // With only the web item, the databases alone.
+        $inventory = Inventory::build([
+            self::webspace(['sys_user' => '', 'uid' => null, 'gid' => null, 'home' => '', 'plan_items' => ['relical-web']]),
+        ], 'plan-items');
+        self::assertSame(['db'], $inventory['subscriptions'][0]['features']);
+        self::assertSame([], $inventory['skipped']);
+    }
+
     public function testWebOnlyCoverageWithoutHostingHasNothingToBackUp(): void
     {
         $inventory = Inventory::build([
@@ -267,21 +295,27 @@ final class InventoryTest extends TestCase
      * @dataProvider brokenWebspaces
      * @param array<string, mixed> $override
      */
-    public function testBrokenWebspaceKeepsMailOnlyAndTheOthersBackUp(array $override): void
+    public function testBrokenWebspaceKeepsMailAndDatabasesAndFailsForItsFiles(array $override): void
     {
         $inventory = Inventory::build([
             self::webspace($override),
-            self::webspace(['id' => 2, 'name' => 'fine.example.test', 'home' => '/var/www/vhosts/fine.example.test', 'mail_domains' => ['fine.example.test']]),
+            self::webspace(['id' => 2, 'name' => 'fine.example.test', 'home' => '/var/www/vhosts/fine.example.test', 'mail_domains' => ['fine.example.test'], 'databases' => []]),
         ], 'all');
 
         $byName = array_column($inventory['subscriptions'], null, 'name');
-        self::assertSame(['mail'], $byName['example.test']['features']);
+        self::assertSame(['mail', 'db'], $byName['example.test']['features']);
+        self::assertSame([['type' => 'mysql', 'name' => 'example_wp']], $byName['example.test']['databases']);
         self::assertSame('', $byName['example.test']['sys_user']);
         self::assertSame(0, $byName['example.test']['uid']);
+        self::assertSame('', $byName['example.test']['home']);
         self::assertSame([], $byName['example.test']['files']);
         self::assertSame(['mail', 'files', 'db'], $byName['fine.example.test']['features']);
+        // A hosted webspace whose files cannot be backed up is a failure
+        // the core reports every run, not a routine note.
+        self::assertCount(1, $inventory['skipped']);
         self::assertSame('example.test', $inventory['skipped'][0]['name']);
-        self::assertStringStartsWith('website files and databases:', $inventory['skipped'][0]['reason']);
+        self::assertStringStartsWith('website files: not backed up: ', $inventory['skipped'][0]['reason']);
+        self::assertTrue($inventory['skipped'][0]['invalid'] ?? false);
     }
 
     public function testASystemUserWithADotKeepsFilesAndDatabases(): void

@@ -468,26 +468,28 @@ px "/opt/psa/admin/bin/php -dauto_prepend_file=sdk.php /tmp/zz-home.php $DOM; rm
 px "doveadm fetch -u alice@example.test hdr.subject mailbox INBOX ALL" | grep -q 'second message' || fail "mail did not survive switching web hosting off"
 ok "web hosting off for example.test (hosting type none, no webspace or system user, getHomePath() throws); its mail is still there"
 
-NOHOST='"name":"example.test","renamed_from":"[^"]*","sys_user":"","uid":0,"gid":0,"home":"","features":\["mail"\],"mail_domains":\["example.test"\],"files":\[\]'
+# Plesk keeps the database example_wp when hosting goes off; it is still
+# backed up (a dump needs no home), so example.test is listed for mail and db.
+NOHOST='"name":"example.test","renamed_from":"[^"]*","sys_user":"","uid":0,"gid":0,"home":"","features":\["mail","db"\],"mail_domains":\["example.test"\],"files":\[\],"file_excludes":\[[^]]*\],"databases":\[{"type":"mysql","name":"example_wp"}\]'
 px "$RR inventory.php" > "$WORK/inv-nohost.json" || fail "inventory without web hosting: $(cat "$WORK/inv-nohost.json")"
-grep -q "$NOHOST" "$WORK/inv-nohost.json" || fail "scope all: example.test is not listed for mail only: $(cat "$WORK/inv-nohost.json")"
-grep -q '"name":"example.test","reason":"website files and databases: the subscription has no system user (no web hosting)"' "$WORK/inv-nohost.json" \
-    || fail "the note for the database still listed without hosting is missing: $(cat "$WORK/inv-nohost.json")"
+grep -q "$NOHOST" "$WORK/inv-nohost.json" || fail "scope all: example.test is not listed for mail and its database: $(cat "$WORK/inv-nohost.json")"
+if grep -q '"reason":"website files\|"invalid":true' "$WORK/inv-nohost.json"; then fail "a note or failure for a subscription that simply has no web hosting: $(cat "$WORK/inv-nohost.json")"; fi
 px '/usr/local/lib/relical/relical -config /etc/relical/config.json inventory' > "$WORK/core-nohost.json" || fail "the core cannot read the inventory without web hosting"
 grep -q '"name": "example.test"' "$WORK/core-nohost.json" && ! grep -q '"invalid": true' "$WORK/core-nohost.json" || fail "the core did not accept example.test without hosting: $(cat "$WORK/core-nohost.json")"
 px 'printf "%s\n" "<?php" "pm_Context::init(\"relical\");" "pm_Settings::set(\$argv[1], \$argv[2]);" > /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
 setting scope plan-items
 px "$RR inventory.php" > "$WORK/inv-nohost-plan.json" || fail "plan-items inventory without web hosting: $(cat "$WORK/inv-nohost-plan.json")"
-grep -q "$NOHOST" "$WORK/inv-nohost-plan.json" || fail "scope plan-items with relical-mail and relical-web: example.test is not listed for mail only: $(cat "$WORK/inv-nohost-plan.json")"
+grep -q "$NOHOST" "$WORK/inv-nohost-plan.json" || fail "scope plan-items with relical-mail and relical-web: example.test is not listed for mail and its database: $(cat "$WORK/inv-nohost-plan.json")"
 setting scope all
 px 'rm /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
-ok "inventory, scope all and plan-items (relical-mail and relical-web): example.test with mail only, no home or system user, and the database note; the core accepts it"
+ok "inventory, scope all and plan-items (relical-mail and relical-web): example.test with mail and example_wp, no home, system user or files, and no note; the core accepts it"
 
-px 'plesk bin extension --exec relical cli.php backup --subscription example.test' > "$WORK/backup-nohost.json" || { cat "$WORK/backup-nohost.json"; fail "mail backup without web hosting"; }
-grep -q '"unit": "mail"' "$WORK/backup-nohost.json" || fail "no mail result without web hosting"
-if grep -q '"ok": false\|"unit": "files"\|"unit": "db"' "$WORK/backup-nohost.json"; then cat "$WORK/backup-nohost.json"; fail "a failed result, or files or db, without web hosting"; fi
-MAIL3=$(snap mail "$WORK/backup-nohost.json")
+px 'plesk bin extension --exec relical cli.php backup --subscription example.test' > "$WORK/backup-nohost.json" || { cat "$WORK/backup-nohost.json"; fail "backup without web hosting"; }
+grep -q '"unit": "mail"' "$WORK/backup-nohost.json" && grep -q '"database": "example_wp"' "$WORK/backup-nohost.json" || { cat "$WORK/backup-nohost.json"; fail "no mail or database result without web hosting"; }
+if grep -q '"ok": false\|"unit": "files"' "$WORK/backup-nohost.json"; then cat "$WORK/backup-nohost.json"; fail "a failed result, or files, without web hosting"; fi
+MAIL3=$(snap mail "$WORK/backup-nohost.json"); DB3=$(snap db "$WORK/backup-nohost.json")
 [ -n "$MAIL3" ] && [ "$MAIL3" != "$MAIL2" ] || fail "the mail backup without web hosting made no new snapshot"
+[ -n "$DB3" ] && [ "$DB3" != "$DB2" ] || fail "the database backup without web hosting made no new snapshot"
 px 'doveadm expunge -u alice@example.test mailbox INBOX ALL'
 asPanel "restore-run.php $(newId) restore --subscription example.test --unit mail --domain example.test --mailbox alice --snapshot $MAIL3 --folder INBOX" > "$WORK/r-nohost.json" \
     || fail "mail restore without web hosting: $(cat "$WORK/r-nohost.json")"
@@ -495,7 +497,10 @@ px "doveadm fetch -u alice@example.test hdr.subject mailbox 'INBOX.Restored * $M
 ID=$(newId)
 if asPanel "restore-run.php $ID --admin restore --subscription example.test --unit files --snapshot $FILES2" >/dev/null 2>&1; then fail "a files restore without web hosting ran"; fi
 asPanel "restore-result.php $ID" | grep -q 'nowhere to restore to' || fail "the refused files restore does not say why: $(asPanel "restore-result.php $ID")"
-ok "mail $MAIL3 backed up alone; INBOX restored into INBOX.Restored <date> $MAIL3.INBOX; a files restore is refused (nowhere to restore to)"
+ID=$(newId)
+if asPanel "restore-run.php $ID --admin restore --subscription example.test --unit db --database example_wp --snapshot $DB3" >/dev/null 2>&1; then fail "a database restore without web hosting ran"; fi
+asPanel "restore-result.php $ID" | grep -q 'nowhere to restore to' || fail "the refused database restore does not say why: $(asPanel "restore-result.php $ID")"
+ok "mail $MAIL3 and database $DB3 backed up, no files; INBOX restored into INBOX.Restored <date> $MAIL3.INBOX; files and database restores are refused (nowhere to restore to)"
 
 login admin admin
 login cust1 cust
