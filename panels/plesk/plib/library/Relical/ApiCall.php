@@ -28,12 +28,15 @@ use JsonException;
  * (Plesk's mod_wrapper refuses anything else), at most MAX_ARG_BYTES:
  *
  *     control.php --call {"op": ITEM|null, "ops": N, "fields": [[ITEM, ITEM], ...]|null,
- *                         "more": BOOL, "caller_login": ITEM, "source_address": ITEM}
+ *                         "more": BOOL, "caller_admin": BOOL, "caller_login": ITEM,
+ *                         "source_address": ITEM}
  *
  * `ops` is how many operations the call named (one is right), `fields`
  * null when the operation's element held text instead of fields, `more`
  * true when it held more than MAX_FIELDS fields (only the first are
- * carried). The same operations run locally as
+ * carried), `caller_admin` whether Plesk's session says the caller is an
+ * administrator (root refuses the call unless both it and Plesk's account
+ * of the login say so). The same operations run locally as
  *
  *     control.php <op> [--subscription-id N] [--subscription-name D]
  *                      [--domain-id N] [--domain-name D] [--request-id R]
@@ -68,6 +71,7 @@ final class ApiCall
     /** @var ?list<array{0: array, 1: array}> */
     private ?array $fields;
     private bool $more;
+    private ?bool $callerAdmin;
     private ?string $callerLogin;
     private ?string $sourceAddress;
     private string $responseKey;
@@ -76,12 +80,13 @@ final class ApiCall
      * @param ?array{0: string, 1?: string|int}        $op
      * @param ?list<array{0: array, 1: array}>         $fields
      */
-    private function __construct(?array $op, int $ops, ?array $fields, bool $more, ?string $callerLogin, ?string $sourceAddress, string $responseKey)
+    private function __construct(?array $op, int $ops, ?array $fields, bool $more, ?bool $callerAdmin, ?string $callerLogin, ?string $sourceAddress, string $responseKey)
     {
         $this->op = $op;
         $this->ops = $ops;
         $this->fields = $fields;
         $this->more = $more;
+        $this->callerAdmin = $callerAdmin;
         $this->callerLogin = $callerLogin;
         $this->sourceAddress = $sourceAddress;
         $this->responseKey = $responseKey;
@@ -89,12 +94,13 @@ final class ApiCall
 
     /**
      * The call as the ApiRpc hook is given it, with the caller Plesk
-     * authenticated (pm_Session) and the address it came from.
+     * authenticated (pm_Session): whether the session is an
+     * administrator's and its login, and the address it came from.
      */
-    public static function fromPlesk(mixed $params, string $callerLogin, string $sourceAddress): self
+    public static function fromPlesk(mixed $params, bool $callerAdmin, string $callerLogin, string $sourceAddress): self
     {
         if (!is_array($params) || $params === []) {
-            return new self(null, 0, [], false, self::cap($callerLogin, self::MAX_CALLER_BYTES), self::cap($sourceAddress, self::MAX_CALLER_BYTES), 'relical');
+            return new self(null, 0, [], false, $callerAdmin, self::cap($callerLogin, self::MAX_CALLER_BYTES), self::cap($sourceAddress, self::MAX_CALLER_BYTES), 'relical');
         }
         $key = array_key_first($params);
         $body = $params[$key];
@@ -117,6 +123,7 @@ final class ApiCall
             count($params),
             $fields,
             $more,
+            $callerAdmin,
             self::cap($callerLogin, self::MAX_CALLER_BYTES),
             self::cap($sourceAddress, self::MAX_CALLER_BYTES),
             (string) $key
@@ -177,7 +184,7 @@ final class ApiCall
             $fields[] = [['text', $name], ['text', $value]];
         }
 
-        return new self(['text', $op], 1, $fields, false, null, null, $op);
+        return new self(['text', $op], 1, $fields, false, null, null, null, $op);
     }
 
     /**
@@ -195,12 +202,12 @@ final class ApiCall
         } catch (JsonException $e) {
             throw new InvalidArgumentException('control.php --call takes one JSON object');
         }
-        $keys = ['op', 'ops', 'fields', 'more', 'caller_login', 'source_address'];
+        $keys = ['op', 'ops', 'fields', 'more', 'caller_admin', 'caller_login', 'source_address'];
         if (!is_array($doc) || array_keys($doc) !== $keys) {
             throw new InvalidArgumentException('control.php --call takes {' . implode(', ', $keys) . '}');
         }
-        if (!is_int($doc['ops']) || $doc['ops'] < 0 || !is_bool($doc['more'])) {
-            throw new InvalidArgumentException('control.php --call: ops is a count and more a bool');
+        if (!is_int($doc['ops']) || $doc['ops'] < 0 || !is_bool($doc['more']) || !is_bool($doc['caller_admin'])) {
+            throw new InvalidArgumentException('control.php --call: ops is a count, more and caller_admin are bools');
         }
         $op = $doc['op'] === null ? null : self::decodeItem($doc['op'], self::MAX_OP_BYTES, 'op');
         if (($op === null) !== ($doc['ops'] === 0)) {
@@ -231,7 +238,7 @@ final class ApiCall
             $caller[$key] = (string) hex2bin($doc[$key]);
         }
 
-        return new self($op, $doc['ops'], $fields, $doc['more'], $caller['caller_login'], $caller['source_address'], $op !== null && $op[0] === 'text' ? (string) $op[1] : 'relical');
+        return new self($op, $doc['ops'], $fields, $doc['more'], $doc['caller_admin'], $caller['caller_login'], $caller['source_address'], $op !== null && $op[0] === 'text' ? (string) $op[1] : 'relical');
     }
 
     /** The argument the hook hands to control.php after `--call`. */
@@ -246,6 +253,7 @@ final class ApiCall
             'ops' => $this->ops,
             'fields' => $this->fields === null ? null : array_map(static fn (array $pair): array => [self::encodeItem($pair[0]), self::encodeItem($pair[1])], $this->fields),
             'more' => $this->more,
+            'caller_admin' => (bool) $this->callerAdmin,
             'caller_login' => bin2hex($this->callerLogin),
             'source_address' => bin2hex($this->sourceAddress),
         ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
@@ -283,6 +291,12 @@ final class ApiCall
     public function hasMoreFields(): bool
     {
         return $this->more;
+    }
+
+    /** Whether Plesk's session said the caller is an administrator; null for a local call. */
+    public function callerAdmin(): ?bool
+    {
+        return $this->callerAdmin;
     }
 
     public function callerLogin(): ?string

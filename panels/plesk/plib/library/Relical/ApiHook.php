@@ -15,8 +15,10 @@ use Throwable;
  * (F43, F47).
  *
  * The caller is refused unless Plesk's session says it is an
- * administrator (F36 to F39) and root agrees (ApiOps::EXIT_DENIED); a
- * refused call still goes to control.php first, so that root audits it.
+ * administrator (F36 to F39) and root agrees (ApiOps::EXIT_DENIED); the
+ * session's verdict goes to root with the call (`caller_admin`), so root
+ * refuses before it reads or writes anything, and a refused call still
+ * goes to control.php first, so that root audits it.
  * The refusal is ApiDenied, which the hook turns into Plesk's error 1006.
  * Nothing but the refusal is a Plesk error: whatever else goes wrong is the
  * JSON answer `internal`.
@@ -64,7 +66,7 @@ final class ApiHook
      */
     public function call(mixed $params, bool $isAdmin, string $callerLogin, string $sourceAddress): array
     {
-        $call = ApiCall::fromPlesk($params, $callerLogin, $sourceAddress);
+        $call = ApiCall::fromPlesk($params, $isAdmin, $callerLogin, $sourceAddress);
         $result = ($this->run)(['--call', $call->toArg()]);
         if (!$isAdmin || $result['code'] === ApiOps::EXIT_DENIED) {
             throw new ApiDenied();

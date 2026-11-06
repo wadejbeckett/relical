@@ -248,7 +248,7 @@ final class ApiWorld
     /** @return array{code: int, answer: ?array<string, mixed>} */
     public function callParams(mixed $params, string $login = 'admin'): array
     {
-        $arg = ApiCall::fromPlesk($params, $login, self::ADDRESS)->toArg();
+        $arg = ApiCall::fromPlesk($params, true, $login, self::ADDRESS)->toArg();
 
         return $this->ops()->handle(ApiCall::fromArgs(['--call', $arg]));
     }

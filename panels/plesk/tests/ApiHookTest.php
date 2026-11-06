@@ -138,6 +138,33 @@ final class ApiHookTest extends TestCase
         $this->world->hook()->call(['info' => []], false, 'admin', ApiWorld::ADDRESS);
     }
 
+    /**
+     * The session's verdict reaches root: a call whose session is not an
+     * administrator's changes nothing and is audited as refused, even when
+     * its login is an administrator's.
+     */
+    public function testRootRefusesACallWhoseSessionIsNotAnAdministratorsWhateverTheLogin(): void
+    {
+        $w = $this->world;
+        try {
+            $w->hook()->call(['archive-end' => ['subscription_id' => '17', 'domain_id' => '17', 'domain_name' => 'example.test']], false, 'admin', ApiWorld::ADDRESS);
+            self::fail('a call whose session is not an administrator\'s was answered');
+        } catch (ApiDenied $e) {
+            self::assertSame('Permission denied', $e->getMessage());
+        }
+        self::assertFileDoesNotExist($w->recordPath(ApiWorld::SUB_GUID));
+        $lines = $w->auditLines();
+        self::assertCount(1, $lines);
+        self::assertSame(['archive-end', 'admin', 'permission_denied', null, null], [$lines[0]['op'], $lines[0]['caller_login'], $lines[0]['result'], $lines[0]['before'], $lines[0]['after']]);
+        self::assertSame([], $w->actionLog);
+
+        // Root reads the verdict from the argument, whoever made it.
+        $out = $w->ops()->handle(ApiCall::fromArgs(['--call', ApiCall::fromPlesk(['archive-freeze' => ['subscription_id' => '17', 'domain_id' => '17']], false, 'admin', ApiWorld::ADDRESS)->toArg()]));
+        self::assertSame(['code' => ApiOps::EXIT_DENIED, 'answer' => null], $out);
+        self::assertFileDoesNotExist($w->recordPath(ApiWorld::SUB_GUID));
+        self::assertSame('permission_denied', $w->auditLines()[1]['result']);
+    }
+
     public function testAChangeIsSubmittedToTheActionLogOnce(): void
     {
         $w = $this->world;
@@ -205,6 +232,7 @@ final class ApiHookTest extends TestCase
         self::assertCount(2, $seen);
         self::assertSame(1, preg_match('/^[\x20-\x7e]+$/D', $seen[1]));
         $call = ApiCall::fromArg($seen[1]);
+        self::assertTrue($call->callerAdmin());
         self::assertSame('admin', $call->callerLogin());
         self::assertSame('2001:db8::1', $call->sourceAddress());
         self::assertSame([[['text', 'subscription_id'], ['text', "1\x007"]], [['text', 'x'], ['nested']]], $call->fields());

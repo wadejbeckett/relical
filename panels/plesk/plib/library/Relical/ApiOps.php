@@ -23,10 +23,11 @@ use Throwable;
  * ASCII is written as its refusal, never raw. The audit file is opened
  * before anything else, so nothing is changed that cannot be audited.
  *
- * A call through the hook names its caller; root checks again that the
- * login is a Plesk administrator before it reads or writes anything, and
- * refuses everyone else (handle() answers EXIT_DENIED, which the hook turns
- * into Plesk's error 1006). A call on this server's command line has no
+ * A call through the hook names its caller and carries the verdict of
+ * Plesk's session; before it reads or writes anything, root refuses the
+ * call unless that verdict is "administrator" and Plesk also says the
+ * login is an administrator's (handle() answers EXIT_DENIED, which the
+ * hook turns into Plesk's error 1006). A call on this server's command line has no
  * caller and runs as root (LOCAL_ACTOR).
  */
 final class ApiOps
@@ -117,7 +118,7 @@ final class ApiOps
         $handle = $this->audit->open();
         try {
             $line = self::auditLine($call);
-            if (!$call->isLocal() && !$this->panel->isAdmin((string) $call->callerLogin())) {
+            if (!$call->isLocal() && !($call->callerAdmin() === true && $this->panel->isAdmin((string) $call->callerLogin()))) {
                 $line['result'] = 'permission_denied';
                 $this->audit->write($handle, $line);
 

@@ -141,7 +141,7 @@ final class UsageDocumentTest extends TestCase
     /** @return iterable<string, array{string}> */
     public static function badCallArguments(): iterable
     {
-        $good = ['op' => '696e666f', 'ops' => 1, 'fields' => [], 'more' => false, 'caller_login' => '61646d696e', 'source_address' => '3132372e302e302e31'];
+        $good = ['op' => '696e666f', 'ops' => 1, 'fields' => [], 'more' => false, 'caller_admin' => true, 'caller_login' => '61646d696e', 'source_address' => '3132372e302e302e31'];
         $with = static fn (array $over): string => (string) json_encode(array_replace($good, $over));
         yield 'not JSON' => ['{"op":'];
         yield 'keys in another order' => [(string) json_encode(['ops' => 1] + $good)];
@@ -157,6 +157,8 @@ final class UsageDocumentTest extends TestCase
         yield 'too many fields' => [$with(['fields' => array_fill(0, 17, ['6964', '31'])])];
         yield 'a value over 256 bytes' => [$with(['fields' => [['6964', str_repeat('61', 257)]]])];
         yield 'a caller that is not hex' => [$with(['caller_login' => 'admin'])];
+        yield 'a session verdict that is not a bool' => [$with(['caller_admin' => 1])];
+        yield 'no session verdict' => [(string) json_encode(array_diff_key($good, ['caller_admin' => true]))];
         yield 'not printable' => ["{\"op\":\"\x01\"}"];
         yield 'too large' => [str_repeat(' ', ApiCall::MAX_ARG_BYTES + 1)];
     }
@@ -174,7 +176,7 @@ final class UsageDocumentTest extends TestCase
         for ($i = 0; $i < 40; $i++) {
             $fields[str_repeat(chr(0xc0 + $i % 32), ApiCall::MAX_NAME_BYTES - 1) . $i] = str_repeat("\xff", ApiCall::MAX_VALUE_BYTES);
         }
-        $call = ApiCall::fromPlesk([str_repeat("\xfe", ApiCall::MAX_OP_BYTES) => $fields], str_repeat("\xfd", 1000), str_repeat('9', 1000));
+        $call = ApiCall::fromPlesk([str_repeat("\xfe", ApiCall::MAX_OP_BYTES) => $fields], true, str_repeat("\xfd", 1000), str_repeat('9', 1000));
         $arg = $call->toArg();
         self::assertLessThanOrEqual(ApiCall::MAX_ARG_BYTES, strlen($arg));
         $back = ApiCall::fromArg($arg);

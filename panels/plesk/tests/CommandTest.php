@@ -930,7 +930,7 @@ final class CommandTest extends TestCase
     }
 
     /** What the hook hands over for {"archive-get": {"subscription_id": "17"}} from admin at 192.0.2.10. */
-    private const CALL = '{"op":"617263686976652d676574","ops":1,"fields":[["737562736372697074696f6e5f6964","3137"]],"more":false,"caller_login":"61646d696e","source_address":"3139322e302e322e3130"}';
+    private const CALL = '{"op":"617263686976652d676574","ops":1,"fields":[["737562736372697074696f6e5f6964","3137"]],"more":false,"caller_admin":true,"caller_login":"61646d696e","source_address":"3139322e302e322e3130"}';
 
     private const JOB_ID = 'j20261106T091200Z-3fa8c2';
 
