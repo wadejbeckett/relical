@@ -443,7 +443,76 @@ px 'systemctl show -p TimeoutStartUSec --value relical-backup.service' | grep -q
 ok "a run past TimeoutStartSec= fails with Result=timeout and starts $NOTIFY"
 
 # ---------------------------------------------------------------------------
-say "9. install edge cases"
+say "9. a subscription without web hosting"
+# A mail-only customer: hosting type "none". Plesk throws "Site without
+# PhysicalHosting cannot be Webspace" from pm_Domain::getHomePath() and
+# getSysUserLogin() for such a webspace, which stopped 0.2.0's inventory.
+# The trial licence allows one domain, so the test subscription itself has
+# its web hosting switched off here, after every step that needs it. Plesk
+# refuses that while the subscription has sites, so the subdomain goes first.
+L9=$(px 'wc -l < /var/log/plesk/panel.log')
+px "plesk bin subdomain --remove sub -domain example.test >/dev/null"
+px "plesk bin subscription --update example.test -hosting false >/dev/null"
+[ "$(px "plesk db -Ne \"select htype from domains where id=$DOM\"")" = none ] || fail "web hosting is still on for example.test"
+px 'test ! -e /var/www/vhosts/example.test && ! getent passwd exampleuser >/dev/null' || fail "the webspace or its system user is still there"
+px 'printf "%s\n" "<?php" "pm_Loader::registerAutoload();" "try { pm_Domain::getByDomainId((int) \$argv[1])->getHomePath(); echo \"no exception\"; } catch (Throwable \$e) { echo \$e->getMessage(); }" > /tmp/zz-home.php'
+px "/opt/psa/admin/bin/php -dauto_prepend_file=sdk.php /tmp/zz-home.php $DOM; rm /tmp/zz-home.php" | grep -q 'Site without PhysicalHosting cannot be Webspace' || fail "getHomePath() no longer throws for a webspace without hosting: the step proves nothing"
+px "doveadm fetch -u alice@example.test hdr.subject mailbox INBOX ALL" | grep -q 'second message' || fail "mail did not survive switching web hosting off"
+ok "web hosting off for example.test (hosting type none, no webspace or system user, getHomePath() throws); its mail is still there"
+
+NOHOST='"name":"example.test","renamed_from":"[^"]*","sys_user":"","uid":0,"gid":0,"home":"","features":\["mail"\],"mail_domains":\["example.test"\],"files":\[\]'
+px "$RR inventory.php" > "$WORK/inv-nohost.json" || fail "inventory without web hosting: $(cat "$WORK/inv-nohost.json")"
+grep -q "$NOHOST" "$WORK/inv-nohost.json" || fail "scope all: example.test is not listed for mail only: $(cat "$WORK/inv-nohost.json")"
+grep -q '"name":"example.test","reason":"website files and databases: the subscription has no system user (no web hosting)"' "$WORK/inv-nohost.json" \
+    || fail "the note for the database still listed without hosting is missing: $(cat "$WORK/inv-nohost.json")"
+px '/usr/local/lib/relical/relical -config /etc/relical/config.json inventory' > "$WORK/core-nohost.json" || fail "the core cannot read the inventory without web hosting"
+grep -q '"name": "example.test"' "$WORK/core-nohost.json" && ! grep -q '"invalid": true' "$WORK/core-nohost.json" || fail "the core did not accept example.test without hosting: $(cat "$WORK/core-nohost.json")"
+px 'printf "%s\n" "<?php" "pm_Context::init(\"relical\");" "pm_Settings::set(\$argv[1], \$argv[2]);" > /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
+for item in relical-mail relical-web; do
+    px "plesk bin service_plan --add-custom-plan-item 'Default Domain' -custom-plan-item-name urn:ext:relical:plan-item-sdk:$item >/dev/null"
+done
+px "plesk bin subscription --sync-subscription example.test >/dev/null"
+setting scope plan-items
+px "$RR inventory.php" > "$WORK/inv-nohost-plan.json" || fail "plan-items inventory without web hosting: $(cat "$WORK/inv-nohost-plan.json")"
+grep -q "$NOHOST" "$WORK/inv-nohost-plan.json" || fail "scope plan-items with relical-mail and relical-web: example.test is not listed for mail only: $(cat "$WORK/inv-nohost-plan.json")"
+setting scope all
+px 'rm /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
+ok "inventory, scope all and plan-items (relical-mail and relical-web): example.test with mail only, no home or system user, and the database note; the core accepts it"
+
+px 'plesk bin extension --exec relical cli.php backup --subscription example.test' > "$WORK/backup-nohost.json" || { cat "$WORK/backup-nohost.json"; fail "mail backup without web hosting"; }
+grep -q '"unit": "mail"' "$WORK/backup-nohost.json" || fail "no mail result without web hosting"
+if grep -q '"ok": false\|"unit": "files"\|"unit": "db"' "$WORK/backup-nohost.json"; then cat "$WORK/backup-nohost.json"; fail "a failed result, or files or db, without web hosting"; fi
+MAIL3=$(snap mail "$WORK/backup-nohost.json")
+[ -n "$MAIL3" ] && [ "$MAIL3" != "$MAIL2" ] || fail "the mail backup without web hosting made no new snapshot"
+px 'doveadm expunge -u alice@example.test mailbox INBOX ALL'
+asPanel "restore-run.php $(newId) restore --subscription example.test --unit mail --domain example.test --mailbox alice --snapshot $MAIL3 --folder INBOX" > "$WORK/r-nohost.json" \
+    || fail "mail restore without web hosting: $(cat "$WORK/r-nohost.json")"
+px "doveadm fetch -u alice@example.test hdr.subject mailbox 'INBOX.Restored * $MAIL3.INBOX' ALL" | grep -q 'second message' || fail "the mail restored without web hosting is not there"
+ID=$(newId)
+if asPanel "restore-run.php $ID --admin restore --subscription example.test --unit files --snapshot $FILES2" >/dev/null 2>&1; then fail "a files restore without web hosting ran"; fi
+asPanel "restore-result.php $ID" | grep -q 'nowhere to restore to' || fail "the refused files restore does not say why: $(asPanel "restore-result.php $ID")"
+ok "mail $MAIL3 backed up alone; INBOX restored into INBOX.Restored <date> $MAIL3.INBOX; a files restore is refused (nowhere to restore to)"
+
+login admin admin
+login cust1 cust
+for who in admin cust; do
+    [ "$(get $who "/modules/relical/index.php/restore/index?dom_id=$DOM" "$WORK/$who-nohost.html")" = 200 ] || fail "$who: restore index without web hosting"
+    grep -q 'Restore mail' "$WORK/$who-nohost.html" && grep -q 'has no web hosting' "$WORK/$who-nohost.html" || fail "$who: the restore index does not offer mail and say there is no web hosting"
+    grep -q 'Website files</h3>\|Databases</h3>' "$WORK/$who-nohost.html" && fail "$who: the restore index still offers files or databases"
+    for screen in files database; do
+        [ "$(get $who "/modules/relical/index.php/restore/$screen?dom_id=$DOM&snapshot=$FILES2" "$WORK/$who-$screen.html")" = 200 ] || fail "$who: the $screen screen without web hosting"
+        grep -q 'has no web hosting, so there is no home directory' "$WORK/$who-$screen.html" || fail "$who: the $screen screen does not say there is no web hosting"
+    done
+    [ "$(get $who "/modules/relical/index.php/restore/mail?dom_id=$DOM" "$WORK/$who-mail.html")" = 200 ] && grep -q 'alice@example.test' "$WORK/$who-mail.html" || fail "$who: the mail screen without web hosting"
+done
+[ "$(get admin /modules/relical/index.php "$WORK/admin-nohost.html")" = 200 ] && grep -q 'example.test' "$WORK/admin-nohost.html" || fail "the settings page without web hosting"
+if px "tail -n +$((L9 + 1)) /var/log/plesk/panel.log | grep -i 'fatal\|warning\|exception' | grep -i relical | grep -v 'Permission denied'" > "$WORK/panel-errors9.txt"; then
+    cat "$WORK/panel-errors9.txt"; fail "panel.log has PHP errors from the extension in step 9"
+fi
+ok "admin and customer: the restore index offers mail and says there is no web hosting; the files and database screens say so plainly; mail screen and settings page open; no PHP error in panel.log"
+
+# ---------------------------------------------------------------------------
+say "10. install edge cases"
 px 'printf "%s\n" "<?php" "pm_Context::init(\"relical\");" "pm_Settings::set(\"sftp_port\", \$argv[1]);" > /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
 px '/opt/psa/admin/bin/php -dauto_prepend_file=sdk.php /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php 0'
 before=$(px 'stat -c %Y /etc/relical/config.json')
