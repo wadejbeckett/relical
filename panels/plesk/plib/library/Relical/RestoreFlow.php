@@ -16,6 +16,11 @@ final class RestoreFlow
     public const DENY = 'deny';
     /** The plain "not included in your plan" page: no root script runs. */
     public const NOT_COVERED = 'not-covered';
+    /**
+     * The plain "no web hosting" page for a files or database screen of a
+     * subscription without web hosting: no root script runs.
+     */
+    public const NO_HOSTING = 'no-hosting';
 
     /** Each action of RestoreController and the unit it needs ('' for none). */
     public const ACTIONS = [
@@ -38,6 +43,9 @@ final class RestoreFlow
             return self::DENY;
         }
         $unit = self::ACTIONS[$action];
+        if ($unit !== '' && in_array($unit, $access->withoutHosting(), true)) {
+            return self::NO_HOSTING;
+        }
 
         return $unit === '' || $access->may($unit) ? self::PROCEED : self::DENY;
     }

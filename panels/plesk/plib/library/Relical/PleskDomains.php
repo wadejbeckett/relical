@@ -16,8 +16,11 @@ final class PleskDomains
      * The subscription (webspace) a domain id belongs to: the domain itself
      * for a main domain, else the domain named by its `webspace_id`.
      * pm_Domain::getName() is the punycode name the inventory also uses.
+     * `hosting` is pm_Domain::hasHosting(): a subscription without web
+     * hosting (a mail-only customer) has no home or system user, and calls
+     * such as getHomePath() throw for it, so none is made here.
      *
-     * @return ?array{id: int, name: string, plan_items: list<string>} null when there is no such domain
+     * @return ?array{id: int, name: string, plan_items: list<string>, hosting: bool} null when there is no such domain
      */
     public static function webspaceOf(int $domainId): ?array
     {
@@ -35,6 +38,7 @@ final class PleskDomains
                 'id' => (int) $domain->getId(),
                 'name' => (string) $domain->getName(),
                 'plan_items' => array_values(array_map('strval', (array) $domain->getPlanItems())),
+                'hosting' => (bool) $domain->hasHosting(),
             ];
         } catch (Throwable $e) {
             return null;
