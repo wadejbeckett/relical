@@ -85,19 +85,19 @@ final class PleskDomains
     }
 
     /**
-     * Whether the viewer holds RestoreAccess::PERMISSION for the domain.
-     * False (refused) when the SDK cannot answer, so an unknown case never
-     * opens the screens.
+     * Whether the viewer holds $permission (RestoreAccess::PERMISSION
+     * unless named) for the domain. False (refused) when the SDK cannot
+     * answer, so an unknown case never opens the screens.
      *
      * @param object $client pm_Client
      */
-    public static function hasPermission(object $client, int $domainId): bool
+    public static function hasPermission(object $client, int $domainId, string $permission = RestoreAccess::PERMISSION): bool
     {
         if (!method_exists($client, 'hasPermission')) {
             return false;
         }
         try {
-            return (bool) $client->hasPermission(RestoreAccess::PERMISSION, \pm_Domain::getByDomainId($domainId));
+            return (bool) $client->hasPermission($permission, \pm_Domain::getByDomainId($domainId));
         } catch (Throwable $e) {
             return false;
         }

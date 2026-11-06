@@ -23,6 +23,12 @@ final class Settings
     public const BACKUP_TIME = 'backup_time';
     public const LIMIT_UPLOAD_KIB = 'limit_upload_kib';
 
+    /** The global limits of what a client may choose for its subscription (design 4.6, level 1). */
+    public const CLIENT_MAY = 'client_may';
+    public const CLIENT_INTERVALS = 'client_intervals';
+    public const CLIENT_MIN_AGE_DAYS = 'client_min_age_days';
+    public const BACKUP_LAST_MAX = 'backup_last_max';
+
     /**
      * 20 MiB/s: the first run copies everything (about 3 TiB on a large
      * server), so it should not fill the uplink unless asked to.
@@ -197,6 +203,52 @@ final class Settings
     public function limitUploadKib(): int
     {
         return $this->int(self::LIMIT_UPLOAD_KIB, self::DEFAULT_LIMIT_UPLOAD_KIB);
+    }
+
+    /**
+     * The global limits a client's choices are checked against (design
+     * 4.6): what it may change (`client_may`), the intervals it may pick,
+     * the youngest age from which mail may be removed and the most backup
+     * copies. Unset values take the defaults of 4.6; a stored value that
+     * cannot be read allows the client nothing (no change, no interval,
+     * the oldest age, no copies), never more than it was given.
+     *
+     * @return array{client_may: list<string>, client_intervals: list<int>, client_min_age_days: int, backup_last_max: int}
+     */
+    public function clientLimits(): array
+    {
+        $list = function (string $name, string $default, array $allowed): array {
+            $value = ($this->get)($name, null);
+            $value = trim($value === null ? $default : (string) $value);
+            if ($value === '') {
+                return [];
+            }
+            $items = array_map('trim', explode(',', $value));
+            if (count(array_unique($items)) !== count($items) || array_diff($items, $allowed) !== []) {
+                return [];
+            }
+
+            return $items;
+        };
+        $number = function (string $name, int $default, int $min, int $max, int $unreadable): int {
+            $value = ($this->get)($name, null);
+            if ($value === null || trim((string) $value) === '') {
+                return $default;
+            }
+            $value = trim((string) $value);
+            if (preg_match('/^[0-9]{1,9}$/D', $value) !== 1 || (int) $value < $min || (int) $value > $max) {
+                return $unreadable;
+            }
+
+            return (int) $value;
+        };
+
+        return [
+            'client_may' => $list(self::CLIENT_MAY, 'interval,mode,copies', SubscriptionSettings::CLIENT_MAY),
+            'client_intervals' => array_map('intval', $list(self::CLIENT_INTERVALS, '24,12,6', ['6', '12', '24'])),
+            'client_min_age_days' => $number(self::CLIENT_MIN_AGE_DAYS, 90, SubscriptionSettings::AGE_MIN, SubscriptionSettings::AGE_MAX, SubscriptionSettings::AGE_MAX),
+            'backup_last_max' => $number(self::BACKUP_LAST_MAX, 60, 0, SubscriptionSettings::BACKUP_LAST_MAX, 0),
+        ];
     }
 
     /**
