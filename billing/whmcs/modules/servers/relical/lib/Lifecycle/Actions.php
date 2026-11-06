@@ -55,7 +55,12 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * A create that fails after archive-enable was sent, for a Pending addon,
  * leaves an open "on" intent with the reason "chosen", which the converger
  * (W12b) retries as a create; a create on an addon the API froze also
- * sends archive-unfreeze, since WHMCS then makes it Active.
+ * sends archive-unfreeze, since WHMCS then makes it Active. apply() never
+ * confirms an "on" intent for an addon WHMCS has Pending: it sends nothing,
+ * leaves the intent open with the reason and lists the addon (group 2), so
+ * only a create (with its first reading, then the addon Active) closes it.
+ * For an "on" intent whose answer shows Plesk's API flag not on, apply()
+ * sends archive-enable through the held-archive guard before it confirms.
  *
  * CreateAccount needs the Plesk ids, so it answers an error on any failure
  * and the addon stays Pending (it is listed and the administrator is
@@ -108,6 +113,7 @@ final class Actions
     public const GROUP_SETTINGS = 11;
 
     public const KIND_CREATE_FAILED = 'create-failed';
+    public const KIND_CREATE_AWAITED = 'create-awaited';
     public const KIND_OVERRIDDEN = 'overridden';
     public const KIND_NOT_APPLIED = 'intent-not-applied';
     public const KIND_NOT_CONFIRMED = 'intent-not-recorded';
@@ -302,6 +308,9 @@ final class Actions
                     self::PAST[$desired]
                 ));
             }
+            if ($desired === IntentStore::ON && $this->whmcs->addon($addon->id)?->status === 'Pending') {
+                return $this->awaitCreate($addon, $intent, $binding);
+            }
 
             $client = ($this->clients)($this->serverFor($binding, $params)->credentials);
             $addonId = $addon->id;
@@ -330,6 +339,16 @@ final class Actions
             }
 
             $status = $answer->status;
+            if ($desired === IntentStore::ON && $status->sources->api !== 'on') {
+                // Plesk's API flag is not on (an end whose answer was lost,
+                // then the addon set Active again): archive-enable sets it,
+                // through the held-archive guard (D4: archive-enable, then
+                // archive-unfreeze). An unfreeze alone confirms nothing.
+                $bound = $answer->binding;
+                $usage = $client->usage(Target::subscription((string) $bound->subscriptionId), $addonId);
+                $answer = $this->guard->enable($client, $bound, $usage, $properties);
+                $status = $answer->status;
+            }
             if ($desired === IntentStore::ENDED) {
                 $this->binding->compareAndSet($answer->binding, ['state' => BindingRow::ENDED], 'the state ended');
             }
@@ -355,6 +374,33 @@ final class Actions
 
             return false;
         }
+    }
+
+    /**
+     * An "on" intent for an addon WHMCS still has Pending (the intent a
+     * failed create left, leaveForConverger): archiving is switched on by
+     * the create, which stores the first reading and is followed by the
+     * addon becoming Active, never by an unfreeze. Nothing is sent; the
+     * intent stays open with the reason, and the addon is listed (group 2).
+     */
+    private function awaitCreate(AddonRow $addon, IntentRow $intent, BindingRow $binding): bool
+    {
+        $why = sprintf(
+            'Add-on %d is Pending in WHMCS, so archiving of %s is switched on by its create, not by an unfreeze: '
+            . 'nothing was sent to Plesk; press Create in WHMCS',
+            $addon->id,
+            $binding->domainName
+        );
+        $detail = $why;
+        try {
+            $this->intents->failed($intent, $why);
+        } catch (\Throwable $e) {
+            $detail .= '; the attempt could not be recorded: ' . $e->getMessage();
+        }
+        $this->record(self::GROUP_PENDING, self::KIND_CREATE_AWAITED, $detail, $addon->id);
+        $this->log($addon->id, $binding->domainName, 'the state on waits for the add-on\'s create; nothing was sent to Plesk');
+
+        return false;
     }
 
     // ---- CreateAccount ---------------------------------------------------
@@ -610,7 +656,18 @@ final class Actions
                 self::PAST[$desired],
                 $outside
             ), $addonId);
-            $this->confirm($intent, null, $addonId, sprintf('outside the scope guard and archives no domain, so nothing is %s in Plesk', self::PAST[$desired]));
+            try {
+                $this->confirm($intent, null, $addonId, sprintf('outside the scope guard and archives no domain, so nothing is %s in Plesk', self::PAST[$desired]));
+            } catch (\Throwable $e) {
+                // The state is recorded, which is all WHMCS's status needs
+                // (D4); the open intent is listed and the cron confirms it.
+                $this->record(self::GROUP_INTENTS, self::KIND_NOT_CONFIRMED, sprintf(
+                    'The state %s of add-on %d is recorded, but its confirmation could not be: %s',
+                    $desired,
+                    $addonId,
+                    self::mask($e->getMessage(), $params)
+                ), $addonId);
+            }
 
             return self::SUCCESS;
         }

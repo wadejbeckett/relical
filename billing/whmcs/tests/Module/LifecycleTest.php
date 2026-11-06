@@ -479,6 +479,71 @@ final class LifecycleTest extends ModuleTestCase
         self::assertSame([IntentStore::ON, IntentStore::REASON_CHOSEN, true], [$intent->desired, $intent->reason, $intent->isOpen()]);
     }
 
+    /**
+     * The intent a failed create left is a create to run again, not a state
+     * to confirm: an unfreeze sent for it would leave Plesk archiving while
+     * WHMCS keeps the addon Pending and invoices nothing.
+     */
+    public function testTheOnIntentAFailedCreateLeftIsNotConfirmedWhileTheAddonIsPending(): void
+    {
+        $this->fake->setClientMayDomainOff('17', true);
+        $this->fake->setClientOff(self::MAIN, true);
+        $this->addon(201);
+        self::assertNotSame('success', $this->call('CreateAccount', 201));
+        $this->assertCreateLeftForTheConverger(201);
+        // The client switches archiving on in Plesk; the next cron run
+        // sends the open intent.
+        $this->fake->setClientOff(self::MAIN, false);
+        $this->newProcess();
+        $addon = $this->repo->addon(201);
+        $intent = $this->intent(201);
+        self::assertNotNull($addon);
+        self::assertNotNull($intent);
+        $before = count($this->operations());
+
+        self::assertFalse(Actions::fromWhmcs()->apply($addon, $intent, $this->params(201)));
+
+        self::assertSame([], array_slice($this->operations(), $before), 'a flag was sent for a Pending addon');
+        self::assertSame('Pending', $this->addonStatus(201));
+        $open = $this->intent(201);
+        self::assertNotNull($open);
+        self::assertSame([IntentStore::ON, IntentStore::REASON_CHOSEN, true], [$open->desired, $open->reason, $open->isOpen()]);
+        self::assertStringContainsString('Pending', (string) $open->lastError);
+        self::assertContains('2:create-awaited', $this->differences(201));
+
+        // The create then runs, makes the addon Active and confirms it.
+        self::assertSame('success', $this->call('CreateAccount', 201));
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([IntentStore::ON, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
+        self::assertSame(['billed_bytes' => 1, 'destination_owner' => 'provider', 'source' => 'assumed'], $this->reading(201));
+    }
+
+    /**
+     * An Active addon whose archive Plesk ended (a termination whose answer
+     * was lost, then the status set back to Active by hand): "on" is
+     * confirmed only once archive-enable has set the API flag on again.
+     */
+    public function testAnOnIntentSwitchesArchivingOnAgainWhenPleskEndedIt(): void
+    {
+        $this->created();
+        $this->fake->coreRun('2026-11-06T14:00:00Z');
+        $this->lostAfter = ['archive-end'];
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+        self::assertSame(BindingRow::BOUND, $this->repo->binding(201)?->state);
+        $this->db->table('tblhostingaddons')->where('id', 201)->update(['status' => 'Active']);
+        $intent = (new IntentStore($this->db))->record(201, IntentStore::ON, IntentStore::REASON_STATUS);
+        $addon = $this->repo->addon(201);
+        self::assertNotNull($addon);
+        $this->newProcess();
+
+        self::assertTrue(Actions::fromWhmcs()->apply($addon, $intent, $this->params(201)));
+
+        self::assertSame('on', $this->record(self::MAIN)['api']);
+        self::assertContains('archive-enable', array_slice($this->operations(), -3));
+        self::assertSame([IntentStore::ON, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
+    }
+
     public function testCreateOfASuspendedAddonLiftsTheApiFreeze(): void
     {
         $this->created();
@@ -714,6 +779,68 @@ final class LifecycleTest extends ModuleTestCase
         self::assertSame('on', $this->record(self::MAIN)['api']);
         self::assertSame('2026-11-06 17:30:00', $this->db->table('mod_relical_recoveries')->where('id', $recovery)->value('used_at'));
         self::assertSame(BindingRow::BOUND, $this->repo->binding(202)?->state);
+    }
+
+    /**
+     * A re-order created after the termination but before the core's next
+     * run, which is when Plesk holds the ended archive: archive-enable would
+     * still resume it for the base price, so the guard stays closed until
+     * the recovery is paid.
+     */
+    public function testAReorderBeforeTheCoreHoldsTheEndedArchiveStaysPendingUntilTheRecoveryIsPaid(): void
+    {
+        $this->created(201);
+        $this->fake->coreRun('2026-11-06T14:00:00Z');
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+        self::assertSame(BindingRow::ENDED, $this->repo->binding(201)?->state);
+        $reader = new ControlClient(
+            Credentials::create('reader.lifecycle.example.test', FakeRelicalPlesk::ADMIN_KEY),
+            $this->fake,
+            false,
+            static function (int $seconds): void {
+            },
+        );
+        $usage = $reader->usage();
+        self::assertSame([], $usage->heldForGuid(self::MAIN), 'the core already holds the archive');
+        $archiveId = $usage->domainByGuid(self::MAIN)?->archiveId;
+        self::assertIsString($archiveId);
+        $this->addon(202);
+        $before = count($this->operations());
+
+        $result = $this->call('CreateAccount', 202);
+
+        self::assertSame('A held archive exists for example.test: raise the recovery fee (Addons > Relical for WHMCS > Pending)', $result);
+        self::assertSame('Pending', $this->addonStatus(202));
+        self::assertNotContains('archive-enable', array_slice($this->operations(), $before));
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+
+        $recovery = (int) $this->db->table('mod_relical_recoveries')->insertGetId([
+            'archive_id' => $archiveId, 'domain_guid' => self::MAIN, 'domain_name' => 'example.test', 'client_id' => self::CLIENT,
+            'pending_addon_id' => 202, 'amount_cents' => 132000, 'currency_code' => 'ZAR', 'raised_by' => 'admin',
+            'raised_at' => '2026-11-06 16:10:00', 'paid_at' => '2026-11-06 16:20:00',
+        ]);
+        $this->now = new \DateTimeImmutable('2026-11-06 16:30:00', new \DateTimeZone(self::ZONE));
+        $this->newProcess();
+        // The first create with the recovery fails after taking it; the
+        // same addon's next create may use it again for the same end.
+        $this->busyFor = ['archive-enable'];
+        self::assertStringContainsString('busy', $this->call('CreateAccount', 202));
+        self::assertSame('Pending', $this->addonStatus(202));
+        $this->now = new \DateTimeImmutable('2026-11-06 16:40:00', new \DateTimeZone(self::ZONE));
+        $this->newProcess();
+
+        self::assertSame('success', $this->call('CreateAccount', 202));
+
+        self::assertSame('Active', $this->addonStatus(202));
+        self::assertSame('on', $this->record(self::MAIN)['api']);
+        self::assertSame('2026-11-06 16:30:00', $this->db->table('mod_relical_recoveries')->where('id', $recovery)->value('used_at'));
+
+        // A later re-order cannot resume the archive with the same recovery.
+        $this->newProcess();
+        self::assertSame('success', $this->call('TerminateAccount', 202));
+        $this->addon(203);
+        self::assertSame('A held archive exists for example.test: raise the recovery fee (Addons > Relical for WHMCS > Pending)', $this->call('CreateAccount', 203));
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
     }
 
     public function testAHoldOnlyTheUsageDocumentNamesKeepsTheAddonPending(): void
@@ -997,6 +1124,73 @@ final class LifecycleTest extends ModuleTestCase
         self::assertSame([], $this->operations());
         self::assertSame(BindingRow::RELEASED, $this->repo->binding(201)?->state);
         self::assertNull($this->repo->guidHolder(self::SHOP));
+    }
+
+    /**
+     * The Plesk administrator's switch On keeps the domain archived whatever
+     * WHMCS's status says (D4: overridden is reported, not fought): the
+     * termination stands, the binding ends, and the override is listed so
+     * the administrator learns that Plesk archives a domain no addon bills.
+     */
+    public function testTerminateOverriddenByTheAdministratorsSwitchEndsTheBindingAndIsListed(): void
+    {
+        $this->created();
+        $this->fake->setAdminSwitch(self::MAIN, 'on');
+
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+
+        self::assertSame('Terminated', $this->addonStatus(201));
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+        self::assertSame(BindingRow::ENDED, $this->repo->binding(201)?->state);
+        self::assertSame([IntentStore::ENDED, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
+        self::assertContains('7:overridden', $this->differences(201));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function overriddenChanges(): iterable
+    {
+        yield 'a freeze' => ['SuspendAccount', IntentStore::FROZEN];
+        yield 'an unfreeze' => ['UnsuspendAccount', IntentStore::ON];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('overriddenChanges')]
+    public function testAFreezeOrUnfreezeOverriddenByTheAdministratorsSwitchIsConfirmedAndListed(string $function, string $desired): void
+    {
+        $this->created();
+        if ($function === 'UnsuspendAccount') {
+            self::assertSame('success', $this->call('SuspendAccount', 201));
+        }
+        $this->fake->setAdminSwitch(self::MAIN, 'on');
+
+        self::assertSame('success', $this->call($function, 201));
+
+        self::assertSame(self::STATUS_AFTER[$function], $this->addonStatus(201));
+        self::assertSame($function === 'SuspendAccount', $this->record(self::MAIN)['api_frozen']);
+        self::assertSame([$desired, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
+        self::assertContains('7:overridden', $this->differences(201));
+    }
+
+    /**
+     * Outside the scope guard the state is recorded and confirmed with
+     * nothing sent; a confirmation that cannot be written is listed, and
+     * the call still answers "success" (D4: an error only when the intent
+     * could not be written).
+     */
+    public function testAConfirmationThatCannotBeWrittenOutsideTheScopeStillSucceeds(): void
+    {
+        $this->setting('scope_client_ids', '999');
+        $this->addon(201, ['status' => 'Active']);
+        $this->db->statement(
+            'CREATE TRIGGER relical_test_no_confirm BEFORE UPDATE ON mod_relical_intents '
+            . 'BEGIN SELECT RAISE(ABORT, \'the intents table is read-only\'); END'
+        );
+
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+
+        self::assertSame('Terminated', $this->addonStatus(201));
+        self::assertSame([IntentStore::ENDED, true], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
+        self::assertSame(['11:out-of-scope', '10:intent-not-recorded'], $this->differences(201));
+        self::assertSame([], $this->operations());
     }
 
     public function testARepeatedTerminateSucceedsWithoutCallingPleskAgain(): void
