@@ -9,6 +9,7 @@ trap 'rm -rf "$WORK"' EXIT
 (cd "$ROOT/core" && CGO_ENABLED=0 go build -o "$WORK/relical" ./cmd/relical)
 cp "$RESTIC" "$WORK/restic"
 cp "$ROOT/core/tests/e2e/inside.sh" "$WORK/inside.sh"
+cp "$ROOT/core/tests/e2e/dovecot-forms.sh" "$WORK/dovecot-forms.sh"
 # RELICAL_DOCKER_ARGS lets a host with no container egress add e.g. "--network host".
 # shellcheck disable=SC2086
 docker run --rm ${RELICAL_DOCKER_ARGS:-} -v "$WORK:/work:ro" debian:12 bash /work/inside.sh
