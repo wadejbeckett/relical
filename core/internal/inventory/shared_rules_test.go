@@ -22,6 +22,7 @@ type sharedRules struct {
 	Databases         acceptRefuse      `json:"databases"`
 	SftpHosts         aboutAcceptRefuse `json:"sftp_hosts"`
 	SftpUsers         aboutAcceptRefuse `json:"sftp_users"`
+	RepositoryPaths   aboutAcceptRefuse `json:"repository_paths"`
 	Homes             struct {
 		FilesRoots []string   `json:"files_roots"`
 		Accept     []homeCase `json:"accept"`
@@ -57,7 +58,7 @@ func readSharedRules(t *testing.T) sharedRules {
 	if err := dec.Decode(&r); err != nil {
 		t.Fatalf("shared rules fixture: %v", err)
 	}
-	if len(r.SubscriptionNames.Accept) == 0 || len(r.SysUsers.Accept) == 0 || len(r.Databases.Accept) == 0 || len(r.SftpHosts.Accept) == 0 || len(r.SftpHosts.Refuse) == 0 || len(r.SftpUsers.Accept) == 0 || len(r.SftpUsers.Refuse) == 0 || len(r.Homes.Accept) == 0 || len(r.Homes.FilesRoots) == 0 {
+	if len(r.SubscriptionNames.Accept) == 0 || len(r.SysUsers.Accept) == 0 || len(r.Databases.Accept) == 0 || len(r.SftpHosts.Accept) == 0 || len(r.SftpHosts.Refuse) == 0 || len(r.SftpUsers.Accept) == 0 || len(r.SftpUsers.Refuse) == 0 || len(r.RepositoryPaths.Accept) == 0 || len(r.RepositoryPaths.Refuse) == 0 || len(r.Homes.Accept) == 0 || len(r.Homes.FilesRoots) == 0 {
 		t.Fatal("shared rules fixture is missing a section")
 	}
 	return r
@@ -225,6 +226,35 @@ func TestSharedSftpRules(t *testing.T) {
 	for _, h := range []string{"-oProxyCommand=x", "-Fx", "a@b", "h%x", "box.example.test.", "box-.example.test"} {
 		if !refused[h] {
 			t.Errorf("the fixture's sftp_hosts.refuse lacks %q", h)
+		}
+	}
+}
+
+// The repository path rules of the config (4.1), which the extension's
+// ConfigWriter::path() must mirror: each path is loaded in the repository
+// form the extension renders, sftp:<user>@<host>:<path>/{subscription}.
+func TestSharedRepositoryPaths(t *testing.T) {
+	r := readSharedRules(t)
+	loads := func(path string) error {
+		t.Helper()
+		body := `{"version": 2, "server_id": "host.example.test", "state_dir": "/var/lib/relical", "keys_dir": "/etc/relical/keys",
+  "inventory_command": ["/usr/local/sbin/inventory"], "default_destination": "box",
+  "destinations": {"box": {"repository": ` + quote("sftp:backup@box.example.test:"+path+"/{subscription}") + `, "prune": "local"}}}`
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := config.Load(p)
+		return err
+	}
+	for _, path := range r.RepositoryPaths.Accept {
+		if err := loads(path); err != nil {
+			t.Errorf("repository path %q: config refused: %v", path, err)
+		}
+	}
+	for _, path := range r.RepositoryPaths.Refuse {
+		if err := loads(path); err == nil {
+			t.Errorf("repository path %q: config accepted", path)
 		}
 	}
 }

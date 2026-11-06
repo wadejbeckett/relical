@@ -409,6 +409,20 @@ func TestArchiveRepositoryRules(t *testing.T) {
 		"sftp:backup@box.example.test:/relical/example.test/_archive/{archive}": "inside the backup repository",
 		"sftp:backup@box.example.test:/relical/_server/x/_archive/{archive}":    "inside the backup repository",
 		"sftp:backup@box.example.test:/relical/archives/_archive/{archive}":     "",
+		// . and .. would let a base walk into a backup repository past the
+		// component comparison; an empty component is refused with them.
+		"sftp:backup@box.example.test:/relical/../relical/example.test/_archive/{archive}": "path component",
+		"sftp:backup@box.example.test:/relical/./example.test/_archive/{archive}":          "path component",
+		"sftp:backup@box.example.test:/relical//example.test/_archive/{archive}":           "path component",
+		"sftp:backup@box.example.test:/../_archive/{archive}":                              "path component",
+		"sftp:backup@box.example.test:./_archive/{archive}":                                "path component",
+		"sftp:backup@box.example.test:/relical/.hidden/_archive/{archive}":                 "",
+		// The sftp rules apply to the archive repository's path too.
+		"sftp:backup@box.example.test:/relical/a b/_archive/{archive}":   "whitespace",
+		"sftp:backup@box.example.test:/relical/a%20/_archive/{archive}":  "whitespace",
+		"sftp:backup@box.example.test:/relical/a\x01/_archive/{archive}": "control characters",
+		"sftp:backup@box.example.test:/relical/a\t/_archive/{archive}":   "whitespace",
+		"sftp:backup@box.example.test:/relical/a@b/_archive/{archive}":   "@ beyond",
 	} {
 		c, err := loadWith(t, func(m map[string]any) { dest(m, "sftp")["archive_repository"] = archive })
 		switch {
@@ -423,9 +437,12 @@ func TestArchiveRepositoryRules(t *testing.T) {
 	// A local path has an empty authority on both sides; its base must not
 	// be empty.
 	for archive, want := range map[string]string{
-		"/srv/archive/_archive/{archive}":       "",
-		"/_archive/{archive}":                   "base",
-		"/srv/restic/x.test/_archive/{archive}": "inside the backup repository",
+		"/srv/archive/_archive/{archive}":                 "",
+		"/_archive/{archive}":                             "base",
+		"/srv/restic/x.test/_archive/{archive}":           "inside the backup repository",
+		"/srv/restic/../restic/x.test/_archive/{archive}": "path component",
+		"/srv/./restic/x.test/_archive/{archive}":         "path component",
+		"//srv/archive/_archive/{archive}":                "",
 	} {
 		_, err := loadWith(t, func(m map[string]any) {
 			dest(m, "sftp")["repository"] = "/srv/restic/{subscription}"
@@ -468,6 +485,80 @@ func TestRepositoryRefusesTheReservedComponents(t *testing.T) {
 	})
 	if err != nil {
 		t.Errorf("a component that only starts with _archive: %v", err)
+	}
+}
+
+// A repository with a ., .. or empty path component would put its
+// expansions where the component comparison of the archive base does not
+// look.
+func TestRepositoryRefusesDotAndEmptyComponents(t *testing.T) {
+	for repo, want := range map[string]bool{
+		"sftp:backup@box.example.test:/relical/../x/{subscription}":   false,
+		"sftp:backup@box.example.test:/relical/./{subscription}":      false,
+		"sftp:backup@box.example.test:/relical//{subscription}":       false,
+		"sftp:backup@box.example.test:../{subscription}":              false,
+		"sftp:backup@box.example.test:/relical/{subscription}/..":     false,
+		"/srv/../srv/{subscription}":                                  false,
+		"local:/srv/./{subscription}":                                 false,
+		"sftp://backup@box.example.test//relical/{subscription}":      true, // the URL form of an absolute path
+		"sftp://backup@box.example.test/relical/{subscription}":       true,
+		"sftp:backup@box.example.test:relical/{subscription}":         true,
+		"sftp:backup@box.example.test:/relical/{subscription}/":       true, // one trailing /
+		"sftp:backup@box.example.test:/relical/.x/{subscription}":     true,
+		"sftp:backup@box.example.test:/relical/x../{subscription}":    true,
+		"rest:https://cloud.example.test:8000/host/../{subscription}": false,
+	} {
+		_, err := loadWith(t, func(m map[string]any) { dest(m, "sftp")["repository"] = repo })
+		switch {
+		case want && err != nil:
+			t.Errorf("%s refused: %v", repo, err)
+		case !want && (err == nil || !strings.Contains(err.Error(), "path component")):
+			t.Errorf("%s: err = %v, want one naming the path component", repo, err)
+		}
+	}
+}
+
+// An archive base must not lie inside the backup repository of any
+// destination on the same server, not only its own.
+func TestArchiveBaseOutsideEveryRepositoryOnTheServer(t *testing.T) {
+	for archive, want := range map[string]string{
+		"sftp:backup@box.example.test:/relical/example.test/_archive/{archive}":   "inside the backup repository",
+		"sftp://backup@box.example.test//relical/example.test/_archive/{archive}": "inside the backup repository",
+		"sftp:backup@box.example.test:/other/example.test/_archive/{archive}":     "inside the backup repository",
+		"sftp:backup@box.example.test:/relical/_archive/{archive}":                "",
+		"sftp:backup@box.example.test:/archives/_archive/{archive}":               "",
+	} {
+		_, err := loadWith(t, func(m map[string]any) {
+			m["destinations"].(map[string]any)["other"] = map[string]any{
+				"repository":         "sftp:backup@box.example.test:/other/{subscription}",
+				"archive_repository": archive,
+				"prune":              "local",
+			}
+		})
+		switch {
+		case want == "" && err != nil:
+			t.Errorf("%s refused: %v", archive, err)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("%s: err = %v, want one saying %q", archive, err, want)
+		}
+	}
+	// Another server's repositories do not matter: a base at the same path
+	// on a different host or user is apart from them.
+	for _, repo := range []string{
+		"sftp:backup@box2.example.test:/other/{subscription}",
+		"sftp:other@box.example.test:/other/{subscription}",
+	} {
+		_, err := loadWith(t, func(m map[string]any) {
+			at := strings.TrimSuffix(strings.TrimPrefix(repo, "sftp:"), ":/other/{subscription}")
+			m["destinations"].(map[string]any)["other"] = map[string]any{
+				"repository":         repo,
+				"archive_repository": "sftp:" + at + ":/relical/example.test/_archive/{archive}",
+				"prune":              "local",
+			}
+		})
+		if err != nil {
+			t.Errorf("a base beside another server's repository (%s): %v", repo, err)
+		}
 	}
 }
 

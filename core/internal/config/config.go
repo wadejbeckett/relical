@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"unicode"
@@ -412,7 +413,7 @@ func (c *Config) Validate() error {
 		default:
 			errs = append(errs, fmt.Errorf(`destination %s: owner must be "provider"`, name))
 		}
-		errs = append(errs, validRepositories(name, dst)...)
+		errs = append(errs, validRepositories(name, dst, c.Destinations)...)
 	}
 	if err := c.Retention.Validate(); err != nil {
 		errs = append(errs, err)
@@ -434,9 +435,10 @@ var reservedComponents = []string{"_archive", "_escrow"}
 
 // validRepositories checks the repository and archive_repository of a
 // destination beyond the {subscription} rules: the sftp host and user,
-// the reserved components, and the archive repository's form, which
-// keeps it apart from every expansion of the repository.
-func validRepositories(name string, d Destination) []error {
+// the path components, the reserved components, and the archive
+// repository's form, which keeps it apart from every expansion of the
+// repository of every destination on the same server (all).
+func validRepositories(name string, d Destination, all map[string]Destination) []error {
 	var errs []error
 	if strings.HasPrefix(d.Repository, "sftp:") {
 		if err := validSftp(d.Repository); err != nil {
@@ -444,6 +446,9 @@ func validRepositories(name string, d Destination) []error {
 		}
 	}
 	_, _, repoPath := splitRepository(d.Repository)
+	if err := plainComponents(repoPath); err != nil {
+		errs = append(errs, fmt.Errorf("destination %s: repository: %w", name, err))
+	}
 	for _, part := range strings.Split(repoPath, "/") {
 		for _, r := range reservedComponents {
 			if part == r {
@@ -477,15 +482,59 @@ func validRepositories(name string, d Destination) []error {
 	if base == "" {
 		return fail("needs a base: a directory before %s", archiveSuffix)
 	}
+	if err := plainComponents(basePath); err != nil {
+		return append(errs, fmt.Errorf("destination %s: archive_repository: %w", name, err))
+	}
 	if strings.HasPrefix(a, "sftp:") {
 		if err := validSftp(a); err != nil {
 			return append(errs, fmt.Errorf("destination %s: archive_repository: %w", name, err))
 		}
 	}
-	if insideAnExpansion(basePath, repoPath) {
-		return fail("must not lie inside the backup repository of a subscription (an expansion of %q)", d.Repository)
+	// Every destination on the same server, this one first: a base inside
+	// another destination's backup repository is as bad as one inside its
+	// own.
+	names := make([]string, 0, len(all))
+	for n := range all {
+		if n != name {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	for _, n := range append([]string{name}, names...) {
+		other := d
+		if n != name {
+			other = all[n]
+		}
+		otherScheme, otherAuthority, otherPath := splitRepository(other.Repository)
+		if otherScheme != as || otherAuthority != aa {
+			continue
+		}
+		if insideAnExpansion(basePath, otherPath) {
+			if n == name {
+				return fail("must not lie inside the backup repository of a subscription (an expansion of %q)", other.Repository)
+			}
+			return fail("must not lie inside the backup repository of a subscription (an expansion of %q, the repository of destination %s on the same server)", other.Repository, n)
+		}
 	}
 	return errs
+}
+
+// plainComponents refuses a path with an empty, "." or ".." component.
+// Leading slashes (an absolute path, or the URL form's //) and one
+// trailing slash are allowed. Without this rule a base such as
+// relical/../relical/example.test would get past the whole-component
+// comparison with the repository and land inside a backup repository.
+func plainComponents(path string) error {
+	p := strings.TrimSuffix(strings.TrimLeft(path, "/"), "/")
+	if p == "" {
+		return nil
+	}
+	for _, c := range strings.Split(p, "/") {
+		if c == "" || c == "." || c == ".." {
+			return fmt.Errorf("the path %q must not have an empty, \".\" or \"..\" path component", path)
+		}
+	}
+	return nil
 }
 
 func schemeName(s string) string {
