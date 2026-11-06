@@ -1,0 +1,30 @@
+# Relical email archive run: copies the mail of every archive that is due
+# into its archive repository (and, in copy-and-delete mode, removes what
+# is confirmed there). Started every hour by relical-archive.timer.
+# Local changes belong in a drop-in (systemctl edit relical-archive.service).
+[Unit]
+Description=Relical email archive run
+After=network-online.target
+Wants=network-online.target
+# Without a configuration there is nothing to archive: the run is skipped
+# rather than failed.
+ConditionPathExists=/etc/relical/config.json
+# A failed run is logged and mailed to the administrator.
+OnFailure=relical-notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/relical/relical -config /etc/relical/config.json archive --due
+# A timer that fires while a run is still going starts nothing. relical
+# starts no new batch after archive.max_run_hours (20 by default); this is
+# the backstop against a run that hangs.
+TimeoutStartSec=21h
+# A stop sends SIGTERM: relical stops at the next batch boundary (a running
+# removal finishes first) and exits 4.
+TimeoutStopSec=15min
+# Exit 4 ("interrupted") is a deliberate stop, not a failure. A run stopped
+# by TimeoutStartSec= is still a failure (Result=timeout).
+SuccessExitStatus=4
+# The archive run yields CPU and disk to the sites and mail.
+Nice=19
+IOSchedulingClass=idle

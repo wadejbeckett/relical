@@ -30,3 +30,13 @@ installs the tools from `composer.lock` and runs both PHPUnit suites and PHPStan
 - `tests/stubs`: the doubles of WHMCS's functions (`logModuleCall`, `add_hook`, `logActivity`, `localAPI`) and of the models a module call receives. Each keeps the shape of its page on developers.whmcs.com, cited beside it, and nothing more; `localAPI` records every call and answers only what the test scripted.
 
 WHMCS itself is never needed to run the tests, and the tests contact nothing.
+
+The release script's tests also need `git`, `zip`, `unzip` and `sha256sum`.
+
+## Release
+
+A release is built from its tag, never from the working tree. Set the version in `modules/servers/relical/lib/Support/Module.php`, `modules/servers/relical/whmcs.json` and the newest `CHANGELOG.md` entry (with its date in place of "unreleased"), commit, tag the commit `whmcs-vX.Y.Z`, then from the repository root:
+
+    make whmcs-module
+
+runs `tools/release.sh` for the version in `Module.php` (or `make whmcs-module WHMCS_VERSION=X.Y.Z`). It writes `dist/relical-for-whmcs-X.Y.Z.zip` and `dist/relical-for-whmcs-X.Y.Z.zip.sha256` at the repository root. The archive holds `modules/servers/relical/`, `modules/addons/relicalbilling/`, `LICENSE`, `README.md` and `CHANGELOG.md` under one folder named after the release, and nothing else: no tests, no composer files. The script refuses when the tag is missing, the working tree has uncommitted changes, or the three versions at the tag differ from the one asked for.

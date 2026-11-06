@@ -1,7 +1,7 @@
 VERSION ?= 0.2.2
 RELICAL_RESTIC ?= $(CURDIR)/.tools/restic
 RELICAL_REST_SERVER ?= $(CURDIR)/.tools/rest-server
-.PHONY: tools test contract integration e2e build plesk-ext whmcs-test
+.PHONY: tools test contract integration e2e build plesk-ext whmcs-test whmcs-module
 
 # The core's dependencies are vendored (core/vendor/): every go command
 # below passes -mod=vendor, so it reads them from the tree and needs neither
@@ -52,3 +52,12 @@ whmcs-test:
 	cd $(WHMCS_DIR) && tools/test-php vendor/bin/phpunit --testsuite unit
 	cd $(WHMCS_DIR) && tools/test-php vendor/bin/phpunit --testsuite module
 	cd $(WHMCS_DIR) && vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+
+# The Relical for WHMCS package (dist/relical-for-whmcs-$(WHMCS_VERSION).zip
+# and its .sha256), built by tools/release.sh from `git archive` of tag
+# whmcs-v$(WHMCS_VERSION), never from the working tree. WHMCS_VERSION
+# defaults to Module::VERSION; the tag must exist and the tree be clean.
+WHMCS_VERSION ?= $(shell sed -n "s/.*public const VERSION = '\([^']*\)'.*/\1/p" $(WHMCS_DIR)/modules/servers/relical/lib/Support/Module.php)
+
+whmcs-module:
+	$(WHMCS_DIR)/tools/release.sh $(WHMCS_VERSION)

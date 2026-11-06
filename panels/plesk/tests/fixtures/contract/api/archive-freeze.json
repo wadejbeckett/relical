@@ -46,10 +46,12 @@
       "last_run": "2026-11-06T03:41:12Z",
       "last_success": "2026-11-06T03:41:12Z"
     },
+    "held_archive": null,
     "applies": "at the next archive run, within one hour",
     "request": {
       "request_id": "billing-54-freeze-20261106",
       "changed": true
-    }
+    },
+    "overridden": false
   }
 }

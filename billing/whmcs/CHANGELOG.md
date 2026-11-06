@@ -13,3 +13,4 @@ The first version, in development.
 - Activating the addon module creates its tables; deactivating it keeps every table and record, and an upgrade adds what a new version needs.
 - The daily cron completes the module's tables when an upgrade could not, and writes what it added or why it could not to the activity log.
 - A domain can be archived by one add-on at a time: a second add-on asking for a domain another add-on already archives is refused.
+- A release package, `relical-for-whmcs-VERSION.zip`, holding the two module folders, the licence, this README and this changelog, with its SHA-256 checksum.

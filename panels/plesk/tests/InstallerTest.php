@@ -114,9 +114,13 @@ final class InstallerTest extends TestCase
             'write_file /etc/systemd/system/relical-backup.timer',
             'write_file /etc/systemd/system/relical-check.service',
             'write_file /etc/systemd/system/relical-check.timer',
+            'write_file /etc/systemd/system/relical-archive.service',
+            'write_file /etc/systemd/system/relical-archive.timer',
+            'write_file /etc/systemd/system/relical-escrow.service',
+            'write_file /etc/systemd/system/relical-escrow.timer',
             'write_file /etc/systemd/system/relical-notify@.service',
             'run /usr/bin/systemctl daemon-reload',
-            'run /usr/bin/systemctl enable --now relical-backup.timer relical-check.timer',
+            'run /usr/bin/systemctl enable --now relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer',
         ], self::summary($plan));
         self::assertSame("run /usr/bin/ssh-keygen -q -t ed25519 -N '' -C relical@host.example.test -f /etc/relical/ssh/.id_ed25519.new", $plan[12]->description);
 
@@ -154,9 +158,9 @@ final class InstallerTest extends TestCase
             'ensure_dir /var/lib/relical',
             'note',
             'write_config /etc/relical/config.json',
-            'note', 'note', 'note', 'note', 'note',
+            'note', 'note', 'note', 'note', 'note', 'note', 'note', 'note', 'note',
             'run /usr/bin/systemctl daemon-reload',
-            'run /usr/bin/systemctl enable --now relical-backup.timer relical-check.timer',
+            'run /usr/bin/systemctl enable --now relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer',
         ], self::summary($plan));
     }
 
@@ -166,9 +170,9 @@ final class InstallerTest extends TestCase
         $plan = self::installer(new FakeProbe(self::installedServer()))->unitActions(self::units());
 
         self::assertSame([
-            'note', 'note', 'note', 'note', 'note',
+            'note', 'note', 'note', 'note', 'note', 'note', 'note', 'note', 'note',
             'run /usr/bin/systemctl daemon-reload',
-            'run /usr/bin/systemctl enable --now relical-backup.timer relical-check.timer',
+            'run /usr/bin/systemctl enable --now relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer',
         ], self::summary($plan));
     }
 
@@ -282,17 +286,57 @@ final class InstallerTest extends TestCase
         self::assertSame('relical@hostnamex.example.test', $keygen[0]->params['argv'][7]);
     }
 
+    /** A server that has only the 0.2.x units: the archive and escrow units arrive, the rest stays. */
+    private static function serverWithThe02Units(): array
+    {
+        $files = self::installedServer();
+        foreach ([Units::ARCHIVE_SERVICE, Units::ARCHIVE_TIMER, Units::ESCROW_SERVICE, Units::ESCROW_TIMER] as $name) {
+            unset($files[Units::SYSTEMD_DIR . '/' . $name]);
+        }
+
+        return $files;
+    }
+
+    public function testTheArchiveAndEscrowUnitsArriveOnAServerThatHasOnlyTheOldOnes(): void
+    {
+        $plan = self::installer(new FakeProbe(self::serverWithThe02Units()))->unitActions(self::units());
+
+        self::assertSame([
+            'note', 'note', 'note', 'note',
+            'write_file /etc/systemd/system/relical-archive.service',
+            'write_file /etc/systemd/system/relical-archive.timer',
+            'write_file /etc/systemd/system/relical-escrow.service',
+            'write_file /etc/systemd/system/relical-escrow.timer',
+            'note',
+            'run /usr/bin/systemctl daemon-reload',
+            'run /usr/bin/systemctl enable --now relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer',
+        ], self::summary($plan), 'a new timer is enabled, not restarted');
+    }
+
+    public function testUninstallOfAServerWithOnlyTheOldUnitsTouchesNoOther(): void
+    {
+        $summary = self::summary(self::installer(new FakeProbe(self::serverWithThe02Units()))->uninstall());
+
+        self::assertSame('run /usr/bin/systemctl disable --now relical-backup.timer relical-check.timer', $summary[0]);
+        self::assertSame('run /usr/bin/systemctl stop relical-backup.service relical-check.service', $summary[1]);
+        self::assertNotContains('remove_file /etc/systemd/system/relical-archive.service', $summary);
+    }
+
     public function testUninstallRemovesUnitsAndBinariesAndKeepsEtcAndState(): void
     {
         $plan = self::installer(new FakeProbe(self::installedServer()))->uninstall();
 
         self::assertSame([
-            'run /usr/bin/systemctl disable --now relical-backup.timer relical-check.timer',
-            'run /usr/bin/systemctl stop relical-backup.service relical-check.service',
+            'run /usr/bin/systemctl disable --now relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer',
+            'run /usr/bin/systemctl stop relical-backup.service relical-check.service relical-archive.service relical-escrow.service',
             'remove_file /etc/systemd/system/relical-backup.service',
             'remove_file /etc/systemd/system/relical-backup.timer',
             'remove_file /etc/systemd/system/relical-check.service',
             'remove_file /etc/systemd/system/relical-check.timer',
+            'remove_file /etc/systemd/system/relical-archive.service',
+            'remove_file /etc/systemd/system/relical-archive.timer',
+            'remove_file /etc/systemd/system/relical-escrow.service',
+            'remove_file /etc/systemd/system/relical-escrow.timer',
             'remove_file /etc/systemd/system/relical-notify@.service',
             'run /usr/bin/systemctl daemon-reload',
             'remove_file /usr/local/lib/relical/relical',

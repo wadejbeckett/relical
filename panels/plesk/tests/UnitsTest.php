@@ -32,9 +32,11 @@ final class UnitsTest extends TestCase
 
     public function testTimersAreRandomisedAndPersistent(): void
     {
+        $delays = [Units::BACKUP_TIMER => '30min', Units::CHECK_TIMER => '30min', Units::ARCHIVE_TIMER => '5min', Units::ESCROW_TIMER => '15min'];
+        self::assertSame(Units::TIMERS, array_keys($delays));
         foreach (Units::TIMERS as $name) {
             $unit = self::rendered()[$name];
-            self::assertStringContainsString("RandomizedDelaySec=30min\n", $unit, $name);
+            self::assertStringContainsString("\nRandomizedDelaySec={$delays[$name]}\n", $unit, $name);
             self::assertStringContainsString("Persistent=true\n", $unit, $name);
             self::assertStringContainsString("WantedBy=timers.target\n", $unit, $name);
         }
@@ -66,15 +68,17 @@ final class UnitsTest extends TestCase
 
         self::assertStringNotContainsString('ExecStopPost', $units[Units::BACKUP_SERVICE], 'a stop or reboot must not start a prune');
         self::assertDoesNotMatchRegularExpression('/^Exec.*forget/m', $units[Units::BACKUP_SERVICE]);
+        $start = [Units::BACKUP_SERVICE => '20h', Units::CHECK_SERVICE => '20h', Units::ARCHIVE_SERVICE => '21h', Units::ESCROW_SERVICE => '2h'];
+        self::assertSame(Units::SERVICES, array_keys($start));
         foreach (Units::SERVICES as $name) {
             self::assertStringNotContainsString('TimeoutStopSec=infinity', $units[$name], $name);
             self::assertStringContainsString("\nTimeoutStopSec=15min\n", $units[$name], $name);
-            self::assertStringContainsString("\nTimeoutStartSec=20h\n", $units[$name], $name);
+            self::assertStringContainsString("\nTimeoutStartSec={$start[$name]}\n", $units[$name], $name);
             self::assertDoesNotMatchRegularExpression('/^RuntimeMaxSec=/m', $units[$name], 'no effect on Type=oneshot');
         }
     }
 
-    public function testBothServicesReportTheirFailure(): void
+    public function testEveryServiceReportsItsFailure(): void
     {
         $units = Units::renderAll(Units::loadTemplates(self::TEMPLATES), '01:00', '/usr/local/psa/admin/sbin/modules/relical/relical-root');
 
@@ -99,6 +103,103 @@ final class UnitsTest extends TestCase
             self::assertDoesNotMatchRegularExpression('/^SuccessExitStatus=.*\b(1|SIGTERM|SIGINT)\b/m', $service, $name . ': a failed run or a kill must stay a failure');
         }
         self::assertDoesNotMatchRegularExpression('/^SuccessExitStatus=/m', $units[Units::NOTIFY_SERVICE]);
+    }
+
+    /**
+     * Units::ALL is what install writes and uninstall removes, so a
+     * template left out of it would stay behind on the server.
+     */
+    public function testAllIsExactlyTheTemplatesOnDisk(): void
+    {
+        $onDisk = array_map('basename', glob(self::TEMPLATES . '/*') ?: []);
+        $all = Units::ALL;
+        sort($onDisk);
+        sort($all);
+
+        self::assertSame($onDisk, $all);
+        self::assertSame(count(Units::ALL), count(array_unique(Units::ALL)));
+        // Every service and timer is in ALL (so uninstall stops and removes it), and nothing else is.
+        $parts = array_merge(Units::SERVICES, Units::TIMERS, [Units::NOTIFY_SERVICE]);
+        sort($parts);
+        self::assertSame($all, $parts);
+        foreach (Units::SERVICES as $service) {
+            self::assertContains(substr($service, 0, -strlen('.service')) . '.timer', Units::TIMERS, $service . ' has a timer');
+        }
+    }
+
+    public function testTheArchiveRunIsHourlyAndBoundedLikeThePlanSays(): void
+    {
+        $units = self::rendered();
+        $service = $units[Units::ARCHIVE_SERVICE];
+        $timer = $units[Units::ARCHIVE_TIMER];
+
+        self::assertStringContainsString("\nType=oneshot\n", $service);
+        self::assertStringContainsString("\nExecStart=/usr/local/lib/relical/relical -config /etc/relical/config.json archive --due\n", $service);
+        self::assertStringContainsString("\nOnCalendar=*-*-* *:05:00\n", $timer);
+        self::assertStringContainsString("\nPersistent=true\n", $timer);
+        self::assertStringContainsString("\nWantedBy=timers.target\n", $timer);
+
+        $escrow = $units[Units::ESCROW_SERVICE];
+        self::assertStringContainsString("\nType=oneshot\n", $escrow);
+        self::assertStringContainsString("\nExecStart=/usr/local/lib/relical/relical -config /etc/relical/config.json escrow\n", $escrow);
+        self::assertStringContainsString("\nOnCalendar=*-*-* 05:30:00\n", $units[Units::ESCROW_TIMER]);
+        self::assertStringContainsString("\nWantedBy=timers.target\n", $units[Units::ESCROW_TIMER]);
+    }
+
+    /**
+     * The archive and escrow units have no placeholder, and the core's
+     * packaging installs the same units: equal line for line, but for the
+     * failure notice, which needs the extension's notify.php.
+     */
+    public function testTheArchiveAndEscrowUnitsEqualTheCorePackaging(): void
+    {
+        $units = Units::renderAll(Units::loadTemplates(self::TEMPLATES), '04:30', '/usr/local/psa/admin/sbin/modules/relical/relical-root');
+        foreach ([Units::ARCHIVE_SERVICE, Units::ARCHIVE_TIMER, Units::ESCROW_SERVICE, Units::ESCROW_TIMER] as $name) {
+            $template = (string) file_get_contents(self::TEMPLATES . '/' . $name);
+            self::assertSame($template, $units[$name], $name . ' depends on no setting');
+            $withoutNotice = implode("\n", array_filter(
+                explode("\n", $template),
+                static fn (string $line): bool => !str_starts_with($line, 'OnFailure=') && preg_match('/^# A failed .* mailed to the administrator\.$/D', $line) !== 1
+            ));
+            $packaging = dirname(__DIR__, 3) . '/packaging/systemd/' . $name;
+            self::assertFileExists($packaging);
+            self::assertSame($withoutNotice, (string) file_get_contents($packaging), $name);
+            if (str_ends_with($name, '.service')) {
+                self::assertNotSame($withoutNotice, $template, $name . ' names its failure notice');
+            }
+        }
+    }
+
+    public function testNoUnitSetsATestVariable(): void
+    {
+        $files = array_merge(glob(self::TEMPLATES . '/*') ?: [], glob(dirname(__DIR__, 3) . '/packaging/systemd/*') ?: []);
+        self::assertGreaterThanOrEqual(count(Units::ALL) + 8, count($files));
+        foreach ($files as $file) {
+            $unit = (string) file_get_contents($file);
+            self::assertStringNotContainsString('RELICAL_TEST', $unit, $file);
+            self::assertDoesNotMatchRegularExpression('/^\s*(Environment|EnvironmentFile|PassEnvironment|UnsetEnvironment)\s*=/m', $unit, $file);
+        }
+        foreach (self::rendered() as $name => $unit) {
+            self::assertStringNotContainsString('RELICAL_TEST', $unit, $name);
+        }
+    }
+
+    public function testEveryServiceHasALabelAndNothingElseDoes(): void
+    {
+        self::assertSame(Units::SERVICES, array_keys(Units::LABELS));
+        self::assertSame('the nightly backup', Units::label(Units::BACKUP_SERVICE));
+        self::assertSame('the weekly check', Units::label(Units::CHECK_SERVICE));
+        self::assertSame('an email archive run', Units::label(Units::ARCHIVE_SERVICE));
+        self::assertSame('the key escrow upload', Units::label(Units::ESCROW_SERVICE));
+        self::assertSame(count(Units::LABELS), count(array_unique(Units::LABELS)));
+        foreach ([Units::ARCHIVE_TIMER, Units::NOTIFY_SERVICE, 'sshd.service', ''] as $other) {
+            try {
+                Units::label($other);
+                self::fail($other . ' has a label');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('not a Relical service', $e->getMessage());
+            }
+        }
     }
 
     /** @return iterable<array{string}> */

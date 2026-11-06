@@ -1,0 +1,13 @@
+# Starts relical-archive.service every hour at five past, spread over five
+# minutes. Each run archives only what is due (by each archive's interval).
+[Unit]
+Description=Relical email archive run (hourly)
+
+[Timer]
+OnCalendar=*-*-* *:05:00
+RandomizedDelaySec=5min
+# An hour missed while the server was off runs at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
