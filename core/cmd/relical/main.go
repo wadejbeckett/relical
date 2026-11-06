@@ -5,11 +5,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -40,14 +42,36 @@ commands:
   restore   --subscription _server --unit panel-config [--snapshot ID]
   status
   report
-  adopt     --subscription S`
+  adopt     --subscription S
+  commands
+  archive          --due | --domain D | --archive A [--no-remove] [--dry-run]
+  archive-status   --domain D | --archive A
+  archive-list     [--held]
+  archive-points   --domain D | --archive A  --from MBX
+  archive-restore  --domain D | --archive A  --from MBX --into LOGIN [--folder-guid G | --as-at RUN]
+                   [--since U] [--before U] [--request ID] [--ignore-quota]
+                   [--other-account-ok --confirm-account LOGIN]
+  archive-cleanup  --domain D [--mailbox LOCAL] (--before U --dry-run | --plan P --confirm DOMAIN)
+  archive-rebuild  --domain D | --archive A [--dry-run]
+  archive-repair   --archive A [--dry-run | --actor L]
+  archive-ack      --archive A --alarm ID --actor L
+  archive-adopt    --archive A --domain D --confirm DOMAIN --actor L [--other-account-ok --confirm-account LOGIN]
+  archive-purge    --archive A (--dry-run | --confirm NAME --actor L [--live-name-ok]) | --due
+  escrow           [--dry-run]
+  escrow-keygen
+  escrow-decrypt   --identity F --in F --out DIR
+  usage            [--write]`
 
-// commandFlags lists the flags each command accepts.
+// commandFlags lists the flags each command accepts: the whole table of
+// the 0.3.0 contract (docs/contract/0.3.0.md, 4.3). `relical commands`
+// prints it, and the extension's allow-list is built from that output
+// (panels/plesk/tests/fixtures/core-commands.json).
 var commandFlags = map[string][]string{
 	"version":   {},
 	"inventory": {},
 	"status":    {},
 	"report":    {},
+	"commands":  {},
 	"mailboxes": {"subscription"},
 	"backup":    {"subscription", "all", "unit", "no-forget"},
 	"forget":    {"subscription", "all"},
@@ -56,6 +80,146 @@ var commandFlags = map[string][]string{
 	"ls":        {"subscription", "snapshot", "path"},
 	"restore":   {"subscription", "unit", "domain", "mailbox", "snapshot", "folder", "path", "database"},
 	"adopt":     {"subscription"},
+
+	"archive":         {"due", "domain", "archive", "no-remove", "dry-run"},
+	"archive-status":  {"domain", "archive"},
+	"archive-list":    {"held"},
+	"archive-points":  {"domain", "archive", "from"},
+	"archive-restore": {"domain", "archive", "from", "into", "folder-guid", "as-at", "since", "before", "request", "ignore-quota", "other-account-ok", "confirm-account"},
+	"archive-cleanup": {"domain", "mailbox", "before", "dry-run", "plan", "confirm"},
+	"archive-rebuild": {"domain", "archive", "dry-run"},
+	"archive-repair":  {"archive", "dry-run", "actor"},
+	"archive-ack":     {"archive", "alarm", "actor"},
+	"archive-adopt":   {"archive", "domain", "confirm", "actor", "other-account-ok", "confirm-account"},
+	"archive-purge":   {"archive", "dry-run", "confirm", "actor", "live-name-ok", "due"},
+	"escrow":          {"dry-run"},
+	"escrow-keygen":   {},
+	"escrow-decrypt":  {"identity", "in", "out"},
+	"usage":           {"write"},
+}
+
+// notImplemented are the commands of the table whose task has not landed
+// in this build: each exits 1 with {"error": "not implemented in this
+// build"} once its flags have been checked. The task that implements a
+// command removes it here.
+var notImplemented = map[string]bool{
+	"archive": true, "archive-status": true, "archive-list": true, "archive-points": true,
+	"archive-restore": true, "archive-cleanup": true, "archive-rebuild": true, "archive-repair": true,
+	"archive-ack": true, "archive-adopt": true, "archive-purge": true,
+	"escrow": true, "escrow-keygen": true, "escrow-decrypt": true, "usage": true,
+}
+
+// errNotImplemented is the error of a command in notImplemented.
+const errNotImplemented = "not implemented in this build"
+
+// noConfig are the commands that return before /etc/relical/config.json
+// is loaded, so they run on a computer with no Relical configuration.
+var noConfig = map[string]bool{"version": true, "commands": true, "escrow-keygen": true, "escrow-decrypt": true}
+
+// noInventory are the commands that read only stored facts: they never run
+// the panel's inventory command (and so never wait for it). report runs
+// it itself and survives its failure.
+var noInventory = map[string]bool{
+	"version": true, "commands": true, "status": true, "report": true,
+	"archive-status": true, "archive-list": true, "archive-points": true,
+	"archive-rebuild": true, "archive-repair": true, "archive-ack": true,
+	"escrow": true, "escrow-keygen": true, "escrow-decrypt": true, "usage": true,
+}
+
+// options are the values of every flag; one FlagSet defines them all, so
+// each flag name has one type whatever the command.
+type options struct {
+	subscription, unit, domain, mailbox, snapshot, folder, subset, path, database *string
+	all, noForget                                                                 *bool
+
+	archive, from, folderGUID, asAt, since, before, into, request, actor, alarm *string
+	plan, confirm, confirmAccount, identity, in, out                            *string
+	due, dryRun, noRemove, held, ignoreQuota, liveNameOK, otherAccountOK, write *bool
+}
+
+// newFlagSet defines every flag of every command on one FlagSet.
+func newFlagSet(cmd string, stderr io.Writer) (*flag.FlagSet, options) {
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	o := options{
+		subscription: fs.String("subscription", "", "subscription name (its main domain), or _server for the panel configuration"),
+		all:          fs.Bool("all", false, "every subscription in the inventory"),
+		unit:         fs.String("unit", "", "unit: mail, files, db or panel-config"),
+		domain:       fs.String("domain", "", "mail domain (restore), or a live archived domain (archive commands)"),
+		mailbox:      fs.String("mailbox", "", "mailbox local part"),
+		snapshot:     fs.String("snapshot", "latest", "snapshot id or latest (restore)"),
+		folder:       fs.String("folder", "", "IMAP folder to restore; default the whole mailbox"),
+		subset:       fs.String("read-data-subset", "", "check: also read this share of the data, e.g. 5%"),
+		path:         fs.String("path", "", "path relative to the webspace root (restore --unit files, ls)"),
+		database:     fs.String("database", "", "database name (restore --unit db)"),
+		noForget:     fs.Bool("no-forget", false, "backup --all: do not apply retention afterwards"),
+
+		archive:        fs.String("archive", "", "archive id"),
+		from:           fs.String("from", "", "archive mailbox number"),
+		folderGUID:     fs.String("folder-guid", "", "archived folder GUID"),
+		asAt:           fs.String("as-at", "", "archive run id"),
+		since:          fs.String("since", "", "unix seconds: messages from"),
+		before:         fs.String("before", "", "unix seconds: messages before"),
+		into:           fs.String("into", "", "target mailbox login local@domain"),
+		request:        fs.String("request", "", "restore id"),
+		actor:          fs.String("actor", "", "panel login of the person acting"),
+		alarm:          fs.String("alarm", "", "alarm id"),
+		plan:           fs.String("plan", "", "clean-up plan id"),
+		confirm:        fs.String("confirm", "", "the name being acted on, typed again"),
+		confirmAccount: fs.String("confirm-account", "", "the previous owner account's login"),
+		identity:       fs.String("identity", "", "age identity file"),
+		in:             fs.String("in", "", "input file"),
+		out:            fs.String("out", "", "output directory"),
+		due:            fs.Bool("due", false, "every archive (or purge) that is due"),
+		dryRun:         fs.Bool("dry-run", false, "show what would be done; change nothing"),
+		noRemove:       fs.Bool("no-remove", false, "archive: copy only, remove nothing"),
+		held:           fs.Bool("held", false, "archive-list: held and duplicate archives"),
+		ignoreQuota:    fs.Bool("ignore-quota", false, "archive-restore: restore past the target's quota"),
+		liveNameOK:     fs.Bool("live-name-ok", false, "archive-purge: a live domain has the archive's last name"),
+		otherAccountOK: fs.Bool("other-account-ok", false, "the target belongs to another account"),
+		write:          fs.Bool("write", false, "usage: also write /var/lib/relical/usage.json"),
+	}
+	return fs, o
+}
+
+// isBoolFlag says whether the flag name is a boolean on fs.
+func isBoolFlag(fs *flag.FlagSet, name string) bool {
+	f := fs.Lookup(name)
+	if f == nil {
+		return false
+	}
+	b, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return ok && b.IsBoolFlag()
+}
+
+// commandSpec is one command of `relical commands`: its flags and which
+// of them are booleans, both sorted.
+type commandSpec struct {
+	Flags []string `json:"flags"`
+	Bool  []string `json:"bool"`
+}
+
+// commandsDoc is what `relical commands` prints.
+type commandsDoc struct {
+	Commands map[string]commandSpec `json:"commands"`
+}
+
+// commandsTable builds the `relical commands` document from commandFlags
+// and the types of the flags on the FlagSet.
+func commandsTable() commandsDoc {
+	fs, _ := newFlagSet("commands", io.Discard)
+	doc := commandsDoc{Commands: map[string]commandSpec{}}
+	for name, flags := range commandFlags {
+		spec := commandSpec{Flags: append([]string{}, flags...), Bool: []string{}}
+		sort.Strings(spec.Flags)
+		for _, f := range spec.Flags {
+			if isBoolFlag(fs, f) {
+				spec.Bool = append(spec.Bool, f)
+			}
+		}
+		doc.Commands[name] = spec
+	}
+	return doc
 }
 
 // units are the snapshot units of the CLI contract; implemented says
@@ -134,19 +298,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return usageError(stderr, "unknown command "+cmd)
 	}
 
-	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	subName := fs.String("subscription", "", "subscription name (its main domain), or _server for the panel configuration")
-	all := fs.Bool("all", false, "every subscription in the inventory")
-	unit := fs.String("unit", "", "unit: mail, files, db or panel-config")
-	domain := fs.String("domain", "", "mail domain (restore)")
-	mailbox := fs.String("mailbox", "", "mailbox local part (restore)")
-	snapshot := fs.String("snapshot", "latest", "snapshot id or latest (restore)")
-	folder := fs.String("folder", "", "IMAP folder to restore; default the whole mailbox")
-	subset := fs.String("read-data-subset", "", "check: also read this share of the data, e.g. 5%")
-	path := fs.String("path", "", "path relative to the webspace root (restore --unit files, ls)")
-	database := fs.String("database", "", "database name (restore --unit db)")
-	noForget := fs.Bool("no-forget", false, "backup --all: do not apply retention afterwards")
+	fs, o := newFlagSet(cmd, stderr)
+	subName, all, unit, domain, mailbox := o.subscription, o.all, o.unit, o.domain, o.mailbox
+	snapshot, folder, subset, path, database, noForget := o.snapshot, o.folder, o.subset, o.path, o.database, o.noForget
 	if err := fs.Parse(cmdArgs); err != nil {
 		return 2
 	}
@@ -173,6 +327,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	switch cmd {
 	case "version":
 		return emit(stdout, map[string]string{"version": version}, nil)
+	case "commands":
+		return emit(stdout, commandsTable(), nil)
 	case "backup", "forget", "check":
 		if (*subName == "") == !*all {
 			return usageError(stderr, "give exactly one of --subscription or --all")
@@ -210,6 +366,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 			return usageError(stderr, fmt.Sprintf("restore --unit %s needs --subscription", *unit))
 		}
 	}
+	if notImplemented[cmd] {
+		return emit(stdout, nil, errors.New(errNotImplemented))
+	}
+	if noConfig[cmd] {
+		// Every command that needs no configuration has returned above.
+		return emit(stdout, nil, fmt.Errorf("%s has no handler in this build", cmd))
+	}
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
@@ -219,7 +382,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return emit(stdout, nil, fmt.Errorf("unit %s is not supported by this version of relical", *unit))
 	}
 	env := job.Env{Cfg: cfg, Locator: locator.Pattern(cfg.MailboxPattern), Now: time.Now, ExtraEnv: fakeEnvFromProcess()}
-	if logged[cmd] {
+	if isLogged(cmd, set) {
 		// The state directory holds the log, so it is prepared first.
 		if err := env.Prepare(); err != nil {
 			return emit(stdout, nil, err)
@@ -245,7 +408,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	if cmd == "report" {
 		return report(ctx, env, stdout)
 	}
-	if cmd != "status" {
+	if !noInventory[cmd] {
 		if env.Inv, err = inventory.Load(ctx, cfg); err != nil {
 			return emit(stdout, nil, err)
 		}
@@ -424,7 +587,17 @@ const exitInterrupted = 4
 var checkLockWait = 2 * time.Hour
 
 // logged are the commands whose runs are written to the run log.
-var logged = map[string]bool{"backup": true, "forget": true, "check": true, "adopt": true, "restore": true}
+var logged = map[string]bool{
+	"backup": true, "forget": true, "check": true, "adopt": true, "restore": true,
+	"archive": true, "archive-restore": true, "archive-cleanup": true, "archive-rebuild": true,
+	"archive-repair": true, "archive-ack": true, "archive-adopt": true, "archive-purge": true, "escrow": true,
+}
+
+// isLogged says whether a run of cmd with the flags set is written to the
+// run log: usage only when it writes usage.json.
+func isLogged(cmd string, set map[string]bool) bool {
+	return logged[cmd] || cmd == "usage" && set["write"]
+}
 
 // logOutput writes what a command prints to its run log: one line per
 // result, or the error.
