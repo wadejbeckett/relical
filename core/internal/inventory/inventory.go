@@ -421,11 +421,14 @@ func validateSubscription(cfg *config.Config, s *Subscription, requireID bool) [
 			add("renamed_from", errors.New("is the subscription's own name"))
 		}
 	}
-	// A mail-only subscription needs no system user or webspace: mail
-	// restores run as the mailbox owner. files and db restores write into
-	// home as the system user, so they need all of them.
-	webspace := s.Has("files") || s.Has("db")
-	why := " (required when features include files or db)"
+	// files backs up home, so it needs the system user and home. mail and
+	// db need neither to back up (a dump is streamed into restic with the
+	// administrator's credentials), so a subscription without web hosting
+	// that still has databases is backed up for them; a mail restore runs
+	// as the mailbox owner, and a db restore, which writes into home as
+	// the system user, refuses when there is none.
+	webspace := s.Has("files")
+	why := " (required when features include files)"
 	switch {
 	case s.SysUser == "" && webspace:
 		add("sys_user", errors.New("is empty"+why))

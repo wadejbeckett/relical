@@ -243,8 +243,15 @@ final class PleskSourceTest extends TestCase
         ];
     }
 
-    /** @return array<string, mixed> a subscription without web hosting, backed up for mail only */
-    private static function mailOnly(string $id, string $name, array $mailDomains): array
+    /**
+     * A subscription without web hosting: backed up for mail and, when
+     * Plesk still lists databases for it, for those.
+     *
+     * @param list<string>                             $mailDomains
+     * @param list<array{type: string, name: string}> $databases
+     * @return array<string, mixed>
+     */
+    private static function mailOnly(string $id, string $name, array $mailDomains, array $databases = []): array
     {
         return [
             'id' => $id,
@@ -254,11 +261,11 @@ final class PleskSourceTest extends TestCase
             'uid' => 0,
             'gid' => 0,
             'home' => '',
-            'features' => ['mail'],
+            'features' => $databases === [] ? ['mail'] : ['mail', 'db'],
             'mail_domains' => $mailDomains,
             'files' => [],
             'file_excludes' => Inventory::DEFAULT_FILE_EXCLUDES,
-            'databases' => [],
+            'databases' => $databases,
             'destination' => '',
             'retention' => null,
         ];
@@ -298,7 +305,7 @@ final class PleskSourceTest extends TestCase
         return ['scope all' => ['all'], 'scope plan-items' => ['plan-items']];
     }
 
-    public function testWithScopeAllAWebspaceWithoutHostingIsBackedUpForMailOnly(): void
+    public function testWithScopeAllAWebspaceWithoutHostingIsBackedUpForMailAndItsDatabases(): void
     {
         $source = self::server(self::mixedServer());
 
@@ -307,11 +314,10 @@ final class PleskSourceTest extends TestCase
 
         self::assertSame(self::hosted(), $subscriptions['example.test']);
         self::assertSame(self::mailOnly('2', 'mailonly.example.test', ['mailonly.example.test', 'other-mail.example.test']), $subscriptions['mailonly.example.test']);
-        self::assertSame(self::mailOnly('3', 'mailweb.example.test', ['mailweb.example.test']), $subscriptions['mailweb.example.test']);
+        // The database Plesk still lists without hosting is backed up.
+        self::assertSame(self::mailOnly('3', 'mailweb.example.test', ['mailweb.example.test'], [['type' => 'mysql', 'name' => 'mailweb_old']]), $subscriptions['mailweb.example.test']);
         self::assertSame(self::mailOnly('4', 'webonly.example.test', ['webonly.example.test']), $subscriptions['webonly.example.test']);
-        self::assertSame([
-            ['name' => 'mailweb.example.test', 'reason' => 'website files and databases: the subscription has no system user (no web hosting)'],
-        ], $inventory['skipped']);
+        self::assertSame([], $inventory['skipped']);
     }
 
     public function testWithScopePlanItemsAWebspaceWithoutHostingFollowsItsPlanItems(): void
@@ -325,10 +331,10 @@ final class PleskSourceTest extends TestCase
         self::assertSame(self::hosted(), $subscriptions['example.test']);
         // A mail item gives mail.
         self::assertSame(self::mailOnly('2', 'mailonly.example.test', ['mailonly.example.test', 'other-mail.example.test']), $subscriptions['mailonly.example.test']);
-        // A web item on a subscription without hosting gives no files or db.
-        self::assertSame(self::mailOnly('3', 'mailweb.example.test', ['mailweb.example.test']), $subscriptions['mailweb.example.test']);
+        // A web item on a subscription without hosting gives no files, but
+        // its databases.
+        self::assertSame(self::mailOnly('3', 'mailweb.example.test', ['mailweb.example.test'], [['type' => 'mysql', 'name' => 'mailweb_old']]), $subscriptions['mailweb.example.test']);
         self::assertSame([
-            ['name' => 'mailweb.example.test', 'reason' => 'website files and databases: the subscription has no system user (no web hosting)'],
             ['name' => 'webonly.example.test', 'reason' => 'nothing to back up: the subscription has no system user (no web hosting)'],
         ], $inventory['skipped']);
     }

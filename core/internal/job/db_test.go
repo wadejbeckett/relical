@@ -45,6 +45,18 @@ func TestDumpStreamsThroughStdin(t *testing.T) {
 	}
 }
 
+// A subscription without web hosting (no system user or home) still has
+// its databases backed up: a dump needs neither.
+func TestDumpNeedsNoWebspace(t *testing.T) {
+	e, _, _ := setup(t, "local")
+	sub := dbSub(t, e, "example_wp")
+	sub.SysUser, sub.UID, sub.GID, sub.Home, sub.Files = "", 0, 0, "", nil
+	rs := e.BackupDatabases(context.Background(), sub)
+	if len(rs) != 1 || !rs[0].OK || rs[0].Database != "example_wp" || rs[0].Snapshot == "" {
+		t.Fatalf("%+v", rs)
+	}
+}
+
 // The fake restic's disk check must notice a dump file, or
 // TestDumpStreamsThroughStdin proves nothing.
 func TestDumpOnDiskWouldBeNoticed(t *testing.T) {
