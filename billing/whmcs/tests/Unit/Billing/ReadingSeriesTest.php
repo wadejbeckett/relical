@@ -118,6 +118,26 @@ final class ReadingSeriesTest extends TestCase
         self::assertSame(4, $series->peakBlocks('2026-03-03', '2026-04-02', self::BLOCK, 1));
     }
 
+    public function testAMeasurementReplacesAHigherCarriedFigureOfTheSameDay(): void
+    {
+        // The cron read failed and carried 305 GB onto 24 February; the read
+        // before invoicing then measured 296 GB on the same day.
+        $last = $this->read('2027-02-20 03:40', 305 * self::GB);
+        $carried = Reading::carried($last, '2027-02-24', $this->at('2027-02-24 00:05'));
+        $measured = $this->read('2027-02-24 00:08', 296 * self::GB);
+
+        foreach ([[$last, $carried, $measured], [$last, $measured, $carried]] as $order) {
+            $series = ReadingSeries::of($order);
+            self::assertSame(Reading::SOURCE_READ, $series->onDay('2027-02-24')?->source());
+            self::assertSame(3, $series->blocksOn('2027-02-24', self::BLOCK, 1));
+        }
+
+        // Among carried rows of one day the higher figure is still kept.
+        $low = Reading::carried($this->read('2027-02-19 03:40', 150 * self::GB), '2027-02-24', $this->at('2027-02-24 00:06'));
+        self::assertSame(305 * self::GB, ReadingSeries::of([$low, $carried])->onDay('2027-02-24')?->billedBytes());
+        self::assertSame(305 * self::GB, ReadingSeries::of([$carried, $low])->onDay('2027-02-24')?->billedBytes());
+    }
+
     public function testACarriedRowKeepsTheMeasuredTimeOfTheFigureItCarries(): void
     {
         $last = $this->read('2026-03-08 04:00', 296 * self::GB);

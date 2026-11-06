@@ -384,6 +384,59 @@ final class ChargePlannerTest extends TestCase
         );
     }
 
+    public function testASlotWhoseBindingCameOnItsLastDayIsChargedByTheFirstRealReading(): void
+    {
+        // Span from 1 August; the recovery is paid and the binding made on
+        // 30 September at 10:00, the slot's last day; the first pass measures
+        // 150 GB on 6 October. 29 days of slot 01/09 ran before any reading,
+        // so it is charged by that measurement, like slot 01/08, and paying
+        // a few days sooner never bills less.
+        foreach (['2027-09-30 10:00', '2027-10-05 10:00'] as $binding) {
+            $l = $this->ledger();
+            $l->assume(Blocks::OWNER_PROVIDER, $binding);
+            $l->read('2027-10-06 03:40', 150 * self::GB);
+
+            $plan = $l->planner($this->grid('2027-11-01', '2027-08-01'))->topUp($l->at('2027-10-25 00:10'));
+            self::assertSame(
+                ['topup 2027-08-01' => 2000, 'topup 2027-09-01' => 2000, 'topup 2027-10-01' => 2000],
+                self::lines($plan),
+                $binding,
+            );
+        }
+
+        // Before the measurement only the assumed block is charged, and the
+        // measurement then tops the slot up to its figure.
+        $l = $this->ledger();
+        $l->assume(Blocks::OWNER_PROVIDER, '2027-09-30 10:00');
+        $grid = $this->grid('2027-11-01', '2027-08-01');
+        $early = $l->planner($grid)->topUp($l->at('2027-10-05 12:00'));
+        self::assertSame(['topup 2027-09-01' => 1000, 'topup 2027-10-01' => 1000], self::lines($early));
+        $l->apply($early, 'A');
+        $l->read('2027-10-06 03:40', 150 * self::GB);
+        self::assertSame(
+            ['topup 2027-08-01' => 2000, 'topup 2027-09-01' => 1000, 'topup 2027-10-01' => 1000],
+            self::lines($l->planner($grid)->topUp($l->at('2027-10-25 00:10'))),
+        );
+    }
+
+    public function testACarriedFigureNeverOutranksTheSameDaysMeasurement(): void
+    {
+        // 305 GB measured on 20 February; the cron read on 24 February fails
+        // and carries it; the read before invoicing measures 296 GB that day.
+        $l = $this->ledger();
+        $l->read('2027-02-20 03:40', 305 * self::GB);
+        $l->carry('2027-02-24', '2027-02-24');
+        $l->read('2027-02-24 00:08', 296 * self::GB);
+
+        $advance = $l->planner($this->grid('2027-03-03', '2027-03-03'))
+            ->forInvoiceLine('2027-03-03', '2027-04-02', $l->at('2027-02-24 00:10'));
+        self::assertSame(['advance 2027-03-03' => 3000], self::lines($advance));
+
+        // The same on a slot's first day.
+        $first = $l->planner($this->grid('2027-03-24', '2027-02-24'))->topUp($l->at('2027-02-24 00:10'));
+        self::assertSame(['topup 2027-02-24' => 3000], self::lines($first));
+    }
+
     public function testASlotBeforeTheFirstReadingOnTheClientsOwnStorageBillsNothing(): void
     {
         $l = $this->ledger();

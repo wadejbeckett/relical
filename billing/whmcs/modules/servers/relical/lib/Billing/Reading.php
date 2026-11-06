@@ -151,9 +151,11 @@ final class Reading
 
     /**
      * Whether this reading is kept over another of the same day: a measured
-     * or carried figure replaces an assumption; otherwise the provider's
-     * storage outranks the client's (it bills at least the floor), and then
-     * the larger size wins.
+     * or carried figure replaces an assumption, and a measured figure
+     * replaces a carried one whatever their sizes (a figure is carried only
+     * onto a day with no new reading); otherwise the provider's storage
+     * outranks the client's (it bills at least the floor), and then the
+     * larger size wins.
      */
     public function outranks(self $other): bool
     {
@@ -161,6 +163,11 @@ final class Reading
         $otherAssumed = $other->source === self::SOURCE_ASSUMED;
         if ($assumed !== $otherAssumed) {
             return $otherAssumed;
+        }
+        $read = $this->source === self::SOURCE_READ;
+        $otherRead = $other->source === self::SOURCE_READ;
+        if ($read !== $otherRead) {
+            return $read;
         }
         if ($this->owner !== $other->owner) {
             return $this->owner === Blocks::OWNER_PROVIDER;

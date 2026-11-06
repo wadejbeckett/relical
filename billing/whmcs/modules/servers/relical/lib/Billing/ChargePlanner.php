@@ -32,7 +32,7 @@ namespace WHMCS\Module\Server\Relical\Billing;
  *   span for every slot that started before the end day (the archive
  *   occupied the storage until the end), peak − charged. A slot past the
  *   span that starts on the end day is not charged.
- * - A slot that ended before the first reading takes the first measured
+ * - A slot that ended before the first measured figure takes at least that
  *   figure's blocks as its peak (D3.1).
  *
  * Only positive deltas become charges: usage that falls is never refunded
@@ -132,9 +132,11 @@ final class ChargePlanner
 
     /**
      * The highest billable blocks of a slot so far; 0 before it starts. A
-     * slot that ended before the first reading (the addon waited for its
-     * binding) takes the first measured figure's blocks at its own terms,
-     * once there is one (D3.1).
+     * slot that ended before the day of the first measured figure (the
+     * addon waited for its binding, or for its first measurement) takes at
+     * least that figure's blocks at its own terms, once there is one
+     * (D3.1): an assumption on the slot's last day does not stand for the
+     * days that ran before it.
      */
     public function peakBlocks(Slot $slot, \DateTimeImmutable $now): int
     {
@@ -142,19 +144,18 @@ final class ChargePlanner
         if (strcmp($slot->start(), $last) > 0) {
             return 0;
         }
-        $firstDay = $this->readings->firstDay();
-        if ($firstDay !== null && strcmp($slot->end(), $firstDay) < 0) {
-            $measured = $this->readings->firstMeasured($last);
-
-            return $measured === null ? 0 : $measured->billableBlocks($slot->blockBytes(), $slot->floorBlocks());
-        }
-
-        return $this->readings->peakBlocks(
+        $peak = $this->readings->peakBlocks(
             $slot->start(),
             Day::earlier($slot->end(), $last),
             $slot->blockBytes(),
             $slot->floorBlocks(),
         );
+        $measured = $this->readings->firstMeasured($last);
+        if ($measured !== null && strcmp($slot->end(), $measured->day()) < 0) {
+            $peak = max($peak, $measured->billableBlocks($slot->blockBytes(), $slot->floorBlocks()));
+        }
+
+        return $peak;
     }
 
     /**

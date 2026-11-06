@@ -9,14 +9,15 @@ namespace WHMCS\Module\Server\Relical\Billing;
 /**
  * One addon's readings, one per local day (plan D3.1).
  *
- * - The day's figure is the highest of that day (Reading::outranks).
+ * - The day's figure is the highest measured figure of that day, else the
+ *   highest carried one, else the assumption (Reading::outranks).
  * - The figure of a day without a reading is the last one before it
  *   (carried forward): a failed or missing read never bills zero.
  * - A reading counts from its own day on, never for earlier days: a later
  *   figure is not backfilled over a gap.
  * - Before the first reading there is nothing to bill on a day; the planner
- *   charges a slot that ended before it by the first measured figure
- *   (firstMeasured(), plan D3.1).
+ *   charges a slot that ended before the first measured figure by at least
+ *   that figure (firstMeasured(), plan D3.1).
  *
  * Immutable: with() returns a new series.
  */
