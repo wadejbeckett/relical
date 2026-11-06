@@ -539,6 +539,28 @@ settings page (design 4.6, level 1).
       **Result (2026-11-06):** Confirmed on `2f3c7a6` (phase3 merged in);
       `run.sh` exited 0 with `PASS` after all its steps (38 ok lines).
 
+## 0.3.0: the key escrow on the settings page (task E12, 6 November 2026)
+
+Step 7 of `run.sh` also checks the key escrow part of the email
+archiving section, after "Run everything now".
+
+- [x] Without an escrow recipient the page says "Key escrow is not
+      configured" and offers no "Upload now".
+      **Result (2026-11-06):** Confirmed on the package built from `8a88e56`.
+- [x] The contract's test identity (`AGE-SECRET-KEY-1...`) pasted into the
+      recipients comes back as a field error on `escrow_recipients`
+      ("This is a secret key ..."); the answer does not repeat it, and it
+      is in neither `panel-settings.json` nor `config.json`.
+      **Result (2026-11-06):** Confirmed on `8a88e56`.
+- [x] With the public key saved, the page counts one recipient, shows no
+      verified upload yet and offers "Upload now"; its POST runs
+      `escrow-run.php`, which starts `relical-escrow.service` (the journal
+      shows the unit); the core records `_server`/`escrow`, and the page
+      then shows the last verified upload with its bundle name
+      (`escrow.json`) and the last run. The recipients are emptied again.
+      **Result (2026-11-06):** Confirmed on `8a88e56`; `run.sh` exited 0
+      with `PASS` (39 ok lines).
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
