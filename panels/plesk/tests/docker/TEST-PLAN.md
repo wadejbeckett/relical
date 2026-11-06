@@ -302,9 +302,16 @@ has not yet seen. Each line is open until the next `run.sh` run.
       (confirm Plesk passes none to pre-uninstall: `plesk bin extension -u`
       in step 9, step 10 since 0.2.1).
 
-## 0.2.1: a subscription without web hosting (6 November 2026)
+## 0.2.1 (6 November 2026)
 
-On a production Plesk server (Plesk Obsidian) the first
+Two faults found on a production Plesk server, each fixed on its own
+branch (`fix/no-hosting-inventory`, `fix/utf8-restore`) and released
+together from `release/0.2.1`, where the second fix's commits sit on top
+of the first fix's final head.
+
+### A subscription without web hosting
+
+On a production Plesk server the first
 `relical inventory` of 0.2.0 failed with "Site without PhysicalHosting
 cannot be Webspace": `pm_Domain::getHomePath()` throws that for every
 webspace whose hosting type is "none" or forwarding (common on a server
@@ -338,11 +345,12 @@ seen here.
       error from the extension in panel.log.
       **Result (2026-11-06):** Confirmed on Plesk Obsidian 18.0.81.4: the image throws the same `PleskFatalException` "Site without PhysicalHosting cannot be Webspace" from `getHomePath()` and `getSysUserLogin()` once hosting is off, while `getId()`, `getName()`, `hasHosting()`, `getProperty('webspace_id')` (0) and `pm_Domain::getByDomainId()` answer. Switching hosting off removes `/var/www/vhosts/example.test` and the system user and keeps the mailbox, its messages and the database `example_wp`. Every check of step 9 passed. Found on the way: once hosting is off, `plesk bin subscription --sync-subscription` fails ("It is impossible to change hosting type when editing a plan", Physical hosting requested, None allowed), so the plan items for the plan-items check are added and synced before hosting is switched off; the subscription keeps them.
 
-## Docker Plesk run, 6 November 2026 (0.2.1)
+#### Run of this fix alone
 
 `run.sh` passed end to end on branch `fix/no-hosting-inventory` at
 `963de55` ("run.sh step 9: plan items go on before web hosting is
-switched off"), against `plesk/plesk:latest` (Plesk Obsidian 18.0.81.4).
+switched off"; an earlier commit of the branch, which was rewritten after
+review, so it is on no branch now), against `plesk/plesk:latest` (Plesk Obsidian 18.0.81.4).
 Commands, in order:
 
     make plesk-ext
@@ -353,7 +361,7 @@ before, the new step 9 (a subscription without web hosting) and step 10
 (install edge cases, step 9 until 0.2.1). The first attempt stopped in
 step 9 at the plan sync described above; nothing before step 9 failed.
 
-The same branch passed the other suites:
+The same commit passed the other suites:
 
 - `gofmt`: 0 files to format
 - `make test` (`go vet` and `go test`): 218 top-level tests pass, 0 fail
@@ -363,7 +371,7 @@ The same branch passed the other suites:
 - `php -l`: 98 of 98 files OK
 - `bash -n`: 5 of 5 scripts OK
 
-## 0.2.1: mail folders and paths that are not ASCII (6 November 2026)
+### Mail folders and paths that are not ASCII
 
 Found on a production Plesk server (Dovecot 2.4, `mailbox_list_utf8 =
 yes`): a whole-mailbox restore left out every folder whose name is not
@@ -410,7 +418,53 @@ INBOX with one message, so it was never seen here.
       and no restore record is written.
       **Result (2026-11-06):** Confirmed: the POST answered with the index URL, the index said "The restore could not be started: the server refused the request. Nothing was restored.", and the restore store held as many records as before.
 
-`run.sh` passed end to end with these checks (all ten steps, `PASS`), first on the package built from `edc32cb` and again, with the two checks above, on the package built from `820ea74`.
+#### Runs of this fix alone
+
+`run.sh` passed end to end with these checks (all ten steps, `PASS`) on
+branch `fix/utf8-restore`, before it was put on the first fix's final
+head: first on the package built from `edc32cb` and again, with the two
+checks above, on the package built from `820ea74`. That branch had been
+cut from `963de55`, so neither run had the first fix's review changes.
+
+### Docker Plesk run of both fixes (final)
+
+`run.sh` passed end to end on branch `release/0.2.1` at `35c8bd9`
+("run.sh step 9: the earlier files snapshot is the newest one, which
+retention keeps"), the first run with both fixes and the first at the
+first fix's final code, against `plesk/plesk:latest` (Plesk Obsidian
+18.0.81.4, Dovecot 2.4.5). Commands, in order:
+
+    make plesk-ext
+    panels/plesk/tests/docker/run.sh
+
+It exited 0 and printed `PASS` (67 lines of output) after all ten steps:
+every check of both fixes above passed, step 9 at the first fix's final
+code (mail and `example_wp` backed up without web hosting, the earlier
+files snapshot listed from its own path, files and database restores
+refused with "nowhere to restore to").
+
+- [x] Found on the way: the first attempt stopped in step 9 with
+      "the earlier files snapshot cannot be listed without web hosting:
+      snapshot ... not found". Step 9 listed `FILES2`, step 6's second
+      files snapshot; with both fixes step 6 takes one more files snapshot
+      after it (for `httpdocs/Bücher`) and step 7's "Run everything now"
+      another, and retention, which keeps one snapshot a day per tag set,
+      had forgotten `FILES2`. The fault was in the test, not in the
+      extension or the core: step 9 now asks the core
+      (`relical snapshots --subscription example.test --unit files`) for
+      the newest files snapshot and lists, and opens the screens with,
+      that one.
+      **Result (2026-11-06):** Confirmed: with that change step 9 listed the newest files snapshot from `/var/www/vhosts/example.test` with `httpdocs`, and the whole run passed. Nothing before step 9 failed in either attempt.
+
+The same head passed the other suites:
+
+- `gofmt -l core`: 0 files to format
+- `make test` (`go vet` and `go test`): 240 top-level tests pass, 0 fail
+- `make integration` (and `go vet -tags integration`): 254 top-level tests pass, 0 fail, 0 skipped
+- `make e2e` (`--network host`): E2E PASS
+- PHPUnit (`vendor/bin/phpunit`): OK (783 tests, 2005 assertions)
+- `php -l`: 100 of 100 files OK
+- `bash -n`: 5 of 5 scripts OK; `sh -n sbin/relical-root`: OK
 
 ## Docker Plesk run, 29 October 2026 (final)
 
