@@ -83,9 +83,18 @@ case "$1" in
       chmod 640 "$t$i/index.html"
       exit "${FAKE_RESTORE_EXIT:-0}"
     fi
+    # FAKE_RESTORE_TREE: a Maildir to restore instead of the default one
+    # (INBOX and Sent, one message each).
+    if [ -n "$FAKE_RESTORE_TREE" ]; then
+      mkdir -p "$t$i" && cp -a "$FAKE_RESTORE_TREE/." "$t$i/"
+      exit "${FAKE_RESTORE_EXIT:-0}"
+    fi
     mkdir -p "$t$i/cur" "$t$i/.Sent/cur"
-    # FAKE_RESTORE_FOLDER: one more folder in the restored Maildir.
-    [ -n "$FAKE_RESTORE_FOLDER" ] && mkdir -p "$t$i/.$FAKE_RESTORE_FOLDER/cur"
+    # FAKE_RESTORE_FOLDER: one more folder in the restored Maildir, with one message.
+    if [ -n "$FAKE_RESTORE_FOLDER" ]; then
+      mkdir -p "$t$i/.$FAKE_RESTORE_FOLDER/cur"
+      printf 'Subject: folder\n\nx\n' > "$t$i/.$FAKE_RESTORE_FOLDER/cur/3.host:2,S"
+    fi
     printf 'Subject: one\n\nx\n' > "$t$i/cur/1.host:2,S"
     printf 'Subject: sent\n\nx\n' > "$t$i/.Sent/cur/2.host:2,S"
     exit "${FAKE_RESTORE_EXIT:-0}" ;;
@@ -126,26 +135,75 @@ esac
 printf -- '-- fake dump of %s (%s)\nCREATE TABLE t (id int);\nINSERT INTO t VALUES (1);\n' "$db" "$FAKE_TOKEN"
 `
 
+// fakeDoveadm stands in for doveadm. "config" prints FAKE_CONFIG_UTF8 (an
+// empty line by default, as Dovecot 2.3 answers for mailbox_list_utf8),
+// or fails with FAKE_CONFIG_EXIT. "import" counts what it would bring in
+// from the staged Maildir as Dovecot does (one message per base name in a
+// folder, the part before ":"; files starting with "." are not messages)
+// and writes "<folder>\t<count>" lines to $FAKE_LOG.imported; with
+// FAKE_DOVECOT24 it leaves out folders whose directory name is not ASCII
+// unless -p mailbox_list_utf8=yes is given, and FAKE_IMPORT_DROP names one
+// folder it leaves out. FAKE_NO_P refuses -p as Dovecot 2.3 does. "-f tab
+// mailbox status" prints those counts under the target, as Dovecot prints
+// them (a header line, then "<name>\t<messages>"), or FAKE_STATUS_OUT.
 const fakeDoveadm = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$*" in
+  "config"*)
+    if [ -n "$FAKE_CONFIG_EXIT" ]; then echo "doveconf: Fatal: Error in configuration file" >&2; exit "$FAKE_CONFIG_EXIT"; fi
+    printf '%s\n' "${FAKE_CONFIG_UTF8:-}"
+    exit 0 ;;
   "mailbox list"*) cat "$FAKE_LIST" 2>/dev/null; exit 0 ;;
-  "import"*) for a in "$@"; do case "$a" in maildir:*) p="${a#maildir:}"; p="${p%%:*}"; ls -R "$p" >> "$FAKE_LOG";; esac; done
-             if [ -n "$FAKE_IMPORT_SLEEP" ]; then
-               trap 'kill $! 2>/dev/null; echo "import got SIGTERM" >> "$FAKE_LOG"; exit 130' TERM
-               sleep "$FAKE_IMPORT_SLEEP" >/dev/null 2>&1 &
-               wait
-             fi
-             [ -n "$FAKE_IMPORT_STDERR_ERROR" ] && echo "doveadm(alice@example.test)<1><x>: Error: opendir($p) failed: Permission denied" >&2
-             [ -n "$FAKE_IMPORT_STDERR_OTHER" ] && echo "doveadm(alice@example.test)<1><x>: Error: Mailbox INBOX: Deleting corrupted cache: File too small" >&2
-             exit "${FAKE_IMPORT_EXIT:-0}" ;;
+  "import"*)
+    shift
+    utf8=
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+      case "$1" in
+        -p) [ -n "$FAKE_NO_P" ] && { echo "import: invalid option -- 'p'" >&2; exit 64; }
+            [ "$2" = mailbox_list_utf8=yes ] && utf8=1; shift ;;
+        -u) shift ;;
+      esac
+      shift
+    done
+    shift
+    p="${1#maildir:}"; p="${p%%:*}"; target="$2"; shift 2
+    ls -R "$p" >> "$FAKE_LOG"
+    : > "$FAKE_LOG.imported"
+    if [ -n "$FAKE_IMPORT_SLEEP" ]; then
+      trap 'kill $! 2>/dev/null; echo "import got SIGTERM" >> "$FAKE_LOG"; exit 130' TERM
+      sleep "$FAKE_IMPORT_SLEEP" >/dev/null 2>&1 &
+      wait
+    fi
+    [ -n "$FAKE_IMPORT_STDERR_ERROR" ] && echo "doveadm(alice@example.test)<1><x>: Error: opendir($p) failed: Permission denied" >&2
+    [ -n "$FAKE_IMPORT_STDERR_OTHER" ] && echo "doveadm(alice@example.test)<1><x>: Error: Mailbox INBOX: Deleting corrupted cache: File too small" >&2
+    count() { for f in "$1"/cur/* "$1"/new/*; do [ -f "$f" ] || continue; b="${f##*/}"; case "$b" in .*) continue ;; esac; echo "${b%%:*}"; done | sort -u | wc -l | tr -d ' '; }
+    one() { # one NAME DIR: import one folder
+      [ "$1" = "$FAKE_IMPORT_DROP" ] && return
+      if [ -n "$FAKE_DOVECOT24" ] && [ -z "$utf8" ] && printf '%s' "$1" | LC_ALL=C grep -q '[^ -~]'; then return; fi
+      n=$(count "$2"); [ "$n" -gt 0 ] && printf '%s\t%s\n' "$1" "$n" >> "$FAKE_LOG.imported"
+    }
+    if [ "$1" = mailbox ]; then
+      if [ "$2" = INBOX ]; then one INBOX "$p"; elif [ -d "$p/.$2" ]; then one "$2" "$p/.$2"; fi
+    else
+      one INBOX "$p"
+      for d in "$p"/.*; do
+        n="${d##*/}"; [ "$n" = . ] || [ "$n" = .. ] || [ ! -d "$d" ] && continue
+        one "${n#.}" "$d"
+      done
+    fi
+    exit "${FAKE_IMPORT_EXIT:-0}" ;;
   "mailbox delete"*) [ -n "$FAKE_DELETE_EXIT" ] && echo "doveadm(alice@example.test): Error: Can't delete mailbox: Mailbox doesn't exist" >&2
                      exit "${FAKE_DELETE_EXIT:-0}" ;;
-  "-f flow mailbox status"*)
-    # Real Dovecot 2.3 prints the mailbox name, then key=value pairs (no mailbox= key).
+  "-f tab mailbox status"*)
     [ -n "$FAKE_STATUS_EMPTY" ] && exit 0
-    for a in "$@"; do t="${a%\*}"; done
-    echo "$t.INBOX messages=1"; echo "$t.Sent messages=1"
+    if [ -n "$FAKE_STATUS_OUT" ]; then cat "$FAKE_STATUS_OUT"; exit 0; fi
+    while [ $# -gt 0 ] && [ "$1" != messages ]; do shift; done
+    t="$2"
+    printf 'mailbox\tmessages\n'
+    if [ -s "$FAKE_LOG.imported" ]; then
+      printf '%s\t0\n' "$t"
+      while IFS= read -r l; do printf '%s.%s\n' "$t" "$l"; done < "$FAKE_LOG.imported"
+    fi
     [ -n "$FAKE_STATUS_LONG" ] && head -c 70000 /dev/zero | tr '\0' x && echo
     exit 0 ;;
 esac

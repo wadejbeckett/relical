@@ -199,6 +199,10 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 		// Fail closed: an unread line could name the target folder.
 		return res, fmt.Errorf("reading doveadm mailbox list for %s: %w", box.Login, err)
 	}
+	utf8, err := utf8FolderNames(ctx, env)
+	if err != nil {
+		return res, err
+	}
 
 	// The mailbox is written twice: restored into staging under
 	// <state_dir>/restore, then imported by doveadm next to the live mail.
@@ -223,24 +227,54 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 	} else if err != nil {
 		return res, err
 	}
+	// Before the stage is handed to the mail user, while only root can
+	// change it: one file per message, and the count of each folder.
+	sep := separator(env.Cfg.MailFolderPrefix)
+	staged, err := prepareStage(filepath.Join(stage, box.Path), utf8, sep)
+	if err != nil {
+		return res, err
+	}
 	// doveadm drops to the mail user, which must be able to read the staging copy.
 	if err := chownStage(stage, box.UID, box.GID); err != nil {
 		return res, err
 	}
 	var folder string
+	var expect []stagedFolder
 	if req.Folder != "" {
 		folder = sourceFolder(req.Folder, env.Cfg.MailFolderPrefix)
-		if !stagedFolderExists(stage, box.Path, folder, env.Cfg.MailFolderPrefix) {
+		f, ok := selectFolder(staged, folder, env.Cfg.MailFolderPrefix)
+		if !ok || !stagedFolderExists(stage, box.Path, folder, env.Cfg.MailFolderPrefix) {
 			return res, fmt.Errorf("folder %q is not in snapshot %s of %s", req.Folder, snap.Short(), box.Login)
+		}
+		if f.Messages == 0 {
+			return res, fmt.Errorf("folder %q in snapshot %s of %s holds no messages; nothing to restore", req.Folder, snap.Short(), box.Login)
+		}
+		expect = []stagedFolder{f}
+	} else {
+		for _, f := range staged {
+			if f.Messages > 0 {
+				expect = append(expect, f)
+			}
+		}
+		if len(expect) == 0 {
+			return res, fmt.Errorf("mailbox %s in snapshot %s holds no messages; nothing to restore", box.Login, snap.Short())
 		}
 	}
 	// A plain mail_driver:mail_path location: Dovecot 2.4 (Plesk 18.0.81)
 	// refuses parameters such as :INDEX=MEMORY in it. Dovecot then keeps
 	// its index files in the staging copy, which is deleted afterwards.
 	src := "maildir:" + filepath.Join(stage, box.Path)
+	args := []string{"import", "-s", "-u", box.Login}
+	if utf8 {
+		// Dovecot 2.4 reads the stage's folder directories as modified
+		// UTF-7 unless told otherwise, and then leaves every folder whose
+		// UTF-8 name is not ASCII out of the import, exiting 0. -p applies
+		// to the source only; Dovecot 2.3 has no -p (and no such setting).
+		args = append(args, "-p", "mailbox_list_utf8=yes")
+	}
 	// "--" ends doveadm's options: the folder is the customer's, and one
 	// starting with - must be read as a name, never as an option.
-	args := []string{"import", "-s", "-u", box.Login, "--", src, target}
+	args = append(args, "--", src, target)
 	if req.Folder == "" {
 		args = append(args, "all")
 	} else {
@@ -255,6 +289,11 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 			err = fmt.Errorf("doveadm import reported errors reading the restored copy despite exit 0: %s", strings.Join(lines, "; "))
 		}
 	}
+	if err == nil {
+		// Exit 0 does not mean everything arrived (a folder Dovecot did not
+		// recognise, a duplicate it renamed): count what did, folder by folder.
+		res.Messages, err = verifyImport(ctx, env, box.Login, target, sep, expect, snap.Short())
+	}
 	if err != nil {
 		// The target did not exist before this run, so whatever is there now is ours to remove.
 		// The import may have failed because ctx was cancelled, so clean up on a fresh, bounded context.
@@ -265,35 +304,236 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 		if errors.As(derr, &ee) && ee.ExitCode() == exitMailboxMissing {
 			derr = nil // the import failed before creating the folder: already clean
 		}
+		var short shortfall
+		if errors.As(err, &short) {
+			if derr != nil {
+				return res, fmt.Errorf("%v; removing the incomplete folder %q also failed: %v", err, target, derr)
+			}
+			return res, fmt.Errorf("%v; the incomplete folder %q was removed, so nothing was restored", err, target)
+		}
 		if derr != nil {
 			return res, fmt.Errorf("%v; removing the partial folder %s also failed: %v", err, target, derr)
 		}
 		return res, err
 	}
-	status, err := doveadm(ctx, env, "-f", "flow", "mailbox", "status", "-u", box.Login, "--", "messages", target+"*")
+	return res, nil
+}
+
+// utf8FolderNames asks Dovecot whether it stores folder names in UTF-8
+// (mailbox_list_utf8 = yes, as Plesk's Dovecot 2.4 does), which the
+// staged copy, taken from those directories, then needs too. Both 2.3
+// and 2.4 exit 0 for a setting they do not know, with an empty line, so
+// only the answer "yes" counts. `doveadm config` is doveconf, so no second
+// binary is configured. When Dovecot cannot be asked, the restore stops:
+// a wrong guess loses folders or restores them under other names.
+func utf8FolderNames(ctx context.Context, env job.Env) (bool, error) {
+	out, err := doveadm(ctx, env, "config", "-h", "mailbox_list_utf8")
 	if err != nil {
-		return res, err
+		return false, fmt.Errorf("cannot tell whether Dovecot stores folder names in UTF-8 (doveadm config -h mailbox_list_utf8): %v; nothing was restored", err)
 	}
-	named := false
-	sc = bufio.NewScanner(bytes.NewReader(status))
-	for sc.Scan() {
-		if strings.HasPrefix(sc.Text(), target) {
-			named = true
+	return strings.TrimSpace(string(out)) == "yes", nil
+}
+
+// separator is the live namespace's hierarchy separator, from the
+// configured prefix: "/" when it ends in "/", else Maildir++'s ".".
+func separator(prefix string) string {
+	if strings.HasSuffix(prefix, "/") {
+		return "/"
+	}
+	return "."
+}
+
+// stagedFolder is one folder of a staged Maildir: its name below the
+// restore's target as Dovecot will name it (INBOX, Sent, Work.Projects,
+// with the live separator), the name doveadm import selects it by in the
+// stage (always "." between levels), and how many messages it holds.
+type stagedFolder struct {
+	Name     string
+	Source   string
+	Messages int
+}
+
+// prepareStage lists the folders of the staged Maildir at maildir (the
+// Maildir itself for INBOX, and every directory "." + name; symlinks are
+// not followed) and counts the messages in cur/ and new/ of each: regular
+// files not starting with ".", as Dovecot reads them. It also leaves one
+// file per message. A message is its base name (the part of the file
+// name before ":"); a backup taken while Dovecot renamed a file (a flag
+// change, or the move from new/ to cur/) can hold it twice, and Dovecot
+// would then rename one copy in the stage and leave it out of the import,
+// exiting 0. The file kept is the one in cur/ with the most flags (then
+// the last name); the others are removed from the stage, so the count is
+// the number of messages and the same number must arrive.
+//
+// utf8 says the directory names are the folder names (mailbox_list_utf8);
+// otherwise they are modified UTF-7 and decoded, as Dovecot decodes them.
+// It runs as root on the stage before it is handed to the mail user.
+func prepareStage(maildir string, utf8 bool, sep string) ([]stagedFolder, error) {
+	entries, err := os.ReadDir(maildir)
+	if err != nil {
+		return nil, fmt.Errorf("reading the restored copy: %w", err)
+	}
+	dirs := []string{""}
+	for _, e := range entries {
+		n := e.Name()
+		if strings.HasPrefix(n, ".") && n != "." && n != ".." && e.Type().IsDir() {
+			dirs = append(dirs, n)
 		}
+	}
+	var out []stagedFolder
+	for _, d := range dirs {
+		n, err := dedupeFolder(filepath.Join(maildir, d))
+		if err != nil {
+			return nil, err
+		}
+		f := stagedFolder{Name: "INBOX", Source: "INBOX", Messages: n}
+		if d != "" {
+			f.Source = d[1:]
+			if !utf8 {
+				if dec, ok := decodeMUTF7(f.Source); ok {
+					f.Source = dec
+				}
+			}
+			f.Name = strings.ReplaceAll(f.Source, ".", sep)
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+// dedupeFolder counts the messages of one staged folder and removes the
+// extra files of a message held twice (see prepareStage).
+func dedupeFolder(dir string) (int, error) {
+	type file struct{ sub, name string }
+	keep := map[string]file{}
+	var extra []file
+	better := func(a, b file) bool { // a is better than b
+		if a.sub != b.sub {
+			return a.sub == "cur"
+		}
+		fa, fb := flagsOf(a.name), flagsOf(b.name)
+		if len(fa) != len(fb) {
+			return len(fa) > len(fb)
+		}
+		return a.name > b.name
+	}
+	for _, sub := range []string{"cur", "new"} {
+		p := filepath.Join(dir, sub)
+		if fi, err := os.Lstat(p); err != nil || !fi.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			return 0, fmt.Errorf("reading the restored copy: %w", err)
+		}
+		for _, e := range entries {
+			if !e.Type().IsRegular() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			f := file{sub, e.Name()}
+			base, _, _ := strings.Cut(f.name, ":")
+			old, seen := keep[base]
+			switch {
+			case !seen:
+				keep[base] = f
+			case better(f, old):
+				keep[base] = f
+				extra = append(extra, old)
+			default:
+				extra = append(extra, f)
+			}
+		}
+	}
+	for _, f := range extra {
+		if err := os.Remove(filepath.Join(dir, f.sub, f.name)); err != nil {
+			return 0, fmt.Errorf("removing a second copy of a message from the restored copy: %w", err)
+		}
+	}
+	return len(keep), nil
+}
+
+// flagsOf is the flag letters of a Maildir file name ("FS" in "x:2,FS").
+func flagsOf(name string) string {
+	_, info, ok := strings.Cut(name, ":")
+	if !ok {
+		return ""
+	}
+	_, flags, _ := strings.Cut(info, ",")
+	return flags
+}
+
+// selectFolder finds folder (a name in the stage's namespace, see
+// sourceFolder) among the staged folders.
+func selectFolder(staged []stagedFolder, folder, prefix string) (stagedFolder, bool) {
+	if strings.HasSuffix(prefix, "/") {
+		folder = strings.ReplaceAll(folder, "/", ".")
+	}
+	for _, f := range staged {
+		if f.Source == folder || (f.Source == "INBOX" && strings.EqualFold(folder, "INBOX")) {
+			return f, true
+		}
+	}
+	return stagedFolder{}, false
+}
+
+// shortfall is the error of an import that brought in fewer messages than
+// were staged.
+type shortfall struct{ msg string }
+
+func (s shortfall) Error() string { return s.msg }
+
+// verifyImport compares, folder by folder, what arrived under target
+// with what was staged, and returns the number of messages under target.
+// Any folder with fewer messages than staged fails the restore, naming
+// each such folder and its counts.
+func verifyImport(ctx context.Context, env job.Env, login, target, sep string, expect []stagedFolder, short string) (int, error) {
+	status, err := doveadm(ctx, env, "-f", "tab", "mailbox", "status", "-u", login, "--", "messages", target, target+sep+"*")
+	if err != nil {
+		return 0, err
+	}
+	got := map[string]int{}
+	total := 0
+	sc := bufio.NewScanner(bytes.NewReader(status))
+	nameCol, countCol := -1, -1
+	for first := true; sc.Scan(); first = false {
+		cols := strings.Split(sc.Text(), "\t")
+		if first {
+			for i, c := range cols {
+				switch c {
+				case "mailbox":
+					nameCol = i
+				case "messages":
+					countCol = i
+				}
+			}
+			if nameCol < 0 || countCol < 0 {
+				return 0, fmt.Errorf("doveadm mailbox status for %s did not answer with a mailbox and messages header: %q", login, sc.Text())
+			}
+			continue
+		}
+		if len(cols) <= nameCol || len(cols) <= countCol {
+			return 0, fmt.Errorf("doveadm mailbox status for %s answered a line without its columns: %q", login, sc.Text())
+		}
+		n, err := strconv.Atoi(cols[countCol])
+		if err != nil {
+			return 0, fmt.Errorf("doveadm mailbox status for %s answered %q for messages", login, cols[countCol])
+		}
+		got[cols[nameCol]] = n
+		total += n
 	}
 	if err := sc.Err(); err != nil {
-		return res, fmt.Errorf("reading doveadm mailbox status for %s: %w", box.Login, err)
+		return 0, fmt.Errorf("reading doveadm mailbox status for %s: %w", login, err)
 	}
-	if !named {
-		return res, fmt.Errorf("doveadm import reported success but no %q folder exists for %s", target, box.Login)
-	}
-	for _, f := range strings.Fields(string(status)) {
-		if n, ok := strings.CutPrefix(f, "messages="); ok {
-			v, _ := strconv.Atoi(n)
-			res.Messages += v
+	var missing []string
+	for _, f := range expect {
+		if n := got[target+sep+f.Name]; n < f.Messages {
+			missing = append(missing, fmt.Sprintf("%q %d of %d", f.Name, n, f.Messages))
 		}
 	}
-	return res, nil
+	if len(missing) > 0 {
+		return 0, shortfall{fmt.Sprintf("the restore of %s brought back fewer messages than snapshot %s holds: %s", login, short, strings.Join(missing, ", "))}
+	}
+	return total, nil
 }
 
 // sourceFolder is the name of folder in the staged copy. doveadm import
@@ -486,4 +726,61 @@ func encodeMUTF7(s string) string {
 	}
 	flush()
 	return out.String()
+}
+
+// decodeMUTF7 decodes IMAP modified UTF-7 (RFC 3501 5.1.3), the reverse
+// of encodeMUTF7. It reports false for a string that is not valid
+// modified UTF-7 (Dovecot then shows the directory name as it is).
+func decodeMUTF7(s string) (string, bool) {
+	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,"
+	var out strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c > 0x7e {
+			return "", false
+		}
+		if c != '&' {
+			out.WriteByte(c)
+			continue
+		}
+		end := strings.IndexByte(s[i+1:], '-')
+		if end < 0 {
+			return "", false
+		}
+		run := s[i+1 : i+1+end]
+		i += end + 1
+		if run == "" {
+			out.WriteByte('&')
+			continue
+		}
+		var bits, n uint32
+		var b []byte
+		for j := 0; j < len(run); j++ {
+			v := strings.IndexByte(b64, run[j])
+			if v < 0 {
+				return "", false
+			}
+			bits = bits<<6 | uint32(v)
+			n += 6
+			if n >= 8 {
+				n -= 8
+				b = append(b, byte(bits>>n))
+				bits &= 1<<n - 1
+			}
+		}
+		if bits != 0 || len(b) == 0 || len(b)%2 != 0 {
+			return "", false
+		}
+		u := make([]uint16, len(b)/2)
+		for j := range u {
+			u[j] = uint16(b[2*j])<<8 | uint16(b[2*j+1])
+		}
+		for _, r := range utf16.Decode(u) {
+			if r == unicode.ReplacementChar {
+				return "", false
+			}
+			out.WriteRune(r)
+		}
+	}
+	return out.String(), true
 }
