@@ -399,8 +399,18 @@ INBOX with one message, so it was never seen here.
       `restore-read.php ls` of `httpdocs/Bücher` (encoded) lists it, and an
       administrator's files restore of that path (encoded) brings it back.
       **Result (2026-11-06):** Confirmed: the listing of `httpdocs/Bücher` named `Übersicht.txt`, and after the folder was deleted the administrator's restore of that path brought the file back with its content.
+- [x] The same file through the files screens (admin session, step 6):
+      the files screen of `httpdocs/Bücher` lists `Übersicht.txt`, and its
+      form restores the folder, with the path encoded by the screens.
+      **Result (2026-11-06):** Confirmed: the browse page listed `Übersicht.txt`, the POST answered with the status URL, the record ended `done` with the decoded path `httpdocs/Bücher`, and the restored file had its content.
+- [x] A start the root helper refuses (step 7): with `restore-run.php`
+      moved aside `relical-root` refuses, and the customer's mail form for
+      `INBOX.Träger` goes back to the index, not to a status page; the index
+      shows the plain `REFUSED_START` sentence and not the helper's words,
+      and no restore record is written.
+      **Result (2026-11-06):** Confirmed: the POST answered with the index URL, the index said "The restore could not be started: the server refused the request. Nothing was restored.", and the restore store held as many records as before.
 
-`run.sh` passed end to end with these checks (all ten steps, `PASS`), on the package built from `edc32cb`.
+`run.sh` passed end to end with these checks (all ten steps, `PASS`), first on the package built from `edc32cb` and again, with the two checks above, on the package built from `820ea74`.
 
 ## Docker Plesk run, 29 October 2026 (final)
 
