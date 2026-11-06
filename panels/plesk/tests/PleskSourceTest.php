@@ -349,10 +349,6 @@ final class PleskSourceTest extends TestCase
         return [
             'hosting' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['hasHosting' => $boom()]),
                 ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report whether it has web hosting (boom)', 'invalid' => true]],
-            'system user' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getSysUserLogin' => $boom()]),
-                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its system user (boom)', 'invalid' => true]],
-            'home' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getHomePath' => $boom()]),
-                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its home directory (boom)', 'invalid' => true]],
             'plan items' => ['plan-items', self::webspaceDomain(5, 'broken.example.test', false, [], ['getPlanItems' => $boom()]),
                 ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its plan items (boom)', 'invalid' => true]],
             'name' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getName' => $boom()]),
@@ -387,13 +383,55 @@ final class PleskSourceTest extends TestCase
         self::assertSame(self::mailOnly('2', 'mailonly.example.test', ['mailonly.example.test', 'other-mail.example.test']), self::byName($inventory)['mailonly.example.test']);
     }
 
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function webCallProvider(): array
+    {
+        return [
+            'system user' => ['getSysUserLogin', 'its system user'],
+            'home' => ['getHomePath', 'its home directory'],
+        ];
+    }
+
+    /**
+     * The system user and home are needed for website files only. When
+     * Plesk cannot report one of them for a hosted webspace, its mail and
+     * databases are still backed up, and the website files are a failure
+     * (the core fails the run for it), not a reason to drop the mail too.
+     *
+     * @dataProvider webCallProvider
+     */
+    public function testAHostedWebspaceWithoutItsSystemUserOrHomeKeepsMailAndDatabases(string $method, string $what): void
+    {
+        $source = self::server([
+            self::webspaceDomain(1, 'example.test', true, ['relical-mail', 'relical-web'], [$method => new RuntimeException('boom')]),
+            self::webspaceDomain(2, 'mailonly.example.test', false, ['relical-mail']),
+        ]);
+
+        foreach (['all', 'plan-items'] as $scope) {
+            $webspaces = $source->webspaces($scope);
+            self::assertSame(['example.test', 'mailonly.example.test'], array_column($webspaces, 'name'), $scope);
+            self::assertSame(['', null, null, ''], [$webspaces[0]['sys_user'], $webspaces[0]['uid'], $webspaces[0]['gid'], $webspaces[0]['home']], $scope);
+
+            $inventory = Inventory::build($webspaces, $scope);
+            $subscription = self::byName($inventory)['example.test'];
+            self::assertSame(['mail', 'db'], $subscription['features'], $scope);
+            self::assertSame(['example.test'], $subscription['mail_domains'], $scope);
+            self::assertSame([['type' => 'mysql', 'name' => 'example_wp']], $subscription['databases'], $scope);
+            self::assertSame([], $subscription['files'], $scope);
+        }
+        self::assertSame([
+            ['name' => 'example.test', 'reason' => 'website files: not backed up: Plesk could not report ' . $what . ' (boom)', 'invalid' => true],
+            ['name' => 'example.test', 'reason' => 'website files: not backed up: Plesk could not report ' . $what . ' (boom)', 'invalid' => true],
+        ], $source->notes());
+    }
+
     public function testNoApiRpcCallNamesAWebspaceThatWasLeftOut(): void
     {
         $requests = [];
         $source = new PleskSource(
             static fn (): array => [
                 self::webspaceDomain(1, 'example.test', true),
-                self::webspaceDomain(5, 'broken.example.test', true, [], ['getHomePath' => new RuntimeException('boom')]),
+                self::webspaceDomain(5, 'broken.example.test', true, [], ['hasHosting' => new RuntimeException('boom')]),
             ],
             static function (string $request) use (&$requests): SimpleXMLElement {
                 $requests[] = $request;

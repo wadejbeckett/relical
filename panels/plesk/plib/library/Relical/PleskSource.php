@@ -136,9 +136,11 @@ final class PleskSource
      * forwarding: a mail-only customer) has no system user and no home:
      * Plesk Obsidian throws "Site without PhysicalHosting cannot be
      * Webspace" from getHomePath() and getSysUserLogin() for it, so they
-     * are only called when hasHosting() is true. Anything else a call
-     * throws leaves this one webspace out, reported in notes() as a
-     * failure, and every other webspace is still listed.
+     * are only called when hasHosting() is true, and if they throw for a
+     * hosted webspace only its website files are lost (webspaceUser()).
+     * Anything else a call throws (its id, name, hosting or plan items)
+     * leaves this one webspace out, reported in notes() as a failure, and
+     * every other webspace is still listed.
      *
      * @return ?array<string, mixed>
      */
@@ -153,14 +155,7 @@ final class PleskSource
             $name = (string) $domain->getName();
             $reading = 'whether it has web hosting';
             $hosting = (bool) $domain->hasHosting();
-            $sysUser = '';
-            $home = '';
-            if ($hosting) {
-                $reading = 'its system user';
-                $sysUser = (string) $domain->getSysUserLogin();
-                $reading = 'its home directory';
-                $home = rtrim((string) $domain->getHomePath(), '/');
-            }
+            [$sysUser, $home] = $hosting ? $this->webspaceUser($domain, $name) : ['', ''];
             $reading = 'its plan items';
             $items = $planItems ? array_values(array_map('strval', (array) $domain->getPlanItems())) : [];
         } catch (Throwable $e) {
@@ -196,6 +191,30 @@ final class PleskSource
             'databases' => [],
             'plan_items' => $items,
         ];
+    }
+
+    /**
+     * The system user and home of a hosted webspace. Only website files
+     * need them, so when Plesk cannot report one of them the webspace is
+     * kept without either (Inventory::build() then backs up its mail and
+     * databases) and its website files are a failure in notes().
+     *
+     * @return array{0: string, 1: string} [system user, home]
+     */
+    private function webspaceUser(object $domain, string $name): array
+    {
+        $reading = 'its system user';
+        try {
+            $sysUser = (string) $domain->getSysUserLogin();
+            $reading = 'its home directory';
+            $home = rtrim((string) $domain->getHomePath(), '/');
+        } catch (Throwable $e) {
+            $this->notes[] = Inventory::failure($name, sprintf('website files: not backed up: Plesk could not report %s (%s)', $reading, trim($e->getMessage())));
+
+            return ['', ''];
+        }
+
+        return [$sysUser, $home];
     }
 
     /**
