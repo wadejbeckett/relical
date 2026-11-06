@@ -1,0 +1,50 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Runs PHP for the Relical for WHMCS tests. The tests keep WHMCS's tables in
+# SQLite (plan D7), so they need PHP's pdo_sqlite extension. When the PHP on
+# the PATH has it, that PHP runs the tests. When it does not, the tests run
+# in a local PHP container image instead (RELICAL_WHMCS_PHP_IMAGE, default
+# php:8.4-cli, which carries pdo_sqlite), with no network, as the calling
+# user, and with the repository mounted at its own path so every path the
+# tests use stays the same. The image must already be on this machine: this
+# script never pulls one.
+#
+#   RELICAL_WHMCS_PHP=local   always use the PHP on the PATH
+#   RELICAL_WHMCS_PHP=docker  always use the container
+#   RELICAL_WHMCS_PHP_NAME    the container's name (default relical-whmcs-php-<pid>)
+set -eu
+
+repo=$(cd "$(dirname "$0")/../../.." && pwd)
+mode=${RELICAL_WHMCS_PHP:-auto}
+
+if [ "$mode" = auto ]; then
+	if php -r 'exit(extension_loaded("pdo_sqlite") ? 0 : 1);' 2>/dev/null; then
+		mode=local
+	else
+		mode=docker
+	fi
+fi
+
+case "$mode" in
+local)
+	exec php "$@"
+	;;
+docker)
+	image=${RELICAL_WHMCS_PHP_IMAGE:-php:8.4-cli}
+	if ! docker image inspect "$image" >/dev/null 2>&1; then
+		echo "test-php: the PHP on the PATH has no pdo_sqlite, and the image $image is not on this machine;" >&2
+		echo "test-php: install PHP's SQLite extension (php-sqlite3) or load a PHP image with pdo_sqlite and set RELICAL_WHMCS_PHP_IMAGE." >&2
+		exit 1
+	fi
+	exec docker run --rm --network none \
+		--name "${RELICAL_WHMCS_PHP_NAME:-relical-whmcs-php-$$}" \
+		--user "$(id -u):$(id -g)" \
+		-v "$repo:$repo" -w "$(pwd)" \
+		"$image" php "$@"
+	;;
+*)
+	echo "test-php: RELICAL_WHMCS_PHP must be auto, local or docker, not $mode" >&2
+	exit 1
+	;;
+esac
