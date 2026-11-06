@@ -28,6 +28,7 @@ installs the tools from `composer.lock` and runs the three PHPUnit suites and PH
 - `tests/Unit`: the library on its own, and `ReleaseScriptTest.php`, the release suite.
 - `tests/Module`: the real entry points (`relical_*()`, `relicalbilling_*()`, the callbacks `hooks.php` registers) with WHMCS doubled.
 - `tests/Support/schema`: the MariaDB structures of the WHMCS tables the module reads, structure only and never rows; `tests/Support/WhmcsTables.php` is the column list generated from them (`php tests/Support/schema/generate.php`), from which the tests build the same tables in SQLite, and a test fails while the two disagree.
+- `tests/Support/FakeRelicalPlesk.php`: the fake Relical for Plesk, a transport that answers the control interface as Plesk and the extension do, with the contract's sample server read in place from `panels/plesk/tests/fixtures/contract/`; renames, moves, removals, the core's next run and faults (busy, 1006, timeouts, malformed answers) are scripted by the tests. `tests/Unit/Fake/FakeRelicalPleskTest.php` replays every call under `api/` and fails when an answer differs from its fixture or a fixture has no scene.
 - `tests/stubs`: the doubles of WHMCS's functions (`logModuleCall`, `add_hook`, `logActivity`, `localAPI`) and of the models a module call receives. Each keeps the shape of its page on developers.whmcs.com, cited beside it, and nothing more; `localAPI` records every call and answers only what the test scripted.
 
 WHMCS itself is never needed to run the tests, and the tests contact nothing.
