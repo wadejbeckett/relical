@@ -314,3 +314,96 @@ func TestMovePurgedKeepsKeyAndOwner(t *testing.T) {
 		t.Error("moving a key that does not exist succeeded")
 	}
 }
+
+// A move a crash cut short is completed by a later call on another day:
+// the files keep the date the move started with.
+func TestMovePurgedResumesOnALaterDay(t *testing.T) {
+	started := time.Date(2027, 11, 6, 23, 59, 0, 0, time.UTC)
+	later := started.Add(2 * time.Hour)
+	for _, c := range []struct {
+		name   string
+		linked []string // linked under the start date before the crash
+		gone   []string // unlinked from the old name before the crash
+	}{
+		{name: "key moved, owner in place", linked: []string{".key"}, gone: []string{".key"}},
+		{name: "both linked, neither unlinked", linked: []string{".key", ".owner"}},
+		{name: "both linked, key unlinked", linked: []string{".key", ".owner"}, gone: []string{".key"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := keyDir(t)
+			key, _, err := EnsureArchiveKey(d, aidOne)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyBytes, _ := os.ReadFile(key)
+			if err := WriteNewOwner(d, sampleOwner(aidOne, guidOne)); err != nil {
+				t.Fatal(err)
+			}
+			ad := filepath.Join(d, "archive")
+			purged := filepath.Join(ad, ".purged")
+			if err := os.Mkdir(purged, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, ext := range c.linked {
+				if err := os.Link(filepath.Join(ad, aidOne+ext), filepath.Join(purged, aidOne+".20271106"+ext)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, ext := range c.gone {
+				if err := os.Remove(filepath.Join(ad, aidOne+ext)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := MovePurged(d, aidOne, later); err != nil {
+				t.Fatalf("the resumed move failed: %v", err)
+			}
+			if err := MovePurged(d, aidOne, later.Add(24*time.Hour)); err != nil {
+				t.Errorf("a repeat after the move failed: %v", err)
+			}
+			ents, err := os.ReadDir(purged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, e := range ents {
+				names = append(names, e.Name())
+			}
+			if strings.Join(names, ",") != aidOne+".20271106.key,"+aidOne+".20271106.owner" {
+				t.Errorf("purged files %v", names)
+			}
+			if got, _ := os.ReadFile(filepath.Join(purged, aidOne+".20271106.key")); string(got) != string(keyBytes) {
+				t.Error("the kept key changed")
+			}
+			for _, ext := range []string{".key", ".owner"} {
+				if _, err := os.Lstat(filepath.Join(ad, aidOne+ext)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s still in place: %v", ext, err)
+				}
+			}
+		})
+	}
+}
+
+// Kept files of moves started on two days are never guessed between.
+func TestMovePurgedRefusesTwoStartedMoves(t *testing.T) {
+	d := keyDir(t)
+	if _, _, err := EnsureArchiveKey(d, aidOne); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteNewOwner(d, sampleOwner(aidOne, guidOne)); err != nil {
+		t.Fatal(err)
+	}
+	ad := filepath.Join(d, "archive")
+	purged := filepath.Join(ad, ".purged")
+	if err := os.Mkdir(purged, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for ext, date := range map[string]string{".key": "20271106", ".owner": "20271107"} {
+		if err := os.Rename(filepath.Join(ad, aidOne+ext), filepath.Join(purged, aidOne+"."+date+ext)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := MovePurged(d, aidOne, time.Date(2027, 11, 8, 0, 0, 0, 0, time.UTC))
+	if err == nil || !strings.Contains(err.Error(), "20271106 and 20271107") {
+		t.Errorf("%v", err)
+	}
+}

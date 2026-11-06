@@ -527,7 +527,9 @@ func ArchiveOwners(dir string) (owners []Owner, problems []error, err error) {
 // name exists and is not the same file, nothing moves. Each file is first
 // linked under its new name and then unlinked from the old one, so a
 // crash leaves it under one name or both, never none; repeating the call
-// completes the move.
+// completes the move, on any later day: a file already kept under
+// .purged (gone from its old name, or the same file as the one there)
+// gives the date the move started with, and the rest is moved under it.
 func MovePurged(dir, aid string, day time.Time) error {
 	ad, err := archiveDir(dir, false)
 	if err != nil {
@@ -543,7 +545,13 @@ func MovePurged(dir, aid string, day time.Time) error {
 	if err := checkDir(pd); err != nil {
 		return err
 	}
-	date := day.UTC().Format("20060102")
+	date, err := startedPurge(ad, pd, aid)
+	if err != nil {
+		return err
+	}
+	if date == "" {
+		date = day.UTC().Format("20060102")
+	}
 	type move struct{ from, to string }
 	var moves []move
 	for _, ext := range []string{".key", ".owner"} {
@@ -579,4 +587,64 @@ func MovePurged(dir, aid string, day time.Time) error {
 		}
 	}
 	return syncDir(ad)
+}
+
+// startedPurge returns the date of a move of archive aid into .purged that
+// an earlier MovePurged started, or "" when none did: the date of a kept
+// file whose old name is gone, or that is the same file as the one still
+// under its old name. Two such dates refuse the move.
+func startedPurge(ad, pd, aid string) (string, error) {
+	ents, err := os.ReadDir(pd)
+	if err != nil {
+		return "", err
+	}
+	dates := map[string]bool{}
+	for _, e := range ents {
+		for _, ext := range []string{".key", ".owner"} {
+			date, ok := strings.CutSuffix(e.Name(), ext)
+			if !ok {
+				continue
+			}
+			date, ok = strings.CutPrefix(date, aid+".")
+			if !ok || !purgeDate(date) {
+				continue
+			}
+			kept, err := os.Lstat(filepath.Join(pd, e.Name()))
+			if err != nil {
+				return "", err
+			}
+			if !kept.Mode().IsRegular() {
+				continue
+			}
+			src, err := os.Lstat(filepath.Join(ad, aid+ext))
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				dates[date] = true
+			case err != nil:
+				return "", err
+			case os.SameFile(src, kept):
+				dates[date] = true
+			}
+		}
+	}
+	if len(dates) > 1 {
+		var list []string
+		for d := range dates {
+			list = append(list, d)
+		}
+		sort.Strings(list)
+		return "", fmt.Errorf("archive %s: %s holds files of moves started on %s; the purged archive's files are kept where they are", aid, pd, strings.Join(list, " and "))
+	}
+	for d := range dates {
+		return d, nil
+	}
+	return "", nil
+}
+
+func purgeDate(s string) bool {
+	if len(s) != 8 {
+		return false
+	}
+	_, err := time.Parse("20060102", s)
+	return err == nil
 }
