@@ -6,6 +6,9 @@ declare(strict_types=1);
 
 namespace WHMCS\Module\Server\Relical\Support;
 
+use WHMCS\Module\Server\Relical\Api\CurlTransport;
+use WHMCS\Module\Server\Relical\Api\HttpTransportInterface;
+
 /**
  * Builds what an entry point needs to talk to Relical for Plesk.
  *
@@ -17,7 +20,17 @@ namespace WHMCS\Module\Server\Relical\Support;
  */
 final class Factory
 {
+    /** @var (\Closure(): HttpTransportInterface)|null */
     public static ?\Closure $transportFactory = null;
+
+    /** The transport every call to Relical for Plesk goes through. */
+    public static function transport(): HttpTransportInterface
+    {
+        if (self::$transportFactory === null) {
+            return new CurlTransport();
+        }
+        return (self::$transportFactory)();
+    }
 
     private function __construct()
     {
