@@ -14,7 +14,19 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 .relical-unit { display: inline-block; margin-right: 10px; white-space: nowrap; }
 .relical-button { display: inline-block; padding: 6px 12px; border: 1px solid #c0c0c0; background: #fafafa; border-radius: 4px; text-decoration: none; color: #333; }
 .relical-button:hover { background: #f0f0f0; text-decoration: none; }
+.relical-critical { margin: 0 0 18px; padding: 10px 14px; border: 1px solid #d44; border-left-width: 6px; background: #fdf0f0; }
+.relical-critical p { margin: 0 0 6px; font-weight: 600; color: #b22; }
+.relical-critical ul { margin: 0; padding-left: 18px; }
 </style>
+
+<?php if ($this->report['critical'] !== []): ?>
+<div class="relical-critical" role="alert">
+    <p>Email archiving needs attention (<?php echo $e(count($this->report['critical'])); ?>):</p>
+    <ul>
+        <?php foreach ($this->report['critical'] as $critical): ?><li><?php echo $e($critical); ?></li><?php endforeach; ?>
+    </ul>
+</div>
+<?php endif; ?>
 
 <?php $h = $this->headline; ?>
 <table class="relical-table">
@@ -81,6 +93,7 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
             <th>Last success</th>
             <th>Last error</th>
             <th>Stored</th>
+            <th>Archive</th>
             <th></th>
         </tr>
     </thead>
@@ -96,6 +109,18 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
             <td><?php echo $e($row['last_success'] !== '' ? $row['last_success'] : 'never'); ?></td>
             <td class="<?php echo $row['last_error'] !== '' ? 'relical-error' : ''; ?>"><?php echo $e($row['last_error']); ?></td>
             <td><?php echo $e($row['stored']); ?></td>
+            <td>
+                <?php $a = $row['archive']; ?>
+                <?php if ($a['domains'] > 0 || $a['states'] !== []): ?>
+                <?php echo $e($a['domains'] === 0 ? 'no archived domain' : ($a['domains'] === 1 ? '1 domain' : $a['domains'] . ' domains')); ?><?php if ($a['states'] !== []): ?>: <?php echo implode(', ', array_map(static fn (array $s): string => $s['bad'] ? '<span class="relical-error">' . $e($s['count'] . ' ' . strtolower($s['label'])) . '</span>' : $e($s['count'] . ' ' . strtolower($s['label'])), $a['states'])); ?><?php endif; ?>
+                <?php endif; ?>
+                <?php foreach ($a['errors'] as $error): ?><br><span class="relical-error"><?php echo $e($error); ?></span><?php endforeach; ?>
+                <?php foreach ($a['warnings'] as $warning): ?><br><span class="relical-muted"><?php echo $e($warning); ?></span><?php endforeach; ?>
+                <?php if ($a['escrow'] !== null): ?>
+                <?php if ($a['escrow']['ok']): ?><span class="relical-ok" title="<?php echo $e($a['escrow']['time']); ?>">key escrow OK</span>
+                <?php else: ?><span class="relical-error">key escrow failed: <?php echo $e($a['escrow']['error']); ?> (<?php echo $e($a['escrow']['time']); ?>)</span><?php endif; ?>
+                <?php endif; ?>
+            </td>
             <td>
                 <?php if ($row['backup_url'] !== ''): ?><a href="<?php echo $e($row['backup_url']); ?>">Back up now</a><?php endif; ?>
                 <?php if ($row['adopt_url'] !== ''): ?><br><a href="<?php echo $e($row['adopt_url']); ?>">Adopt repository</a><?php endif; ?>
@@ -139,6 +164,12 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <ul>
     <?php foreach ($this->report['skipped'] as $skipped): ?><li class="relical-error"><?php echo $e($skipped); ?></li><?php endforeach; ?>
 </ul>
+<?php endif; ?>
+<?php if ($this->report['archives_unreadable'] > 0): ?>
+<p class="relical-error"><?php echo $e($this->report['archives_unreadable'] === 1 ? '1 archive entry of the report could not be read.' : $this->report['archives_unreadable'] . ' archive entries of the report could not be read.'); ?></p>
+<?php endif; ?>
+<?php if ($this->report['unknown'] !== []): ?>
+<p class="relical-muted">The report has parts this version of Relical for Plesk does not show: <?php echo $e(implode(', ', $this->report['unknown'])); ?>. Update the extension to see them.</p>
 <?php endif; ?>
 <?php if ($this->report['renamed'] !== []): ?>
 <p>Renamed subscriptions:</p>

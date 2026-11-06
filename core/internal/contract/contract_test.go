@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -68,7 +69,37 @@ var coreFixtures = map[string]coreFixture{
 	"cli/archive-cleanup.json":         {waiting: "C20"},
 	"cli/archive-purge-dry-run.json":   {waiting: "C21"},
 	"cli/escrow.json":                  {waiting: "C17"},
-	"cli/commands.json":                {waiting: "C2"},
+	"cli/commands.json":                {decode: commandsAreTheCores},
+}
+
+// commandsDoc is what `relical commands` prints (core/cmd/relical,
+// commandsDoc there; a main package cannot be imported).
+type commandsDoc struct {
+	Commands map[string]struct {
+		Flags []string `json:"flags"`
+		Bool  []string `json:"bool"`
+	} `json:"commands"`
+}
+
+// commandsAreTheCores decodes the fixture strictly and compares it with
+// core-commands.json, which TestCommandsFixture (core/cmd/relical) pins
+// byte for byte to the output of `relical commands`.
+func commandsAreTheCores(t *testing.T, b []byte) error {
+	var want, got commandsDoc
+	if err := strict(b, &want); err != nil {
+		return err
+	}
+	core, err := os.ReadFile(filepath.Join(fixtureDir, "..", "core-commands.json"))
+	if err != nil {
+		return err
+	}
+	if err := strict(core, &got); err != nil {
+		return err
+	}
+	if g, w := encode(t, got), encode(t, want); !bytes.Equal(g, w) {
+		return fmt.Errorf("core-commands.json:\n%s\nis not the contract's:\n%s", g, w)
+	}
+	return nil
 }
 
 // extensionFixtures are read by the extension only.
