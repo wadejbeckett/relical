@@ -14,6 +14,17 @@ Status: phase 2 in development, pilot pending (mail, website files and databases
 
 `make e2e` runs a `debian:12` container, installs Dovecot and MariaDB inside it (so it needs network access), and runs the whole backup and restore cycle against it. Set `RELICAL_DOCKER_ARGS` to pass extra arguments to `docker run`, for example `RELICAL_DOCKER_ARGS="--network host" make e2e` on a host whose default container network has no outbound access.
 
+The core builds with Go 1.22 and `CGO_ENABLED=0`. Its Go dependencies are vendored in `core/vendor/` and every `make` target builds with `-mod=vendor`, so `make build`, `make test` and `make plesk-ext` need no network and no module cache. They are:
+
+| Module | Version | Licence |
+|---|---|---|
+| `go.etcd.io/bbolt` | v1.3.11 | MIT |
+| `filippo.io/age` | v1.2.1 | BSD-3-Clause |
+| `golang.org/x/crypto` | v0.24.0 | BSD-3-Clause |
+| `golang.org/x/sys` | v0.21.0 | BSD-3-Clause |
+
+Each module's licence text is kept with its source under `core/vendor/`. To change a version: `cd core && go get <module>@<version> && go mod tidy && go mod vendor`, then commit `go.mod`, `go.sum` and `vendor/` together.
+
 ## Commands
 
     relical [-config PATH] COMMAND [flags]

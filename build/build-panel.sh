@@ -10,7 +10,11 @@
 # extension. The core is compiled by the archived Makefile's `build` target
 # (`make build VERSION=<version>`), so its flags are defined in one place;
 # this script only fixes the target platform (linux/amd64) and
-# GOFLAGS=-mod=readonly through the environment. restic is extracted from the release archive cached by
+# GOFLAGS=-mod=vendor through the environment. The core's dependencies are
+# vendored in core/vendor/ and come with the archive, so the build reads no
+# module cache and needs no network (GOPROXY=off, GOTOOLCHAIN=local make a
+# missing or stale vendor tree, or a dependency needing a newer Go, fail
+# the build instead of downloading). restic is extracted from the release archive cached by
 # tools/fetch.sh (`make tools`) after checking it against
 # tools/SHA256SUMS.pinned from the same ref.
 #
@@ -90,7 +94,7 @@ mkdir -p "$BIN"
 rm -f "$BIN/.gitkeep" "$BIN/relical" "$BIN/restic" "$BIN/SHA256SUMS"
 
 # 3) The core, from the archived tree, through its Makefile (writes dist/relical).
-GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly make -s -C "$SRC" build VERSION="$VERSION" \
+GOOS=linux GOARCH=amd64 GOFLAGS=-mod=vendor GOPROXY=off GOTOOLCHAIN=local make -s -C "$SRC" build VERSION="$VERSION" \
     || die "the core did not build"
 [ -f "$SRC/dist/relical" ] || die "make build did not produce dist/relical"
 cp "$SRC/dist/relical" "$BIN/relical"
