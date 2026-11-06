@@ -93,6 +93,26 @@ final class PleskDomains
     }
 
     /**
+     * The id of the subscription whose name is $name now (punycode, as
+     * subscriptionOfName() takes it); null when Plesk knows no subscription
+     * of that name.
+     */
+    public static function subscriptionIdOfName(string $name): ?string
+    {
+        try {
+            $domain = \pm_Domain::getByName($name);
+            if ((string) $domain->getName() !== $name) {
+                return null;
+            }
+            $found = self::subscriptionOf((int) $domain->getId());
+
+            return $found !== null && $found['name'] === $name ? (string) $found['id'] : null;
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
      * Decides access to the email archive screens for the current Plesk
      * session and request.
      *

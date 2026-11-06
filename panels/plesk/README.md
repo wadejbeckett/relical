@@ -307,7 +307,10 @@ permission is checked again as root when they are saved. While an archive
 of the subscription is frozen (by the administrator, the billing interface
 or a suspension in Plesk), the settings page shows only that the archive
 is not available, and `subscription-settings.php` refuses the client's
-changes as root, whoever makes them. Customers may start six removal dry
+changes as root, whoever makes them; `restore-run.php` refuses restores
+from the archive as root in the same case, administrators' included, and
+the administrator's freeze closes the overview and the restore page at
+once, before the next archive run. Customers may start six removal dry
 runs per subscription per hour (`archive-job.php` counts them as root;
 administrators are exempt).
 

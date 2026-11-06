@@ -120,6 +120,32 @@ final class ArchiveFlow
     }
 
     /**
+     * The archived domains with the administrator's freeze applied at
+     * once: while the subscription's settings say admin.frozen, every one
+     * reads as frozen (one sentence on the overview, no restore), before
+     * the next archive run brings the core's recorded state up to date.
+     * restore-run.php refuses every freeze as root as well
+     * (ArchiveRequest::frozenCheck()).
+     *
+     * @template T of array{state: string}
+     * @param list<T>                           $domains from domains()
+     * @param array{admin: array{frozen: bool}} $doc     the subscription's settings
+     * @return list<T>
+     */
+    public static function withAdminFreeze(array $domains, array $doc): array
+    {
+        if (($doc['admin']['frozen'] ?? null) !== true) {
+            return $domains;
+        }
+
+        foreach ($domains as $n => $domain) {
+            $domains[$n]['state'] = 'frozen';
+        }
+
+        return $domains;
+    }
+
+    /**
      * The domains a restore can be started for: archived and active (a
      * frozen archive offers no restore, design 6.1).
      *

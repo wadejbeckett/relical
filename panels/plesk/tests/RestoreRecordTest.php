@@ -559,6 +559,14 @@ final class RestoreRecordTest extends TestCase
         self::assertIsInt($rootCheck);
         self::assertIsInt($checkOk);
         self::assertTrue($rootCheck < $checkOk, 'the root check answers --check too');
+        // Frozen means frozen (plan 5.9 item 8): every freeze the extension
+        // resolves refuses the restore as root, administrators included,
+        // before --check answers (ArchiveRequest::frozenCheck(), SettingsStore::frozen()).
+        $frozen = strpos($source, "        ArchiveRequest::frozenCheck(\$archive, [PleskDomains::class, 'subscriptionIdOfName'], [SettingsStore::fromPlesk(), 'frozen']);\n");
+        self::assertIsInt($frozen);
+        self::assertTrue($rootCheck < $frozen && $frozen < $checkOk, 'after the domains, before --check answers');
+        self::assertStringContainsString("    } catch (RuntimeException \$e) {\n        ScriptIO::fail('restore-run: ' . \$e->getMessage());\n    }\n    \$coreArgs = \$archive['cli'];", $source, 'a freeze that cannot be told refuses');
+        self::assertSame(1, substr_count($source, 'ArchiveRequest::frozenCheck('));
         // The counters are decided by runRefusal() (tested above), under the
         // restore lock and before the slot, and the refusal is what is written.
         $guard = "    \$refusal = RestoreRecord::runRefusal(\$store->records(), \$record, \$admin, time());\n"

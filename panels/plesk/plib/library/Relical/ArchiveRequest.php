@@ -37,6 +37,9 @@ final class ArchiveRequest
     public const WHAT_FOLDER = 'folder';
     public const WHAT_RUN = 'run';
 
+    /** restore-run.php's refusal of an archive restore while the subscription is frozen (plan 5.9 item 8). */
+    public const FROZEN = 'the email archive of this subscription is not available at the moment, so no mail can be restored from it';
+
     private const DATE = '/^([0-9]{4})-([0-9]{2})-([0-9]{2})$/D';
 
     // ----- restore -----
@@ -133,6 +136,32 @@ final class ArchiveRequest
         }
 
         throw new InvalidArgumentException('Choose one of the archived domains in the list.');
+    }
+
+    /**
+     * archive-status of the domain a restore form is asked for, once the
+     * domain is one of the subscription's active archived domains, the
+     * core's own state is `active` (it counts over the usage document's,
+     * which can lag behind a freeze) and the mailbox number is one of the
+     * archive's. Nothing else is read before this answers.
+     *
+     * @param list<array{name: string, state: string}> $domains the subscription's archived domains (ArchiveRead `domains`)
+     * @param callable(string): array<mixed> $status reads archive-status of one domain
+     * @return array<mixed> archive-status (contract 4.3)
+     * @throws InvalidArgumentException with a sentence for the page
+     */
+    public static function restoreStatus(array $domains, string $domain, string $mbx, callable $status): array
+    {
+        $name = self::restorableDomain($domains, $domain);
+        $found = $status($name);
+        if (($found['state'] ?? null) !== 'active') {
+            throw new InvalidArgumentException(sprintf('The email archive of %s is not available at the moment.', $name));
+        }
+        if (!array_key_exists($mbx, self::mailboxOptions($found))) {
+            throw new InvalidArgumentException('Choose one of the archived mailboxes in the list.');
+        }
+
+        return $found;
     }
 
     /**
@@ -293,6 +322,30 @@ final class ArchiveRequest
             if ($owner !== $run['subscription']) {
                 throw new InvalidArgumentException(sprintf('%s %s is not a domain of subscription %s', $what, $name, $run['subscription']));
             }
+        }
+    }
+
+    /**
+     * What restore-run.php checks as root after rootCheck(), for customers
+     * and administrators and for `--check` too: that the subscription is
+     * not frozen as the extension resolves it now (SettingsStore::frozen():
+     * the administrator's freeze, the control interface's, the panel's
+     * suspension). The core's recorded state follows only at the next
+     * archive run (contract 7b.2); the restore is refused before that.
+     *
+     * @param array{subscription: string} $run Command::archiveRestoreRun()
+     * @param callable(string): ?string $subscriptionIdOf the id of the subscription with that name now, null when Plesk does not know it
+     * @param callable(string): bool    $frozen           whether the subscription with that id is frozen; throws RuntimeException when that cannot be told
+     * @throws InvalidArgumentException FROZEN, or naming a subscription Plesk does not know
+     */
+    public static function frozenCheck(array $run, callable $subscriptionIdOf, callable $frozen): void
+    {
+        $id = $subscriptionIdOf($run['subscription']);
+        if ($id === null) {
+            throw new InvalidArgumentException(sprintf('%s is not a subscription in Plesk now', $run['subscription']));
+        }
+        if ($frozen($id)) {
+            throw new InvalidArgumentException(self::FROZEN);
         }
     }
 

@@ -6,7 +6,6 @@ use Noiz\Relical\AdminSubscriptionPanel;
 use Noiz\Relical\ArchiveAccess;
 use Noiz\Relical\ArchiveFlow;
 use Noiz\Relical\ArchiveJob;
-use Noiz\Relical\ArchiveRead;
 use Noiz\Relical\ArchiveRequest;
 use Noiz\Relical\Command;
 use Noiz\Relical\Coverage;
@@ -81,7 +80,7 @@ class ArchiveController extends pm_Controller_Action
         if (!$this->gate('index')) {
             return;
         }
-        $domains = $this->archivedDomains();
+        $domains = $this->archivedDomainsNow();
         $this->view->error = $domains['error'];
         $statuses = $this->statuses($domains['domains']);
         $this->view->overview = CustomerArchiveView::overview($domains['domains'], $statuses, $this->graceAge($statuses));
@@ -203,7 +202,7 @@ class ArchiveController extends pm_Controller_Action
         $request = $this->getRequest();
         $this->view->form = null;
         $this->view->choices = [];
-        $domains = $this->archivedDomains();
+        $domains = $this->archivedDomainsNow();
         $this->view->error = $domains['error'];
         if ($domains['error'] !== '') {
             return;
@@ -216,15 +215,8 @@ class ArchiveController extends pm_Controller_Action
             return;
         }
         try {
-            ArchiveRequest::restorableDomain($domains['domains'], $domain);
-            $status = $this->status($domain);
-            if (($status['state'] ?? null) !== 'active') {
-                // The core's own state counts over the usage document's.
-                throw new InvalidArgumentException(sprintf('The email archive of %s is not available at the moment.', $domain));
-            }
-            if (!array_key_exists($mbx, ArchiveRequest::mailboxOptions($status))) {
-                throw new InvalidArgumentException('Choose one of the archived mailboxes in the list.');
-            }
+            // The core's own state counts over the usage document's.
+            $status = ArchiveRequest::restoreStatus($domains['domains'], $domain, $mbx, fn (string $name): array => $this->status($name));
             $points = $this->read('archive-read.php', ['points', $this->subscription(), $domain, Command::mailboxNumber($mbx)]);
             $mailboxes = RestoreRequest::mailboxes($this->read('restore-read.php', ['mailboxes', $this->subscription()]));
         } catch (InvalidArgumentException $e) {
@@ -321,6 +313,29 @@ class ArchiveController extends pm_Controller_Action
     }
 
     /**
+     * archivedDomains() with the administrator's freeze applied at once
+     * (ArchiveFlow::withAdminFreeze()), for the overview and the restore
+     * page: the core's recorded state follows only at the next archive
+     * run. Settings that cannot be read show as an error, never as open.
+     *
+     * @return array{domains: list<array{id: string, name: string, guid: string, archive: ?string, state: string}>, error: string}
+     */
+    private function archivedDomainsNow(): array
+    {
+        $domains = $this->archivedDomains();
+        if ($domains['error'] !== '' || $domains['domains'] === []) {
+            return $domains;
+        }
+        try {
+            $doc = $this->settingsDoc();
+        } catch (RuntimeException $e) {
+            return ['domains' => [], 'error' => $this->safeError($e->getMessage())];
+        }
+
+        return ['domains' => ArchiveFlow::withAdminFreeze($domains['domains'], $doc), 'error' => ''];
+    }
+
+    /**
      * archive-status of each archived domain that is active (a frozen one
      * shows one sentence and is not read).
      *
@@ -367,14 +382,10 @@ class ArchiveController extends pm_Controller_Action
         return $result['data'];
     }
 
-    /** The server's words for an administrator; a plain sentence for a customer. */
+    /** The server's words for an administrator; a plain sentence for a customer (CustomerArchiveView::safeError()). */
     private function safeError(string $message): string
     {
-        if ($this->access->isAdmin() || in_array($message, [ArchiveRead::BUSY, ArchiveRead::SERVER_BUSY, RestoreRecord::READ_BUSY, RestoreRecord::READ_SERVER_BUSY], true)) {
-            return $message;
-        }
-
-        return CustomerArchiveView::CANNOT_READ;
+        return CustomerArchiveView::safeError($message, $this->access->isAdmin());
     }
 
     /**

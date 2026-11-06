@@ -29,8 +29,12 @@ declare(strict_types=1);
  *
  * (Command::archiveRestoreRun). Before anything else, and for `--check`
  * too, it checks as root that D and the target's domain are domains of S
- * as Plesk lists them now (ArchiveRequest::rootCheck); the core then runs
- * without `--subscription`. Customers get at most
+ * as Plesk lists them now (ArchiveRequest::rootCheck), and refuses the
+ * restore while S is frozen as the extension resolves it now, for
+ * administrators too (ArchiveRequest::frozenCheck, SettingsStore::frozen:
+ * the administrator's freeze, the control interface's, the panel's
+ * suspension; plan 5.9 item 8); the core then runs without
+ * `--subscription`. Customers get at most
  * RestoreRecord::MAX_ARCHIVE_RESTORES_PER_DAY of these per subscription
  * in 24 hours, a counter of their own (RestoreRecord::recentArchiveRestores:
  * refusals before anything was restored do not count); `--admin` is
@@ -53,6 +57,7 @@ use Noiz\Relical\RestoreRecord;
 use Noiz\Relical\RestoreStore;
 use Noiz\Relical\RootArgs;
 use Noiz\Relical\ScriptIO;
+use Noiz\Relical\SettingsStore;
 
 // Plesk SDK and module context: see the note in cli.php.
 if (class_exists('pm_Loader')) {
@@ -85,8 +90,11 @@ if ($cliArgs[0] === 'archive-restore') {
     try {
         $archive = Command::archiveRestoreRun($cliArgs, $admin);
         ArchiveRequest::rootCheck($archive, [PleskDomains::class, 'subscriptionOfName']);
+        ArchiveRequest::frozenCheck($archive, [PleskDomains::class, 'subscriptionIdOfName'], [SettingsStore::fromPlesk(), 'frozen']);
     } catch (InvalidArgumentException $e) {
         ScriptIO::fail('refused: ' . $e->getMessage(), 2);
+    } catch (RuntimeException $e) {
+        ScriptIO::fail('restore-run: ' . $e->getMessage());
     }
     $coreArgs = $archive['cli'];
 }

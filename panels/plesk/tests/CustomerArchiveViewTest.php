@@ -9,6 +9,7 @@ use Noiz\Relical\ArchiveRead;
 use Noiz\Relical\CustomerArchiveView;
 use Noiz\Relical\DomainSettings;
 use Noiz\Relical\EffectiveSettings;
+use Noiz\Relical\RestoreRecord;
 use Noiz\Relical\SubscriptionSettings;
 use PHPUnit\Framework\TestCase;
 
@@ -24,6 +25,28 @@ final class CustomerArchiveViewTest extends TestCase
     private static function domains(): array
     {
         return ArchiveRead::subscriptionDomains(json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/usage.json'), true), '17', 'example.test');
+    }
+
+    /**
+     * The one place that keeps the server's words from a customer: an
+     * administrator reads them, a customer one plain sentence, except for
+     * the busy sentences that are written for customers.
+     */
+    public function testTheServersWordsReachOnlyAnAdministrator(): void
+    {
+        foreach ([
+            'archive-status: repository /var/lib/relical/repos/u000000-sub1 is locked',
+            'the archived domains of another subscription were answered',
+            'the settings could not be read',
+            'exit 1',
+            '',
+        ] as $message) {
+            self::assertSame(CustomerArchiveView::CANNOT_READ, CustomerArchiveView::safeError($message, false), $message);
+            self::assertSame($message, CustomerArchiveView::safeError($message, true), $message);
+        }
+        foreach ([ArchiveRead::BUSY, ArchiveRead::SERVER_BUSY, RestoreRecord::READ_BUSY, RestoreRecord::READ_SERVER_BUSY] as $busy) {
+            self::assertSame($busy, CustomerArchiveView::safeError($busy, false));
+        }
     }
 
     public function testTheOverviewShowsEachArchivedDomainAndOnlyOneSentenceForAFrozenOne(): void

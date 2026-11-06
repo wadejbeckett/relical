@@ -25,6 +25,21 @@ final class CustomerArchiveView
     public const TAKES_EFFECT = 'Takes effect at the next archive run, within the hour.';
 
     /**
+     * What a failed read of a root script shows: the server's words for an
+     * administrator; for a customer the busy sentences, which are written
+     * for customers, and CANNOT_READ for anything else (core and extension
+     * messages, restic and repository errors).
+     */
+    public static function safeError(string $message, bool $admin): string
+    {
+        if ($admin || in_array($message, [ArchiveRead::BUSY, ArchiveRead::SERVER_BUSY, RestoreRecord::READ_BUSY, RestoreRecord::READ_SERVER_BUSY], true)) {
+            return $message;
+        }
+
+        return self::CANNOT_READ;
+    }
+
+    /**
      * The overview: per archived domain its facts and mailboxes, or the
      * one sentence of a frozen archive.
      *

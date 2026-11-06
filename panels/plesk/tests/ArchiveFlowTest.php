@@ -161,6 +161,27 @@ final class ArchiveFlowTest extends TestCase
         self::assertTrue(ArchiveFlow::settingsFrozen($doc(true), []), 'the administrator\'s freeze of a subscription not archived yet');
     }
 
+    /**
+     * Frozen means frozen (plan 5.9 item 8): the administrator's freeze
+     * reaches the overview and the restore page at once, before the next
+     * archive run brings the core's recorded state up to date. Every
+     * archived domain then reads as frozen (one sentence, no restore).
+     */
+    public function testTheAdministratorsFreezeClosesEveryArchiveOfTheSubscriptionAtOnce(): void
+    {
+        $domains = [
+            ['id' => '17', 'name' => 'example.test', 'guid' => 'g1', 'archive' => 'a1', 'state' => 'active'],
+            ['id' => '23', 'name' => 'shop.example.test', 'guid' => 'g2', 'archive' => 'a2', 'state' => 'blocked'],
+        ];
+
+        self::assertSame($domains, ArchiveFlow::withAdminFreeze($domains, ['admin' => ['frozen' => false]]));
+        $frozen = ArchiveFlow::withAdminFreeze($domains, ['admin' => ['frozen' => true]]);
+        self::assertSame(['frozen', 'frozen'], array_column($frozen, 'state'));
+        self::assertSame(array_column($domains, 'name'), array_column($frozen, 'name'), 'the same domains, only closed');
+        self::assertSame([], ArchiveFlow::restorable($frozen));
+        self::assertSame([], ArchiveFlow::withAdminFreeze([], ['admin' => ['frozen' => true]]));
+    }
+
     public function testOnlyAnActiveArchiveCanBeRestored(): void
     {
         self::assertSame(['example.test'], ArchiveFlow::restorable([

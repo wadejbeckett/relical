@@ -183,6 +183,97 @@ final class ArchiveRequestTest extends TestCase
         }
     }
 
+    /**
+     * Frozen means frozen (plan 5.9 item 8): restore-run.php refuses an
+     * archive restore as root, for customers and administrators and for
+     * --check too, while the extension's own resolution says the
+     * subscription is frozen (SettingsStore::frozen()), even before the
+     * next archive run brings the core's recorded state up to date.
+     */
+    public function testRootRefusesARestoreWhileTheSubscriptionIsFrozen(): void
+    {
+        $run = Command::archiveRestoreRun(self::restore([]), false);
+        $ids = ['example.test' => '17'];
+        $idOf = static fn (string $name): ?string => $ids[$name] ?? null;
+        $asked = [];
+        $frozen = static function (string $id) use (&$asked): bool {
+            $asked[] = $id;
+
+            return $id === '17';
+        };
+        $open = static fn (string $id): bool => false;
+
+        ArchiveRequest::frozenCheck($run, $idOf, $open);
+        try {
+            ArchiveRequest::frozenCheck($run, $idOf, $frozen);
+            self::fail('a frozen subscription was restored from');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame(ArchiveRequest::FROZEN, $e->getMessage());
+        }
+        self::assertSame(['17'], $asked, 'asked by the subscription\'s id');
+
+        $admin = Command::archiveRestoreRun(self::restore([]), true);
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage(ArchiveRequest::FROZEN);
+        ArchiveRequest::frozenCheck($admin, $idOf, $frozen);
+    }
+
+    public function testRootRefusesARestoreForASubscriptionPleskDoesNotKnow(): void
+    {
+        $run = Command::archiveRestoreRun(self::restore([]), false);
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('example.test is not a subscription in Plesk now');
+        ArchiveRequest::frozenCheck($run, static fn (string $name): ?string => null, static fn (string $id): bool => false);
+    }
+
+    /**
+     * The restore form is built only for an archive the core itself lists
+     * as active now: the usage document can lag behind a freeze.
+     */
+    public function testTheRestoreFormNeedsTheCoresOwnActiveState(): void
+    {
+        $status = self::fixture('archive-status.json');
+        $reads = [];
+        $read = static function (string $name) use (&$reads, &$status): array {
+            $reads[] = $name;
+
+            return $status;
+        };
+
+        self::assertSame($status, ArchiveRequest::restoreStatus(self::domains(), 'example.test', '4', $read));
+        self::assertSame(['example.test'], $reads);
+
+        $status['state'] = 'frozen';
+        try {
+            ArchiveRequest::restoreStatus(self::domains(), 'example.test', '4', $read);
+            self::fail('a form for an archive the core lists frozen');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('The email archive of example.test is not available at the moment.', $e->getMessage());
+        }
+        unset($status['state']);
+        try {
+            ArchiveRequest::restoreStatus(self::domains(), 'example.test', '4', $read);
+            self::fail('a form for an archive without a state');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('The email archive of example.test is not available at the moment.', $e->getMessage());
+        }
+
+        $status = self::fixture('archive-status.json');
+        $reads = [];
+        foreach ([['shop.example.test', '4'], ['other.example.test', '4']] as [$domain, $mbx]) {
+            try {
+                ArchiveRequest::restoreStatus(self::domains(), $domain, $mbx, $read);
+                self::fail('accepted ' . $domain);
+            } catch (InvalidArgumentException $e) {
+                self::assertNotSame('', $e->getMessage());
+            }
+        }
+        self::assertSame([], $reads, 'nothing is read for a domain the usage document does not list active');
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Choose one of the archived mailboxes in the list.');
+        ArchiveRequest::restoreStatus(self::domains(), 'example.test', '99', $read);
+    }
+
     // ----- the client's settings -----
 
     /** @return array{client_may: list<string>, client_intervals: list<int>, client_min_age_days: int, backup_last_max: int} */

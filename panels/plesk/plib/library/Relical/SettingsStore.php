@@ -132,6 +132,26 @@ final class SettingsStore
         return ['exists' => $record !== null, 'record' => $record ?? DomainSettings::blank($guid)];
     }
 
+    /**
+     * Whether an archive of the subscription is frozen now, as the client's
+     * writes are refused on it (refuseWhileFrozen()): the administrator's
+     * freeze, the control interface's freeze in a record of the current
+     * owner, or the panel's suspension of the webspace, the main domain or
+     * an archived domain. restore-run.php asks it as root before an
+     * archive restore (ArchiveRequest::frozenCheck()). Reads only.
+     *
+     * @throws RuntimeException when the subscription is not live, a file cannot be read or Plesk cannot say whether it is suspended
+     */
+    public function frozen(string $subscriptionId): bool
+    {
+        $live = $this->panel->subscription($subscriptionId);
+        if ($live === null) {
+            throw new RuntimeException(sprintf('there is no subscription with id %s', $subscriptionId));
+        }
+
+        return $this->frozenNow($subscriptionId, $live['account_id'], $this->readSubscription($subscriptionId) ?? SubscriptionSettings::blank($subscriptionId));
+    }
+
     // ----- writes -----
 
     /**
@@ -385,11 +405,7 @@ final class SettingsStore
 
     /**
      * Refuses a client write while an archive of the subscription is
-     * frozen: the administrator's freeze of the subscription; the panel's
-     * suspension of the webspace, of the main domain or of a domain that
-     * is archived (amendment A3); or the control interface's freeze of one
-     * of its domains, in a record written under the current owner.
-     * Called under the subscription lock.
+     * frozen (frozenNow()). Called under the subscription lock.
      *
      * @param array<string, mixed> $doc the subscription's settings
      * @throws InvalidArgumentException FROZEN
@@ -397,21 +413,38 @@ final class SettingsStore
      */
     private function refuseWhileFrozen(string $subscriptionId, string $accountId, array $doc): void
     {
-        if ($doc['admin']['frozen'] === true) {
+        if ($this->frozenNow($subscriptionId, $accountId, $doc)) {
             throw new InvalidArgumentException(self::FROZEN);
+        }
+    }
+
+    /**
+     * Whether an archive of the subscription is frozen: the
+     * administrator's freeze of the subscription; the panel's suspension
+     * of the webspace, of the main domain or of a domain that is archived
+     * (amendment A3); or the control interface's freeze of one of its
+     * domains, in a record written under the current owner.
+     *
+     * @param array<string, mixed> $doc the subscription's settings
+     * @throws RuntimeException when Plesk cannot say whether the subscription is suspended
+     */
+    private function frozenNow(string $subscriptionId, string $accountId, array $doc): bool
+    {
+        if ($doc['admin']['frozen'] === true) {
+            return true;
         }
         $standing = $this->panel->standing($subscriptionId);
         if ($standing === null) {
             throw new RuntimeException(sprintf('Plesk could not say whether subscription %s is suspended', $subscriptionId));
         }
         if ($standing['suspended']) {
-            throw new InvalidArgumentException(self::FROZEN);
+            return true;
         }
         foreach ($standing['domains'] as $domain) {
             $record = $this->readDomain($domain['guid']);
             $applies = $record !== null && DomainSettings::applies($record, $accountId);
             if ($applies && $record['api']['frozen'] === true) {
-                throw new InvalidArgumentException(self::FROZEN);
+                return true;
             }
             if ($domain['suspended'] !== true) {
                 continue;
@@ -421,9 +454,11 @@ final class SettingsStore
             if ($domain['main'] || ($applies && $this->effective()->domain($doc, $record, [
                 'account_id' => $accountId, 'main' => false, 'plan_item' => false, 'panel_suspended' => false,
             ])['on'])) {
-                throw new InvalidArgumentException(self::FROZEN);
+                return true;
             }
         }
+
+        return false;
     }
 
     private function mayManage(string $actor, string $subscriptionId): void

@@ -157,6 +157,55 @@ final class SettingsFreezeTest extends TestCase
         self::assertStringStartsWith('failed: ', $this->fakes->auditLines()[0]['result']);
     }
 
+    /**
+     * What restore-run.php asks as root before an archive restore
+     * (ArchiveRequest::frozenCheck()): the same freeze the client's writes
+     * are refused on, read now, without a write.
+     */
+    public function testFrozenAnswersEveryFreezeTheClientsWritesAreRefusedOn(): void
+    {
+        $store = $this->fakes->store();
+        self::assertFalse($store->frozen('17'), 'nothing frozen');
+
+        $store->setAdmin('17', 'admin', SubscriptionSettings::adminPayload(SettingsFakes::json(['rev' => 0, 'admin' => SettingsFakes::admin(['frozen' => true])])));
+        self::assertTrue($store->frozen('17'), 'the administrator\'s freeze');
+        self::assertFalse($store->frozen('18'), 'another subscription');
+        $store->setAdmin('17', 'admin', SubscriptionSettings::adminPayload(SettingsFakes::json(['rev' => 1, 'admin' => SettingsFakes::admin(['frozen' => false])])));
+        self::assertFalse($store->frozen('17'), 'after the freeze was lifted');
+
+        $this->fakes->standing['17']['suspended'] = true;
+        self::assertTrue($store->frozen('17'), 'webspace suspended');
+        $this->fakes->standing['17']['suspended'] = false;
+        $this->fakes->standing['17']['domains'][0]['suspended'] = true;
+        self::assertTrue($store->frozen('17'), 'main domain suspended');
+        $this->fakes->standing['17']['domains'][0]['suspended'] = false;
+        $this->fakes->standing['17']['domains'][1]['suspended'] = true;
+        self::assertFalse($store->frozen('17'), 'a suspended domain that is not archived');
+        $this->fakes->standing['17']['domains'][1]['suspended'] = false;
+
+        $this->apiFreeze(SettingsFakes::SUB_GUID, '6');
+        self::assertFalse($store->frozen('17'), 'a control interface freeze under another account');
+        $this->apiFreeze(SettingsFakes::SHOP_GUID);
+        $lines = count($this->fakes->auditLines());
+        self::assertTrue($store->frozen('17'), 'the control interface\'s freeze of another domain of the subscription');
+        self::assertCount($lines, $this->fakes->auditLines(), 'a read writes no audit line');
+    }
+
+    public function testFrozenFailsWhenItCannotTell(): void
+    {
+        $store = $this->fakes->store();
+        unset($this->fakes->standing['17']);
+        try {
+            $store->frozen('17');
+            self::fail('answered without knowing whether the subscription is suspended');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('whether subscription 17 is suspended', $e->getMessage());
+        }
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('there is no subscription with id 99');
+        $store->frozen('99');
+    }
+
     public function testTheAdministratorsOwnWritesStayOpenWhileFrozen(): void
     {
         $store = $this->fakes->store();

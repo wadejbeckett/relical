@@ -150,6 +150,87 @@ final class ArchiveControllerTest extends TestCase
         self::assertStringContainsString("return ['domains' => [], 'error' => \$this->safeError(\$e->getMessage())];", self::method('private function archivedDomains(): array'));
     }
 
+    /**
+     * safeError() is the one place that keeps the server's words from a
+     * customer: it is CustomerArchiveView::safeError() (tested there) for
+     * the viewer, and every read of a root script, on every page, fails
+     * through it.
+     */
+    public function testTheServersWordsReachACustomerOnlyThroughTheViewsDecision(): void
+    {
+        $body = self::method('private function safeError(string $message): string');
+        self::assertSame(
+            "private function safeError(string \$message): string\n    {\n        return CustomerArchiveView::safeError(\$message, \$this->access->isAdmin());",
+            $body
+        );
+        $read = self::method('private function read(string $script, array $args): array');
+        self::assertStringContainsString("if (\$result['code'] !== 0 || !is_array(\$result['data'])) {\n            throw new RuntimeException(\$this->safeError(RootScripts::error(\$result)));\n        }", $read);
+        self::assertSame(1, substr_count($read, 'RootScripts::run('));
+        // The overview, the restore page and the settings page read only
+        // through read() and show its failures through safeError().
+        foreach (['public function indexAction()', 'public function restoreAction()', 'public function settingsAction()'] as $action) {
+            self::assertStringNotContainsString('RootScripts::run(', self::method($action), $action);
+        }
+        self::assertStringContainsString('$this->view->error = $this->safeError($e->getMessage());', self::method('public function restoreAction()'));
+        self::assertStringContainsString('$this->view->error = $this->safeError($e->getMessage());', self::method('private function settingsPage(): ?array'));
+        self::assertStringContainsString("\$out[\$domain['name']] = ['data' => null, 'error' => \$this->safeError(\$e->getMessage())];", self::method('private function statuses(array $domains): array'));
+    }
+
+    /**
+     * The restore form, its archive-points read and its mailbox list are
+     * built only once the core's own archive-status says the archive is
+     * active (ArchiveRequest::restoreStatus(), tested there): the usage
+     * document can lag behind a freeze. A refusal redirects with its
+     * sentence and builds nothing.
+     */
+    public function testTheRestoreFormIsBuiltOnlyForAnArchiveTheCoreListsActive(): void
+    {
+        $action = self::method('public function restoreAction()');
+        $status = strpos($action, "\$status = ArchiveRequest::restoreStatus(\$domains['domains'], \$domain, \$mbx, fn (string \$name): array => \$this->status(\$name));");
+        $points = strpos($action, "\$points = \$this->read('archive-read.php', ['points',");
+        $mailboxes = strpos($action, "\$mailboxes = RestoreRequest::mailboxes(\$this->read('restore-read.php', ['mailboxes',");
+        $refused = strpos($action, "} catch (InvalidArgumentException \$e) {\n            \$this->_status->addMessage('error', \$e->getMessage());\n            \$this->redirectTo(\$this->url('restore'));\n            return;\n        }");
+        $form = strpos($action, '$form = $this->restoreForm(');
+        foreach (['status' => $status, 'points' => $points, 'mailboxes' => $mailboxes, 'refused' => $refused, 'form' => $form] as $what => $at) {
+            self::assertIsInt($at, $what);
+        }
+        self::assertTrue($status < $points && $points < $mailboxes && $mailboxes < $refused && $refused < $form);
+        self::assertSame(1, substr_count($action, '$this->status('), 'archive-status is read once, inside restoreStatus()');
+        self::assertStringNotContainsString('mailboxOptions($status))', substr($action, 0, (int) $form), 'the mailbox is checked by restoreStatus()');
+    }
+
+    /**
+     * Frozen means frozen (plan 5.9 item 8): the administrator's freeze
+     * closes the overview and the restore page at once
+     * (ArchiveFlow::withAdminFreeze()), and restore-run.php refuses every
+     * freeze as root (ArchiveRequest::frozenCheck()).
+     */
+    public function testTheAdministratorsFreezeClosesTheOverviewAndTheRestorePage(): void
+    {
+        foreach (['public function indexAction()', 'public function restoreAction()'] as $action) {
+            $body = self::method($action);
+            self::assertStringContainsString('$domains = $this->archivedDomainsNow();', $body, $action);
+            self::assertStringNotContainsString('$this->archivedDomains()', $body, $action);
+        }
+        $now = self::method('private function archivedDomainsNow(): array');
+        $read = strpos($now, '$doc = $this->settingsDoc();');
+        $unread = strpos($now, "} catch (RuntimeException \$e) {\n            return ['domains' => [], 'error' => \$this->safeError(\$e->getMessage())];\n        }");
+        $freeze = strpos($now, "return ['domains' => ArchiveFlow::withAdminFreeze(\$domains['domains'], \$doc), 'error' => ''];");
+        self::assertTrue(is_int($read) && is_int($unread) && is_int($freeze) && $read < $unread && $unread < $freeze);
+
+        $domains = ArchiveFlow::withAdminFreeze(
+            ArchiveRead::subscriptionDomains(json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/usage.json'), true), '17', 'example.test'),
+            ['admin' => ['frozen' => true]]
+        );
+        $status = json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/cli/archive-status.json'), true);
+        $html = self::render('archive/index.phtml', [
+            'error' => '', 'subscription' => 'example.test', 'restoreUrl' => '/r', 'settingsUrl' => '/s',
+            'overview' => CustomerArchiveView::overview($domains, ['example.test' => ['data' => $status, 'error' => '']], 365, new DateTimeZone('UTC')),
+        ]);
+        self::assertStringContainsString('<h3>example.test</h3>' . "\n" . '<p>' . CustomerArchiveView::NOT_AVAILABLE . '</p>', $html);
+        self::assertStringNotContainsString('alice@example.test', $html);
+    }
+
     public function testTheStatusPageShowsOnlyRestoresFromTheArchive(): void
     {
         self::assertStringContainsString("(\$result['data']['record']['unit'] ?? null) === RestoreRecord::ARCHIVE_UNIT", self::method('public function statusAction()'));
