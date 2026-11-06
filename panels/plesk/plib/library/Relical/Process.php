@@ -77,12 +77,16 @@ final class Process
      * Runs the command with $stdin as its input and returns what it printed.
      * A command still running after $timeout seconds is killed (SIGTERM,
      * then SIGKILL a second later) and reported with `timed_out` set and
-     * code -1. Each stream is cut at CAPTURE_LIMIT bytes.
+     * code -1. Each stream is cut at CAPTURE_LIMIT bytes. $started, when
+     * given, is called once with the command's process id as soon as it
+     * runs (a long job records it, so its status page can tell the job's
+     * own locks from another process's).
      *
-     * @param list<string> $argv binary first, as an absolute path
+     * @param list<string>         $argv    binary first, as an absolute path
+     * @param ?callable(int): void $started
      * @return array{code: int, stdout: string, stderr: string, timed_out: bool}
      */
-    public static function capture(array $argv, float $timeout, string $stdin = ''): array
+    public static function capture(array $argv, float $timeout, string $stdin = '', ?callable $started = null): array
     {
         self::checkArgv($argv);
 
@@ -93,6 +97,9 @@ final class Process
         );
         if (!is_resource($process)) {
             throw new RuntimeException(sprintf('could not start %s', $argv[0]));
+        }
+        if ($started !== null) {
+            $started((int) proc_get_status($process)['pid']);
         }
         if ($stdin !== '') {
             @fwrite($pipes[0], $stdin);
