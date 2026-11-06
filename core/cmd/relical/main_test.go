@@ -554,6 +554,43 @@ func TestInvalidSubscriptionIsLeftOutOfTheRun(t *testing.T) {
 	}
 }
 
+// A subscription the adapter could not describe (marked "invalid" in its
+// skipped list) fails the --all run like an invalid entry: a failed
+// result, exit 1 and a failed report row, while every other subscription
+// is backed up. A plain skipped note fails nothing.
+func TestAdapterSkipMarkedInvalidFailsTheRun(t *testing.T) {
+	b, _ := json.Marshal(map[string]any{"version": 2, "subscriptions": []any{testSub}, "skipped": []any{
+		map[string]any{"name": "lost.example.test", "reason": "left out of the backup: the panel could not report its home directory", "invalid": true},
+		map[string]any{"name": "mailonly.example.test", "reason": "no web hosting"},
+	}})
+	cfg := cliSetupWith(t, map[string]any{"inventory_command": []string{testutil.FakeInventory(t, string(b))}})
+	code, out := runCLI("-config", cfg, "backup", "--all", "--no-forget")
+	var results []map[string]any
+	if code != 1 || json.Unmarshal([]byte(out), &results) != nil || len(results) != 3 ||
+		results[0]["subscription"] != "lost.example.test" || results[0]["ok"] != false ||
+		!strings.Contains(results[0]["error"].(string), "could not report its home directory") ||
+		results[1]["subscription"] != "example.test" || results[1]["ok"] != true {
+		t.Fatalf("%d %s", code, out)
+	}
+	_, out = runCLI("-config", cfg, "report")
+	var rep job.Report
+	if json.Unmarshal([]byte(out), &rep) != nil || rep.Failed != 1 || rep.OK != 1 || len(rep.Skipped) != 2 {
+		t.Fatalf("%s", out)
+	}
+	for _, r := range rep.Rows {
+		if r.Subscription == "mailonly.example.test" {
+			t.Errorf("a plain note has a row: %+v", r)
+		}
+	}
+	found := false
+	for _, r := range rep.Rows {
+		found = found || (r.Subscription == "lost.example.test" && r.Unit == "inventory" && !r.OK)
+	}
+	if !found {
+		t.Errorf("no failed inventory row: %s", out)
+	}
+}
+
 // check --all waits for a run lock that is released within the wait, and
 // gives up once the wait is over; other commands fail at once.
 func TestCheckAllWaitsForTheRunLock(t *testing.T) {

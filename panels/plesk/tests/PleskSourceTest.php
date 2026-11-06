@@ -334,7 +334,7 @@ final class PleskSourceTest extends TestCase
     }
 
     /**
-     * @return array<string, array{0: string, 1: object, 2: array{name: string, reason: string}}>
+     * @return array<string, array{0: string, 1: object, 2: array{name: string, reason: string, invalid: true}}>
      */
     public static function unreadableProvider(): array
     {
@@ -342,28 +342,29 @@ final class PleskSourceTest extends TestCase
 
         return [
             'hosting' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['hasHosting' => $boom()]),
-                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report whether it has web hosting (boom)']],
+                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report whether it has web hosting (boom)', 'invalid' => true]],
             'system user' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getSysUserLogin' => $boom()]),
-                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its system user (boom)']],
+                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its system user (boom)', 'invalid' => true]],
             'home' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getHomePath' => $boom()]),
-                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its home directory (boom)']],
+                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its home directory (boom)', 'invalid' => true]],
             'plan items' => ['plan-items', self::webspaceDomain(5, 'broken.example.test', false, [], ['getPlanItems' => $boom()]),
-                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its plan items (boom)']],
+                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its plan items (boom)', 'invalid' => true]],
             'name' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getName' => $boom()]),
-                ['name' => '', 'reason' => 'the webspace with Plesk id 5 is left out of the backup: Plesk could not report its name (boom)']],
+                ['name' => '', 'reason' => 'the webspace with Plesk id 5 is left out of the backup: Plesk could not report its name (boom)', 'invalid' => true]],
             'id' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getId' => new \Error('no id')]),
-                ['name' => '', 'reason' => 'a webspace is left out of the backup: Plesk could not report its id (no id)']],
+                ['name' => '', 'reason' => 'a webspace is left out of the backup: Plesk could not report its id (no id)', 'invalid' => true]],
         ];
     }
 
     /**
      * One webspace Plesk cannot report no longer takes the whole inventory
-     * down: it is left out and listed in the inventory's skipped list (the
-     * report and the settings page's "Left out of the backup"), and every
-     * other subscription is still backed up.
+     * down: it is left out and listed in the inventory's skipped list,
+     * marked invalid, so the core fails the run for it (exit 1, a failed
+     * report row, a failure notice) instead of quietly no longer backing
+     * it up; every other subscription is still backed up.
      *
      * @dataProvider unreadableProvider
-     * @param array{name: string, reason: string} $note
+     * @param array{name: string, reason: string, invalid: true} $note
      */
     public function testAWebspacePleskCannotReportIsLeftOutAndTheRestAreListed(string $scope, object $broken, array $note): void
     {

@@ -386,6 +386,40 @@ func TestSkippedIsKeptAndNeverFails(t *testing.T) {
 	}
 }
 
+// TestAdapterSkipMarkedInvalidIsAFailure: an adapter that could not
+// describe a subscription it knows of (the panel failed to report it)
+// marks the entry "invalid": true, and it then counts like a validation
+// failure (Invalid), so a run reports it and exits 1. Only a JSON true
+// does that; any other value keeps the entry informational.
+func TestAdapterSkipMarkedInvalidIsAFailure(t *testing.T) {
+	out := `{"version": 2, "subscriptions": [], "skipped": [` +
+		`{"name": "lost.example.test", "reason": "left out of the backup: the panel could not report it", "invalid": true},` +
+		`{"name": "mailonly.example.test", "reason": "no web hosting"},` +
+		`{"name": "odd.example.test", "reason": "x", "invalid": "yes"},` +
+		`{"name": "off.example.test", "reason": "y", "invalid": false}]}`
+	inv, err := Load(context.Background(), cmdCfg(testutil.FakeInventory(t, out)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Skip{
+		{Name: "lost.example.test", Reason: "left out of the backup: the panel could not report it", Invalid: true},
+		{Name: "mailonly.example.test", Reason: "no web hosting"},
+		{Name: "odd.example.test", Reason: "x"},
+		{Name: "off.example.test", Reason: "y"},
+	}
+	if len(inv.Skipped) != len(want) {
+		t.Fatalf("%+v", inv.Skipped)
+	}
+	for i := range want {
+		if inv.Skipped[i] != want[i] {
+			t.Errorf("skipped[%d] = %+v, want %+v", i, inv.Skipped[i], want[i])
+		}
+	}
+	if bad := inv.Invalid(); len(bad) != 1 || bad[0].Name != "lost.example.test" {
+		t.Errorf("Invalid() = %+v", bad)
+	}
+}
+
 func TestStaticInventoryMayOmitID(t *testing.T) {
 	if _, err := load(context.Background(), cfgWith(list(sub(map[string]any{"id": ""})))); err != nil {
 		t.Fatal(err)

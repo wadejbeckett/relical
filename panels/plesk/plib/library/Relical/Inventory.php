@@ -344,9 +344,23 @@ final class Inventory
         return is_array($value) ? array_values(array_map('strval', $value)) : [];
     }
 
-    /** @return array{name: string, reason: string} the core's Skip shape */
+    /** @return array{name: string, reason: string} the core's Skip shape: informational */
     public static function skip(string $name, string $reason): array
     {
         return ['name' => $name, 'reason' => $reason];
+    }
+
+    /**
+     * A skipped entry the core counts as a failure ("invalid": true): an
+     * --all run gives it a failed result and exits 1 (so the systemd unit
+     * fails and a notice is sent), and the report has a failed row for it.
+     * For something that should be backed up and is not, such as a
+     * webspace Plesk could not report.
+     *
+     * @return array{name: string, reason: string, invalid: true}
+     */
+    public static function failure(string $name, string $reason): array
+    {
+        return ['name' => $name, 'reason' => $reason, 'invalid' => true];
     }
 }

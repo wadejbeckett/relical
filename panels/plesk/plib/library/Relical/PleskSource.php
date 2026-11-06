@@ -42,7 +42,7 @@ final class PleskSource
     private const CHUNK = 200;
     private const NOT_FOUND = '1013';
 
-    /** @var list<array{name: string, reason: string}> */
+    /** @var list<array{name: string, reason: string, invalid?: true}> */
     private array $notes = [];
 
     /** @var callable(): iterable<object> */
@@ -137,8 +137,8 @@ final class PleskSource
      * Plesk 18.0.82 throws "Site without PhysicalHosting cannot be
      * Webspace" from getHomePath() and getSysUserLogin() for it, so they
      * are only called when hasHosting() is true. Anything else a call
-     * throws leaves this one webspace out, reported in notes(), and every
-     * other webspace is still listed.
+     * throws leaves this one webspace out, reported in notes() as a
+     * failure, and every other webspace is still listed.
      *
      * @return ?array<string, mixed>
      */
@@ -168,7 +168,9 @@ final class PleskSource
             if ($name === null || $name === '') {
                 $why = ($id === null ? 'a webspace' : sprintf('the webspace with Plesk id %d', $id)) . ' is ' . $why;
             }
-            $this->notes[] = Inventory::skip((string) $name, $why);
+            // A failure, not a note: the subscription stops being backed
+            // up, which must not go unnoticed (see Inventory::failure()).
+            $this->notes[] = Inventory::failure((string) $name, $why);
 
             return null;
         }
@@ -198,10 +200,10 @@ final class PleskSource
 
     /**
      * Problems that did not stop the inventory (a webspace Plesk could not
-     * report, a domain whose mail status could not be read), in Inventory's
-     * `skipped` shape.
+     * report, which is a failure, or a domain whose mail status could not
+     * be read), in Inventory's `skipped` shape.
      *
-     * @return list<array{name: string, reason: string}>
+     * @return list<array{name: string, reason: string, invalid?: true}>
      */
     public function notes(): array
     {
