@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<module>
+    <id>relicalfacts</id>
+    <name>Relical Plesk facts (test only)</name>
+    <description>A throwaway extension for tests/docker/plesk-facts.sh. It answers an ApiRpc call with what it was given and who Plesk says the caller is, and offers one plan item whose label names the package version. Never install it on a real server.</description>
+    <category>other</category>
+    <version>1.0.0</version>
+    <release>1</release>
+    <vendor>Relical test</vendor>
+    <plesk_min_version>18.0.55</plesk_min_version>
+    <os>unix</os>
+</module>
