@@ -304,15 +304,15 @@ has not yet seen. Each line is open until the next `run.sh` run.
 
 ## 0.2.1: a subscription without web hosting (6 November 2026)
 
-On a production Plesk server (Plesk Obsidian 18.0.82.2) the first
+On a production Plesk server (Plesk Obsidian 18.0.82) the first
 `relical inventory` of 0.2.0 failed with "Site without PhysicalHosting
 cannot be Webspace": `pm_Domain::getHomePath()` throws that for every
-webspace whose hosting type is "none" or forwarding (59 of 332 there, most
-of them mail-only customers), and `PleskSource::webspaces()` called it
+webspace whose hosting type is "none" or forwarding (common on a server
+with mail-only customers), and `PleskSource::webspaces()` called it
 unguarded. Every subscription in this test had web hosting, so it was never
 seen here.
 
-- [ ] A subscription without web hosting, end to end on real Plesk
+- [x] A subscription without web hosting, end to end on real Plesk
       (`run.sh` step 9). The trial licence allows one domain, so the test
       subscription has its web hosting switched off late in the run, after
       every step that needs it: Plesk refuses
@@ -334,6 +334,32 @@ seen here.
       hosting, the files and database screens show the plain "has no web
       hosting" page, and the mail screen and the settings page open; no PHP
       error from the extension in panel.log.
+      **Result (2026-11-06):** Confirmed on Plesk Obsidian 18.0.81.4: the image throws the same `PleskFatalException` "Site without PhysicalHosting cannot be Webspace" from `getHomePath()` and `getSysUserLogin()` once hosting is off, while `getId()`, `getName()`, `hasHosting()`, `getProperty('webspace_id')` (0) and `pm_Domain::getByDomainId()` answer. Switching hosting off removes `/var/www/vhosts/example.test` and the system user and keeps the mailbox, its messages and the database `example_wp`. Every check of step 9 passed. Found on the way: once hosting is off, `plesk bin subscription --sync-subscription` fails ("It is impossible to change hosting type when editing a plan", Physical hosting requested, None allowed), so the plan items for the plan-items check are added and synced before hosting is switched off; the subscription keeps them.
+
+## Docker Plesk run, 6 November 2026 (0.2.1)
+
+`run.sh` passed end to end on branch `fix/no-hosting-inventory` at
+`963de55` ("run.sh step 9: plan items go on before web hosting is
+switched off"), against `plesk/plesk:latest` (Plesk Obsidian 18.0.81.4).
+Commands, in order:
+
+    make plesk-ext
+    panels/plesk/tests/docker/run.sh
+
+It exited 0 and printed `PASS` (63 lines of output) after steps 1 to 8 as
+before, the new step 9 (a subscription without web hosting) and step 10
+(install edge cases, step 9 until 0.2.1). The first attempt stopped in
+step 9 at the plan sync described above; nothing before step 9 failed.
+
+The same branch passed the other suites:
+
+- `gofmt`: 0 files to format
+- `make test` (`go vet` and `go test`): 218 top-level tests pass, 0 fail
+- `make integration`: 232 top-level tests pass, 0 fail, 0 skipped
+- `make e2e` (`--network host`): E2E PASS
+- `composer test` (PHPUnit): OK, 738 tests, 1699 assertions
+- `php -l`: 98 of 98 files OK
+- `bash -n`: 5 of 5 scripts OK
 
 ## Docker Plesk run, 29 October 2026 (final)
 
