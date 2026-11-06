@@ -135,6 +135,12 @@ final class LifecycleTest extends ModuleTestCase
         $this->now = new \DateTimeImmutable('2026-11-06 13:00:00', new \DateTimeZone(self::ZONE));
         Factory::$clock = fn (): \DateTimeImmutable => $this->now;
         LocalApi::answer('SendAdminEmail', ['result' => 'success']);
+        LocalApi::answer('AddBillableItem', function (array $values): array {
+            return ['result' => 'success', 'billableid' => (string) WhmcsTables::insert($this->db, 'tblbillableitems', [
+                'userid' => (int) $values['clientid'], 'description' => (string) $values['description'], 'hours' => '1.00',
+                'amount' => (string) $values['amount'], 'invoiceaction' => 1, 'duedate' => $this->now->format('Y-m-d'),
+            ])];
+        });
     }
 
     protected function tearDown(): void
@@ -1222,6 +1228,30 @@ final class LifecycleTest extends ModuleTestCase
         self::assertSame('success', $this->actions($charger)->terminate($this->params(201)));
 
         self::assertSame([[201, '2026-11-06 13:00:00']], $charger->settled);
+    }
+
+    public function testTerminateRaisesTheFinalChargeAndTheHookAndTheDailyRunRaiseNothingMore(): void
+    {
+        $this->created();
+        $this->now = new \DateTimeImmutable('2026-11-20 10:00:00', new \DateTimeZone(self::ZONE));
+
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+        $this->db->table('tblhostingaddons')->where('id', 201)->update(['termination_date' => '2026-11-20']);
+        // The AddonTerminated hook and the next daily run hand it over again.
+        $this->newProcess();
+        \WHMCS\Module\Server\Relical\Billing\FinalCharger::fromWhmcs()->settle(201, $this->now->modify('+1 minute'));
+        $this->now = new \DateTimeImmutable('2026-11-21 09:00:00', new \DateTimeZone(self::ZONE));
+        \WHMCS\Module\Server\Relical\Billing\CatchUp::fromWhmcs()->run();
+
+        $raised = LocalApi::callsOf('AddBillableItem');
+        self::assertCount(1, $raised, 'one final charge');
+        self::assertSame(
+            ['clientid' => self::CLIENT, 'description' => 'Email archiving storage for example.test: additional 100 GB used to 2026-11-20', 'amount' => '10.00'],
+            array_intersect_key($raised[0]['values'], ['clientid' => 0, 'description' => 0, 'amount' => 0]),
+            'the floor of one block for the month the assumed size stood for'
+        );
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+        self::assertNotContains('3:final-not-raised', $this->differences(201));
     }
 
     public function testAFinalChargeThatCannotBeRecordedIsListedAndTheTerminationStands(): void

@@ -56,6 +56,12 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   hook stalled between marking and confirming) stands without a charge,
  *   and WHMCS has no call that deletes it: it is listed for the
  *   administrator.
+ * - A charge raised as a billable item (final, catch-up, credit-paid) is
+ *   followed, once WHMCS has invoiced the item, to the invoice line WHMCS
+ *   made of it (type Item, relid the billable item), one on an invoice
+ *   that is not cancelled first, and is from then on judged like any
+ *   line. A billable item that is gone before WHMCS invoiced it is listed
+ *   and its charge kept: the line it became may simply not be found.
  *
  * Every change to an addon's charges is made in a transaction holding its
  * binding row lock. Calls to WHMCS's API are made outside it.
@@ -75,6 +81,7 @@ final class ItemTracker
     public const KIND_LINES_ON_PAID = 'storage-lines-on-paid-invoice';
     public const KIND_REBILLED = 'storage-rebilled';
     public const KIND_BILLABLE_WITHOUT_CHARGE = 'storage-billable-without-charge';
+    public const KIND_BILLABLE_GONE = 'storage-billable-gone';
 
     private const OPEN = ['Unpaid', 'Draft'];
 
@@ -120,6 +127,7 @@ final class ItemTracker
             if ($this->whmcs->lockBinding($addonId) === null) {
                 return 0;
             }
+            $this->followBillables($addonId, $clientId);
             $voided = 0;
             foreach ($this->confirmedGroups($addonId) as $group => $rows) {
                 $reason = $this->judge($addonId, $clientId, (string) $group, $rows);
@@ -144,14 +152,33 @@ final class ItemTracker
     }
 
     /**
-     * Judges every charge whose item is on this invoice, or that was first
-     * added to it: what InvoiceCancelled, InvoiceRefunded and InvoiceSplit
-     * (for both invoices) need.
+     * Judges every charge whose item is on this invoice, that was first
+     * added to it, or that was raised as a billable item the invoice
+     * carries: what InvoiceCancelled, InvoiceRefunded and InvoiceSplit (for
+     * both invoices) need.
      */
     public function checkInvoice(int $invoiceId): void
     {
         foreach ($this->addonsOn($invoiceId) as $addonId) {
             $this->checkAddon($addonId);
+        }
+    }
+
+    /**
+     * Judges the addons whose charges were raised as these billable items
+     * (an invoice WHMCS made of them was created), so each is followed to
+     * its line.
+     *
+     * @param list<int> $billableIds
+     */
+    public function checkBillables(array $billableIds): void
+    {
+        $addons = [];
+        foreach ($this->ledger->onBillables($billableIds) as $row) {
+            $addons[$row->addonId] = true;
+        }
+        foreach (array_keys($addons) as $addonId) {
+            $this->checkAddon((int) $addonId);
         }
     }
 
@@ -538,6 +565,14 @@ final class ItemTracker
      */
     private function relocate(int $clientId, string $group, array $rows): ?InvoiceItemRow
     {
+        if ($rows[0]->billableId !== null) {
+            $line = $this->billableLine($rows[0]->billableId, $clientId, $group);
+            if ($line !== null) {
+                $this->ledger->repoint($group, $line->id);
+
+                return $line;
+            }
+        }
         $description = $rows[0]->lineDescription;
         if ($description === '') {
             return null;
@@ -565,6 +600,63 @@ final class ItemTracker
         }
 
         return $reversed;
+    }
+
+    /**
+     * Follows the addon's confirmed charges raised as billable items to the
+     * invoice line WHMCS made of each, once it has; lists a billable item
+     * that is gone before any line of it is found. Under the binding row
+     * lock.
+     */
+    private function followBillables(int $addonId, ?int $clientId): void
+    {
+        $groups = [];
+        foreach ($this->ledger->rows($addonId) as $row) {
+            if ($row->state === Charge::STATE_CONFIRMED && $row->billableId !== null && $row->invoiceItemId === null) {
+                $groups[$row->billableId][] = $row;
+            }
+        }
+        foreach ($groups as $billableId => $rows) {
+            $line = $clientId === null ? null : $this->billableLine($billableId, $clientId, $rows[0]->lineGroup);
+            if ($line !== null) {
+                $this->ledger->linkBillable($addonId, $billableId, $line->id);
+                continue;
+            }
+            if ($this->whmcs->billableItem($billableId) === null) {
+                $this->record(self::GROUP_NOT_COLLECTED, self::KIND_BILLABLE_GONE, sprintf(
+                    'Billable item #%d "%s" (%s) of addon #%d is gone and no invoice line of it was found; its storage stays counted as charged: check whether WHMCS invoiced it.',
+                    $billableId,
+                    $rows[0]->lineDescription,
+                    Money::format(self::sum($rows)),
+                    $addonId
+                ), $addonId);
+            }
+        }
+    }
+
+    /**
+     * The invoice line WHMCS made of a billable item for the client, that
+     * no other line group was ever confirmed with: one on an invoice that
+     * is not cancelled first, then the oldest.
+     */
+    private function billableLine(int $billableId, int $clientId, string $group): ?InvoiceItemRow
+    {
+        $fallback = null;
+        foreach ($this->whmcs->billableInvoiceItems($billableId) as $item) {
+            if ($item->clientId !== $clientId || $this->everHeld($item->id, $group)) {
+                continue;
+            }
+            $invoice = $this->whmcs->invoice($item->invoiceId);
+            if ($invoice === null) {
+                continue;
+            }
+            if ($invoice->status !== 'Cancelled') {
+                return $item;
+            }
+            $fallback ??= $item;
+        }
+
+        return $fallback;
     }
 
     /** Whether rows of another line group were ever added as this item. */
@@ -824,16 +916,21 @@ final class ItemTracker
     }
 
     /**
-     * The addons with a charge whose item is on the invoice, or that was
-     * first added to it.
+     * The addons with a charge whose item is on the invoice, that was first
+     * added to it, or whose billable item it carries.
      *
      * @return list<int>
      */
     private function addonsOn(int $invoiceId): array
     {
-        $itemIds = array_map(static fn (InvoiceItemRow $i): int => $i->id, $this->whmcs->invoiceItems($invoiceId));
+        $items = $this->whmcs->invoiceItems($invoiceId);
+        $itemIds = array_map(static fn (InvoiceItemRow $i): int => $i->id, $items);
+        $billableIds = array_values(array_map(
+            static fn (InvoiceItemRow $i): int => $i->relId,
+            array_filter($items, static fn (InvoiceItemRow $i): bool => $i->type === 'Item' && $i->relId > 0),
+        ));
         $addons = [];
-        foreach (array_merge($this->ledger->onItems($itemIds), $this->ledger->addedTo($invoiceId)) as $row) {
+        foreach (array_merge($this->ledger->onItems($itemIds), $this->ledger->addedTo($invoiceId), $this->ledger->onBillables($billableIds)) as $row) {
             $addons[$row->addonId] = true;
         }
 

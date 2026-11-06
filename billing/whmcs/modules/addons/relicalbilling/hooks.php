@@ -115,8 +115,10 @@ add_hook('PreInvoicingGenerateInvoiceItems', 10, static function (array $vars): 
 /*
  * InvoiceCreation ("Executes when an invoice is first created ... Changes
  * can be made to line items at this point"): adds the storage lines of
- * every Relical addon line of the new invoice (Billing\InvoiceCharger,
- * plan D3.3). It never calls Plesk: it bills the readings the cron kept.
+ * every Relical addon line of the new invoice, and follows each billable
+ * item it carries that a storage charge was raised as to its line
+ * (Billing\InvoiceCharger, plan D3.3). It never calls Plesk: it bills the
+ * readings the cron kept.
  * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
  */
 add_hook('InvoiceCreation', 10, static function (array $vars): void {
@@ -182,5 +184,20 @@ add_hook('InvoiceUnpaid', 10, static function (array $vars): void {
 add_hook('AfterCronJob', 10, static function (array $vars): void {
     \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('AfterCronJob', static function (): void {
         \WHMCS\Module\Server\Relical\Billing\InvoiceCharger::trackerFromWhmcs()->resolveAdding();
+    });
+});
+
+/*
+ * DailyCronJob ("at the very end of the daily automation cron execution"),
+ * after the schema repair: the storage no invoice picked up. A month whose
+ * extra space has gone uncharged for the catch-up days is raised as a
+ * billable item, and every add-on that has ended is settled to its end by
+ * the final charger, which raises nothing twice (Billing\CatchUp, plan
+ * D3.3). It never calls Plesk: it bills the readings the cron kept.
+ * https://developers.whmcs.com/hooks-reference/cron/
+ */
+add_hook('DailyCronJob', 20, static function (array $vars): void {
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('DailyCronJob', static function (): void {
+        \WHMCS\Module\Server\Relical\Billing\CatchUp::fromWhmcs()->run();
     });
 });

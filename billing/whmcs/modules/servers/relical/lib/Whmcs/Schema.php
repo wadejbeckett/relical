@@ -37,6 +37,7 @@ final class Schema
         'mod_relical_differences',
         'mod_relical_recoveries',
         'mod_relical_cache',
+        'mod_relical_ends',
     ];
 
     /** Plesk GUIDs are 36 characters; room is left for another form. */
@@ -321,6 +322,21 @@ final class Schema
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->primary(['server_id', 'cache_key']);
+                },
+            ],
+            // The local day each addon ended, as its final charge first
+            // settled it (W15): a later settle (an addon hook, the daily
+            // run) of an addon WHMCS gave no termination date never moves
+            // the end, so no month after it is ever charged.
+            'mod_relical_ends' => [
+                'identity' => ['addon_id'],
+                'columns' => [
+                    'addon_id' => static fn (Blueprint $t) => $t->unsignedInteger('addon_id'),
+                    'end_day' => static fn (Blueprint $t) => $t->date('end_day'),
+                    'recorded_at' => static fn (Blueprint $t) => $t->dateTime('recorded_at'),
+                ],
+                'keys' => static function (Blueprint $t): void {
+                    $t->primary(['addon_id']);
                 },
             ],
         ];

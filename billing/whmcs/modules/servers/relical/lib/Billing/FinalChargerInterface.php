@@ -11,9 +11,9 @@ namespace WHMCS\Module\Server\Relical\Billing;
  *
  * Called when an addon moves into Terminated, Cancelled, Fraud or Completed,
  * or is deleted: by TerminateAccount, the addon status hooks and the daily
- * status sweep. The implementation plans ChargePlanner::final() for every
- * slot up to the end and raises the total as one billable item; the slots'
- * charged blocks then include it.
+ * run. FinalCharger plans ChargePlanner::final() for every slot up to the
+ * end and raises the total as one billable item; the slots' charged blocks
+ * then include it.
  *
  * Contract for every implementation:
  * - idempotent: a second call for the same addon plans nothing new, so the
@@ -27,7 +27,9 @@ interface FinalChargerInterface
 {
     /**
      * @param int                $addonId `tblhostingaddons.id`
-     * @param \DateTimeImmutable $endedAt when the addon ended; its local day is the last billable day
+     * @param \DateTimeImmutable $endedAt when the addon ended, as the caller knows it: the end
+     *                                    day is its local day, or the termination date WHMCS
+     *                                    recorded when earlier, and the first end kept stands
      */
     public function settle(int $addonId, \DateTimeImmutable $endedAt): void;
 }

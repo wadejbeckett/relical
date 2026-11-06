@@ -27,7 +27,9 @@ use WHMCS\Module\Server\Relical\Whmcs\CapsuleRepository;
  * - UpdateInvoice: newitemdescription[], newitemamount[], newitemtaxed[]
  *   become untyped lines; deletelineids[] removes lines; the totals are
  *   recalculated; the status is left as it was;
- * - AddBillableItem: a row of tblbillableitems, its id as billableid.
+ * - AddBillableItem: a row of tblbillableitems, its id as billableid
+ *   (refused unless it is one of quantity, invoiced on the next cron);
+ *   invoiceBillables() is WHMCS's next cron run invoicing them.
  *
  * $beforeUpdate runs inside UpdateInvoice before anything is written (a
  * slow hook, a process that dies), $refuseDeleteOnPaid makes WHMCS keep
@@ -214,6 +216,58 @@ final class InvoiceDesk
         return $invoice;
     }
 
+    /**
+     * The addon's status set as WHMCS sets it when the addon ends (or any
+     * other status), with the termination date WHMCS records, if any.
+     */
+    public function setAddonStatus(int $addon, string $status, ?string $terminationDate = null): void
+    {
+        $this->db->table('tblhostingaddons')->where('id', $addon)->update([
+            'status' => $status,
+            'termination_date' => $terminationDate ?? '0000-00-00',
+        ]);
+    }
+
+    /**
+     * WHMCS's next cron run for the client's billable items that are to be
+     * invoiced then: one invoice carrying each as a line of type Item, relid
+     * the billable item's id, its description and amount; each is counted
+     * as invoiced. The invoice's id, or null when there was nothing to
+     * invoice. InvoiceCreation is not fired here.
+     */
+    /**
+     * @param (\Closure(string): string)|null $text the line text WHMCS writes for a billable item's text
+     */
+    public function invoiceBillables(string $date, int $client = self::CLIENT, ?\Closure $text = null): ?int
+    {
+        $due = $this->db->table('tblbillableitems')->where('userid', $client)->where('invoiceaction', 1)->where('invoicecount', 0)->orderBy('id')->get();
+        if (count($due) === 0) {
+            return null;
+        }
+        $invoice = WhmcsTables::insert($this->db, 'tblinvoices', [
+            'userid' => $client, 'date' => $date, 'duedate' => $date, 'status' => 'Unpaid',
+            'subtotal' => '0.00', 'credit' => '0.00', 'tax' => '0.00', 'tax2' => '0.00', 'total' => '0.00',
+            'taxrate' => '0.000', 'taxrate2' => '0.000', 'paymentmethod' => 'banktransfer',
+        ]);
+        foreach ($due as $row) {
+            $r = (array) $row;
+            WhmcsTables::insert($this->db, 'tblinvoiceitems', [
+                'invoiceid' => $invoice, 'userid' => $client, 'type' => 'Item', 'relid' => (int) $r['id'],
+                'description' => $text === null ? (string) $r['description'] : $text((string) $r['description']),
+                'amount' => self::decimal(self::cents($r['amount'])), 'taxed' => 0, 'duedate' => $date, 'paymentmethod' => 'banktransfer',
+            ]);
+            $this->db->table('tblbillableitems')->where('id', (int) $r['id'])->update(['invoicecount' => 1]);
+        }
+        $this->retotal($invoice);
+
+        return $invoice;
+    }
+
+    public function deleteBillable(int $billableId): void
+    {
+        $this->db->table('tblbillableitems')->where('id', $billableId)->delete();
+    }
+
     public function setStatus(int $invoice, string $status): void
     {
         $this->db->table('tblinvoices')->where('id', $invoice)->update(['status' => $status]);
@@ -383,6 +437,9 @@ final class InvoiceDesk
         LocalApi::answer('AddBillableItem', function (array $values): array {
             if ($this->beforeBillable !== null) {
                 ($this->beforeBillable)($values);
+            }
+            if (($values['invoiceaction'] ?? null) !== 'nextcron' || ($values['unit'] ?? null) !== 'quantity' || ($values['quantity'] ?? null) !== 1) {
+                return ['result' => 'error', 'message' => 'the module raises one of quantity, invoiced on the next cron run'];
             }
             $id = WhmcsTables::insert($this->db, 'tblbillableitems', [
                 'userid' => (int) $values['clientid'], 'description' => (string) $values['description'],

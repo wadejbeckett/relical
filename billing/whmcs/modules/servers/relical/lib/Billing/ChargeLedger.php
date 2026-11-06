@@ -31,6 +31,11 @@ use Illuminate\Database\Connection;
  *   the slot covers it again. rebill_of keeps the first void charge
  *   covered. Charges voided as duplicates (rebill-withdrawn) or replaced
  *   by billable copies (paid-before-lines) are never billed again.
+ * - A final, catch-up or credit-paid charge raised as a billable item is
+ *   followed, once WHMCS invoices it, through the invoice item WHMCS made
+ *   of it (linkBillable), and is then judged like any line.
+ * - The day an addon ended is kept (mod_relical_ends) as its final charge
+ *   first settled it, so a later settle never charges past it.
  * - Times are 'Y-m-d H:i:s' in the installation's time zone.
  */
 final class ChargeLedger
@@ -46,6 +51,7 @@ final class ChargeLedger
     private const SLOTS = 'mod_relical_slots';
     private const CHARGES = 'mod_relical_charges';
     private const REBILLS = 'mod_relical_rebills';
+    private const ENDS = 'mod_relical_ends';
 
     /** Void charges whose blocks are never billed again. */
     private const NOT_BILLED_AGAIN = [self::VOID_REBILL_WITHDRAWN, self::VOID_PAID_BEFORE_LINES];
@@ -263,7 +269,81 @@ final class ChargeLedger
         return $rows;
     }
 
+    /** The local day the addon ended, as kept by keepEnd(); null when none is kept. */
+    public function endDay(int $addonId): ?string
+    {
+        $value = $this->db->table(self::ENDS)->where('addon_id', $addonId)->value('end_day');
+
+        return $value === null ? null : substr(self::text($value), 0, 10);
+    }
+
     // ---- writes, under the binding row lock ----
+
+    /**
+     * Keeps the local day the addon ended, replacing the one kept before.
+     */
+    public function keepEnd(int $addonId, string $day): void
+    {
+        $this->inTransaction();
+        Day::check($day);
+        $values = ['end_day' => $day, 'recorded_at' => $this->time(($this->clock)())];
+        if ($this->db->table(self::ENDS)->where('addon_id', $addonId)->exists()) {
+            $this->db->table(self::ENDS)->where('addon_id', $addonId)->update($values);
+
+            return;
+        }
+        $this->db->table(self::ENDS)->insert(['addon_id' => $addonId] + $values);
+    }
+
+    /**
+     * Points the confirmed rows raised as the billable item, and not yet
+     * followed to an invoice item, at the invoice item WHMCS made of it.
+     * The number of rows pointed.
+     */
+    public function linkBillable(int $addonId, int $billableId, int $itemId): int
+    {
+        $this->inTransaction();
+
+        return $this->db->table(self::CHARGES)
+            ->where('addon_id', $addonId)
+            ->where('billable_id', $billableId)
+            ->where('state', Charge::STATE_CONFIRMED)
+            ->whereNull('invoice_item_id')
+            ->update(['invoice_item_id' => $itemId]);
+    }
+
+    /**
+     * Keeps the day a slot's shortfall began (null: it has none), storing
+     * the slot with its terms when it has no row yet; a stored slot is
+     * changed with a compare-and-set on its version. Nothing is written
+     * when the slot already holds that day.
+     */
+    public function keepShortfall(int $addonId, Slot $slot, ?string $since): void
+    {
+        $this->inTransaction();
+        if ($since !== null) {
+            Day::check($since);
+        }
+        if (!$slot->isStored()) {
+            $this->storeSlot($addonId, $slot->withShortfallSince($since));
+
+            return;
+        }
+        if ($slot->shortfallSince() === $since) {
+            return;
+        }
+        $changed = $this->db->table(self::SLOTS)
+            ->where('addon_id', $addonId)
+            ->where('slot_start', $slot->start())
+            ->where('version', (int) $slot->version())
+            ->update([
+                'shortfall_since' => $since === null ? null : $since . ' 00:00:00',
+                'version' => (int) $slot->version() + 1,
+            ]);
+        if ($changed !== 1) {
+            throw new \RuntimeException('Slot ' . $slot->start() . ' of addon #' . $addonId . ' changed meanwhile; nothing was written');
+        }
+    }
 
     /**
      * Stores the planned charges as `adding` rows of one line group (with

@@ -13,8 +13,8 @@ use WHMCS\Module\Server\Relical\Api\Result\ArchiveStatus;
 use WHMCS\Module\Server\Relical\Api\Target;
 use WHMCS\Module\Server\Relical\Billing\Cycle;
 use WHMCS\Module\Server\Relical\Billing\Day;
+use WHMCS\Module\Server\Relical\Billing\FinalCharger;
 use WHMCS\Module\Server\Relical\Billing\FinalChargerInterface;
-use WHMCS\Module\Server\Relical\Billing\NullFinalCharger;
 use WHMCS\Module\Server\Relical\Billing\Reading;
 use WHMCS\Module\Server\Relical\Billing\ReadingStore;
 use WHMCS\Module\Server\Relical\Billing\TermsStore;
@@ -171,7 +171,8 @@ final class Actions
 
     /**
      * The functions on WHMCS's own database, settings, time zone and clock.
-     * $finals is the final charger; the null one until W15 wires its own.
+     * $finals is the final charger; FinalCharger on WHMCS's own tables and
+     * API by default.
      */
     public static function fromWhmcs(?FinalChargerInterface $finals = null): self
     {
@@ -192,7 +193,7 @@ final class Actions
             new TermsStore($db, $whmcs, $clock),
             new DifferenceTable(static fn (): Connection => $db, $zone, $clock),
             new ServerResolver($whmcs, $settings->tlsPins()),
-            $finals ?? new NullFinalCharger(),
+            $finals ?? FinalCharger::fromWhmcs(),
             new AdminMail($settings->alertType()),
             $zone,
         );

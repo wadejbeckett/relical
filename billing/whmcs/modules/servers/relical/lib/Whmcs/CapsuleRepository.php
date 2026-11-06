@@ -205,6 +205,13 @@ final class CapsuleRepository implements Repository
         return $out;
     }
 
+    public function billableInvoiceItems(int $billableId): array
+    {
+        return $this->items(
+            $this->db->table('tblinvoiceitems')->where('type', 'Item')->where('relid', $billableId)->orderBy('id')->get()
+        );
+    }
+
     public function clientItemsByDescription(int $clientId, string $description): array
     {
         return $this->items(

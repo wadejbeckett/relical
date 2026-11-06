@@ -445,6 +445,23 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertNull($this->repo->billableItem(9999));
     }
 
+    public function testBillableInvoiceItemsAreTheItemLinesOfThatBillableItemOnly(): void
+    {
+        $billable = WhmcsTables::insert($this->db, 'tblbillableitems', ['userid' => 301, 'description' => 'Email archiving storage for example.test: additional 100 GB used to 26/07/2027', 'hours' => '1.00', 'amount' => '10.00', 'invoiceaction' => 1, 'duedate' => '2027-07-26', 'invoicecount' => 1]);
+        $line = static fn (int $invoice, string $type, int $relid): array => [
+            'invoiceid' => $invoice, 'userid' => 301, 'type' => $type, 'relid' => $relid, 'description' => 'line',
+            'amount' => '10.00', 'taxed' => 0, 'paymentmethod' => 'banktransfer',
+        ];
+        $first = WhmcsTables::insert($this->db, 'tblinvoiceitems', $line(7, 'Item', $billable));
+        WhmcsTables::insert($this->db, 'tblinvoiceitems', $line(7, 'Addon', $billable));
+        WhmcsTables::insert($this->db, 'tblinvoiceitems', $line(7, 'Item', $billable + 1));
+        $second = WhmcsTables::insert($this->db, 'tblinvoiceitems', $line(8, 'Item', $billable));
+
+        self::assertSame([$first, $second], array_map(static fn ($i): int => $i->id, $this->repo->billableInvoiceItems($billable)));
+        self::assertSame([7, 8], array_map(static fn ($i): int => $i->invoiceId, $this->repo->billableInvoiceItems($billable)));
+        self::assertSame([], $this->repo->billableInvoiceItems(9999));
+    }
+
     public function testCurrenciesKeepTheirRateExactly(): void
     {
         $zar = WhmcsTables::insert($this->db, 'tblcurrencies', ['code' => 'ZAR', 'rate' => '1.00000', 'default' => 1]);
