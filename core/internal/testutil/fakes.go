@@ -203,7 +203,7 @@ case "$*" in
     [ -n "$FAKE_STATUS_EMPTY" ] && exit 0
     if [ -n "$FAKE_STATUS_OUT" ]; then cat "$FAKE_STATUS_OUT"; exit 0; fi
     while [ $# -gt 0 ] && [ "$1" != messages ]; do shift; done
-    t="$2"
+    t="${2%\*}"
     printf 'mailbox\tmessages\n'
     if [ -s "$FAKE_LOG.imported" ]; then
       printf '%s\t0\n' "$t"
