@@ -140,6 +140,16 @@ func TestPanelConfigStagingMustBePrivate(t *testing.T) {
 	}
 }
 
+// The panel's own configuration backup works through every subscription
+// in turn, so on a server with several hundred of them it runs for close
+// to half an hour. The limit is there to end a command that hangs, and
+// must stay far above what a large server needs.
+func TestPanelConfigTimeoutLeavesRoomForALargeServer(t *testing.T) {
+	if PanelConfigTimeout < 2*time.Hour {
+		t.Errorf("PanelConfigTimeout is %s; a large server's configuration backup alone takes about half an hour", PanelConfigTimeout)
+	}
+}
+
 func TestPanelConfigCommandTimeout(t *testing.T) {
 	old := PanelConfigTimeout
 	PanelConfigTimeout = 300 * time.Millisecond
