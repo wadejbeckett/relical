@@ -1,0 +1,17 @@
+<?php
+/** @var pm_View $this */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$row = $this->row;
+$what = [
+    'archive' => 'Archives the new mail of %s now, as the hourly run would, and removes mail from the mailboxes if the mode is copy and delete.',
+    'removal-dry-run' => 'Shows what would be removed from the mailboxes of %s now. Nothing is copied and nothing is removed.',
+    'rebuild-dry-run' => 'Compares the index of the archive of %s with what the repository holds. Nothing is changed; the rebuild itself is offered when the comparison has finished.',
+    'rebuild' => 'Rebuilds the index of the archive of %s from what the repository holds, as the comparison showed.',
+    'repair-dry-run' => 'Shows what a repair of the archive of %s would do about its integrity alarm. Nothing is changed; the repair itself is offered when this has finished.',
+    'repair' => 'Repairs the archive of %s, as the dry run showed.',
+    'ack' => 'Acknowledges the alarm %2$s of the archive of %1$s: it is no longer shown as needing attention.',
+][$this->kind];
+?>
+<p><?php echo $e(sprintf($what, $row['name'], $this->alarm)); ?></p>
+<p class="relical-muted">It runs in the background; the next page shows how it is getting on, and you can leave it at any time.</p>
+<?php echo $this->form; ?>

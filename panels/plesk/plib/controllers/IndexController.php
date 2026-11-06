@@ -2,22 +2,30 @@
 
 declare(strict_types=1);
 
+use Noiz\Relical\AdminSubscriptionPanel;
+use Noiz\Relical\AdminSubscriptionView;
+use Noiz\Relical\ArchiveJob;
 use Noiz\Relical\Command;
+use Noiz\Relical\CoreRules;
 use Noiz\Relical\Coverage;
 use Noiz\Relical\Destination;
+use Noiz\Relical\DomainSettings;
 use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\HostKey;
+use Noiz\Relical\JobStartLog;
 use Noiz\Relical\Overview;
 use Noiz\Relical\Paths;
 use Noiz\Relical\Report;
 use Noiz\Relical\RootScripts;
 use Noiz\Relical\Settings;
 use Noiz\Relical\Status;
+use Noiz\Relical\SubscriptionSettings;
 
 /**
  * The administrator's screens: settings, the Storage Box connection, the
  * status of every subscription's backups and email archives (with a banner
- * for the report's critical entries), "Back up now", and the log.
+ * for the report's critical entries), "Back up now", the log, and each
+ * subscription's archiving page with its long archive jobs.
  *
  * Administrators only. The controller never runs relical, restic or ssh
  * itself: every privileged step goes through a root script
@@ -33,6 +41,12 @@ class IndexController extends pm_Controller_Action
     /** The hidden field that tells the email archiving form's POST from the main settings form's. */
     private const FORM_FIELD = 'relical_form';
     private const ARCHIVE_FORM = 'archive';
+    /** The subscription page's two forms. */
+    private const SWITCHES_FORM = 'switches';
+    private const SETTINGS_FORM = 'settings';
+
+    /** Seconds between reloads of an archive job's status page while it runs. */
+    private const REFRESH_SECONDS = 5;
 
     public function init()
     {
@@ -314,6 +328,244 @@ class IndexController extends pm_Controller_Action
         $this->view->subscription = $subscription;
         $this->view->form = $form;
         $this->view->backUrl = pm_Context::getBaseUrl();
+    }
+
+    /**
+     * The subscription page (design 8.2), `?id=<Plesk subscription id>`
+     * (or `?name=<subscription>` from the status table): the domains with
+     * their switches and what decides them, the settings with locks and
+     * overrides, and each archive's facts and actions.
+     *
+     * GET reads only: Plesk for this one subscription, the settings files
+     * (subscription-settings.php get, get-domain) and the archives
+     * (archive-read.php status, cached). POST saves one of the page's two
+     * forms (switches or settings) through subscription-settings.php, which
+     * checks and audits every write as root, then returns to the page.
+     */
+    public function subscriptionAction()
+    {
+        $id = $this->subscriptionId();
+        if ($id === null) {
+            return;
+        }
+        $request = $this->getRequest();
+        $page = $this->subscriptionPage($id, !$request->isPost());
+        if ($page === null) {
+            return;
+        }
+        $switches = $this->switchesForm($page);
+        $settingsForm = $this->subscriptionSettingsForm($page);
+
+        if ($request->isPost()) {
+            $post = $request->getPost();
+            if (($post[self::FORM_FIELD] ?? '') === self::SWITCHES_FORM) {
+                if ($switches !== null && $switches->isValid($post)) {
+                    $this->saveSwitchesPost($page, $post);
+                }
+                $this->_helper->json(['redirect' => $this->subscriptionUrl($id)]);
+                return;
+            }
+            if ($settingsForm->isValid($post) && $this->saveSubscriptionSettingsPost($page, $settingsForm)) {
+                $this->_helper->json(['redirect' => $this->subscriptionUrl($id)]);
+                return;
+            }
+            // Invalid: Plesk answers the AJAX POST with the field errors of the view's `form`.
+            $page = $this->subscriptionPage($id, true) ?? $page;
+        }
+
+        $this->view->pageTitle = 'Relical Backup: ' . $page['facts']['name'];
+        $this->view->page = $page['view'];
+        $this->view->switchesForm = $switches;
+        $this->view->settingsForm = $settingsForm;
+        $this->view->form = $settingsForm;
+        $this->view->jobUrl = pm_Context::getActionUrl('index', 'job');
+        $this->view->graceUrl = pm_Context::getActionUrl('index', 'grace') . '?id=' . rawurlencode($id);
+        $this->view->backUrl = pm_Context::getBaseUrl();
+    }
+
+    /**
+     * One long archive job of a domain of a subscription (ArchiveJob):
+     * `?id=<subscription id>&domain=<name>&kind=<kind>` with `alarm=<id>`
+     * for an acknowledgement and `after=<job id>` for the rebuild or repair
+     * that follows its dry run. GET shows what will run and asks to confirm
+     * (with the reason, for an acknowledgement); POST starts it detached,
+     * after `--check`, and goes to its status page. What may run is what
+     * the subscription page offers for that domain now
+     * (AdminSubscriptionView::jobFlags); nothing is taken from the form but
+     * the choice and the reason.
+     */
+    public function jobAction()
+    {
+        $id = $this->subscriptionId();
+        if ($id === null) {
+            return;
+        }
+        $request = $this->getRequest();
+        $domain = (string) $request->getParam('domain');
+        $kind = (string) $request->getParam('kind');
+        $alarm = (string) $request->getParam('alarm');
+        $after = (string) $request->getParam('after');
+        $page = $this->subscriptionPage($id, true, $domain);
+        if ($page === null) {
+            return;
+        }
+        $row = null;
+        foreach ($page['view']['domains'] as $candidate) {
+            if ($candidate['name'] === $domain) {
+                $row = $candidate;
+            }
+        }
+        $dryRun = null;
+        if ($after !== '') {
+            try {
+                $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, Command::jobId($after)], self::SCRIPT_TIMEOUT);
+                $dryRun = ($result['data']['found'] ?? false) === true && is_array($result['data']['record'] ?? null) ? $result['data']['record'] : null;
+            } catch (InvalidArgumentException $e) {
+                $dryRun = null;
+            }
+        }
+        try {
+            if ($row === null) {
+                throw new InvalidArgumentException(sprintf('%s is not a mail domain of %s', $domain, $page['facts']['name']));
+            }
+            // The reason is checked on the POST; the GET only shows the form.
+            AdminSubscriptionView::jobFlags($row, $kind, ['alarm' => $alarm, 'reason' => 'checking the offer'], $dryRun);
+        } catch (InvalidArgumentException $e) {
+            $this->_status->addMessage('error', ($row !== null ? AdminSubscriptionView::JOB_LABELS[$kind] ?? 'Job' : 'Job') . ': ' . $e->getMessage());
+            $this->redirectTo($this->subscriptionUrl($id));
+            return;
+        }
+
+        $form = new pm_Form_Simple();
+        $form->setAction(pm_Context::getActionUrl('index', 'job'));
+        foreach (['id' => $id, 'domain' => $domain, 'kind' => $kind, 'alarm' => $alarm, 'after' => $after] as $name => $value) {
+            $form->addElement('hidden', $name, ['value' => $value]);
+        }
+        if ($kind === 'ack') {
+            $form->addElement('textarea', 'reason', [
+                'label' => 'Reason',
+                'required' => true,
+                'rows' => 3,
+                'description' => sprintf('Why the alarm can be acknowledged (at most %d characters). It is kept in the panel\'s audit with your login.', AdminSubscriptionView::REASON_MAX),
+            ]);
+        }
+        $form->addControlButtons([
+            'sendTitle' => AdminSubscriptionView::JOB_LABELS[$kind],
+            'cancelLink' => $this->subscriptionUrl($id),
+        ]);
+
+        if ($request->isPost()) {
+            if ($form->isValid($request->getPost())) {
+                $this->startJobPost($page, $row, $kind, $alarm, (string) $form->getValue('reason'), $dryRun, $form);
+                if ($form->getMessages() === []) {
+                    return;
+                }
+            }
+        }
+
+        $this->view->pageTitle = 'Relical Backup: ' . AdminSubscriptionView::JOB_LABELS[$kind];
+        $this->view->kind = $kind;
+        $this->view->row = $row;
+        $this->view->alarm = $alarm;
+        $this->view->dryRun = $dryRun;
+        $this->view->form = $form;
+        $this->view->backUrl = $this->subscriptionUrl($id);
+    }
+
+    /**
+     * GET `?job=<job id>&domain=<name>`: how an archive job is getting on
+     * (ArchiveJob::view, as an administrator sees it); reloads itself every
+     * five seconds while it runs. Reads only.
+     */
+    public function jobStatusAction()
+    {
+        $job = (string) $this->getRequest()->getParam('job');
+        $domain = (string) $this->getRequest()->getParam('domain');
+        $domain = CoreRules::validDomain($domain) ? $domain : '';
+        $answer = null;
+        $this->view->readError = '';
+        try {
+            Command::jobId($job);
+            $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, $job], self::SCRIPT_TIMEOUT);
+            if ($result['code'] === 0 && is_array($result['data'])) {
+                $answer = $result['data'];
+            } else {
+                $this->view->readError = RootScripts::error($result);
+            }
+            $startLog = JobStartLog::fromPlesk()->read($job);
+        } catch (InvalidArgumentException $e) {
+            $job = '';
+            $startLog = '';
+        }
+        $view = ArchiveJob::view($answer, null, $job, time(), $startLog, true);
+        if ($this->view->readError !== '' && $job !== '') {
+            $view['refresh'] = true;
+        }
+        $record = ($answer['found'] ?? false) === true && is_array($answer['record'] ?? null) ? $answer['record'] : [];
+        $subscription = is_string($record['subscription'] ?? null) ? $record['subscription'] : '';
+
+        $this->view->pageTitle = 'Relical Backup: archive job';
+        $this->view->job = $job;
+        $this->view->status = $view;
+        $this->view->label = AdminSubscriptionView::JOB_LABELS[$view['kind']] ?? $view['kind'];
+        $this->view->summary = AdminSubscriptionView::jobSummary($view['kind'], $view['result']);
+        $this->view->next = '';
+        $base = pm_Context::getActionUrl('index', 'job') . '?';
+        if ($view['state'] === 'done' && $subscription !== '') {
+            $next = array_search($view['kind'], AdminSubscriptionView::AFTER_DRY_RUN, true);
+            if ($next !== false) {
+                $this->view->next = $base . http_build_query(['name' => $subscription, 'domain' => $view['domain'] !== '' ? $view['domain'] : $domain, 'kind' => $next, 'after' => $job], '', '&', PHP_QUERY_RFC3986);
+                $this->view->nextLabel = AdminSubscriptionView::JOB_LABELS[$next];
+            }
+        }
+        $this->view->refreshUrl = $job !== '' ? pm_Context::getActionUrl('index', 'job-status') . '?' . http_build_query(['job' => $job, 'domain' => $domain], '', '&', PHP_QUERY_RFC3986) : '';
+        $this->view->refreshSeconds = self::REFRESH_SECONDS;
+        $this->view->backUrl = $subscription !== ''
+            ? pm_Context::getActionUrl('index', 'subscription') . '?name=' . rawurlencode($subscription)
+            : pm_Context::getBaseUrl();
+    }
+
+    /**
+     * Cancels a pending removal grace of a subscription (design 8.2): GET
+     * `?id=<subscription id>` asks to confirm, POST sets the mode back to
+     * copy as the administrator's override (and locks `mode` when it was
+     * the client's choice), through subscription-settings.php.
+     */
+    public function graceAction()
+    {
+        $id = $this->subscriptionId();
+        if ($id === null) {
+            return;
+        }
+        $page = $this->subscriptionPage($id, true);
+        if ($page === null) {
+            return;
+        }
+        $graces = [];
+        foreach ($page['view']['domains'] as $row) {
+            if (($row['archive']['grace'] ?? null) !== null) {
+                $graces[$row['name']] = $row['archive']['grace'];
+            }
+        }
+        $form = new pm_Form_Simple();
+        $form->setAction(pm_Context::getActionUrl('index', 'grace'));
+        $form->addElement('hidden', 'id', ['value' => $id]);
+        $form->addElement('hidden', 'rev', ['value' => (string) $page['view']['rev']]);
+        $form->addControlButtons(['sendTitle' => 'Set the mode back to copy', 'cancelLink' => $this->subscriptionUrl($id)]);
+
+        if ($this->getRequest()->isPost()) {
+            if ($form->isValid($this->getRequest()->getPost())) {
+                $this->cancelGracePost($page, (string) $form->getValue('rev'));
+            }
+            $this->_helper->json(['redirect' => $this->subscriptionUrl($id)]);
+            return;
+        }
+
+        $this->view->pageTitle = 'Relical Backup: cancel the removal';
+        $this->view->subscription = $page['facts']['name'];
+        $this->view->graces = $graces;
+        $this->view->form = $form;
+        $this->view->backUrl = $this->subscriptionUrl($id);
     }
 
     /** GET: the last 200 lines of the core's log. */
@@ -643,6 +895,10 @@ class IndexController extends pm_Controller_Action
             $row['adopt_url'] = $row['needs_adopt']
                 ? pm_Context::getActionUrl('index', 'adopt') . '?subscription=' . rawurlencode($row['subscription'])
                 : '';
+            // Every subscription has its archiving page; the Plesk configuration has none.
+            $row['manage_url'] = $row['subscription'] !== Paths::SERVER_REPO
+                ? pm_Context::getActionUrl('index', 'subscription') . '?name=' . rawurlencode($row['subscription'])
+                : '';
         }
         unset($row);
 
@@ -667,5 +923,328 @@ class IndexController extends pm_Controller_Action
         $result = RootScripts::run('running.php', [], self::SCRIPT_TIMEOUT);
 
         return ($result['data']['running'] ?? false) === true;
+    }
+
+    // ----- the subscription page -----
+
+    /**
+     * The subscription the request names: `id`, or `name` (resolved by
+     * Plesk). Null after an error message and a redirect to the main page.
+     */
+    private function subscriptionId(): ?string
+    {
+        $request = $this->getRequest();
+        $id = (string) $request->getParam('id');
+        $name = (string) $request->getParam('name');
+        if ($id === '' && $name !== '' && CoreRules::validDomain($name)) {
+            try {
+                $id = (string) pm_Domain::getByName($name)->getId();
+            } catch (Throwable $e) {
+                $id = '';
+            }
+        }
+        try {
+            return SubscriptionSettings::id($id);
+        } catch (InvalidArgumentException $e) {
+            $this->_status->addMessage('error', 'Subscription: there is no subscription ' . ($name !== '' ? $name : 'with this id') . '.');
+            $this->redirectTo(pm_Context::getBaseUrl());
+
+            return null;
+        }
+    }
+
+    private function subscriptionUrl(string $id): string
+    {
+        return pm_Context::getActionUrl('index', 'subscription') . '?id=' . rawurlencode($id);
+    }
+
+    /**
+     * Everything the page shows, read now: Plesk's facts, the settings
+     * file, each mail domain's record, and (when $archives) each mail
+     * domain's archive status, or only $onlyDomain's. Null after an error
+     * message and a redirect to the main page.
+     *
+     * @return ?array{facts: array<string, mixed>, doc: array<string, mixed>, view: array<string, mixed>, settings: Settings}
+     */
+    private function subscriptionPage(string $id, bool $archives, ?string $onlyDomain = null): ?array
+    {
+        try {
+            $facts = AdminSubscriptionPanel::fromPlesk()->read($id);
+            if ($facts === null) {
+                throw new RuntimeException(sprintf('there is no subscription with id %s', $id));
+            }
+            $doc = $this->settingsDoc($id);
+        } catch (RuntimeException $e) {
+            $this->_status->addMessage('error', 'Subscription: ' . $e->getMessage());
+            $this->redirectTo(pm_Context::getBaseUrl());
+
+            return null;
+        }
+        $records = [];
+        $statuses = [];
+        foreach ($facts['domains'] as $domain) {
+            if (!$domain['mail']) {
+                continue;
+            }
+            $records[$domain['guid']] = $this->domainRecord($domain['guid']);
+            if ($archives && ($onlyDomain === null || $onlyDomain === $domain['name'])) {
+                $result = RootScripts::run('archive-read.php', ['status', $facts['name'], $domain['name']], self::SCRIPT_TIMEOUT);
+                $statuses[$domain['name']] = $result['code'] === 0 && is_array($result['data'])
+                    ? ['data' => $result['data'], 'error' => '']
+                    : ['data' => null, 'error' => RootScripts::error($result)];
+            }
+        }
+        $settings = Settings::fromPlesk();
+        $view = AdminSubscriptionView::build($facts, $doc, $records, EffectiveSettings::fromSettings($settings), $settings->clientLimits(), $statuses);
+
+        return ['facts' => $facts, 'doc' => $doc, 'view' => $view, 'settings' => $settings];
+    }
+
+    /**
+     * The subscription's settings file as root reads it, decoded again as
+     * strictly here.
+     *
+     * @return array<string, mixed>
+     * @throws RuntimeException when it cannot be read
+     */
+    private function settingsDoc(string $id): array
+    {
+        $result = RootScripts::run('subscription-settings.php', ['get', $id], self::SCRIPT_TIMEOUT);
+        $data = $result['data'];
+        if ($result['code'] !== 0 || !is_array($data) || !is_bool($data['exists'] ?? null) || !is_array($data['settings'] ?? null)) {
+            throw new RuntimeException('the settings of this subscription could not be read: ' . RootScripts::error($result));
+        }
+        try {
+            return $data['exists']
+                ? SubscriptionSettings::decode((string) json_encode($data['settings'], JSON_UNESCAPED_SLASHES), $id)
+                : SubscriptionSettings::blank($id);
+        } catch (InvalidArgumentException $e) {
+            throw new RuntimeException('the settings of this subscription could not be read: ' . $e->getMessage());
+        }
+    }
+
+    /** @return array{record: ?array<string, mixed>, error: string} */
+    private function domainRecord(string $guid): array
+    {
+        $result = RootScripts::run('subscription-settings.php', ['get-domain', $guid], self::SCRIPT_TIMEOUT);
+        $data = $result['data'];
+        if ($result['code'] !== 0 || !is_array($data) || !is_bool($data['exists'] ?? null) || !is_array($data['record'] ?? null)) {
+            return ['record' => null, 'error' => RootScripts::error($result)];
+        }
+        try {
+            return ['record' => $data['exists'] ? DomainSettings::decode((string) json_encode($data['record'], JSON_UNESCAPED_SLASHES), $guid) : DomainSettings::blank($guid), 'error' => ''];
+        } catch (InvalidArgumentException $e) {
+            return ['record' => null, 'error' => $e->getMessage()];
+        }
+    }
+
+    /** The domains table's form: one switch per domain whose record can be read. */
+    private function switchesForm(array $page): ?pm_Form_Simple
+    {
+        $form = new pm_Form_Simple();
+        $form->setAction($this->subscriptionUrl($page['facts']['id']));
+        $form->addElement('hidden', self::FORM_FIELD, ['value' => self::SWITCHES_FORM]);
+        $any = false;
+        foreach ($page['view']['domains'] as $row) {
+            if ($row['switch'] === null) {
+                continue;
+            }
+            $any = true;
+            $n = $row['index'];
+            $form->addElement('hidden', 'guid_' . $n, ['value' => $row['guid']]);
+            $form->addElement('hidden', 'rev_' . $n, ['value' => (string) $row['rev']]);
+            $form->addElement('select', 'switch_' . $n, [
+                'label' => $row['name'],
+                'multiOptions' => AdminSubscriptionView::SWITCHES,
+                'value' => $row['switch'],
+                'description' => $row['result'],
+            ]);
+        }
+        if (!$any) {
+            return null;
+        }
+        $form->addControlButtons(['sendTitle' => 'Save switches', 'cancelLink' => pm_Context::getBaseUrl()]);
+
+        return $form;
+    }
+
+    /** The settings table's form: overrides, locks and the freeze (the administrator's section of the file). */
+    private function subscriptionSettingsForm(array $page): pm_Form_Simple
+    {
+        $admin = $page['doc']['admin'];
+        $retention = $admin['backup_retention'];
+        $form = new pm_Form_Simple();
+        $form->setAction($this->subscriptionUrl($page['facts']['id']));
+        $form->addElement('hidden', self::FORM_FIELD, ['value' => self::SETTINGS_FORM]);
+        $form->addElement('hidden', 'rev', ['value' => (string) $page['doc']['rev']]);
+        $form->addElement('select', 'override_mode', [
+            'label' => 'Mode',
+            'multiOptions' => ['' => 'No override', 'copy' => 'Copy: leave the mail in the mailboxes', 'copy-delete' => 'Copy and delete: remove mail older than the age once it is archived'],
+            'value' => (string) $admin['mode'],
+        ]);
+        $form->addElement('text', 'override_age_days', [
+            'label' => 'Age in days',
+            'value' => $admin['age_days'] === null ? '' : (string) $admin['age_days'],
+            'description' => sprintf('Blank for no override; %d to %d.', SubscriptionSettings::AGE_MIN, SubscriptionSettings::AGE_MAX),
+        ]);
+        $form->addElement('select', 'override_interval_hours', [
+            'label' => 'Archive mail every',
+            'multiOptions' => ['' => 'No override', '24' => '24 hours', '12' => '12 hours', '6' => '6 hours'],
+            'value' => $admin['interval_hours'] === null ? '' : (string) $admin['interval_hours'],
+        ]);
+        $form->addElement('select', 'override_keep_flagged', [
+            'label' => 'Flagged messages',
+            'multiOptions' => ['' => 'No override', '1' => 'Kept in the mailboxes', '0' => 'Removed with the rest'],
+            'value' => $admin['keep_flagged'] === null ? '' : ($admin['keep_flagged'] ? '1' : '0'),
+        ]);
+        foreach (['daily' => 'Daily backups kept', 'weekly' => 'Weekly backups kept', 'monthly' => 'Monthly backups kept', 'last' => 'Latest backups kept'] as $key => $label) {
+            $form->addElement('text', 'retention_' . $key, [
+                'label' => $label,
+                'value' => $retention === null ? '' : (string) $retention[$key],
+                'description' => $key === 'daily' ? 'All four blank: the server\'s retention, or the client\'s choice where allowed.' : '',
+            ]);
+        }
+        $form->addElement('multiCheckbox', 'locks', [
+            'label' => 'The client may not change',
+            'multiOptions' => AdminSubscriptionView::LOCK_LABELS,
+            'value' => $admin['locks'],
+        ]);
+        $form->addElement('checkbox', 'frozen', [
+            'label' => 'Freeze archiving of every domain of this subscription',
+            'value' => $admin['frozen'] ? '1' : '0',
+            'description' => 'A frozen archive copies and removes nothing; archiving resumes where it stopped when the freeze is lifted.',
+        ]);
+        $form->addControlButtons(['sendTitle' => 'Save settings', 'cancelLink' => pm_Context::getBaseUrl()]);
+
+        return $form;
+    }
+
+    /** The panel login acting, as the root scripts take it. */
+    private function actor(): string
+    {
+        return Command::actor((string) pm_Session::getClient()->getLogin());
+    }
+
+    /** Writes each changed switch (POST only). */
+    private function saveSwitchesPost(array $page, array $post): void
+    {
+        try {
+            $actor = $this->actor();
+            $changes = AdminSubscriptionView::switchChanges($page['view']['domains'], $post);
+        } catch (InvalidArgumentException $e) {
+            $this->_status->addMessage('error', 'Switches: ' . $e->getMessage());
+            return;
+        }
+        if ($changes === []) {
+            $this->_status->addMessage('info', 'No switch was changed.');
+            return;
+        }
+        foreach ($changes as $change) {
+            $result = RootScripts::run('subscription-settings.php', ['set-admin-domain', $change['guid'], $actor, $change['payload']], self::SCRIPT_TIMEOUT);
+            if ($result['code'] === 0) {
+                $this->_status->addMessage('info', sprintf('The archiving switch of %s is saved. It takes effect at the next archive run, within the hour.', $change['name']));
+            } else {
+                $this->_status->addMessage('error', sprintf('The archiving switch of %s was not saved: %s', $change['name'], RootScripts::error($result)));
+            }
+        }
+    }
+
+    /**
+     * Writes the administrator's section (POST only).
+     *
+     * @return bool false when a value was refused (the form then carries the errors)
+     */
+    private function saveSubscriptionSettingsPost(array $page, pm_Form_Simple $form): bool
+    {
+        $values = $form->getValues();
+        $values['locks'] = is_array($values['locks'] ?? null) ? $values['locks'] : [];
+        $out = AdminSubscriptionView::adminPayload($page['doc'], $values, $page['settings']->escrowRecipients() !== []);
+        if ($out['errors'] !== []) {
+            foreach ($out['errors'] as $field => $message) {
+                $form->getElement($field)->addError(ucfirst($message) . '.');
+            }
+            return false;
+        }
+        try {
+            $actor = $this->actor();
+        } catch (InvalidArgumentException $e) {
+            $this->_status->addMessage('error', 'Settings: ' . $e->getMessage());
+            return true;
+        }
+        $result = RootScripts::run('subscription-settings.php', ['set-admin', $page['facts']['id'], $actor, (string) json_encode($out['payload'], JSON_UNESCAPED_SLASHES)], self::SCRIPT_TIMEOUT);
+        if ($result['code'] === 0) {
+            $this->_status->addMessage('info', 'The settings of this subscription are saved. They take effect at the next archive run, within the hour.');
+        } else {
+            $this->_status->addMessage('error', 'The settings were not saved: ' . RootScripts::error($result));
+        }
+
+        return true;
+    }
+
+    /**
+     * Starts a job (POST only): `--check` first, as the detached start's
+     * own refusal would only reach its start log, then the detached start,
+     * then its status page. A refused reason is a field error of $form.
+     */
+    private function startJobPost(array $page, array $row, string $kind, string $alarm, string $reason, ?array $dryRun, pm_Form_Simple $form): void
+    {
+        try {
+            $actor = $this->actor();
+            $flags = AdminSubscriptionView::jobFlags($row, $kind, ['alarm' => $alarm, 'reason' => $reason], $dryRun);
+        } catch (InvalidArgumentException $e) {
+            if ($kind === 'ack' && $form->getElement('reason') !== null) {
+                $form->getElement('reason')->addError(ucfirst($e->getMessage()) . '.');
+                return;
+            }
+            $this->_status->addMessage('error', $e->getMessage());
+            $this->_helper->json(['redirect' => $this->subscriptionUrl($page['facts']['id'])]);
+            return;
+        }
+        $job = ArchiveJob::newId(time(), random_bytes(3));
+        $args = array_merge([$job, $kind, $page['facts']['name'], $actor], $flags);
+        $check = RootScripts::run('archive-job.php', array_merge([ArchiveJob::CHECK_FLAG], $args), self::SCRIPT_TIMEOUT);
+        $error = ArchiveJob::startError($check, true);
+        if ($error === null && !RootScripts::startJobInBackground($args, JobStartLog::fromPlesk())) {
+            $error = ArchiveJob::CANNOT_START;
+        }
+        if ($error !== null) {
+            $this->_status->addMessage('error', $error);
+            $this->_helper->json(['redirect' => $this->subscriptionUrl($page['facts']['id'])]);
+            return;
+        }
+        // The domain goes along for the link to the run after a dry run (a
+        // repair's record names its archive, not its domain); the job page
+        // checks it again like any other request.
+        $this->_helper->json(['redirect' => pm_Context::getActionUrl('index', 'job-status') . '?' . http_build_query(['job' => $job, 'domain' => $row['name']], '', '&', PHP_QUERY_RFC3986)]);
+    }
+
+    /** Sets the mode back to copy (POST only). */
+    private function cancelGracePost(array $page, string $rev): void
+    {
+        try {
+            $actor = $this->actor();
+        } catch (InvalidArgumentException $e) {
+            $this->_status->addMessage('error', 'Cancel: ' . $e->getMessage());
+            return;
+        }
+        $payload = AdminSubscriptionView::graceCancelPayload($page['doc'], EffectiveSettings::fromSettings($page['settings']));
+        $payload['rev'] = ctype_digit($rev) ? (int) $rev : -1;
+        $result = RootScripts::run('subscription-settings.php', ['set-admin', $page['facts']['id'], $actor, (string) json_encode($payload, JSON_UNESCAPED_SLASHES)], self::SCRIPT_TIMEOUT);
+        if ($result['code'] === 0) {
+            $this->_status->addMessage('info', 'The mode of this subscription is back to copy. The next archive run removes nothing from the mailboxes.');
+        } else {
+            $this->_status->addMessage('error', 'The mode was not changed: ' . RootScripts::error($result));
+        }
+    }
+
+    /** Leaves the page for $url: Plesk's JSON answer to a form's POST, a redirect for a GET. */
+    private function redirectTo(string $url): void
+    {
+        if ($this->getRequest()->isPost()) {
+            $this->_helper->json(['redirect' => $url]);
+            return;
+        }
+        $this->_helper->viewRenderer->setNoRender(true);
+        $this->_redirect($url, ['prependBase' => false]);
     }
 }
