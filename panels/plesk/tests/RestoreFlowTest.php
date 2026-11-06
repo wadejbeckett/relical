@@ -13,14 +13,14 @@ final class RestoreFlowTest extends TestCase
     private const CONTROLLER = __DIR__ . '/../plib/controllers/RestoreController.php';
 
     /** @param list<string> $planItems */
-    private static function access(bool $admin, bool $hasAccess, array $planItems = ['relical-web']): RestoreAccess
+    private static function access(bool $admin, bool $hasAccess, array $planItems = ['relical-web'], bool $hosting = true): RestoreAccess
     {
         return RestoreAccess::decide(
             $admin,
             static fn (int $id): bool => $hasAccess,
             static fn (int $id): bool => true,
             10,
-            static fn (int $id): array => ['id' => 10, 'name' => 'example.test', 'plan_items' => $planItems],
+            static fn (int $id): array => ['id' => 10, 'name' => 'example.test', 'plan_items' => $planItems, 'hosting' => $hosting],
             'plan-items'
         );
     }
@@ -82,5 +82,41 @@ final class RestoreFlowTest extends TestCase
         self::assertSame(1, preg_match('/public function init\(\)\s*\{(.*?)\n    \}/s', $source, $init));
         self::assertStringNotContainsString('RootScripts', $init[1]);
         self::assertStringContainsString('PleskDomains::access', $init[1]);
+    }
+
+    /**
+     * A mail-only subscription (no web hosting) opens its restore page and
+     * restores mail; its files and database screens show a plain page
+     * instead of running anything, for customers and administrators.
+     */
+    public function testWithoutWebHostingFilesAndDatabasesGetThePlainPage(): void
+    {
+        foreach ([[false, ['relical-mail', 'relical-web']], [true, []]] as [$admin, $planItems]) {
+            $access = self::access($admin, true, $planItems, false);
+            $label = $admin ? 'administrator' : 'customer';
+
+            self::assertSame(RestoreFlow::PROCEED, RestoreFlow::gate($access, 'index'), $label);
+            self::assertSame(RestoreFlow::PROCEED, RestoreFlow::gate($access, 'mail'), $label);
+            self::assertSame(RestoreFlow::PROCEED, RestoreFlow::gate($access, 'status'), $label);
+            self::assertSame(RestoreFlow::NO_HOSTING, RestoreFlow::gate($access, 'files'), $label);
+            self::assertSame(RestoreFlow::NO_HOSTING, RestoreFlow::gate($access, 'database'), $label);
+        }
+    }
+
+    public function testWithoutWebHostingAUnitOutsideThePlanIsStillDenied(): void
+    {
+        $mail = self::access(false, true, ['relical-mail'], false);
+
+        self::assertSame(RestoreFlow::PROCEED, RestoreFlow::gate($mail, 'mail'));
+        self::assertSame(RestoreFlow::DENY, RestoreFlow::gate($mail, 'files'));
+        self::assertSame(RestoreFlow::DENY, RestoreFlow::gate($mail, 'database'));
+    }
+
+    public function testTheControllerShowsTheNoHostingPage(): void
+    {
+        $source = (string) file_get_contents(self::CONTROLLER);
+
+        self::assertMatchesRegularExpression("/RestoreFlow::NO_HOSTING\\) \\{\\s*\\\$this->_helper->viewRenderer->setRender\\('no-hosting'\\);\\s*return false;/", $source);
+        self::assertFileExists(__DIR__ . '/../plib/views/scripts/restore/no-hosting.phtml');
     }
 }

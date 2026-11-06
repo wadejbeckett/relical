@@ -17,6 +17,11 @@ final class RestoreAccessTest extends TestCase
         30 => ['id' => 30, 'name' => 'bare.example.test', 'plan_items' => []],
         40 => ['id' => 40, 'name' => '_server', 'plan_items' => ['relical-web']],
         41 => ['id' => 41, 'name' => 'Not A Domain', 'plan_items' => ['relical-web']],
+        // Subscriptions without web hosting (mail-only customers).
+        50 => ['id' => 50, 'name' => 'mailonly.example.test', 'plan_items' => ['relical-mail', 'relical-web'], 'hosting' => false],
+        51 => ['id' => 51, 'name' => 'mailitem.example.test', 'plan_items' => ['relical-mail'], 'hosting' => false],
+        52 => ['id' => 52, 'name' => 'webitem.example.test', 'plan_items' => ['relical-web'], 'hosting' => false],
+        60 => ['id' => 60, 'name' => 'hosted.example.test', 'plan_items' => ['relical-mail', 'relical-web'], 'hosting' => true],
     ];
 
     /** @var list<int> */
@@ -165,5 +170,48 @@ final class RestoreAccessTest extends TestCase
 
         self::assertTrue($this->decide(false, [10, 11], 11, 'plan-items', [10, 11])->allowed());
         self::assertTrue($this->decide(true, [], 11, 'plan-items', [])->allowed(), 'administrators are not asked');
+    }
+
+    public function testWithoutWebHostingOnlyMailCanBeRestored(): void
+    {
+        foreach (['all', 'plan-items'] as $scope) {
+            $access = $this->decide(false, [50], 50, $scope);
+
+            self::assertTrue($access->allowed(), $scope);
+            self::assertTrue($access->covered(), $scope);
+            self::assertSame(['mail'], $access->features(), $scope);
+            self::assertSame(['files', 'db'], $access->withoutHosting(), $scope);
+            self::assertTrue($access->may('mail'), $scope);
+            self::assertFalse($access->may('files'), $scope);
+            self::assertFalse($access->may('db'), $scope);
+        }
+    }
+
+    public function testAnAdministratorCannotRestoreFilesOrDatabasesWithoutWebHostingEither(): void
+    {
+        $access = $this->decide(true, [], 50);
+
+        self::assertTrue($access->allowed());
+        self::assertSame(['mail'], $access->features());
+        self::assertSame(['files', 'db'], $access->withoutHosting());
+    }
+
+    public function testWithoutWebHostingTheMissingUnitsAreOnlyThoseThePlanWouldGive(): void
+    {
+        $mail = $this->decide(false, [51], 51);
+        self::assertSame(['mail'], $mail->features());
+        self::assertSame([], $mail->withoutHosting(), 'a mail-only plan never offered files or databases');
+
+        $web = $this->decide(false, [52], 52);
+        self::assertTrue($web->allowed(), 'the plan includes Relical, so the page opens and says why nothing can be restored');
+        self::assertSame([], $web->features());
+        self::assertSame(['files', 'db'], $web->withoutHosting());
+    }
+
+    public function testAHostedSubscriptionKeepsEveryUnit(): void
+    {
+        self::assertSame(['mail', 'files', 'db'], $this->decide(false, [60], 60)->features());
+        self::assertSame([], $this->decide(false, [60], 60)->withoutHosting());
+        self::assertSame([], $this->decide(false, [10], 10)->withoutHosting(), 'no hosting key: hosted');
     }
 }

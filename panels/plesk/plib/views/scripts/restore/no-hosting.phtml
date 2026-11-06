@@ -1,0 +1,11 @@
+<?php
+/** @var pm_View $this */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+echo $this->render('restore/_style.phtml');
+?>
+<p>
+    <strong><?php echo $e($this->subscription); ?></strong> has no web
+    hosting, so there is no home directory to restore website files or
+    databases into. Mail can still be restored.
+</p>
+<p><a href="<?php echo $e($this->backUrl); ?>">Back to the backups</a></p>
