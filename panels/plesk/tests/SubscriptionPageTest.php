@@ -87,6 +87,21 @@ final class SubscriptionPageTest extends TestCase
         ]);
     }
 
+    public function testAnActiveArchiveLinksToTheRestoreOfArchivedMail(): void
+    {
+        $vars = [
+            'page' => self::page(self::status()),
+            'switchesForm' => '', 'settingsForm' => '', 'jobUrl' => '/j', 'graceUrl' => '/g', 'backUrl' => '/',
+            'archiveRestoreUrl' => '/modules/relical/index.php/archive/restore?dom_id=17',
+        ];
+        self::assertStringContainsString('href="/modules/relical/index.php/archive/restore?dom_id=17&amp;domain=example.test">Restore archived mail</a>', self::render('index/subscription.phtml', $vars));
+
+        $vars['page'] = self::page(self::status(['state' => 'frozen']));
+        self::assertStringNotContainsString('Restore archived mail', self::render('index/subscription.phtml', $vars), 'a frozen archive offers no restore');
+        self::assertStringNotContainsString('Restore archived mail', self::subscriptionHtml(self::page(self::status())), 'only with the link the controller gives');
+        self::assertStringContainsString("\$this->view->archiveRestoreUrl = pm_Context::getActionUrl('archive', 'restore') . '?dom_id=' . rawurlencode(\$id);", (string) file_get_contents(self::CONTROLLER));
+    }
+
     public function testThePageShowsTheDomainsSettingsAndArchive(): void
     {
         $html = self::subscriptionHtml(self::page(self::status()));

@@ -1,0 +1,40 @@
+<?php
+/** @var pm_View $this */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+echo $this->render('restore/_style.phtml');
+?>
+<p>
+    The archived messages go into a new folder of the mailbox you choose,
+    named after the restore (for example
+    <code>Restored archive 2026-11-06 4f2a9c1e</code>). The existing folders
+    and messages are not touched.
+</p>
+<?php if ($this->error !== ''): ?>
+<p class="relical-error"><?php echo $e($this->error); ?></p>
+<?php elseif ($this->form !== null): ?>
+<p>From <strong><?php echo $e($this->mailbox); ?></strong> (<?php echo $e($this->domain); ?>)</p>
+<?php echo $this->form; ?>
+<?php elseif ($this->choices === []): ?>
+<p>No domain of this subscription has an email archive.</p>
+<?php else: ?>
+<?php foreach ($this->choices as $c): ?>
+<div class="relical-section">
+<h3><?php echo $e($c['domain']); ?></h3>
+<?php if (!$c['available']): ?>
+<p><?php echo $e($c['message']); ?></p>
+<?php elseif ($c['mailboxes'] === []): ?>
+<p class="relical-muted">No mailbox of this domain has archived mail yet.</p>
+<?php else: ?>
+<table class="relical-table">
+    <thead><tr><th>Mailbox</th><th>Still in the panel</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($c['mailboxes'] as $m): ?>
+        <tr><td><?php echo $e($m['address']); ?></td><td><?php echo $e($m['live']); ?></td><td><a href="<?php echo $e($m['url']); ?>">Restore from this mailbox</a></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+</table>
+<?php endif; ?>
+</div>
+<?php endforeach; ?>
+<?php endif; ?>
+<p><a href="<?php echo $e($this->indexUrl); ?>">Back to the email archive</a></p>

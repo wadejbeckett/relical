@@ -3,13 +3,17 @@
 declare(strict_types=1);
 
 /**
- * The permission to use the restore screens. It appears on the
- * Permissions tab of service plans and subscriptions, on by default, so a
- * covered subscription can restore unless an administrator switches it
- * off; Plesk's roles for additional users may then grant or withhold it
- * (RestoreAccess checks it for every viewer who is not an administrator).
+ * The permissions of the customer screens. They appear on the Permissions
+ * tab of service plans and subscriptions, on by default, so a covered
+ * subscription can restore and an archived one can use its email archive
+ * unless an administrator switches them off; Plesk's roles for additional
+ * users may then grant or withhold them (RestoreAccess and ArchiveAccess
+ * check them for every viewer who is not an administrator, and
+ * subscription-settings.php checks the settings permission again as
+ * root).
  */
 
+use Noiz\Relical\ArchiveAccess;
 use Noiz\Relical\RestoreAccess;
 
 require_once __DIR__ . '/../library/autoload.php';
@@ -24,6 +28,18 @@ class Modules_Relical_Permissions extends pm_Hook_Permissions
                 'place' => self::PLACE_MAIN,
                 'name' => 'Restore from Relical backups',
                 'description' => 'Restore mail, website files and databases from Relical backups, into new folders beside the live data.',
+            ],
+            ArchiveAccess::PERMISSION => [
+                'default' => true,
+                'place' => self::PLACE_MAIN,
+                'name' => 'Email archive',
+                'description' => 'See the email archive of the subscription\'s domains and restore archived mail into a new folder of a mailbox.',
+            ],
+            ArchiveAccess::SETTINGS_PERMISSION => [
+                'default' => true,
+                'place' => self::PLACE_MAIN,
+                'name' => 'Email archive settings',
+                'description' => 'Change the email archive settings your provider allows: how often mail is archived, whether old mail is removed from the mailboxes, and switching archiving off for a domain.',
             ],
         ];
     }
