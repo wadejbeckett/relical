@@ -216,6 +216,30 @@ final class PleskSourceTest extends TestCase
     }
 
     /**
+     * A plan list that cannot be read even one GUID at a time leaves out
+     * the subscriptions that follow that plan (their items are unknown),
+     * naming their GUIDs; a customised subscription does not need it.
+     */
+    public function testAPlanThatCannotBeReadLeavesOutTheSubscriptionsOnIt(): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(1, ['items' => [self::ITEM_MAIL]])
+            ->add(2, ['items' => [self::ITEM_MAIL], 'locked' => true]);
+        $plesk->fail = static fn (string $r): ?string => str_starts_with($r, '<service-plan-addon>') ? 'busy' : null;
+
+        $source = self::source($plesk);
+
+        self::assertSame([2], array_column($source->webspaces('plan-items'), 'id'));
+        self::assertSame([[
+            'name' => 'w1.example.test',
+            'reason' => 'left out of the backup: Plesk could not report its plan items (the plan ' . PleskStandIn::PLAN . ': Plesk API-RPC error: busy)',
+            'invalid' => true,
+            'id' => '1',
+            'guids' => ['00000001-0000-4000-8000-000000000001'],
+        ]], $source->notes());
+    }
+
+    /**
      * The webspace answer Plesk gave for a customised subscription (I2b,
      * F11): locked true, synchronized true. Asked without the plan-items
      * dataset, as I2b asked; with scope plan-items such an answer leaves
@@ -288,6 +312,17 @@ final class PleskSourceTest extends TestCase
         self::assertSame([16, 2], array_column($webspaces[1]['domains'], 'status'));
         self::assertNull($webspaces[3]['domains'][0]['status']);
         self::assertSame([['name' => 'w3.example.test', 'reason' => 'Plesk did not report the status of the domain; its email archiving is frozen until it does']], $source->notes());
+    }
+
+    /** Were a parent-id read to list the main domain too, it would still be listed once, as the main domain. */
+    public function testTheMainDomainIsListedOnce(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, ['main_status' => 16, 'children' => [[2, 'sub.w1.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 0]]]);
+        $plesk->parentListsMain = true;
+
+        $domains = self::source($plesk)->webspaces('all')[0]['domains'];
+
+        self::assertSame([[1, true, 16], [2, false, 0]], array_map(static fn (array $d): array => [$d['id'], $d['main'], $d['status']], $domains));
     }
 
     /**

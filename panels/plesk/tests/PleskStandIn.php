@@ -53,6 +53,8 @@ final class PleskStandIn
     /** @var list<string> every pm_Client lookup, "by:value" */
     public array $lookups = [];
     public int $planItemCalls = 0;
+    /** Whether a parent-id site read also lists the main domain (Plesk 18.0.81 does not, R8). */
+    public bool $parentListsMain = false;
 
     /** @var callable(string): ?string a request => the message to throw for it, or null */
     public $fail;
@@ -213,6 +215,9 @@ final class PleskStandIn
         if (str_starts_with($request, '<site><get>')) {
             foreach ($ids('parent-id') as $parent) {
                 $w = $this->webspaces[(int) $parent] ?? null;
+                if ($w !== null && $this->parentListsMain) {
+                    $results .= self::site((int) $parent, (int) $parent, $w['name'], $w['guid'], (int) $w['main_status'], $w['guid']);
+                }
                 foreach ($w['children'] ?? [] as [$cid, $cname, $cguid, $cstatus]) {
                     $results .= self::site((int) $parent, $cid, $cname, $cguid, $cstatus, (string) ($w['guid'] ?? ''));
                 }

@@ -176,7 +176,10 @@ Extensions > Relical Backup is for administrators only. It holds:
 - At the top: the last successful backup, how many units failed or were
   skipped in the last report, and the last failed run.
 - The settings: which subscriptions are backed up (every subscription, or
-  those whose plan includes a Relical plan item), the Storage Box host,
+  those whose plan includes a Relical plan item: "Website and database
+  backup" backs up the website files and databases, and "Email archiving
+  and backup" switches email archiving on for the subscription's main
+  domain, whose archive is that mail's backup), the Storage Box host,
   SFTP port (23), user and path (`relical`), how many daily, weekly and
   monthly backups are kept, the backup time and an upload limit (20480
   KiB/s, 20 MiB/s, when left blank; 0 for none). Saving

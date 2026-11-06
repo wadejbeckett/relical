@@ -410,6 +410,36 @@ final class InventoryArchiveTest extends TestCase
     }
 
     /**
+     * A3 when the main domain is not archived: its status still decides
+     * panel_status, so another archived domain is frozen by the panel.
+     */
+    public function testTheMainDomainSuspendedAloneFreezesTheOtherDomains(): void
+    {
+        $w = self::ws(17, 'example.test', self::G_MAIN, [
+            'plan_items' => [],
+            'mail_domains' => ['example.test', 'shop.example.test'],
+            'domains' => [
+                ['id' => 17, 'name' => 'example.test', 'guid' => self::G_MAIN, 'status' => 16, 'main' => true, 'mail' => true],
+                ['id' => 23, 'name' => 'shop.example.test', 'guid' => self::G_SHOP, 'status' => 0, 'main' => false, 'mail' => true],
+            ],
+        ]);
+        $records = [self::G_SHOP => self::record(self::G_SHOP, ['api' => ['archive' => 'on']])];
+
+        $inventory = Inventory::build([$w], 'plan-items', ['/var/www/vhosts'], self::settings($records));
+
+        $s = $inventory['subscriptions'][0];
+        self::assertSame('suspended', $s['panel_status']);
+        self::assertSame([['shop.example.test', 'frozen', ['panel']]], array_map(static fn (array $d): array => [$d['name'], $d['state'], $d['frozen_by']], $s['archive']['domains']));
+
+        // Without an archive object the status is still the panel's.
+        $w['plan_items'] = ['relical-web'];
+        $w['databases'] = [['type' => 'mysql', 'name' => 'example_wp', 'local' => true]];
+        $inventory = Inventory::build([$w], 'plan-items', ['/var/www/vhosts'], self::settings());
+        self::assertSame('suspended', $inventory['subscriptions'][0]['panel_status']);
+        self::assertNull($inventory['subscriptions'][0]['archive']);
+    }
+
+    /**
      * A1: a subscription whose owner Plesk did not report gets no archive
      * object and a failure naming its id and GUIDs; its backups still run.
      * When nothing could switch a domain on, the owner is not needed.

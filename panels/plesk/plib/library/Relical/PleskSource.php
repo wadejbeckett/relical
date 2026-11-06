@@ -178,7 +178,7 @@ final class PleskSource
             $webspaceId = (int) $gen->{'webspace-id'};
             // A site without a name is kept: it is live, and if its
             // archiving is on it gets its skipped line instead of vanishing.
-            if ($siteId > 0 && isset($webspaces[$webspaceId]) && $siteId !== $webspaceId) {
+            if ($siteId > 0 && isset($webspaces[$webspaceId])) {
                 $children[$webspaceId][$siteId] = [
                     'id' => $siteId,
                     'name' => $name,
@@ -208,6 +208,8 @@ final class PleskSource
                 unset($webspaces[$id]);
                 continue;
             }
+            // The main domain's own entry wins, should a parent-id read ever
+            // list the main domain too.
             $domains = [$id => $main] + ($children[$id] ?? []);
             $guids = array_values(array_filter(array_column($domains, 'guid'), [CoreRules::class, 'validGuid']));
             $items = [];

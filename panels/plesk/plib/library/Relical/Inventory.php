@@ -174,7 +174,9 @@ final class Inventory
                 }
                 if ($features === [] && !$anyOn) {
                     if (!$noted) {
-                        $refuse('nothing to back up: ' . $webProblem);
+                        // Every domain's state is known here (nothing is
+                        // on), so the line names none of them.
+                        $skipped[] = self::skip($name, 'nothing to back up: ' . $webProblem);
                     }
                     continue;
                 }
