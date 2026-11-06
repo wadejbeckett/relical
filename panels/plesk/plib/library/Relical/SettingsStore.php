@@ -30,8 +30,12 @@ use Throwable;
  *   audited.
  *
  * A refusal is an InvalidArgumentException with a plain message; a file
- * that cannot be read, a lock that stays busy or a failed write is a
- * RuntimeException. A file that cannot be read is never overwritten.
+ * that cannot be read, a lock that stays busy (SettingsBusy) or a failed
+ * write is a RuntimeException. A file that cannot be read is never
+ * overwritten.
+ *
+ * The control interface's flags (setApiDomain()) are written by ApiOps,
+ * which audits the call itself in the shape of contract 7b.1.
  */
 final class SettingsStore
 {
@@ -233,6 +237,63 @@ final class SettingsStore
                 });
             });
         });
+    }
+
+    /**
+     * The control interface's flags of a domain (contract 7b.2), for
+     * ApiOps, which has read the domain from Plesk as root ($live) and
+     * audits the call itself. `archive-enable` sets `api.archive` to `on`,
+     * `archive-end` to `ended`, `archive-freeze` and `archive-unfreeze` set
+     * `api.frozen`; nothing else in the record can be changed here, and
+     * nothing here deletes a record or an archive.
+     *
+     * Idempotent by state: when the flag already has its value in the record
+     * as it applies to the domain's current owner, nothing is written and
+     * `changed` is false. A record set under another account does not
+     * apply, so the write starts from a blank record (keeping its `rev`):
+     * the switches set under the other account never come to apply to the
+     * new owner. The write takes only the domain's lock.
+     *
+     * @param array{id: string, guid: string, name: string, subscription_id: string, account_id: string} $live
+     * @return array{changed: bool, before: array<string, mixed>, after: array<string, mixed>, record: array<string, mixed>}
+     *   before and after are the record's `api` section as it applied
+     */
+    public function setApiDomain(array $live, string $actor, string $operation, ?string $requestId): array
+    {
+        if (!($this->isRoot)()) {
+            throw new RuntimeException('the settings files are written only as root, through control.php');
+        }
+        [$key, $value] = match ($operation) {
+            'archive-enable' => ['archive', 'on'],
+            'archive-end' => ['archive', 'ended'],
+            'archive-freeze' => ['frozen', true],
+            'archive-unfreeze' => ['frozen', false],
+            default => throw new InvalidArgumentException(sprintf('"%s" does not change a domain record', $operation)),
+        };
+        $guid = DomainSettings::guid($live['guid']);
+
+        return $this->withDomainLock($guid, function () use ($guid, $live, $actor, $key, $value, $requestId): array {
+            $stored = $this->readDomain($guid);
+            $record = $stored !== null && DomainSettings::applies($stored, $live['account_id'])
+                ? $stored
+                : array_replace(DomainSettings::blank($guid), ['rev' => $stored['rev'] ?? 0]);
+            $before = $record['api'];
+            if ($before[$key] === $value) {
+                return ['changed' => false, 'before' => $before, 'after' => $before, 'record' => $record];
+            }
+            $now = ($this->now)();
+            $after = array_replace($before, [$key => $value, 'since' => $now, 'last_request' => $requestId]);
+            $new = DomainSettings::with($record, 'api', $after, $live, $actor, $now);
+            $this->writeFile($this->domainPath($guid), DomainSettings::encode($new));
+
+            return ['changed' => true, 'before' => $before, 'after' => $new['api'], 'record' => $new];
+        });
+    }
+
+    /** The resolution of design 4.6 with the global settings as they are now. */
+    public function effectiveSettings(): EffectiveSettings
+    {
+        return $this->effective();
     }
 
     // ----- locks -----
@@ -454,7 +515,7 @@ final class SettingsStore
             $deadline = microtime(true) + $this->lockWait;
             while (!flock($handle, LOCK_EX | LOCK_NB)) {
                 if (microtime(true) >= $deadline) {
-                    throw new RuntimeException('busy: another change to these settings is being saved; try again in a moment');
+                    throw new SettingsBusy('busy: another change to these settings is being saved; try again in a moment');
                 }
                 usleep(50000);
             }

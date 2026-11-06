@@ -64,6 +64,8 @@ final class Paths
     public const LOCK = self::STATE_DIR . '/relical.lock';
     /** The last failed Relical service, written by notify.php, shown on the settings page. */
     public const LAST_FAILURE = self::STATE_DIR . '/last-failure.json';
+    /** The usage document the core writes (contract 4.5), read by control.php and usage.php. */
+    public const USAGE = self::STATE_DIR . '/usage.json';
     /** The extension's audit trail of settings writes and control calls (PanelAudit). */
     public const PANEL_AUDIT = self::STATE_DIR . '/panel/audit.jsonl';
 

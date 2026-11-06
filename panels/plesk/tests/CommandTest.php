@@ -919,7 +919,18 @@ final class CommandTest extends TestCase
         yield 'archive-read status' => ['archive-read.php', ['status', 'example.test', 'example.test']];
         yield 'archive-read points' => ['archive-read.php', ['points', 'example.test', 'example.test', '4']];
         yield 'archive-read list' => ['archive-read.php', ['list']];
+        yield 'control info' => ['control.php', ['info']];
+        yield 'control archive-get' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '23']];
+        yield 'control archive-end with every field' => ['control.php', ['archive-end', '--subscription-id', '17', '--subscription-name', 'example.test', '--domain-id', '17', '--domain-name', 'example.test', '--request-id', 'billing-54-end-20261106']];
+        yield 'control usage' => ['control.php', ['usage']];
+        yield 'control from the hook' => ['control.php', ['--call', self::CALL]];
+        yield 'usage all' => ['usage.php', []];
+        yield 'usage of a subscription' => ['usage.php', ['17']];
+        yield 'usage of a domain' => ['usage.php', ['17', '23']];
     }
+
+    /** What the hook hands over for {"archive-get": {"subscription_id": "17"}} from admin at 192.0.2.10. */
+    private const CALL = '{"op":"617263686976652d676574","ops":1,"fields":[["737562736372697074696f6e5f6964","3137"]],"more":false,"caller_login":"61646d696e","source_address":"3139322e302e322e3130"}';
 
     private const JOB_ID = 'j20261106T091200Z-3fa8c2';
 
@@ -992,6 +1003,25 @@ final class CommandTest extends TestCase
         yield 'restore-read ls too much' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', 'a', 'b']];
         yield 'cache-clear the server' => ['cache-clear.php', ['_server']];
         yield 'cache-clear two' => ['cache-clear.php', ['example.test', 'other.example.test']];
+        yield 'control nothing' => ['control.php', []];
+        yield 'control an unknown operation' => ['control.php', ['archive-purge', '--subscription-id', '17', '--domain-id', '17']];
+        yield 'control a request id starting with "-"' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '17', '--request-id', '-x']];
+        yield 'control a request id with a space' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '17', '--request-id', 'a b']];
+        yield 'control a request id over 128' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '17', '--request-id', str_repeat('a', 129)]];
+        yield 'control a leading zero' => ['control.php', ['archive-get', '--subscription-id', '017', '--domain-id', '17']];
+        yield 'control an upper-case name' => ['control.php', ['subscription-get', '--subscription-name', 'Example.test']];
+        yield 'control a field twice' => ['control.php', ['archive-get', '--subscription-id', '17', '--subscription-id', '18', '--domain-id', '17']];
+        yield 'control a field without its value' => ['control.php', ['archive-get', '--subscription-id']];
+        yield 'control an unknown flag' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '17', '--force', 'yes']];
+        yield 'control a flag written with "_"' => ['control.php', ['archive-get', '--subscription_id', '17']];
+        yield 'control the operation after a flag' => ['control.php', ['--subscription-id', '17', 'info']];
+        yield 'control --call without its argument' => ['control.php', ['--call']];
+        yield 'control --call with another' => ['control.php', ['--call', self::CALL, 'info']];
+        yield 'control --call with raw text' => ['control.php', ['--call', '{"op":"archive-get"}']];
+        yield 'usage three ids' => ['usage.php', ['17', '23', '1']];
+        yield 'usage a name' => ['usage.php', ['example.test']];
+        yield 'usage a leading zero' => ['usage.php', ['017']];
+        yield 'usage an option' => ['usage.php', ['--all']];
         yield 'subscription-settings nothing' => ['subscription-settings.php', []];
         yield 'subscription-settings an unknown operation' => ['subscription-settings.php', ['delete', '17']];
         yield 'subscription-settings get by name' => ['subscription-settings.php', ['get', 'example.test']];
@@ -1045,6 +1075,38 @@ final class CommandTest extends TestCase
         foreach ([$args, RootArgs::encode($args)] as $sent) {
             try {
                 Command::scriptArgs('subscription-settings.php', $sent);
+                self::fail('accepted: ' . implode(' ', $sent));
+            } catch (InvalidArgumentException $e) {
+                self::assertDoesNotMatchRegularExpression('/[^\x20-\x7e]/', $e->getMessage());
+            }
+        }
+        self::assertNotSame($args, RootArgs::encode($args), 'the encoded form differs');
+    }
+
+    /** @return iterable<string, array{string, list<string>}> */
+    public static function controlArgumentsWithNonASCII(): iterable
+    {
+        yield 'control the subscription id' => ['control.php', ['archive-get', '--subscription-id', '1७', '--domain-id', '17']];
+        yield 'control the domain name' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-name', 'bücher.example.test']];
+        yield 'control the request id' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '17', '--request-id', 'billing-ü']];
+        yield 'control the operation' => ['control.php', ['archive-gét', '--subscription-id', '17', '--domain-id', '17']];
+        yield 'control the argument of --call' => ['control.php', ['--call', str_replace('"ops"', '"öps"', self::CALL)]];
+        yield 'usage the id' => ['usage.php', ['1७']];
+    }
+
+    /**
+     * control.php and usage.php take no free text (delta, E1): a value that
+     * is not ASCII is refused raw, and refused encoded too, since neither
+     * decodes RootArgs and the encoded value arrives starting with "-".
+     *
+     * @dataProvider controlArgumentsWithNonASCII
+     * @param list<string> $args
+     */
+    public function testTheControlScriptsRefuseNonASCIIRawAndEncoded(string $script, array $args): void
+    {
+        foreach ([$args, RootArgs::encode($args)] as $sent) {
+            try {
+                Command::scriptArgs($script, $sent);
                 self::fail('accepted: ' . implode(' ', $sent));
             } catch (InvalidArgumentException $e) {
                 self::assertDoesNotMatchRegularExpression('/[^\x20-\x7e]/', $e->getMessage());

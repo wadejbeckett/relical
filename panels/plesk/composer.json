@@ -9,7 +9,8 @@
         "ext-json": "*"
     },
     "require-dev": {
-        "phpunit/phpunit": "^9.6"
+        "phpunit/phpunit": "^9.6",
+        "plesk/pm-api-stubs": "^18.0"
     },
     "autoload": {
         "psr-4": {
