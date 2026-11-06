@@ -1,0 +1,550 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Noiz\Relical;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use InvalidArgumentException;
+use RuntimeException;
+use Throwable;
+
+/**
+ * The panel's long archive jobs (archive-job.php, design 8.4): archive now,
+ * removal dry run, clean-up dry run and run, rebuild, repair, adopt, purge
+ * dry run and run, acknowledge. A job runs one core command, detached from
+ * the page that started it, under its subscription's job lock (JobStore),
+ * and leaves a record that the status page reads.
+ *
+ * Its arguments, after the script name:
+ *
+ *     [--check] <job id> <kind> <subscription> <by> [<flags>]
+ *     --result <job id>
+ *
+ * Each kind runs exactly one core command, with only the flags KINDS lists
+ * for it; the flags that make a kind what it is (`--dry-run` of a dry run)
+ * and `--actor` (from <by>, for the kinds that write a ledger line) are
+ * added here and refused from the caller. The command line is then checked
+ * by Command::parse, the panel's allow-list of core commands, like every
+ * other command the panel runs. Every argument is an identifier with an
+ * ASCII pattern: the script takes no free text and never decodes RootArgs.
+ *
+ * `--check` answers {"ok": true} when the same start would be accepted
+ * (the arguments, root, no job with that id, no job of the subscription
+ * running) and does nothing else; the screens ask it before the detached
+ * start, whose own refusal goes only to its start log (JobStartLog).
+ * `--result` prints the job's record.
+ */
+final class ArchiveJob
+{
+    public const CHECK_FLAG = '--check';
+    public const RESULT_FLAG = '--result';
+
+    /**
+     * Every job kind: the core command it runs, the flags the caller may
+     * give (`required` ones must be there), the boolean flags the kind adds
+     * itself, and whether it runs with `--actor <by>`. Nothing else runs:
+     * never `--due` (the hourly unit's own runs), never a command that is
+     * not here.
+     *
+     * @var array<string, array{command: string, flags: list<string>, required: list<string>, fixed: list<string>, actor: bool}>
+     */
+    public const KINDS = [
+        'archive' => ['command' => 'archive', 'flags' => ['domain', 'no-remove'], 'required' => ['domain'], 'fixed' => [], 'actor' => false],
+        'removal-dry-run' => ['command' => 'archive', 'flags' => ['domain'], 'required' => ['domain'], 'fixed' => ['dry-run'], 'actor' => false],
+        'cleanup-dry-run' => ['command' => 'archive-cleanup', 'flags' => ['domain', 'mailbox', 'before'], 'required' => ['domain', 'before'], 'fixed' => ['dry-run'], 'actor' => false],
+        'cleanup' => ['command' => 'archive-cleanup', 'flags' => ['domain', 'mailbox', 'plan', 'confirm'], 'required' => ['domain', 'plan', 'confirm'], 'fixed' => [], 'actor' => false],
+        'rebuild-dry-run' => ['command' => 'archive-rebuild', 'flags' => ['domain', 'archive'], 'required' => [], 'fixed' => ['dry-run'], 'actor' => false],
+        'rebuild' => ['command' => 'archive-rebuild', 'flags' => ['domain', 'archive'], 'required' => [], 'fixed' => [], 'actor' => false],
+        'repair-dry-run' => ['command' => 'archive-repair', 'flags' => ['archive'], 'required' => ['archive'], 'fixed' => ['dry-run'], 'actor' => false],
+        'repair' => ['command' => 'archive-repair', 'flags' => ['archive'], 'required' => ['archive'], 'fixed' => [], 'actor' => true],
+        'adopt' => ['command' => 'archive-adopt', 'flags' => ['archive', 'domain', 'confirm', 'other-account-ok', 'confirm-account'], 'required' => ['archive', 'domain', 'confirm'], 'fixed' => [], 'actor' => true],
+        'purge-dry-run' => ['command' => 'archive-purge', 'flags' => ['archive'], 'required' => ['archive'], 'fixed' => ['dry-run'], 'actor' => false],
+        'purge' => ['command' => 'archive-purge', 'flags' => ['archive', 'confirm', 'live-name-ok'], 'required' => ['archive', 'confirm'], 'fixed' => [], 'actor' => true],
+        'ack' => ['command' => 'archive-ack', 'flags' => ['archive', 'alarm'], 'required' => ['archive', 'alarm'], 'fixed' => [], 'actor' => true],
+    ];
+
+    /** The longest a job runs before it is stopped and recorded as failed (systemd's backstop of the hourly unit). */
+    public const JOB_TIMEOUT = 21 * 3600.0;
+
+    /** How long the question "which archive is this, and whose" may take before the job runs. */
+    public const STATUS_TIMEOUT = 50.0;
+
+    public const BUSY = 'Another archive job of this subscription is still running. Start this one when it has finished.';
+    public const STOPPED = 'The job stopped before it finished.';
+    public const WAITING = 'Waiting for the current archive run of this domain.';
+    public const NOT_STARTED = 'The job did not start';
+    public const CANNOT_START = 'The job could not be started just now. Try again later; if it keeps happening, contact your hosting provider.';
+    public const REFUSED_START = 'The job could not be started: the server refused the request. Nothing was changed. If it keeps happening, contact your hosting provider.';
+    public const FAILED = 'The job did not finish. If it keeps happening, contact your hosting provider.';
+    public const INTERRUPTED = 'the job was interrupted';
+    public const TIMED_OUT = 'the job did not finish in time';
+
+    /** What a customer may read of a failed job as it is; anything else reads as FAILED. */
+    private const CUSTOMER_SAFE = [self::BUSY, self::STOPPED];
+
+    // ----- arguments -----
+
+    /**
+     * Checks archive-job.php's arguments (see the class comment).
+     *
+     * @param list<string> $args
+     * @return array{mode: string, id: string, kind: string, subscription: string, by: string, cli: list<string>}
+     *         mode: check, run or result (result has only the id; the rest is '' or [])
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function parseArgs(array $args): array
+    {
+        $args = array_values(array_map('strval', $args));
+        if (($args[0] ?? '') === self::RESULT_FLAG) {
+            if (count($args) !== 2) {
+                throw new InvalidArgumentException('archive-job.php --result takes <job id>');
+            }
+
+            return ['mode' => 'result', 'id' => Command::jobId($args[1]), 'kind' => '', 'subscription' => '', 'by' => '', 'cli' => []];
+        }
+        $mode = 'run';
+        if (($args[0] ?? '') === self::CHECK_FLAG) {
+            $mode = 'check';
+            array_shift($args);
+        }
+        if (count($args) < 4) {
+            throw new InvalidArgumentException('archive-job.php takes [--check] <job id> <kind> <subscription> <by> [<flags>], or --result <job id>');
+        }
+        [$id, $kind, $subscription, $by] = $args;
+        Command::jobId($id);
+        if (!array_key_exists($kind, self::KINDS)) {
+            throw new InvalidArgumentException(sprintf('job kind "%s" is not allowed', substr((string) preg_replace('/[^\x20-\x7e]/', '?', $kind), 0, 40)));
+        }
+        Command::domain($subscription);
+        Command::actor($by);
+
+        return ['mode' => $mode, 'id' => $id, 'kind' => $kind, 'subscription' => $subscription, 'by' => $by, 'cli' => self::coreArgs($kind, $by, array_slice($args, 4))];
+    }
+
+    /**
+     * The core command line of a job (after `relical -config <file>`), as
+     * Command::parse builds it.
+     *
+     * @param list<string> $flags the caller's flags for this kind
+     * @return list<string> the command and its flags
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function coreArgs(string $kind, string $by, array $flags): array
+    {
+        if (!array_key_exists($kind, self::KINDS)) {
+            throw new InvalidArgumentException('job kind is not allowed');
+        }
+        $spec = self::KINDS[$kind];
+        $given = [];
+        $cli = [$spec['command']];
+        for ($i = 0, $n = count($flags); $i < $n; $i++) {
+            if (preg_match('/^--([a-z][a-z-]*)$/D', $flags[$i], $m) !== 1) {
+                throw new InvalidArgumentException(sprintf('unexpected argument "%s"', substr((string) preg_replace('/[^\x20-\x7e]/', '?', $flags[$i]), 0, 80)));
+            }
+            $name = $m[1];
+            if (!in_array($name, $spec['flags'], true)) {
+                throw new InvalidArgumentException(sprintf('--%s is not allowed for a %s job', $name, $kind));
+            }
+            if (isset($given[$name])) {
+                throw new InvalidArgumentException(sprintf('--%s given twice', $name));
+            }
+            $given[$name] = true;
+            $cli[] = $flags[$i];
+            if (!in_array($name, Command::BOOL_FLAGS, true)) {
+                if ($i + 1 >= $n) {
+                    throw new InvalidArgumentException(sprintf('--%s needs a value', $name));
+                }
+                $cli[] = $flags[++$i];
+            }
+        }
+        foreach ($spec['required'] as $name) {
+            if (!isset($given[$name])) {
+                throw new InvalidArgumentException(sprintf('a %s job needs --%s', $kind, $name));
+            }
+        }
+        foreach ($spec['fixed'] as $name) {
+            $cli[] = '--' . $name;
+        }
+        if ($spec['actor']) {
+            $cli[] = '--actor';
+            $cli[] = Command::actor($by);
+        }
+
+        return array_slice(Command::parse($cli)->argv(), 3);
+    }
+
+    /** A new job's id: its start time (UTC) and 24 random bits. @param string $random 3 random bytes */
+    public static function newId(int $now, string $random): string
+    {
+        if (strlen($random) !== 3) {
+            throw new InvalidArgumentException('a job id needs 3 random bytes');
+        }
+
+        return Command::jobId('j' . gmdate('Ymd\THis\Z', $now) . '-' . bin2hex($random));
+    }
+
+    /** When a job was started, from its id (null when not a job id). */
+    public static function startedAt(string $id): ?int
+    {
+        try {
+            Command::jobId($id);
+        } catch (InvalidArgumentException $e) {
+            return null;
+        }
+        $time = DateTimeImmutable::createFromFormat('!Ymd\THis', substr($id, 1, 15), new DateTimeZone('UTC'));
+
+        return $time === false || $time->format('Ymd\THis') !== substr($id, 1, 15) ? null : $time->getTimestamp();
+    }
+
+    // ----- records -----
+
+    /**
+     * The record of a job that is starting.
+     *
+     * @param array{id: string, kind: string, subscription: string, by: string, cli: list<string>} $job from parseArgs()
+     * @return array<string, mixed>
+     */
+    public static function running(array $job, int $now): array
+    {
+        return [
+            'id' => $job['id'],
+            'kind' => $job['kind'],
+            'subscription' => $job['subscription'],
+            'domain' => self::flag($job['cli'], 'domain'),
+            'archive' => self::flag($job['cli'], 'archive'),
+            'args' => $job['cli'],
+            'state' => 'running',
+            'started' => gmdate(DATE_ATOM, $now),
+            'finished' => '',
+            'result' => null,
+            'error' => '',
+            'by' => $job['by'],
+            'pid' => null,
+        ];
+    }
+
+    /**
+     * The record once the core has answered: done when it exited 0 with a
+     * JSON answer, else failed with the core's own error.
+     *
+     * @param array<string, mixed> $record
+     * @return array<string, mixed>
+     */
+    public static function finished(array $record, int $code, string $stdout, string $stderr, bool $timedOut, int $now): array
+    {
+        $data = json_decode(trim($stdout), true);
+        $record['finished'] = gmdate(DATE_ATOM, $now);
+        $record['result'] = is_array($data) ? $data : null;
+        if ($code === 0 && !$timedOut && is_array($data)) {
+            $record['state'] = 'done';
+            $record['error'] = '';
+
+            return $record;
+        }
+        $record['state'] = 'failed';
+        if ($timedOut) {
+            $record['error'] = self::TIMED_OUT;
+        } elseif ($code === 4) {
+            $record['error'] = self::INTERRUPTED;
+        } elseif (($error = self::coreError($data)) !== '') {
+            $record['error'] = $error;
+        } else {
+            $lines = array_values(array_filter(array_map('trim', explode("\n", $stderr)), 'strlen'));
+            $record['error'] = $lines !== [] ? (string) end($lines) : sprintf('exit %d', $code);
+        }
+
+        return $record;
+    }
+
+    /**
+     * @param array<string, mixed> $record
+     * @return array<string, mixed>
+     */
+    public static function failed(array $record, string $error, int $now): array
+    {
+        $record['state'] = 'failed';
+        $record['finished'] = gmdate(DATE_ATOM, $now);
+        $record['error'] = $error;
+
+        return $record;
+    }
+
+    // ----- running a job (as root) -----
+
+    /**
+     * Whether the start would be accepted, for `--check` (after the
+     * arguments and root were checked): no job with this id, no job of the
+     * subscription running.
+     *
+     * @param array{id: string, subscription: string} $job
+     * @return ?string why not, or null
+     */
+    public static function check(JobStore $jobs, array $job): ?string
+    {
+        if ($jobs->exists($job['id'])) {
+            return 'a job with this id exists already';
+        }
+
+        return $jobs->isRunning($job['subscription']) ? self::BUSY : null;
+    }
+
+    /**
+     * Runs one job to its end and returns its last record.
+     *
+     * Under the subscription's job lock: writes the record (never over an
+     * existing one), asks the core which archive the job is about and
+     * refuses one the core records under another subscription, runs the
+     * command (recording its process id), writes the outcome, and forgets
+     * the cached archive and backup answers of the subscription and the
+     * held list (they may have changed). A job refused as busy leaves a
+     * failed record and runs nothing.
+     *
+     * @param array{id: string, kind: string, subscription: string, by: string, cli: list<string>} $job from parseArgs()
+     * @param callable(list<string>, float, ?callable(int): void): array{code: int, stdout: string, stderr: string, timed_out: bool} $core
+     *        runs `relical -config <file> <cli>` (Command::parse, Process::capture)
+     * @param callable(): int $clock
+     * @return array<string, mixed>
+     */
+    public static function execute(JobStore $jobs, RestoreStore $cache, array $job, callable $core, callable $clock): array
+    {
+        $jobs->ensure();
+        $jobs->prune($clock());
+        $record = self::running($job, $clock());
+        if ($jobs->exists($job['id'])) {
+            throw new RuntimeException('a job with this id exists already');
+        }
+        $lock = $jobs->lock($job['subscription']);
+        if ($lock === null) {
+            $record = self::failed($record, self::BUSY, $clock());
+            $jobs->create($record);
+
+            return $record;
+        }
+        try {
+            if (!$jobs->create($record)) {
+                throw new RuntimeException('a job with this id exists already');
+            }
+            try {
+                $record = self::resolve($record, $core, $clock);
+                if ($record['state'] === 'running') {
+                    $jobs->write($record);
+                    $result = $core($record['args'], self::JOB_TIMEOUT, static function (int $pid) use (&$record, $jobs): void {
+                        $record['pid'] = $pid;
+                        $jobs->write($record);
+                    });
+                    $record = self::finished($record, $result['code'], $result['stdout'], $result['stderr'], $result['timed_out'], $clock());
+                }
+            } catch (Throwable $e) {
+                $record = self::failed($record, $e->getMessage(), $clock());
+            }
+            $jobs->write($record);
+            $cache->clearCache($job['subscription']);
+            $cache->clearCache(Paths::SERVER_REPO);
+        } finally {
+            JobStore::unlock($lock);
+        }
+
+        return $record;
+    }
+
+    /**
+     * What `--result` prints: {"found": false}, or the record and whether
+     * its core command waits for an archive lock. A record still marked
+     * running whose job lock nobody holds belonged to a process that died;
+     * it is reported (not rewritten) as failed.
+     *
+     * @return array<string, mixed>
+     */
+    public static function result(JobStore $jobs, string $id, int $now, string $archiveStateDir = Paths::ARCHIVE_STATE_DIR): array
+    {
+        $record = $jobs->read($id);
+        if ($record === null) {
+            return ['found' => false];
+        }
+        if (($record['state'] ?? '') === 'running') {
+            $subscription = is_string($record['subscription'] ?? null) ? $record['subscription'] : '';
+            try {
+                $running = $jobs->isRunning($subscription);
+            } catch (InvalidArgumentException $e) {
+                $running = false;
+            }
+            if (!$running) {
+                $record = self::failed($record, self::STOPPED, $now);
+            }
+        }
+
+        return ['found' => true, 'record' => $record, 'waiting' => $jobs->waiting($record, $archiveStateDir)];
+    }
+
+    // ----- the screens -----
+
+    /**
+     * What to show when `--check` did not accept a start, or null when it
+     * answered {"ok": true}; as RestoreRecord::startError.
+     *
+     * @param array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $check from RootScripts::run
+     */
+    public static function startError(array $check, bool $admin): ?string
+    {
+        if ($check['code'] === 0 && !$check['timed_out'] && ($check['data']['ok'] ?? null) === true) {
+            return null;
+        }
+        if (($check['data']['error'] ?? null) === self::BUSY) {
+            return self::BUSY;
+        }
+        if (!$admin) {
+            return $check['timed_out'] ? self::CANNOT_START : self::REFUSED_START;
+        }
+        if ($check['timed_out']) {
+            $why = 'the server did not finish in time';
+        } elseif (is_string($check['data']['error'] ?? null) && $check['data']['error'] !== '') {
+            $why = $check['data']['error'];
+        } else {
+            $lines = array_values(array_filter(array_map('trim', explode("\n", $check['stderr'])), 'strlen'));
+            $why = $lines !== [] ? implode('; ', $lines) : sprintf('exit %d', $check['code']);
+        }
+
+        return 'The job was not started: ' . $why;
+    }
+
+    /**
+     * What the status page shows (it refreshes every five seconds while
+     * `refresh` is true).
+     *
+     * @param ?array<mixed> $answer       what `--result` printed (null: no answer)
+     * @param ?string       $subscription the viewer's subscription, or null for an administrator, who sees every job; a record of another subscription reads as missing
+     * @param string        $startLog     JobStartLog::read() of the job
+     * @return array{state: string, kind: string, domain: string, result: ?array<mixed>, error: string, refresh: bool}
+     *         state: starting, not-started, running, waiting, done, failed or missing
+     */
+    public static function view(?array $answer, ?string $subscription, string $id, int $now, string $startLog, bool $admin): array
+    {
+        $view = ['state' => 'missing', 'kind' => '', 'domain' => '', 'result' => null, 'error' => '', 'refresh' => false];
+        $record = ($answer['found'] ?? null) === true && is_array($answer['record'] ?? null) ? $answer['record'] : null;
+        if ($record === null) {
+            $startedAt = self::startedAt($id);
+            if (($answer['found'] ?? null) === false && $startedAt !== null) {
+                $age = $now - $startedAt;
+                if ($age >= -JobStartLog::START_WAIT && $age < JobStartLog::START_WAIT) {
+                    $view['state'] = 'starting';
+                    $view['refresh'] = true;
+                } elseif ($age >= JobStartLog::START_WAIT && $age <= JobStore::MAX_AGE) {
+                    $view['state'] = 'not-started';
+                    $view['error'] = $admin
+                        ? self::NOT_STARTED . ($startLog !== '' ? ': ' . $startLog : '.')
+                        : self::CANNOT_START;
+                }
+            }
+
+            return $view;
+        }
+        if (($record['id'] ?? null) !== $id || ($subscription !== null && ($record['subscription'] ?? null) !== $subscription)) {
+            return $view;
+        }
+        $view['kind'] = is_string($record['kind'] ?? null) ? $record['kind'] : '';
+        $view['domain'] = is_string($record['domain'] ?? null) ? $record['domain'] : '';
+        $state = $record['state'] ?? '';
+        if ($state === 'running') {
+            $view['state'] = ($answer['waiting'] ?? false) === true ? 'waiting' : 'running';
+            $view['error'] = $view['state'] === 'waiting' ? self::WAITING : '';
+            $view['refresh'] = true;
+
+            return $view;
+        }
+        if ($state === 'done') {
+            $view['state'] = 'done';
+            $view['result'] = is_array($record['result'] ?? null) ? $record['result'] : null;
+
+            return $view;
+        }
+        $view['state'] = 'failed';
+        $error = is_string($record['error'] ?? null) ? $record['error'] : '';
+        $view['error'] = $admin || in_array($error, self::CUSTOMER_SAFE, true) ? $error : self::FAILED;
+        if ($admin) {
+            $view['result'] = is_array($record['result'] ?? null) ? $record['result'] : null;
+        }
+
+        return $view;
+    }
+
+    // ----- helpers -----
+
+    /**
+     * Which archive the job is about, from the core's archive-status (it
+     * reads the index only), and a refusal when the core records that
+     * archive under another subscription than the job's. An adoption names
+     * two archives' domains; its archive is the held one it names. When
+     * the core cannot say (no archive yet, a core without the command),
+     * the job runs with the archive unknown.
+     *
+     * @param array<string, mixed> $record
+     * @param callable(list<string>, float, ?callable(int): void): array{code: int, stdout: string, stderr: string, timed_out: bool} $core
+     * @param callable(): int $clock
+     * @return array<string, mixed>
+     */
+    private static function resolve(array $record, callable $core, callable $clock): array
+    {
+        if ($record['kind'] === 'adopt') {
+            return $record;
+        }
+        if (is_string($record['archive'])) {
+            $ask = ['archive-status', '--archive', $record['archive']];
+        } elseif (is_string($record['domain'])) {
+            $ask = ['archive-status', '--domain', $record['domain']];
+        } else {
+            return $record;
+        }
+        $status = $core($ask, self::STATUS_TIMEOUT, null);
+        $data = json_decode(trim($status['stdout']), true);
+        if ($status['code'] !== 0 || $status['timed_out'] || !is_array($data) || !is_string($data['archive'] ?? null)) {
+            return $record;
+        }
+        try {
+            $archive = Command::archiveId($data['archive']);
+        } catch (InvalidArgumentException $e) {
+            return $record;
+        }
+        if (is_string($record['archive']) && $record['archive'] !== $archive) {
+            return self::failed($record, 'the core answered for another archive; nothing was done', $clock());
+        }
+        $owner = $data['subscription']['name'] ?? null;
+        if ($owner !== null && $owner !== $record['subscription']) {
+            $named = is_string($owner) && CoreRules::validDomain($owner) ? 'subscription ' . $owner : 'another subscription';
+
+            return self::failed($record, sprintf('the archive %s is recorded under %s, not %s; nothing was done', $archive, $named, $record['subscription']), $clock());
+        }
+        $record['archive'] = $archive;
+
+        return $record;
+    }
+
+    /** @param list<string> $cli */
+    private static function flag(array $cli, string $name): ?string
+    {
+        $at = array_search('--' . $name, $cli, true);
+
+        return $at === false || !isset($cli[$at + 1]) ? null : $cli[$at + 1];
+    }
+
+    /** The core's own error: `error` of an answer, or of the first failed result of a list. */
+    private static function coreError(mixed $data): string
+    {
+        if (!is_array($data)) {
+            return '';
+        }
+        if (is_string($data['error'] ?? null) && $data['error'] !== '') {
+            return $data['error'];
+        }
+        if (array_is_list($data)) {
+            foreach ($data as $result) {
+                if (is_array($result) && ($result['ok'] ?? null) === false && is_string($result['error'] ?? null) && $result['error'] !== '') {
+                    return $result['error'];
+                }
+            }
+        }
+
+        return '';
+    }
+}

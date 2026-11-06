@@ -113,6 +113,19 @@ JSON;
         self::assertFalse(Status::lockHeld('', $sda1, 524301));
     }
 
+    public function testLockHoldersNamesTheProcessesThatHoldTheLock(): void
+    {
+        $locks = "1: POSIX  ADVISORY  WRITE 812 08:01:524301 0 EOF\n"
+            . "2: FLOCK  ADVISORY  WRITE 4242 08:01:524301 0 EOF\n"
+            . "2: -> FLOCK  ADVISORY  WRITE 4250 08:01:524301 0 EOF\n"
+            . "3: FLOCK  ADVISORY  WRITE 4300 08:02:524301 0 EOF\n"
+            . "4: FLOCK  ADVISORY  READ 4301 08:01:524301 0 EOF\n";
+
+        self::assertSame([4242, 4301], Status::lockHolders($locks, 0x0801, 524301), 'not the POSIX lock, not the waiter, not another device');
+        self::assertSame([], Status::lockHolders($locks, 0x0801, 524302));
+        self::assertSame([], Status::lockHolders('', 0x0801, 524301));
+    }
+
     public function testLockHeldComparesTheDevice(): void
     {
         $locks = "2: FLOCK  ADVISORY  WRITE 4242 fd:01:131074 0 EOF\n";

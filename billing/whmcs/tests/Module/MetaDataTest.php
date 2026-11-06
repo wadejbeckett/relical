@@ -6,6 +6,7 @@ namespace Relical\Whmcs\Tests\Module;
 
 use Relical\Whmcs\Tests\Stubs\HookRegistry;
 use WHMCS\Module\Server\Relical\Support\Factory;
+use WHMCS\Module\Server\Relical\Support\Settings;
 
 final class MetaDataTest extends ModuleTestCase
 {
@@ -37,15 +38,22 @@ final class MetaDataTest extends ModuleTestCase
         self::assertSame('0.1.0', $config['version']);
         self::assertIsString($config['description']);
         self::assertNotSame('', $config['description']);
-        self::assertSame([], $config['fields']);
+        self::assertSame(Settings::KEYS, array_keys($config['fields']));
+        self::assertSame([
+            'archive_addon_id', 'archive_block_price', 'archive_prices_other', 'archive_block_gb',
+            'archive_floor_blocks', 'archive_billed_size', 'recovery_fee', 'stale_alert_days', 'catchup_days',
+            'pending_alert_hours', 'overdue_fallback', 'scope_client_ids', 'billing_paused', 'verbose_usage_log',
+            'tls_pins', 'alert_type',
+        ], Settings::KEYS);
     }
 
-    public function testHooksFileRegistersOnlyTheSchemaRepairYet(): void
+    public function testHooksFileRegistersTheSchemaRepairAndTheTermsFreeze(): void
     {
         $this->loadHooks();
 
-        self::assertSame(['DailyCronJob'], array_keys(HookRegistry::all()));
+        self::assertSame(['DailyCronJob', 'AdminAreaPage'], array_keys(HookRegistry::all()));
         self::assertCount(1, HookRegistry::for('DailyCronJob'));
+        self::assertCount(1, HookRegistry::for('AdminAreaPage'));
     }
 
     public function testTransportSeamIsOffByDefault(): void
@@ -103,7 +111,7 @@ final class MetaDataTest extends ModuleTestCase
 
         self::assertSame(0, $exit, $out);
         self::assertSame(
-            "HOOK DailyCronJob\n"
+            "HOOK DailyCronJob\nHOOK AdminAreaPage\n"
             . '[{"DisplayName":"Relical for WHMCS","APIVersion":"1.1","RequiresServer":true},[],"0.1.0",false]',
             $out
         );
@@ -133,8 +141,8 @@ final class MetaDataTest extends ModuleTestCase
 
     /**
      * WHMCS includes an active addon's hooks.php on its own: loaded alone, in
-     * a fresh process with nothing from composer, it registers only the
-     * daily schema repair yet and makes the shared library, HookGuard and
+     * a fresh process with nothing from composer, it registers the daily
+     * schema repair and the terms freeze and makes the shared library, HookGuard and
      * Schema among it, loadable.
      */
     public function testHooksFileLoadsByItself(): void
@@ -152,7 +160,7 @@ final class MetaDataTest extends ModuleTestCase
         [$exit, $out] = self::php($code);
 
         self::assertSame(0, $exit, $out);
-        self::assertSame("HOOK DailyCronJob\n[false,true,true,false]", $out);
+        self::assertSame("HOOK DailyCronJob\nHOOK AdminAreaPage\n[false,true,true,false]", $out);
     }
 
     /**
