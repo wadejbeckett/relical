@@ -152,7 +152,10 @@ finished restore always holds everything it reports.
 
 Folder names and paths that are not plain ASCII cross Plesk's
 `mod_wrapper`, which refuses such arguments, encoded (`-b64:` and
-base64url); the root scripts decode them and check them as before. The
+base64url); the root scripts decode them and check them as before. Folder
+names and paths may not hold control characters, line or paragraph
+separators, or the bidirectional overrides and isolates that would make a
+name show reversed in the records and logs. The
 screens first ask `restore-run.php --check` whether a restore would start,
 so a restore that the root helper refuses shows an error at once instead
 of a status page that waits for a restore that never began.
