@@ -217,16 +217,20 @@ final class ChargeLedger
     }
 
     /**
-     * The line groups with a row still `adding` that was written before
-     * $before: [line group, addon id], oldest first.
+     * The line groups with a row still `adding` that was written, and sent
+     * if it was, before $before: [line group, addon id], oldest first.
      *
      * @return list<array{0: string, 1: int}>
      */
     public function addingBefore(\DateTimeImmutable $before): array
     {
+        $at = $this->time($before);
         $rows = $this->db->table(self::CHARGES)
             ->where('state', Charge::STATE_ADDING)
-            ->where('created_at', '<', $this->time($before))
+            ->where('created_at', '<', $at)
+            ->where(static function ($q) use ($at): void {
+                $q->whereNull('sent_at')->orWhere('sent_at', '<', $at);
+            })
             ->orderBy('id')
             ->get(['line_group', 'addon_id']);
         $out = [];
@@ -239,18 +243,39 @@ final class ChargeLedger
         return array_values($out);
     }
 
+    /**
+     * The `adding` rows of a line group when every one of them was written,
+     * and sent if it was, before $before; none when any is younger (a hook
+     * may still be adding it).
+     *
+     * @return list<ChargeRow>
+     */
+    public function settleable(string $lineGroup, \DateTimeImmutable $before): array
+    {
+        $at = $this->time($before);
+        $rows = array_values(array_filter($this->group($lineGroup), static fn (ChargeRow $r): bool => $r->state === Charge::STATE_ADDING));
+        foreach ($rows as $row) {
+            if (strcmp($row->createdAt, $at) >= 0 || ($row->sentAt !== null && strcmp($row->sentAt, $at) >= 0)) {
+                return [];
+            }
+        }
+
+        return $rows;
+    }
+
     // ---- writes, under the binding row lock ----
 
     /**
      * Stores the planned charges as `adding` rows of one line group (with
      * any slot they need), and the slots' new counts. Each charge covers
      * the blocks of its slot's void charges that no live charge bills again
-     * yet, oldest first, up to its own blocks.
+     * yet, oldest first, up to its own blocks. $seenItemId is the highest
+     * item id the invoice carried when the rows were planned.
      *
      * @param list<PlannedCharge>  $charges
      * @return list<int> the new row ids, in the order given
      */
-    public function add(int $addonId, array $charges, ?int $invoiceId, string $lineGroup, string $description): array
+    public function add(int $addonId, array $charges, ?int $invoiceId, string $lineGroup, string $description, ?int $seenItemId = null): array
     {
         $this->inTransaction();
         $ids = [];
@@ -259,7 +284,7 @@ final class ChargeLedger
             $slot = $planned->slot();
             $this->storeSlot($addonId, $slot);
             $covers = $this->uncovered($addonId, $slot->start(), $planned->deltaBlocks());
-            $id = $this->insert($addonId, $slot->start(), $planned->deltaBlocks(), $planned->amountCents(), $planned->kind(), $invoiceId, $lineGroup, $description, array_key_first($covers), $planned->blocksAfter());
+            $id = $this->insert($addonId, $slot->start(), $planned->deltaBlocks(), $planned->amountCents(), $planned->kind(), $invoiceId, $lineGroup, $description, array_key_first($covers), $planned->blocksAfter(), $seenItemId);
             $this->link($id, $covers);
             $ids[] = $id;
             $touched[$slot->start()] = true;
@@ -287,7 +312,7 @@ final class ChargeLedger
             if ($row->addonId !== $addonId) {
                 throw new \InvalidArgumentException('Charge #' . $row->id . ' is not of addon #' . $addonId);
             }
-            $id = $this->insert($addonId, $row->slotStart, $row->deltaBlocks, $row->amountCents, $row->kind, null, $lineGroup, $description, $row->id, $row->blocksAfter);
+            $id = $this->insert($addonId, $row->slotStart, $row->deltaBlocks, $row->amountCents, $row->kind, null, $lineGroup, $description, $row->id, $row->blocksAfter, null);
             $this->link($id, $this->covers($row->id));
             $ids[] = $id;
             $touched[$row->slotStart] = true;
@@ -318,6 +343,25 @@ final class ChargeLedger
                 'billable_id' => $billableId,
                 'confirmed_at' => $this->time(($this->clock)()),
             ]);
+    }
+
+    /**
+     * Marks the `adding` rows of a line group as being sent to WHMCS (the
+     * line or billable item is about to be added); a compare-and-set, so a
+     * group the resolver released, or one already sent, is not marked. The
+     * number of rows marked: the caller sends the group only when it is
+     * all of them.
+     */
+    public function markSent(int $addonId, string $lineGroup): int
+    {
+        $this->inTransaction();
+
+        return $this->db->table(self::CHARGES)
+            ->where('addon_id', $addonId)
+            ->where('line_group', $lineGroup)
+            ->where('state', Charge::STATE_ADDING)
+            ->whereNull('sent_at')
+            ->update(['sent_at' => $this->time(($this->clock)())]);
     }
 
     /**
@@ -485,6 +529,7 @@ final class ChargeLedger
         string $description,
         ?int $rebillOf,
         ?int $blocksAfter,
+        ?int $seenItemId,
     ): int {
         if ($delta < 1 || $cents < 1) {
             throw new \InvalidArgumentException('A charge adds at least one block at a price above zero');
@@ -508,6 +553,8 @@ final class ChargeLedger
             'voided_at' => null,
             'line_description' => $description,
             'blocks_after' => $blocksAfter,
+            'sent_at' => null,
+            'seen_item_id' => $seenItemId,
         ]);
     }
 
@@ -616,6 +663,8 @@ final class ChargeLedger
             isset($r['voided_at']) ? self::text($r['voided_at']) : null,
             isset($r['line_description']) ? self::text($r['line_description']) : '',
             self::maybe($r['blocks_after'] ?? null),
+            isset($r['sent_at']) ? self::text($r['sent_at']) : null,
+            self::maybe($r['seen_item_id'] ?? null),
         );
     }
 

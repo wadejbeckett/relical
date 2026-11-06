@@ -40,14 +40,16 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *    (ChargePlanner::forInvoiceLine), and the charges are written as
  *    `adding` rows, one line group per line: one advance line, one top-up
  *    line per slot. Nothing calls Plesk: the readings are the module's.
- * 4. After the commit, UpdateInvoice adds the lines (taxed as the addon's
- *    own line is), GetInvoice before and after gives their item ids by
- *    difference, matched by text and amount, and each group is confirmed
- *    with a compare-and-set. A group that cannot be confirmed (the resolver
- *    released it meanwhile) has its line removed again, so a line never
- *    exists without a live charge; when WHMCS keeps the line, that is
- *    listed. A new line that matches no group by its text is listed, and
- *    the resolver does not release a group while it stands.
+ * 4. After the commit, each group is marked sent under the lock (one the
+ *    resolver released meanwhile is dropped), UpdateInvoice adds the lines
+ *    (taxed as the addon's own line is), GetInvoice before and after gives
+ *    their item ids by difference, matched by text and amount, and each
+ *    group is confirmed with a compare-and-set. A group that cannot be
+ *    confirmed (the resolver released it meanwhile) has its line removed
+ *    again, so a line never exists without a live charge; when WHMCS keeps
+ *    the line, that is listed. A new line that matches no group by its
+ *    text is listed, and the resolver does not release a group while it
+ *    stands.
  * 5. An invoice already Paid gets no lines: the same charges are raised at
  *    once as billable items. One found Paid after the lines were added has
  *    them removed, their charges voided (paid-before-lines), and the same
@@ -263,7 +265,7 @@ final class InvoiceCharger
                 ), $addon->id);
             }
 
-            return $this->recordLines($plan, $binding, $addon, $currency->code, $invoice, $before->isPaid() ? null : $invoice->id, $from, $to, $text);
+            return $this->recordLines($plan, $binding, $addon, $currency->code, $invoice, $before->isPaid() ? null : $invoice->id, max([0, ...$before->lineIds()]), $from, $to, $text);
         });
         if ($groups === []) {
             return 0;
@@ -288,6 +290,7 @@ final class InvoiceCharger
         string $currency,
         InvoiceRow $invoice,
         ?int $onInvoice,
+        int $seenItemId,
         string $from,
         string $to,
         ClientText $text,
@@ -337,7 +340,7 @@ final class InvoiceCharger
         $out = [];
         foreach ($lines as [$charges, $description]) {
             $group = self::newGroup($addon->id);
-            $ids = $this->ledger->add($addon->id, $charges, $onInvoice, $group, $description);
+            $ids = $this->ledger->add($addon->id, $charges, $onInvoice, $group, $description, $onInvoice === null ? null : $seenItemId);
             $out[] = [
                 'group' => $group,
                 'description' => $description,
@@ -357,6 +360,11 @@ final class InvoiceCharger
      */
     private function addLines(InvoiceRow $invoice, InvoiceItemRow $item, AddonRow $addon, ApiInvoice $before, array $groups): int
     {
+        // A group the resolver released meanwhile is not sent.
+        $groups = array_values(array_filter($groups, fn (array $g): bool => $this->tracker->markSent($addon->id, $g['group'], count($g['ids']))));
+        if ($groups === []) {
+            return 0;
+        }
         $this->api->addLines($invoice->id, array_map(
             static fn (array $g): array => ['description' => $g['description'], 'amountCents' => $g['amountCents'], 'taxed' => $item->taxed],
             $groups,

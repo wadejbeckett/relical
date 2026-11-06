@@ -778,6 +778,303 @@ final class InvoiceChargerTest extends StorageTestCase
         self::assertNotContains(InvoiceCharger::KIND_LINE_FAILED, $this->differenceKinds());
     }
 
+    // ---- the second review: races on the billable path ----
+
+    /**
+     * Renewal B is Paid before the hook; the hook stalls inside its first
+     * AddBillableItem for 40 minutes, and the resolver, finding no billable
+     * item, releases both groups. The first billable item then stands with
+     * no live charge (WHMCS has no call that deletes it): it is listed for
+     * the administrator. The second group is never raised.
+     */
+    public function testABillableItemRaisedAfterTheResolverReleasedItsRowsIsListedAndTheRestAreNotRaised(): void
+    {
+        $addon = $this->orderedAddon();
+        $stalled = false;
+        $this->desk->beforeBillable = function () use (&$stalled): void {
+            if (!$stalled) {
+                $stalled = true;
+                $this->later('+40 minutes');
+                $this->cron();
+            }
+        };
+        $this->renewal($addon, 'Paid');
+        $this->desk->beforeBillable = null;
+
+        $billables = $this->desk->billables();
+        self::assertSame([[self::ADVANCE_DEC, 2000]], array_map(
+            static fn (array $b): array => [$b['description'], $b['cents']],
+            $billables,
+        ), 'a group the resolver released is not raised');
+        foreach ($this->rows($addon) as $row) {
+            self::assertSame(Charge::STATE_VOID, $row->state);
+            self::assertSame(ChargeLedger::VOID_NOT_ADDED, $row->voidReason);
+        }
+        $listed = $this->differenceDetails(ItemTracker::KIND_BILLABLE_WITHOUT_CHARGE);
+        self::assertCount(1, $listed);
+        self::assertStringContainsString('Billable item #' . $billables[0]['id'], $listed[0]);
+        self::assertStringContainsString('20.00', $listed[0]);
+        self::assertSame(
+            ItemTracker::GROUP_CLIENT_WRONGED,
+            (int) $this->db->table('mod_relical_differences')->where('kind', ItemTracker::KIND_BILLABLE_WITHOUT_CHARGE)->value('group'),
+        );
+    }
+
+    /** A hook still raising a billable item is left alone by the resolver. */
+    public function testTheResolverLeavesABillableGroupTheHookIsRaisingToTheHook(): void
+    {
+        $addon = $this->orderedAddon();
+        $stalled = false;
+        $this->desk->beforeBillable = function () use (&$stalled): void {
+            if (!$stalled) {
+                $stalled = true;
+                $this->later('+10 minutes');
+                $this->cron();
+            }
+        };
+        $this->renewal($addon, 'Paid');
+        $this->desk->beforeBillable = null;
+
+        self::assertCount(2, $this->desk->billables());
+        foreach ($this->rows($addon) as $row) {
+            self::assertSame(Charge::STATE_CONFIRMED, $row->state);
+        }
+        self::assertSame([], $this->differenceDetails(ItemTracker::KIND_BILLABLE_WITHOUT_CHARGE));
+    }
+
+    /**
+     * The hook (after the resolver confirmed its lines) and the resolver
+     * both move the same confirmed lines of a Paid invoice: the first wins,
+     * the second raises nothing.
+     */
+    public function testTheSameLinesMovedTwiceToBillableItemsAreRaisedOnce(): void
+    {
+        $addon = $this->orderedAddon();
+        $b = $this->renewal($addon);
+        $this->desk->setStatus($b, 'Paid');
+        $byGroup = [];
+        foreach ($this->rows($addon) as $row) {
+            $byGroup[$row->lineGroup][] = $row;
+        }
+        $confirmed = [];
+        foreach ($byGroup as $group => $rows) {
+            $confirmed[] = [
+                'group' => (string) $group,
+                'description' => $rows[0]->lineDescription,
+                'amountCents' => array_sum(array_map(static fn ($r): int => $r->amountCents, $rows)),
+                'ids' => array_map(static fn ($r): int => $r->id, $rows),
+                'item' => (int) $rows[0]->invoiceItemId,
+            ];
+        }
+
+        $tracker = InvoiceCharger::trackerFromWhmcs();
+        self::assertSame(2, $tracker->movePaid($b, $addon, InvoiceDesk::CLIENT, $confirmed));
+        self::assertSame(0, $tracker->movePaid($b, $addon, InvoiceDesk::CLIENT, $confirmed));
+
+        self::assertSame([[self::ADVANCE_DEC, 2000], [self::TOPUP_NOV, 2000]], array_map(
+            static fn (array $b): array => [$b['description'], $b['cents']],
+            $this->desk->billables(),
+        ));
+        self::assertCount(4, $this->rows($addon));
+        self::assertSame(2, $this->ledger()->slotCharged($addon, '2026-12-03'));
+        self::assertSame(2, $this->ledger()->slotCharged($addon, '2026-11-03'));
+    }
+
+    // ---- the second review: stray lines ----
+
+    public function testALineTheInvoiceCarriedBeforeTheHookDoesNotHoldBackItsRowsLeftAdding(): void
+    {
+        $addon = $this->orderedAddon();
+        $this->at('2026-11-26 00:10');
+        $b = $this->desk->invoice('2026-11-26', [['addon' => $addon, 'from' => '2026-12-03', 'to' => '2027-01-02']]);
+        $this->desk->manualLine($b, 'Setup fee', 2000);
+        $this->desk->beforeUpdate = static function (): void {
+            throw new \RuntimeException('the PHP process stopped');
+        };
+        $this->create($b);
+        $this->desk->beforeUpdate = null;
+
+        $this->later('+31 minutes');
+        $this->cron();
+        foreach ($this->rows($addon) as $row) {
+            self::assertSame(Charge::STATE_VOID, $row->state);
+            self::assertSame(ChargeLedger::VOID_NOT_ADDED, $row->voidReason);
+        }
+        self::assertNotContains(ItemTracker::KIND_LINE_UNMATCHED, $this->differenceKinds());
+        $this->assertNextInvoiceChargesTheReleasedStorage($addon);
+    }
+
+    public function testALineNoChargeHoldsHoldsBackOneGroupOnly(): void
+    {
+        $addon = $this->orderedAddon();
+        $this->desk->beforeUpdate = static function (): void {
+            throw new \RuntimeException('the PHP process stopped');
+        };
+        $b = $this->renewal($addon);
+        $this->desk->beforeUpdate = null;
+        $manual = $this->desk->manualLine($b, 'Setup fee', 2000);
+
+        $this->later('+31 minutes');
+        $this->cron();
+        $this->later('+1 day');
+        $this->cron();
+        self::assertSame([Charge::STATE_ADDING, Charge::STATE_VOID], array_map(static fn ($r): string => $r->state, $this->rows($addon)));
+        $unmatched = $this->differenceDetails(ItemTracker::KIND_LINE_UNMATCHED);
+        self::assertCount(2, $unmatched, 'the same group, listed on each run');
+        foreach ($unmatched as $detail) {
+            self::assertStringContainsString('#' . $manual, $detail);
+            self::assertStringContainsString(self::ADVANCE_DEC, $detail);
+        }
+        self::assertCount(1, $this->differenceDetails(ItemTracker::KIND_RELEASED));
+    }
+
+    /**
+     * Rows a hook left before it sent their line (it stopped between the
+     * ledger and UpdateInvoice): no line of theirs can be on the invoice,
+     * so a line no charge holds does not hold them back.
+     */
+    public function testRowsLeftAddingBeforeTheirLineWasSentAreReleasedWhateverTheInvoiceCarries(): void
+    {
+        $addon = $this->orderedAddon();
+        $this->desk->beforeUpdate = static function (): void {
+            throw new \RuntimeException('the PHP process stopped');
+        };
+        $b = $this->renewal($addon);
+        $this->desk->beforeUpdate = null;
+        $this->db->table('mod_relical_charges')->where('addon_id', $addon)->update(['sent_at' => null]);
+        $this->desk->manualLine($b, 'Setup fee', 2000);
+
+        $this->later('+31 minutes');
+        $this->cron();
+        foreach ($this->rows($addon) as $row) {
+            self::assertSame(Charge::STATE_VOID, $row->state);
+        }
+        self::assertNotContains(ItemTracker::KIND_LINE_UNMATCHED, $this->differenceKinds());
+        $this->assertNextInvoiceChargesTheReleasedStorage($addon);
+    }
+
+    // ---- the second review: rules no test held ----
+
+    /**
+     * Example 11, B reopened while C is open: C's re-bill is withdrawn. A
+     * later top-up of the same slot for growth bills no void charge again
+     * (a withdrawn re-bill is never billed again) and is not listed as a
+     * re-bill.
+     */
+    public function testAGrowthTopUpAfterAWithdrawnRebillChargesNothingAgain(): void
+    {
+        [$addon, $b] = $this->exampleElevenUpToB();
+        $this->cancel($b);
+        $c = $this->exampleElevenC($addon);
+        $this->reopen($b);
+        self::assertSame(['Email archiving storage for example.test: 300 GB, 03/01/2027 - 02/02/2027' => 3000], $this->desk->storage($c));
+        self::assertCount(1, $this->differenceDetails(InvoiceCharger::KIND_REBILLED));
+
+        $this->desk->setStatus($c, 'Paid');
+        $this->desk->setNextDue($addon, '2027-02-03');
+        $this->desk->read($addon, '2026-12-30 03:40', 350 * InvoiceDesk::GB);
+        $this->at('2027-01-27 00:10');
+        $d = $this->desk->invoice('2027-01-27', [['addon' => $addon, 'from' => '2027-02-03', 'to' => '2027-03-02']]);
+        $this->create($d);
+
+        self::assertSame([
+            'Email archiving storage for example.test: 400 GB, 03/02/2027 - 02/03/2027' => 4000,
+            self::TOPUP_DEC => 1000,
+            'Email archiving storage for example.test: additional 100 GB used, 03/01/2027 - 02/02/2027' => 1000,
+        ], $this->desk->storage($d));
+        self::assertCount(1, $this->differenceDetails(InvoiceCharger::KIND_REBILLED), 'the growth bills nothing again');
+        $topUp = array_values(array_filter($this->rows($addon), static fn ($r): bool => $r->lineDescription === self::TOPUP_DEC && $r->isLive() && $r->invoiceId === $d));
+        self::assertCount(1, $topUp);
+        self::assertSame([], $this->ledger()->covers($topUp[0]->id));
+        self::assertSame(4, $this->ledger()->slotCharged($addon, '2026-12-03'));
+    }
+
+    /**
+     * Example 11 with C paid while its lines are added: C's re-bill of B's
+     * top-up becomes a billable copy, which covers B's charge as C's line
+     * did; B reopened, the copy is seen as charging B's blocks twice.
+     */
+    public function testABillableCopyOfARebillIsSeenAsChargedTwiceWhenItsOriginalIsReopened(): void
+    {
+        [$addon, $b] = $this->exampleElevenUpToB();
+        $this->cancel($b);
+        $this->desk->beforeUpdate = function (array $values): void {
+            if (isset($values['newitemdescription'])) {
+                $this->desk->setStatus((int) $values['invoiceid'], 'Paid');
+            }
+        };
+        $c = $this->exampleElevenC($addon);
+        $this->desk->beforeUpdate = null;
+        self::assertSame([], $this->desk->storage($c));
+        $billables = $this->desk->billables();
+        self::assertSame(['Email archiving storage for example.test: 300 GB, 03/01/2027 - 02/02/2027', self::TOPUP_DEC], array_column($billables, 'description'));
+
+        $bTopUp = array_values(array_filter($this->rows($addon), static fn ($r): bool => $r->invoiceId === $b))[0];
+        $copy = array_values(array_filter($this->rows($addon), static fn ($r): bool => $r->billableId === $billables[1]['id']))[0];
+        self::assertSame([$bTopUp->id => 1], $this->ledger()->covers($copy->id), 'the copy covers what its original covered');
+
+        $this->reopen($b);
+        $twice = $this->differenceDetails(ItemTracker::KIND_CHARGED_TWICE);
+        self::assertCount(1, $twice);
+        self::assertStringContainsString('billable item #' . $billables[1]['id'], $twice[0]);
+        self::assertStringContainsString('invoice #' . $b, $twice[0]);
+        self::assertStringContainsString('10.00', $twice[0]);
+    }
+
+    /**
+     * The resolver finds and confirms the lines between the hook's
+     * UpdateInvoice and its confirm: the hook keeps them, and each charge
+     * is confirmed once, with its line.
+     */
+    public function testLinesTheResolverConfirmedBeforeTheSlowHookAreKept(): void
+    {
+        $addon = $this->orderedAddon();
+        $this->desk->afterUpdate = function (array $values): void {
+            if (isset($values['newitemdescription'])) {
+                $this->later('+40 minutes');
+                $this->cron();
+            }
+        };
+        $b = $this->renewal($addon);
+        $this->desk->afterUpdate = null;
+
+        self::assertSame([self::ADVANCE_DEC => 2000, self::TOPUP_NOV => 2000], $this->desk->storage($b));
+        self::assertCount(1, LocalApi::callsOf('UpdateInvoice'), 'nothing removed');
+        $items = array_column(array_filter($this->desk->lines($b), static fn (array $l): bool => $l['type'] === ''), 'id');
+        $rows = $this->rows($addon);
+        self::assertCount(2, $rows);
+        foreach ($rows as $i => $row) {
+            self::assertSame(Charge::STATE_CONFIRMED, $row->state);
+            self::assertSame($items[$i], $row->invoiceItemId);
+        }
+        self::assertNotContains(ItemTracker::KIND_RELEASED, $this->differenceKinds());
+        self::assertSame(2, $this->ledger()->slotCharged($addon, '2026-12-03'));
+    }
+
+    /**
+     * The hook stops before it confirms its lines and the invoice is then
+     * cancelled: the resolver confirms the lines and, in the same run,
+     * voids them with their invoice, so the next invoice charges them.
+     */
+    public function testLinesTheResolverConfirmsOnAnInvoiceCancelledMeanwhileAreVoidedInTheSameRun(): void
+    {
+        $addon = $this->orderedAddon();
+        $this->desk->failGetInvoiceAfterUpdate = true;
+        $b = $this->renewal($addon);
+        $this->desk->failGetInvoiceAfterUpdate = false;
+        $this->cancel($b);
+        self::assertSame([Charge::STATE_ADDING, Charge::STATE_ADDING], array_map(static fn ($r): string => $r->state, $this->rows($addon)));
+
+        $this->later('+31 minutes');
+        $this->cron();
+        foreach ($this->rows($addon) as $row) {
+            self::assertSame(Charge::STATE_VOID, $row->state);
+            self::assertSame(ChargeLedger::VOID_INVOICE_CANCELLED, $row->voidReason);
+            self::assertNotNull($row->invoiceItemId);
+        }
+        self::assertSame(0, $this->ledger()->slotCharged($addon, '2026-12-03'));
+    }
+
     public function testTheHooksAreRegistered(): void
     {
         foreach (['InvoiceCreation', 'InvoiceCancelled', 'InvoiceRefunded', 'InvoiceSplit', 'InvoiceUnpaid', 'AfterCronJob'] as $hook) {
@@ -813,6 +1110,19 @@ final class InvoiceChargerTest extends StorageTestCase
         self::assertSame(3, $this->ledger()->slotCharged($addon, '2026-12-03'));
 
         return [$addon, $b];
+    }
+
+    /** The invoice of 27 December carries again every block released from B. */
+    private function assertNextInvoiceChargesTheReleasedStorage(int $addon): void
+    {
+        $this->at('2026-12-27 00:10');
+        $c = $this->desk->invoice('2026-12-27', [['addon' => $addon, 'from' => '2027-01-03', 'to' => '2027-02-02']]);
+        $this->create($c);
+        self::assertSame([
+            'Email archiving storage for example.test: 200 GB, 03/01/2027 - 02/02/2027' => 2000,
+            self::TOPUP_NOV => 2000,
+            'Email archiving storage for example.test: additional 200 GB used, 03/12/2026 - 02/01/2027' => 2000,
+        ], $this->desk->storage($c));
     }
 
     private function exampleElevenC(int $addon): int

@@ -40,13 +40,22 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   the administrator, who credits; the module never credits. A slot that
  *   then carries more blocks than it was ever charged up to, beyond what
  *   was listed, is listed as well.
- * - Rows left `adding` (a crash, a hook still running): only those older
- *   than RESOLVE_AFTER_MINUTES are touched; the line or billable item is
- *   looked for, and the rows confirmed with it (a line found on an invoice
- *   that is Paid by then is moved to a billable item, as the hook does), or
- *   released when it is not there. A group is never released while its
- *   invoice carries an untyped line of its amount that no charge holds
- *   (WHMCS may have stored the text differently): that is listed.
+ * - Rows left `adding` (a crash, a hook still running): only those
+ *   written, and sent, more than RESOLVE_AFTER_MINUTES ago are touched;
+ *   the line or billable item is looked for, and the rows confirmed with
+ *   it (a line found on an invoice that is Paid by then is moved to a
+ *   billable item, as the hook does), or released when it is not there.
+ *   The hook marks a group sent under the binding row lock just before it
+ *   adds the line or billable item, and adds nothing for a group the
+ *   resolver released first. A sent group is not released while its
+ *   invoice carries an untyped line of its amount that no charge holds and
+ *   that is newer than the invoice's lines when the group was written
+ *   (WHMCS may have stored the text differently): that is listed, and each
+ *   such line holds back one group only.
+ * - A billable item raised after the resolver released its group (the
+ *   hook stalled between marking and confirming) stands without a charge,
+ *   and WHMCS has no call that deletes it: it is listed for the
+ *   administrator.
  *
  * Every change to an addon's charges is made in a transaction holding its
  * binding row lock. Calls to WHMCS's API are made outside it.
@@ -65,6 +74,7 @@ final class ItemTracker
     public const KIND_LINE_UNMATCHED = 'storage-line-unmatched';
     public const KIND_LINES_ON_PAID = 'storage-lines-on-paid-invoice';
     public const KIND_REBILLED = 'storage-rebilled';
+    public const KIND_BILLABLE_WITHOUT_CHARGE = 'storage-billable-without-charge';
 
     private const OPEN = ['Unpaid', 'Draft'];
 
@@ -195,20 +205,21 @@ final class ItemTracker
         $before = $now->sub(new \DateInterval('PT' . self::RESOLVE_AFTER_MINUTES . 'M'));
         $resolved = 0;
         $settings = Settings::load($this->whmcs);
+        // Lines that hold back a group in this run: each holds one.
+        $held = [];
         foreach ($this->ledger->addingBefore($before) as [$group, $addonId]) {
             $addon = $this->whmcs->addon($addonId);
             $clientId = $addon?->clientId;
             if ($clientId !== null && !$settings->inScope($clientId)) {
                 continue;
             }
-            $done = $this->whmcs->transaction(function () use ($group, $addonId, $clientId): ?array {
+            $done = $this->whmcs->transaction(function () use ($group, $addonId, $clientId, $before, &$held): ?array {
                 if ($this->whmcs->lockBinding($addonId) === null) {
                     return null;
                 }
-                $rows = array_values(array_filter(
-                    $this->ledger->group($group),
-                    static fn (ChargeRow $r): bool => $r->state === Charge::STATE_ADDING,
-                ));
+                // Read again under the lock: the hook may have sent the
+                // group since it was listed.
+                $rows = $this->ledger->settleable($group, $before);
                 if ($rows === []) {
                     return null;
                 }
@@ -220,8 +231,11 @@ final class ItemTracker
 
                     return ['rows' => $rows, 'item' => $rows[0]->isBillable() ? null : $found];
                 }
-                $stray = $clientId === null || $rows[0]->isBillable() ? null : $this->strayLine($rows, $clientId);
+                $stray = $clientId === null || $rows[0]->isBillable() || $rows[0]->sentAt === null
+                    ? null
+                    : $this->strayLine($rows, $clientId, $held);
                 if ($stray !== null) {
+                    $held[$stray->id] = true;
                     $this->record(self::GROUP_NOT_COLLECTED, self::KIND_LINE_UNMATCHED, sprintf(
                         'Invoice #%d carries line #%d (%s), which no storage charge holds, and the storage of addon #%d "%s" (%s) added to that invoice was not found by its text; it stays counted as charged: check the line and settle the charge by hand.',
                         $stray->invoiceId,
@@ -301,7 +315,14 @@ final class ItemTracker
             $out = [];
             foreach ($moved as $g) {
                 $rows = $this->ledger->group($g['group']);
-                $this->ledger->void($addonId, $g['ids'], ChargeLedger::VOID_PAID_BEFORE_LINES);
+                // The first caller moves the group (the hook and the
+                // resolver may both try): only rows all still confirmed are
+                // voided and copied, so nothing is raised twice.
+                $standing = array_filter($rows, static fn (ChargeRow $r): bool => $r->state === Charge::STATE_CONFIRMED && in_array($r->id, $g['ids'], true));
+                if (count($standing) !== count($g['ids'])
+                    || $this->ledger->void($addonId, $g['ids'], ChargeLedger::VOID_PAID_BEFORE_LINES) !== count($g['ids'])) {
+                    continue;
+                }
                 $group = 'a' . $addonId . '-' . bin2hex(random_bytes(8));
                 $ids = $this->ledger->addCopies($addonId, $rows, $group, $g['description']);
                 $out[] = ['group' => $group, 'description' => $g['description'], 'amountCents' => $g['amountCents'], 'ids' => $ids];
@@ -315,9 +336,12 @@ final class ItemTracker
 
     /**
      * Raises each group as a billable item invoiced on the next cron run,
-     * and confirms it with the billable item's id. $listRebills lists what
-     * the group bills again (reconciliation group 12); copies of lines
-     * already listed are not listed again.
+     * and confirms it with the billable item's id. A group is first marked
+     * sent under the binding row lock, and one the resolver released
+     * already is not raised; a billable item whose group the resolver
+     * released while it was being raised is listed (reconciliation group
+     * 6). $listRebills lists what the group bills again (group 12); copies
+     * of lines already listed are not listed again.
      *
      * @param list<array{group: string, description: string, amountCents: int, ids: list<int>}> $groups
      */
@@ -325,16 +349,38 @@ final class ItemTracker
     {
         $raised = 0;
         foreach ($groups as $g) {
+            if (!$this->markSent($addonId, $g['group'], count($g['ids']))) {
+                continue;
+            }
             $billableId = $this->api->addBillableItem($clientId, $g['description'], $g['amountCents']);
-            if ($this->ledger->confirm($g['group'], null, $billableId) === count($g['ids'])) {
-                $raised++;
-                if ($listRebills) {
-                    $this->listRebills($addonId, $g['ids'], 'billable item #' . $billableId, $g['description'], $g['amountCents']);
-                }
+            if ($this->ledger->confirm($g['group'], null, $billableId) !== count($g['ids'])) {
+                $this->record(self::GROUP_CLIENT_WRONGED, self::KIND_BILLABLE_WITHOUT_CHARGE, sprintf(
+                    'Billable item #%d "%s" (%s) of addon #%d was raised after its storage charge was released, and that storage is charged again on a later invoice: delete the billable item, or credit the client once it is invoiced.',
+                    $billableId,
+                    $g['description'],
+                    Money::format($g['amountCents']),
+                    $addonId
+                ), $addonId);
+                continue;
+            }
+            $raised++;
+            if ($listRebills) {
+                $this->listRebills($addonId, $g['ids'], 'billable item #' . $billableId, $g['description'], $g['amountCents']);
             }
         }
 
         return $raised;
+    }
+
+    /**
+     * Marks a group sent, under the binding row lock, just before its line
+     * or billable item is added; false when the resolver released it (or
+     * it was sent) already, and then nothing may be added for it.
+     */
+    public function markSent(int $addonId, string $group, int $rows): bool
+    {
+        return $this->whmcs->transaction(fn (): bool => $this->whmcs->lockBinding($addonId) !== null
+            && $this->ledger->markSent($addonId, $group) === $rows);
     }
 
     /**
@@ -394,16 +440,20 @@ final class ItemTracker
 
     /**
      * An untyped line of the client on the rows' invoice, of their amount,
-     * that no live charge holds: perhaps their line, stored by WHMCS under
-     * other text.
+     * newer than the invoice's lines when the rows were written, that no
+     * live charge holds and that holds back no other group in this run:
+     * perhaps their line, stored by WHMCS under other text.
      *
-     * @param list<ChargeRow> $rows
+     * @param list<ChargeRow>   $rows
+     * @param array<int, true>  $held lines already holding back a group
      */
-    private function strayLine(array $rows, int $clientId): ?InvoiceItemRow
+    private function strayLine(array $rows, int $clientId, array $held): ?InvoiceItemRow
     {
         $amount = self::sum($rows);
+        $seen = $rows[0]->seenItemId ?? 0;
         foreach ($this->whmcs->invoiceItems((int) $rows[0]->invoiceId) as $item) {
-            if ($item->type !== '' || $item->relId !== 0 || $item->clientId !== $clientId || $item->amountCents !== $amount) {
+            if ($item->type !== '' || $item->relId !== 0 || $item->clientId !== $clientId || $item->amountCents !== $amount
+                || $item->id <= $seen || isset($held[$item->id])) {
                 continue;
             }
             $held = array_filter($this->ledger->onItems([$item->id]), static fn (ChargeRow $r): bool => $r->isLive());

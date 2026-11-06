@@ -34,7 +34,10 @@ use WHMCS\Module\Server\Relical\Whmcs\CapsuleRepository;
  * lines on a Paid invoice, $refuseDelete makes it keep lines on any
  * invoice, $storedDescription changes the text WHMCS stores for a new
  * line, and $failGetInvoiceAfterUpdate makes the process die after the
- * lines were added and before they are read back.
+ * lines were added and before they are read back. $afterUpdate runs
+ * inside UpdateInvoice once its lines are written, and $beforeBillable
+ * inside AddBillableItem before the billable item is written (a slow
+ * hook between two calls).
  */
 final class InvoiceDesk
 {
@@ -67,6 +70,12 @@ final class InvoiceDesk
     public ?\Closure $storedDescription = null;
 
     public bool $failGetInvoiceAfterUpdate = false;
+
+    /** @var (\Closure(array<string, mixed>): void)|null */
+    public ?\Closure $afterUpdate = null;
+
+    /** @var (\Closure(array<string, mixed>): void)|null */
+    public ?\Closure $beforeBillable = null;
 
     private bool $updated = false;
 
@@ -276,6 +285,19 @@ final class InvoiceDesk
         return WhmcsTables::insert($this->db, 'tblinvoiceitems', $row);
     }
 
+    /** An untyped line an administrator adds to an invoice by hand; its id. */
+    public function manualLine(int $invoice, string $description, int $cents): int
+    {
+        $userid = (int) $this->db->table('tblinvoices')->where('id', $invoice)->value('userid');
+        $id = WhmcsTables::insert($this->db, 'tblinvoiceitems', [
+            'invoiceid' => $invoice, 'userid' => $userid, 'type' => '', 'relid' => 0,
+            'description' => $description, 'amount' => self::decimal($cents), 'taxed' => 0, 'paymentmethod' => 'banktransfer',
+        ]);
+        $this->retotal($invoice);
+
+        return $id;
+    }
+
     public function deleteLine(int $itemId): void
     {
         $this->db->table('tblinvoiceitems')->where('id', $itemId)->delete();
@@ -352,10 +374,16 @@ final class InvoiceDesk
                 $this->updated = true;
             }
             $this->retotal($id);
+            if ($this->afterUpdate !== null) {
+                ($this->afterUpdate)($values);
+            }
 
             return ['result' => 'success', 'invoiceid' => (string) $id];
         });
         LocalApi::answer('AddBillableItem', function (array $values): array {
+            if ($this->beforeBillable !== null) {
+                ($this->beforeBillable)($values);
+            }
             $id = WhmcsTables::insert($this->db, 'tblbillableitems', [
                 'userid' => (int) $values['clientid'], 'description' => (string) $values['description'],
                 'hours' => '1.00', 'amount' => (string) $values['amount'], 'invoiceaction' => 1,

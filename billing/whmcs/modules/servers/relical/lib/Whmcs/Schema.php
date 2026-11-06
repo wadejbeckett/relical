@@ -217,6 +217,14 @@ final class Schema
                     // the most a slot was ever charged for is the highest
                     // of these, so an excess after an un-void is seen (W14).
                     'blocks_after' => static fn (Blueprint $t) => $t->unsignedInteger('blocks_after')->nullable(),
+                    // When the hook began sending the line or billable item,
+                    // under the binding row lock: the resolver counts a
+                    // row's age from here, and a row never sent has no line
+                    // anywhere (W14).
+                    'sent_at' => static fn (Blueprint $t) => $t->dateTime('sent_at')->nullable(),
+                    // The highest item id on the invoice when the rows were
+                    // written: only a line above it can be theirs (W14).
+                    'seen_item_id' => static fn (Blueprint $t) => $t->unsignedInteger('seen_item_id')->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->index(['addon_id', 'slot_start']);

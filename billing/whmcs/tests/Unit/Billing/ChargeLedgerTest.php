@@ -276,4 +276,40 @@ final class ChargeLedgerTest extends TestCase
         $this->ledger->confirm('g1', 55);
         self::assertSame([], $this->ledger->addingBefore(new \DateTimeImmutable('2026-11-26 00:11', $zone)));
     }
+
+    public function testAGroupIsMarkedSentOnceAndNotAfterItWasReleased(): void
+    {
+        $zone = new \DateTimeZone('Europe/Berlin');
+        $later = new ChargeLedger($this->db, $zone, static fn (): \DateTimeImmutable => new \DateTimeImmutable('2026-11-26 00:40', $zone));
+        $this->add(2, 'g1');
+        $this->add(1, 'g2');
+
+        self::assertSame(1, $this->db->transaction(fn (): int => $later->markSent(self::ADDON, 'g1')));
+        self::assertSame(0, $this->db->transaction(fn (): int => $later->markSent(self::ADDON, 'g1')), 'sent once');
+        self::assertSame('2026-11-26 00:40:00', $this->ledger->group('g1')[0]->sentAt);
+        $this->db->transaction(fn (): int => $this->ledger->release(self::ADDON, 'g2', ChargeLedger::VOID_NOT_ADDED));
+        self::assertSame(0, $this->db->transaction(fn (): int => $later->markSent(self::ADDON, 'g2')), 'a released group is not sent');
+        self::assertNull($this->ledger->group('g2')[0]->sentAt);
+    }
+
+    public function testASentGroupsAgeCountsFromWhenItWasSent(): void
+    {
+        $zone = new \DateTimeZone('Europe/Berlin');
+        $later = new ChargeLedger($this->db, $zone, static fn (): \DateTimeImmutable => new \DateTimeImmutable('2026-11-26 00:40', $zone));
+        $this->add(2, 'g1');
+        $this->db->transaction(fn (): int => $later->markSent(self::ADDON, 'g1'));
+
+        $at = new \DateTimeImmutable('2026-11-26 00:30', $zone);
+        self::assertSame([], $this->ledger->addingBefore($at), 'written before, sent after');
+        self::assertSame([], $this->ledger->settleable('g1', $at));
+        $at = new \DateTimeImmutable('2026-11-26 00:41', $zone);
+        self::assertSame([['g1', self::ADDON]], $this->ledger->addingBefore($at));
+        self::assertCount(1, $this->ledger->settleable('g1', $at));
+    }
+
+    public function testRowsKeepTheHighestItemIdTheirInvoiceCarried(): void
+    {
+        $ids = $this->db->transaction(fn (): array => $this->ledger->add(self::ADDON, [new PlannedCharge($this->slot, Charge::KIND_ADVANCE, 1, 0)], 7, 'g1', 'x', 912));
+        self::assertSame(912, $this->ledger->row($ids[0])?->seenItemId);
+    }
 }
