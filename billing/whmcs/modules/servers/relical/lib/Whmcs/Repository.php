@@ -123,4 +123,21 @@ interface Repository
      * overlapping save of the same addon (D2.4) is not an error.
      */
     public function saveBinding(BindingRow $binding): void;
+
+    /** @return list<BindingRow> every live binding (BindingRow::LIVE_STATES), by addon id */
+    public function liveBindings(): array;
+
+    // ---- the module's recovery fees (plan D2.2, D4) ----
+
+    /** @return list<RecoveryRow> every recovery raised for the archive, by id */
+    public function recoveriesForArchive(string $archiveId): array;
+
+    /**
+     * Marks a paid recovery used by the addon whose create resumes the held
+     * archive: sets used_at and pending_addon_id, only while the recovery is
+     * paid, not yet used, and raised for no addon or for this one. Returns
+     * whether this call marked it, so of two creates racing for one
+     * recovery only one is given it.
+     */
+    public function useRecovery(int $recoveryId, int $addonId, string $at): bool;
 }
