@@ -363,6 +363,45 @@ The same branch passed the other suites:
 - `php -l`: 98 of 98 files OK
 - `bash -n`: 5 of 5 scripts OK
 
+## 0.2.1: mail folders and paths that are not ASCII (6 November 2026)
+
+Found on a production Plesk server (Dovecot 2.4, `mailbox_list_utf8 =
+yes`): a whole-mailbox restore left out every folder whose name is not
+plain ASCII and reported the smaller count as success, and a single-folder
+restore of such a folder never started, because Plesk's `mod_wrapper`
+refuses any argument that is not printable ASCII. This test had only an
+INBOX and Sent, so it was never seen here.
+
+- [x] Folders made by Dovecot itself (`doveadm mailbox create` and `save`)
+      in alice's mailbox before the backup (`run.sh` step 2):
+      `INBOX.Träger` 4, nested `INBOX.Projekte.Übersicht` 5, `INBOX.R&D` 2,
+      `INBOX.Plain Folder` 3 and a literal `INBOX.Tr&AOQ-ger` 6; Dovecot
+      answers `yes` to `doveadm config -h mailbox_list_utf8` and stores the
+      directories in UTF-8.
+      **Result (2026-11-06):** Confirmed: the five folders were made through Dovecot 2.4.5, `doveadm config -h mailbox_list_utf8` answered `yes`, and `.Träger` and `.Tr&AOQ-ger` exist as UTF-8 and literal directory names.
+- [x] The whole-mailbox restore through `restore-run.php` as the panel
+      user (step 6) reports 21 messages and gives exactly those folders,
+      under their own names (`Tr&AOQ-ger` literal) and with those counts,
+      plus `INBOX` 1.
+      **Result (2026-11-06):** Confirmed: `"messages":21`, and the folders below the target were exactly `INBOX` 1, `Plain Folder` 3, `Projekte.Übersicht` 5, `R&D` 2, `Tr&AOQ-ger` 6 and `Träger` 4 (0.2.0, in the reproduction of the fault, brought back 11 of 20).
+- [x] `INBOX.Träger` alone through `relical-root` as the panel user: raw,
+      `mod_wrapper` refuses it ("contains unprintable characters"); encoded
+      (`-b64:`, as the screens send it), `restore-run.php --check` accepts
+      it, the restore brings back exactly `Träger` with 4 messages, and the
+      record holds the decoded name.
+      **Result (2026-11-06):** Confirmed: raw, relical-root answered "contains unprintable characters"; encoded, `--check` answered `{"ok":true}`, the restore gave exactly `Träger` with 4 messages, and the record's request has `"folder":"INBOX.Tr\u00e4ger"`.
+- [x] `INBOX.Projekte.Übersicht` through the mail form (admin session): the
+      POST redirects to the status page, the record ends `done` with 5
+      messages, exactly that folder arrives, and the status page says
+      "(5 messages)".
+      **Result (2026-11-06):** Confirmed: the POST answered with the status URL, the record ended `done` with 5 messages, exactly `Projekte.Übersicht` 5 arrived, and the status page said "The restore has finished" and "(5 messages)".
+- [x] A website file with a non-ASCII name, `httpdocs/Bücher/Übersicht.txt`:
+      `restore-read.php ls` of `httpdocs/Bücher` (encoded) lists it, and an
+      administrator's files restore of that path (encoded) brings it back.
+      **Result (2026-11-06):** Confirmed: the listing of `httpdocs/Bücher` named `Übersicht.txt`, and after the folder was deleted the administrator's restore of that path brought the file back with its content.
+
+`run.sh` passed end to end with these checks (all ten steps, `PASS`), on the package built from `edc32cb`.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
