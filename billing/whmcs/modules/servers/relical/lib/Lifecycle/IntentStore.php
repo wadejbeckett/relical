@@ -1,0 +1,444 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+declare(strict_types=1);
+
+namespace WHMCS\Module\Server\Relical\Lifecycle;
+
+use Illuminate\Database\Connection;
+use Illuminate\Database\QueryException;
+use WHMCS\Module\Server\Relical\Whmcs\DuplicateKey;
+
+/**
+ * The durable desired Plesk state of every addon (plan D4, "When Plesk is
+ * unreachable"; 4.1 mod_relical_intents): one row per addon at most, keyed
+ * by the addon's id.
+ *
+ * WHMCS's status is the truth for the API flags. Suspend, Unsuspend and
+ * Terminate, the addon hooks, the daily status sweep and the overdue
+ * fallback write here first; the lifecycle functions then call Plesk once
+ * and the converger retries what is still open, so a state recorded here
+ * reaches Plesk even when Plesk is away when it is recorded.
+ *
+ * - record() is a request for a state (a module function, the overdue
+ *   fallback, a recovery, a chosen domain): a different state replaces the
+ *   intent, due at once; the same state already confirmed is opened again,
+ *   so that it is sent again; the same state still open keeps its age, its
+ *   reason and its back-off.
+ * - follow() is WHMCS's status as a hook or the sweep sees it: it changes
+ *   the intent only when the status maps to another state, so the sweep
+ *   does not send every confirmed state again each day, and a hook firing
+ *   for a suspension the fallback made keeps the reason "overdue".
+ * - confirm() and failed() apply only to the state that was sent: when the
+ *   intent was replaced while the call was under way, the answer to the old
+ *   state confirms nothing and delays nothing.
+ *
+ * Every write reads the row under a row lock in one transaction; the first
+ * write for an addon inserts, and an insert that breaks the primary key
+ * (another request inserted first) is decided again against the row now
+ * there, so two writers never leave two rows or lose the later state.
+ */
+final class IntentStore
+{
+    public const ON = 'on';
+    public const FROZEN = 'frozen';
+    public const ENDED = 'ended';
+    public const DESIRED = [self::ON, self::FROZEN, self::ENDED];
+
+    public const REASON_STATUS = 'status';
+    public const REASON_OVERDUE = 'overdue';
+    public const REASON_RECOVERY = 'recovery';
+    public const REASON_CHOSEN = 'chosen';
+    public const REASONS = [self::REASON_STATUS, self::REASON_OVERDUE, self::REASON_RECOVERY, self::REASON_CHOSEN];
+
+    /**
+     * WHMCS's addon statuses (tblhostingaddons.status) and the state each
+     * asks of Plesk; a Pending addon asks nothing yet (CreateAccount, or the
+     * converger's create of a chosen or recovered addon, switches it on).
+     */
+    private const STATUS_DESIRED = [
+        'Pending' => null,
+        'Active' => self::ON,
+        'Suspended' => self::FROZEN,
+        'Terminated' => self::ENDED,
+        'Cancelled' => self::ENDED,
+        'Fraud' => self::ENDED,
+        'Completed' => self::ENDED,
+    ];
+
+    /** Minutes to wait after the first, second and third failure; hourly after. */
+    private const BACKOFF = [1 => 5, 2 => 15, 3 => 60];
+    private const HOURLY = 60;
+
+    /** The longest error kept, in characters. */
+    public const ERROR_LENGTH = 1000;
+
+    private const TABLE = 'mod_relical_intents';
+    private const FORMAT = 'Y-m-d H:i:s';
+
+    private readonly \Closure $clock;
+
+    /**
+     * @param (\Closure(): \DateTimeImmutable)|null $clock WHMCS's local time by default
+     */
+    public function __construct(private readonly Connection $db, ?\Closure $clock = null)
+    {
+        $this->clock = $clock ?? static fn (): \DateTimeImmutable => new \DateTimeImmutable('now');
+    }
+
+    /**
+     * The state a WHMCS addon status asks of Plesk; null status means the
+     * addon was deleted (ended), and Pending asks nothing (null). A status
+     * WHMCS does not have is refused, never guessed.
+     *
+     * @throws \InvalidArgumentException
+     */
+    public static function desiredFor(?string $status): ?string
+    {
+        if ($status === null) {
+            return self::ENDED;
+        }
+        if (!array_key_exists($status, self::STATUS_DESIRED)) {
+            throw new \InvalidArgumentException('not a WHMCS addon status: ' . json_encode($status));
+        }
+
+        return self::STATUS_DESIRED[$status];
+    }
+
+    /**
+     * Minutes until the next attempt after $failures failed attempts in a
+     * row: 5, 15, 60, then hourly.
+     */
+    public static function backoffMinutes(int $failures): int
+    {
+        if ($failures < 1) {
+            throw new \InvalidArgumentException("a back-off follows a failure, not $failures");
+        }
+
+        return self::BACKOFF[$failures] ?? self::HOURLY;
+    }
+
+    public function get(int $addonId): ?IntentRow
+    {
+        $row = $this->db->table(self::TABLE)->where('addon_id', $addonId)->first();
+
+        return $row === null ? null : self::row((array) $row);
+    }
+
+    /**
+     * Records a request for $desired and returns the addon's intent after it.
+     *
+     * @throws \InvalidArgumentException for an addon id below 1, an unknown state or reason
+     */
+    public function record(int $addonId, string $desired, string $reason): IntentRow
+    {
+        self::check($addonId, $desired, $reason);
+
+        return $this->upsert($addonId, function (?IntentRow $current) use ($desired, $reason): ?array {
+            if ($current !== null && $current->desired === $desired && $current->isOpen()) {
+                return null;
+            }
+
+            return $this->fresh($desired, $reason);
+        });
+    }
+
+    /**
+     * Records the state the addon's WHMCS status asks for (null: the addon
+     * was deleted), with reason "status", unless the intent already holds
+     * that state, open or confirmed. Returns the addon's intent after it,
+     * which is null for a Pending addon that never had one.
+     *
+     * @throws \InvalidArgumentException for an addon id below 1 or a status WHMCS does not have
+     */
+    public function follow(int $addonId, ?string $status): ?IntentRow
+    {
+        $desired = self::desiredFor($status);
+        if ($desired === null) {
+            self::check($addonId, self::ON, self::REASON_STATUS);
+
+            return $this->get($addonId);
+        }
+        self::check($addonId, $desired, self::REASON_STATUS);
+
+        return $this->upsert($addonId, function (?IntentRow $current) use ($desired): ?array {
+            if ($current !== null && $current->desired === $desired) {
+                return null;
+            }
+
+            return $this->fresh($desired, self::REASON_STATUS);
+        });
+    }
+
+    /**
+     * Marks the open intent confirmed when it still asks for $desired, the
+     * state Plesk has just answered for; false when there is no such open
+     * intent (none, replaced meanwhile, or already confirmed).
+     */
+    public function confirm(int $addonId, string $desired, ?string $requestId = null): bool
+    {
+        $values = [
+            'confirmed_at' => ($this->clock)()->format(self::FORMAT),
+            'next_at' => null,
+            'last_error' => null,
+        ];
+        if ($requestId !== null) {
+            $values['request_id'] = mb_substr($requestId, 0, 128);
+        }
+
+        return $this->db->table(self::TABLE)
+            ->where('addon_id', $addonId)
+            ->where('desired', $desired)
+            ->whereNull('confirmed_at')
+            ->update($values) > 0;
+    }
+
+    /**
+     * Records a failed attempt at the open intent for $desired and sets the
+     * next attempt by the back-off; false when there is no such open intent.
+     */
+    public function failed(int $addonId, string $desired, string $error, ?string $requestId = null): bool
+    {
+        /** @var bool */
+        return $this->db->transaction(function () use ($addonId, $desired, $error, $requestId): bool {
+            $current = $this->locked($addonId);
+            if ($current === null || $current->desired !== $desired || !$current->isOpen()) {
+                return false;
+            }
+            $attempts = $current->attempts + 1;
+            $now = ($this->clock)();
+            $values = [
+                'attempts' => $attempts,
+                'next_at' => $now->modify('+' . self::backoffMinutes($attempts) . ' minutes')->format(self::FORMAT),
+                'last_error' => mb_substr($error, 0, self::ERROR_LENGTH),
+            ];
+            if ($requestId !== null) {
+                $values['request_id'] = mb_substr($requestId, 0, 128);
+            }
+
+            return $this->db->table(self::TABLE)
+                ->where('addon_id', $addonId)
+                ->where('desired', $desired)
+                ->whereNull('confirmed_at')
+                ->update($values) > 0;
+        });
+    }
+
+    /**
+     * The open intents whose next attempt is due at $at (now by default),
+     * soonest first.
+     *
+     * @return list<IntentRow>
+     */
+    public function due(?\DateTimeImmutable $at = null): array
+    {
+        $at = ($at ?? ($this->clock)())->format(self::FORMAT);
+        $rows = $this->db->table(self::TABLE)
+            ->whereNull('confirmed_at')
+            ->where(static function ($q) use ($at): void {
+                $q->whereNull('next_at')->orWhere('next_at', '<=', $at);
+            })
+            ->orderBy('next_at')
+            ->orderBy('addon_id')
+            ->get();
+
+        return self::rows($rows);
+    }
+
+    /**
+     * Every open intent, oldest first; only those recorded before
+     * $createdBefore when it is given (the alert after one hour, the
+     * reconciliation's group 10).
+     *
+     * @return list<IntentRow>
+     */
+    public function unconfirmed(?\DateTimeImmutable $createdBefore = null): array
+    {
+        $query = $this->db->table(self::TABLE)->whereNull('confirmed_at');
+        if ($createdBefore !== null) {
+            $query->where('created_at', '<', $createdBefore->format(self::FORMAT));
+        }
+
+        return self::rows($query->orderBy('created_at')->orderBy('addon_id')->get());
+    }
+
+    /**
+     * Writes the addon's row as $decide says, from the row as it stands
+     * under the lock; $decide returns the values to write, or null to keep
+     * the row.
+     *
+     * @param \Closure(?IntentRow): (array<string, mixed>|null) $decide
+     */
+    private function upsert(int $addonId, \Closure $decide): IntentRow
+    {
+        /** @var IntentRow */
+        return $this->db->transaction(function () use ($addonId, $decide): IntentRow {
+            $current = $this->locked($addonId);
+            $values = $decide($current);
+            if ($values === null) {
+                return $current ?? throw new \LogicException("no intent was decided for addon $addonId");
+            }
+            if ($current !== null) {
+                $this->db->table(self::TABLE)->where('addon_id', $addonId)->update($values);
+
+                return $this->mustGet($addonId);
+            }
+            try {
+                $this->db->table(self::TABLE)->insert(['addon_id' => $addonId] + $values);
+            } catch (QueryException $e) {
+                if (!DuplicateKey::is($e)) {
+                    throw $e;
+                }
+                // Another request inserted the addon's first intent since
+                // the read above. A locking read sees the latest committed
+                // row (MariaDB's REPEATABLE READ snapshot does not), and the
+                // write is decided again against it.
+                $current = $this->locked($addonId);
+                if ($current === null) {
+                    throw $e;
+                }
+                $values = $decide($current);
+                if ($values === null) {
+                    return $current;
+                }
+                $this->db->table(self::TABLE)->where('addon_id', $addonId)->update($values);
+            }
+
+            return $this->mustGet($addonId);
+        });
+    }
+
+    /**
+     * A new open intent, due at once.
+     *
+     * @return array<string, mixed>
+     */
+    private function fresh(string $desired, string $reason): array
+    {
+        $now = ($this->clock)()->format(self::FORMAT);
+
+        return [
+            'desired' => $desired,
+            'reason' => $reason,
+            'request_id' => null,
+            'attempts' => 0,
+            'next_at' => $now,
+            'last_error' => null,
+            'created_at' => $now,
+            'confirmed_at' => null,
+        ];
+    }
+
+    private function locked(int $addonId): ?IntentRow
+    {
+        $row = $this->db->table(self::TABLE)->where('addon_id', $addonId)->lockForUpdate()->first();
+
+        return $row === null ? null : self::row((array) $row);
+    }
+
+    private function mustGet(int $addonId): IntentRow
+    {
+        return $this->locked($addonId)
+            ?? throw new \LogicException("the intent of addon $addonId was written but cannot be read back");
+    }
+
+    private static function check(int $addonId, string $desired, string $reason): void
+    {
+        if ($addonId < 1) {
+            throw new \InvalidArgumentException("an addon id is 1 or more, not $addonId");
+        }
+        if (!in_array($desired, self::DESIRED, true)) {
+            throw new \InvalidArgumentException('not a desired state: ' . json_encode($desired));
+        }
+        if (!in_array($reason, self::REASONS, true)) {
+            throw new \InvalidArgumentException('not a reason for an intent: ' . json_encode($reason));
+        }
+    }
+
+    /**
+     * @param iterable<mixed> $rows
+     * @return list<IntentRow>
+     */
+    private static function rows(iterable $rows): array
+    {
+        $out = [];
+        foreach ($rows as $row) {
+            $out[] = self::row((array) $row);
+        }
+
+        return $out;
+    }
+
+    /**
+     * A stored row, refused (never guessed) unless it has the shape this
+     * class writes.
+     *
+     * @param array<mixed> $r
+     */
+    private static function row(array $r): IntentRow
+    {
+        $addonId = self::int($r, 'addon_id', 1);
+        $fail = static fn (string $why): \UnexpectedValueException => new \UnexpectedValueException(
+            "mod_relical_intents row of addon $addonId cannot be read: $why"
+        );
+        $desired = $r['desired'] ?? null;
+        if (!is_string($desired) || !in_array($desired, self::DESIRED, true)) {
+            throw $fail('desired is ' . var_export($desired, true));
+        }
+        $reason = $r['reason'] ?? null;
+        if (!is_string($reason) || !in_array($reason, self::REASONS, true)) {
+            throw $fail('reason is ' . var_export($reason, true));
+        }
+        $requestId = $r['request_id'] ?? null;
+        $lastError = $r['last_error'] ?? null;
+        if (($requestId !== null && !is_string($requestId)) || ($lastError !== null && !is_string($lastError))) {
+            throw $fail('request_id or last_error is not text');
+        }
+        $createdAt = self::moment($r['created_at'] ?? null, 'created_at', $addonId);
+        if ($createdAt === null) {
+            throw $fail('created_at is ' . var_export($r['created_at'] ?? null, true));
+        }
+
+        return new IntentRow(
+            $addonId,
+            $desired,
+            $reason,
+            $requestId,
+            self::int($r, 'attempts', 0),
+            self::moment($r['next_at'] ?? null, 'next_at', $addonId),
+            $lastError,
+            $createdAt,
+            self::moment($r['confirmed_at'] ?? null, 'confirmed_at', $addonId),
+        );
+    }
+
+    /**
+     * @param array<mixed> $r
+     */
+    private static function int(array $r, string $column, int $min): int
+    {
+        $value = $r[$column] ?? null;
+        if (is_string($value) && preg_match('/^[0-9]{1,18}$/D', $value) === 1) {
+            $value = (int) $value;
+        }
+        if (!is_int($value) || $value < $min) {
+            throw new \UnexpectedValueException("mod_relical_intents.$column cannot be read: " . var_export($value, true));
+        }
+
+        return $value;
+    }
+
+    private static function moment(mixed $value, string $column, int $addonId): ?\DateTimeImmutable
+    {
+        if ($value === null) {
+            return null;
+        }
+        $moment = is_string($value) ? \DateTimeImmutable::createFromFormat('!' . self::FORMAT, $value) : false;
+        if ($moment === false) {
+            throw new \UnexpectedValueException("mod_relical_intents.$column of addon $addonId cannot be read: " . var_export($value, true));
+        }
+
+        return $moment;
+    }
+}
