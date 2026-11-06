@@ -15,7 +15,8 @@ use Noiz\Relical\Status;
 
 /**
  * The administrator's screens: settings, the Storage Box connection, the
- * status of every subscription's backups, "Back up now", and the log.
+ * status of every subscription's backups and email archives (with a banner
+ * for the report's critical entries), "Back up now", and the log.
  *
  * Administrators only. The controller never runs relical, restic or ssh
  * itself: every privileged step goes through a root script
@@ -66,8 +67,9 @@ class IndexController extends pm_Controller_Action
         $overview = RootScripts::run('overview.php', [], Overview::TIMEOUT);
         $parts = Overview::parse($overview['data'], RootScripts::error($overview));
         $this->view->publicKey = $this->publicKey($parts['public_key']);
-        $this->view->status = $this->statusRows($parts['status']);
+        // The report first: its `archives` fill the status table's Archive column, and its `critical` the banner.
         $this->view->report = Report::fromCli($parts['report']['code'], $parts['report']['stdout'], $parts['report']['stderr']);
+        $this->view->status = $this->statusRows($parts['status'], $this->view->report['archives']);
         $this->view->configDestination = $parts['config_destination'];
         $this->view->headline = Overview::headline($this->view->status['rows'], $this->view->report, $parts['last_failure']);
         $this->view->connectionUrl = pm_Context::getActionUrl('index', 'connection');
@@ -475,12 +477,13 @@ class IndexController extends pm_Controller_Action
 
     /**
      * @param array{code: int, stdout: string, stderr: string, timed_out: bool} $call `relical status`, from overview.php
+     * @param list<array<string, mixed>> $archives the report's `archives` (Report::fromCli())
      * @return array{rows: list<array<string, mixed>>, error: string}
      */
-    private function statusRows(array $call): array
+    private function statusRows(array $call, array $archives): array
     {
         try {
-            $rows = Status::rows(Status::parse($call['stdout']));
+            $rows = Status::rows(Status::parse($call['stdout']), null, $archives);
         } catch (RuntimeException $e) {
             // The core's own error when it printed one, else why the call failed.
             $printed = is_array(json_decode($call['stdout'], true));
