@@ -434,8 +434,64 @@ final class LifecycleTest extends ModuleTestCase
         );
         self::assertSame('Pending', $this->addonStatus(201));
         self::assertNull($this->reading(201));
-        self::assertNull($this->intent(201));
         self::assertSame(['7:overridden', '2:create-failed'], $this->differences(201));
+        $this->assertCreateLeftForTheConverger(201);
+    }
+
+    public function testCreateOfADomainTheClientSwitchedOffFailsAndIsLeftForTheConverger(): void
+    {
+        $this->fake->setClientMayDomainOff('17', true);
+        $this->fake->setClientOff(self::MAIN, true);
+        $this->addon(201);
+
+        $result = $this->call('CreateAccount', 201);
+
+        self::assertSame(
+            'Plesk did not switch archiving on for example.test (the client switched it off): check the domain in Plesk, then press Create again',
+            $result
+        );
+        self::assertSame('Pending', $this->addonStatus(201));
+        self::assertSame('on', $this->record(self::MAIN)['api']);
+        self::assertNull($this->reading(201));
+        self::assertSame(['2:create-failed'], $this->differences(201));
+        $this->assertCreateLeftForTheConverger(201);
+
+        // The client switches archiving on again in Plesk: the create the
+        // converger (or the administrator) runs then succeeds.
+        $this->fake->setClientOff(self::MAIN, false);
+        $this->newProcess();
+        self::assertSame('success', $this->call('CreateAccount', 201));
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([IntentStore::ON, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
+    }
+
+    /**
+     * A create that failed after archive-enable was sent: the binding is
+     * bound and Plesk's API flag is on while WHMCS keeps the addon Pending,
+     * so an open "on" intent with the reason "chosen" is left for the
+     * converger (W12b) to run the create again.
+     */
+    private function assertCreateLeftForTheConverger(int $addonId): void
+    {
+        self::assertSame(BindingRow::BOUND, $this->repo->binding($addonId)?->state);
+        $intent = $this->intent($addonId);
+        self::assertNotNull($intent, 'nothing is left for the converger to retry');
+        self::assertSame([IntentStore::ON, IntentStore::REASON_CHOSEN, true], [$intent->desired, $intent->reason, $intent->isOpen()]);
+    }
+
+    public function testCreateOfASuspendedAddonLiftsTheApiFreeze(): void
+    {
+        $this->created();
+        self::assertSame('success', $this->call('SuspendAccount', 201));
+        self::assertTrue($this->record(self::MAIN)['api_frozen']);
+
+        // The administrator presses Create on the Suspended addon.
+        self::assertSame('success', $this->call('CreateAccount', 201));
+
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertFalse($this->record(self::MAIN)['api_frozen'], 'an Active addon left frozen by the API');
+        self::assertSame(['archive-enable', 'archive-unfreeze'], array_slice($this->operations(), -2));
+        self::assertSame([IntentStore::ON, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
     }
 
     public function testASecondAddonWithoutAChosenDomainStaysPending(): void
@@ -521,33 +577,89 @@ final class LifecycleTest extends ModuleTestCase
         self::assertSame('success', $this->call('CreateAccount', 201));
     }
 
-    public function testEveryFunctionRefusesAClientOutsideTheScopeGuard(): void
+    public function testCreateRefusesAClientOutsideTheScopeGuard(): void
+    {
+        $this->setting('scope_client_ids', '999');
+        $this->addon(201);
+
+        self::assertSame('Relical for WHMCS is limited to test clients', $this->call('CreateAccount', 201));
+
+        self::assertSame('Pending', $this->addonStatus(201));
+        self::assertSame([], $this->operations());
+        self::assertNull($this->repo->binding(201));
+    }
+
+    public function testAnAddonOutsideTheScopeGuardThatArchivesNothingChangesStatusAndNothingIsSent(): void
+    {
+        $this->setting('scope_client_ids', '999');
+        $this->addon(201, ['status' => 'Active']);
+
+        foreach (['SuspendAccount' => IntentStore::FROZEN, 'UnsuspendAccount' => IntentStore::ON, 'TerminateAccount' => IntentStore::ENDED] as $function => $desired) {
+            self::assertSame('success', $this->call($function, 201), $function);
+            self::assertSame(self::STATUS_AFTER[$function], $this->addonStatus(201));
+            self::assertSame([$desired, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()], $function);
+        }
+
+        self::assertSame([], $this->operations());
+        self::assertSame(['11:out-of-scope', '11:out-of-scope', '11:out-of-scope'], $this->differences(201));
+    }
+
+    public function testAnAddonCreatedBeforeTheScopeWasNarrowedIsStillSuspendedAndEnded(): void
     {
         $this->created();
         $this->setting('scope_client_ids', '999');
-        $calls = count($this->operations());
 
-        foreach (['CreateAccount', 'SuspendAccount', 'UnsuspendAccount', 'TerminateAccount'] as $function) {
-            self::assertSame('Relical for WHMCS is limited to test clients', $this->call($function, 201), $function);
-        }
+        self::assertSame('success', $this->call('SuspendAccount', 201));
+        self::assertTrue($this->record(self::MAIN)['api_frozen']);
+        self::assertSame('success', $this->call('UnsuspendAccount', 201));
+        self::assertFalse($this->record(self::MAIN)['api_frozen']);
+        self::assertSame('success', $this->call('TerminateAccount', 201));
 
-        self::assertSame('Active', $this->addonStatus(201));
-        self::assertSame($calls, count($this->operations()));
-        self::assertSame([IntentStore::ON, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
+        self::assertSame('Terminated', $this->addonStatus(201));
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+        self::assertSame(BindingRow::ENDED, $this->repo->binding(201)?->state);
+        self::assertSame([IntentStore::ENDED, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
     }
 
-    public function testAScopeThatCannotBeReadStopsEveryFunction(): void
+    public function testAScopeThatCannotBeReadStopsCreateButNotTheEndOfABoundAddon(): void
     {
-        $this->addon(201);
-        $this->setting('scope_client_ids', '301, a test client');
+        $charger = new class () implements FinalChargerInterface {
+            /** @var list<int> */
+            public array $settled = [];
 
-        $result = $this->call('CreateAccount', 201);
+            public function settle(int $addonId, \DateTimeImmutable $endedAt): void
+            {
+                $this->settled[] = $addonId;
+            }
+        };
+        $this->created(201);
+        $this->addon(202);
+        $this->setting('scope_client_ids', '301, a test client');
+        $calls = count($this->operations());
+
+        $result = $this->call('CreateAccount', 202);
 
         self::assertStringStartsWith('Relical for WHMCS acts for no client until its setting Only these clients is corrected: ', $result);
-        self::assertSame('Pending', $this->addonStatus(201));
-        self::assertStringStartsWith('Relical for WHMCS acts for no client', $this->call('TerminateAccount', 201));
-        self::assertSame([], $this->operations());
-        self::assertNull($this->intent(201));
+        self::assertSame('Pending', $this->addonStatus(202));
+        self::assertSame($calls, count($this->operations()));
+        self::assertNull($this->intent(202));
+
+        self::assertSame('success', $this->call('SuspendAccount', 201));
+        self::assertTrue($this->record(self::MAIN)['api_frozen']);
+        self::assertSame('success', $this->actions($charger)->terminate($this->params(201)));
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+        self::assertSame(BindingRow::ENDED, $this->repo->binding(201)?->state);
+        self::assertSame([IntentStore::ENDED, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
+        self::assertSame([201], $charger->settled);
+
+        // The Pending addon that archives nothing: its termination stands,
+        // nothing is sent, and the setting is listed.
+        $calls = count($this->operations());
+        self::assertSame('success', $this->call('TerminateAccount', 202));
+        self::assertSame('Terminated', $this->addonStatus(202));
+        self::assertSame($calls, count($this->operations()));
+        self::assertSame([IntentStore::ENDED, false], [$this->intent(202)?->desired, $this->intent(202)?->isOpen()]);
+        self::assertContains('11:out-of-scope', $this->differences(202));
     }
 
     // ---- the held archive ----------------------------------------------
@@ -717,6 +829,49 @@ final class LifecycleTest extends ModuleTestCase
         self::assertSame('store.example.test', $this->models[201]->serviceProperties->get(ServiceProperties::DOMAIN));
         self::assertContains('8:renamed', $this->differences(201));
         self::assertFalse($this->intent(201)?->isOpen());
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function lostDomains(): iterable
+    {
+        foreach (['SuspendAccount', 'UnsuspendAccount'] as $function) {
+            yield $function . ', removed' => [$function, BindingRow::NOT_FOUND];
+            yield $function . ', moved to another account' => [$function, BindingRow::MOVED_AWAY];
+        }
+    }
+
+    /**
+     * A domain removed in Plesk or moved to another account stays bound to
+     * the addon (D2.10: Active and billed until a person decides): a freeze
+     * or an unfreeze confirms its state and ends nothing.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('lostDomains')]
+    public function testSuspendAndUnsuspendOfALostDomainSucceedAndKeepTheBinding(string $function, string $state): void
+    {
+        $this->addon(201);
+        $this->chosen(201, self::SHOP, 23, 'shop.example.test');
+        self::assertSame('success', $this->call('CreateAccount', 201));
+        if ($function === 'UnsuspendAccount') {
+            self::assertSame('success', $this->call('SuspendAccount', 201));
+        }
+        if ($state === BindingRow::NOT_FOUND) {
+            $this->fake->removeDomain(self::SHOP);
+        } else {
+            $this->fake->moveDomain(self::SHOP, '50');
+        }
+
+        self::assertSame('success', $this->call($function, 201));
+
+        self::assertSame(self::STATUS_AFTER[$function], $this->addonStatus(201));
+        $intent = $this->intent(201);
+        self::assertNotNull($intent);
+        self::assertSame([$function === 'SuspendAccount' ? IntentStore::FROZEN : IntentStore::ON, false], [$intent->desired, $intent->isOpen()]);
+        $binding = $this->repo->binding(201);
+        self::assertNotNull($binding);
+        self::assertSame($state, $binding->state);
+        self::assertTrue($binding->live());
+        self::assertSame(201, $this->repo->guidHolder(self::SHOP), 'the lost domain\'s GUID lock was released');
+        self::assertContains('8:' . $state, $this->differences(201));
     }
 
     public function testSuspendOfAnAddonThatArchivesNothingYetSucceeds(): void

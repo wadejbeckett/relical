@@ -44,8 +44,18 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * Each answers "success" or the error WHMCS shows; WHMCS changes the
  * addon's status only on "success".
  *
- * Every function first refuses a call that names no addon and a client
- * outside the scope guard (D8): the module acts for no other client.
+ * Every function first refuses a call that names no addon. CreateAccount
+ * refuses a client outside the scope guard (D8), and an unreadable scope
+ * setting, so the module binds nothing for another client. Suspend,
+ * Unsuspend and Terminate apply the guard only to an addon the module has
+ * not bound: one it bound (while its client was in scope) always follows
+ * WHMCS's status, and one it never bound has its state recorded, nothing
+ * sent and the setting listed (group 11), with "success" (D4).
+ *
+ * A create that fails after archive-enable was sent, for a Pending addon,
+ * leaves an open "on" intent with the reason "chosen", which the converger
+ * (W12b) retries as a create; a create on an addon the API froze also
+ * sends archive-unfreeze, since WHMCS then makes it Active.
  *
  * CreateAccount needs the Plesk ids, so it answers an error on any failure
  * and the addon stays Pending (it is listed and the administrator is
@@ -95,6 +105,7 @@ final class Actions
     public const GROUP_STORAGE = 3;
     public const GROUP_STATE = 7;
     public const GROUP_INTENTS = 10;
+    public const GROUP_SETTINGS = 11;
 
     public const KIND_CREATE_FAILED = 'create-failed';
     public const KIND_OVERRIDDEN = 'overridden';
@@ -102,6 +113,7 @@ final class Actions
     public const KIND_NOT_CONFIRMED = 'intent-not-recorded';
     public const KIND_FINAL = 'final-not-raised';
     public const KIND_SERVER = 'server-differs';
+    public const KIND_OUT_OF_SCOPE = 'out-of-scope';
 
     private readonly Binding $binding;
 
@@ -229,7 +241,12 @@ final class Actions
             }
             $this->switchOn($addon, $params);
         } catch (\Throwable $e) {
-            return $this->createFailed($addonId, $e->getMessage(), $params);
+            $why = $this->createFailed($addonId, $e->getMessage(), $params);
+            if (isset($addon)) {
+                $this->leaveForConverger($addon);
+            }
+
+            return $why;
         }
 
         return self::SUCCESS;
@@ -419,6 +436,21 @@ final class Actions
                     $status->sources->clientOff ? 'the client switched it off' : 'its archive is ' . $status->state
                 ));
         }
+        if ($status->sources->apiFrozen) {
+            // A create of an addon this module froze (an administrator
+            // pressing Create on a Suspended addon): WHMCS makes it Active,
+            // so the API freeze goes too, as for a status set by hand to
+            // Active (D4: archive-enable, then archive-unfreeze).
+            $addonId = $addon->id;
+            $unfrozen = $this->binding->call(
+                $client,
+                $bound,
+                static fn (Target $target): ArchiveStatus => $client->archiveUnfreeze($target, $addonId),
+                $properties
+            );
+            $status = $unfrozen->status;
+            $bound = $unfrozen->binding;
+        }
 
         $this->firstReading($bound, $status);
         $this->confirmOn($addon->id, $status);
@@ -461,6 +493,37 @@ final class Actions
                 $addonId,
                 $e->getMessage()
             ), $addonId);
+        }
+    }
+
+    /**
+     * After a failed create of a Pending addon whose binding is bound
+     * (archive-enable was sent, so Plesk's API flag is on, but archiving
+     * did not start: the Plesk administrator's or the client's switch keeps
+     * it off, or a later step failed), records an open "on" intent with the
+     * reason "chosen": the converger (W12b) runs the create again for it and
+     * sets the addon Active once archiving is on, so archiving that the
+     * client or the administrator switches on later in Plesk is never left
+     * running for a Pending addon that WHMCS does not invoice. Without it,
+     * W12b's rule (a Pending addon whose binding is chosen) would never
+     * retry this addon. The daily reconciliation lists such an addon in
+     * group 2 with its amount, and in group 1 once its archive is active.
+     */
+    private function leaveForConverger(AddonRow $addon): void
+    {
+        try {
+            $now = $this->whmcs->addon($addon->id);
+            $binding = $this->whmcs->binding($addon->id);
+            if ($now === null || $now->status !== 'Pending' || $binding === null || $binding->state !== BindingRow::BOUND) {
+                return;
+            }
+            $this->intents->record($addon->id, IntentStore::ON, IntentStore::REASON_CHOSEN);
+        } catch (\Throwable $e) {
+            $this->record(self::GROUP_INTENTS, self::KIND_NOT_CONFIRMED, sprintf(
+                'Archiving of add-on %d may be on in Plesk while the add-on is Pending, and the create could not be left for the cron: %s',
+                $addon->id,
+                $e->getMessage()
+            ), $addon->id);
         }
     }
 
@@ -519,14 +582,37 @@ final class Actions
         if ($addon === null) {
             return sprintf('Add-on %d does not exist in WHMCS', $addonId);
         }
-        $outside = $this->outsideScope($addon);
-        if ($outside !== null) {
-            return $outside;
+        try {
+            $binding = $this->whmcs->binding($addonId);
+        } catch (\Throwable $e) {
+            return self::mask(sprintf('The domain of add-on %d could not be read: %s', $addonId, $e->getMessage()), $params);
         }
+        // The scope guard (D8) keeps the module from acting for a client
+        // outside it, but never from following WHMCS's status for an addon
+        // the module has bound (created while its client was in scope): an
+        // error here would leave an overdue addon archiving and a
+        // termination with no end and no final charge (D4).
+        $outside = $binding !== null && $binding->state !== BindingRow::RELEASED ? null : $this->outsideScope($addon);
         try {
             $intent = $this->intents->record($addonId, $desired, IntentStore::REASON_STATUS);
         } catch (\Throwable $e) {
             return self::mask(sprintf('The desired state of add-on %d could not be recorded: %s', $addonId, $e->getMessage()), $params);
+        }
+
+        if ($outside !== null) {
+            // Never bound by this module, so nothing in Plesk is its to
+            // change: the state is recorded as holding, nothing is sent,
+            // and the setting is listed.
+            $this->record(self::GROUP_SETTINGS, self::KIND_OUT_OF_SCOPE, sprintf(
+                'Add-on %d of client %d was set %s in WHMCS and archives no domain, so nothing was sent to Plesk: %s',
+                $addonId,
+                $addon->clientId,
+                self::PAST[$desired],
+                $outside
+            ), $addonId);
+            $this->confirm($intent, null, $addonId, sprintf('outside the scope guard and archives no domain, so nothing is %s in Plesk', self::PAST[$desired]));
+
+            return self::SUCCESS;
         }
 
         $this->apply($addon, $intent, $params, ServiceProperties::of($params['model'] ?? null));
