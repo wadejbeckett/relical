@@ -322,14 +322,16 @@ seen here.
       first. Then: hosting type `none`, no webspace directory or system user,
       `getHomePath()` still throws (so the step proves the fix), mail kept;
       the inventory (`relical-root inventory.php`) lists `example.test`
-      with `"features":["mail"]`, no home or system user, its mail domain
-      and the note "website files and databases: the subscription has no
-      system user (no web hosting)" (Plesk keeps the database `example_wp`
-      listed), for scope all and for scope plan-items with `relical-mail`
-      and `relical-web`, and the core accepts it; a backup of the
-      subscription makes a new mail snapshot and nothing else; an INBOX
-      restore from it works; an administrator's files restore is refused
-      ("nowhere to restore to"); for the administrator and the owning
+      with `"features":["mail","db"]`, no home, system user or files, its
+      mail domain and the database `example_wp` (Plesk keeps it when
+      hosting is switched off), and no note or failure, for scope all and
+      for scope plan-items with `relical-mail` and `relical-web`, and the
+      core accepts it; a backup of the subscription makes a new mail
+      snapshot and a new database snapshot and no files result; the core
+      still lists the earlier files snapshot from its own path; an INBOX
+      restore from the new mail snapshot works; an administrator's files
+      restore and database restore are refused ("nowhere to restore to");
+      for the administrator and the owning
       customer the restore index offers mail and says there is no web
       hosting, the files and database screens show the plain "has no web
       hosting" page, and the mail screen and the settings page open; no PHP
