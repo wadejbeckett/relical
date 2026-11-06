@@ -263,7 +263,7 @@ post admin /modules/relical/index.php/index/index "$WORK/admin.html" "${AFORM/ar
 grep -q '"redirect":"\\/modules\\/relical\\/"' "$WORK/archive-saved.json" || fail "a valid email archiving save did not redirect: $(head -c 600 "$WORK/archive-saved.json")"
 [ "$(px 'stat -c %a:%U /etc/relical/panel-settings.json')" = 600:root ] || fail "panel-settings.json is not 0600 root"
 px 'cat /etc/relical/panel-settings.json' > "$WORK/mirror.json"
-for kv in '"sftp_host":"sftp.example.test"' '"backup_time":"02:15"' '"archive_interval_hours":"12"' '"archive_mode":"copy"' '"client_may":"interval,domain_off"' '"client_intervals":"24,12"' '"archive_hold_days":"400"'; do
+for kv in '"sftp_host": "sftp.example.test"' '"backup_time": "02:15"' '"archive_interval_hours": "12"' '"archive_mode": "copy"' '"client_may": "interval,domain_off"' '"client_intervals": "24,12"' '"archive_hold_days": "400"'; do
     grep -qF "$kv" "$WORK/mirror.json" || fail "the settings mirror lacks $kv"
 done
 px "grep -q '\"hold_days\": 400' /etc/relical/config.json" || fail "the hold period did not reach config.json"

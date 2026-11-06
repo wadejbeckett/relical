@@ -52,9 +52,10 @@ final class PanelSettingsMirrorTest extends TestCase
 
     public function testTheMirrorCoversEverySetting(): void
     {
-        $all = array_fill_keys(Settings::KEYS, 'x');
+        $all = array_fill_keys(Settings::ALL_KEYS, 'x');
 
         self::assertSame($all, PanelSettingsMirror::decode(PanelSettingsMirror::encode($all)));
+        self::assertContains('escrow_recipients', array_keys($all), 'the email archiving settings too');
     }
 
     /** @return iterable<string, array{string}> */

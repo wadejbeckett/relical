@@ -80,9 +80,8 @@ final class Settings
         self::ESCROW_RECIPIENTS => '',
     ];
 
-    /** The mirror of every setting, /etc/relical/panel-settings.json (it survives an uninstall). */
-    public const MIRROR_FORMAT = 'relical-panel-settings';
-    public const MIRROR_VERSION = 1;
+    /** Every setting: what the mirror (PanelSettingsMirror) keeps. */
+    public const ALL_KEYS = [...self::KEYS, ...self::ARCHIVE_KEYS];
 
     /** @var callable(string, ?string): ?string */
     private $get;
@@ -303,7 +302,7 @@ final class Settings
     }
 
     /**
-     * escrow.recipients, one per stored line. Not checked here: the
+     * escrow.recipients, as stored (separated by commas). Not checked here: the
      * configuration refuses a line that is not an age public key, so a bad
      * stored value stops the configuration from being written.
      *
@@ -344,7 +343,8 @@ final class Settings
     /**
      * The submitted email archiving values as they are stored, once
      * archiveErrors() found nothing: lists in a fixed order, an empty
-     * `client_may` as NONE, the recipients one per line.
+     * `client_may` as NONE, the recipients separated by commas (a stored
+     * value holds no line break, which the mirror refuses).
      *
      * @param array<string, mixed> $values
      * @return array<string, string> setting name => value to store, for every ARCHIVE_KEYS entry
@@ -358,64 +358,6 @@ final class Settings
         }
 
         return self::archiveForm($values);
-    }
-
-    /**
-     * Every setting stored now, for /etc/relical/panel-settings.json:
-     * `{"format": "relical-panel-settings", "version": 1, "written":
-     * "<time>", "settings": {<name>: <stored value>}}`, with only the
-     * settings that are set. None of them is a secret.
-     *
-     * @return array{format: string, version: int, written: string, settings: object}
-     */
-    public function mirror(string $now): array
-    {
-        $settings = [];
-        foreach (array_merge(self::KEYS, self::ARCHIVE_KEYS) as $key) {
-            $value = ($this->get)($key, null);
-            if ($value !== null) {
-                $settings[$key] = (string) $value;
-            }
-        }
-
-        return ['format' => self::MIRROR_FORMAT, 'version' => self::MIRROR_VERSION, 'written' => $now, 'settings' => (object) $settings];
-    }
-
-    public function mirrorJson(string $now): string
-    {
-        return json_encode($this->mirror($now), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
-    }
-
-    /**
-     * Reads a mirror back (the settings to restore after a reinstall).
-     *
-     * @return array<string, string> setting name => stored value
-     * @throws \InvalidArgumentException naming what does not fit
-     */
-    public static function decodeMirror(string $json): array
-    {
-        $f = StrictJson::fields(StrictJson::object($json, 'the settings mirror'), ['format', 'version', 'written', 'settings'], 'the settings mirror');
-        if ($f['format'] !== self::MIRROR_FORMAT || $f['version'] !== self::MIRROR_VERSION) {
-            throw new \InvalidArgumentException(sprintf('the settings mirror must be format %s version %d', self::MIRROR_FORMAT, self::MIRROR_VERSION));
-        }
-        StrictJson::time($f['written'], 'written');
-        if (!$f['settings'] instanceof \stdClass) {
-            throw new \InvalidArgumentException('the settings mirror\'s settings must be an object');
-        }
-        $out = [];
-        $known = array_merge(self::KEYS, self::ARCHIVE_KEYS);
-        foreach (get_object_vars($f['settings']) as $key => $value) {
-            $key = (string) $key;
-            if (!in_array($key, $known, true)) {
-                throw new \InvalidArgumentException(sprintf('the settings mirror has the unknown setting "%s"', preg_replace('/[^\x20-\x7e]/', '?', $key)));
-            }
-            if (!is_string($value) || strlen($value) > 5000 || preg_match('/[^\x20-\x7e\n]/', $value) === 1) {
-                throw new \InvalidArgumentException(sprintf('the settings mirror\'s %s must be printable ASCII text', $key));
-            }
-            $out[$key] = $value;
-        }
-
-        return $out;
     }
 
     /**
@@ -435,7 +377,7 @@ final class Settings
                 continue;
             }
             if ($key === self::ESCROW_RECIPIENTS) {
-                $out[$key] = is_scalar($value) || $value === null ? implode("\n", self::lines((string) $value)) : "\x01";
+                $out[$key] = is_scalar($value) || $value === null ? implode(',', self::lines((string) $value)) : "\x01";
                 continue;
             }
             // Anything but a plain value reads as a control character, which every rule refuses.
@@ -534,7 +476,7 @@ final class Settings
             case self::ARCHIVE_AUTO_PURGE:
                 return $bool('automatic purge must be on or off');
             case self::ESCROW_RECIPIENTS:
-                if (preg_match('/[^\x20-\x7e\n]/', $value) === 1) {
+                if (preg_match('/[^\x20-\x7e]/', $value) === 1) {
                     throw new \InvalidArgumentException('escrow recipients are age public keys, one per line (age1 and 58 more characters)');
                 }
 
@@ -566,10 +508,10 @@ final class Settings
         }
     }
 
-    /** @return list<string> the non-blank lines, trimmed */
+    /** @return list<string> the non-blank items of lines or a comma list, trimmed */
     private static function lines(string $text): array
     {
-        return array_values(array_filter(array_map('trim', preg_split('/\r\n|\n|\r/', $text) ?: []), static fn (string $l): bool => $l !== ''));
+        return array_values(array_filter(array_map('trim', preg_split('/[\r\n,]+/', $text) ?: []), static fn (string $l): bool => $l !== ''));
     }
 
     /**

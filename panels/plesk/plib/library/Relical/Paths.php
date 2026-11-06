@@ -52,8 +52,6 @@ final class Paths
     public const SUBSCRIPTION_SETTINGS_DIR = self::ETC_DIR . '/subscriptions';
     /** The per-domain records (DomainSettings), `<domain GUID>.json`. */
     public const DOMAIN_SETTINGS_DIR = self::ETC_DIR . '/domains';
-    /** The mirror of the extension's pm_Settings (Settings::mirror()), written on every save; it survives an uninstall. */
-    public const PANEL_SETTINGS = self::ETC_DIR . '/panel-settings.json';
 
     public const STATE_DIR = '/var/lib/relical';
     /**

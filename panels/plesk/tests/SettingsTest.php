@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Noiz\Relical\Tests;
 
+use Noiz\Relical\PanelSettingsMirror;
 use Noiz\Relical\Settings;
 use PHPUnit\Framework\TestCase;
 
@@ -304,56 +305,25 @@ final class SettingsTest extends TestCase
     {
         self::assertSame(Settings::KEYS, array_keys(Settings::validated(self::form())));
         self::assertSame([], array_intersect(Settings::KEYS, Settings::ARCHIVE_KEYS));
+        self::assertSame(array_merge(Settings::KEYS, Settings::ARCHIVE_KEYS), Settings::ALL_KEYS);
         self::assertSame(Settings::ARCHIVE_KEYS, array_keys(Settings::ARCHIVE_DEFAULTS));
     }
 
     // ----- the mirror -----
 
-    public function testTheMirrorHoldsEverySettingThatIsSetAndReadsBack(): void
+    public function testTheMirrorKeepsTheEmailArchivingSettings(): void
     {
-        $stored = Settings::validated(self::form()) + Settings::archiveValidated(self::archiveForm());
-        unset($stored['backup_time']);
-        $settings = self::stored($stored);
-        $json = $settings->mirrorJson('2026-11-06T09:12:00Z');
+        $stored = Settings::validated(self::form()) + Settings::archiveValidated(['escrow_recipients' => self::AGE1 . "\n" . self::AGE2] + self::archiveForm());
+        $json = PanelSettingsMirror::encode(PanelSettingsMirror::stored(static fn (string $key): ?string => $stored[$key] ?? null));
 
-        self::assertStringEndsWith("}\n", $json);
-        self::assertSame(1, substr_count($json, "\n"));
-        $doc = json_decode($json, true);
-        self::assertSame(['format' => 'relical-panel-settings', 'version' => 1, 'written' => '2026-11-06T09:12:00Z'], array_slice($doc, 0, 3));
-        self::assertArrayNotHasKey('backup_time', $doc['settings'], 'a setting never saved is not invented');
-        self::assertSame($stored, Settings::decodeMirror($json));
-
-        $empty = self::stored([])->mirrorJson('2026-11-06T09:12:00Z');
-        self::assertStringContainsString('"settings":{}', $empty);
-        self::assertSame([], Settings::decodeMirror($empty));
-    }
-
-    public function testTheMirrorHoldsNoSecret(): void
-    {
-        // The settings that are mirrored are exactly the form's; keys and passwords are files (Paths).
-        $json = self::stored(['sftp_host' => 'h.example.test', 'unknown_key' => 'x'])->mirrorJson('2026-11-06T09:12:00Z');
-        self::assertSame(['sftp_host' => 'h.example.test'], Settings::decodeMirror($json));
-    }
-
-    /** @return iterable<string, array{string}> */
-    public static function badMirrors(): iterable
-    {
-        yield 'not JSON' => ['{'];
-        yield 'another format' => ['{"format":"relical-settings","version":1,"written":"2026-11-06T09:12:00Z","settings":{}}'];
-        yield 'another version' => ['{"format":"relical-panel-settings","version":2,"written":"2026-11-06T09:12:00Z","settings":{}}'];
-        yield 'no time' => ['{"format":"relical-panel-settings","version":1,"written":"today","settings":{}}'];
-        yield 'an unknown setting' => ['{"format":"relical-panel-settings","version":1,"written":"2026-11-06T09:12:00Z","settings":{"api_token":"x"}}'];
-        yield 'a number' => ['{"format":"relical-panel-settings","version":1,"written":"2026-11-06T09:12:00Z","settings":{"sftp_port":23}}'];
-        yield 'a control character' => ['{"format":"relical-panel-settings","version":1,"written":"2026-11-06T09:12:00Z","settings":{"sftp_user":"a\u0001"}}'];
-        yield 'settings a list' => ['{"format":"relical-panel-settings","version":1,"written":"2026-11-06T09:12:00Z","settings":[]}'];
-        yield 'an extra key' => ['{"format":"relical-panel-settings","version":1,"written":"2026-11-06T09:12:00Z","settings":{},"more":1}'];
-    }
-
-    /** @dataProvider badMirrors */
-    public function testAMirrorOutsideItsFormatIsRefused(string $json): void
-    {
-        $this->expectException(\InvalidArgumentException::class);
-        Settings::decodeMirror($json);
+        self::assertSame(Settings::ALL_KEYS, array_keys(PanelSettingsMirror::decode($json)));
+        self::assertSame($stored[Settings::ESCROW_RECIPIENTS], PanelSettingsMirror::decode($json)[Settings::ESCROW_RECIPIENTS]);
+        self::assertSame(self::AGE1 . ',' . self::AGE2, $stored[Settings::ESCROW_RECIPIENTS], 'no line break, which the mirror refuses');
+        self::assertSame([self::AGE1, self::AGE2], self::stored(PanelSettingsMirror::decode($json))->escrowRecipients());
+        self::assertSame(Settings::archiveValidated(self::archiveForm()), array_intersect_key(
+            Settings::archiveValidated(PanelSettingsMirror::decode(PanelSettingsMirror::encode(Settings::archiveValidated(self::archiveForm())))),
+            array_flip(Settings::ARCHIVE_KEYS)
+        ), 'a mirrored value passes the form check unchanged');
     }
 
     public function testWriteConfigChecksTheSettingsBeforeItReplacesTheMirror(): void
@@ -362,7 +332,7 @@ final class SettingsTest extends TestCase
         // refuses (none at all after a reinstall) never replace the mirror.
         $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/write-config.php');
         $render = strpos($source, 'ConfigWriter::render(');
-        $mirror = strpos($source, 'RootFile::write(Paths::PANEL_SETTINGS, $settings->mirrorJson(');
+        $mirror = strpos($source, 'RootFile::write(Paths::PANEL_SETTINGS, PanelSettingsMirror::encode(');
         $write = strpos($source, 'ConfigFiles::write(');
         self::assertIsInt($render);
         self::assertIsInt($mirror);

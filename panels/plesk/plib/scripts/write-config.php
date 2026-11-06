@@ -26,6 +26,7 @@ declare(strict_types=1);
 use Noiz\Relical\Command;
 use Noiz\Relical\ConfigFiles;
 use Noiz\Relical\ConfigWriter;
+use Noiz\Relical\PanelSettingsMirror;
 use Noiz\Relical\Paths;
 use Noiz\Relical\RootFile;
 use Noiz\Relical\ScriptIO;
@@ -64,7 +65,7 @@ try {
     $serverId = (string) gethostname();
     ConfigWriter::render($input, $serverId);
     RootFile::ensureDir(Paths::ETC_DIR);
-    RootFile::write(Paths::PANEL_SETTINGS, $settings->mirrorJson(gmdate('Y-m-d\TH:i:s\Z')));
+    RootFile::write(Paths::PANEL_SETTINGS, PanelSettingsMirror::encode(PanelSettingsMirror::stored(static fn (string $key): ?string => pm_Settings::get($key, null))));
     ConfigFiles::write($input, $serverId);
 
     echo json_encode(['ok' => true, 'config' => Paths::CONFIG, 'mysql_defaults_file' => Paths::MYSQL_CNF, 'mirror' => Paths::PANEL_SETTINGS], JSON_UNESCAPED_SLASHES), "\n";
