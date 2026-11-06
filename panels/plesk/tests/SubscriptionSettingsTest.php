@@ -119,6 +119,12 @@ final class SubscriptionSettingsTest extends TestCase
             $d['client']['single_copy_ack'] = ['at' => '2026-11-05T09:12:00Z'];
             return $d;
         }];
+        yield 'an impossible time' => [static fn (array $d): array => ['updated' => '2026-02-30T25:61:00Z'] + $d];
+        yield 'an impossible day' => [static fn (array $d): array => ['updated' => '2026-02-30T09:12:00Z'] + $d];
+        yield 'an impossible acknowledgement time' => [static function (array $d): array {
+            $d['client']['single_copy_ack']['at'] = '2026-11-05T24:00:00Z';
+            return $d;
+        }];
         yield 'a time that is not UTC' => [static fn (array $d): array => ['updated' => '2026-11-05T11:12:00+02:00'] + $d];
         yield 'a name that is not a domain' => [static fn (array $d): array => ['name_at_write' => 'Example.test'] + $d];
         yield 'an id with a leading zero' => [static fn (array $d): array => ['id' => '017'] + $d];
@@ -212,6 +218,68 @@ final class SubscriptionSettingsTest extends TestCase
         $last = $this->fakes->auditLines()[1];
         self::assertStringStartsWith('refused: ', $last['result']);
         self::assertNull($last['after']);
+    }
+
+    public function testAClientWriteFromAPageThatIsOutOfDateIsRefusedAndAudited(): void
+    {
+        $store = $this->fakes->store();
+        $store->setClient('17', 'cust1', SubscriptionSettings::clientPayload(SettingsFakes::json(['rev' => 0, 'client' => SettingsFakes::client(['interval_hours' => 12])])));
+        $store->setClient('17', 'cust1', SubscriptionSettings::clientPayload(SettingsFakes::json(['rev' => 1, 'client' => SettingsFakes::client(['interval_hours' => 6])])));
+        $before = (string) file_get_contents($this->fakes->subscriptionFile('17'));
+
+        try {
+            // A page built at rev 1 sends its change after the file reached rev 2.
+            $store->setClient('17', 'cust1', SubscriptionSettings::clientPayload(SettingsFakes::json(['rev' => 1, 'client' => SettingsFakes::client(['backup_last' => 3])])));
+            self::fail('a stale rev was accepted');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('changed since the page was opened', $e->getMessage());
+        }
+        self::assertSame($before, (string) file_get_contents($this->fakes->subscriptionFile('17')));
+        $lines = $this->fakes->auditLines();
+        self::assertCount(3, $lines);
+        self::assertSame('set-client', $lines[2]['kind']);
+        self::assertStringStartsWith('refused: ', $lines[2]['result']);
+        self::assertSame(2, $lines[2]['before']['rev']);
+        self::assertNull($lines[2]['after']);
+    }
+
+    public function testAWriteThatFailsIsAuditedAsFailed(): void
+    {
+        $store = $this->fakes->store(0.1);
+        $store->setAdmin('17', 'admin', SubscriptionSettings::adminPayload(SettingsFakes::json(['rev' => 0, 'admin' => SettingsFakes::admin()])));
+
+        // A lock that stays busy past lockWait.
+        $held = fopen($this->fakes->subscriptionFile('17') . '.lock', 'c');
+        self::assertTrue(flock($held, LOCK_EX | LOCK_NB));
+        try {
+            $store->setAdmin('17', 'admin', SubscriptionSettings::adminPayload(SettingsFakes::json(['rev' => 1, 'admin' => SettingsFakes::admin(['frozen' => true])])));
+            self::fail('written while another writer held the lock');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('busy', $e->getMessage());
+        } finally {
+            flock($held, LOCK_UN);
+            fclose($held);
+        }
+
+        // A file that cannot be read.
+        file_put_contents($this->fakes->subscriptionFile('17'), '{"format": "relical-subscription-settings"');
+        try {
+            $store->setClient('17', 'cust1', SubscriptionSettings::clientPayload(SettingsFakes::json(['rev' => 1, 'client' => SettingsFakes::client(['interval_hours' => 12])])));
+            self::fail('a broken file was written over');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('cannot be read', $e->getMessage());
+        }
+
+        $lines = $this->fakes->auditLines();
+        self::assertCount(3, $lines);
+        self::assertSame('set-admin', $lines[1]['kind']);
+        self::assertSame('failed: busy: another change to these settings is being saved; try again in a moment', $lines[1]['result']);
+        self::assertNull($lines[1]['after']);
+        self::assertSame('set-client', $lines[2]['kind']);
+        self::assertStringStartsWith('failed: ', $lines[2]['result']);
+        self::assertStringContainsString('cannot be read', $lines[2]['result']);
+        self::assertNull($lines[2]['before'], 'nothing was read');
+        self::assertNull($lines[2]['after']);
     }
 
     public function testOnlyAnAdministratorWritesTheAdministratorSection(): void

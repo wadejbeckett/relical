@@ -47,7 +47,9 @@ final class PanelAudit
     /**
      * Opens the audit file for appending (creating it 0600, and its
      * directory 0700); refuses a symbolic link or anything but a regular
-     * file.
+     * file. The file is opened read-write ('a+'), which on Linux never
+     * blocks on a FIFO the way a write-only open does, so a FIFO at the
+     * path is refused by the check after it instead of hanging the script.
      *
      * @return resource
      */
@@ -59,7 +61,7 @@ final class PanelAudit
         }
         $previousUmask = umask(0077);
         try {
-            $handle = @fopen($this->path, 'a');
+            $handle = @fopen($this->path, 'a+');
         } finally {
             umask($previousUmask);
         }

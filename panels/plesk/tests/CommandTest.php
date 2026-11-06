@@ -1039,6 +1039,42 @@ final class CommandTest extends TestCase
         self::assertNotSame($args, RootArgs::encode($args), 'the encoded form differs');
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function payloadsOnlyTheTextRuleRefuses(): iterable
+    {
+        $ok = self::CLIENT_PAYLOAD;
+        yield 'non-ASCII in an unknown key' => [substr($ok, 0, -1) . ', "' . "\u{e9}" . '": 1}'];
+        yield 'non-ASCII in a known key' => [str_replace('"mode"', '"m' . "\u{f6}" . 'de"', $ok)];
+        yield 'a no-break space between tokens' => [str_replace(', "client"', ",\u{a0}\"client\"", $ok)];
+        yield 'a tab between tokens' => [str_replace(', "client"', ",\t\"client\"", $ok)];
+        yield 'a newline at the end' => [$ok . "\n"];
+        yield 'one byte over 4 KiB' => [substr($ok, 0, -1) . str_repeat(' ', 4097 - strlen($ok)) . '}'];
+    }
+
+    /**
+     * The payload's own text rule (printable ASCII, at most 4096 bytes),
+     * with payloads that every other check would let through or refuse
+     * with another message.
+     *
+     * @dataProvider payloadsOnlyTheTextRuleRefuses
+     */
+    public function testTheSettingsPayloadIsPrintableASCIIOfAtMost4KiB(string $payload): void
+    {
+        try {
+            Command::scriptArgs('subscription-settings.php', ['set-client', '17', 'cust1', $payload]);
+            self::fail('accepted');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('the settings must be JSON of at most 4096 bytes of printable ASCII', $e->getMessage());
+        }
+    }
+
+    public function testASettingsPayloadOfExactly4KiBIsAccepted(): void
+    {
+        $payload = substr(self::CLIENT_PAYLOAD, 0, -1) . str_repeat(' ', 4096 - strlen(self::CLIENT_PAYLOAD)) . '}';
+        self::assertSame(4096, strlen($payload));
+        self::assertSame(['set-client', '17', 'cust1', $payload], Command::scriptArgs('subscription-settings.php', ['set-client', '17', 'cust1', $payload]));
+    }
+
     public function testTheSettingsScriptTakesNoFreeText(): void
     {
         $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/subscription-settings.php');
