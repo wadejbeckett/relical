@@ -54,6 +54,7 @@ final class RestoreRecord
         '/has no backup of database/',
         '/not enough free space/',
         '/another relical run holds the lock/',
+        '/ holds no messages; nothing to restore$/',
     ];
 
     /**
@@ -73,6 +74,8 @@ final class RestoreRecord
         '/^no backup snapshots/',
         '/^snapshot [0-9a-f]+ not found/',
         '/has no backup of database/',
+        '/ holds no messages; nothing to restore$/',
+        '/^the restore of \S+@\S+ brought back fewer messages than snapshot [0-9a-f]+ holds: /',
     ];
 
     /**
