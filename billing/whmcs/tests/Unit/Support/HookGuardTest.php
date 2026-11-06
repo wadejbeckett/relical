@@ -122,10 +122,32 @@ final class HookGuardTest extends TestCase
         self::assertStringNotContainsString("\n", $message);
         self::assertStringNotContainsString("\r", $message);
         self::assertStringContainsString('line one line two', $message);
-        self::assertLessThanOrEqual(HookGuard::MAX_MESSAGE_CHARS + 200, mb_strlen($message));
         self::assertTrue(mb_check_encoding($message, 'UTF-8'));
-        self::assertLessThanOrEqual(HookGuard::MAX_MESSAGE_CHARS + 200, mb_strlen($this->differences->recorded[0]['detail']));
         self::assertTrue(mb_check_encoding($this->differences->recorded[0]['detail'], 'UTF-8'));
+
+        // The fault's own text is cut at 500 characters and marked.
+        $kept = 'line one line two ' . str_repeat('é', 500 - 18) . '…';
+        self::assertSame(500, HookGuard::MAX_MESSAGE_CHARS);
+        self::assertStringContainsString('RuntimeException: ' . $kept . ' (HookGuardTest.php:', $message);
+        self::assertStringContainsString('RuntimeException: ' . $kept . ' (HookGuardTest.php:', $this->differences->recorded[0]['detail']);
+    }
+
+    public function testAMessageThatIsNotUtf8IsMadeValidAndBounded(): void
+    {
+        $guard = $this->guard();
+
+        $guard->run('PreCronJob', static function (): never {
+            throw new \RuntimeException('raw ' . str_repeat("\xC3", 3000));
+        });
+
+        $message = ActivityLog::messages()[0];
+        $detail = $this->differences->recorded[0]['detail'];
+        $kept = 'raw ' . str_repeat('?', 496) . '…';
+        foreach ([$message, $detail] as $text) {
+            self::assertTrue(mb_check_encoding($text, 'UTF-8'));
+            self::assertStringContainsString('RuntimeException: ' . $kept . ' (HookGuardTest.php:', $text);
+            self::assertLessThan(500 + 200, mb_strlen($text));
+        }
     }
 
     public function testTheBodyRunsOnce(): void

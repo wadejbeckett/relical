@@ -108,6 +108,50 @@ final class MetaDataTest extends ModuleTestCase
     }
 
     /**
+     * WHMCS can load the addon module without the server module (its
+     * settings page, _config): on its own, in a fresh process with nothing
+     * from composer, it finds the shared library through the lib/ autoloader
+     * it requires itself.
+     */
+    public function testAddonModuleLoadsByItself(): void
+    {
+        $code = sprintf(
+            'define("WHMCS", true);'
+            . ' require %s;'
+            . ' echo json_encode([relicalbilling_config()["name"], relicalbilling_config()["version"],'
+            . ' function_exists("relical_MetaData"),'
+            . ' class_exists("Composer\\\\Autoload\\\\ClassLoader", false)]);',
+            var_export(self::ROOT . '/modules/addons/relicalbilling/relicalbilling.php', true)
+        );
+        [$exit, $out] = self::php($code);
+
+        self::assertSame(0, $exit, $out);
+        self::assertSame('["Relical for WHMCS","0.1.0",false,false]', $out);
+    }
+
+    /**
+     * WHMCS includes an active addon's hooks.php on its own: loaded alone, in
+     * a fresh process with nothing from composer, it registers nothing yet
+     * and makes the shared library, HookGuard among it, loadable.
+     */
+    public function testHooksFileLoadsByItself(): void
+    {
+        $code = sprintf(
+            'define("WHMCS", true);'
+            . ' function add_hook(string $p, int $q, $f): void { echo "HOOK $p\n"; }'
+            . ' require %s;'
+            . ' echo json_encode([function_exists("relicalbilling_config"),'
+            . ' class_exists("WHMCS\\\\Module\\\\Server\\\\Relical\\\\Support\\\\HookGuard"),'
+            . ' class_exists("Composer\\\\Autoload\\\\ClassLoader", false)]);',
+            var_export(self::ROOT . '/modules/addons/relicalbilling/hooks.php', true)
+        );
+        [$exit, $out] = self::php($code);
+
+        self::assertSame(0, $exit, $out);
+        self::assertSame('[false,true,false]', $out);
+    }
+
+    /**
      * Runs $code in a fresh PHP process without this suite's autoloader.
      *
      * @return array{int, string}
