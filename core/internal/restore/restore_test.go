@@ -967,3 +967,27 @@ func TestDecodeMUTF7RefusesEncodedASCII(t *testing.T) {
 		}
 	}
 }
+
+// The stage is prepared as root, removing extra copies of a message, so
+// a snapshot that holds the Maildir itself as a symlink (to the live
+// Maildir, say) is refused: nothing outside the stage is read or removed.
+func TestRestoreRefusesASymlinkedMaildir(t *testing.T) {
+	e, env, log := setup(t)
+	outside := maildirTree(t, map[string][]string{"": {"1.h:2,S", "1.h:2,FS"}, ".X": {"2.h:2,S", "2.h:2,FS"}})
+	env["FAKE_RESTORE_LINK"] = outside
+	_, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
+	if err == nil || err.Error() != "mailbox alice@example.test in snapshot fedcba98 is not a directory but a symlink; nothing was restored" {
+		t.Fatalf("err = %v", err)
+	}
+	for _, f := range []string{"cur/1.h:2,S", "cur/1.h:2,FS", ".X/cur/2.h:2,S", ".X/cur/2.h:2,FS"} {
+		if _, err := os.Lstat(filepath.Join(outside, f)); err != nil {
+			t.Errorf("a file outside the stage was touched: %v", err)
+		}
+	}
+	if strings.Contains(log(), "import ") {
+		t.Errorf("doveadm import ran:\n%s", log())
+	}
+	if n := stagingEntries(e); len(n) != 0 {
+		t.Errorf("staging left behind: %v", n)
+	}
+}

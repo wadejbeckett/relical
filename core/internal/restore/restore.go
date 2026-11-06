@@ -223,10 +223,19 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 		return res, err
 	}
 	// restic restore exits 0 when --include matches nothing in the snapshot.
-	if _, err := os.Lstat(filepath.Join(stage, box.Path)); errors.Is(err, fs.ErrNotExist) {
+	fi, err := os.Lstat(filepath.Join(stage, box.Path))
+	if errors.Is(err, fs.ErrNotExist) {
 		return res, fmt.Errorf("mailbox %s is not in snapshot %s", box.Login, snap.Short())
 	} else if err != nil {
 		return res, err
+	}
+	// The stage is read and pruned as root below: a Maildir that is a
+	// symlink (or is reached through one) would take that outside the stage.
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		return res, fmt.Errorf("mailbox %s in snapshot %s is not a directory but a symlink; nothing was restored", box.Login, snap.Short())
+	}
+	if !fi.IsDir() || !dirExistsNoFollow(stage, box.Path) {
+		return res, fmt.Errorf("mailbox %s in snapshot %s is not a directory; nothing was restored", box.Login, snap.Short())
 	}
 	// Before the stage is handed to the mail user, while only root can
 	// change it: one file per message, and the count of each folder.
@@ -419,7 +428,8 @@ func twoFolders(short, login, name string, dirs []string) error {
 //
 // utf8 says the directory names are the folder names (mailbox_list_utf8);
 // otherwise they are modified UTF-7 and decoded, as Dovecot decodes them.
-// It runs as root on the stage before it is handed to the mail user.
+// It runs as root on the stage before it is handed to the mail user;
+// Run has checked that maildir is a directory reached without a symlink.
 func prepareStage(maildir string, utf8 bool, sep string) ([]stagedFolder, error) {
 	entries, err := os.ReadDir(maildir)
 	if err != nil {
