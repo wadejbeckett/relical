@@ -143,6 +143,62 @@ final class CommandTest extends TestCase
         );
     }
 
+    public function testUploadNowStartsTheDailyEscrowUnit(): void
+    {
+        self::assertSame(
+            ['mode' => 'systemd', 'argv' => ['/usr/bin/systemctl', 'start', '--no-block', 'relical-escrow.service']],
+            Command::escrowRun('/usr/bin/systemctl')
+        );
+        $detached = Command::escrowRun(null);
+        self::assertSame('detached', $detached['mode']);
+        // The upload itself, never a dry run, with the server's configuration.
+        self::assertSame(['/usr/local/lib/relical/relical', '-config', '/etc/relical/config.json', 'escrow'], $detached['argv']);
+        self::assertContains('escrow-run.php', Command::SCRIPTS);
+        self::assertSame([], Command::scriptArgs('escrow-run.php', []));
+    }
+
+    public function testAFailedSystemctlStartIsAnError(): void
+    {
+        $ok = ['code' => 0, 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+        self::assertNull(Command::startFailure($ok, 'relical-escrow.service'));
+        self::assertSame(
+            'systemctl start relical-escrow.service: Unit relical-escrow.service is masked.',
+            Command::startFailure(['code' => 1, 'stderr' => "\nUnit relical-escrow.service is masked.\n \n"] + $ok, 'relical-escrow.service')
+        );
+        self::assertSame('systemctl start relical-backup.service: exit 5', Command::startFailure(['code' => 5] + $ok, 'relical-backup.service'));
+        // Stopped after its time: code -1, and no answer to rely on.
+        self::assertSame(
+            'systemctl start relical-escrow.service: no answer within 30 seconds',
+            Command::startFailure(['code' => -1, 'timed_out' => true] + $ok, 'relical-escrow.service')
+        );
+        self::assertSame(
+            'systemctl start relical-escrow.service: no answer within 30 seconds',
+            Command::startFailure(['code' => 0, 'timed_out' => true] + $ok, 'relical-escrow.service'),
+            'a timed out start is never a started one'
+        );
+        foreach (['escrow-run.php' => 'Units::ESCROW_SERVICE', 'run-all.php' => 'Units::BACKUP_SERVICE'] as $script => $unit) {
+            $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/' . $script);
+            self::assertStringContainsString('Command::startFailure(Process::capture($plan[\'argv\'], Command::START_TIMEOUT), ' . $unit . ')', $source, $script);
+        }
+    }
+
+    public function testTheUploadNowScriptChecksItsArgumentsBeforeItNeedsRoot(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/escrow-run.php');
+        $args = strpos($source, "Command::scriptArgs('escrow-run.php', array_slice(\$argv, 1))");
+        $root = strpos($source, "ScriptIO::requireRoot('escrow-run.php')");
+        self::assertNotFalse($args);
+        self::assertNotFalse($root);
+        self::assertLessThan($root, $args);
+        self::assertStringContainsString('Command::escrowRun(', $source);
+        self::assertStringNotContainsString('RootArgs::decode', $source);
+
+        // Refused as the panel user, before anything runs.
+        $result = Process::capture([PHP_BINARY, __DIR__ . '/../plib/scripts/escrow-run.php', '--dry-run'], 10);
+        self::assertSame(2, $result['code']);
+        self::assertStringContainsString('takes no arguments', $result['stdout'] . $result['stderr']);
+    }
+
     public function testTheRootEntryPointRefusesOtherScripts(): void
     {
         foreach (['', 'zz.php', '../scripts/cli.php', 'cli.php/../x', '-x'] as $script) {
@@ -899,6 +955,7 @@ final class CommandTest extends TestCase
         yield 'restore-result' => ['restore-result.php', [self::RESTORE_ID]];
         yield 'restore-running' => ['restore-running.php', ['example.test']];
         yield 'run-all' => ['run-all.php', []];
+        yield 'escrow-run' => ['escrow-run.php', []];
         yield 'restore-read snapshots' => ['restore-read.php', ['snapshots', 'example.test']];
         yield 'restore-read mailboxes' => ['restore-read.php', ['mailboxes', 'example.test']];
         yield 'restore-read ls top' => ['restore-read.php', ['ls', 'example.test', 'abcdef12']];
@@ -1015,6 +1072,9 @@ final class CommandTest extends TestCase
         yield 'restore-result twice' => ['restore-result.php', [self::RESTORE_ID, self::RESTORE_ID]];
         yield 'restore-running of the server' => ['restore-running.php', ['_server']];
         yield 'run-all with an argument' => ['run-all.php', ['--all']];
+        yield 'escrow-run with a dry run' => ['escrow-run.php', ['--dry-run']];
+        yield 'escrow-run with a recipient' => ['escrow-run.php', ['age1g7apd8qgl6d74hu449egryzhlexa042ru6pk3agas24kvz24epjq8tk7kj']];
+        yield 'escrow-run with an empty argument' => ['escrow-run.php', ['']];
         yield 'restore-running without a subscription' => ['restore-running.php', []];
         yield 'restore-running with a path' => ['restore-running.php', ['../x']];
         yield 'restore-read nothing' => ['restore-read.php', []];
@@ -1191,7 +1251,7 @@ final class CommandTest extends TestCase
         // scriptArgs(). A script missing from scriptArgs() would fall to
         // "takes no arguments", so the ones that take arguments are named.
         $source = (string) file_get_contents(__DIR__ . '/../plib/library/Relical/Command.php');
-        $noArguments = ['write-config.php', 'install-timers.php', 'overview.php', 'probe.php', 'log-tail.php', 'running.php', 'run-all.php'];
+        $noArguments = ['write-config.php', 'install-timers.php', 'overview.php', 'probe.php', 'log-tail.php', 'running.php', 'run-all.php', 'escrow-run.php'];
         foreach (Command::SCRIPTS as $script) {
             $hasCase = str_contains($source, "case '" . $script . "':");
             self::assertSame(!in_array($script, $noArguments, true), $hasCase, $script);

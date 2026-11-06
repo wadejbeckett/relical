@@ -9,7 +9,8 @@ declare(strict_types=1);
  *
  * Prints {"public_key": {"key", "error"}, "status": {...}, "report": {...},
  * "last_failure": {"unit", "time"} or null, "config_destination": the
- * destination config.json is using, or ""}
+ * destination config.json is using, or "", "escrow_record": the last
+ * verified key escrow upload {"name", "time"} or null}
  * where status and report are the core's answer to `relical status` and
  * `relical report` ({code, stdout, stderr, timed_out}), each stopped after
  * Overview::timeout() seconds (6 for status, 12 for report). Takes no arguments.
@@ -42,6 +43,7 @@ $out = [
     'public_key' => Overview::publicKey(Paths::SSH_KEY . '.pub'),
     'last_failure' => Overview::lastFailure(Paths::LAST_FAILURE),
     'config_destination' => Overview::configuredDestination(Paths::CONFIG),
+    'escrow_record' => Overview::escrowRecord(Paths::ESCROW_RECORD),
 ];
 foreach (['status', 'report'] as $command) {
     try {
