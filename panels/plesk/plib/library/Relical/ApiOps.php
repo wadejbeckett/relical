@@ -126,7 +126,7 @@ final class ApiOps
             }
             try {
                 $answer = $this->dispatch($call, $line);
-                $line['result'] = 'ok';
+                $line['result'] ??= 'ok';
             } catch (ApiError $e) {
                 $answer = $e->answer();
                 $line['result'] = $e->apiCode() . ': ' . $e->getMessage() . ($e->getPrevious() !== null ? ' (' . $e->getPrevious()->getMessage() . ')' : '');
@@ -199,10 +199,22 @@ final class ApiOps
         }
 
         [$sub, $domain, $movedFrom] = $this->target($f, $this->subscription($f));
-        $usage = $this->usage(false);
         $requestId = $f['request_id'] ?? null;
         $changed = false;
-        if ($op !== 'archive-get') {
+        if ($op === 'archive-get') {
+            $usage = $this->usage(false);
+        } else {
+            // Billing keeps control of archiving whatever state the core's
+            // document is in: a control call that cannot read it is still
+            // carried out, answered as for a document not written yet, and
+            // audited with the reason.
+            $unread = null;
+            try {
+                $usage = $this->usage(false);
+            } catch (ApiError $e) {
+                $usage = null;
+                $unread = $e->getPrevious() !== null ? $e->getPrevious()->getMessage() : $e->getMessage();
+            }
             $live = [
                 'id' => $domain['id'], 'guid' => $domain['guid'], 'name' => $domain['name'],
                 'subscription_id' => $sub['id'], 'account_id' => $sub['account']['id'],
@@ -217,6 +229,9 @@ final class ApiOps
             $changed = $write['changed'];
             $line['before'] = $write['before'];
             $line['after'] = $write['after'];
+            if ($unread !== null) {
+                $line['result'] = sprintf('ok; the usage document could not be read (%s)', $unread);
+            }
         }
 
         return $this->archiveAnswer($op, $sub, $domain, $usage, $requestId, $changed, $movedFrom);

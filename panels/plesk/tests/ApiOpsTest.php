@@ -493,13 +493,50 @@ final class ApiOpsTest extends TestCase
         self::assertSame($internal, $w->call('subscription-get', ['subscription_id' => '17'])['answer']);
     }
 
-    public function testAControlCallReadsTheUsageDocumentBeforeItWrites(): void
+    /** @return iterable<string, array{string}> */
+    public static function unreadableUsage(): iterable
     {
-        file_put_contents($this->world->usagePath(), 'not json');
-        $out = $this->world->call('archive-enable', ['subscription_id' => '17', 'domain_id' => '17']);
-        self::assertSame(['ok' => false, 'error' => ['code' => 'internal', 'message' => 'the usage document could not be read']], $out['answer']);
-        self::assertFileDoesNotExist($this->world->recordPath(ApiWorld::SUB_GUID), 'nothing was changed that the answer could not report');
+        yield 'not JSON' => ['not json'];
+        $usage = ApiWorld::load('usage.json');
+        $usage['version'] = 2;
+        yield 'another version' => [(string) json_encode($usage)];
+    }
 
+    /**
+     * Billing keeps control of archiving whatever state the core's
+     * document is in: a control call is carried out, answered with the
+     * core's fields as for a document not written yet, and audited with
+     * the reason; a read (archive-get, usage) answers internal.
+     *
+     * @dataProvider unreadableUsage
+     */
+    public function testAControlCallIsCarriedOutWhenTheUsageDocumentCannotBeRead(string $content): void
+    {
+        $w = $this->world;
+        file_put_contents($w->usagePath(), $content);
+        foreach (['archive-freeze' => true, 'archive-end' => true] as $op => $_) {
+            $a = $w->call($op, ['subscription_id' => '17', 'domain_id' => '17', 'domain_name' => 'example.test'])['answer'];
+            self::assertTrue($a['ok'], $op);
+            self::assertTrue($a['request']['changed'], $op);
+            foreach (['archive_id', 'core_state', 'core_state_at', 'on_since', 'frozen_since', 'held_since', 'last_run', 'last_success'] as $key) {
+                self::assertNull($a['archive'][$key], $op . ' ' . $key);
+            }
+            self::assertNull($a['held_archive']);
+        }
+        $record = $w->record(ApiWorld::SUB_GUID);
+        self::assertSame(['ended', true], [$record['api']['archive'], $record['api']['frozen']]);
+        $lines = $w->auditLines();
+        self::assertCount(2, $lines);
+        foreach ($lines as $line) {
+            self::assertStringStartsWith('ok; the usage document could not be read (', $line['result']);
+        }
+        self::assertNotSame($lines[1]['before'], $lines[1]['after']);
+        self::assertSame(['code' => 'internal', 'message' => 'the usage document could not be read'], $w->call('archive-get', ['subscription_id' => '17', 'domain_id' => '17'])['answer']['error']);
+        self::assertSame(['code' => 'internal', 'message' => 'the usage document could not be read'], $w->call('usage', [])['answer']['error']);
+    }
+
+    public function testAControlCallWithoutAUsageDocumentAnswersNoArchive(): void
+    {
         // A server whose core has not written the document yet answers with no archive.
         unlink($this->world->usagePath());
         $a = $this->world->call('archive-enable', ['subscription_id' => '17', 'domain_id' => '17'])['answer'];
