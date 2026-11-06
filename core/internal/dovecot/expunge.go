@@ -110,12 +110,12 @@ func (c *Client) ExpungeBatches(login, folderGUID string, pairs []Pair) ([][]Pai
 
 // expungeArgs is the argument vector of section 5.3 R6e of the plan:
 //
-//	expunge -u LOGIN -- mailbox-guid G ( uid U guid M ) [NOT FLAGGED] before CUTOFF
 //	expunge -u LOGIN -- mailbox-guid G ( ( uid U1 guid M1 ) OR ( uid U2 guid M2 ) ... ) [NOT FLAGGED] before CUTOFF
 //
-// every token one argument. One pair is one group in parentheses; two or
-// more are each in their own parentheses, joined by OR, inside an outer
-// pair (Dovecot refuses ORs mixed with ANDs without them, lab Q4).
+// every token one argument. Each pair is in its own parentheses, joined
+// by OR, inside an outer pair (Dovecot refuses ORs mixed with ANDs
+// without them, lab Q4); one pair alone is ( ( uid U guid M ) ), the
+// form task I2 pinned on Dovecot 2.3 and 2.4.
 func expungeArgs(login, folderGUID string, pairs []Pair, notFlagged bool, before int64, batch int) ([]string, error) {
 	if err := checkLogin(login); err != nil {
 		return nil, err
@@ -139,18 +139,14 @@ func expungeArgs(login, folderGUID string, pairs []Pair, notFlagged bool, before
 	group := func(p Pair) []string {
 		return []string{"(", "uid", strconv.FormatUint(uint64(p.UID), 10), "guid", p.GUID, ")"}
 	}
-	if len(pairs) == 1 {
-		args = append(args, group(pairs[0])...)
-	} else {
-		args = append(args, "(")
-		for i, p := range pairs {
-			if i > 0 {
-				args = append(args, "OR")
-			}
-			args = append(args, group(p)...)
+	args = append(args, "(")
+	for i, p := range pairs {
+		if i > 0 {
+			args = append(args, "OR")
 		}
-		args = append(args, ")")
+		args = append(args, group(p)...)
 	}
+	args = append(args, ")")
 	if notFlagged {
 		args = append(args, "NOT", "FLAGGED")
 	}

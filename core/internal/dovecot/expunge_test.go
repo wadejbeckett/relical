@@ -16,9 +16,10 @@ var pairs3 = []Pair{
 	{105, "1762385400.M3P100.lab.example.test"},
 }
 
-// The form of plan 5.3 R6e, token by token (checked on Dovecot 2.3.19.1:
-// one pair alone in one pair of parentheses, several each in their own
-// and joined by OR inside an outer pair).
+// The form of plan 5.3 R6e, token by token, as task I2 pinned it on
+// Dovecot 2.3 and 2.4 (docs/contract/0.3.0-pinned-dovecot.md, entries 1
+// and 3): every pair in its own parentheses, joined by OR, inside an
+// outer pair, one pair alone included.
 func TestExpungeArgv(t *testing.T) {
 	f := newFake(t)
 	if err := f.c.Expunge(bg, alice, inboxG, pairs3, true, 1730000000); err != nil {
@@ -30,7 +31,7 @@ func TestExpungeArgv(t *testing.T) {
 	if err := f.c.Expunge(bg, alice, inboxG, pairs3[:1], false, 1730000000); err != nil {
 		t.Fatal(err)
 	}
-	sameArgv(t, f.argv(), "expunge", "-u", alice, "--", "mailbox-guid", inboxG, "(", "uid", "101", "guid", pairs3[0].GUID, ")", "before", "1730000000")
+	sameArgv(t, f.argv(), "expunge", "-u", alice, "--", "mailbox-guid", inboxG, "(", "(", "uid", "101", "guid", pairs3[0].GUID, ")", ")", "before", "1730000000")
 }
 
 // The reviewer's attacks: no form without a folder GUID, a date only as
