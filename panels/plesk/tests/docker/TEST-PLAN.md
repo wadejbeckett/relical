@@ -370,7 +370,7 @@ yes`): a whole-mailbox restore left out every folder whose name is not
 plain ASCII and reported the smaller count as success, and a single-folder
 restore of such a folder never started, because Plesk's `mod_wrapper`
 refuses any argument that is not printable ASCII. This test had only an
-INBOX and Sent, so it was never seen here.
+INBOX with one message, so it was never seen here.
 
 - [x] Folders made by Dovecot itself (`doveadm mailbox create` and `save`)
       in alice's mailbox before the backup (`run.sh` step 2):
