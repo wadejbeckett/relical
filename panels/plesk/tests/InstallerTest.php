@@ -525,6 +525,23 @@ final class InstallerTest extends TestCase
         }
     }
 
+    public function testAServerHostNameTheCoreWouldRefuseStopsTheUpgradeWithItsOwnMessage(): void
+    {
+        // The server name comes from the host's own name, not from a setting,
+        // so the message must not send the administrator to the settings page.
+        $server = array_merge(self::server02(), self::package('relical-0.3.0', 'restic-binary'));
+        $probe = new FakeProbe($server);
+        try {
+            self::installer($probe)->install(true, self::units(), self::CONFIG_INPUT, 'web_01.example.test');
+            self::fail('the upgrade went on with a server name the core refuses');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString("this server's host name web_01.example.test cannot be used as the server name", $e->getMessage());
+            self::assertStringContainsString('nothing was changed', $e->getMessage());
+            self::assertStringNotContainsString('saved settings', $e->getMessage());
+            self::assertStringNotContainsString('Extensions > Relical Backup', $e->getMessage());
+        }
+    }
+
     public function testTheMirrorOfTheSettingsIsWrittenWhenItDiffers(): void
     {
         $values = ['sftp_host' => 'u000000-sub1.your-storagebox.example', 'sftp_user' => 'u000000-sub1'];

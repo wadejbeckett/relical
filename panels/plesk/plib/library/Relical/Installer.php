@@ -105,7 +105,7 @@ final class Installer
      * @param bool                  $restoreSettings savedSettings()['restore']: put $settings back into pm_Settings first
      * @return list<Action>
      * @throws RuntimeException when a bundled binary is missing or does not match SHA256SUMS
-     * @throws \InvalidArgumentException when the saved destination settings are not valid
+     * @throws \InvalidArgumentException when the saved destination settings or this server's host name are not valid
      */
     public function install(bool $upgrade, array $units, array $configInput, string $serverId, array $settings = [], bool $restoreSettings = false): array
     {
@@ -117,6 +117,17 @@ final class Installer
             // new core's (ConfigWriter mirrors them through core-rules.json),
             // so a host 0.2.x accepted and 0.3.0 refuses stops the upgrade
             // with the old core and configuration still in place.
+            // The server name is the host's own name, not a setting, so it is
+            // checked first and its message does not point at the settings.
+            try {
+                ConfigWriter::host(strtolower($serverId), 'server name');
+            } catch (\InvalidArgumentException $e) {
+                throw new \InvalidArgumentException(sprintf(
+                    "this server's host name %s cannot be used as the server name: %s; nothing was changed. Give the server a host name of lower-case letters, digits, inner \"-\" and dots, then run the installer again",
+                    $serverId,
+                    $e->getMessage()
+                ), 0, $e);
+            }
             try {
                 ConfigWriter::render($configInput, $serverId);
             } catch (\InvalidArgumentException $e) {
