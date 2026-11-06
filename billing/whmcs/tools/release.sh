@@ -18,6 +18,10 @@
 # three documents, or holds a development file.
 set -euo pipefail
 
+# tar applies the umask to the modes it extracts and zip stores those modes,
+# so a fixed umask keeps the package bytes the same on every builder.
+umask 022
+
 die() { echo "release.sh: $*" >&2; exit 2; }
 
 version=${1:?usage: billing/whmcs/tools/release.sh VERSION [OUTDIR]}

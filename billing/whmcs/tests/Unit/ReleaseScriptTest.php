@@ -273,6 +273,54 @@ final class ReleaseScriptTest extends TestCase
         self::assertSame($hash, hash_file('sha256', $this->out . '/relical-for-whmcs-0.1.0.zip'));
     }
 
+    public function testRebuildingUnderAnotherUmaskGivesTheSameArchive(): void
+    {
+        $this->git(['tag', 'whmcs-v0.1.0']);
+        $zip = $this->out . '/relical-for-whmcs-0.1.0.zip';
+
+        $open = $this->releaseUnderUmask('022', self::VERSION);
+        self::assertSame(0, $open['code'], $open['err']);
+        $hash = hash_file('sha256', $zip);
+        $tight = $this->releaseUnderUmask('077', self::VERSION);
+
+        self::assertSame(0, $tight['code'], $tight['err']);
+        self::assertSame($hash, hash_file('sha256', $zip));
+    }
+
+    public function testFailsAndKeepsNoPackageWhenATestFileIsTrackedInsideAModule(): void
+    {
+        $path = $this->fixture . '/billing/whmcs/modules/servers/relical/tests/Example.php';
+        mkdir(dirname($path), 0o700, true);
+        file_put_contents($path, "<?php\n");
+        $this->commitAll('A test inside the module');
+        $this->git(['tag', 'whmcs-v0.1.0']);
+
+        $r = $this->release(self::VERSION);
+
+        self::assertSame(1, $r['code'], $r['err']);
+        self::assertStringContainsString('archive holds development files', $r['err']);
+        self::assertNoPackage();
+    }
+
+    public function testFailsAndKeepsNoPackageWhenTheArchiveLeavesOutATrackedFile(): void
+    {
+        file_put_contents($this->fixture . '/.gitattributes', "billing/whmcs/modules/servers/relical/whmcs.json export-ignore\n");
+        $this->commitAll('Export-ignore a module file');
+        $this->git(['tag', 'whmcs-v0.1.0']);
+
+        $r = $this->release(self::VERSION);
+
+        self::assertSame(1, $r['code'], $r['err']);
+        self::assertStringContainsString('archive contents differ from the files tracked at whmcs-v0.1.0', $r['err']);
+        self::assertNoPackage();
+    }
+
+    private function assertNoPackage(): void
+    {
+        self::assertFileDoesNotExist($this->out . '/relical-for-whmcs-0.1.0.zip');
+        self::assertFileDoesNotExist($this->out . '/relical-for-whmcs-0.1.0.zip.sha256');
+    }
+
     private function assertNothingWritten(): void
     {
         self::assertDirectoryDoesNotExist($this->out);
@@ -297,6 +345,17 @@ final class ReleaseScriptTest extends TestCase
     private function release(string $version): array
     {
         return self::exec(['billing/whmcs/tools/release.sh', $version, $this->out], $this->fixture);
+    }
+
+    /**
+     * Runs the script with the given umask in force, as a builder whose
+     * shell is set that way would.
+     *
+     * @return array{code: int, out: string, err: string}
+     */
+    private function releaseUnderUmask(string $umask, string $version): array
+    {
+        return self::exec(['sh', '-c', 'umask ' . $umask . ' && exec "$0" "$@"', 'billing/whmcs/tools/release.sh', $version, $this->out], $this->fixture);
     }
 
     /** @param list<string> $args */
