@@ -194,6 +194,104 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertSame('2026-11-03 09:59:00', $this->db->table('mod_relical_guid_locks')->value('taken_at'));
     }
 
+    public function testAnOverlappingFirstSaveThatFindsItsOwnBindingWrittenMeanwhileGoesOn(): void
+    {
+        // The same overlap on a first save: the other save also wrote the
+        // binding row after this one looked for it (under MariaDB's
+        // REPEATABLE READ this save's plain read keeps not seeing it). The
+        // binding is updated, not inserted a second time.
+        $this->db->beforeExecuting(function (string $query): void {
+            static $locked = false;
+            static $bound = false;
+            $q = strtolower($query);
+            if (!$locked && str_starts_with($q, 'insert into "mod_relical_guid_locks"')) {
+                $locked = true;
+                $this->db->getPdo()->exec("INSERT INTO mod_relical_guid_locks (domain_guid, addon_id, taken_at) VALUES ('" . self::GUID_A . "', 201, '2026-11-03 09:59:00')");
+            }
+            if (!$bound && str_starts_with($q, 'insert into "mod_relical_bindings"')) {
+                $bound = true;
+                $this->db->getPdo()->exec("INSERT INTO mod_relical_bindings (addon_id, service_id, client_id, server_id, subscription_name, domain_name, domain_guid, state, updated_at) VALUES (201, 101, 301, 1, 'example.test', 'example.test', '" . self::GUID_A . "', 'chosen', '2026-11-03 09:59:00')");
+            }
+        });
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::BOUND));
+        $saved = $this->repo->binding(201);
+        self::assertSame([BindingRow::BOUND, 6001, '2026-11-03 10:00:00'], [$saved?->state, $saved?->domainId, $saved?->updatedAt]);
+        self::assertSame(1, $this->db->table('mod_relical_bindings')->count());
+        self::assertSame(201, $this->repo->guidHolder(self::GUID_A));
+        self::assertSame(0, $this->db->transactionLevel());
+    }
+
+    public function testAnotherDatabaseErrorOnTheBindingIsNotTakenForAnOverlap(): void
+    {
+        $this->db->beforeExecuting(function (string $query, array $bindings): void {
+            if (str_starts_with(strtolower($query), 'insert into "mod_relical_bindings"')) {
+                throw new QueryException('mysql', $query, $bindings, self::pdoException('HY000', 1205, 'Lock wait timeout exceeded; try restarting transaction'));
+            }
+        });
+        try {
+            $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::CHOSEN));
+            self::fail('a lock wait timeout on the binding was not reported');
+        } catch (QueryException $e) {
+            self::assertSame('HY000', $e->errorInfo[0] ?? null);
+        }
+        self::assertNull($this->repo->binding(201));
+        self::assertNull($this->repo->guidHolder(self::GUID_A), 'the failed save was not rolled back');
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function guidsNotInPlesksForm(): iterable
+    {
+        yield 'upper case' => [strtoupper(self::GUID_A)];
+        yield 'mixed case' => ['00000000-0000-4000-8000-0000000000Aa'];
+        yield 'trailing space' => [self::GUID_A . ' '];
+        yield 'leading space' => [' ' . self::GUID_A];
+        yield 'not hexadecimal' => ['00000000-0000-4000-8000-00000000000g'];
+        yield 'leading hyphen' => ['-0000000-0000-4000-8000-00000000000a'];
+        yield 'too short' => ['0000000'];
+        yield 'too long' => [str_repeat('a', 65)];
+    }
+
+    #[DataProvider('guidsNotInPlesksForm')]
+    public function testAGuidNotInPlesksFormIsRefused(string $guid): void
+    {
+        // MariaDB compares WHMCS's tables case-blind and space-padded, SQLite
+        // and PHP's === exactly: only Plesk's one lower-case form is taken,
+        // so a GUID matches the same rows on every database and in PHP.
+        try {
+            $this->binding(201, $guid, BindingRow::BOUND);
+            self::fail("the binding took the GUID '$guid'");
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString("Plesk's form", $e->getMessage());
+        }
+        try {
+            $this->repo->guidHolder($guid);
+            self::fail("the lock was looked up by the GUID '$guid'");
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString("Plesk's form", $e->getMessage());
+        }
+    }
+
+    public function testACaseOrSpaceVariantNeverReachesTheTables(): void
+    {
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::BOUND));
+        foreach ([strtoupper(self::GUID_A), self::GUID_A . ' '] as $variant) {
+            try {
+                $this->repo->saveBinding($this->binding(202, $variant, BindingRow::CHOSEN));
+                self::fail("a variant '$variant' of a held GUID was saved");
+            } catch (\InvalidArgumentException $e) {
+                self::assertStringContainsString("Plesk's form", $e->getMessage());
+            }
+        }
+        self::assertNull($this->repo->binding(202));
+        self::assertSame(1, $this->db->table('mod_relical_guid_locks')->count());
+    }
+
+    public function testAnEndedBindingMayCarryNoGuid(): void
+    {
+        $this->repo->saveBinding($this->binding(201, '', BindingRow::ENDED));
+        self::assertSame('', $this->repo->binding(201)?->domainGuid);
+    }
+
     public function testALockConflictReportedAsAPlainQueryExceptionIsRefused(): void
     {
         // An illuminate/database older than 10.x reports MariaDB's duplicate

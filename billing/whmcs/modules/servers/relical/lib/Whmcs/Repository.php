@@ -106,7 +106,12 @@ interface Repository
     /** @return list<BindingRow> every binding of the service's addons, by addon id */
     public function bindingsForService(int $serviceId): array;
 
-    /** The addon whose live binding holds the GUID, or null. */
+    /**
+     * The addon whose live binding holds the GUID, or null; a GUID not in
+     * Plesk's form (BindingRow::GUID_PATTERN) is refused.
+     *
+     * @throws \InvalidArgumentException
+     */
     public function guidHolder(string $guid): ?int;
 
     /**
@@ -114,7 +119,8 @@ interface Repository
      * binding takes (or keeps) the lock on its GUID and gives up any other it
      * held; a binding that is not live gives its lock up. Throws
      * GuidTakenException, writing nothing, when another addon holds the GUID;
-     * \InvalidArgumentException for a live binding without a GUID.
+     * \InvalidArgumentException for a live binding without a GUID. An
+     * overlapping save of the same addon (D2.4) is not an error.
      */
     public function saveBinding(BindingRow $binding): void;
 }

@@ -13,6 +13,12 @@ namespace WHMCS\Module\Server\Relical\Whmcs;
  * then holds its GUID in mod_relical_guid_locks; ended and released hold
  * nothing. Times are 'Y-m-d H:i:s' in the WHMCS installation's time zone;
  * $updatedAt is set by the repository when the row is saved.
+ *
+ * A GUID is taken only in Plesk's one form, the contract's rule for a
+ * domain GUID (lower-case hexadecimal and hyphens, 8 to 64 characters), or
+ * empty where no domain is known: WHMCS's tables compare case-blind and
+ * space-padded on MariaDB but exactly on SQLite and in PHP's ===, and only
+ * one form per GUID makes all three agree.
  */
 final class BindingRow
 {
@@ -25,6 +31,9 @@ final class BindingRow
 
     public const STATES = [self::CHOSEN, self::BOUND, self::MOVED_AWAY, self::NOT_FOUND, self::ENDED, self::RELEASED];
     public const LIVE_STATES = [self::CHOSEN, self::BOUND, self::MOVED_AWAY, self::NOT_FOUND];
+
+    /** A domain GUID as the contract gives it (0.3.0, archive.domains[]). */
+    public const GUID_PATTERN = '/^[0-9a-f][0-9a-f-]{7,63}$/D';
 
     public function __construct(
         public readonly int $addonId,
@@ -49,6 +58,14 @@ final class BindingRow
         if ($addonId <= 0) {
             throw new \InvalidArgumentException("a binding needs an addon id, not $addonId");
         }
+        if ($domainGuid !== '' && !self::isGuid($domainGuid)) {
+            throw new \InvalidArgumentException('a domain GUID is lower-case hexadecimal in Plesk\'s form, not ' . json_encode($domainGuid));
+        }
+    }
+
+    public static function isGuid(string $guid): bool
+    {
+        return preg_match(self::GUID_PATTERN, $guid) === 1;
     }
 
     public static function isLive(string $state): bool

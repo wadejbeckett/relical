@@ -275,6 +275,10 @@ final class CapsuleRepository implements Repository
 
     public function guidHolder(string $guid): ?int
     {
+        if (!BindingRow::isGuid($guid)) {
+            // MariaDB would match a case or space variant of a held GUID.
+            throw new \InvalidArgumentException('a domain GUID is lower-case hexadecimal in Plesk\'s form, not ' . json_encode($guid));
+        }
         $holder = $this->db->table('mod_relical_guid_locks')->where('domain_guid', $guid)->value('addon_id');
         return $holder === null ? null : self::int($holder);
     }
@@ -325,7 +329,7 @@ final class CapsuleRepository implements Repository
             } else {
                 $locks->where('addon_id', $binding->addonId)->delete();
             }
-            $this->db->table('mod_relical_bindings')->updateOrInsert(['addon_id' => $binding->addonId], [
+            $this->writeBinding($binding->addonId, [
                 'service_id' => $binding->serviceId,
                 'client_id' => $binding->clientId,
                 'server_id' => $binding->serverId,
@@ -342,6 +346,34 @@ final class CapsuleRepository implements Repository
                 'updated_at' => $now,
             ]);
         });
+    }
+
+    /**
+     * Updates the addon's binding row, or inserts it when there is none.
+     * The check reads this transaction's snapshot (MariaDB's REPEATABLE
+     * READ), so an overlapping save of the same addon (D2.4) can have
+     * inserted the row since: the insert then breaks the primary key and the
+     * row is updated instead, as an UPDATE acts on the latest committed row.
+     * A plain insert-and-catch rather than Builder::upsert, which the
+     * illuminate/database WHMCS bundles may lack (plan 5.3 item 18).
+     *
+     * @param array<string, mixed> $values
+     */
+    private function writeBinding(int $addonId, array $values): void
+    {
+        $rows = $this->db->table('mod_relical_bindings')->where('addon_id', $addonId);
+        if ($rows->exists()) {
+            $rows->update($values);
+            return;
+        }
+        try {
+            $this->db->table('mod_relical_bindings')->insert(['addon_id' => $addonId] + $values);
+        } catch (QueryException $e) {
+            if (!self::isDuplicateKey($e)) {
+                throw $e;
+            }
+            $this->db->table('mod_relical_bindings')->where('addon_id', $addonId)->update($values);
+        }
     }
 
     /**
