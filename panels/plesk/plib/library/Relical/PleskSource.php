@@ -137,7 +137,8 @@ final class PleskSource
      * Plesk Obsidian throws "Site without PhysicalHosting cannot be
      * Webspace" from getHomePath() and getSysUserLogin() for it, so they
      * are only called when hasHosting() is true, and if they throw for a
-     * hosted webspace only its website files are lost (webspaceUser()).
+     * hosted webspace only its website files are lost: the webspace is
+     * kept with the reason in `web_error` (webspaceUser()).
      * Anything else a call throws (its id, name, hosting or plan items)
      * leaves this one webspace out, reported in notes() as a failure, and
      * every other webspace is still listed.
@@ -155,7 +156,7 @@ final class PleskSource
             $name = (string) $domain->getName();
             $reading = 'whether it has web hosting';
             $hosting = (bool) $domain->hasHosting();
-            [$sysUser, $home] = $hosting ? $this->webspaceUser($domain, $name) : ['', ''];
+            [$sysUser, $home, $webError] = $hosting ? $this->webspaceUser($domain) : ['', '', ''];
             $reading = 'its plan items';
             $items = $planItems ? array_values(array_map('strval', (array) $domain->getPlanItems())) : [];
         } catch (Throwable $e) {
@@ -187,6 +188,7 @@ final class PleskSource
             'uid' => $uid,
             'gid' => $gid,
             'home' => $home,
+            'web_error' => $webError,
             'mail_domains' => [],
             'databases' => [],
             'plan_items' => $items,
@@ -196,12 +198,14 @@ final class PleskSource
     /**
      * The system user and home of a hosted webspace. Only website files
      * need them, so when Plesk cannot report one of them the webspace is
-     * kept without either (Inventory::build() then backs up its mail and
-     * databases) and its website files are a failure in notes().
+     * kept without either, with the reason as the third value.
+     * Inventory::build() then backs up its mail and databases and makes the
+     * website files a failure only if the subscription's coverage includes
+     * them (with scope plan-items a mail-only plan does not).
      *
-     * @return array{0: string, 1: string} [system user, home]
+     * @return array{0: string, 1: string, 2: string} [system user, home, why they are missing or '']
      */
-    private function webspaceUser(object $domain, string $name): array
+    private function webspaceUser(object $domain): array
     {
         $reading = 'its system user';
         try {
@@ -209,12 +213,10 @@ final class PleskSource
             $reading = 'its home directory';
             $home = rtrim((string) $domain->getHomePath(), '/');
         } catch (Throwable $e) {
-            $this->notes[] = Inventory::failure($name, sprintf('website files: not backed up: Plesk could not report %s (%s)', $reading, trim($e->getMessage())));
-
-            return ['', ''];
+            return ['', '', sprintf('Plesk could not report %s (%s)', $reading, trim($e->getMessage()))];
         }
 
-        return [$sysUser, $home];
+        return [$sysUser, $home, ''];
     }
 
     /**

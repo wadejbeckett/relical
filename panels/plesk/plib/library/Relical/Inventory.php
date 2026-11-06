@@ -23,6 +23,7 @@ namespace Noiz\Relical;
  *         'sys_user' => 'exampleuser',       // '' when the webspace has no hosting
  *         'uid' => 10001, 'gid' => 1004,     // null when the system user is unknown
  *         'home' => '/var/www/vhosts/example.test',
+ *         'web_error' => '',                 // optional: why Plesk could not report a hosted webspace's system user or home
  *         'mail_domains' => ['example.test', 'shop.example.test'],  // punycode
  *         'databases' => [['type' => 'mysql', 'name' => 'example_wp', 'local' => true]],
  *         'plan_items' => ['relical-mail'],
@@ -101,11 +102,12 @@ final class Inventory
             $gid = $webspace['gid'] ?? null;
             $home = (string) ($webspace['home'] ?? '');
             $rawDatabases = is_array($webspace['databases'] ?? null) ? $webspace['databases'] : [];
-            $webProblem = self::webProblem($name, $sysUser, $uid, $gid, $home, $filesRoots);
+            $webError = (string) ($webspace['web_error'] ?? '');
+            $webProblem = $webError !== '' ? $webError : self::webProblem($name, $sysUser, $uid, $gid, $home, $filesRoots);
 
             if ($webProblem !== null) {
                 $noted = false;
-                if (in_array(Coverage::FEATURE_FILES, $features, true) && $sysUser !== '') {
+                if (in_array(Coverage::FEATURE_FILES, $features, true) && ($sysUser !== '' || $webError !== '')) {
                     // No hosting at all is normal (a mail-only customer); a
                     // hosted webspace whose files cannot be backed up is a
                     // failure, so it is not quietly left out every night.

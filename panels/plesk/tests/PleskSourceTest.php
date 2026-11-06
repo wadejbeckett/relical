@@ -418,11 +418,38 @@ final class PleskSourceTest extends TestCase
             self::assertSame(['example.test'], $subscription['mail_domains'], $scope);
             self::assertSame([['type' => 'mysql', 'name' => 'example_wp']], $subscription['databases'], $scope);
             self::assertSame([], $subscription['files'], $scope);
+            self::assertSame([
+                ['name' => 'example.test', 'reason' => 'website files: not backed up: Plesk could not report ' . $what . ' (boom)', 'invalid' => true],
+            ], $inventory['skipped'], $scope);
         }
-        self::assertSame([
-            ['name' => 'example.test', 'reason' => 'website files: not backed up: Plesk could not report ' . $what . ' (boom)', 'invalid' => true],
-            ['name' => 'example.test', 'reason' => 'website files: not backed up: Plesk could not report ' . $what . ' (boom)', 'invalid' => true],
-        ], $source->notes());
+        // The failure is the inventory's to give, which knows whether the
+        // subscription's website files are covered at all.
+        self::assertSame([], $source->notes());
+    }
+
+    /**
+     * With scope plan-items, a hosted webspace whose plan does not cover
+     * website files (a mail-only plan, or no Relical item) is not failed
+     * for website files Plesk cannot report: they were never to be backed
+     * up, and a failure would fail every nightly run for nothing.
+     *
+     * @dataProvider webCallProvider
+     */
+    public function testWebsiteFilesNotInThePlanAreNoFailureWhenPleskCannotReportThem(string $method, string $what): void
+    {
+        $source = self::server([
+            self::webspaceDomain(1, 'example.test', true, ['relical-mail'], [$method => new RuntimeException('boom')]),
+            self::webspaceDomain(2, 'nothing.example.test', true, [], [$method => new RuntimeException('boom')]),
+            self::webspaceDomain(3, 'mailonly.example.test', false, ['relical-mail']),
+        ]);
+
+        $inventory = Inventory::build($source->webspaces('plan-items'), 'plan-items');
+
+        $subscriptions = self::byName($inventory);
+        self::assertSame(['example.test', 'mailonly.example.test'], array_keys($subscriptions));
+        self::assertSame(['mail'], $subscriptions['example.test']['features']);
+        self::assertSame([], $inventory['skipped'], $what);
+        self::assertSame([], $source->notes(), $what);
     }
 
     public function testNoApiRpcCallNamesAWebspaceThatWasLeftOut(): void
