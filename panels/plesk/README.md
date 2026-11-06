@@ -142,6 +142,21 @@ mail, website files and databases, and restores:
 - a database as `<database>.sql` in such a folder, to import with
   phpMyAdmin.
 
+For one folder of a mailbox, the customer types its name in the "Only this
+folder" field, as their mail program shows it (`INBOX`, `Sent`,
+`Projekte.Übersicht`; names with umlauts, other scripts, `&` and spaces are
+fine). Every folder comes back under its own name, and a restore that
+brings back fewer messages than the backup holds for any folder fails,
+names the folders that are short and removes the incomplete copy, so a
+finished restore always holds everything it reports.
+
+Folder names and paths that are not plain ASCII cross Plesk's
+`mod_wrapper`, which refuses such arguments, encoded (`-b64:` and
+base64url); the root scripts decode them and check them as before. The
+screens first ask `restore-run.php --check` whether a restore would start,
+so a restore that the root helper refuses shows an error at once instead
+of a status page that waits for a restore that never began.
+
 A subscription without web hosting (a mail-only customer) is backed up for
 mail only, and its restore page offers mail only: it has no home directory
 to restore website files or databases into, and those screens say so.
