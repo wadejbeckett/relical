@@ -131,6 +131,66 @@ final class PleskXmlFixturesTest extends TestCase
         self::assertSame('1001', self::text('extension-echo-wrong-password-response.xml', '/packet/system/errcode'));
     }
 
+    /** @return list<string> the names of the element children of the one node $query finds */
+    private static function children(string $name, string $query): array
+    {
+        $found = self::xpath($name)->query($query);
+        self::assertNotFalse($found);
+        self::assertSame(1, $found->length, $name . ': ' . $query);
+        $names = [];
+        foreach ($found->item(0)->childNodes as $child) {
+            if ($child->nodeType === XML_ELEMENT_NODE) {
+                $names[] = $child->nodeName;
+            }
+        }
+        return $names;
+    }
+
+    public function testTheHookIsGivenStringsKeyedByTheOperation(): void
+    {
+        $j = '/packet/extension/call/result/relicalfacts/echo/given_json';
+        self::assertSame(
+            '{"echo":{"subscription_id":"17","domain_name":"example.test","request_id":"r-1"}}',
+            self::text('extension-echo-admin-response.xml', $j)
+        );
+    }
+
+    public function testARepeatedRequestElementKeepsItsLastValueAndAnEmptyOneIsAnArray(): void
+    {
+        $request = '/packet/extension/call/relicalfacts/echo';
+        self::assertSame('x/y', self::text('extension-echo-nested-request-request.xml', 'concat((' . $request . '/list)[1], "/", (' . $request . '/list)[2])'));
+        self::assertSame(1, self::nodes('extension-echo-nested-request-request.xml', $request . '/empty[not(node())]'));
+        self::assertSame(
+            '{"echo":{"a":{"b":"1"},"list":"y","empty":[]}}',
+            self::text('extension-echo-nested-request-response.xml', '/packet/extension/call/result/relicalfacts/echo/given_json')
+        );
+    }
+
+    public function testASubdomainNamesItsSubscriptionByIdAndGuid(): void
+    {
+        $site = '/packet/site/get/result/data/gen_info';
+        $ws = '/packet/webspace/get/result';
+        self::assertSame(self::text('webspace-get-customer-owned-response.xml', $ws . '/id'), self::text('site-get-subdomain-response.xml', $site . '/webspace-id'));
+        self::assertSame(self::text('webspace-get-customer-owned-response.xml', $ws . '/data/gen_info/guid'), self::text('site-get-subdomain-response.xml', $site . '/webspace-guid'));
+        self::assertNotSame(self::text('site-get-subdomain-response.xml', '/packet/site/get/result/id'), self::text('site-get-subdomain-response.xml', $site . '/webspace-id'));
+    }
+
+    public function testTheEnvelopePutsStatusBeforeTheHookAnswer(): void
+    {
+        $r = '/packet/extension/call/result';
+        self::assertSame(['status', 'relicalfacts'], self::children('extension-echo-admin-response.xml', $r));
+        self::assertSame(['echo'], self::children('extension-echo-admin-response.xml', $r . '/relicalfacts'));
+        self::assertSame(['status', 'relicalfacts'], self::children('extension-json-response.xml', $r));
+    }
+
+    public function testAnotherExceptionCodePassesThrough(): void
+    {
+        $r = '/packet/extension/call/result';
+        self::assertSame(['status', 'errcode', 'errtext'], self::children('extension-unknown-op-response.xml', $r));
+        self::assertSame('error/1014/unknown operation: archive-get', self::text('extension-unknown-op-response.xml', 'concat(' . $r . '/status, "/", ' . $r . '/errcode, "/", ' . $r . '/errtext)'));
+        self::assertSame(1, self::nodes('extension-unknown-op-request.xml', '/packet/extension/call/relicalfacts/archive-get'));
+    }
+
     public function testANestedAnswerLosesTypesButAJsonStringDoesNot(): void
     {
         $n = '/packet/extension/call/result/relicalfacts/echo/nested';

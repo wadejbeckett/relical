@@ -32,11 +32,11 @@
 #              tests/fixtures/contract/api/plesk-xml/ were made this way)
 #   KEEP=1     leave the container running afterwards (removed otherwise)
 #
-# Names: container relical-p3-i2b-plesk, a short-lived caller container
-# relical-p3-i2b-caller and network relical-p3-i2b-net, so this never
-# meets run.sh's fixed names; no port is published (every HTTP call runs
-# inside the containers). The throwaway extension is installed only in
-# this container, uninstalled at the end, and the container is removed.
+# Names: container relical-p3-i2b-plesk and network relical-p3-i2b-net,
+# so this never meets run.sh's fixed names; no port is published (every
+# HTTP call runs inside the Plesk container through docker exec). The
+# throwaway extension is installed only in this container, uninstalled
+# at the end, and the container is removed.
 #
 set -euo pipefail
 
@@ -44,7 +44,6 @@ ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
 EXT=$ROOT/panels/plesk/tests/docker/facts-ext
 NET=relical-p3-i2b-net
 P=relical-p3-i2b-plesk
-CALLER=relical-p3-i2b-caller
 IMAGE=plesk/plesk:latest
 WORK=$(mktemp -d)
 X=/root/relical-facts      # where the container keeps the XML exchanged
@@ -56,7 +55,7 @@ ITEM=urn:ext:relicalfacts:plan-item-sdk:facts-item
 cleanup() {
     local code=$?
     if [ "${KEEP:-0}" != 1 ]; then
-        docker rm -f "$P" "$CALLER" >/dev/null 2>&1 || true
+        docker rm -f "$P" >/dev/null 2>&1 || true
         docker network rm "$NET" >/dev/null 2>&1 || true
     else
         echo "KEEP=1: container $P is still running"
@@ -132,7 +131,7 @@ CALL=/packet/extension/call/result
 
 # ---------------------------------------------------------------------------
 say "1. container"
-docker rm -f "$P" "$CALLER" >/dev/null 2>&1 || true
+docker rm -f "$P" >/dev/null 2>&1 || true
 docker network rm "$NET" >/dev/null 2>&1 || true
 docker network create "$NET" >/dev/null
 # As run.sh: systemd needs the host's cgroup namespace and a writable cgroup fs.
