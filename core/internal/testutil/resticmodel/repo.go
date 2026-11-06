@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -220,6 +221,23 @@ func (r *Repo) Index() (map[string]string, error) {
 
 func (r *Repo) writeIndex(ix map[string]string) error { return writeJSON(r.p("index", "fake"), ix) }
 
+// hold takes an flock on the repository's directory sub until the
+// returned function is called. Fake processes that change the same files
+// at once (two backups writing the index, two lockers checking the locks)
+// take it around each read-modify-write, so neither loses the other's
+// change.
+func (r *Repo) hold(sub string) (func(), error) {
+	f, err := os.Open(r.p(sub))
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
 type pack struct {
 	Blobs map[string]string `json:"blobs"`
 }
@@ -269,6 +287,11 @@ func (r *Repo) WritePack(blobs map[string][]byte) (string, error) {
 	if err := os.WriteFile(r.p("data", id), b, 0o600); err != nil {
 		return "", err
 	}
+	release, err := r.hold("index")
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	ix, err := r.Index()
 	if err != nil {
 		return "", err
@@ -332,6 +355,11 @@ func (r *Repo) HasBlob(id string) bool {
 // RebuildIndex rebuilds the index from the pack files, as "repair index"
 // does, and returns the packs the old index named that no longer exist.
 func (r *Repo) RebuildIndex() ([]string, error) {
+	release, err := r.hold("index")
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	old, err := r.Index()
 	if err != nil {
 		return nil, err
@@ -477,7 +505,36 @@ func (r *Repo) Locks() (map[string]Lock, error) {
 	return out, nil
 }
 
-// AddLock writes a lock and returns its id.
+// TryLock adds l as a lock unless a lock in its way is there (any lock
+// for an exclusive one, an exclusive one for any), which it returns with
+// its id instead, as restic's lock does. The check and the add are one
+// step under the flock of locks/, as restic's create-then-check is.
+func (r *Repo) TryLock(l Lock, seq uint64) (string, *Lock, string, error) {
+	release, err := r.hold("locks")
+	if err != nil {
+		return "", nil, "", err
+	}
+	defer release()
+	locks, err := r.Locks()
+	if err != nil {
+		return "", nil, "", err
+	}
+	ids := make([]string, 0, len(locks))
+	for id := range locks {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if b := locks[id]; b.Exclusive || l.Exclusive {
+			return "", &b, id, nil
+		}
+	}
+	id, err := r.AddLock(l, seq)
+	return id, nil, "", err
+}
+
+// AddLock writes a lock whatever else holds the repository, and returns
+// its id.
 func (r *Repo) AddLock(l Lock, seq uint64) (string, error) {
 	id := sum([]byte(fmt.Sprintf("%d\x00%d\x00%d", l.PID, seq, time.Now().UnixNano())))
 	return id, writeJSON(r.p("locks", id), l)

@@ -413,27 +413,24 @@ func (c *call) lock(exclusive bool) error {
 	}
 	deadline := time.Now().Add(wait)
 	announced := false
+	seq, err := nextSeq(c.root)
+	if err != nil {
+		return err
+	}
+	u := currentUser()
 	for {
-		locks, err := c.repo.Locks()
+		held.Lock()
+		id, block, blockID, err := c.repo.TryLock(Lock{PID: os.Getpid(), Exclusive: exclusive, Time: time.Now(), Hostname: hostname(), Username: u.name, UID: u.uid, GID: u.gid}, seq)
+		if err == nil && block == nil {
+			held.repo, held.id = c.repo, id
+		}
+		held.Unlock()
 		if err != nil {
 			return err
 		}
-		var block *Lock
-		var blockID string
-		ids := make([]string, 0, len(locks))
-		for id := range locks {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			l := locks[id]
-			if l.Exclusive || exclusive {
-				block, blockID = &l, id
-				break
-			}
-		}
 		if block == nil {
-			break
+			c.lockID = id
+			return nil
 		}
 		if !announced && !c.json {
 			fmt.Fprintf(c.out, "repo already locked, waiting up to %s for the lock\n", retry)
@@ -453,20 +450,6 @@ func (c *call) lock(exclusive bool) error {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	seq, err := nextSeq(c.root)
-	if err != nil {
-		return err
-	}
-	u := currentUser()
-	held.Lock()
-	defer held.Unlock()
-	id, err := c.repo.AddLock(Lock{PID: os.Getpid(), Exclusive: exclusive, Time: time.Now(), Hostname: hostname(), Username: u.name, UID: u.uid, GID: u.gid}, seq)
-	if err != nil {
-		return err
-	}
-	held.repo, held.id = c.repo, id
-	c.lockID = id
-	return nil
 }
 
 func (c *call) unlock() {
