@@ -156,15 +156,22 @@ func plannedUnits(sub inventory.Subscription, unit string) [][2]string {
 	return out
 }
 
-// InvalidResults gives one failed result per subscription that the
-// inventory left out because its entry is invalid (inventory.Skip with
-// Invalid), so that an --all run of action reports them and exits 1.
-// They are not recorded in the state file: report shows them from the
-// inventory, and they disappear once the entry is fixed.
+// InvalidResults gives one failed result per invalid skipped entry
+// (inventory.Skip with Invalid), so that an --all run of action reports
+// them and exits 1. Most name a subscription the inventory left out; an
+// adapter can also mark part of a subscription that is still listed (a
+// hosted webspace whose website files cannot be backed up), and the
+// reason then says the rest of it is in the run. They are not recorded in
+// the state file: report shows them from the inventory, and they
+// disappear once the entry is fixed.
 func (e Env) InvalidResults(action string) []Result {
 	var out []Result
 	for _, s := range e.Inv.Invalid() {
-		out = append(out, failed(e.result(s.Name, "", action), fmt.Errorf("%s; left out of this run", s.Reason)))
+		suffix := "left out of this run"
+		if _, ok := e.Inv.Find(s.Name); ok {
+			suffix = "the rest of the subscription is in this run"
+		}
+		out = append(out, failed(e.result(s.Name, "", action), fmt.Errorf("%s; %s", s.Reason, suffix)))
 	}
 	return out
 }

@@ -770,3 +770,28 @@ func TestStateIsRecordedAfterEachSubscription(t *testing.T) {
 		t.Errorf("final state: %+v", st["c.test"])
 	}
 }
+
+// An invalid skipped entry for a subscription that is still in the
+// inventory (a hosted webspace whose website files cannot be backed up)
+// says the rest of the subscription is in the run; one for a subscription
+// the inventory left out says that it was left out.
+func TestInvalidResultsSayWhetherTheSubscriptionIsInTheRun(t *testing.T) {
+	e, _, _ := setup(t, "local")
+	e.Inv.Skipped = []inventory.Skip{
+		{Name: "example.test", Reason: "website files: not backed up: Plesk could not report its home directory (boom)", Invalid: true},
+		{Name: "lost.example.test", Reason: "left out of the backup: Plesk could not report its plan items (boom)", Invalid: true},
+		{Name: "note.example.test", Reason: "no web hosting"},
+	}
+	rs := e.InvalidResults("backup")
+	if len(rs) != 2 {
+		t.Fatalf("%+v", rs)
+	}
+	if rs[0].Subscription != "example.test" || rs[0].OK ||
+		rs[0].Error != "website files: not backed up: Plesk could not report its home directory (boom); the rest of the subscription is in this run" {
+		t.Errorf("%+v", rs[0])
+	}
+	if rs[1].Subscription != "lost.example.test" || rs[1].OK ||
+		rs[1].Error != "left out of the backup: Plesk could not report its plan items (boom); left out of this run" {
+		t.Errorf("%+v", rs[1])
+	}
+}
