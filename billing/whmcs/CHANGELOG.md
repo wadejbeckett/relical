@@ -10,4 +10,5 @@ The first version, in development.
 
 - The provisioning module `relical` and the addon module `relicalbilling`, installable in WHMCS; neither does anything yet.
 - Every hook body runs inside a guard that catches any error, writes it to the activity log, keeps it for the daily reconciliation, and lets WHMCS go on.
+- The exchange with Relical for Plesk: its XML packet built and read exactly as Plesk exchanges it, sent over HTTPS with the Plesk secret key, certificate verification always on (a self-signed panel can be pinned by its certificate's SHA-256 fingerprint), a 5-second connect and 30-second total timeout, a 16 MiB answer limit, and one circuit breaker per server for each run.
 - A release package, `relical-for-whmcs-VERSION.zip`, holding the two module folders, the licence, this README and this changelog, with its SHA-256 checksum.
