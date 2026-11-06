@@ -6,6 +6,7 @@ namespace Relical\Whmcs\Tests\Module;
 
 use Relical\Whmcs\Tests\Stubs\HookRegistry;
 use WHMCS\Module\Server\Relical\Support\Factory;
+use WHMCS\Module\Server\Relical\Support\Settings;
 
 final class MetaDataTest extends ModuleTestCase
 {
@@ -37,7 +38,13 @@ final class MetaDataTest extends ModuleTestCase
         self::assertSame('0.1.0', $config['version']);
         self::assertIsString($config['description']);
         self::assertNotSame('', $config['description']);
-        self::assertSame([], $config['fields']);
+        self::assertSame(Settings::KEYS, array_keys($config['fields']));
+        self::assertSame([
+            'archive_addon_id', 'archive_block_price', 'archive_prices_other', 'archive_block_gb',
+            'archive_floor_blocks', 'archive_billed_size', 'recovery_fee', 'stale_alert_days', 'catchup_days',
+            'pending_alert_hours', 'overdue_fallback', 'scope_client_ids', 'billing_paused', 'verbose_usage_log',
+            'tls_pins', 'alert_type',
+        ], Settings::KEYS);
     }
 
     public function testHooksFileRegistersOnlyTheSchemaRepairYet(): void

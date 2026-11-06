@@ -18,6 +18,9 @@ if (!defined('WHMCS')) {
 require_once __DIR__ . '/../../servers/relical/lib/autoload.php';
 
 /**
+ * The settings of plan 4.2; Support\Settings reads, validates and explains
+ * them, and Billing\TermsStore freezes the prices, block size and floor into
+ * terms.
  * https://developers.whmcs.com/addon-modules/configuration/
  *
  * @return array{name: string, description: string, version: string, author: string, fields: array<string, array<string, mixed>>}
@@ -31,7 +34,7 @@ function relicalbilling_config(): array
             . 'Needs Relical for Plesk 0.3.0 or later on each Plesk server.',
         'version' => \WHMCS\Module\Server\Relical\Support\Module::VERSION,
         'author' => 'Noiz',
-        'fields' => [],
+        'fields' => \WHMCS\Module\Server\Relical\Support\Settings::fields(),
     ];
 }
 
