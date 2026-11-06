@@ -266,7 +266,9 @@ final class Command
     /**
      * The argv that runs a root script as root, for Process (no shell),
      * through Plesk's mod_wrapper link to sbin/relical-root
-     * (Paths::rootCommand()).
+     * (Paths::rootCommand()): validated here, then with every argument that
+     * is not printable ASCII encoded (RootArgs), as mod_wrapper refuses
+     * those; the script decodes and validates them again.
      *
      * @param list<string> $args
      * @return list<string>
@@ -276,7 +278,7 @@ final class Command
         return array_merge(
             Paths::rootCommand(),
             [$script],
-            self::scriptArgs($script, $args)
+            RootArgs::encode(self::scriptArgs($script, $args))
         );
     }
 

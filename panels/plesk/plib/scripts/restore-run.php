@@ -29,6 +29,7 @@ use Noiz\Relical\Command;
 use Noiz\Relical\Process;
 use Noiz\Relical\RestoreRecord;
 use Noiz\Relical\RestoreStore;
+use Noiz\Relical\RootArgs;
 use Noiz\Relical\ScriptIO;
 
 // Plesk SDK and module context: see the note in cli.php.
@@ -45,7 +46,8 @@ require_once __DIR__ . '/../library/autoload.php';
 const RESTORE_TIMEOUT = 12 * 3600.0;
 
 try {
-    $args = Command::scriptArgs('restore-run.php', array_slice($argv, 1));
+    // Free text (a folder, a path) crosses Plesk's mod_wrapper encoded (RootArgs).
+    $args = Command::scriptArgs('restore-run.php', RootArgs::decode(array_slice($argv, 1)));
 } catch (InvalidArgumentException $e) {
     ScriptIO::fail('refused: ' . $e->getMessage(), 2);
 }

@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 use Noiz\Relical\Command;
 use Noiz\Relical\Process;
+use Noiz\Relical\RootArgs;
 use Noiz\Relical\ScriptIO;
 
 // Plesk runs every plib/scripts/* file (install hooks, `plesk bin extension
@@ -38,7 +39,7 @@ if (class_exists('pm_Context')) {
 require_once __DIR__ . '/../library/autoload.php';
 
 try {
-    $command = Command::parse(array_slice($argv, 1));
+    $command = Command::parse(RootArgs::decode(array_slice($argv, 1)));
 } catch (InvalidArgumentException $e) {
     fwrite(STDERR, 'refused: ' . $e->getMessage() . "\n");
     echo json_encode(['error' => 'refused: ' . $e->getMessage()], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), "\n";
