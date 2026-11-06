@@ -35,9 +35,11 @@ installer prints each step. It:
    `/etc/relical/config.json` (0600) once the Storage Box destination is
    saved in the extension's settings.
 7. Installs `relical-backup.service`, `relical-backup.timer`,
-   `relical-check.service`, `relical-check.timer` and
-   `relical-notify@.service` into `/etc/systemd/system/` and enables both
-   timers.
+   `relical-check.service`, `relical-check.timer`,
+   `relical-archive.service`, `relical-archive.timer`,
+   `relical-escrow.service`, `relical-escrow.timer` and
+   `relical-notify@.service` into `/etc/systemd/system/` and enables the
+   four timers.
 
 The nightly backup starts at the backup time in the settings (01:00 server
 local time by default, within a random delay of up to 30 minutes) and
@@ -46,9 +48,20 @@ Sunday, twelve hours after the backup time. Both run at the lowest CPU and
 disk priority (`Nice=19`, `IOSchedulingClass=idle`), so the sites and mail
 they back up come first. Until the destination is saved, both are skipped
 rather than failed. A run is stopped after 20 hours, and a stop waits at
-most 15 minutes. When either fails, `relical-notify@.service` adds a line
+most 15 minutes.
+
+The email archive run starts every hour at five past (within a random delay
+of up to 5 minutes) and archives only the domains that are due; it is
+stopped after 21 hours. The key escrow upload runs daily at 05:30 (within
+15 minutes). Both run at the same low priority and are skipped while there
+is no configuration.
+
+When any of the four services fails, `relical-notify@.service` adds a line
 to the run log, records the failure for the settings page and mails the
-Plesk administrator.
+Plesk administrator. The same failures of the same service (the same
+failed subscriptions, archives and critical entries in the report) are
+mailed at most once in six hours; anything new, such as a new critical
+entry, is mailed at once.
 
 The default backup time is 01:00. Phase 1 builds used 02:30; on a server
 where the backup time was never saved, an upgrade moves the timer to 01:00.
@@ -69,8 +82,9 @@ the repository keys in `/etc/relical/keys`, the pinned host key in
 
 ## Removing
 
-Removing the extension stops and disables both timers, stops a backup or
-check that is still running, and removes the four units and the two
+Removing the extension stops and disables the four timers, stops a backup,
+check, archive run or escrow upload that is still running, and removes the
+nine units and the two
 binaries in `/usr/local/lib/relical/`. It deletes nothing else it did not
 install: if other files are in that directory, the directory is kept and the
 removal names them.

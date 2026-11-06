@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"filippo.io/age"
+
 	"github.com/wadejbeckett/relical/core/internal/config"
 )
 
@@ -23,6 +25,7 @@ type sharedRules struct {
 	SftpHosts         aboutAcceptRefuse `json:"sftp_hosts"`
 	SftpUsers         aboutAcceptRefuse `json:"sftp_users"`
 	RepositoryPaths   aboutAcceptRefuse `json:"repository_paths"`
+	EscrowRecipients  aboutAcceptRefuse `json:"escrow_recipients"`
 	Homes             struct {
 		FilesRoots []string   `json:"files_roots"`
 		Accept     []homeCase `json:"accept"`
@@ -58,7 +61,7 @@ func readSharedRules(t *testing.T) sharedRules {
 	if err := dec.Decode(&r); err != nil {
 		t.Fatalf("shared rules fixture: %v", err)
 	}
-	if len(r.SubscriptionNames.Accept) == 0 || len(r.SysUsers.Accept) == 0 || len(r.Databases.Accept) == 0 || len(r.SftpHosts.Accept) == 0 || len(r.SftpHosts.Refuse) == 0 || len(r.SftpUsers.Accept) == 0 || len(r.SftpUsers.Refuse) == 0 || len(r.RepositoryPaths.Accept) == 0 || len(r.RepositoryPaths.Refuse) == 0 || len(r.Homes.Accept) == 0 || len(r.Homes.FilesRoots) == 0 {
+	if len(r.SubscriptionNames.Accept) == 0 || len(r.SysUsers.Accept) == 0 || len(r.Databases.Accept) == 0 || len(r.SftpHosts.Accept) == 0 || len(r.SftpHosts.Refuse) == 0 || len(r.SftpUsers.Accept) == 0 || len(r.SftpUsers.Refuse) == 0 || len(r.RepositoryPaths.Accept) == 0 || len(r.RepositoryPaths.Refuse) == 0 || len(r.EscrowRecipients.Accept) == 0 || len(r.EscrowRecipients.Refuse) == 0 || len(r.Homes.Accept) == 0 || len(r.Homes.FilesRoots) == 0 {
 		t.Fatal("shared rules fixture is missing a section")
 	}
 	return r
@@ -235,11 +238,15 @@ func TestSharedSftpRules(t *testing.T) {
 // form the extension renders, sftp:<user>@<host>:<path>/{subscription}.
 func TestSharedRepositoryPaths(t *testing.T) {
 	r := readSharedRules(t)
-	loads := func(path string) error {
+	loads := func(path, archive string) error {
 		t.Helper()
+		extra := ""
+		if archive != "" {
+			extra = `, "archive_repository": ` + quote(archive)
+		}
 		body := `{"version": 2, "server_id": "host.example.test", "state_dir": "/var/lib/relical", "keys_dir": "/etc/relical/keys",
   "inventory_command": ["/usr/local/sbin/inventory"], "default_destination": "box",
-  "destinations": {"box": {"repository": ` + quote("sftp:backup@box.example.test:"+path+"/{subscription}") + `, "prune": "local"}}}`
+  "destinations": {"box": {"repository": ` + quote("sftp:backup@box.example.test:"+path+"/{subscription}") + extra + `, "prune": "local"}}}`
 		p := filepath.Join(t.TempDir(), "config.json")
 		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -248,13 +255,54 @@ func TestSharedRepositoryPaths(t *testing.T) {
 		return err
 	}
 	for _, path := range r.RepositoryPaths.Accept {
-		if err := loads(path); err != nil {
+		if err := loads(path, ""); err != nil {
 			t.Errorf("repository path %q: config refused: %v", path, err)
+		}
+		// The extension renders the archive repository from the same path.
+		if err := loads(path, "sftp:backup@box.example.test:"+path+"/_archive/{archive}"); err != nil {
+			t.Errorf("repository path %q with its archive repository: config refused: %v", path, err)
 		}
 	}
 	for _, path := range r.RepositoryPaths.Refuse {
-		if err := loads(path); err == nil {
+		if err := loads(path, ""); err == nil {
 			t.Errorf("repository path %q: config accepted", path)
+		}
+	}
+}
+
+// The escrow recipient rule of the config (4.1), which the extension's
+// CoreRules::validAgeRecipient() mirrors: each line is parsed as age does
+// and loaded as the only recipient of a configuration that can hold one.
+func TestSharedEscrowRecipients(t *testing.T) {
+	r := readSharedRules(t)
+	loads := func(recipient string) error {
+		t.Helper()
+		body := `{"version": 2, "server_id": "host.example.test", "state_dir": "/var/lib/relical", "keys_dir": "/etc/relical/keys",
+  "inventory_command": ["/usr/local/sbin/inventory"], "default_destination": "box",
+  "destinations": {"box": {"repository": "sftp:backup@box.example.test:relical/{subscription}",
+    "archive_repository": "sftp:backup@box.example.test:relical/_archive/{archive}", "prune": "local"}},
+  "escrow": {"recipients": [` + quote(recipient) + `]}}`
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := config.Load(p)
+		return err
+	}
+	for _, rc := range r.EscrowRecipients.Accept {
+		if _, err := age.ParseX25519Recipient(rc); err != nil {
+			t.Errorf("escrow recipient %q: age refuses it (%v), fixture says accept", rc, err)
+		}
+		if err := loads(rc); err != nil {
+			t.Errorf("escrow recipient %q: config refused: %v", rc, err)
+		}
+	}
+	for _, rc := range r.EscrowRecipients.Refuse {
+		if _, err := age.ParseX25519Recipient(rc); err == nil {
+			t.Errorf("escrow recipient %q: age accepts it, fixture says refuse", rc)
+		}
+		if err := loads(rc); err == nil {
+			t.Errorf("escrow recipient %q: config accepted", rc)
 		}
 	}
 }
