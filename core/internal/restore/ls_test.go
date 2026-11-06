@@ -24,6 +24,31 @@ func TestLsFilesSnapshotIsRelativeToHome(t *testing.T) {
 	}
 }
 
+// A subscription whose web hosting was switched off has no home in the
+// inventory, but its earlier files snapshots are still in the repository:
+// they are listed under the path the snapshot was taken of, as long as
+// that is <files root>/<name>.
+func TestLsFilesSnapshotWithoutAHomeUsesTheSnapshotPath(t *testing.T) {
+	e, env, log := webSetup(t)
+	was := home(e)
+	s := &e.Inv.Subscriptions[0]
+	s.SysUser, s.UID, s.GID, s.Home, s.Files, s.Features = "", 0, 0, "", nil, []string{"mail", "db"}
+	res, err := Ls(context.Background(), e, LsRequest{Subscription: "example.test", Snapshot: "aaaaaaaa", Path: "httpdocs"})
+	if err != nil || res.Path != was+"/httpdocs" || len(res.Entries) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if !strings.Contains(log(), "ls --json "+filesSnap+" "+was+"/httpdocs") {
+		t.Errorf("%s", log())
+	}
+	// A snapshot of anything but this subscription's webspace is refused.
+	for _, paths := range []string{`["/etc"]`, `["` + was + `/httpdocs"]`, `["` + was + `","/etc"]`, `[]`, `["relative"]`} {
+		os.WriteFile(env["FAKE_SNAPSHOTS_OUT"], []byte(`[{"id":"`+filesSnap+`","time":"2026-10-20T02:00:00Z","paths":`+paths+`,"hostname":"h","tags":["files"]}]`), 0o600)
+		if res, err := Ls(context.Background(), e, LsRequest{Subscription: "example.test", Snapshot: "aaaaaaaa"}); err == nil || !strings.Contains(err.Error(), "has no home") {
+			t.Errorf("paths %s: %+v %v", paths, res, err)
+		}
+	}
+}
+
 func TestLsDBAndServer(t *testing.T) {
 	e, _, _ := webSetup(t)
 	res, err := Ls(context.Background(), e, LsRequest{Subscription: "example.test", Snapshot: "bbbbbbbb"})

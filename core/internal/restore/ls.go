@@ -40,7 +40,7 @@ type LsResult struct {
 var snapshotIDRE = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 
 // Ls lists one directory level of a snapshot. Path is relative to the
-// subscription's home for a files snapshot and to / for a db or mail
+// subscription's home for a files snapshot (see filesBase) and to / for a db or mail
 // snapshot; for _server it lists the panel configuration file and takes
 // no path. A file path lists that file.
 func Ls(ctx context.Context, env job.Env, req LsRequest) (LsResult, error) {
@@ -84,7 +84,9 @@ func Ls(ctx context.Context, env job.Env, req LsRequest) (LsResult, error) {
 			return res, err
 		}
 	case len(withTag([]restic.Snapshot{snap}, job.FilesTag)) == 1:
-		base = sub.Home
+		if base, err = filesBase(env.Cfg, sub, snap); err != nil {
+			return res, err
+		}
 	}
 	res.Path = filepath.Join(base, req.Path)
 	// One more than the cap: the listed directory itself comes first.
@@ -107,4 +109,23 @@ func Ls(ctx context.Context, env job.Env, req LsRequest) (LsResult, error) {
 	}
 	res.Truncated = truncated
 	return res, nil
+}
+
+// filesBase is the directory a files snapshot's paths are relative to: the
+// subscription's home. A subscription whose web hosting was switched off
+// has no home in the inventory, but its earlier files snapshots are kept;
+// they are listed from the one path the snapshot was taken of, which must
+// be <files root>/<name>, the only home the inventory could have given it.
+func filesBase(cfg *config.Config, sub inventory.Subscription, snap restic.Snapshot) (string, error) {
+	if sub.Home != "" {
+		return sub.Home, nil
+	}
+	if len(snap.Paths) == 1 && config.CleanAbs(snap.Paths[0]) {
+		for _, r := range cfg.Roots.Files {
+			if snap.Paths[0] == r+"/"+sub.Name {
+				return snap.Paths[0], nil
+			}
+		}
+	}
+	return "", fmt.Errorf("subscription %s has no home in the inventory, and files snapshot %s is not of its webspace (paths %v)", sub.Name, snap.Short(), snap.Paths)
 }

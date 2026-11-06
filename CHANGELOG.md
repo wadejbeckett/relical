@@ -9,6 +9,7 @@ A fix for Plesk servers with subscriptions that have no web hosting.
 ### Changed
 
 - `sys_user`, `uid`, `gid` and `home` are required only when `features` contains `files`. A subscription without a webspace can now have `db`: a dump needs neither, and a database restore of such a subscription is refused ("nowhere to restore to") because there is no home to write it into.
+- `ls` of a files snapshot of a subscription that has no `home` in the inventory (its web hosting was switched off after the snapshot) lists from the one path the snapshot was taken of, when that is `<files root>/<name>`; before, it listed a relative path and found nothing.
 - An adapter's `skipped` entry with `"invalid": true` is a failure, like an entry validation refuses: an `--all` run lists it as a failed result and exits `1`, and `report` has a failed row (unit `inventory`) for it. Without the flag a skipped entry stays informational.
 
 ### Plesk extension (`panels/plesk/`)
@@ -16,8 +17,8 @@ A fix for Plesk servers with subscriptions that have no web hosting.
 - The inventory no longer fails with "Site without PhysicalHosting cannot be Webspace" on a server with a subscription that has no web hosting (hosting type "none" or forwarding, such as a mail-only customer). Plesk throws that from `pm_Domain::getHomePath()` and `getSysUserLogin()` for such a subscription; both are now read only when `hasHosting()` is true, and the subscription is backed up for mail and for any databases Plesk still lists for it (Plesk keeps them when web hosting is switched off).
 - A hosted subscription whose website files cannot be backed up (its system user, uid, gid or home is not usable) is listed under `skipped` as a failure (`"invalid": true`), so each nightly run reports it; its mail and databases are still backed up.
 - A subscription that Plesk cannot report (`pm_Domain` throws for its id, name, hosting or plan items) is left out of the inventory and listed under `skipped` with what could not be read, Plesk's message and `"invalid": true`, so each nightly run fails for it (exit `1`, a failure notice, a failed row in the report) until Plesk reports it again, and every other subscription is still backed up. The inventory still fails when not one subscription can be read. When only its system user or home cannot be read, the subscription stays in the inventory for mail and databases, and its website files are listed as such a failure.
-- The restore screens of a subscription without web hosting offer mail only, for customers and administrators: the restore page says there is no web hosting, and the website files and database screens show a page that says there is no home directory to restore into, instead of starting a restore the core refuses.
-- `run.sh` step 9 switches web hosting off for the test subscription and checks the inventory, a mail and database backup, a mail restore, refused files and database restores and the restore screens without it.
+- The restore screens of a subscription without web hosting offer mail only, for customers and administrators: the restore page says there is no web hosting, and the website files and database screens show a page that says there is no home directory to restore into, instead of starting a restore the core refuses. Both say that the earlier website and database backups are kept and can be restored once web hosting is switched back on.
+- `run.sh` step 9 switches web hosting off for the test subscription and checks the inventory, a mail and database backup, a listing of an earlier files snapshot, a mail restore, refused files and database restores and the restore screens without it.
 
 ## 0.2.0 (unreleased)
 
