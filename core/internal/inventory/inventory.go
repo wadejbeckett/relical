@@ -88,18 +88,22 @@ type Rename struct {
 	Note         string `json:"note"`
 }
 
-// Skip is a subscription left out of the inventory, with its reason:
-// by the adapter (informational), or by validation (Invalid: the entry is
-// wrong, so the subscription is not backed up; report shows it as a
-// failure).
+// Skip is something left out of the inventory, with its reason. An
+// adapter's entry is informational (a mail-only customer has no website)
+// unless it is marked "invalid": true, which an adapter uses when the
+// panel failed to describe a subscription it knows of. Validation marks
+// every entry it refuses Invalid. An Invalid entry is a failure: the
+// subscription, or part of it, is not backed up, so an --all run gives it
+// a failed result and exits 1, and report shows a failed row.
 type Skip struct {
 	Name    string `json:"name"`
 	Reason  string `json:"reason"`
 	Invalid bool   `json:"invalid,omitempty"`
 }
 
-// UnmarshalJSON accepts a bare string (the name), an object with name
-// and reason, or anything else (kept as its JSON text); it never fails.
+// UnmarshalJSON accepts a bare string (the name), an object with name,
+// reason and invalid (only a JSON true counts), or anything else (kept as
+// its JSON text); it never fails.
 func (s *Skip) UnmarshalJSON(b []byte) error {
 	var name string
 	if json.Unmarshal(b, &name) == nil {
@@ -107,11 +111,12 @@ func (s *Skip) UnmarshalJSON(b []byte) error {
 		return nil
 	}
 	var o struct {
-		Name   any `json:"name"`
-		Reason any `json:"reason"`
+		Name    any `json:"name"`
+		Reason  any `json:"reason"`
+		Invalid any `json:"invalid"`
 	}
 	if json.Unmarshal(b, &o) == nil {
-		*s = Skip{Name: text(o.Name), Reason: text(o.Reason)}
+		*s = Skip{Name: text(o.Name), Reason: text(o.Reason), Invalid: o.Invalid == true}
 		return nil
 	}
 	*s = Skip{Name: string(b)}
@@ -710,7 +715,8 @@ func validate(cfg *config.Config, subs []Subscription, server *Server, requireID
 	return inv, nil
 }
 
-// Invalid returns the subscriptions validation left out (see validate).
+// Invalid returns the entries that are failures: those validation left
+// out (see validate) and those the adapter marked invalid.
 func (inv Inventory) Invalid() []Skip {
 	var out []Skip
 	for _, s := range inv.Skipped {

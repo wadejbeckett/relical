@@ -11,9 +11,10 @@ declare(strict_types=1);
  * over to relical-root. On success stdout is the inventory JSON and the exit code is 0; on
  * any failure stdout is `{"error": "..."}`, the same message goes to stderr
  * and the exit code is 1, so the core never backs up from a partial list.
- * One webspace Plesk cannot report is not such a failure: PleskSource
- * leaves it out and lists it in `skipped` with the reason, which the
- * report and the settings page show.
+ * One webspace Plesk cannot report does not fail the inventory:
+ * PleskSource leaves it out and lists it in `skipped` with the reason and
+ * "invalid": true, so the core fails the run for that subscription only
+ * (a failed result and report row, exit 1) and backs up the others.
  */
 
 use Noiz\Relical\Command;
