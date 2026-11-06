@@ -8,9 +8,15 @@ declare(strict_types=1);
  * Runs as root through sbin/relical-root, whenever the settings are saved
  * (`plesk bin extension --exec relical write-config.php` hands itself over
  * to it). It writes
- * /etc/relical/config.json and /etc/relical/mysql.cnf, both 0600, each
- * atomically. The MySQL option file carries Plesk's database admin password
- * from /etc/psa/.psa.shadow; the password is never printed.
+ * /etc/relical/panel-settings.json (the mirror of every setting, which an
+ * uninstall does not remove), /etc/relical/config.json and
+ * /etc/relical/mysql.cnf, all 0600, each atomically. The MySQL option
+ * file carries Plesk's database admin password from /etc/psa/.psa.shadow;
+ * the password is never printed.
+ *
+ * The configuration is rendered first: settings it refuses (or none at
+ * all, after a reinstall) write nothing, so the mirror is never replaced
+ * by settings that could not be used.
  *
  * Takes no arguments. Exit 0 with `{"ok": true, ...}`, exit 1 with
  * `{"error": "..."}` (the message also goes to stderr), or exit 2 when
@@ -19,7 +25,9 @@ declare(strict_types=1);
 
 use Noiz\Relical\Command;
 use Noiz\Relical\ConfigFiles;
+use Noiz\Relical\ConfigWriter;
 use Noiz\Relical\Paths;
+use Noiz\Relical\RootFile;
 use Noiz\Relical\ScriptIO;
 use Noiz\Relical\Settings;
 
@@ -51,9 +59,15 @@ try {
 ScriptIO::requireRoot('write-config.php');
 
 try {
-    ConfigFiles::write(Settings::fromPlesk()->configInput(), (string) gethostname());
+    $settings = Settings::fromPlesk();
+    $input = $settings->configInput();
+    $serverId = (string) gethostname();
+    ConfigWriter::render($input, $serverId);
+    RootFile::ensureDir(Paths::ETC_DIR);
+    RootFile::write(Paths::PANEL_SETTINGS, $settings->mirrorJson(gmdate('Y-m-d\TH:i:s\Z')));
+    ConfigFiles::write($input, $serverId);
 
-    echo json_encode(['ok' => true, 'config' => Paths::CONFIG, 'mysql_defaults_file' => Paths::MYSQL_CNF], JSON_UNESCAPED_SLASHES), "\n";
+    echo json_encode(['ok' => true, 'config' => Paths::CONFIG, 'mysql_defaults_file' => Paths::MYSQL_CNF, 'mirror' => Paths::PANEL_SETTINGS], JSON_UNESCAPED_SLASHES), "\n";
     exit(0);
 } catch (Throwable $e) {
     // Messages come from ConfigFiles/ConfigWriter/RootFile and name paths, never values

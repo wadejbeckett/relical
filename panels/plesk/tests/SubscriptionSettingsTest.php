@@ -165,6 +165,23 @@ final class SubscriptionSettingsTest extends TestCase
         self::assertFileDoesNotExist($this->fakes->subscriptionFile('17'), 'a read never writes');
     }
 
+    public function testAReadSaysWhatIsInForce(): void
+    {
+        $store = $this->fakes->store();
+        self::assertSame('global', $store->subscription('17')['effective']['mode']['source']);
+
+        $store->setAdmin('17', 'admin', SubscriptionSettings::adminPayload(SettingsFakes::json(['rev' => 0, 'admin' => SettingsFakes::admin(['locks' => ['interval'], 'interval_hours' => 6])])));
+        $store->setClient('17', 'cust1', SubscriptionSettings::clientPayload(SettingsFakes::json(['rev' => 1, 'client' => SettingsFakes::client(['age_days' => 400, 'backup_last' => 5])])));
+        $this->fakes->global = ['client_min_age_days' => '500'];
+        $got = $this->fakes->store()->subscription('17');
+
+        self::assertTrue($got['exists']);
+        self::assertSame(['value' => 6, 'source' => 'admin', 'ignored' => null], $got['effective']['interval_hours']);
+        self::assertSame(365, $got['effective']['age_days']['value'], 'a stored age below a newer minimum is not in force');
+        self::assertStringContainsString('below the 500 days', (string) $got['effective']['age_days']['ignored']);
+        self::assertSame(['daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 5], $got['effective']['retention']['value']);
+    }
+
     public function testAnAdministratorWriteRaisesTheRevAndIsAudited(): void
     {
         $store = $this->fakes->store();

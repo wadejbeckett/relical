@@ -20,12 +20,14 @@ declare(strict_types=1);
 use Noiz\Relical\Command;
 use Noiz\Relical\ConfigFiles;
 use Noiz\Relical\Coverage;
+use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\Inventory;
 use Noiz\Relical\Paths;
 use Noiz\Relical\PleskSource;
 use Noiz\Relical\RootFile;
 use Noiz\Relical\ScriptIO;
 use Noiz\Relical\Settings;
+use Noiz\Relical\SettingsFiles;
 
 // Plesk runs every plib/scripts/* file (install hooks, `plesk bin extension
 // --exec`, scheduled tasks) with its SDK prepended (`php
@@ -76,6 +78,17 @@ try {
     [$webspaces, $nextKnown] = Inventory::trackRenames($known, $webspaces);
 
     $inventory = Inventory::build($webspaces, $scope);
+
+    // Each subscription's own settings (design 4.6), resolved by the same
+    // class the screens and subscription-settings.php use.
+    $settingsFiles = ['files' => [], 'unreadable' => []];
+    $settingsError = null;
+    try {
+        $settingsFiles = SettingsFiles::subscriptions(Paths::SUBSCRIPTION_SETTINGS_DIR);
+    } catch (Throwable $e) {
+        $settingsError = $e->getMessage();
+    }
+    $inventory = Inventory::withSettings($inventory, $settingsFiles['files'], $settingsFiles['unreadable'], $settingsError, EffectiveSettings::fromSettings(Settings::fromPlesk()));
     $inventory['skipped'] = array_merge($inventory['skipped'], $source->notes());
 
     // Plesk's MySQL admin password can change (a repair, --set-mysql-password);

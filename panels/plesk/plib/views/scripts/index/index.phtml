@@ -48,6 +48,20 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <p class="relical-muted">Start with a few subscriptions or an upload limit; the first run copies everything.</p>
 <?php echo $this->form; ?>
 
+<h3 class="relical-section">Email archiving</h3>
+<p>
+    Email archiving keeps a copy of every message in every mailbox of an
+    archived domain, including messages deleted later. A domain is archived
+    when its subscription's plan includes the Relical email archiving item,
+    or when an administrator or a billing system switches it on.
+</p>
+<?php $d = $this->archiveDefaults; ?>
+<p class="relical-muted">
+    A subscription without settings of its own archives mail every <?php echo $e($d['interval_hours']['value']); ?> hours
+    and <?php if ($d['mode']['value'] === 'copy-delete'): ?>removes mail older than <?php echo $e($d['age_days']['value']); ?> days from the mailboxes once it is archived<?php if ($d['keep_flagged']['value']): ?>, except flagged messages<?php endif; ?><?php else: ?>leaves the mail in the mailboxes<?php endif; ?>.
+</p>
+<?php echo $this->archiveForm; ?>
+
 <h3 class="relical-section">Storage Box access</h3>
 <?php if ($this->publicKey['key'] !== ''): ?>
 <p>Add this public key to the Storage Box's <code>authorized_keys</code> (for the user above):</p>

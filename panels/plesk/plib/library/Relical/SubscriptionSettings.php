@@ -181,13 +181,16 @@ final class SubscriptionSettings
      * checked: a stored value that a later limit no longer allows stays
      * (the resolution ignores it, design 4.6) and does not block the rest.
      *
+     * What the client may choose is EffectiveSettings::clientMay(), the
+     * rule the resolution itself uses.
+     *
      * @param array<string, mixed>                                                                                $doc
      * @param array<string, mixed>                                                                                $client  from clientPayload()
      * @param array{client_may: list<string>, client_intervals: list<int>, client_min_age_days: int, backup_last_max: int} $limits
      * @return array<string, mixed>
      * @throws InvalidArgumentException naming the first choice that is refused
      */
-    public static function withClient(array $doc, array $client, array $limits, string $name, string $actor, string $now): array
+    public static function withClient(array $doc, array $client, EffectiveSettings $effective, array $limits, string $name, string $actor, string $now): array
     {
         $old = $doc['client'];
         $new = $client;
@@ -196,19 +199,19 @@ final class SubscriptionSettings
             : null;
 
         $locks = $doc['admin']['locks'];
-        $may = static fn (string $what, string $lock): bool => in_array($what, $limits['client_may'], true) && !in_array($lock, $locks, true);
+        $may = static fn (string $what): bool => $effective->clientMay($what, $locks);
         $changed = static fn (string ...$keys): bool => array_filter($keys, static fn (string $k): bool => $old[$k] !== $new[$k]) !== [];
 
-        if ($changed('mode', 'single_copy_ack') && !$may('mode', 'mode')) {
+        if ($changed('mode', 'single_copy_ack') && !$may('mode')) {
             throw new InvalidArgumentException('whether mail is removed from the mailboxes is set by your provider');
         }
-        if ($changed('age_days') && !$may('mode', 'age')) {
+        if ($changed('age_days') && !$may('age')) {
             throw new InvalidArgumentException('the age from which mail is removed is set by your provider');
         }
-        if ($changed('interval_hours') && (!$may('interval', 'interval') || $limits['client_intervals'] === [])) {
+        if ($changed('interval_hours') && (!$may('interval') || $limits['client_intervals'] === [])) {
             throw new InvalidArgumentException('how often mail is archived is set by your provider');
         }
-        if ($changed('backup_last') && !$may('copies', 'copies')) {
+        if ($changed('backup_last') && !$may('copies')) {
             throw new InvalidArgumentException('the number of backup copies is set by your provider');
         }
         if ($changed('interval_hours') && $new['interval_hours'] !== null && !in_array($new['interval_hours'], $limits['client_intervals'], true)) {

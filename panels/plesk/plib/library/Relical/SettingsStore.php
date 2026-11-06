@@ -103,12 +103,17 @@ final class SettingsStore
 
     // ----- reads -----
 
-    /** @return array{exists: bool, settings: array<string, mixed>} */
+    /**
+     * The subscription's file and what is in force from it
+     * (EffectiveSettings::subscription()).
+     *
+     * @return array{exists: bool, settings: array<string, mixed>, effective: array<string, mixed>}
+     */
     public function subscription(string $id): array
     {
-        $doc = $this->readSubscription($id);
+        $doc = $this->readSubscription($id) ?? SubscriptionSettings::blank($id);
 
-        return ['exists' => $doc !== null, 'settings' => $doc ?? SubscriptionSettings::blank($id)];
+        return ['exists' => $doc['rev'] > 0, 'settings' => $doc, 'effective' => $this->effective()->subscription($doc)];
     }
 
     /** @return array{exists: bool, record: array<string, mixed>} */
@@ -165,7 +170,7 @@ final class SettingsStore
                 $doc = $this->readSubscription($id) ?? SubscriptionSettings::blank($id);
                 $line['before'] = ['rev' => $doc['rev'], 'client' => $doc['client']];
                 self::sameRev($doc['rev'], $payload['rev']);
-                $new = SubscriptionSettings::withClient($doc, $payload['client'], $this->global->clientLimits(), $live['name'], $actor, ($this->now)());
+                $new = SubscriptionSettings::withClient($doc, $payload['client'], $this->effective(), $this->global->clientLimits(), $live['name'], $actor, ($this->now)());
                 $this->writeFile($this->subscriptionPath($id), SubscriptionSettings::encode($new));
                 $line['after'] = ['rev' => $new['rev'], 'client' => $new['client']];
 
@@ -219,7 +224,7 @@ final class SettingsStore
                     if (!DomainSettings::applies($record, $live['account_id'])) {
                         throw new InvalidArgumentException('the archiving switches of this domain were set under another account; ask your provider');
                     }
-                    $allowed = in_array('domain_off', $this->global->clientLimits()['client_may'], true) && !in_array('domain_off', $locks, true);
+                    $allowed = $this->effective()->clientMay('domain_off', $locks);
                     if ($record['client'] !== $payload['client'] && !$allowed) {
                         throw new InvalidArgumentException('switching archiving off for a domain is set by your provider');
                     }
@@ -268,6 +273,12 @@ final class SettingsStore
     }
 
     // ----- internals -----
+
+    /** The resolution of design 4.6 with the global settings as they are now. */
+    private function effective(): EffectiveSettings
+    {
+        return EffectiveSettings::fromSettings($this->global);
+    }
 
     /**
      * @param array{rev: int}&array<string, mixed>                                                    $payload
