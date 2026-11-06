@@ -45,6 +45,11 @@ type Result struct {
 	Messages     int    `json:"messages"`
 }
 
+// MailboxLockWait is how long a mail restore waits for the target
+// mailbox's lock (job.LockMailbox) before it refuses as busy; a variable
+// so that tests can shorten it.
+var MailboxLockWait = 2 * time.Minute
+
 var snapshotRE = regexp.MustCompile(`^(latest|[0-9a-f]{8,64})$`)
 
 func pick(snaps []restic.Snapshot, want string) (restic.Snapshot, error) {
@@ -153,6 +158,20 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 	// name without its "INBOX." prefix.
 	target := env.Cfg.MailFolderPrefix + fmt.Sprintf("Restored %s %s", snap.Time.UTC().Format("2006-01-02"), snap.Short())
 	res.RestoredTo = target
+
+	// The target mailbox's lock, from before the check that the target is
+	// new until the import is checked (and, on failure, removed): two
+	// restores into one mailbox would otherwise both find the target new
+	// and import into one folder, and the failing one would remove the
+	// other's mail; the removal of archived mail stays out meanwhile.
+	unlock, err := job.LockMailbox(ctx, env.Cfg.StateDir, box.Login, MailboxLockWait)
+	if err != nil {
+		if errors.Is(err, job.ErrMailboxBusy) {
+			return res, fmt.Errorf("%w; nothing was restored, try again in a few minutes", err)
+		}
+		return res, err
+	}
+	defer unlock()
 
 	dv := mail(env)
 	// Fail closed: an unread line could name the target folder, so any

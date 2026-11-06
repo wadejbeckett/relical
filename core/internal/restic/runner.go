@@ -70,9 +70,16 @@ type Runner struct {
 	LimitUploadKiB int
 	LowPriority    bool
 	SftpArgs       string // passed as -o sftp.args=... when set
+	// Options are further restic -o key=value options (a destination
+	// type's, such as s3.region), each passed CSV-quoted as sftp.args is.
+	Options []string
 	// TmpDir is restic's TMPDIR (check without --with-cache builds a
 	// temporary cache there), when set.
 	TmpDir string
+
+	// retryLocks replaces retriesLock when set: ArchiveRepo's waits
+	// differ from the backup runner's.
+	retryLocks map[string]string
 }
 
 type BackupSummary struct {
@@ -85,6 +92,9 @@ type BackupSummary struct {
 	TotalBytesProcessed uint64  `json:"total_bytes_processed"`
 	TotalDuration       float64 `json:"total_duration"`
 	SnapshotID          string  `json:"snapshot_id"`
+	// DryRun is set on the summary of backup --dry-run, which names a
+	// snapshot id that restic never saved.
+	DryRun bool `json:"dry_run"`
 }
 
 type Snapshot struct {
@@ -202,15 +212,20 @@ func (r Runner) command(ctx context.Context, args ...string) *exec.Cmd {
 		sftp = sshArgs(sftp)
 	}
 	if sftp != "" {
-		// restic parses each -o value as CSV: quoted, a comma in the
-		// value (such as -o Ciphers=a,b) is kept instead of cutting it off.
-		full = append(full, "-o", `"sftp.args=`+strings.ReplaceAll(sftp, `"`, `""`)+`"`)
+		full = append(full, "-o", csvQuote("sftp.args="+sftp))
+	}
+	for _, o := range r.Options {
+		full = append(full, "-o", csvQuote(o))
 	}
 	if r.LimitUploadKiB > 0 {
 		full = append(full, "--limit-upload", strconv.Itoa(r.LimitUploadKiB))
 	}
-	if len(args) > 0 && retriesLock[args[0]] != "" {
-		full = append(full, "--retry-lock", retriesLock[args[0]])
+	locks := retriesLock
+	if r.retryLocks != nil {
+		locks = r.retryLocks
+	}
+	if len(args) > 0 && locks[args[0]] != "" {
+		full = append(full, "--retry-lock", locks[args[0]])
 	}
 	full = append(full, args...)
 	name := r.Bin
@@ -221,19 +236,35 @@ func (r Runner) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, full...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 60 * time.Second
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"RESTIC_REPOSITORY=" + r.Repository,
-		"RESTIC_PASSWORD_FILE=" + r.PasswordFile,
-		"RESTIC_CACHE_DIR=" + r.CacheDir,
-	}
-	if r.TmpDir != "" {
-		cmd.Env = append(cmd.Env, "TMPDIR="+r.TmpDir)
-	}
+	// r.Env first: exec keeps the last value of a variable, so the ones
+	// set here always win over an Env entry of the same name.
+	cmd.Env = []string{}
 	for k, v := range r.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
+	cmd.Env = append(cmd.Env,
+		"PATH="+os.Getenv("PATH"),
+		"RESTIC_REPOSITORY="+r.Repository,
+		"RESTIC_PASSWORD_FILE="+r.PasswordFile,
+		"RESTIC_CACHE_DIR="+r.CacheDir,
+	)
+	if r.TmpDir != "" {
+		cmd.Env = append(cmd.Env, "TMPDIR="+r.TmpDir)
+	}
 	return cmd
+}
+
+// csvQuote quotes an -o value as restic reads it (CSV), so a comma in it
+// (such as -o Ciphers=a,b) is kept instead of cutting it off.
+func csvQuote(v string) string {
+	return `"` + strings.ReplaceAll(v, `"`, `""`) + `"`
+}
+
+// GlobEscape escapes s for a restic --include or --exclude pattern, so that
+// a literal \, *, ? or [ in a path matches itself.
+func GlobEscape(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+	return r.Replace(s)
 }
 
 func (r Runner) run(ctx context.Context, args ...string) ([]byte, error) {
