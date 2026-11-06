@@ -1,0 +1,35 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+declare(strict_types=1);
+
+namespace WHMCS\Module\Server\Relical\Whmcs;
+
+/**
+ * One row of mod_relical_recoveries: a recovery fee raised for a held
+ * archive (plan D4). It opens the held-archive guard (plan D2.2) once it is
+ * paid, for the client it was raised for and, when it names one, for that
+ * Pending addon only; it is used by the addon whose create resumes the
+ * archive. Times are 'Y-m-d H:i:s' in the WHMCS installation's time zone.
+ */
+final class RecoveryRow
+{
+    public function __construct(
+        public readonly int $id,
+        public readonly string $archiveId,
+        public readonly string $domainGuid,
+        public readonly string $domainName,
+        public readonly int $clientId,
+        public readonly ?int $pendingAddonId,
+        public readonly ?int $billableId,
+        public readonly ?int $invoiceId,
+        public readonly int $amountCents,
+        public readonly string $currencyCode,
+        public readonly string $raisedBy,
+        public readonly string $raisedAt,
+        public readonly ?string $paidAt,
+        public readonly ?string $usedAt,
+    ) {
+    }
+}

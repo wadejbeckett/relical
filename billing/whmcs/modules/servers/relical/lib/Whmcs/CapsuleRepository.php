@@ -348,6 +348,56 @@ final class CapsuleRepository implements Repository
         });
     }
 
+    public function liveBindings(): array
+    {
+        $out = [];
+        $rows = $this->db->table('mod_relical_bindings')->whereIn('state', BindingRow::LIVE_STATES)->orderBy('addon_id')->get();
+        foreach ($rows as $row) {
+            $out[] = self::bindingRow((array) $row);
+        }
+        return $out;
+    }
+
+    // ---- recovery fees ----
+
+    public function recoveriesForArchive(string $archiveId): array
+    {
+        $out = [];
+        foreach ($this->db->table('mod_relical_recoveries')->where('archive_id', $archiveId)->orderBy('id')->get() as $row) {
+            $r = (array) $row;
+            $out[] = new RecoveryRow(
+                id: self::int($r['id']),
+                archiveId: self::str($r['archive_id']),
+                domainGuid: self::str($r['domain_guid']),
+                domainName: self::str($r['domain_name']),
+                clientId: self::int($r['client_id']),
+                pendingAddonId: $r['pending_addon_id'] === null ? null : self::int($r['pending_addon_id']),
+                billableId: $r['billable_id'] === null ? null : self::int($r['billable_id']),
+                invoiceId: $r['invoice_id'] === null ? null : self::int($r['invoice_id']),
+                amountCents: self::int($r['amount_cents']),
+                currencyCode: self::str($r['currency_code']),
+                raisedBy: self::str($r['raised_by']),
+                raisedAt: self::str($r['raised_at']),
+                paidAt: self::date($r['paid_at']),
+                usedAt: self::date($r['used_at']),
+            );
+        }
+        return $out;
+    }
+
+    public function useRecovery(int $recoveryId, int $addonId, string $at, ?int $abandoned = null): bool
+    {
+        $changed = $this->db->table('mod_relical_recoveries')
+            ->where('id', $recoveryId)
+            ->whereNotNull('paid_at')
+            ->whereNull('used_at')
+            ->where(static function ($query) use ($addonId, $abandoned): void {
+                $query->whereNull('pending_addon_id')->orWhereIn('pending_addon_id', $abandoned === null ? [$addonId] : [$addonId, $abandoned]);
+            })
+            ->update(['used_at' => $at, 'pending_addon_id' => $addonId]);
+        return $changed === 1;
+    }
+
     /**
      * Updates the addon's binding row, or inserts it when there is none.
      * The check reads this transaction's snapshot (MariaDB's REPEATABLE

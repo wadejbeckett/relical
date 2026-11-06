@@ -83,3 +83,31 @@ add_hook('AdminAreaPage', 1, static function (array $vars): array {
 
     return [];
 });
+
+/*
+ * PreCronJob ("Runs before the daily automation cron execution"): reads
+ * every Relical server's usage once and keeps one reading per addon per
+ * local day (Billing\UsageReader, plan D3.1), before WHMCS generates the
+ * day's invoices, so invoice creation never calls Plesk. A server that
+ * cannot be reached costs one connect timeout (its circuit breaker), and
+ * its addons carry their last figures.
+ * https://developers.whmcs.com/hooks-reference/cron/
+ */
+add_hook('PreCronJob', 10, static function (array $vars): void {
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('PreCronJob', static function (): void {
+        \WHMCS\Module\Server\Relical\Billing\UsageReader::fromWhmcs()->readAll();
+    });
+});
+
+/*
+ * PreInvoicingGenerateInvoiceItems ("Executes prior to invoice generation
+ * to allow for manipulation of stored data prior to aggregation of due
+ * items"): reads again the servers whose addons have no measured figure
+ * for today, or one read more than six hours ago (plan D3.1).
+ * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
+ */
+add_hook('PreInvoicingGenerateInvoiceItems', 10, static function (array $vars): void {
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('PreInvoicingGenerateInvoiceItems', static function (): void {
+        \WHMCS\Module\Server\Relical\Billing\UsageReader::fromWhmcs()->refresh();
+    });
+});
