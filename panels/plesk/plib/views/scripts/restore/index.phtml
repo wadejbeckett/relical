@@ -13,7 +13,7 @@ $points = $this->points;
 </p>
 
 <?php if (($this->withoutHosting ?? []) !== []): ?>
-<p class="relical-note">This subscription has no web hosting, so website files and databases cannot be restored into it. Mail can still be restored.</p>
+<p class="relical-note">This subscription has no web hosting, so website files and databases cannot be restored into it. Mail can still be restored. Backups of its website files and databases are kept, and can be restored once web hosting is switched back on.</p>
 <?php endif; ?>
 
 <?php if ($this->running): ?>

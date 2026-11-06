@@ -500,7 +500,11 @@ asPanel "restore-result.php $ID" | grep -q 'nowhere to restore to' || fail "the 
 ID=$(newId)
 if asPanel "restore-run.php $ID --admin restore --subscription example.test --unit db --database example_wp --snapshot $DB3" >/dev/null 2>&1; then fail "a database restore without web hosting ran"; fi
 asPanel "restore-result.php $ID" | grep -q 'nowhere to restore to' || fail "the refused database restore does not say why: $(asPanel "restore-result.php $ID")"
-ok "mail $MAIL3 and database $DB3 backed up, no files; INBOX restored into INBOX.Restored <date> $MAIL3.INBOX; files and database restores are refused (nowhere to restore to)"
+px "/usr/local/lib/relical/relical -config /etc/relical/config.json ls --subscription example.test --snapshot $FILES2" > "$WORK/ls-nohost.json" \
+    || fail "the earlier files snapshot cannot be listed without web hosting: $(cat "$WORK/ls-nohost.json")"
+grep -q '"path": "/var/www/vhosts/example.test"' "$WORK/ls-nohost.json" && grep -q '"name": "httpdocs"' "$WORK/ls-nohost.json" \
+    || fail "the earlier files snapshot is not listed from its own path: $(cat "$WORK/ls-nohost.json")"
+ok "mail $MAIL3 and database $DB3 backed up, no files; the earlier files snapshot $FILES2 is still listed; INBOX restored into INBOX.Restored <date> $MAIL3.INBOX; files and database restores are refused (nowhere to restore to)"
 
 login admin admin
 login cust1 cust
