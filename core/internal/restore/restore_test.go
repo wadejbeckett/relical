@@ -895,3 +895,75 @@ func TestStagedFolderNames(t *testing.T) {
 		}
 	}
 }
+
+// Two staged directories that Dovecot gives one folder name (a raw UTF-8
+// ".Träger" beside its modified UTF-7 form on a store that is not UTF-8,
+// or a ".INBOX" beside the Maildir's own INBOX) cannot both arrive under
+// that name, and one count would hide the other's loss. The restore is
+// refused before the import, naming the folder and both directories.
+func TestRestoreRefusesTwoFoldersWithOneName(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		tree map[string][]string
+		want string
+	}{
+		{"utf7 and utf8", map[string][]string{"": messages(1), ".Träger": messages(2), ".Tr&AOQ-ger": messages(3)},
+			`snapshot fedcba98 of alice@example.test holds two folders that Dovecot names "Träger" (directories ".Tr&AOQ-ger" and ".Träger"); nothing was restored`},
+		{"inbox", map[string][]string{"": messages(1), ".INBOX": messages(2)},
+			`snapshot fedcba98 of alice@example.test holds two folders that Dovecot names "INBOX" (directories "" and ".INBOX"); nothing was restored`},
+		{"inbox case", map[string][]string{"": messages(1), ".inbox": messages(2)},
+			`snapshot fedcba98 of alice@example.test holds two folders that Dovecot names "INBOX" (directories "" and ".inbox"); nothing was restored`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, env, log := setup(t)
+			env["FAKE_RESTORE_TREE"] = maildirTree(t, c.tree)
+			_, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("err = %v\nwant %s", err, c.want)
+			}
+			if strings.Contains(log(), "import ") {
+				t.Errorf("doveadm import ran:\n%s", log())
+			}
+			if n := stagingEntries(e); len(n) != 0 {
+				t.Errorf("staging left behind: %v", n)
+			}
+		})
+	}
+}
+
+// A single-folder restore is refused only when the chosen folder is the
+// one with two directories; another folder of that mailbox still restores.
+func TestRestoreOneFolderBesideTwoWithOneName(t *testing.T) {
+	e, env, log := setup(t)
+	e.Cfg.MailFolderPrefix = "INBOX."
+	tree := maildirTree(t, map[string][]string{"": messages(1), ".Sent": messages(2), ".Träger": messages(2), ".Tr&AOQ-ger": messages(3)})
+	env["FAKE_RESTORE_TREE"] = tree
+	_, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest", Folder: "INBOX.Träger"})
+	if err == nil || !strings.Contains(err.Error(), `holds two folders that Dovecot names "Träger"`) {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(log(), "import ") {
+		t.Errorf("doveadm import ran:\n%s", log())
+	}
+	res, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest", Folder: "INBOX.Sent"})
+	if err != nil || res.Messages != 2 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
+// Modified UTF-7 never encodes a printable ASCII character (RFC 3501
+// 5.1.3) and never puts two base64 runs side by side. Dovecot 2.3.19
+// does not decode such a name (doveadm import of a stage holding ".&AGE-"
+// and ".&ANw-&APw-" says "Mailbox doesn't exist" for each and exits 68).
+func TestDecodeMUTF7RefusesEncodedASCII(t *testing.T) {
+	for _, bad := range []string{"&AGE-", "&AEEAQg-", "x&ACA-y", "&AOQAYQ-", "&ANw-&APw-"} {
+		if got, ok := decodeMUTF7(bad); ok {
+			t.Errorf("decodeMUTF7(%q) = %q, accepted", bad, got)
+		}
+	}
+	for in, want := range map[string]string{"&ANwA,A-": "Üü", "&AOQA5A-": "ää", "&AB8-": "\x1f", "&ANw-&-": "Ü&", "&-&ANw-": "&Ü"} {
+		if got, ok := decodeMUTF7(in); !ok || got != want {
+			t.Errorf("decodeMUTF7(%q) = %q, %v, want %q", in, got, ok, want)
+		}
+	}
+}
