@@ -77,4 +77,22 @@ final class BindingRow
     {
         return self::isLive($this->state);
     }
+
+    /**
+     * A copy with the named properties changed and every rule of the
+     * constructor checked again.
+     *
+     * @param array<string, int|string|null> $changes property name => value
+     */
+    public function with(array $changes): self
+    {
+        $values = get_object_vars($this);
+        foreach ($changes as $name => $value) {
+            if (!array_key_exists($name, $values)) {
+                throw new \InvalidArgumentException("a binding has no $name");
+            }
+            $values[$name] = $value;
+        }
+        return new self(...$values);
+    }
 }

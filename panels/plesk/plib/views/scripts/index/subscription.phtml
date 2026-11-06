@@ -109,11 +109,15 @@ $job = fn (array $query): string => $this->jobUrl . '?' . http_build_query(['id'
 </table>
 <?php endif; ?>
 <?php endif; ?>
-<?php if ($row['actions'] !== []): ?>
+<?php $restore = ($this->archiveRestoreUrl ?? '') !== '' && $row['state'] === 'active' && ($row['archive']['state'] ?? '') === 'active'; ?>
+<?php if ($row['actions'] !== [] || $restore): ?>
 <p>
     <?php foreach ($row['actions'] as $kind => $label): ?>
     <a class="relical-button" href="<?php echo $e($job(['domain' => $row['name'], 'kind' => $kind])); ?>"><?php echo $e($label); ?></a>
     <?php endforeach; ?>
+    <?php if ($restore): ?>
+    <a class="relical-button" href="<?php echo $e($this->archiveRestoreUrl . '&' . http_build_query(['domain' => $row['name']], '', '&', PHP_QUERY_RFC3986)); ?>">Restore archived mail</a>
+    <?php endif; ?>
 </p>
 <?php endif; ?>
 <?php endforeach; ?>

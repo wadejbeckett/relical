@@ -382,6 +382,10 @@ class IndexController extends pm_Controller_Action
         $this->view->form = $settingsForm;
         $this->view->jobUrl = pm_Context::getActionUrl('index', 'job');
         $this->view->graceUrl = pm_Context::getActionUrl('index', 'grace') . '?id=' . rawurlencode($id);
+        // The customer's restore form (ArchiveController), which shows an
+        // administrator every archived mailbox, deleted ones included, and
+        // "ignore the quota".
+        $this->view->archiveRestoreUrl = pm_Context::getActionUrl('archive', 'restore') . '?dom_id=' . rawurlencode($id);
         $this->view->backUrl = pm_Context::getBaseUrl();
     }
 

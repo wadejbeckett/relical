@@ -534,6 +534,13 @@ final class FakeRelicalPlesk implements HttpTransportInterface
         $this->records[$guid] = $record;
     }
 
+    /** Switches the domain's mail service on or off in Plesk. */
+    public function setMail(string $guid, bool $mail): void
+    {
+        $this->domain($guid);
+        $this->domains[$guid]['mail'] = $mail;
+    }
+
     public function setMode(string $guid, string $mode): void
     {
         $this->domain($guid);

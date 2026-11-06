@@ -48,10 +48,16 @@ final class AdminSubscriptionPanel
         $this->rpc = $rpc;
     }
 
-    public static function fromPlesk(): self
+    /**
+     * @param bool $planItems whether to read the plan items (false for the
+     *        root scripts, which only ask about suspension: the SDK's
+     *        getPlanItems() logs other extensions' errors from the command
+     *        line, delta P1; plan_item then reads false)
+     */
+    public static function fromPlesk(bool $planItems = true): self
     {
         return new self(
-            static function (string $id): ?array {
+            static function (string $id) use ($planItems): ?array {
                 $domain = \pm_Domain::getByDomainId((int) $id);
                 $webspace = (int) $domain->getProperty('webspace_id');
                 if ($webspace > 0 && $webspace !== (int) $id) {
@@ -64,7 +70,7 @@ final class AdminSubscriptionPanel
                     'name' => (string) $domain->getName(),
                     'account_id' => (string) $client->getId(),
                     'account_login' => (string) $client->getLogin(),
-                    'plan_items' => array_values(array_map('strval', (array) $domain->getPlanItems())),
+                    'plan_items' => $planItems ? array_values(array_map('strval', (array) $domain->getPlanItems())) : [],
                 ];
             },
             static fn (string $request) => \pm_ApiRpc::getService()->call($request)

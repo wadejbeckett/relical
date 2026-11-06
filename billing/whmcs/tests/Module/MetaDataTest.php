@@ -47,18 +47,24 @@ final class MetaDataTest extends ModuleTestCase
         ], Settings::KEYS);
     }
 
-    public function testHooksFileRegistersTheSchemaRepairAndTheTermsFreeze(): void
+    public function testHooksFileRegistersTheSchemaRepairTheTermsFreezeAndTheUsageReads(): void
     {
         $this->loadHooks();
 
-        self::assertSame(['DailyCronJob', 'AdminAreaPage'], array_keys(HookRegistry::all()));
+        self::assertSame(
+            ['DailyCronJob', 'AdminAreaPage', 'PreCronJob', 'PreInvoicingGenerateInvoiceItems'],
+            array_keys(HookRegistry::all())
+        );
         self::assertCount(1, HookRegistry::for('DailyCronJob'));
         self::assertCount(1, HookRegistry::for('AdminAreaPage'));
+        self::assertCount(1, HookRegistry::for('PreCronJob'));
+        self::assertCount(1, HookRegistry::for('PreInvoicingGenerateInvoiceItems'));
     }
 
-    public function testTransportSeamIsOffByDefault(): void
+    public function testTheSeamsAreOffByDefault(): void
     {
         self::assertNull(Factory::$transportFactory);
+        self::assertNull(Factory::$clock);
     }
 
     /**
@@ -111,7 +117,7 @@ final class MetaDataTest extends ModuleTestCase
 
         self::assertSame(0, $exit, $out);
         self::assertSame(
-            "HOOK DailyCronJob\nHOOK AdminAreaPage\n"
+            "HOOK DailyCronJob\nHOOK AdminAreaPage\nHOOK PreCronJob\nHOOK PreInvoicingGenerateInvoiceItems\n"
             . '[{"DisplayName":"Relical for WHMCS","APIVersion":"1.1","RequiresServer":true},[],"0.1.0",false]',
             $out
         );
@@ -142,8 +148,8 @@ final class MetaDataTest extends ModuleTestCase
     /**
      * WHMCS includes an active addon's hooks.php on its own: loaded alone, in
      * a fresh process with nothing from composer, it registers the daily
-     * schema repair and the terms freeze and makes the shared library, HookGuard and
-     * Schema among it, loadable.
+     * schema repair, the terms freeze and the two usage reads, and makes the
+     * shared library, HookGuard and Schema among it, loadable.
      */
     public function testHooksFileLoadsByItself(): void
     {
@@ -160,7 +166,7 @@ final class MetaDataTest extends ModuleTestCase
         [$exit, $out] = self::php($code);
 
         self::assertSame(0, $exit, $out);
-        self::assertSame("HOOK DailyCronJob\nHOOK AdminAreaPage\n[false,true,true,false]", $out);
+        self::assertSame("HOOK DailyCronJob\nHOOK AdminAreaPage\nHOOK PreCronJob\nHOOK PreInvoicingGenerateInvoiceItems\n[false,true,true,false]", $out);
     }
 
     /**

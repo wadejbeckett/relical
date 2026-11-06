@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace Noiz\Relical;
 
 /**
- * The record of one customer restore, as restore-run.php writes it and the
- * status page reads it. Pure.
+ * The record of one customer restore (of mail, files or a database from
+ * a backup, or of mail from the email archive: unit `archive`), as
+ * restore-run.php writes it and the status page reads it. Pure.
  *
  *     {id, subscription, unit, request: {...}, state: running|done|failed,
  *      started, finished, result: {...core JSON...}|null, error}
@@ -30,6 +31,33 @@ final class RestoreRecord
     public const DAILY_WINDOW = 86400;
     public const TOO_MANY_RESTORES = 'This subscription has had 3 website or database restores in the last 24 hours. Try again later, or ask your hosting provider.';
     public const READ_SERVER_BUSY = 'The server is busy reading backups for other customers. Try again in a moment.';
+
+    /** The unit of a restore of archived mail (restore-run.php's `archive-restore`). */
+    public const ARCHIVE_UNIT = 'archive';
+    /** Restores from the email archive a customer may start per subscription in DAILY_WINDOW seconds, apart from files and databases (design 8.3). */
+    public const MAX_ARCHIVE_RESTORES_PER_DAY = 3;
+    public const TOO_MANY_ARCHIVE_RESTORES = 'This subscription has had 3 restores from the email archive in the last 24 hours. Try again later, or ask your hosting provider.';
+
+    /** What a customer reads for the core's refusals of an archive restore (its own words are never shown). */
+    public const ARCHIVE_NOT_AVAILABLE = 'The email archive is not available at the moment. Nothing was restored.';
+    public const ARCHIVE_QUOTA = 'The messages would not fit into the mailbox\'s quota. Nothing was restored. Choose fewer messages (one folder, or received dates), or restore into another mailbox.';
+    public const ARCHIVE_MAILBOX_BUSY = 'The mailbox is busy with another restore or with archiving. Nothing was restored. Try again in a few minutes.';
+    public const ARCHIVE_NOTHING_SELECTED = 'There are no archived messages for this choice. Nothing was restored. Choose another folder or other dates.';
+    public const ARCHIVE_FAILED = 'The restore could not be completed. Contact your hosting provider and quote the reference on this page.';
+    public const ARCHIVE_PARTIAL = 'Not every message could be restored: %d %s in the new folder %s of %s, %d could not be restored. Contact your hosting provider and quote the reference on this page.';
+
+    /**
+     * The core's refusals of an archive restore before anything is read or
+     * imported (design 5.5 step 1 and 3), and what a customer reads for
+     * each: an archive that is not active (frozen), the target's quota, a
+     * busy target mailbox, an empty selection.
+     */
+    private const ARCHIVE_REFUSALS = [
+        '/\b(?:is frozen|not active)\b/' => self::ARCHIVE_NOT_AVAILABLE,
+        '/would exceed the mailbox\'s quota/' => self::ARCHIVE_QUOTA,
+        '/\bis busy\b/' => self::ARCHIVE_MAILBOX_BUSY,
+        '/\b(?:selection is empty|nothing to restore)\b/' => self::ARCHIVE_NOTHING_SELECTED,
+    ];
 
     /** A customer may not start a files or database restore while this many `restored-*` copies are in the home directory. */
     public const MAX_RESTORED_FOLDERS = 5;
@@ -81,12 +109,28 @@ final class RestoreRecord
     ];
 
     /**
-     * @param list<string> $cliArgs a customer restore (Command::customerRestore)
+     * @param list<string> $cliArgs a customer restore (Command::customerRestore) or a restore of archived mail (Command::archiveRestoreRun)
      * @return array<string, mixed>
      */
     public static function running(string $id, array $cliArgs, int $now, bool $admin = false): array
     {
         Command::restoreId($id);
+        if (($cliArgs[0] ?? '') === 'archive-restore') {
+            $run = Command::archiveRestoreRun($cliArgs, $admin);
+
+            return [
+                'id' => $id,
+                'subscription' => $run['subscription'],
+                'unit' => self::ARCHIVE_UNIT,
+                'request' => $run['fields'],
+                'state' => 'running',
+                'by_admin' => $admin,
+                'started' => gmdate(DATE_ATOM, $now),
+                'finished' => '',
+                'result' => null,
+                'error' => '',
+            ];
+        }
         Command::customerRestore($cliArgs);
         $request = [];
         for ($i = 1, $n = count($cliArgs); $i + 1 < $n; $i += 2) {
@@ -200,9 +244,55 @@ final class RestoreRecord
         }
         $view['state'] = 'failed';
         $error = is_string($record['error'] ?? null) ? $record['error'] : '';
-        $view['error'] = $admin ? $error : self::customerError($error, $subscription);
+        if ($admin) {
+            $view['error'] = $error;
+        } elseif ($view['unit'] === self::ARCHIVE_UNIT) {
+            $view['error'] = self::customerArchiveError($error, is_array($record['result'] ?? null) ? $record['result'] : null);
+        } else {
+            $view['error'] = self::customerError($error, $subscription);
+        }
 
         return $view;
+    }
+
+    /**
+     * What a customer reads when a restore from the email archive did not
+     * complete: the extension's own refusals as they are; a plain sentence
+     * for each refusal of the core before anything was restored; for a
+     * restore that brought back only part of the messages (the core keeps
+     * what arrived and lists the rest, contract 4.3), where the rest is and
+     * how many are missing; else ARCHIVE_FAILED. The core's own words never
+     * reach a customer: they can name the repository and its checks.
+     *
+     * @param ?array<mixed> $result the core's answer, when it gave one
+     */
+    public static function customerArchiveError(string $error, ?array $result): string
+    {
+        if (in_array($error, [self::BUSY, self::STOPPED, self::SERVER_BUSY, self::TOO_MANY_ARCHIVE_RESTORES], true)) {
+            return $error;
+        }
+        if (is_array($result) && is_string($result['restored_to'] ?? null) && $result['restored_to'] !== '') {
+            $arrived = is_int($result['messages'] ?? null) ? $result['messages'] : 0;
+            $missing = is_array($result['not_restored'] ?? null) ? count($result['not_restored']) : 0;
+            foreach (is_array($result['folders'] ?? null) ? $result['folders'] : [] as $folder) {
+                if (is_array($folder) && is_int($folder['staged'] ?? null) && is_int($folder['imported'] ?? null) && $folder['imported'] < $folder['staged']) {
+                    $missing += $folder['staged'] - $folder['imported'];
+                }
+            }
+            $target = (is_string($result['mailbox'] ?? null) ? $result['mailbox'] : '') . '@' . (is_string($result['domain_target'] ?? null) ? $result['domain_target'] : '');
+
+            return sprintf(self::ARCHIVE_PARTIAL, $arrived, $arrived === 1 ? 'message is' : 'messages are', ArchiveRequest::folderLabel($result['restored_to']), $target, $missing);
+        }
+        if (str_contains($error, self::CORE_LOCKED)) {
+            return self::LOCKED;
+        }
+        foreach (self::ARCHIVE_REFUSALS as $pattern => $sentence) {
+            if (preg_match($pattern, $error) === 1) {
+                return $sentence;
+            }
+        }
+
+        return self::ARCHIVE_FAILED;
     }
 
     /**
@@ -210,7 +300,7 @@ final class RestoreRecord
      * or null when it may. A missing or unreadable answer refuses (fails
      * closed). Administrators are not held to the count of restored copies.
      *
-     * @param ?array<mixed> $state {running, server_busy, restored_folders, recent_restores}
+     * @param ?array<mixed> $state {running, server_busy, restored_folders, recent_restores, recent_archive_restores}
      */
     public static function startRefusal(?array $state, string $unit, bool $admin): ?string
     {
@@ -223,12 +313,16 @@ final class RestoreRecord
         if ($state['server_busy']) {
             return self::SERVER_BUSY;
         }
-        if (!$admin && $unit !== 'mail' && $state['restored_folders'] >= self::MAX_RESTORED_FOLDERS) {
+        $web = in_array($unit, ['files', 'db'], true);
+        if (!$admin && $web && $state['restored_folders'] >= self::MAX_RESTORED_FOLDERS) {
             return sprintf(self::TOO_MANY_FOLDERS, $state['restored_folders']);
         }
-        // restore-run.php enforces this as root; checked here too so the customer is told before a record is made.
-        if (!$admin && $unit !== 'mail' && is_int($state['recent_restores'] ?? null) && $state['recent_restores'] >= self::MAX_RESTORES_PER_DAY) {
+        // restore-run.php enforces both counters as root; checked here too so the customer is told before a record is made.
+        if (!$admin && $web && is_int($state['recent_restores'] ?? null) && $state['recent_restores'] >= self::MAX_RESTORES_PER_DAY) {
             return self::TOO_MANY_RESTORES;
+        }
+        if (!$admin && $unit === self::ARCHIVE_UNIT && (!is_int($state['recent_archive_restores'] ?? null) || $state['recent_archive_restores'] >= self::MAX_ARCHIVE_RESTORES_PER_DAY)) {
+            return is_int($state['recent_archive_restores'] ?? null) ? self::TOO_MANY_ARCHIVE_RESTORES : self::CANNOT_START;
         }
 
         return null;
@@ -290,6 +384,81 @@ final class RestoreRecord
         }
 
         return $count;
+    }
+
+    /**
+     * What restore-run.php refuses as root, under the subscription's
+     * restore lock, before the restore runs: a customer's files or database
+     * restore past MAX_RESTORES_PER_DAY, and a customer's restore from the
+     * email archive past MAX_ARCHIVE_RESTORES_PER_DAY. An administrator is
+     * exempt from both; mail restores have no counter.
+     *
+     * @param iterable<mixed>      $records every restore record (RestoreStore::records())
+     * @param array<string, mixed> $record  the record of the restore about to run (running())
+     * @return ?string the refusal, null when the restore may run
+     */
+    public static function runRefusal(iterable $records, array $record, bool $admin, int $now): ?string
+    {
+        if ($admin) {
+            return null;
+        }
+        $subscription = (string) ($record['subscription'] ?? '');
+        $unit = $record['unit'] ?? null;
+        if (in_array($unit, ['files', 'db'], true)
+            && self::recentCustomerRestores($records, $subscription, $now) >= self::MAX_RESTORES_PER_DAY) {
+            return self::TOO_MANY_RESTORES;
+        }
+        if ($unit === self::ARCHIVE_UNIT
+            && self::recentArchiveRestores($records, $subscription, $now) >= self::MAX_ARCHIVE_RESTORES_PER_DAY) {
+            return self::TOO_MANY_ARCHIVE_RESTORES;
+        }
+
+        return null;
+    }
+
+    /**
+     * How many restores from the email archive customers started for the
+     * subscription in the DAILY_WINDOW seconds before $now: their own
+     * counter, apart from files and databases. Restores started by an
+     * administrator do not count, nor do refusals before anything was
+     * restored: the extension's own (busy, server busy, over the limit) and
+     * the core's, which answer an error without a restore document (no
+     * `restored_to`). A restore that brought back part of the messages
+     * counts, and so does one that ended without an answer of the core
+     * (stopped, timed out), as nobody can tell what it restored.
+     *
+     * @param iterable<mixed> $records
+     */
+    public static function recentArchiveRestores(iterable $records, string $subscription, int $now): int
+    {
+        $count = 0;
+        foreach ($records as $record) {
+            if (!is_array($record) || ($record['subscription'] ?? null) !== $subscription
+                || ($record['unit'] ?? null) !== self::ARCHIVE_UNIT || ($record['by_admin'] ?? false) === true
+                || self::archiveNothingRestored($record)) {
+                continue;
+            }
+            $started = is_string($record['started'] ?? null) ? strtotime($record['started']) : false;
+            if ($started !== false && $started <= $now && $now - $started < self::DAILY_WINDOW) {
+                $count++;
+            }
+        }
+
+        return $count;
+    }
+
+    /** @param array<mixed> $record */
+    private static function archiveNothingRestored(array $record): bool
+    {
+        if (($record['state'] ?? '') !== 'failed') {
+            return false;
+        }
+        if (in_array($record['error'] ?? null, [self::BUSY, self::SERVER_BUSY, self::TOO_MANY_ARCHIVE_RESTORES], true)) {
+            return true;
+        }
+        $result = $record['result'] ?? null;
+
+        return is_array($result) && is_string($result['error'] ?? null) && !array_key_exists('restored_to', $result);
     }
 
     /** Whether a failed restore's error says it was refused before anything was restored. */
@@ -397,7 +566,7 @@ final class RestoreRecord
      */
     public static function location(string $unit, string $restoredTo): string
     {
-        if ($unit === 'mail') {
+        if ($unit === 'mail' || $unit === self::ARCHIVE_UNIT) {
             return str_starts_with($restoredTo, ConfigWriter::MAIL_FOLDER_PREFIX)
                 ? substr($restoredTo, strlen(ConfigWriter::MAIL_FOLDER_PREFIX))
                 : $restoredTo;

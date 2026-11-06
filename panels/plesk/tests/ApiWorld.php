@@ -177,7 +177,7 @@ final class ApiWorld
             $this->dir . '/etc/subscriptions',
             $this->dir . '/etc/domains',
             new PanelAudit($this->dir . '/var/panel/settings-audit.jsonl', static fn (): string => self::NOW),
-            new SettingsPanel($none, $none, static fn (): bool => false, static fn (): bool => false),
+            new SettingsPanel($none, $none, static fn (): bool => false, static fn (): bool => false, $none),
             fn (string $name, ?string $default): ?string => array_key_exists($name, $this->global) ? (string) $this->global[$name] : $default,
             static fn (): string => self::NOW,
             null,

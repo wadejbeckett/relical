@@ -22,7 +22,24 @@ declare(strict_types=1);
  * over. `--admin` (the screens add it for an administrator) is exempt.
  *
  * The arguments are a customer restore only (Command::customerRestore):
- * never `_server`, never the panel configuration.
+ * never `_server`, never the panel configuration. Or a restore of archived
+ * mail from the email archive screens (design 8.3):
+ *
+ *     restore-run.php <id> [--admin] archive-restore --subscription S --domain D --from MBX --into LOGIN [...] --request <id>
+ *
+ * (Command::archiveRestoreRun). Before anything else, and for `--check`
+ * too, it checks as root that D and the target's domain are domains of S
+ * as Plesk lists them now (ArchiveRequest::rootCheck), and refuses the
+ * restore while S is frozen as the extension resolves it now, for
+ * administrators too (ArchiveRequest::frozenCheck, SettingsStore::frozen:
+ * the administrator's freeze, the control interface's, the panel's
+ * suspension; plan 5.9 item 8); the core then runs without
+ * `--subscription`. Customers get at most
+ * RestoreRecord::MAX_ARCHIVE_RESTORES_PER_DAY of these per subscription
+ * in 24 hours, a counter of their own (RestoreRecord::recentArchiveRestores:
+ * refusals before anything was restored do not count); `--admin` is
+ * exempt. The subscription's restore lock and the server's slots apply to
+ * both kinds.
  *
  * `restore-run.php --check <id> ...` only answers {"ok": true} when the
  * same start would be accepted, and does nothing else. The screens ask it
@@ -32,12 +49,15 @@ declare(strict_types=1);
  * that never began.
  */
 
+use Noiz\Relical\ArchiveRequest;
 use Noiz\Relical\Command;
+use Noiz\Relical\PleskDomains;
 use Noiz\Relical\Process;
 use Noiz\Relical\RestoreRecord;
 use Noiz\Relical\RestoreStore;
 use Noiz\Relical\RootArgs;
 use Noiz\Relical\ScriptIO;
+use Noiz\Relical\SettingsStore;
 
 // Plesk SDK and module context: see the note in cli.php.
 if (class_exists('pm_Loader')) {
@@ -60,12 +80,27 @@ try {
 }
 ScriptIO::requireRoot('restore-run.php');
 
-if ($args[0] === Command::CHECK_FLAG) {
+$check = $args[0] === Command::CHECK_FLAG;
+$run = $check ? array_slice($args, 1) : $args;
+$id = $run[0];
+$admin = $run[1] === Command::ADMIN_FLAG;
+$cliArgs = array_slice($run, $admin ? 2 : 1);
+$coreArgs = $cliArgs;
+if ($cliArgs[0] === 'archive-restore') {
+    try {
+        $archive = Command::archiveRestoreRun($cliArgs, $admin);
+        ArchiveRequest::rootCheck($archive, [PleskDomains::class, 'subscriptionOfName']);
+        ArchiveRequest::frozenCheck($archive, [PleskDomains::class, 'subscriptionIdOfName'], [SettingsStore::fromPlesk(), 'frozen']);
+    } catch (InvalidArgumentException $e) {
+        ScriptIO::fail('refused: ' . $e->getMessage(), 2);
+    } catch (RuntimeException $e) {
+        ScriptIO::fail('restore-run: ' . $e->getMessage());
+    }
+    $coreArgs = $archive['cli'];
+}
+if ($check) {
     ScriptIO::ok(['ok' => true]);
 }
-$id = $args[0];
-$admin = $args[1] === Command::ADMIN_FLAG;
-$cliArgs = array_slice($args, $admin ? 2 : 1);
 
 try {
     $store = RestoreStore::fromPlesk();
@@ -81,11 +116,12 @@ try {
         $store->write(RestoreRecord::failed($record, RestoreRecord::BUSY, time()));
         ScriptIO::fail(RestoreRecord::BUSY);
     }
-    if (!$admin && $record['unit'] !== 'mail'
-        && RestoreRecord::recentCustomerRestores($store->records(), $record['subscription'], time()) >= RestoreRecord::MAX_RESTORES_PER_DAY) {
+    // The day's counters (customers only), decided under the restore lock.
+    $refusal = RestoreRecord::runRefusal($store->records(), $record, $admin, time());
+    if ($refusal !== null) {
         RestoreStore::unlock($lock);
-        $store->write(RestoreRecord::failed($record, RestoreRecord::TOO_MANY_RESTORES, time()));
-        ScriptIO::fail(RestoreRecord::TOO_MANY_RESTORES);
+        $store->write(RestoreRecord::failed($record, $refusal, time()));
+        ScriptIO::fail($refusal);
     }
     // At most RestoreStore::SLOTS customer restores run on the server at once.
     $slot = $store->slot();
@@ -97,13 +133,14 @@ try {
     try {
         $store->write($record);
         try {
-            $result = Process::capture(Command::parse($cliArgs)->argv(), RESTORE_TIMEOUT);
+            $result = Process::capture(Command::parse($coreArgs)->argv(), RESTORE_TIMEOUT);
             $record = RestoreRecord::finished($record, $result['code'], $result['stdout'], $result['stderr'], $result['timed_out'], time());
         } catch (Throwable $e) {
             $record = RestoreRecord::failed($record, $e->getMessage(), time());
         }
         $store->write($record);
-        // Mail restores add folders; anything cached about the subscription is stale.
+        // Mail restores add folders; anything cached about the subscription
+        // (its mailboxes, its archives' status) is stale.
         $store->clearCache($record['subscription']);
     } finally {
         RestoreStore::unlock($slot);
