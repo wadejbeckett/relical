@@ -1,0 +1,551 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Noiz\Relical\Tests;
+
+use InvalidArgumentException;
+use Noiz\Relical\ArchiveJob;
+use Noiz\Relical\Command;
+use Noiz\Relical\JobStore;
+use Noiz\Relical\Paths;
+use Noiz\Relical\RestoreStore;
+use Noiz\Relical\RootArgs;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+
+final class ArchiveJobTest extends TestCase
+{
+    private const ID = 'j20261106T091200Z-3fa8c2';
+    private const NOW = 1793956320; // 2026-11-06T09:12:00Z
+    private const ARCHIVE = 'a3f9c2e17b4d5a608';
+    private const ALARM = 'al3f9c2e17b4d5';
+    private const PLAN = 'p7c2e91a0b3d4f5e6';
+
+    private string $dir;
+
+    protected function setUp(): void
+    {
+        $this->dir = sys_get_temp_dir() . '/relical-archive-job-' . bin2hex(random_bytes(4));
+    }
+
+    protected function tearDown(): void
+    {
+        foreach (['jobs', 'restores'] as $sub) {
+            foreach (glob($this->dir . '/' . $sub . '/{,.}*', GLOB_BRACE) ?: [] as $file) {
+                if (is_file($file) || is_link($file)) {
+                    unlink($file);
+                }
+            }
+            if (is_dir($this->dir . '/' . $sub)) {
+                rmdir($this->dir . '/' . $sub);
+            }
+        }
+        if (is_dir($this->dir)) {
+            rmdir($this->dir);
+        }
+    }
+
+    /** @return iterable<string, array{string, list<string>, list<string>}> kind, the caller's flags, the core command line */
+    public static function kinds(): iterable
+    {
+        yield 'archive now' => ['archive', ['--domain', 'example.test'], ['archive', '--domain', 'example.test']];
+        yield 'archive now without removal' => ['archive', ['--no-remove', '--domain', 'example.test'], ['archive', '--domain', 'example.test', '--no-remove']];
+        yield 'removal dry run' => ['removal-dry-run', ['--domain', 'example.test'], ['archive', '--domain', 'example.test', '--dry-run']];
+        yield 'clean-up dry run' => ['cleanup-dry-run', ['--domain', 'example.test', '--before', '1730851200'], ['archive-cleanup', '--domain', 'example.test', '--before', '1730851200', '--dry-run']];
+        yield 'clean-up dry run of one mailbox' => ['cleanup-dry-run', ['--domain', 'example.test', '--mailbox', 'alice', '--before', '1730851200'], ['archive-cleanup', '--domain', 'example.test', '--mailbox', 'alice', '--before', '1730851200', '--dry-run']];
+        yield 'clean-up' => ['cleanup', ['--domain', 'example.test', '--plan', self::PLAN, '--confirm', 'example.test'], ['archive-cleanup', '--domain', 'example.test', '--plan', self::PLAN, '--confirm', 'example.test']];
+        yield 'rebuild dry run by domain' => ['rebuild-dry-run', ['--domain', 'example.test'], ['archive-rebuild', '--domain', 'example.test', '--dry-run']];
+        yield 'rebuild by archive' => ['rebuild', ['--archive', self::ARCHIVE], ['archive-rebuild', '--archive', self::ARCHIVE]];
+        yield 'repair dry run' => ['repair-dry-run', ['--archive', self::ARCHIVE], ['archive-repair', '--archive', self::ARCHIVE, '--dry-run']];
+        yield 'repair' => ['repair', ['--archive', self::ARCHIVE], ['archive-repair', '--archive', self::ARCHIVE, '--actor', 'admin']];
+        yield 'adopt' => ['adopt', ['--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test'], ['archive-adopt', '--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test', '--actor', 'admin']];
+        yield 'adopt from another account' => ['adopt', ['--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test', '--other-account-ok', '--confirm-account', 'cust0'], ['archive-adopt', '--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test', '--actor', 'admin', '--other-account-ok', '--confirm-account', 'cust0']];
+        yield 'purge dry run' => ['purge-dry-run', ['--archive', self::ARCHIVE], ['archive-purge', '--archive', self::ARCHIVE, '--dry-run']];
+        yield 'purge' => ['purge', ['--archive', self::ARCHIVE, '--confirm', 'old.example.test'], ['archive-purge', '--archive', self::ARCHIVE, '--confirm', 'old.example.test', '--actor', 'admin']];
+        yield 'purge with a live name' => ['purge', ['--archive', self::ARCHIVE, '--confirm', 'old.example.test', '--live-name-ok'], ['archive-purge', '--archive', self::ARCHIVE, '--confirm', 'old.example.test', '--actor', 'admin', '--live-name-ok']];
+        yield 'acknowledge' => ['ack', ['--archive', self::ARCHIVE, '--alarm', self::ALARM], ['archive-ack', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--actor', 'admin']];
+    }
+
+    /**
+     * @dataProvider kinds
+     * @param list<string> $flags
+     * @param list<string> $cli
+     */
+    public function testEveryKindRunsOneAllowedCoreCommand(string $kind, array $flags, array $cli): void
+    {
+        $args = array_merge([self::ID, $kind, 'example.test', 'admin'], $flags);
+        $job = ArchiveJob::parseArgs($args);
+
+        self::assertSame('run', $job['mode']);
+        self::assertSame($cli, $job['cli']);
+        self::assertSame(array_merge([Paths::RELICAL_BIN, '-config', Paths::CONFIG], $cli), Command::parse($cli)->argv(), 'the allow-list accepts it as it is');
+        self::assertSame($args, Command::scriptArgs('archive-job.php', $args));
+        self::assertSame('check', ArchiveJob::parseArgs(array_merge([ArchiveJob::CHECK_FLAG], $args))['mode']);
+    }
+
+    public function testEveryKindIsTested(): void
+    {
+        $tested = array_unique(array_map(static fn (array $case): string => $case[0], iterator_to_array(self::kinds())));
+        sort($tested);
+        $kinds = array_keys(ArchiveJob::KINDS);
+        sort($kinds);
+        self::assertSame($kinds, $tested);
+    }
+
+    public function testEveryKindIsAnAllowedCoreCommandWithItsOwnFlags(): void
+    {
+        foreach (ArchiveJob::KINDS as $kind => $spec) {
+            self::assertArrayHasKey($spec['command'], Command::COMMANDS, $kind);
+            self::assertStringStartsWith('archive', $spec['command'], $kind);
+            foreach (array_merge($spec['flags'], $spec['fixed']) as $flag) {
+                self::assertContains($flag, Command::COMMANDS[$spec['command']], $kind . ' --' . $flag);
+            }
+            self::assertNotContains('due', array_merge($spec['flags'], $spec['fixed']), $kind . ': the hourly run is never a panel job');
+            self::assertNotContains('actor', $spec['flags'], $kind . ': the actor is the person acting, never a flag the caller sets');
+            self::assertSame($spec['actor'], in_array('actor', Command::COMMANDS[$spec['command']], true) && !in_array('dry-run', $spec['fixed'], true), $kind);
+        }
+    }
+
+    /** @return iterable<string, array{list<string>}> */
+    public static function refusedJobs(): iterable
+    {
+        yield 'nothing' => [[]];
+        yield 'no flags for a kind that needs them' => [[self::ID, 'archive', 'example.test', 'admin']];
+        yield 'an unknown kind' => [[self::ID, 'backup', 'example.test', 'admin', '--subscription', 'example.test']];
+        yield 'a core command as a kind' => [[self::ID, 'archive-purge', 'example.test', 'admin', '--due']];
+        yield 'the hourly run' => [[self::ID, 'archive', 'example.test', 'admin', '--due']];
+        yield 'the daily purge' => [[self::ID, 'purge', 'example.test', 'admin', '--due']];
+        yield 'archive by archive id' => [[self::ID, 'archive', 'example.test', 'admin', '--archive', self::ARCHIVE]];
+        yield 'a dry run that is not dry' => [[self::ID, 'removal-dry-run', 'example.test', 'admin', '--domain', 'example.test', '--no-remove']];
+        yield 'a dry run flag given' => [[self::ID, 'purge-dry-run', 'example.test', 'admin', '--archive', self::ARCHIVE, '--dry-run']];
+        yield 'a dry run turned into a run' => [[self::ID, 'purge-dry-run', 'example.test', 'admin', '--archive', self::ARCHIVE, '--confirm', 'old.example.test']];
+        yield 'an actor given' => [[self::ID, 'repair', 'example.test', 'admin', '--archive', self::ARCHIVE, '--actor', 'other']];
+        yield 'an actor in a dry run' => [[self::ID, 'repair-dry-run', 'example.test', 'admin', '--archive', self::ARCHIVE, '--actor', 'admin']];
+        yield 'a flag twice' => [[self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test', '--domain', 'other.example.test']];
+        yield 'a flag without its value' => [[self::ID, 'archive', 'example.test', 'admin', '--domain']];
+        yield 'an option as a value' => [[self::ID, 'archive', 'example.test', 'admin', '--domain', '-x']];
+        yield 'a stray word' => [[self::ID, 'archive', 'example.test', 'admin', 'example.test']];
+        yield 'a bad domain' => [[self::ID, 'archive', 'example.test', 'admin', '--domain', 'Example.test']];
+        yield 'a confirmation of another domain' => [[self::ID, 'cleanup', 'example.test', 'admin', '--domain', 'example.test', '--plan', self::PLAN, '--confirm', 'other.example.test']];
+        yield 'a clean-up without its plan' => [[self::ID, 'cleanup', 'example.test', 'admin', '--domain', 'example.test', '--confirm', 'example.test']];
+        yield 'a clean-up mixing dry run and run' => [[self::ID, 'cleanup', 'example.test', 'admin', '--domain', 'example.test', '--before', '1730851200', '--plan', self::PLAN, '--confirm', 'example.test']];
+        yield 'a rebuild of both' => [[self::ID, 'rebuild', 'example.test', 'admin', '--domain', 'example.test', '--archive', self::ARCHIVE]];
+        yield 'a rebuild of nothing' => [[self::ID, 'rebuild', 'example.test', 'admin']];
+        yield 'an adoption without its confirmation' => [[self::ID, 'adopt', 'example.test', 'admin', '--archive', self::ARCHIVE, '--domain', 'example.test']];
+        yield 'an adoption from another account half confirmed' => [[self::ID, 'adopt', 'example.test', 'admin', '--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test', '--other-account-ok']];
+        yield 'an acknowledgement without its alarm' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE]];
+        yield 'a bad job id' => [['20261106091200-0123456789abcdef01234567', 'archive', 'example.test', 'admin', '--domain', 'example.test']];
+        yield 'a job id as a path' => [['../j20261106T091200Z-3fa8c2', 'archive', 'example.test', 'admin', '--domain', 'example.test']];
+        yield 'the server as subscription' => [[self::ID, 'archive', '_server', 'admin', '--domain', 'example.test']];
+        yield 'a bad subscription' => [[self::ID, 'archive', '../x', 'admin', '--domain', 'example.test']];
+        yield 'a bad actor' => [[self::ID, 'repair', 'example.test', '-admin', '--archive', self::ARCHIVE]];
+        yield 'check twice' => [[ArchiveJob::CHECK_FLAG, ArchiveJob::CHECK_FLAG, self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']];
+        yield 'check after the id' => [[self::ID, ArchiveJob::CHECK_FLAG, 'archive', 'example.test', 'admin', '--domain', 'example.test']];
+        yield 'result without an id' => [[ArchiveJob::RESULT_FLAG]];
+        yield 'result of two' => [[ArchiveJob::RESULT_FLAG, self::ID, self::ID]];
+        yield 'result of a path' => [[ArchiveJob::RESULT_FLAG, '../../etc/shadow']];
+        yield 'result with check' => [[ArchiveJob::CHECK_FLAG, ArchiveJob::RESULT_FLAG, self::ID]];
+    }
+
+    /**
+     * @dataProvider refusedJobs
+     * @param list<string> $args
+     */
+    public function testJobsOutsideTheAllowListAreRefused(array $args): void
+    {
+        foreach ([static fn () => ArchiveJob::parseArgs($args), static fn () => Command::scriptArgs('archive-job.php', $args), static fn () => Command::rootArgv('archive-job.php', $args)] as $call) {
+            try {
+                $call();
+                self::fail('accepted: ' . implode(' ', $args));
+            } catch (InvalidArgumentException $e) {
+                self::assertDoesNotMatchRegularExpression('/[^\x20-\x7e]/', $e->getMessage());
+            }
+        }
+    }
+
+    /** @return iterable<string, array{list<string>}> */
+    public static function jobsWithNonASCII(): iterable
+    {
+        yield 'the job id' => [['j20261106T091200Z-3fa8c２', 'archive', 'example.test', 'admin', '--domain', 'example.test']];
+        yield 'the kind' => [[self::ID, 'archivé', 'example.test', 'admin', '--domain', 'example.test']];
+        yield 'the subscription' => [[self::ID, 'archive', 'exämple.test', 'admin', '--domain', 'example.test']];
+        yield 'the actor' => [[self::ID, 'repair', 'example.test', 'ädmin', '--archive', self::ARCHIVE]];
+        yield 'the domain' => [[self::ID, 'archive', 'example.test', 'admin', '--domain', 'bücher.example.test']];
+        yield 'the confirmation' => [[self::ID, 'purge', 'example.test', 'admin', '--archive', self::ARCHIVE, '--confirm', 'öld.example.test']];
+        yield 'a flag' => [[self::ID, 'archive', 'example.test', 'admin', '--dömain', 'example.test']];
+    }
+
+    /**
+     * The ASCII rule of archive-job.php: every argument is an identifier
+     * with an ASCII pattern, refused raw and refused encoded (the script
+     * does not decode RootArgs, so an encoded value starts with "-").
+     *
+     * @dataProvider jobsWithNonASCII
+     * @param list<string> $args
+     */
+    public function testNonASCIIIsRefusedRawAndEncoded(array $args): void
+    {
+        self::assertNotSame($args, RootArgs::encode($args));
+        foreach ([$args, RootArgs::encode($args)] as $sent) {
+            try {
+                Command::scriptArgs('archive-job.php', $sent);
+                self::fail('accepted: ' . implode(' ', $sent));
+            } catch (InvalidArgumentException $e) {
+                self::assertDoesNotMatchRegularExpression('/[^\x20-\x7e]/', $e->getMessage());
+            }
+        }
+    }
+
+    public function testAJobIdCarriesItsStartTime(): void
+    {
+        $id = ArchiveJob::newId(self::NOW, "\x3f\xa8\xc2");
+        self::assertSame(self::ID, $id);
+        self::assertSame(self::NOW, ArchiveJob::startedAt($id));
+        self::assertNull(ArchiveJob::startedAt('j20261306T091200Z-3fa8c2'), 'month 13');
+        self::assertNull(ArchiveJob::startedAt('x'));
+        $this->expectException(InvalidArgumentException::class);
+        ArchiveJob::newId(self::NOW, 'ab');
+    }
+
+    public function testTheRecordHasTheFieldsOfTheDesign(): void
+    {
+        $record = ArchiveJob::running(ArchiveJob::parseArgs([self::ID, 'cleanup-dry-run', 'example.test', 'admin', '--domain', 'example.test', '--before', '1730851200']), self::NOW);
+
+        self::assertSame(['id', 'kind', 'subscription', 'domain', 'archive', 'args', 'state', 'started', 'finished', 'result', 'error', 'by', 'pid'], array_keys($record));
+        self::assertSame('cleanup-dry-run', $record['kind']);
+        self::assertSame('example.test', $record['domain']);
+        self::assertNull($record['archive']);
+        self::assertSame(['archive-cleanup', '--domain', 'example.test', '--before', '1730851200', '--dry-run'], $record['args']);
+        self::assertSame('2026-11-06T09:12:00+00:00', $record['started']);
+        self::assertSame('admin', $record['by']);
+
+        $purge = ArchiveJob::running(ArchiveJob::parseArgs([self::ID, 'purge-dry-run', 'old.example.test', 'admin', '--archive', self::ARCHIVE]), self::NOW);
+        self::assertNull($purge['domain']);
+        self::assertSame(self::ARCHIVE, $purge['archive']);
+    }
+
+    public function testTheOutcomeIsTheCoresAnswer(): void
+    {
+        $record = ArchiveJob::running(ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']), self::NOW);
+        $ok = '[{"subscription": "example.test", "unit": "archive", "ok": true, "error": ""}]';
+
+        $done = ArchiveJob::finished($record, 0, $ok, '', false, self::NOW + 60);
+        self::assertSame('done', $done['state']);
+        self::assertSame('', $done['error']);
+        self::assertTrue($done['result'][0]['ok']);
+
+        $failedResult = ArchiveJob::finished($record, 1, '[{"ok": true, "error": ""}, {"ok": false, "error": "the destination did not answer"}]', '', false, self::NOW);
+        self::assertSame(['failed', 'the destination did not answer'], [$failedResult['state'], $failedResult['error']]);
+        $failedError = ArchiveJob::finished($record, 1, '{"error": "not implemented in this build"}', '', false, self::NOW);
+        self::assertSame('not implemented in this build', $failedError['error']);
+        self::assertSame(ArchiveJob::INTERRUPTED, ArchiveJob::finished($record, 4, '', '', false, self::NOW)['error']);
+        self::assertSame(ArchiveJob::TIMED_OUT, ArchiveJob::finished($record, -1, $ok, '', true, self::NOW)['error']);
+        self::assertSame('panic: x', ArchiveJob::finished($record, 2, '', "first\npanic: x\n", false, self::NOW)['error']);
+        self::assertSame('exit 1', ArchiveJob::finished($record, 1, '', '', false, self::NOW)['error']);
+        self::assertSame('failed', ArchiveJob::finished($record, 0, 'not json', '', false, self::NOW)['state'], 'exit 0 without an answer is no success');
+    }
+
+    /**
+     * A fake core: answers by command, records every call.
+     *
+     * @param array<string, array{code: int, stdout: string, stderr?: string, timed_out?: bool}> $answers by core command
+     * @param list<list<string>> $calls
+     */
+    private static function core(array $answers, array &$calls, int $pid = 4242): callable
+    {
+        return static function (array $cli, float $timeout, ?callable $started) use ($answers, &$calls, $pid): array {
+            $calls[] = $cli;
+            if ($started !== null) {
+                $started($pid);
+            }
+            $answer = $answers[$cli[0]] ?? ['code' => 1, 'stdout' => '{"error": "not implemented in this build"}'];
+
+            return ['code' => $answer['code'], 'stdout' => $answer['stdout'], 'stderr' => $answer['stderr'] ?? '', 'timed_out' => $answer['timed_out'] ?? false];
+        };
+    }
+
+    private static function status(string $subscription = 'example.test', string $archive = self::ARCHIVE): array
+    {
+        return ['code' => 0, 'stdout' => json_encode(['archive' => $archive, 'domain' => ['id' => '17', 'name' => 'example.test', 'guid' => 'x'], 'subscription' => ['id' => '17', 'name' => $subscription], 'state' => 'active'])];
+    }
+
+    /** @return array{JobStore, RestoreStore} */
+    private function stores(): array
+    {
+        return [new JobStore($this->dir . '/jobs'), new RestoreStore($this->dir . '/restores')];
+    }
+
+    private static function clock(): callable
+    {
+        return static fn (): int => self::NOW;
+    }
+
+    public function testAJobRunsItsCommandAndLeavesItsRecord(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        $cache->ensure();
+        $cache->cache('example.test', 'archive-status', '{}', self::NOW, 'example.test');
+        $cache->cache('example.test', 'snapshots', '[]', self::NOW);
+        $cache->cache(Paths::SERVER_REPO, 'archive-list', '[]', self::NOW);
+        $cache->cache('other.example.test', 'archive-status', '{}', self::NOW, 'other.example.test');
+        $calls = [];
+        $seenWhileRunning = null;
+        $core = self::core(['archive-status' => self::status(), 'archive' => ['code' => 0, 'stdout' => '[{"ok": true, "error": ""}]']], $calls);
+        $watch = static function (array $cli, float $timeout, ?callable $started) use ($core, $jobs, &$seenWhileRunning): array {
+            $answer = $core($cli, $timeout, $started);
+            if ($cli[0] === 'archive') {
+                $seenWhileRunning = [$jobs->read(self::ID), $jobs->isRunning('example.test'), $timeout];
+            }
+            return $answer;
+        };
+
+        $job = ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']);
+        $record = ArchiveJob::execute($jobs, $cache, $job, $watch, self::clock());
+
+        self::assertSame([['archive-status', '--domain', 'example.test'], ['archive', '--domain', 'example.test']], $calls, 'the core is asked which archive, then runs the job');
+        self::assertSame('done', $record['state']);
+        self::assertSame(self::ARCHIVE, $record['archive']);
+        self::assertSame(4242, $record['pid']);
+        self::assertSame($record, $jobs->read(self::ID), 'the record is on disk, whoever looks');
+        self::assertSame('running', $seenWhileRunning[0]['state'], 'written before the core ran');
+        self::assertSame(4242, $seenWhileRunning[0]['pid']);
+        self::assertSame(self::ARCHIVE, $seenWhileRunning[0]['archive']);
+        self::assertTrue($seenWhileRunning[1], 'under the job lock');
+        self::assertSame(ArchiveJob::JOB_TIMEOUT, $seenWhileRunning[2]);
+        self::assertFalse($jobs->isRunning('example.test'), 'the lock is let go');
+
+        self::assertNull($cache->cached('example.test', 'archive-status', self::NOW, 'example.test'), 'the subscription\'s archive answers are forgotten');
+        self::assertNull($cache->cached('example.test', 'snapshots', self::NOW));
+        self::assertNull($cache->cached(Paths::SERVER_REPO, 'archive-list', self::NOW), 'and the held list');
+        self::assertSame('{}', $cache->cached('other.example.test', 'archive-status', self::NOW, 'other.example.test'), 'another subscription keeps its answers');
+    }
+
+    public function testASecondJobOfTheSubscriptionIsRefusedAndRunsNothing(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        $jobs->ensure();
+        $held = $jobs->lock('example.test');
+        self::assertNotNull($held);
+        $calls = [];
+        try {
+            $record = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']), self::core([], $calls), self::clock());
+            self::assertSame(['failed', ArchiveJob::BUSY], [$record['state'], $record['error']]);
+            self::assertSame([], $calls);
+            self::assertSame('failed', $jobs->read(self::ID)['state']);
+            self::assertSame(ArchiveJob::BUSY, ArchiveJob::check($jobs, ArchiveJob::parseArgs(['j20261106T091200Z-000001', 'archive', 'example.test', 'admin', '--domain', 'example.test'])));
+
+            $other = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs(['j20261106T091200Z-000002', 'archive', 'other.example.test', 'admin', '--domain', 'other.example.test']), self::core(['archive' => ['code' => 0, 'stdout' => '[]']], $calls), self::clock());
+            self::assertSame('done', $other['state'], 'another subscription is not held up');
+        } finally {
+            JobStore::unlock($held);
+        }
+    }
+
+    public function testAJobIdIsRunOnce(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        $calls = [];
+        $job = ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']);
+        ArchiveJob::execute($jobs, $cache, $job, self::core(['archive' => ['code' => 0, 'stdout' => '[]']], $calls), self::clock());
+        $before = $jobs->read(self::ID);
+
+        self::assertSame('a job with this id exists already', ArchiveJob::check($jobs, $job));
+        try {
+            ArchiveJob::execute($jobs, $cache, $job, self::core([], $calls), self::clock());
+            self::fail('ran twice');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('exists already', $e->getMessage());
+        }
+        self::assertSame($before, $jobs->read(self::ID));
+    }
+
+    public function testACheckAcceptsAFreeSubscription(): void
+    {
+        [$jobs] = $this->stores();
+        $jobs->ensure();
+        self::assertNull(ArchiveJob::check($jobs, ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test'])));
+        self::assertFalse($jobs->exists(self::ID), 'a check writes no record');
+    }
+
+    public function testAnArchiveRecordedUnderAnotherSubscriptionIsRefused(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        $calls = [];
+        $job = ArchiveJob::parseArgs([self::ID, 'purge', 'example.test', 'admin', '--archive', self::ARCHIVE, '--confirm', 'example.test']);
+        $record = ArchiveJob::execute($jobs, $cache, $job, self::core(['archive-status' => self::status('other.example.test')], $calls), self::clock());
+
+        self::assertSame('failed', $record['state']);
+        self::assertSame('the archive ' . self::ARCHIVE . ' is recorded under subscription other.example.test, not example.test; nothing was done', $record['error']);
+        self::assertSame([['archive-status', '--archive', self::ARCHIVE]], $calls, 'the purge never ran');
+
+        $calls = [];
+        $other = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs(['j20261106T091200Z-000001', 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM]), self::core(['archive-status' => self::status('example.test', 'a0000000000000001')], $calls), self::clock());
+        self::assertSame('failed', $other['state'], 'an answer about another archive');
+        self::assertCount(1, $calls);
+
+        $calls = [];
+        $odd = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs(['j20261106T091200Z-000002', 'archive', 'example.test', 'admin', '--domain', 'example.test']), self::core(['archive-status' => self::status("x\nInjected")], $calls), self::clock());
+        self::assertSame('the archive ' . self::ARCHIVE . ' is recorded under another subscription, not example.test; nothing was done', $odd['error'], 'a name that is not a domain is not repeated');
+    }
+
+    public function testAJobRunsWhenTheCoreCannotSayWhichArchive(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        $calls = [];
+        $record = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']), self::core(['archive' => ['code' => 0, 'stdout' => '[]']], $calls), self::clock());
+
+        self::assertSame('done', $record['state'], 'the first run of a domain has no archive yet');
+        self::assertNull($record['archive']);
+        self::assertCount(2, $calls);
+    }
+
+    public function testAnAdoptionRunsWithoutTheSubscriptionCheck(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        $calls = [];
+        $record = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs([self::ID, 'adopt', 'example.test', 'admin', '--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test']), self::core(['archive-adopt' => ['code' => 0, 'stdout' => '{}']], $calls), self::clock());
+
+        self::assertSame([['archive-adopt', '--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test', '--actor', 'admin']], $calls, 'the held archive belongs to its old subscription');
+        self::assertSame(self::ARCHIVE, $record['archive']);
+        self::assertSame('done', $record['state']);
+    }
+
+    public function testACoreThatCannotStartFailsTheJob(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        $core = static function (array $cli): array {
+            if ($cli[0] === 'archive-status') {
+                return ['code' => 1, 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+            }
+            throw new RuntimeException('could not start /usr/local/lib/relical/relical');
+        };
+        $record = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']), $core, self::clock());
+
+        self::assertSame(['failed', 'could not start /usr/local/lib/relical/relical'], [$record['state'], $record['error']]);
+        self::assertSame($record, $jobs->read(self::ID));
+        self::assertFalse($jobs->isRunning('example.test'));
+    }
+
+    public function testTheResultOfAJobWhoseProcessDiedSaysItStopped(): void
+    {
+        [$jobs] = $this->stores();
+        $jobs->ensure();
+        self::assertSame(['found' => false], ArchiveJob::result($jobs, self::ID, self::NOW));
+
+        $record = ArchiveJob::running(ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']), self::NOW);
+        $jobs->create($record);
+        $answer = ArchiveJob::result($jobs, self::ID, self::NOW + 10, $this->dir);
+        self::assertTrue($answer['found']);
+        self::assertSame(['failed', ArchiveJob::STOPPED], [$answer['record']['state'], $answer['record']['error']]);
+        self::assertSame('running', $jobs->read(self::ID)['state'], 'reported, not rewritten');
+
+        $lock = $jobs->lock('example.test');
+        try {
+            $answer = ArchiveJob::result($jobs, self::ID, self::NOW + 10, $this->dir);
+            self::assertSame('running', $answer['record']['state']);
+            self::assertFalse($answer['waiting']);
+        } finally {
+            JobStore::unlock($lock);
+        }
+    }
+
+    public function testTheResultSaysWhenTheJobWaitsForTheArchive(): void
+    {
+        $archives = $this->dir . '/archive';
+        mkdir($archives . '/' . self::ARCHIVE, 0700, true);
+        $runLock = $archives . '/' . self::ARCHIVE . '/run.lock';
+        $jobs = new JobStore($this->dir . '/jobs');
+        $jobs->ensure();
+        $record = ArchiveJob::running(ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']), self::NOW);
+        $record['archive'] = self::ARCHIVE;
+        $jobs->create($record);
+
+        $jobLock = $jobs->lock('example.test');
+        $hourly = fopen($runLock, 'c');
+        self::assertIsResource($hourly);
+        try {
+            flock($hourly, LOCK_EX);
+            $record['pid'] = getmypid() + 1;
+            $jobs->write($record);
+            $answer = ArchiveJob::result($jobs, self::ID, self::NOW, $archives);
+            self::assertTrue($answer['waiting']);
+            $view = ArchiveJob::view($answer, 'example.test', self::ID, self::NOW, '', false);
+            self::assertSame(['waiting', ArchiveJob::WAITING, true], [$view['state'], $view['error'], $view['refresh']]);
+        } finally {
+            fclose($hourly);
+            JobStore::unlock($jobLock);
+            unlink($runLock);
+            rmdir($archives . '/' . self::ARCHIVE);
+            rmdir($archives);
+        }
+    }
+
+    public function testTheStatusPage(): void
+    {
+        $record = ArchiveJob::running(ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']), self::NOW);
+        $found = static fn (array $r, bool $waiting = false): array => ['found' => true, 'record' => $r, 'waiting' => $waiting];
+
+        $starting = ArchiveJob::view(['found' => false], 'example.test', self::ID, self::NOW + 5, '', false);
+        self::assertSame(['starting', true], [$starting['state'], $starting['refresh']]);
+
+        $late = ArchiveJob::view(['found' => false], null, self::ID, self::NOW + 60, 'mod_wrapper: refused', true);
+        self::assertSame(['not-started', ArchiveJob::NOT_STARTED . ': mod_wrapper: refused', false], [$late['state'], $late['error'], $late['refresh']]);
+        self::assertSame(ArchiveJob::NOT_STARTED . '.', ArchiveJob::view(['found' => false], null, self::ID, self::NOW + 60, '', true)['error']);
+        self::assertSame(ArchiveJob::CANNOT_START, ArchiveJob::view(['found' => false], 'example.test', self::ID, self::NOW + 60, 'mod_wrapper: refused', false)['error'], 'a customer reads no server words');
+        self::assertSame('missing', ArchiveJob::view(null, null, self::ID, self::NOW + 5, '', true)['state'], 'no answer is not a start');
+        self::assertSame('missing', ArchiveJob::view(['found' => false], null, 'x', self::NOW, '', true)['state']);
+
+        $running = ArchiveJob::view($found($record), 'example.test', self::ID, self::NOW, '', false);
+        self::assertSame(['running', 'archive', 'example.test', true], [$running['state'], $running['kind'], $running['domain'], $running['refresh']]);
+        self::assertSame('waiting', ArchiveJob::view($found($record, true), null, self::ID, self::NOW, '', true)['state']);
+
+        self::assertSame('missing', ArchiveJob::view($found($record), 'other.example.test', self::ID, self::NOW, '', false)['state'], 'another subscription\'s job');
+        self::assertSame('running', ArchiveJob::view($found($record), null, self::ID, self::NOW, '', true)['state'], 'an administrator sees every job');
+        self::assertSame('missing', ArchiveJob::view($found($record), null, 'j20261106T091200Z-000001', self::NOW, '', true)['state'], 'the record of another job');
+
+        $done = ArchiveJob::finished($record, 0, '[{"ok": true}]', '', false, self::NOW);
+        $view = ArchiveJob::view($found($done), 'example.test', self::ID, self::NOW, '', false);
+        self::assertSame(['done', [['ok' => true]], false], [$view['state'], $view['result'], $view['refresh']]);
+
+        $failed = ArchiveJob::finished($record, 1, '{"error": "repository /srv/x is locked by host.example.test"}', '', false, self::NOW);
+        self::assertSame('repository /srv/x is locked by host.example.test', ArchiveJob::view($found($failed), null, self::ID, self::NOW, '', true)['error']);
+        self::assertSame(ArchiveJob::FAILED, ArchiveJob::view($found($failed), 'example.test', self::ID, self::NOW, '', false)['error'], 'a customer reads a plain sentence');
+        self::assertIsArray($failed['result'] ?? null, 'the failed record carries the core\'s answer');
+        self::assertSame($failed['result'], ArchiveJob::view($found($failed), null, self::ID, self::NOW, '', true)['result'], 'an administrator sees the core\'s answer');
+        self::assertNull(ArchiveJob::view($found($failed), 'example.test', self::ID, self::NOW, '', false)['result'], 'a customer never sees a failed job\'s raw result');
+        self::assertSame(ArchiveJob::BUSY, ArchiveJob::view($found(ArchiveJob::failed($record, ArchiveJob::BUSY, self::NOW)), 'example.test', self::ID, self::NOW, '', false)['error']);
+    }
+
+    public function testARefusedStartIsShownAtOnce(): void
+    {
+        $ok = ['code' => 0, 'data' => ['ok' => true], 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+        self::assertNull(ArchiveJob::startError($ok, false));
+
+        $refused = ['code' => 2, 'data' => ['error' => 'refused: --due is not allowed for a archive job'], 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+        self::assertSame('The job was not started: refused: --due is not allowed for a archive job', ArchiveJob::startError($refused, true));
+        self::assertSame(ArchiveJob::REFUSED_START, ArchiveJob::startError($refused, false));
+
+        $wrapper = ['code' => 1, 'data' => null, 'stdout' => '', 'stderr' => "mod_wrapper: bad argument\n", 'timed_out' => false];
+        self::assertSame('The job was not started: mod_wrapper: bad argument', ArchiveJob::startError($wrapper, true));
+
+        $busy = ['code' => 1, 'data' => ['error' => ArchiveJob::BUSY], 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+        self::assertSame(ArchiveJob::BUSY, ArchiveJob::startError($busy, false));
+
+        $slow = ['code' => -1, 'data' => null, 'stdout' => '', 'stderr' => '', 'timed_out' => true];
+        self::assertSame(ArchiveJob::CANNOT_START, ArchiveJob::startError($slow, false));
+    }
+
+    public function testTheScriptTakesNoFreeTextAndChecksBeforeItBecomesRoot(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/archive-job.php');
+        self::assertStringNotContainsString('RootArgs::decode', $source);
+        self::assertStringContainsString("Command::scriptArgs('archive-job.php', array_slice(\$argv, 1))", $source);
+        self::assertLessThan(
+            strpos($source, "ScriptIO::requireRoot('archive-job.php')"),
+            strpos($source, 'ArchiveJob::parseArgs($args)'),
+            'the job id and the kind are checked before and again as root'
+        );
+        self::assertStringContainsString('Command::parse($cli)->argv()', $source, 'the core argv comes from the allow-list');
+    }
+}
