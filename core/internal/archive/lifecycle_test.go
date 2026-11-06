@@ -67,6 +67,9 @@ func TestTransitionsTable(t *testing.T) {
 			if m.State != c.wantState || m.HeldReason != c.wantReason || o.Transition != c.transition || o.To != c.wantState {
 				t.Fatalf("state %s:%s transition %v, want %s:%s %v (%+v)", m.State, m.HeldReason, o.Transition, c.wantState, c.wantReason, c.transition, o)
 			}
+			if o.Err != nil {
+				t.Errorf("error %v", o.Err)
+			}
 			if c.note != "" && !strings.Contains(o.Note, c.note) {
 				t.Errorf("note %q", o.Note)
 			}
@@ -535,5 +538,137 @@ func TestInventoryLastRecordsWhatTheInventoryKnew(t *testing.T) {
 	}
 	if fi, err := os.Stat(p.InventoryLast()); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("%v %v", fi, err)
+	}
+}
+
+// The domain id never binds, but a new one is recorded: the owner file
+// and the meta take it, the old one goes into the history, and the ledger
+// says so.
+func TestANewDomainIDIsRecorded(t *testing.T) {
+	p := testPaths(t)
+	place(t, p, placed{aid: aid1, guid: guidA})
+	inv := invJSON([]map[string]any{sub("17", "example.test", "5", "cust1", dom("31", guidA, "example.test"))})
+	o := outcome(t, evaluate(t, p, inv, t0), aid1)
+	if o.Transition || !o.Changed || o.Err != nil {
+		t.Fatalf("%+v", o)
+	}
+	own := owner(t, p, aid1)
+	last := own.History[len(own.History)-1]
+	if own.Binding != guidA || own.DomainID != "31" || last.Event != EventDomainID || last.DomainID != "17" || last.At != stamp(t0) {
+		t.Errorf("%+v", own)
+	}
+	if m := meta(t, p, aid1); m.DomainID != "31" || m.State != StateActive {
+		t.Errorf("%+v", m)
+	}
+	if d := events(t, p, EventDomainID); len(d) != 1 || d[0].AID != aid1 || d[0].Binding != guidA || d[0].From != "17" || d[0].To != "31" {
+		t.Errorf("%+v", d)
+	}
+	if o := outcome(t, evaluate(t, p, inv, t0.Add(time.Hour)), aid1); o.Changed {
+		t.Errorf("the domain id was recorded again: %+v", o)
+	}
+}
+
+// A failed owner-file update does not keep back the state change the same
+// inventory lists, and it is reported as the archive's error.
+func TestAFailedOwnerRewriteStillCommitsTheState(t *testing.T) {
+	for _, c := range []struct {
+		name, inv             string
+		at                    placed
+		wantState, wantReason string
+	}{
+		{name: "another account and a new name hold",
+			inv:       invJSON([]map[string]any{sub("40", "other.example.test", "9", "cust9", dom("17", guidA, "renamed.example.test"))}),
+			wantState: StateHeld, wantReason: HeldOwnerChanged},
+		{name: "a new name and a freeze freeze",
+			inv:       invJSON([]map[string]any{sub("17", "example.test", "5", "cust1", frozen(dom("17", guidA, "renamed.example.test")))}),
+			wantState: StateFrozen},
+		{name: "a same-account move and a freeze freeze",
+			at:        placed{aid: aid1, guid: guidB, domainID: "23", domain: "shop.example.test"},
+			inv:       invJSON([]map[string]any{sub("17", "example.test", "5", "cust1"), sub("18", "second.example.test", "5", "cust1", frozen(dom("23", guidB, "shop.example.test")))}),
+			wantState: StateFrozen},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := testPaths(t)
+			if c.at.aid == "" {
+				c.at = placed{aid: aid1, guid: guidA}
+			}
+			place(t, p, c.at)
+			before, beforeMeta := owner(t, p, aid1), meta(t, p, aid1)
+			broken := errors.New("injected owner rewrite failure")
+			rewriteOwner = func(string, keys.Owner) error { return broken }
+			defer func() { rewriteOwner = keys.RewriteOwner }()
+			o := outcome(t, evaluate(t, p, c.inv, t0), aid1)
+			if !errors.Is(o.Err, broken) || o.Failed || !o.Transition {
+				t.Fatalf("%+v", o)
+			}
+			m := meta(t, p, aid1)
+			if m.State != c.wantState || m.HeldReason != c.wantReason || o.To != c.wantState {
+				t.Errorf("state %s:%s, want %s:%s", m.State, m.HeldReason, c.wantState, c.wantReason)
+			}
+			// The meta keeps what the owner file still says.
+			if m.DomainName != beforeMeta.DomainName || m.SubscriptionID != beforeMeta.SubscriptionID ||
+				m.SubscriptionName != beforeMeta.SubscriptionName || m.Account != beforeMeta.Account {
+				t.Errorf("the meta took an owner change the owner file did not: %+v", m)
+			}
+			if s := events(t, p, EventState); len(s) != 1 || s[0].To != stateName(m) {
+				t.Errorf("%+v", s)
+			}
+			if len(events(t, p, EventRenamed))+len(events(t, p, EventSubscriptionMove)) != 0 {
+				t.Errorf("an owner change that was not written is in the ledger: %+v", ledger(t, p))
+			}
+			if own := owner(t, p, aid1); own.DomainName != before.DomainName || own.SubscriptionID != before.SubscriptionID {
+				t.Errorf("%+v", own)
+			}
+		})
+	}
+}
+
+// A ledger line that cannot be written after the index commit leaves the
+// transition standing and makes it the archive's error.
+func TestALedgerFailureAfterACommitIsAnError(t *testing.T) {
+	p := testPaths(t)
+	place(t, p, placed{aid: aid1, guid: guidA})
+	broken := errors.New("injected ledger failure")
+	appendLedger = func(p Paths, e Entry, now time.Time) error {
+		if e.Event == EventState {
+			return broken
+		}
+		return AppendLedger(p, e, now)
+	}
+	defer func() { appendLedger = AppendLedger }()
+	o := outcome(t, evaluate(t, p, listedA(StateFrozen), t0), aid1)
+	if !errors.Is(o.Err, broken) || !o.Transition || o.Failed || o.Busy {
+		t.Fatalf("%+v", o)
+	}
+	if m := meta(t, p, aid1); m.State != StateFrozen {
+		t.Errorf("%+v", m)
+	}
+}
+
+// An index that cannot be read and a run.lock that fails for another
+// reason than busy are errors of the archive, not notes.
+func TestInternalFailuresAreErrors(t *testing.T) {
+	const aid3 = "a3333333333333333"
+	p := testPaths(t)
+	place(t, p, placed{aid: aid1, guid: guidA})
+	place(t, p, placed{aid: aid2, guid: guidB, domainID: "23", domain: "shop.example.test"})
+	place(t, p, placed{aid: aid3, guid: guidC, domainID: "29", domain: "third.example.test"})
+	if err := os.Truncate(p.Index(aid1), 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(p.RunLockPath(aid3), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inv := invJSON([]map[string]any{sub("17", "example.test", "5", "cust1", dom("17", guidA, "example.test"), dom("23", guidB, "shop.example.test"),
+		dom("29", guidC, "third.example.test"))})
+	ev := evaluate(t, p, inv, t0)
+	if o := outcome(t, ev, aid1); o.Err == nil || o.Changed || o.Failed {
+		t.Errorf("unreadable index: %+v", o)
+	}
+	if o := outcome(t, ev, aid3); o.Err == nil || o.Busy || o.Failed {
+		t.Errorf("a run.lock that cannot be taken: %+v", o)
+	}
+	if o := outcome(t, ev, aid2); o.Err != nil || o.Note != "" {
+		t.Errorf("a readable archive: %+v", o)
 	}
 }

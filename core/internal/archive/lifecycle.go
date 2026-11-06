@@ -47,7 +47,13 @@ const (
 // new name, a same-account move, the absence count). Failed is set when
 // the archive's domain state is unknown because of an invalid inventory
 // entry or invalid archive settings that name it: `archive --due` gives it
-// a failed result saying nothing was done for it.
+// a failed result saying nothing was done for it. Err is set when
+// something went wrong in evaluating the archive itself (its run.lock or
+// index could not be used, a commit, the owner file update, a ledger line
+// or summary.json could not be written): `archive --due` gives it a failed
+// result with that error, and what the outcome says was committed stands.
+// Busy, Failed and Err are separate: a busy archive is no failure, and an
+// unknown domain state is not an error of the archive.
 type Outcome struct {
 	AID        string
 	Binding    string
@@ -58,8 +64,22 @@ type Outcome struct {
 	Changed    bool
 	Busy       bool
 	Failed     bool
+	Err        error
 	Note       string
 }
+
+// fail records err as an error of the archive, and in its note.
+func (o *Outcome) fail(err error) {
+	o.Err = errors.Join(o.Err, err)
+	o.Note = joinNote(o.Note, err.Error())
+}
+
+// The owner file update and the ledger append of Evaluate, replaced in
+// tests to make them fail.
+var (
+	rewriteOwner = keys.RewriteOwner
+	appendLedger = AppendLedger
+)
 
 // Evaluation is the result of one Evaluate. HoldsBlocked, when not empty,
 // says once for the run why no archive could be declared missing;
@@ -371,7 +391,7 @@ func (e *evaluator) one(o keys.Owner, out Outcome) Outcome {
 		return out
 	}
 	if err != nil {
-		out.Note = err.Error()
+		out.fail(err)
 		return out
 	}
 	defer rl.Release()
@@ -382,7 +402,7 @@ func (e *evaluator) one(o keys.Owner, out Outcome) Outcome {
 		return out
 	}
 	if err != nil {
-		out.Note = "the archive's index cannot be read: " + err.Error()
+		out.fail(fmt.Errorf("the archive's index cannot be read: %w", err))
 		return out
 	}
 	out.From, out.To, out.HeldReason = m.State, m.State, m.HeldReason
@@ -392,7 +412,7 @@ func (e *evaluator) one(o keys.Owner, out Outcome) Outcome {
 		out.Note = "purged"
 		return out
 	default:
-		out.Note = fmt.Sprintf("the index records the state %q, which no transition starts from", m.State)
+		out.fail(fmt.Errorf("the index records the state %q, which no transition starts from", m.State))
 		return out
 	}
 	lk := classify(e.inv, o, e.blocked)
@@ -427,7 +447,7 @@ func (e *evaluator) commit(w *index.Writer, o keys.Owner, m index.Meta, change f
 		*cur = n
 		return nil
 	}); err != nil {
-		out.Note = joinNote(out.Note, err.Error())
+		out.fail(err)
 		return out
 	}
 	out.Changed = true
@@ -436,12 +456,11 @@ func (e *evaluator) commit(w *index.Writer, o keys.Owner, m index.Meta, change f
 		return out
 	}
 	out.Transition = true
-	err := AppendLedger(e.p, Entry{Event: EventState, AID: o.AID, Binding: o.Binding, From: stateName(m), To: stateName(n), Reason: n.HeldReason, By: "inventory"}, e.now)
-	if err == nil {
-		err = writeSummary(e.p, o.AID)
+	if err := appendLedger(e.p, Entry{Event: EventState, AID: o.AID, Binding: o.Binding, From: stateName(m), To: stateName(n), Reason: n.HeldReason, By: "inventory"}, e.now); err != nil {
+		out.fail(fmt.Errorf("the state change of archive %s is committed, but its ledger line is not written: %w", o.AID, err))
 	}
-	if err != nil {
-		out.Note = joinNote(out.Note, err.Error())
+	if err := writeSummary(e.p, o.AID); err != nil {
+		out.fail(fmt.Errorf("the state change of archive %s is committed, but summary.json is not rewritten: %w", o.AID, err))
 	}
 	return out
 }
@@ -491,18 +510,23 @@ func (e *evaluator) listed(w *index.Writer, o keys.Owner, m index.Meta, lk look,
 			lines = append(lines, Entry{Event: EventAccountLogin, AID: o.AID, Binding: o.Binding, From: old.Login, To: acct.Login, By: "inventory"})
 		}
 	}
+	// A failed owner file update keeps back only the owner changes (the
+	// meta keeps mirroring the owner file); the state change listed in the
+	// same inventory is still committed.
+	ownerOK := true
 	if len(lines) > 0 {
-		if err := keys.RewriteOwner(e.p.Keys, nu); err != nil {
-			out.Note = "the owner file could not be updated, so nothing changed: " + err.Error()
-			return out
-		}
-		out.Changed = true
-		for _, l := range lines {
-			if err := AppendLedger(e.p, l, e.now); err != nil {
-				out.Note = joinNote(out.Note, err.Error())
+		if err := rewriteOwner(e.p.Keys, nu); err != nil {
+			out.fail(fmt.Errorf("the owner file could not be updated, so its name, domain id, subscription and account changes wait for the next run: %w", err))
+			nu, ownerOK = o, false
+		} else {
+			out.Changed = true
+			for _, l := range lines {
+				if err := appendLedger(e.p, l, e.now); err != nil {
+					out.fail(fmt.Errorf("the owner file of archive %s is updated, but its %s ledger line is not written: %w", o.AID, l.Event, err))
+				}
 			}
+			out.Domain = nu.DomainName
 		}
-		out.Domain = nu.DomainName
 	}
 	now := e.now.Unix()
 	return e.commit(w, o, m, func(n *index.Meta) string {
@@ -521,7 +545,9 @@ func (e *evaluator) listed(w *index.Writer, o keys.Owner, m index.Meta, lk look,
 			n.State, n.HeldReason, n.StateSince = StateHeld, HeldOwnerChanged, now
 			return fmt.Sprintf("the domain is listed under account %s, not %s: %s", sub.Owner.Login, o.Account.Login, NoteOwnerChanged)
 		}
-		n.SubscriptionID, n.SubscriptionName, n.Account = nu.SubscriptionID, sub.Name, accountJSON(nu.Account)
+		if ownerOK {
+			n.SubscriptionID, n.SubscriptionName, n.Account = nu.SubscriptionID, sub.Name, accountJSON(nu.Account)
+		}
 		switch m.State {
 		case StateActive, StateFrozen:
 			if dom.State != m.State {
