@@ -3,20 +3,31 @@
 declare(strict_types=1);
 
 /**
- * Reports a failed backup or check. systemd runs it as root through
- * relical-notify@.service, which both services name in OnFailure=:
+ * Reports a failed Relical service (the backup, the check, the archive run
+ * or the key escrow upload). systemd runs it as root through
+ * relical-notify@.service, which every service names in OnFailure=:
  *
  *     relical-root notify.php relical-backup.service
  *
  * Appends a line to the run log, keeps the failure in
  * /var/lib/relical/last-failure.json for the settings page, and mails the
- * Plesk administrator (Notify explains where the address comes from).
- * Without Plesk's SDK it logs only. Prints {"logged", "mailed", "to"}.
+ * Plesk administrator (Notify explains where the address comes from),
+ * unless the same failures of the same service were mailed less than six
+ * hours ago (Notify::decideAndRecord(); what was mailed is kept in
+ * /var/lib/relical/notify-sent.json). What failed comes from systemd's
+ * result for the unit and from `relical report`.
+ * Without Plesk's SDK it logs only. Prints {"logged", "mailed", "to",
+ * "repeat"}, where repeat says the mail was left out as a repeat.
  */
 
+use Noiz\Relical\Command;
+use Noiz\Relical\Installer;
+use Noiz\Relical\LocalProbe;
 use Noiz\Relical\LogTail;
 use Noiz\Relical\Notify;
+use Noiz\Relical\Overview;
 use Noiz\Relical\Paths;
+use Noiz\Relical\Process;
 use Noiz\Relical\RootFile;
 use Noiz\Relical\ScriptIO;
 
@@ -42,7 +53,7 @@ try {
 ScriptIO::requireRoot('notify.php');
 
 $now = time();
-$out = ['logged' => false, 'mailed' => false, 'to' => ''];
+$out = ['logged' => false, 'mailed' => false, 'to' => '', 'repeat' => false];
 $problems = [];
 
 try {
@@ -69,21 +80,49 @@ try {
     $problems[] = 'the administrator address could not be read: ' . $e->getMessage();
 }
 
-if ($to !== '') {
+// What failed: systemd's result for the unit, and the core's report.
+$result = '';
+try {
+    $systemctl = Installer::findTool(new LocalProbe(), Paths::SYSTEMCTL);
+    $shown = Process::capture([$systemctl, 'show', '-p', 'Result', '--value', $unit], 10);
+    $result = $shown['code'] === 0 ? trim($shown['stdout']) : '';
+} catch (Throwable $e) {
+    $problems[] = 'the unit\'s result could not be read: ' . $e->getMessage();
+}
+$report = null;
+try {
+    $answer = Process::capture(Command::parse(['report'])->argv(), Overview::timeout('report'));
+    $decoded = $answer['code'] === 0 ? json_decode($answer['stdout'], true) : null;
+    $report = is_array($decoded) && !isset($decoded['error']) ? $decoded : null;
+} catch (Throwable $e) {
+    $problems[] = 'the report could not be read: ' . $e->getMessage();
+}
+$failures = Notify::failures($report, $result);
+
+// The repeat check, the mail and its record (Notify::decideAndRecord()).
+$decided = Notify::decideAndRecord(Paths::NOTIFY_SENT, $unit, $failures['set'], $now, static function () use ($to, $unit, $now, $failures, &$out, &$problems): bool {
+    if ($to === '') {
+        $problems[] = 'no administrator address; logged only';
+
+        return false;
+    }
     try {
         $tail = LogTail::read(Paths::LOG, Notify::MAIL_LOG_LINES) ?? [];
     } catch (Throwable $e) {
         $tail = [];
     }
-    $mail = Notify::message($unit, (string) gethostname(), $now, $tail);
+    $mail = Notify::message($unit, (string) gethostname(), $now, $tail, $failures['lines']);
     $out['to'] = $to;
-    $out['mailed'] = mail($to, $mail['subject'], $mail['body'], ['Content-Type' => 'text/plain; charset=UTF-8']);
-    if (!$out['mailed']) {
+    $sent = mail($to, $mail['subject'], $mail['body'], ['Content-Type' => 'text/plain; charset=UTF-8']);
+    if (!$sent) {
         $problems[] = 'mail() refused the message';
     }
-} else {
-    $problems[] = 'no administrator address; logged only';
-}
+
+    return $sent;
+});
+$out['mailed'] = $decided['mailed'];
+$out['repeat'] = $decided['repeat'];
+$problems = array_merge($problems, $decided['problems']);
 
 foreach ($problems as $problem) {
     fwrite(STDERR, 'notify: ' . $problem . "\n");

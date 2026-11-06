@@ -15,8 +15,11 @@ use InvalidArgumentException;
  *
  *     /usr/local/lib/relical/relical -config /etc/relical/config.json <command> <flags>
  *
- * Flags are written `--name value`; boolean flags (`--all`, and
- * `--no-forget` on backup --all) take no value.
+ * Flags are written `--name value`; boolean flags (BOOL_FLAGS, such as
+ * `--all` or `--dry-run`) take no value. The commands and their flags are
+ * the core's own table (`relical commands`, the fixture
+ * tests/fixtures/core-commands.json), less the two key commands the panel
+ * never runs (NOT_FROM_PANEL); CommandTest compares them.
  */
 final class Command
 {
@@ -33,6 +36,21 @@ final class Command
         'hostkey.php', 'probe.php', 'log-tail.php', 'running.php',
         'restore-run.php', 'restore-result.php', 'restore-running.php',
         'restore-read.php', 'cache-clear.php', 'run-all.php',
+        'subscription-settings.php',
+    ];
+
+    /**
+     * subscription-settings.php's operations and what each takes after the
+     * operation: a subscription id or a domain GUID, then, for a write, the
+     * login acting and the JSON payload of its section.
+     */
+    public const SETTINGS_OPERATIONS = [
+        'get' => 'id',
+        'set-admin' => 'id',
+        'set-client' => 'id',
+        'get-domain' => 'guid',
+        'set-admin-domain' => 'guid',
+        'set-client-domain' => 'guid',
     ];
 
     /** restore-run.php's marker for a restore an administrator started (not held to the daily limit). */
@@ -57,6 +75,96 @@ final class Command
     /** A restore's reference: its start time (UTC, YYYYmmddHHMMSS) and 96 random bits. */
     private const RESTORE_ID = '/^[0-9]{14}-[0-9a-f]{24}$/D';
 
+    /**
+     * Every command the panel may run and the flags each takes, in the
+     * core's order (commandFlags in core/cmd/relical/main.go). A flag
+     * outside its command's list is refused before anything else is read.
+     */
+    public const COMMANDS = [
+        'version' => [],
+        'inventory' => [],
+        'status' => [],
+        'report' => [],
+        'commands' => [],
+        'mailboxes' => ['subscription'],
+        'backup' => ['subscription', 'all', 'unit', 'no-forget'],
+        'forget' => ['subscription', 'all'],
+        'check' => ['subscription', 'all', 'read-data-subset'],
+        'snapshots' => ['subscription', 'unit'],
+        'ls' => ['subscription', 'snapshot', 'path'],
+        'restore' => ['subscription', 'unit', 'domain', 'mailbox', 'snapshot', 'folder', 'path', 'database'],
+        'adopt' => ['subscription'],
+
+        'archive' => ['due', 'domain', 'archive', 'no-remove', 'dry-run'],
+        'archive-status' => ['domain', 'archive'],
+        'archive-list' => ['held'],
+        'archive-points' => ['domain', 'archive', 'from'],
+        'archive-restore' => ['domain', 'archive', 'from', 'into', 'folder-guid', 'as-at', 'since', 'before', 'request', 'ignore-quota', 'other-account-ok', 'confirm-account'],
+        'archive-cleanup' => ['domain', 'mailbox', 'before', 'dry-run', 'plan', 'confirm'],
+        'archive-rebuild' => ['domain', 'archive', 'dry-run'],
+        'archive-repair' => ['archive', 'dry-run', 'actor'],
+        'archive-ack' => ['archive', 'alarm', 'actor'],
+        'archive-adopt' => ['archive', 'domain', 'confirm', 'actor', 'other-account-ok', 'confirm-account'],
+        'archive-purge' => ['archive', 'dry-run', 'confirm', 'actor', 'live-name-ok', 'due'],
+        'escrow' => ['dry-run'],
+        'usage' => ['write'],
+    ];
+
+    /**
+     * The flags that take no value. The core defines every flag on one
+     * FlagSet, so a flag is boolean in every command or in none.
+     */
+    public const BOOL_FLAGS = [
+        'all', 'no-forget', 'due', 'dry-run', 'no-remove', 'held',
+        'ignore-quota', 'live-name-ok', 'other-account-ok', 'write',
+    ];
+
+    /**
+     * Core commands the panel never runs, and why. They are for the
+     * administrator's own computer (design 7): the extension never generates
+     * or shows a secret key, and nothing from the web names a file for root
+     * to read or a directory for root to write.
+     */
+    public const NOT_FROM_PANEL = [
+        'escrow-decrypt' => 'it reads an identity and a bundle and writes the keys to a directory; run it on your own computer',
+        'escrow-keygen' => 'it prints a secret key; generate the key pair on your own computer',
+    ];
+
+    /**
+     * The validator of each value flag of the archive, escrow and usage
+     * commands (design 4.3; the core checks the same patterns). Every
+     * pattern is ASCII, and none lets a value start with "-".
+     */
+    private const VALIDATORS = [
+        'archive' => 'archiveId',
+        'domain' => 'domain',
+        'from' => 'mailboxNumber',
+        'into' => 'login',
+        'folder-guid' => 'folderGuid',
+        'as-at' => 'runId',
+        'since' => 'unixSeconds',
+        'before' => 'unixSeconds',
+        'request' => 'restoreId',
+        'actor' => 'actor',
+        'alarm' => 'alarmId',
+        'plan' => 'planId',
+        'confirm' => 'domain',
+        'confirm-account' => 'confirmAccount',
+        'mailbox' => 'mailbox',
+    ];
+
+    private const ARCHIVE_ID = '/^a[0-9a-f]{16}$/D';
+    private const MAILBOX_NUMBER = '/^[1-9][0-9]{0,8}$/D';
+    private const FOLDER_GUID = '/^[0-9a-f]{32}$/D';
+    private const RUN_ID = '/^r[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$/D';
+    private const UNIX_SECONDS = '/^[0-9]{9,11}$/D';
+    private const PLAN_ID = '/^p[0-9a-f]{16}$/D';
+    private const ALARM_ID = '/^al[0-9a-f]{12}$/D';
+    /** A panel login: the actor of an archive command, and the previous owner account typed again. */
+    private const ACCOUNT = '/^[A-Za-z0-9][A-Za-z0-9._@+-]{0,99}$/D';
+    /** A long job of the panel (archive-job.php). */
+    private const JOB_ID = '/^j[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$/D';
+
     /** @var list<string> */
     private array $argv;
 
@@ -77,7 +185,14 @@ final class Command
             throw new InvalidArgumentException('no command given');
         }
         $command = array_shift($args);
+        if (array_key_exists($command, self::NOT_FROM_PANEL)) {
+            throw new InvalidArgumentException(sprintf('the panel never runs %s: %s', $command, self::NOT_FROM_PANEL[$command]));
+        }
+        if (!array_key_exists($command, self::COMMANDS)) {
+            throw new InvalidArgumentException(sprintf('command "%s" is not allowed', self::printable($command)));
+        }
         $flags = self::flags($args);
+        self::only($flags, self::COMMANDS[$command]);
 
         switch ($command) {
             case 'backup':
@@ -142,12 +257,14 @@ final class Command
             case 'report':
             case 'inventory':
             case 'version':
+            case 'commands':
                 $out = [];
                 self::only($flags, []);
                 break;
 
             default:
-                throw new InvalidArgumentException(sprintf('command "%s" is not allowed', self::printable($command)));
+                self::archiveRules($command, $flags);
+                $out = self::ordered($command, $flags);
         }
 
         return new self(array_merge(
@@ -169,7 +286,8 @@ final class Command
      * restore-run.php `[--check] <id> [--admin] restore ...` (a customer
      * restore, see customerRestore(); `--admin` when an administrator
      * started it; `--check` to ask only whether it would start), restore-result.php `<id>`,
-     * restore-running.php `<subscription>`, every other script none.
+     * restore-running.php `<subscription>`, subscription-settings.php one
+     * of SETTINGS_OPERATIONS (see settingsArgs()), every other script none.
      *
      * @param list<string> $args the arguments after the script name
      * @return list<string> the arguments, unchanged
@@ -217,6 +335,9 @@ final class Command
                 return $args;
             case 'restore-read.php':
                 self::readCliArgs($args);
+                return $args;
+            case 'subscription-settings.php':
+                self::settingsArgs($args);
                 return $args;
             case 'cache-clear.php':
                 if (count($args) > 1) {
@@ -417,6 +538,75 @@ final class Command
         return $cli;
     }
 
+    /**
+     * subscription-settings.php's arguments: `get <id>`,
+     * `get-domain <guid>`, `set-admin|set-client <id> <login> <json>` and
+     * `set-admin-domain|set-client-domain <guid> <login> <json>`. Every
+     * argument is ASCII by its pattern (the JSON as SubscriptionSettings::
+     * payloadText() takes it), the script takes no free text and so never
+     * decodes RootArgs: a value the screens had to encode arrives starting
+     * with "-" and is refused here. The payload is decoded as strictly as
+     * the script will decode it again as root.
+     *
+     * @param list<string> $args
+     * @return list<string> the arguments, unchanged
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function settingsArgs(array $args): array
+    {
+        $args = array_values(array_map('strval', $args));
+        $op = $args[0] ?? '';
+        if (!array_key_exists($op, self::SETTINGS_OPERATIONS)) {
+            throw new InvalidArgumentException('subscription-settings.php takes ' . implode(', ', array_keys(self::SETTINGS_OPERATIONS)));
+        }
+        $write = str_starts_with($op, 'set-');
+        if (count($args) !== ($write ? 4 : 2)) {
+            throw new InvalidArgumentException(sprintf(
+                'subscription-settings.php %s takes <%s>%s',
+                $op,
+                self::SETTINGS_OPERATIONS[$op],
+                $write ? ' <login> <json>' : ''
+            ));
+        }
+        if (self::SETTINGS_OPERATIONS[$op] === 'id') {
+            SubscriptionSettings::id($args[1]);
+        } else {
+            DomainSettings::guid($args[1]);
+        }
+        if ($write) {
+            self::actor($args[2]);
+            match ($op) {
+                'set-admin' => SubscriptionSettings::adminPayload($args[3]),
+                'set-client' => SubscriptionSettings::clientPayload($args[3]),
+                'set-admin-domain' => DomainSettings::adminPayload($args[3]),
+                default => DomainSettings::clientPayload($args[3]),
+            };
+        }
+
+        return $args;
+    }
+
+    /**
+     * The table the panel allows, in the shape of `relical commands`: flags
+     * and booleans sorted.
+     *
+     * @return array<string, array{flags: list<string>, bool: list<string>}>
+     */
+    public static function table(): array
+    {
+        $table = [];
+        foreach (self::COMMANDS as $command => $flags) {
+            sort($flags);
+            $table[$command] = [
+                'flags' => $flags,
+                'bool' => array_values(array_intersect($flags, self::BOOL_FLAGS)),
+            ];
+        }
+        ksort($table);
+
+        return $table;
+    }
+
     /** The reference of a customer restore (its record file's name). */
     public static function restoreId(string $value): string
     {
@@ -428,6 +618,70 @@ final class Command
     }
 
     // ----- validators (public so the restore screens can reuse them) -----
+
+    public static function archiveId(string $value): string
+    {
+        return self::match(self::ARCHIVE_ID, $value, 'archive id must be "a" and 16 hexadecimal digits');
+    }
+
+    public static function mailboxNumber(string $value): string
+    {
+        return self::match(self::MAILBOX_NUMBER, $value, 'archive mailbox number must be a whole number from 1, without leading zeros');
+    }
+
+    public static function folderGuid(string $value): string
+    {
+        return self::match(self::FOLDER_GUID, $value, 'folder GUID must be 32 lower-case hexadecimal digits');
+    }
+
+    public static function runId(string $value): string
+    {
+        return self::match(self::RUN_ID, $value, 'run id must be rYYYYmmddTHHMMSSZ-<6 hexadecimal digits>');
+    }
+
+    public static function unixSeconds(string $value): string
+    {
+        return self::match(self::UNIX_SECONDS, $value, 'time must be unix seconds (9 to 11 digits)');
+    }
+
+    public static function planId(string $value): string
+    {
+        return self::match(self::PLAN_ID, $value, 'plan id must be "p" and 16 hexadecimal digits');
+    }
+
+    public static function alarmId(string $value): string
+    {
+        return self::match(self::ALARM_ID, $value, 'alarm id must be "al" and 12 hexadecimal digits');
+    }
+
+    /** A mailbox login, local@domain, as the core's --into takes it. */
+    public static function login(string $value): string
+    {
+        $parts = explode('@', $value);
+        if (count($parts) !== 2 || preg_match(self::MAILBOX, $parts[0]) !== 1 || !CoreRules::validDomain($parts[1])) {
+            throw new InvalidArgumentException('login must be local@domain, in lower case');
+        }
+
+        return $value;
+    }
+
+    /** The panel login of the person acting (--actor). */
+    public static function actor(string $value): string
+    {
+        return self::match(self::ACCOUNT, $value, 'actor must be a panel login (letters, digits, ".", "_", "@", "+", "-"; at most 100)');
+    }
+
+    /** The previous owner account's login, typed again (--confirm-account). */
+    public static function confirmAccount(string $value): string
+    {
+        return self::match(self::ACCOUNT, $value, 'confirm-account must be a panel login (letters, digits, ".", "_", "@", "+", "-"; at most 100)');
+    }
+
+    /** A long job of the panel (archive-job.php). */
+    public static function jobId(string $value): string
+    {
+        return self::match(self::JOB_ID, $value, 'job id must be jYYYYmmddTHHMMSSZ-<6 hexadecimal digits>');
+    }
 
     public static function subscription(string $value): string
     {
@@ -574,7 +828,7 @@ final class Command
             if (array_key_exists($name, $flags)) {
                 throw new InvalidArgumentException(sprintf('--%s given twice', $name));
             }
-            if ($name === 'all' || $name === 'no-forget') {
+            if (in_array($name, self::BOOL_FLAGS, true)) {
                 $flags[$name] = true;
                 continue;
             }
@@ -670,6 +924,148 @@ final class Command
         }
 
         return $out;
+    }
+
+    /**
+     * Which flags an archive, escrow or usage command needs together
+     * (the table of design 4.3). The values are checked by ordered().
+     *
+     * @param array<string, string|true> $flags
+     */
+    private static function archiveRules(string $command, array $flags): void
+    {
+        $has = static fn (string $name): bool => array_key_exists($name, $flags);
+        switch ($command) {
+            case 'archive':
+                self::exactlyOne($flags, ['due', 'domain', 'archive']);
+                if ($has('due') && $has('dry-run')) {
+                    throw new InvalidArgumentException('--dry-run is for one domain or archive, not --due');
+                }
+                break;
+            case 'archive-status':
+            case 'archive-rebuild':
+                self::exactlyOne($flags, ['domain', 'archive']);
+                break;
+            case 'archive-points':
+                self::exactlyOne($flags, ['domain', 'archive']);
+                self::present($flags, ['from']);
+                break;
+            case 'archive-restore':
+                self::exactlyOne($flags, ['domain', 'archive']);
+                self::present($flags, ['from', 'into']);
+                if ($has('folder-guid') && $has('as-at')) {
+                    throw new InvalidArgumentException('give at most one of --folder-guid and --as-at');
+                }
+                self::together($flags, 'other-account-ok', 'confirm-account');
+                break;
+            case 'archive-cleanup':
+                self::present($flags, ['domain']);
+                $dry = $has('before') || $has('dry-run');
+                $run = $has('plan') || $has('confirm');
+                if ($dry === $run) {
+                    throw new InvalidArgumentException('give either --before and --dry-run, or --plan and --confirm');
+                }
+                self::present($flags, $dry ? ['before', 'dry-run'] : ['plan', 'confirm']);
+                if ($run && $flags['confirm'] !== $flags['domain']) {
+                    throw new InvalidArgumentException('--confirm must repeat the domain');
+                }
+                break;
+            case 'archive-repair':
+                self::present($flags, ['archive']);
+                if ($has('dry-run') === $has('actor')) {
+                    throw new InvalidArgumentException('give either --dry-run or --actor');
+                }
+                break;
+            case 'archive-ack':
+                self::present($flags, ['archive', 'alarm', 'actor']);
+                break;
+            case 'archive-adopt':
+                self::present($flags, ['archive', 'domain', 'confirm', 'actor']);
+                if ($flags['confirm'] !== $flags['domain']) {
+                    throw new InvalidArgumentException('--confirm must repeat the domain');
+                }
+                self::together($flags, 'other-account-ok', 'confirm-account');
+                break;
+            case 'archive-purge':
+                if ($has('due')) {
+                    self::only($flags, ['due']);
+                    break;
+                }
+                self::present($flags, ['archive']);
+                if ($has('dry-run')) {
+                    self::only($flags, ['archive', 'dry-run']);
+                    break;
+                }
+                self::present($flags, ['confirm', 'actor']);
+                break;
+            default: // archive-list, escrow, usage: optional booleans only
+                break;
+        }
+    }
+
+    /**
+     * The flags of an archive, escrow or usage command in the core's order,
+     * each value checked by its validator.
+     *
+     * @param array<string, string|true> $flags
+     * @return list<string>
+     */
+    private static function ordered(string $command, array $flags): array
+    {
+        $out = [];
+        foreach (self::COMMANDS[$command] as $name) {
+            if (!array_key_exists($name, $flags)) {
+                continue;
+            }
+            if (in_array($name, self::BOOL_FLAGS, true)) {
+                $out[] = '--' . $name;
+                continue;
+            }
+            $out = array_merge($out, self::emit($name, self::optional($flags, $name, [self::class, self::VALIDATORS[$name]])));
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param array<string, string|true> $flags
+     * @param list<string>               $names
+     */
+    private static function exactlyOne(array $flags, array $names): void
+    {
+        if (count(array_intersect_key($flags, array_flip($names))) !== 1) {
+            throw new InvalidArgumentException('give exactly one of --' . implode(', --', $names));
+        }
+    }
+
+    /**
+     * @param array<string, string|true> $flags
+     * @param list<string>               $names
+     */
+    private static function present(array $flags, array $names): void
+    {
+        foreach ($names as $name) {
+            if (!array_key_exists($name, $flags)) {
+                throw new InvalidArgumentException(sprintf('--%s is required', $name));
+            }
+        }
+    }
+
+    /** @param array<string, string|true> $flags */
+    private static function together(array $flags, string $a, string $b): void
+    {
+        if (array_key_exists($a, $flags) !== array_key_exists($b, $flags)) {
+            throw new InvalidArgumentException(sprintf('--%s and --%s go together', $a, $b));
+        }
+    }
+
+    private static function match(string $pattern, string $value, string $message): string
+    {
+        if (preg_match($pattern, $value) !== 1) {
+            throw new InvalidArgumentException($message);
+        }
+
+        return $value;
     }
 
     /**

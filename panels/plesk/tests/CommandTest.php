@@ -169,7 +169,9 @@ final class CommandTest extends TestCase
         yield 'backup all one unit' => [['backup', '--all', '--unit', 'mail'], ['backup', '--all', '--unit', 'mail']];
         yield 'backup panel config' => [['backup', '--subscription', '_server', '--unit', 'panel-config'], ['backup', '--subscription', '_server', '--unit', 'panel-config']];
         yield 'forget all' => [['forget', '--all'], ['forget', '--all']];
-        yield 'check subset' => [['check', '--all', '--read-data-subset', '5%'], ['check', '--all', '--read-data-subset', '5%']];
+        yield 'forget one' => [['forget', '--subscription', 'example.test'], ['forget', '--subscription', 'example.test']];
+        yield 'check one' => [['check', '--subscription', 'example.test'], ['check', '--subscription', 'example.test']];
+        yield 'check subset' =>[['check', '--all', '--read-data-subset', '5%'], ['check', '--all', '--read-data-subset', '5%']];
         yield 'snapshots' => [['snapshots', '--subscription', 'example.test', '--unit', 'files'], ['snapshots', '--subscription', 'example.test', '--unit', 'files']];
         yield 'snapshots server' => [['snapshots', '--subscription', '_server'], ['snapshots', '--subscription', '_server']];
         yield 'ls' => [['ls', '--subscription', 'example.test', '--snapshot', 'abcdef12', '--path', 'httpdocs/wp-content'], ['ls', '--subscription', 'example.test', '--snapshot', 'abcdef12', '--path', 'httpdocs/wp-content']];
@@ -363,6 +365,448 @@ final class CommandTest extends TestCase
         yield ['subset', '5', false];
     }
 
+    // ----- the 0.3.0 commands -----
+
+    private const AID = 'a3f9c2e17b4d5a608';
+    private const AID2 = 'a1b2c3d4e5f607189';
+    private const GUID = 'd588773410aced6ade0d0000d23dd890';
+    private const RUN = 'r20261106T030500Z-3fa8c2';
+    private const PLAN = 'p7c2e91a0b3d4f5e6';
+    private const ALARM = 'al3f9c2e17b4d5';
+
+    /** @return iterable<string, array{0: list<string>, 1: list<string>}> */
+    public static function allowedArchive(): iterable
+    {
+        yield 'commands' => [['commands'], ['commands']];
+        yield 'archive due' => [['archive', '--due'], ['archive', '--due']];
+        yield 'archive due without removal' => [['archive', '--no-remove', '--due'], ['archive', '--due', '--no-remove']];
+        yield 'archive one domain' => [['archive', '--domain', 'example.test'], ['archive', '--domain', 'example.test']];
+        yield 'archive one archive without removal' => [['archive', '--archive', self::AID, '--no-remove'], ['archive', '--archive', self::AID, '--no-remove']];
+        yield 'archive removal dry run' => [['archive', '--dry-run', '--domain', 'example.test'], ['archive', '--domain', 'example.test', '--dry-run']];
+        yield 'archive-status of a domain' => [['archive-status', '--domain', 'example.test'], ['archive-status', '--domain', 'example.test']];
+        yield 'archive-status of an archive' => [['archive-status', '--archive', self::AID], ['archive-status', '--archive', self::AID]];
+        yield 'archive-list' => [['archive-list'], ['archive-list']];
+        yield 'archive-list held' => [['archive-list', '--held'], ['archive-list', '--held']];
+        yield 'archive-points' => [['archive-points', '--from', '4', '--domain', 'example.test'], ['archive-points', '--domain', 'example.test', '--from', '4']];
+        yield 'archive-points of an archive' => [['archive-points', '--archive', self::AID, '--from', '123456789'], ['archive-points', '--archive', self::AID, '--from', '123456789']];
+        yield 'archive-restore of a folder' => [
+            ['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--folder-guid', self::GUID, '--request', self::RESTORE_ID],
+            ['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--folder-guid', self::GUID, '--request', self::RESTORE_ID],
+        ];
+        yield 'archive-restore as at a run, by date, past the quota, into another account' => [
+            ['archive-restore', '--other-account-ok', '--confirm-account', 'cust0', '--ignore-quota', '--before', '1730851200', '--since', '1262304000', '--as-at', self::RUN, '--into', 'first.last+x@shop.example.test', '--from', '1', '--archive', self::AID2],
+            ['archive-restore', '--archive', self::AID2, '--from', '1', '--into', 'first.last+x@shop.example.test', '--as-at', self::RUN, '--since', '1262304000', '--before', '1730851200', '--ignore-quota', '--other-account-ok', '--confirm-account', 'cust0'],
+        ];
+        yield 'archive-cleanup dry run' => [
+            ['archive-cleanup', '--domain', 'example.test', '--before', '1730851200', '--dry-run'],
+            ['archive-cleanup', '--domain', 'example.test', '--before', '1730851200', '--dry-run'],
+        ];
+        yield 'archive-cleanup dry run of one mailbox' => [
+            ['archive-cleanup', '--dry-run', '--mailbox', 'alice', '--before', '1730851200', '--domain', 'example.test'],
+            ['archive-cleanup', '--domain', 'example.test', '--mailbox', 'alice', '--before', '1730851200', '--dry-run'],
+        ];
+        yield 'archive-cleanup run' => [
+            ['archive-cleanup', '--domain', 'example.test', '--plan', self::PLAN, '--confirm', 'example.test'],
+            ['archive-cleanup', '--domain', 'example.test', '--plan', self::PLAN, '--confirm', 'example.test'],
+        ];
+        yield 'archive-rebuild' => [['archive-rebuild', '--archive', self::AID], ['archive-rebuild', '--archive', self::AID]];
+        yield 'archive-rebuild dry run of a domain' => [['archive-rebuild', '--domain', 'example.test', '--dry-run'], ['archive-rebuild', '--domain', 'example.test', '--dry-run']];
+        yield 'archive-repair dry run' => [['archive-repair', '--archive', self::AID, '--dry-run'], ['archive-repair', '--archive', self::AID, '--dry-run']];
+        yield 'archive-repair' => [['archive-repair', '--actor', 'admin', '--archive', self::AID], ['archive-repair', '--archive', self::AID, '--actor', 'admin']];
+        yield 'archive-ack' => [
+            ['archive-ack', '--alarm', self::ALARM, '--actor', 'admin', '--archive', self::AID],
+            ['archive-ack', '--archive', self::AID, '--alarm', self::ALARM, '--actor', 'admin'],
+        ];
+        yield 'archive-adopt' => [
+            ['archive-adopt', '--archive', self::AID2, '--domain', 'old.example.test', '--confirm', 'old.example.test', '--actor', 'admin'],
+            ['archive-adopt', '--archive', self::AID2, '--domain', 'old.example.test', '--confirm', 'old.example.test', '--actor', 'admin'],
+        ];
+        yield 'archive-adopt into another account' => [
+            ['archive-adopt', '--confirm-account', 'cust0', '--other-account-ok', '--archive', self::AID2, '--domain', 'old.example.test', '--confirm', 'old.example.test', '--actor', 'reseller.one@example.test'],
+            ['archive-adopt', '--archive', self::AID2, '--domain', 'old.example.test', '--confirm', 'old.example.test', '--actor', 'reseller.one@example.test', '--other-account-ok', '--confirm-account', 'cust0'],
+        ];
+        yield 'archive-purge dry run' => [['archive-purge', '--dry-run', '--archive', self::AID2], ['archive-purge', '--archive', self::AID2, '--dry-run']];
+        yield 'archive-purge' => [
+            ['archive-purge', '--archive', self::AID2, '--confirm', 'old.example.test', '--actor', 'admin'],
+            ['archive-purge', '--archive', self::AID2, '--confirm', 'old.example.test', '--actor', 'admin'],
+        ];
+        yield 'archive-purge with a live name' => [
+            ['archive-purge', '--live-name-ok', '--archive', self::AID2, '--confirm', 'old.example.test', '--actor', 'admin'],
+            ['archive-purge', '--archive', self::AID2, '--confirm', 'old.example.test', '--actor', 'admin', '--live-name-ok'],
+        ];
+        yield 'archive-purge due' => [['archive-purge', '--due'], ['archive-purge', '--due']];
+        yield 'escrow' => [['escrow'], ['escrow']];
+        yield 'escrow dry run' => [['escrow', '--dry-run'], ['escrow', '--dry-run']];
+        yield 'usage' => [['usage'], ['usage']];
+        yield 'usage write' => [['usage', '--write'], ['usage', '--write']];
+    }
+
+    /**
+     * @dataProvider allowedArchive
+     * @param list<string> $args
+     * @param list<string> $expected
+     */
+    public function testArchiveCommandsBuildAPlainArgvArray(array $args, array $expected): void
+    {
+        self::assertSame(array_merge(self::PREFIX, $expected), self::argv($args));
+    }
+
+    /**
+     * The core's own table, as `relical commands` prints it (the fixture
+     * TestCommandsFixture regenerates from the binary).
+     *
+     * @return array<string, array{flags: list<string>, bool: list<string>}>
+     */
+    private static function coreCommands(): array
+    {
+        $doc = json_decode((string) file_get_contents(__DIR__ . '/fixtures/core-commands.json'), true, 16, JSON_THROW_ON_ERROR);
+        self::assertIsArray($doc['commands'] ?? null);
+
+        return $doc['commands'];
+    }
+
+    public function testTheAllowListIsTheCoreCommandTable(): void
+    {
+        $core = self::coreCommands();
+        $table = Command::table();
+
+        $allowed = array_keys($table);
+        $refused = array_keys(Command::NOT_FROM_PANEL);
+        self::assertSame([], array_intersect($allowed, $refused), 'a command is either allowed or refused on purpose');
+        $all = array_merge($allowed, $refused);
+        sort($all);
+        $coreNames = array_keys($core);
+        sort($coreNames);
+        self::assertSame($coreNames, $all, 'every core command is allowed or refused on purpose, and no other');
+
+        foreach ($table as $command => $entry) {
+            self::assertSame($core[$command]['flags'], $entry['flags'], $command . ': flags');
+            self::assertSame($core[$command]['bool'], $entry['bool'], $command . ': boolean flags');
+        }
+    }
+
+    public function testEveryFlagHasOneTypeAsInTheCore(): void
+    {
+        // The core defines every flag on one FlagSet, so a flag is boolean
+        // in every command or in none; the allow-list reads it the same way.
+        $coreBool = [];
+        $coreString = [];
+        foreach (self::coreCommands() as $entry) {
+            foreach ($entry['flags'] as $flag) {
+                if (in_array($flag, $entry['bool'], true)) {
+                    $coreBool[$flag] = true;
+                } else {
+                    $coreString[$flag] = true;
+                }
+            }
+        }
+        self::assertSame([], array_keys(array_intersect_key($coreBool, $coreString)));
+        $bool = array_keys($coreBool);
+        sort($bool);
+        $php = Command::BOOL_FLAGS;
+        sort($php);
+        self::assertSame($bool, $php);
+    }
+
+    public function testEveryFlagOfTheTableIsAcceptedByParse(): void
+    {
+        // Not only listed: a real invocation of each command passes with
+        // each of its flags (the argv provider cases).
+        $used = [];
+        foreach ([self::allowed(), self::allowedArchive()] as $cases) {
+            foreach ($cases as [$args]) {
+                $command = $args[0];
+                $used[$command] ??= [];
+                foreach ($args as $arg) {
+                    if (str_starts_with($arg, '--')) {
+                        $used[$command][substr($arg, 2)] = true;
+                    }
+                }
+            }
+        }
+        foreach (Command::table() as $command => $entry) {
+            self::assertArrayHasKey($command, $used, $command . ' has an allowed case');
+            $flags = array_keys($used[$command]);
+            sort($flags);
+            self::assertSame($entry['flags'], $flags, $command . ': every flag has an allowed case');
+        }
+    }
+
+    public function testTheKeyCommandsNeverRunFromThePanel(): void
+    {
+        // escrow-keygen prints a secret key and escrow-decrypt reads and
+        // writes paths it is given: both run on the administrator's own
+        // computer, never as root from the panel.
+        self::assertSame(['escrow-decrypt', 'escrow-keygen'], array_keys(Command::NOT_FROM_PANEL));
+        foreach ([['escrow-keygen'], ['escrow-decrypt', '--identity', 'key.txt', '--in', 'b.tar.age', '--out', 'keys']] as $args) {
+            try {
+                Command::parse($args);
+                self::fail(implode(' ', $args) . ' accepted');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('the panel never runs', $e->getMessage());
+            }
+            try {
+                Command::rootArgv('cli.php', $args);
+                self::fail('cli.php ' . implode(' ', $args) . ' accepted');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('the panel never runs', $e->getMessage());
+            }
+        }
+    }
+
+    /** @return iterable<string, array{0: list<string>}> */
+    public static function refusedArchive(): iterable
+    {
+        yield 'commands with a flag' => [['commands', '--all']];
+        // archive
+        yield 'archive without a target' => [['archive']];
+        yield 'archive with two targets' => [['archive', '--due', '--domain', 'example.test']];
+        yield 'archive with domain and archive' => [['archive', '--domain', 'example.test', '--archive', self::AID]];
+        yield 'archive due dry run' => [['archive', '--due', '--dry-run']];
+        yield 'archive due with a value' => [['archive', '--due', 'true']];
+        yield 'archive of the server' => [['archive', '--domain', '_server']];
+        yield 'archive with a subscription' => [['archive', '--subscription', 'example.test']];
+        yield 'archive with an upper-case id' => [['archive', '--archive', 'A3F9C2E17B4D5A608']];
+        yield 'archive with a short id' => [['archive', '--archive', 'a3f9c2e17b4d5a60']];
+        yield 'archive with an option as its id' => [['archive', '--archive', '-a3f9c2e17b4d5a608']];
+        yield 'archive with an encoded id' => [['archive', '--archive', RootArgs::encode(['ä'])[0]]];
+        yield 'archive with a flag of another command' => [['archive', '--due', '--held']];
+        // archive-status, archive-list, archive-points
+        yield 'archive-status without a target' => [['archive-status']];
+        yield 'archive-status with two targets' => [['archive-status', '--domain', 'example.test', '--archive', self::AID]];
+        yield 'archive-status due' => [['archive-status', '--due']];
+        yield 'archive-list with a value' => [['archive-list', '--held', 'yes']];
+        yield 'archive-list of a domain' => [['archive-list', '--domain', 'example.test']];
+        yield 'archive-points without a mailbox' => [['archive-points', '--domain', 'example.test']];
+        yield 'archive-points without a target' => [['archive-points', '--from', '4']];
+        yield 'archive-points mailbox 0' => [['archive-points', '--domain', 'example.test', '--from', '0']];
+        yield 'archive-points mailbox with a leading 0' => [['archive-points', '--domain', 'example.test', '--from', '04']];
+        yield 'archive-points mailbox too large' => [['archive-points', '--domain', 'example.test', '--from', '1234567890']];
+        yield 'archive-points mailbox by login' => [['archive-points', '--domain', 'example.test', '--from', 'alice']];
+        yield 'archive-points negative mailbox' => [['archive-points', '--domain', 'example.test', '--from', '-4']];
+        // archive-restore
+        yield 'archive-restore without a target mailbox' => [['archive-restore', '--domain', 'example.test', '--from', '4']];
+        yield 'archive-restore without a source mailbox' => [['archive-restore', '--domain', 'example.test', '--into', 'bob@example.test']];
+        yield 'archive-restore without an archive' => [['archive-restore', '--from', '4', '--into', 'bob@example.test']];
+        yield 'archive-restore with two archives' => [['archive-restore', '--domain', 'example.test', '--archive', self::AID, '--from', '4', '--into', 'bob@example.test']];
+        yield 'archive-restore of a folder as at a run' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--folder-guid', self::GUID, '--as-at', self::RUN]];
+        yield 'archive-restore into a local part' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob']];
+        yield 'archive-restore into two at signs' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@x@example.test']];
+        yield 'archive-restore into an upper-case login' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'Bob@example.test']];
+        yield 'archive-restore into the server' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@_server']];
+        yield 'archive-restore into a non-ASCII login' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'jörg@example.test']];
+        yield 'archive-restore with a folder name' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--folder', 'INBOX.Sent']];
+        yield 'archive-restore with an upper-case GUID' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--folder-guid', strtoupper(self::GUID)]];
+        yield 'archive-restore with a short GUID' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--folder-guid', substr(self::GUID, 1)]];
+        yield 'archive-restore with a bad run' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--as-at', 'r20261106T030500Z-3FA8C2']];
+        yield 'archive-restore with a date' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--since', '2026-11-06']];
+        yield 'archive-restore with short seconds' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--before', '17308512']];
+        yield 'archive-restore with negative seconds' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--before', '-1730851200']];
+        yield 'archive-restore with a bad request' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--request', '../x']];
+        yield 'archive-restore other account without the login' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--other-account-ok']];
+        yield 'archive-restore the login without the switch' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--confirm-account', 'cust0']];
+        yield 'archive-restore with an odd login' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--other-account-ok', '--confirm-account', 'cust 0']];
+        yield 'archive-restore with an option as the login' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--other-account-ok', '--confirm-account', '-cust0']];
+        yield 'archive-restore with the quota switch given a value' => [['archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--ignore-quota', 'yes']];
+        // archive-cleanup
+        yield 'archive-cleanup without a domain' => [['archive-cleanup', '--before', '1730851200', '--dry-run']];
+        yield 'archive-cleanup of an archive' => [['archive-cleanup', '--archive', self::AID, '--before', '1730851200', '--dry-run']];
+        yield 'archive-cleanup with neither form' => [['archive-cleanup', '--domain', 'example.test']];
+        yield 'archive-cleanup cut-off without dry run' => [['archive-cleanup', '--domain', 'example.test', '--before', '1730851200']];
+        yield 'archive-cleanup dry run without a cut-off' => [['archive-cleanup', '--domain', 'example.test', '--dry-run']];
+        yield 'archive-cleanup plan without confirmation' => [['archive-cleanup', '--domain', 'example.test', '--plan', self::PLAN]];
+        yield 'archive-cleanup confirmation without a plan' => [['archive-cleanup', '--domain', 'example.test', '--confirm', 'example.test']];
+        yield 'archive-cleanup both forms' => [['archive-cleanup', '--domain', 'example.test', '--before', '1730851200', '--dry-run', '--plan', self::PLAN, '--confirm', 'example.test']];
+        yield 'archive-cleanup plan with a dry run' => [['archive-cleanup', '--domain', 'example.test', '--plan', self::PLAN, '--confirm', 'example.test', '--dry-run']];
+        yield 'archive-cleanup confirming another domain' => [['archive-cleanup', '--domain', 'example.test', '--plan', self::PLAN, '--confirm', 'shop.example.test']];
+        yield 'archive-cleanup with a bad plan' => [['archive-cleanup', '--domain', 'example.test', '--plan', 'p7c2e91a0b3d4f5e', '--confirm', 'example.test']];
+        yield 'archive-cleanup of a login' => [['archive-cleanup', '--domain', 'example.test', '--mailbox', 'alice@example.test', '--before', '1730851200', '--dry-run']];
+        // archive-rebuild, archive-repair, archive-ack
+        yield 'archive-rebuild without a target' => [['archive-rebuild', '--dry-run']];
+        yield 'archive-rebuild with two targets' => [['archive-rebuild', '--domain', 'example.test', '--archive', self::AID]];
+        yield 'archive-repair of a domain' => [['archive-repair', '--domain', 'example.test', '--dry-run']];
+        yield 'archive-repair without an actor' => [['archive-repair', '--archive', self::AID]];
+        yield 'archive-repair dry run with an actor' => [['archive-repair', '--archive', self::AID, '--dry-run', '--actor', 'admin']];
+        yield 'archive-repair with an option as the actor' => [['archive-repair', '--archive', self::AID, '--actor', '-admin']];
+        yield 'archive-repair with a non-ASCII actor' => [['archive-repair', '--archive', self::AID, '--actor', 'adminé']];
+        yield 'archive-repair with a long actor' => [['archive-repair', '--archive', self::AID, '--actor', str_repeat('a', 101)]];
+        yield 'archive-ack without an alarm' => [['archive-ack', '--archive', self::AID, '--actor', 'admin']];
+        yield 'archive-ack without an actor' => [['archive-ack', '--archive', self::AID, '--alarm', self::ALARM]];
+        yield 'archive-ack without an archive' => [['archive-ack', '--alarm', self::ALARM, '--actor', 'admin']];
+        yield 'archive-ack with a bad alarm' => [['archive-ack', '--archive', self::AID, '--alarm', 'al3f9c2e17b4d', '--actor', 'admin']];
+        // archive-adopt
+        yield 'archive-adopt without a confirmation' => [['archive-adopt', '--archive', self::AID2, '--domain', 'old.example.test', '--actor', 'admin']];
+        yield 'archive-adopt confirming another domain' => [['archive-adopt', '--archive', self::AID2, '--domain', 'old.example.test', '--confirm', 'example.test', '--actor', 'admin']];
+        yield 'archive-adopt without an actor' => [['archive-adopt', '--archive', self::AID2, '--domain', 'old.example.test', '--confirm', 'old.example.test']];
+        yield 'archive-adopt without a domain' => [['archive-adopt', '--archive', self::AID2, '--confirm', 'old.example.test', '--actor', 'admin']];
+        yield 'archive-adopt other account without the login' => [['archive-adopt', '--archive', self::AID2, '--domain', 'old.example.test', '--confirm', 'old.example.test', '--actor', 'admin', '--other-account-ok']];
+        yield 'archive-adopt the login without the switch' => [['archive-adopt', '--archive', self::AID2, '--domain', 'old.example.test', '--confirm', 'old.example.test', '--actor', 'admin', '--confirm-account', 'cust0']];
+        // archive-purge
+        yield 'archive-purge without anything' => [['archive-purge']];
+        yield 'archive-purge without an archive' => [['archive-purge', '--dry-run']];
+        yield 'archive-purge without a confirmation' => [['archive-purge', '--archive', self::AID2, '--actor', 'admin']];
+        yield 'archive-purge without an actor' => [['archive-purge', '--archive', self::AID2, '--confirm', 'old.example.test']];
+        yield 'archive-purge dry run with a confirmation' => [['archive-purge', '--archive', self::AID2, '--dry-run', '--confirm', 'old.example.test', '--actor', 'admin']];
+        yield 'archive-purge dry run with a live name' => [['archive-purge', '--archive', self::AID2, '--dry-run', '--live-name-ok']];
+        yield 'archive-purge live name alone' => [['archive-purge', '--archive', self::AID2, '--live-name-ok']];
+        yield 'archive-purge due of one archive' => [['archive-purge', '--due', '--archive', self::AID2]];
+        yield 'archive-purge due dry run' => [['archive-purge', '--due', '--dry-run']];
+        yield 'archive-purge due with a live name' => [['archive-purge', '--due', '--live-name-ok']];
+        yield 'archive-purge confirming the server' => [['archive-purge', '--archive', self::AID2, '--confirm', '_server', '--actor', 'admin']];
+        // escrow, usage
+        yield 'escrow of a subscription' => [['escrow', '--subscription', '_server']];
+        yield 'escrow dry run with a value' => [['escrow', '--dry-run', '1']];
+        yield 'usage of a subscription' => [['usage', '--subscription', 'example.test']];
+        yield 'usage write to a path' => [['usage', '--write', '/tmp/usage.json']];
+    }
+
+    /**
+     * @dataProvider refusedArchive
+     * @param list<string> $args
+     */
+    public function testRefusedArchiveCommands(array $args): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        Command::parse($args);
+    }
+
+    /** @return iterable<array{0: string, 1: string, 2: bool}> */
+    public static function archiveValues(): iterable
+    {
+        yield ['archiveId', 'a3f9c2e17b4d5a608', true];
+        yield ['archiveId', 'a0000000000000000', true];
+        yield ['archiveId', 'a3f9c2e17b4d5a60', false];
+        yield ['archiveId', 'a3f9c2e17b4d5a6080', false];
+        yield ['archiveId', 'b3f9c2e17b4d5a608', false];
+        yield ['archiveId', 'A3F9C2E17B4D5A608', false];
+        yield ['archiveId', '-a3f9c2e17b4d5a60', false];
+        yield ['archiveId', "a3f9c2e17b4d5a608\n", false];
+        yield ['archiveId', 'a3f9c2e17b4d5a6０8', false];
+        yield ['mailboxNumber', '1', true];
+        yield ['mailboxNumber', '999999999', true];
+        yield ['mailboxNumber', '0', false];
+        yield ['mailboxNumber', '01', false];
+        yield ['mailboxNumber', '1000000000', false];
+        yield ['mailboxNumber', '-1', false];
+        yield ['mailboxNumber', '+1', false];
+        yield ['mailboxNumber', '١', false];
+        yield ['mailboxNumber', '', false];
+        yield ['mailboxNumber', "1\n", false];
+        yield ['folderGuid', 'd588773410aced6ade0d0000d23dd890', true];
+        yield ['folderGuid', 'd588773410aced6ade0d0000d23dd89', false];
+        yield ['folderGuid', 'D588773410ACED6ADE0D0000D23DD890', false];
+        yield ['folderGuid', 'd5887734-10ac-ed6a-de0d-0000d23dd890', false];
+        yield ['folderGuid', '-588773410aced6ade0d0000d23dd890', false];
+        yield ['folderGuid', 'INBOX.Sent', false];
+        yield ['folderGuid', "d588773410aced6ade0d0000d23dd890\n", false];
+        yield ['runId', 'r20261106T030500Z-3fa8c2', true];
+        yield ['runId', 'r20261106T030500Z-3fa8c', false];
+        yield ['runId', 'R20261106T030500Z-3fa8c2', false];
+        yield ['runId', 'r20261106T030500-3fa8c2', false];
+        yield ['runId', '-20261106T030500Z-3fa8c2', false];
+        yield ['runId', 'j20261106T030500Z-3fa8c2', false];
+        yield ['runId', "r20261106T030500Z-3fa8c2\n", false];
+        yield ['runId', 'r20261106T030500Z-3fa8c2a', false];
+        yield ['unixSeconds', '123456789', true];
+        yield ['unixSeconds', '1730851200', true];
+        yield ['unixSeconds', '17308512000', true];
+        yield ['unixSeconds', '12345678', false];
+        yield ['unixSeconds', '173085120000', false];
+        yield ['unixSeconds', '-1730851200', false];
+        yield ['unixSeconds', '1730851200.5', false];
+        yield ['unixSeconds', '2026-11-06', false];
+        yield ['unixSeconds', '１730851200', false];
+        yield ['unixSeconds', "1730851200\n", false];
+        yield ['planId', 'p7c2e91a0b3d4f5e6', true];
+        yield ['planId', 'p7c2e91a0b3d4f5e', false];
+        yield ['planId', 'a7c2e91a0b3d4f5e6', false];
+        yield ['planId', 'P7C2E91A0B3D4F5E6', false];
+        yield ['planId', '-7c2e91a0b3d4f5e6', false];
+        yield ['planId', "p7c2e91a0b3d4f5e6\n", false];
+        yield ['alarmId', 'al3f9c2e17b4d5', true];
+        yield ['alarmId', 'al3f9c2e17b4d', false];
+        yield ['alarmId', 'al3f9c2e17b4d5a', false];
+        yield ['alarmId', 'AL3f9c2e17b4d5', false];
+        yield ['alarmId', '-l3f9c2e17b4d5', false];
+        yield ['alarmId', "al3f9c2e17b4d5\n", false];
+        yield ['login', 'alice@example.test', true];
+        yield ['login', 'first.last+tag_1-x@shop.example.test', true];
+        yield ['login', '0@xn--bcher-kva.example.test', true];
+        yield ['login', str_repeat('a', 64) . '@example.test', true];
+        yield ['login', str_repeat('a', 65) . '@example.test', false];
+        yield ['login', 'alice', false];
+        yield ['login', '@example.test', false];
+        yield ['login', 'alice@', false];
+        yield ['login', 'alice@example.test@example.test', false];
+        yield ['login', 'Alice@example.test', false];
+        yield ['login', 'alice@Example.test', false];
+        yield ['login', '.alice@example.test', false];
+        yield ['login', '-alice@example.test', false];
+        yield ['login', 'alice@_server', false];
+        yield ['login', 'alice@localhost', false];
+        yield ['login', 'jörg@example.test', false];
+        yield ['login', 'alice@bücher.example.test', false];
+        yield ['login', "alice@example.test\n", false];
+        yield ['login', 'alice @example.test', false];
+        yield ['actor', 'admin', true];
+        yield ['actor', 'cust0', true];
+        yield ['actor', 'Reseller_1.x+y@example.test', true];
+        yield ['actor', str_repeat('A', 100), true];
+        yield ['actor', str_repeat('A', 101), false];
+        yield ['actor', '-admin', false];
+        yield ['actor', '.admin', false];
+        yield ['actor', '_admin', false];
+        yield ['actor', 'ad min', false];
+        yield ['actor', 'adminé', false];
+        yield ['actor', "admin\n", false];
+        yield ['actor', 'admin;id', false];
+        yield ['actor', '', false];
+        yield ['confirmAccount', 'cust0', true];
+        yield ['confirmAccount', 'Customer.Two@example.test', true];
+        yield ['confirmAccount', '-cust0', false];
+        yield ['confirmAccount', 'cüst0', false];
+        yield ['confirmAccount', 'cust 0', false];
+        yield ['jobId', 'j20261106T030500Z-3fa8c2', true];
+        yield ['jobId', 'r20261106T030500Z-3fa8c2', false];
+        yield ['jobId', 'j20261106T030500Z-3FA8C2', false];
+        yield ['jobId', 'j20261106T030500Z-3fa8c', false];
+        yield ['jobId', '-20261106T030500Z-3fa8c2', false];
+        yield ['jobId', '../j20261106T030500Z-3fa8c2', false];
+        yield ['jobId', "j20261106T030500Z-3fa8c2\n", false];
+        yield ['jobId', 'j20261106T030500Z-3fa8c2a', false];
+        yield ['restoreId', self::RESTORE_ID, true];
+        yield ['restoreId', '-0261029120000-0123456789abcdef01234567', false];
+    }
+
+    /** @dataProvider archiveValues */
+    public function testArchiveValidators(string $validator, string $value, bool $ok): void
+    {
+        if (!$ok) {
+            $this->expectException(InvalidArgumentException::class);
+        }
+        self::assertSame($value, Command::$validator($value));
+    }
+
+    public function testArchiveValuesThatAreNotASCIIAreRefusedEvenEncoded(): void
+    {
+        // cli.php decodes RootArgs before parse(), so a non-ASCII value
+        // reaches the validators decoded and is refused there; sent still
+        // encoded it starts with "-" and is refused as an option.
+        foreach (['--into' => 'jörg@example.test', '--actor' => 'adminé'] as $flag => $value) {
+            $base = $flag === '--into'
+                ? ['archive-restore', '--domain', 'example.test', '--from', '4', '--into']
+                : ['archive-repair', '--archive', self::AID, '--actor'];
+            foreach ([$value, RootArgs::encode([$value])[0]] as $sent) {
+                try {
+                    Command::rootArgv('cli.php', array_merge($base, [$sent]));
+                    self::fail($flag . ' ' . $sent . ' accepted');
+                } catch (InvalidArgumentException $e) {
+                    self::assertDoesNotMatchRegularExpression('/[^\x20-\x7e]/', $e->getMessage());
+                }
+            }
+        }
+    }
+
     /** @dataProvider values */
     public function testValidators(string $validator, string $value, bool $ok): void
     {
@@ -463,6 +907,12 @@ final class CommandTest extends TestCase
         yield 'restore-run check by an administrator' => ['restore-run.php', ['--check', self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12']];
         yield 'cache-clear all' => ['cache-clear.php', []];
         yield 'cache-clear one' => ['cache-clear.php', ['example.test']];
+        yield 'subscription-settings get' => ['subscription-settings.php', ['get', '17']];
+        yield 'subscription-settings set-admin' => ['subscription-settings.php', ['set-admin', '17', 'admin', self::ADMIN_PAYLOAD]];
+        yield 'subscription-settings set-client' => ['subscription-settings.php', ['set-client', '17', 'cust1', self::CLIENT_PAYLOAD]];
+        yield 'subscription-settings get-domain' => ['subscription-settings.php', ['get-domain', self::DOMAIN_GUID]];
+        yield 'subscription-settings set-admin-domain' => ['subscription-settings.php', ['set-admin-domain', self::DOMAIN_GUID, 'admin', '{"rev": 3, "admin": {"archive": "off"}}']];
+        yield 'subscription-settings set-client-domain' => ['subscription-settings.php', ['set-client-domain', self::DOMAIN_GUID, 'cust1', '{"rev": 0, "client": {"off": true}}']];
     }
 
     /**
@@ -534,6 +984,117 @@ final class CommandTest extends TestCase
         yield 'restore-read ls too much' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', 'a', 'b']];
         yield 'cache-clear the server' => ['cache-clear.php', ['_server']];
         yield 'cache-clear two' => ['cache-clear.php', ['example.test', 'other.example.test']];
+        yield 'subscription-settings nothing' => ['subscription-settings.php', []];
+        yield 'subscription-settings an unknown operation' => ['subscription-settings.php', ['delete', '17']];
+        yield 'subscription-settings get by name' => ['subscription-settings.php', ['get', 'example.test']];
+        yield 'subscription-settings get a path' => ['subscription-settings.php', ['get', '../17']];
+        yield 'subscription-settings get with a leading zero' => ['subscription-settings.php', ['get', '017']];
+        yield 'subscription-settings get twice' => ['subscription-settings.php', ['get', '17', '18']];
+        yield 'subscription-settings get-domain an upper-case GUID' => ['subscription-settings.php', ['get-domain', strtoupper(self::DOMAIN_GUID)]];
+        yield 'subscription-settings get-domain a path' => ['subscription-settings.php', ['get-domain', '../domains/x']];
+        yield 'subscription-settings get-domain by id' => ['subscription-settings.php', ['get-domain', '23']];
+        yield 'subscription-settings set-admin without an actor' => ['subscription-settings.php', ['set-admin', '17', self::ADMIN_PAYLOAD]];
+        yield 'subscription-settings set-admin with a client payload' => ['subscription-settings.php', ['set-admin', '17', 'admin', self::CLIENT_PAYLOAD]];
+        yield 'subscription-settings set-client with an administrator payload' => ['subscription-settings.php', ['set-client', '17', 'cust1', self::ADMIN_PAYLOAD]];
+        yield 'subscription-settings set-client an actor that is an option' => ['subscription-settings.php', ['set-client', '17', '-x', self::CLIENT_PAYLOAD]];
+        yield 'subscription-settings set-client a payload that is not JSON' => ['subscription-settings.php', ['set-client', '17', 'cust1', 'mode=copy']];
+        yield 'subscription-settings set-client-domain with an administrator payload' => ['subscription-settings.php', ['set-client-domain', self::DOMAIN_GUID, 'cust1', '{"rev": 0, "admin": {"archive": "on"}}']];
+        yield 'subscription-settings set-admin-domain by subscription id' => ['subscription-settings.php', ['set-admin-domain', '17', 'admin', '{"rev": 0, "admin": {"archive": "on"}}']];
+    }
+
+    private const DOMAIN_GUID = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+    private const ADMIN_PAYLOAD = '{"rev": 7, "admin": {"mode": null, "age_days": null, "keep_flagged": null, "interval_hours": null, "backup_retention": null, "locks": ["mode"], "frozen": false}}';
+    private const CLIENT_PAYLOAD = '{"rev": 7, "client": {"mode": "copy-delete", "age_days": 730, "interval_hours": 12, "backup_last": 40, "single_copy_ack": true}}';
+
+    /** @return iterable<string, array{list<string>}> */
+    public static function settingsArgumentsWithNonASCII(): iterable
+    {
+        yield 'the subscription id' => [['get', '1७']];
+        yield 'the GUID' => [['get-domain', '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4ď']];
+        yield 'the operation' => [['gét', '17']];
+        yield 'the actor' => [['set-client', '17', 'cüst1', self::CLIENT_PAYLOAD]];
+        yield 'the payload' => [['set-client', '17', 'cust1', str_replace('"copy-delete"', '"cöpy"', self::CLIENT_PAYLOAD)]];
+    }
+
+    /**
+     * The ASCII rule of the new root script: every argument is an
+     * identifier with an ASCII pattern or ASCII JSON, so a value that is not
+     * ASCII is refused raw, and refused encoded too: the script takes no
+     * free text and does not decode RootArgs, so the encoded value arrives
+     * as a word starting with "-".
+     *
+     * @dataProvider settingsArgumentsWithNonASCII
+     * @param list<string> $args
+     */
+    public function testTheSettingsScriptRefusesNonASCIIRawAndEncoded(array $args): void
+    {
+        foreach ([$args, RootArgs::encode($args)] as $sent) {
+            try {
+                Command::scriptArgs('subscription-settings.php', $sent);
+                self::fail('accepted: ' . implode(' ', $sent));
+            } catch (InvalidArgumentException $e) {
+                self::assertDoesNotMatchRegularExpression('/[^\x20-\x7e]/', $e->getMessage());
+            }
+        }
+        self::assertNotSame($args, RootArgs::encode($args), 'the encoded form differs');
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function payloadsOnlyTheTextRuleRefuses(): iterable
+    {
+        $ok = self::CLIENT_PAYLOAD;
+        yield 'non-ASCII in an unknown key' => [substr($ok, 0, -1) . ', "' . "\u{e9}" . '": 1}'];
+        yield 'non-ASCII in a known key' => [str_replace('"mode"', '"m' . "\u{f6}" . 'de"', $ok)];
+        yield 'a no-break space between tokens' => [str_replace(', "client"', ",\u{a0}\"client\"", $ok)];
+        yield 'a tab between tokens' => [str_replace(', "client"', ",\t\"client\"", $ok)];
+        yield 'a newline at the end' => [$ok . "\n"];
+        yield 'one byte over 4 KiB' => [substr($ok, 0, -1) . str_repeat(' ', 4097 - strlen($ok)) . '}'];
+    }
+
+    /**
+     * The payload's own text rule (printable ASCII, at most 4096 bytes),
+     * with payloads that every other check would let through or refuse
+     * with another message.
+     *
+     * @dataProvider payloadsOnlyTheTextRuleRefuses
+     */
+    public function testTheSettingsPayloadIsPrintableASCIIOfAtMost4KiB(string $payload): void
+    {
+        try {
+            Command::scriptArgs('subscription-settings.php', ['set-client', '17', 'cust1', $payload]);
+            self::fail('accepted');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('the settings must be JSON of at most 4096 bytes of printable ASCII', $e->getMessage());
+        }
+    }
+
+    public function testASettingsPayloadOfExactly4KiBIsAccepted(): void
+    {
+        $payload = substr(self::CLIENT_PAYLOAD, 0, -1) . str_repeat(' ', 4096 - strlen(self::CLIENT_PAYLOAD)) . '}';
+        self::assertSame(4096, strlen($payload));
+        self::assertSame(['set-client', '17', 'cust1', $payload], Command::scriptArgs('subscription-settings.php', ['set-client', '17', 'cust1', $payload]));
+    }
+
+    public function testTheSettingsScriptTakesNoFreeText(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/subscription-settings.php');
+        self::assertStringNotContainsString('RootArgs::decode', $source);
+        self::assertStringContainsString("Command::scriptArgs('subscription-settings.php', array_slice(\$argv, 1))", $source);
+        self::assertStringContainsString("ScriptIO::requireRoot('subscription-settings.php')", $source);
+    }
+
+    public function testEveryScriptOfTheScreensHasItsOwnArgumentRule(): void
+    {
+        // The three allow-lists: relical-root's case (above), SCRIPTS, and
+        // scriptArgs(). A script missing from scriptArgs() would fall to
+        // "takes no arguments", so the ones that take arguments are named.
+        $source = (string) file_get_contents(__DIR__ . '/../plib/library/Relical/Command.php');
+        $noArguments = ['write-config.php', 'install-timers.php', 'overview.php', 'probe.php', 'log-tail.php', 'running.php', 'run-all.php'];
+        foreach (Command::SCRIPTS as $script) {
+            $hasCase = str_contains($source, "case '" . $script . "':");
+            self::assertSame(!in_array($script, $noArguments, true), $hasCase, $script);
+        }
+        self::assertContains('subscription-settings.php', Command::SCRIPTS);
     }
 
     /**

@@ -1,7 +1,8 @@
 # Installed by the Relical Backup extension for Plesk; rewritten on every
-# install and upgrade. relical-backup.service and relical-check.service
-# start it on failure (OnFailure=relical-notify@%n.service): it logs the
-# failure and mails the Plesk administrator.
+# install and upgrade. relical-backup.service, relical-check.service,
+# relical-archive.service and relical-escrow.service start it on failure
+# (OnFailure=relical-notify@%n.service): it logs the failure and mails the
+# Plesk administrator, at most once in 6 hours for the same failures.
 [Unit]
 Description=Relical failure notice for %i
 
