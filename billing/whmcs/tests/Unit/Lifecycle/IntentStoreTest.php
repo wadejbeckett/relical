@@ -27,6 +27,15 @@ final class IntentStoreTest extends TestCase
         $this->store = new IntentStore($this->db, fn (): \DateTimeImmutable => $this->now);
     }
 
+    /** The addon's intent as it stands, which the call is sent for. */
+    private function open(IntentRow|int|null $intent): IntentRow
+    {
+        $row = is_int($intent) ? $this->store->get($intent) : $intent;
+        self::assertInstanceOf(IntentRow::class, $row);
+
+        return $row;
+    }
+
     private function at(string $moment): void
     {
         $this->now = new \DateTimeImmutable($moment);
@@ -92,8 +101,8 @@ final class IntentStoreTest extends TestCase
     public function testAStatusChangeReplacesTheIntent(): void
     {
         $this->store->follow(7, 'Suspended');
-        $this->store->failed(7, IntentStore::FROZEN, 'Plesk could not be reached', 'whmcs-7-archive-freeze-20261103100000');
-        $this->store->failed(7, IntentStore::FROZEN, 'Plesk could not be reached');
+        $this->store->failed($this->open(7), 'Plesk could not be reached', 'whmcs-7-archive-freeze-20261103100000');
+        $this->store->failed($this->open(7), 'Plesk could not be reached');
 
         $this->at('2026-11-03 10:30:00');
         $row = $this->store->follow(7, 'Active');
@@ -110,7 +119,7 @@ final class IntentStoreTest extends TestCase
     public function testAStatusChangeReplacesAConfirmedIntent(): void
     {
         $this->store->follow(7, 'Active');
-        $this->store->confirm(7, IntentStore::ON);
+        $this->store->confirm($this->open(7));
 
         $this->at('2026-11-03 11:00:00');
         $row = $this->store->follow(7, 'Terminated');
@@ -127,7 +136,7 @@ final class IntentStoreTest extends TestCase
         // hook that WHMCS fires for that suspension says the same state and
         // must not lose the reason the fallback's unsuspension looks for.
         $this->store->record(7, IntentStore::FROZEN, IntentStore::REASON_OVERDUE);
-        $this->store->failed(7, IntentStore::FROZEN, 'busy');
+        $this->store->failed($this->open(7), 'busy');
         $before = $this->store->get(7);
 
         $this->at('2026-11-03 10:02:00');
@@ -149,7 +158,7 @@ final class IntentStoreTest extends TestCase
         // unsuspension on payment would not find the addon; the open
         // intent's age and back-off stay as they were.
         $this->store->follow(7, 'Suspended');
-        $this->store->failed(7, IntentStore::FROZEN, 'busy', 'whmcs-7-archive-freeze-20261103100000');
+        $this->store->failed($this->open(7), 'busy', 'whmcs-7-archive-freeze-20261103100000');
         $before = $this->store->get(7);
         self::assertNotNull($before);
 
@@ -184,7 +193,7 @@ final class IntentStoreTest extends TestCase
     public function testTheSameStatusAfterConfirmationChangesNothing(): void
     {
         $this->store->follow(7, 'Suspended');
-        $this->store->confirm(7, IntentStore::FROZEN);
+        $this->store->confirm($this->open(7));
         $confirmed = $this->store->get(7);
 
         $this->at('2026-11-04 03:00:00');
@@ -198,13 +207,14 @@ final class IntentStoreTest extends TestCase
     {
         // SuspendAccount called again by the administrator: the state is
         // requested once more and, should the call fail, is retried.
-        $this->store->follow(7, 'Suspended');
-        $this->store->confirm(7, IntentStore::FROZEN, 'whmcs-7-archive-freeze-20261103100000');
+        $first = $this->open($this->store->follow(7, 'Suspended'));
+        $this->store->confirm($first, 'whmcs-7-archive-freeze-20261103100000');
 
         $this->at('2026-11-05 09:00:00');
         $row = $this->store->record(7, IntentStore::FROZEN, IntentStore::REASON_STATUS);
 
         self::assertTrue($row->isOpen());
+        self::assertSame($first->generation + 1, $row->generation, 'a state opened again is a new intent');
         self::assertSame([0, null, null], [$row->attempts, $row->lastError, $row->requestId]);
         self::assertEquals($this->now, $row->createdAt);
         self::assertEquals($this->now, $row->nextAt);
@@ -213,7 +223,7 @@ final class IntentStoreTest extends TestCase
     public function testARequestForTheOpenStateKeepsItsSchedule(): void
     {
         $this->store->record(7, IntentStore::ENDED, IntentStore::REASON_STATUS);
-        $this->store->failed(7, IntentStore::ENDED, 'Plesk could not be reached');
+        $this->store->failed($this->open(7), 'Plesk could not be reached');
         $before = $this->store->get(7);
 
         $this->at('2026-11-03 10:01:00');
@@ -223,10 +233,10 @@ final class IntentStoreTest extends TestCase
     public function testConfirmationClearsTheIntent(): void
     {
         $this->store->follow(7, 'Suspended');
-        $this->store->failed(7, IntentStore::FROZEN, 'busy');
+        $this->store->failed($this->open(7), 'busy');
         $this->at('2026-11-03 10:05:00');
 
-        self::assertTrue($this->store->confirm(7, IntentStore::FROZEN, 'whmcs-7-archive-freeze-20261103100500'));
+        self::assertTrue($this->store->confirm($this->open(7), 'whmcs-7-archive-freeze-20261103100500'));
 
         $row = $this->store->get(7);
         self::assertNotNull($row);
@@ -237,7 +247,7 @@ final class IntentStoreTest extends TestCase
         self::assertSame('whmcs-7-archive-freeze-20261103100500', $row->requestId);
         self::assertSame([], $this->store->due(new \DateTimeImmutable('2026-12-01 00:00:00')));
         self::assertSame([], $this->store->unconfirmed());
-        self::assertFalse($this->store->confirm(7, IntentStore::FROZEN), 'a confirmed intent is not confirmed twice');
+        self::assertFalse($this->store->confirm($this->open(7)), 'a confirmed intent is not confirmed twice');
     }
 
     public function testAnAnswerToAReplacedIntentConfirmsNothing(): void
@@ -245,21 +255,46 @@ final class IntentStoreTest extends TestCase
         // The converger sent the freeze; while it waited, the invoice was
         // paid and the addon unsuspended. The freeze's answer must not mark
         // the new "on" as applied.
-        $this->store->follow(7, 'Suspended');
+        $sent = $this->open($this->store->follow(7, 'Suspended'));
         $this->store->follow(7, 'Active');
 
-        self::assertFalse($this->store->confirm(7, IntentStore::FROZEN));
-        self::assertFalse($this->store->failed(7, IntentStore::FROZEN, 'busy'));
+        self::assertFalse($this->store->confirm($sent));
+        self::assertFalse($this->store->failed($sent, 'busy'));
 
         $row = $this->store->get(7);
         self::assertSame([IntentStore::ON, 0, null], [$row?->desired, $row?->attempts, $row?->lastError]);
         self::assertTrue($row?->isOpen());
     }
 
+    public function testAStaleAnswerForAStateRecordedAgainConfirmsNothing(): void
+    {
+        // The converger sent the overdue freeze (A) and waits. Meanwhile
+        // UnsuspendAccount records "on" and Plesk confirms it, then
+        // SuspendAccount records "frozen" again and its call is skipped by
+        // the open breaker. A's late answer is for the first "frozen", not
+        // for the one now open: it must neither close nor delay it.
+        $sent = $this->store->record(7, IntentStore::FROZEN, IntentStore::REASON_OVERDUE);
+        self::assertTrue($this->store->confirm($this->store->record(7, IntentStore::ON, IntentStore::REASON_STATUS)));
+        $open = $this->store->record(7, IntentStore::FROZEN, IntentStore::REASON_STATUS);
+        self::assertEquals([$sent->desired, $sent->createdAt], [$open->desired, $open->createdAt], 'the same state, recorded in the same second');
+        self::assertNotSame($sent->generation, $open->generation);
+
+        self::assertFalse($this->store->confirm($sent), 'the answer to the replaced freeze');
+        self::assertFalse($this->store->failed($sent, 'busy'), 'the answer to the replaced freeze');
+
+        self::assertEquals($open, $this->store->get(7));
+        self::assertTrue($open->isOpen());
+        self::assertSame([7], array_map(static fn (IntentRow $r): int => $r->addonId, $this->store->due()));
+
+        self::assertTrue($this->store->failed($open, 'busy'), 'the answer to the open freeze still counts');
+        self::assertTrue($this->store->confirm($open));
+    }
+
     public function testNothingIsConfirmedForAnAddonWithoutAnIntent(): void
     {
-        self::assertFalse($this->store->confirm(9, IntentStore::ON));
-        self::assertFalse($this->store->failed(9, IntentStore::ON, 'busy'));
+        $never = new IntentRow(9, IntentStore::ON, IntentStore::REASON_STATUS, 1, null, 0, $this->now, null, $this->now, null);
+        self::assertFalse($this->store->confirm($never));
+        self::assertFalse($this->store->failed($never, 'busy'));
         self::assertSame(0, $this->db->table('mod_relical_intents')->count());
     }
 
@@ -270,7 +305,7 @@ final class IntentStoreTest extends TestCase
         $moment = new \DateTimeImmutable('2026-11-03 10:00:00');
         foreach ($expected as $i => $minutes) {
             $this->now = $moment;
-            self::assertTrue($this->store->failed(7, IntentStore::ENDED, 'attempt ' . ($i + 1) . ' failed'));
+            self::assertTrue($this->store->failed($this->open(7), 'attempt ' . ($i + 1) . ' failed'));
             $row = $this->store->get(7);
             self::assertNotNull($row);
             self::assertSame($i + 1, $row->attempts);
@@ -306,11 +341,11 @@ final class IntentStoreTest extends TestCase
     public function testDueListsOpenIntentsByTheirTime(): void
     {
         $this->store->follow(3, 'Active');
-        $this->store->failed(3, IntentStore::ON, 'busy');           // due 10:05
+        $this->store->failed($this->open(3), 'busy');           // due 10:05
         $this->at('2026-11-03 10:01:00');
         $this->store->follow(1, 'Suspended');                       // due 10:01
         $this->store->follow(2, 'Terminated');                      // due 10:01
-        $this->store->confirm(2, IntentStore::ENDED);
+        $this->store->confirm($this->open(2));
 
         $ids = static fn (array $rows): array => array_map(static fn (IntentRow $r): int => $r->addonId, $rows);
         self::assertSame([1], $ids($this->store->due(new \DateTimeImmutable('2026-11-03 10:04:59'))));
@@ -470,7 +505,7 @@ final class IntentStoreTest extends TestCase
     public function testAnErrorIsKeptShortAndWhole(): void
     {
         $this->store->follow(7, 'Active');
-        $this->store->failed(7, IntentStore::ON, str_repeat('é', 3000));
+        $this->store->failed($this->open(7), str_repeat('é', 3000));
 
         self::assertSame(IntentStore::ERROR_LENGTH, mb_strlen((string) $this->store->get(7)?->lastError));
     }

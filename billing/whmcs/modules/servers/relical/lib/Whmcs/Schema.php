@@ -223,6 +223,7 @@ final class Schema
                     'addon_id' => static fn (Blueprint $t) => $t->unsignedInteger('addon_id'),
                     'desired' => static fn (Blueprint $t) => $t->string('desired', 16),
                     'reason' => static fn (Blueprint $t) => $t->string('reason', 16),
+                    'generation' => static fn (Blueprint $t) => $t->unsignedInteger('generation')->default(0),
                     'request_id' => static fn (Blueprint $t) => $t->string('request_id', 128)->nullable(),
                     'attempts' => static fn (Blueprint $t) => $t->unsignedInteger('attempts')->default(0),
                     'next_at' => static fn (Blueprint $t) => $t->dateTime('next_at')->nullable(),

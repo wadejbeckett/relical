@@ -7,6 +7,7 @@ declare(strict_types=1);
 namespace WHMCS\Module\Server\Relical\Lifecycle;
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
 use WHMCS\Module\Server\Relical\Whmcs\DuplicateKey;
 
@@ -32,9 +33,12 @@ use WHMCS\Module\Server\Relical\Whmcs\DuplicateKey;
  *   the intent only when the status maps to another state, so the sweep
  *   does not send every confirmed state again each day, and a hook firing
  *   for a suspension the fallback made keeps the reason "overdue".
- * - confirm() and failed() apply only to the state that was sent: when the
- *   intent was replaced while the call was under way, the answer to the old
- *   state confirms nothing and delays nothing.
+ * - confirm() and failed() take the intent the call was sent for and apply
+ *   only while that same intent is open: every new intent takes the next
+ *   generation, so when the intent was replaced while the call was under
+ *   way, the answer confirms nothing and delays nothing, even when the
+ *   state was changed and then recorded again (frozen, on, frozen) before
+ *   the answer came back.
  *
  * Every write is one transaction. When no committed row is seen, the write
  * inserts the addon's first intent without a locking read first: on
@@ -162,7 +166,7 @@ final class IntentStore
                 return ['reason' => $reason];
             }
 
-            return $this->fresh($desired, $reason);
+            return $this->fresh($current, $desired, $reason);
         });
     }
 
@@ -190,16 +194,17 @@ final class IntentStore
                 return null;
             }
 
-            return $this->fresh($desired, self::REASON_STATUS);
+            return $this->fresh($current, $desired, self::REASON_STATUS);
         });
     }
 
     /**
-     * Marks the open intent confirmed when it still asks for $desired, the
-     * state Plesk has just answered for; false when there is no such open
-     * intent (none, replaced meanwhile, or already confirmed).
+     * Marks $sent confirmed, the intent whose state Plesk has just answered
+     * for, when it is still the addon's open intent; false when it is not
+     * (replaced meanwhile, by another state or by the same state recorded
+     * again, or already confirmed).
      */
-    public function confirm(int $addonId, string $desired, ?string $requestId = null): bool
+    public function confirm(IntentRow $sent, ?string $requestId = null): bool
     {
         $values = [
             'confirmed_at' => ($this->clock)()->format(self::FORMAT),
@@ -210,23 +215,21 @@ final class IntentStore
             $values['request_id'] = mb_substr($requestId, 0, 128);
         }
 
-        return $this->db->table(self::TABLE)
-            ->where('addon_id', $addonId)
-            ->where('desired', $desired)
-            ->whereNull('confirmed_at')
-            ->update($values) > 0;
+        return $this->sameOpen($sent)->update($values) > 0;
     }
 
     /**
-     * Records a failed attempt at the open intent for $desired and sets the
-     * next attempt by the back-off; false when there is no such open intent.
+     * Records a failed attempt at $sent and sets the next attempt by the
+     * back-off, when it is still the addon's open intent; false when it is
+     * not.
      */
-    public function failed(int $addonId, string $desired, string $error, ?string $requestId = null): bool
+    public function failed(IntentRow $sent, string $error, ?string $requestId = null): bool
     {
         /** @var bool */
-        return $this->db->transaction(function () use ($addonId, $desired, $error, $requestId): bool {
-            $current = $this->locked($addonId);
-            if ($current === null || $current->desired !== $desired || !$current->isOpen()) {
+        return $this->db->transaction(function () use ($sent, $error, $requestId): bool {
+            $current = $this->locked($sent->addonId);
+            if ($current === null || !$current->isOpen()
+                || $current->desired !== $sent->desired || $current->generation !== $sent->generation) {
                 return false;
             }
             $attempts = $current->attempts + 1;
@@ -240,12 +243,21 @@ final class IntentStore
                 $values['request_id'] = mb_substr($requestId, 0, 128);
             }
 
-            return $this->db->table(self::TABLE)
-                ->where('addon_id', $addonId)
-                ->where('desired', $desired)
-                ->whereNull('confirmed_at')
-                ->update($values) > 0;
+            return $this->sameOpen($sent)->update($values) > 0;
         });
+    }
+
+    /**
+     * The addon's row while it is still the open intent $sent: same state,
+     * same generation, not yet confirmed (the compare of a compare-and-set).
+     */
+    private function sameOpen(IntentRow $sent): Builder
+    {
+        return $this->db->table(self::TABLE)
+            ->where('addon_id', $sent->addonId)
+            ->where('desired', $sent->desired)
+            ->where('generation', $sent->generation)
+            ->whereNull('confirmed_at');
     }
 
     /**
@@ -358,17 +370,19 @@ final class IntentStore
     }
 
     /**
-     * A new open intent, due at once.
+     * A new open intent after $current (null: the addon's first), due at
+     * once, in the next generation.
      *
      * @return array<string, mixed>
      */
-    private function fresh(string $desired, string $reason): array
+    private function fresh(?IntentRow $current, string $desired, string $reason): array
     {
         $now = ($this->clock)()->format(self::FORMAT);
 
         return [
             'desired' => $desired,
             'reason' => $reason,
+            'generation' => ($current === null ? 0 : $current->generation) + 1,
             'request_id' => null,
             'attempts' => 0,
             'next_at' => $now,
@@ -452,6 +466,7 @@ final class IntentStore
             $addonId,
             $desired,
             $reason,
+            self::int($r, 'generation', 0),
             $requestId,
             self::int($r, 'attempts', 0),
             self::moment($r['next_at'] ?? null, 'next_at', $addonId),
