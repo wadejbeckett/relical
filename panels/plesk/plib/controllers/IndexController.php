@@ -55,14 +55,19 @@ class IndexController extends pm_Controller_Action
 
         if ($this->getRequest()->isPost()) {
             $post = $this->getRequest()->getPost();
-            $saved = ($post[self::FORM_FIELD] ?? '') === self::ARCHIVE_FORM
+            $archive = ($post[self::FORM_FIELD] ?? '') === self::ARCHIVE_FORM;
+            $saved = $archive
                 ? $archiveForm->isValid($post) && $this->saveArchiveSettings($archiveForm)
                 : $form->isValid($post) && $this->saveSettings($form);
             if ($saved) {
                 $this->_helper->json(['redirect' => pm_Context::getBaseUrl()]);
                 return;
             }
-            // Invalid: the forms are shown again, the one sent with its errors.
+            // Invalid: Plesk answers the AJAX POST with the field errors of
+            // the view's `form`, so that is the form that was sent (seen in
+            // the Docker Plesk test: with the main form there, the archive
+            // form's errors came back as "formMessages": null).
+            $posted = $archive ? $archiveForm : $form;
         }
 
         $settings = Settings::fromPlesk();
@@ -75,7 +80,8 @@ class IndexController extends pm_Controller_Action
             $destination = null;
         }
 
-        $this->view->form = $form;
+        $this->view->settingsForm = $form;
+        $this->view->form = $posted ?? $form;
         $this->view->destination = $destination?->display();
         $overview = RootScripts::run('overview.php', [], Overview::TIMEOUT);
         $parts = Overview::parse($overview['data'], RootScripts::error($overview));

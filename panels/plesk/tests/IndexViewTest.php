@@ -27,7 +27,8 @@ final class IndexViewTest extends TestCase
         unset($row);
         $view = (object) [
             'headline' => ['last_success' => '', 'failed' => null, 'skipped' => null, 'last_failure' => ''],
-            'form' => '<form></form>',
+            'settingsForm' => '<form></form>',
+            'form' => '<form id="posted"></form>',
             'publicKey' => ['key' => 'ssh-ed25519 AAAA relical', 'error' => ''],
             'destination' => null,
             'configDestination' => '',
@@ -65,6 +66,8 @@ final class IndexViewTest extends TestCase
 
         self::assertStringContainsString('Email archiving</h3>', $html);
         self::assertStringContainsString('<form id="archive"></form>', $html);
+        // `form` is the form Plesk reads a POST's field errors from; the page shows both forms by their own names.
+        self::assertStringNotContainsString('<form id="posted"></form>', $html);
         self::assertLessThan(strpos($html, 'Email archiving</h3>'), strpos($html, '<form></form>'), 'after the main settings form');
         self::assertLessThan(strpos($html, 'Storage Box access'), strpos($html, '<form id="archive"></form>'));
         self::assertMatchesRegularExpression('/archives mail every 24 hours\s+and leaves the mail in the mailboxes\./', $html);
