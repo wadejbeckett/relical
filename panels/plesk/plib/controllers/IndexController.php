@@ -725,7 +725,7 @@ class IndexController extends pm_Controller_Action
     private function adoptHeld(array $page, array $row, pm_Form_Simple $form, bool $other, string $self): void
     {
         $usage = $this->usageDocument();
-        $targets = ArchivesView::adoptTargets($page, $row, $usage, $this->ownDomain($row), $other);
+        $targets = ArchivesView::adoptTargets($page, $row, $usage, $this->ownDomain($row), $other, fn (string $name): ?string => $this->liveGuid($name));
         $this->view->targets = $targets;
         if ($targets === []) {
             return;
@@ -824,7 +824,8 @@ class IndexController extends pm_Controller_Action
         $guards = ArchivesView::purgeGuards($result);
         $this->view->guards = $guards;
         $this->view->dryRunUrl = $this->view->url . '?' . http_build_query(['archive' => $row['archive'], 'do' => 'purge-dry-run'], '', '&', PHP_QUERY_RFC3986);
-        $this->view->dryRunFound = $dryRun !== null && ($dryRun['archive'] ?? null) === $row['archive'] && ($dryRun['kind'] ?? null) === 'purge-dry-run' && ($dryRun['state'] ?? null) === 'done';
+        $this->view->dryRunFound = $dryRun !== null && ($dryRun['archive'] ?? null) === $row['archive'] && ($dryRun['kind'] ?? null) === 'purge-dry-run' && ($dryRun['state'] ?? null) === 'done'
+            && ArchivesView::dryRunRecent($dryRun, time());
         if (!$this->view->dryRunFound || $guards['blocked']) {
             return;
         }
@@ -845,7 +846,7 @@ class IndexController extends pm_Controller_Action
             return;
         }
         try {
-            $flags = ArchivesView::purgeFlags($row, $dryRun, $form->getValues());
+            $flags = ArchivesView::purgeFlags($row, $dryRun, $form->getValues(), time());
         } catch (InvalidArgumentException $e) {
             $form->getElement('confirm')->addError($e->getMessage());
             return;
@@ -894,6 +895,21 @@ class IndexController extends pm_Controller_Action
                 'subscription' => PleskDomains::subscriptionOfName($row['domain']['name']),
                 'account' => ['id' => (string) $client->getId(), 'login' => (string) $client->getLogin()],
             ];
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
+     * The GUID Plesk has now for a live domain name (adoption targets,
+     * ArchivesView::adoptTargets), or null when Plesk cannot say.
+     */
+    private function liveGuid(string $name): ?string
+    {
+        try {
+            $domain = pm_Domain::getByName($name);
+
+            return (string) $domain->getName() === $name ? strtolower((string) $domain->getGuid()) : null;
         } catch (Throwable $e) {
             return null;
         }

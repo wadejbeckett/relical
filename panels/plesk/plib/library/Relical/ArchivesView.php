@@ -27,21 +27,28 @@ use InvalidArgumentException;
  * - Adopt into a domain (design 6.3): a held archive (off, or held because
  *   its owner changed) into a live archived domain whose archive is
  *   missing or empty by the usage document; an archive held because its
- *   owner changed also into its own domain (the same GUID) under the new
- *   account; a duplicate binding "keep this one" into its own domain. A
- *   domain whose archive holds mail, whose binding is duplicated or whose
- *   archive is held because its owner changed is never offered.
- * - Restore into a mailbox: the whole of one archived mailbox into a live
- *   mailbox of a chosen subscription (recovery path 3).
+ *   owner changed into its own domain (the same GUID) under the new
+ *   account, and nothing else; a duplicate binding "keep this one" into
+ *   its own domain. A domain whose archive holds mail, whose binding is
+ *   duplicated, whose archive is held because its owner changed, or whose
+ *   binding a held archive of the list carries (its archiving switched on
+ *   again, so it resumes on that archive) is never offered.
+ * - Restore into a mailbox: the whole of one archived mailbox of a held
+ *   archive into a live mailbox of a chosen subscription (recovery path 3;
+ *   the core opens no archive of a duplicated binding, and an archive
+ *   restore on a frozen domain is refused, design 5.9).
  * - Purge (design 6.4): offered only for a held archive that is due (its
  *   hold period over), not held because its owner changed, not retired
  *   with mail and on the provider's destination; it runs only after its
- *   own finished dry run with no failed guard, with the old domain name
- *   typed, and with a second tick when the dry run found a live domain of
- *   that name or a live archived domain of that owner account.
+ *   own finished dry run of the last hour (DRY_RUN_MAX_AGE) with no failed
+ *   guard, with the old domain name typed, and with a second tick when the
+ *   dry run found a live domain of that name or a live archived domain of
+ *   that owner account: the tick names the match the administrator was
+ *   shown, so an older dry run is run again.
  *
  * For Adopt and Restore the targets default to the archive's previous
- * account; others are listed only behind the "different account" switch,
+ * account; others (an owner-changed archive's own domain among them) are
+ * listed only behind the "different account" switch,
  * and choosing one needs the previous account's login typed, which goes
  * to the core as `--other-account-ok --confirm-account <login>`.
  */
@@ -56,6 +63,12 @@ final class ArchivesView
 
     /** A purge runs only after its own finished dry run. */
     public const AFTER_DRY_RUN = ['purge' => 'purge-dry-run'];
+
+    /** How long after its dry run finished a purge may still start (seconds). */
+    public const DRY_RUN_MAX_AGE = 3600;
+
+    /** The reasons for which a held archive's mail may be restored into a mailbox (design 6.1, 6.3 recovery path 3). */
+    private const RESTORABLE = ['off', 'owner-changed', 'retired'];
 
     /** The purge guard that a second tick may pass (design 6.4 guard 6, `--live-name-ok`). */
     public const LIVE_NAME_GUARD = 'no-live-name-or-account-match';
@@ -153,7 +166,7 @@ final class ArchivesView
         if (($row['state'] === 'held' && in_array($row['reason'], ['off', 'owner-changed'], true)) || ($row['state'] !== 'held' && $duplicates !== [])) {
             $actions['adopt'] = self::JOB_LABELS['adopt'];
         }
-        if ($row['has_content'] || $messages > 0) {
+        if ($row['state'] === 'held' && in_array($row['reason'], self::RESTORABLE, true) && ($row['has_content'] || $messages > 0)) {
             $actions['restore-into'] = self::JOB_LABELS['restore-into'];
         }
         if ($row['purge']['offered']) {
@@ -226,9 +239,12 @@ final class ArchivesView
      * @param ?array<mixed>         $usage the usage document (contract 4.5); null: nothing but "keep this one" and the own domain
      * @param ?array<string, mixed> $own   the live domain named like the archive's last domain: name, guid, subscription, account {id, login} (Plesk)
      * @param bool                  $otherAccounts the "different account" switch
+     * @param ?callable(string): ?string $guidOf the GUID Plesk has now for a live domain name, null when it cannot be read;
+     *        a live domain without an archive is no target when a held archive of the list carries its GUID, or, when its
+     *        GUID cannot be read, when a held archive that holds mail last had its name
      * @return list<array{domain: string, subscription: string, account: array{id: string, login: string}, same_account: bool, kind: string, label: string}>
      */
-    public static function adoptTargets(array $page, array $row, ?array $usage, ?array $own, bool $otherAccounts): array
+    public static function adoptTargets(array $page, array $row, ?array $usage, ?array $own, bool $otherAccounts, ?callable $guidOf = null): array
     {
         if (!isset($row['actions']['adopt'])) {
             return [];
@@ -245,7 +261,7 @@ final class ArchivesView
         if ($row['reason'] === 'owner-changed' && $own !== null && self::isDomain($own['name'] ?? null) && $own['name'] === $row['domain']['name']
             && is_string($own['guid'] ?? null) && strtolower($own['guid']) === strtolower($row['domain']['guid'])
             && self::isDomain($own['subscription'] ?? null) && is_array($own['account'] ?? null) && self::isLogin($own['account']['login'] ?? null)
-            && is_string($own['account']['id'] ?? null)) {
+            && is_string($own['account']['id'] ?? null) && ($otherAccounts || $own['account']['id'] === $previous['id'])) {
             $out[] = [
                 'domain' => $own['name'], 'subscription' => $own['subscription'],
                 'account' => ['id' => $own['account']['id'], 'login' => $own['account']['login']],
@@ -262,6 +278,24 @@ final class ArchivesView
                 $archives[$entry['domain']['name']][] = $entry;
             }
         }
+        $heldGuids = [];
+        $heldNames = [];
+        foreach ($page['rows'] as $held) {
+            if ($held['state'] === 'held') {
+                $heldGuids[strtolower($held['domain']['guid'])] = true;
+                if ($held['has_content']) {
+                    $heldNames[$held['domain']['name']] = true;
+                }
+            }
+        }
+        $carried = static function (string $name) use ($guidOf, $heldGuids, $heldNames): bool {
+            $guid = $guidOf === null ? null : $guidOf($name);
+            if (!is_string($guid) || preg_match(self::GUID, strtolower($guid)) !== 1) {
+                return isset($heldNames[$name]);
+            }
+
+            return isset($heldGuids[strtolower($guid)]);
+        };
         $found = [];
         foreach (self::subscriptions($usage) as $s) {
             $same = $s['account']['id'] === $previous['id'];
@@ -273,7 +307,7 @@ final class ArchivesView
                     continue;
                 }
                 $kind = self::emptiness($archives[$name] ?? [], $s['id']);
-                if ($kind === null) {
+                if ($kind === null || ($kind === 'missing' && $carried($name))) {
                     continue;
                 }
                 $found[$name] = [
@@ -487,7 +521,24 @@ final class ArchivesView
     }
 
     /**
-     * What a purge sends, after its own finished dry run.
+     * Whether a dry run's record finished at most DRY_RUN_MAX_AGE seconds
+     * before $now (and not after it).
+     *
+     * @param array<string, mixed> $dryRun
+     */
+    public static function dryRunRecent(array $dryRun, int $now): bool
+    {
+        $finished = is_string($dryRun['finished'] ?? null) ? DateTimeImmutable::createFromFormat(DATE_ATOM, $dryRun['finished']) : false;
+        if ($finished === false) {
+            return false;
+        }
+        $age = $now - $finished->getTimestamp();
+
+        return $age >= 0 && $age <= self::DRY_RUN_MAX_AGE;
+    }
+
+    /**
+     * What a purge sends, after its own finished dry run of the last hour.
      *
      * @param array<string, mixed>  $row
      * @param ?array<string, mixed> $dryRun the record of the dry run (archive-job.php --result)
@@ -495,7 +546,7 @@ final class ArchivesView
      * @return list<string>
      * @throws InvalidArgumentException with a sentence for the form
      */
-    public static function purgeFlags(array $row, ?array $dryRun, array $input): array
+    public static function purgeFlags(array $row, ?array $dryRun, array $input, int $now): array
     {
         if (!$row['purge']['offered']) {
             throw new InvalidArgumentException($row['purge']['why']);
@@ -505,6 +556,9 @@ final class ArchivesView
             || ($dryRun['archive'] ?? null) !== $row['archive'] || ($dryRun['subscription'] ?? null) !== $row['subscription']['name']
             || $result === null || ($result['archive'] ?? null) !== $row['archive']) {
             throw new InvalidArgumentException(sprintf('A purge runs only after its own finished dry run of %s; start the dry run first.', $row['archive']));
+        }
+        if (!self::dryRunRecent($dryRun, $now)) {
+            throw new InvalidArgumentException('The dry run of this purge finished more than an hour ago, or when is not known: start the dry run again.');
         }
         $guards = self::purgeGuards($result);
         if ($guards['blocked']) {

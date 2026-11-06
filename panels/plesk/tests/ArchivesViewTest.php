@@ -154,6 +154,12 @@ final class ArchivesViewTest extends TestCase
         foreach ([self::TWIN, self::TWIN_EMPTY] as $twin) {
             self::assertFalse(self::row(ArchivesView::build(self::held(), self::NOW), $twin)['purge']['offered'], 'a duplicate binding is never purged from here');
         }
+        $list = self::held();
+        $list[0]['duplicate_of'] = [self::TWIN];
+        $shared = self::row(ArchivesView::build($list, self::NOW), self::HELD);
+        self::assertFalse($shared['purge']['offered'], 'a held archive whose binding another one carries too');
+        self::assertSame('Only a held archive can be purged.', $shared['purge']['why']);
+        self::assertArrayNotHasKey('purge-dry-run', $shared['actions']);
     }
 
     public function testThePurgeGuardsOfTheDryRun(): void
@@ -171,6 +177,14 @@ final class ArchivesViewTest extends TestCase
         $none = self::purgeDryRun();
         $none['guards'] = [];
         self::assertTrue(ArchivesView::purgeGuards($none)['blocked'], 'no guard printed: nothing proves the purge safe');
+        $clear = self::purgeDryRun();
+        $clear['guards'][5]['ok'] = true;
+        self::assertFalse(ArchivesView::purgeGuards($clear)['blocked'], 'every guard passed');
+        foreach (['a string' => 'no-live-name-or-account-match', 'no name' => ['ok' => true], 'a name that is not a string' => ['guard' => 5, 'ok' => true]] as $name => $odd) {
+            $malformed = $clear;
+            $malformed['guards'][] = $odd;
+            self::assertTrue(ArchivesView::purgeGuards($malformed)['blocked'], 'a guard entry that cannot be read blocks the purge: ' . $name);
+        }
         $unknown = self::purgeDryRun();
         $unknown['guards'][] = ['guard' => 'something-new', 'ok' => true];
         self::assertSame(['something-new', 'yes', ''], ArchivesView::purgeGuards($unknown)['rows'][6]);
@@ -179,14 +193,15 @@ final class ArchivesViewTest extends TestCase
     /** @return array<string, mixed> the record of a finished dry run of the purge */
     private static function dryRunRecord(array $over = []): array
     {
-        return array_replace(['id' => 'j20261106T091000Z-000001', 'kind' => 'purge-dry-run', 'subscription' => 'old.example.test', 'archive' => self::HELD, 'state' => 'done', 'result' => self::purgeDryRun()], $over);
+        return array_replace(['id' => 'j20261106T091000Z-000001', 'kind' => 'purge-dry-run', 'subscription' => 'old.example.test', 'archive' => self::HELD, 'state' => 'done',
+            'finished' => gmdate(DATE_ATOM, self::NOW - 120), 'result' => self::purgeDryRun()], $over);
     }
 
     public function testAPurgeNeedsItsDryRunTheTypedNameAndTheSecondTick(): void
     {
         $row = self::row(ArchivesView::build(self::held(), self::NOW), self::HELD);
 
-        self::assertSame(['--archive', self::HELD, '--confirm', 'old.example.test', '--live-name-ok'], ArchivesView::purgeFlags($row, self::dryRunRecord(), ['confirm' => 'old.example.test', 'live_name_ok' => '1']));
+        self::assertSame(['--archive', self::HELD, '--confirm', 'old.example.test', '--live-name-ok'], ArchivesView::purgeFlags($row, self::dryRunRecord(), ['confirm' => 'old.example.test', 'live_name_ok' => '1'], self::NOW));
 
         $refused = [
             'no second tick' => [self::dryRunRecord(), ['confirm' => 'old.example.test', 'live_name_ok' => '0'], 'second tick'],
@@ -199,12 +214,13 @@ final class ArchivesViewTest extends TestCase
             'a removal dry run' => [self::dryRunRecord(['kind' => 'removal-dry-run']), ['confirm' => 'old.example.test', 'live_name_ok' => '1'], 'dry run'],
             'another subscription' => [self::dryRunRecord(['subscription' => 'example.test']), ['confirm' => 'old.example.test', 'live_name_ok' => '1'], 'dry run'],
         ];
+        $refused['a dry run of an archive of another name'] = [self::dryRunRecord(['result' => ['last_name' => 'older.example.test'] + self::purgeDryRun()]), ['confirm' => 'old.example.test', 'live_name_ok' => '1'], 'Type the old domain name'];
         $blocked = self::purgeDryRun();
         $blocked['guards'][4]['ok'] = false;
         $refused['a guard that failed'] = [self::dryRunRecord(['result' => $blocked]), ['confirm' => 'old.example.test', 'live_name_ok' => '1'], 'guard'];
         foreach ($refused as $name => [$dryRun, $input, $message]) {
             try {
-                ArchivesView::purgeFlags($row, $dryRun, $input);
+                ArchivesView::purgeFlags($row, $dryRun, $input, self::NOW);
                 self::fail('accepted: ' . $name);
             } catch (InvalidArgumentException $e) {
                 self::assertStringContainsString($message, $e->getMessage(), $name);
@@ -213,12 +229,12 @@ final class ArchivesViewTest extends TestCase
 
         $clear = self::purgeDryRun();
         $clear['guards'][5] = ['guard' => 'no-live-name-or-account-match', 'ok' => true];
-        self::assertSame(['--archive', self::HELD, '--confirm', 'old.example.test'], ArchivesView::purgeFlags($row, self::dryRunRecord(['result' => $clear]), ['confirm' => 'old.example.test', 'live_name_ok' => '1']), 'no second tick asked when nothing matches');
+        self::assertSame(['--archive', self::HELD, '--confirm', 'old.example.test'], ArchivesView::purgeFlags($row, self::dryRunRecord(['result' => $clear]), ['confirm' => 'old.example.test', 'live_name_ok' => '1'], self::NOW), 'no second tick asked when nothing matches');
 
         $early = self::row(ArchivesView::build(self::held(), strtotime('2026-10-01T00:00:00Z')), self::HELD);
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('It can be purged from 2026-10-20T02:00:00Z');
-        ArchivesView::purgeFlags($early, self::dryRunRecord(), ['confirm' => 'old.example.test', 'live_name_ok' => '1']);
+        ArchivesView::purgeFlags($early, self::dryRunRecord(), ['confirm' => 'old.example.test', 'live_name_ok' => '1'], self::NOW);
     }
 
     public function testAdoptionIsOfferedOnlyIntoEmptyOrMissingArchivesOfThePreviousAccount(): void
@@ -285,8 +301,10 @@ final class ArchivesViewTest extends TestCase
         self::assertArrayHasKey('adopt', $row['actions']);
         $own = ['name' => 'old.example.test', 'guid' => self::GUID, 'subscription' => 'old.example.test', 'account' => ['id' => '12', 'login' => 'newcust']];
 
-        $targets = ArchivesView::adoptTargets($page, $row, self::usage(), $own, false);
-        self::assertSame('old.example.test', $targets[0]['domain']);
+        self::assertSame([], ArchivesView::adoptTargets($page, $row, self::usage(), $own, false), 'its own domain is another account\'s: only behind the switch');
+
+        $targets = ArchivesView::adoptTargets($page, $row, self::usage(), $own, true);
+        self::assertSame(['old.example.test'], self::names($targets), 'its own domain and nothing else, whatever the usage document lists');
         self::assertSame('own', $targets[0]['kind']);
         self::assertFalse($targets[0]['same_account'], 'its own domain, under the new account');
         self::assertSame(['id' => '12', 'login' => 'newcust'], $targets[0]['account']);
@@ -294,17 +312,92 @@ final class ArchivesViewTest extends TestCase
 
         self::assertSame(['subscription' => 'old.example.test', 'flags' => ['--archive', self::HELD, '--domain', 'old.example.test', '--confirm', 'old.example.test', '--other-account-ok', '--confirm-account', 'cust0']],
             ArchivesView::adoptFlags($row, $targets, ['domain' => 'old.example.test', 'confirm' => 'old.example.test', 'other_account' => '1', 'confirm_account' => 'cust0']));
-        try {
-            ArchivesView::adoptFlags($row, $targets, ['domain' => 'old.example.test', 'confirm' => 'old.example.test']);
-            self::fail('the new account reached without the switch');
-        } catch (InvalidArgumentException $e) {
-            self::assertStringContainsString('different account', $e->getMessage());
+        foreach ([
+            'the switch off' => [['domain' => 'old.example.test', 'confirm' => 'old.example.test'], 'different account'],
+            'the new account\'s login' => [['domain' => 'old.example.test', 'confirm' => 'old.example.test', 'other_account' => '1', 'confirm_account' => 'newcust'], 'previous account'],
+        ] as $name => [$input, $message]) {
+            try {
+                ArchivesView::adoptFlags($row, $targets, $input);
+                self::fail('accepted: ' . $name);
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString($message, $e->getMessage(), $name);
+            }
         }
 
-        $other = ArchivesView::adoptTargets($page, $row, self::usage(), ['guid' => '00000000-0000-4000-8000-000000000000'] + $own, false);
-        self::assertNotContains('own', array_column($other, 'kind'), 'a domain of that name with another GUID is not its own');
-        $offOwn = ArchivesView::adoptTargets(ArchivesView::build(self::held(), self::NOW), self::row(ArchivesView::build(self::held(), self::NOW), self::HELD), self::usage(), $own, false);
+        $sameAccount = ArchivesView::adoptTargets($page, $row, self::usage(), ['account' => ['id' => '3', 'login' => 'cust0']] + $own, false);
+        self::assertSame(['own'], array_column($sameAccount, 'kind'), 'under the previous account it needs no switch');
+        self::assertTrue($sameAccount[0]['same_account']);
+
+        $other = ArchivesView::adoptTargets($page, $row, self::usage(), ['guid' => '00000000-0000-4000-8000-000000000000'] + $own, true);
+        self::assertSame([], $other, 'a domain of that name with another GUID is not its own');
+        $offOwn = ArchivesView::adoptTargets(ArchivesView::build(self::held(), self::NOW), self::row(ArchivesView::build(self::held(), self::NOW), self::HELD), self::usage(), $own, true);
         self::assertNotContains('own', array_column($offOwn, 'kind'), 'only an archive held because its owner changed');
+    }
+
+    public function testARetiredArchiveIsNeverAdopted(): void
+    {
+        $list = self::held();
+        $list[0]['held_reason'] = 'retired';
+        $page = ArchivesView::build($list, self::NOW);
+        $row = self::row($page, self::HELD);
+        self::assertArrayNotHasKey('adopt', $row['actions']);
+        self::assertSame([], ArchivesView::adoptTargets($page, $row, self::usage(), null, true));
+    }
+
+    /**
+     * A live archived domain with no archive in the usage document whose
+     * binding a held archive carries (its archiving was switched on again
+     * and resumes on that archive at its next run) is no target: its
+     * archive holds mail.
+     */
+    public function testALiveDomainWhoseBindingAHeldArchiveCarriesIsNoTarget(): void
+    {
+        $resumed = '77777777-7777-4777-8777-777777777777';
+        $carrier = ['archive' => 'a7777777777777777', 'domain' => ['id' => '70', 'name' => 'resumed.example.test', 'guid' => $resumed],
+            'subscription' => ['id' => '50', 'name' => 'new.example.test'], 'account' => ['id' => '3', 'login' => 'cust0', 'type' => 'customer'],
+            'state' => 'held', 'held_reason' => 'off', 'held_since' => '2026-11-01T02:00:00Z', 'purge_due' => '2027-11-01T02:00:00Z',
+            'destination_owner' => 'provider', 'stored_bytes' => 4096, 'messages' => 12, 'removed_ever' => 0, 'has_content' => true, 'duplicate_of' => []];
+        $usage = self::usage();
+        $usage['subscriptions'][count($usage['subscriptions']) - 2]['archived_domains'][] = 'resumed.example.test';
+        $usage['subscriptions'][count($usage['subscriptions']) - 2]['archived_domains'][] = 'renamed.example.test';
+        $list = self::held();
+        $list[] = $carrier;
+        $page = ArchivesView::build($list, self::NOW);
+        $row = self::row($page, self::HELD);
+        $guids = static fn (array $known): \Closure => static fn (string $name): ?string => $known[$name] ?? null;
+
+        $byGuid = ArchivesView::adoptTargets($page, $row, $usage, null, false, $guids(['resumed.example.test' => strtoupper($resumed), 'renamed.example.test' => '88888888-8888-4888-8888-888888888888', 'new.example.test' => '99999999-9999-4999-8999-999999999999']));
+        self::assertSame(['empty.example.test', 'new.example.test', 'renamed.example.test'], self::names($byGuid), 'the held archive carries its GUID');
+
+        $renamed = ArchivesView::adoptTargets($page, $row, $usage, null, false, $guids(['renamed.example.test' => $resumed, 'resumed.example.test' => '88888888-8888-4888-8888-888888888888']));
+        self::assertNotContains('renamed.example.test', self::names($renamed), 'the GUID decides, not the name');
+        self::assertContains('resumed.example.test', self::names($renamed), 'a new domain of that name has another GUID');
+
+        $unknown = ArchivesView::adoptTargets($page, $row, $usage, null, false, $guids([]));
+        self::assertNotContains('resumed.example.test', self::names($unknown), 'the GUID could not be read: the name of a held archive that holds mail is left out');
+        self::assertContains('renamed.example.test', self::names($unknown));
+        self::assertSame(self::names($unknown), self::names(ArchivesView::adoptTargets($page, $row, $usage, null, false)), 'without Plesk every GUID is unknown');
+
+        $list[count($list) - 1]['has_content'] = false;
+        $list[count($list) - 1]['messages'] = 0;
+        $emptyPage = ArchivesView::build($list, self::NOW);
+        self::assertContains('resumed.example.test', self::names(ArchivesView::adoptTargets($emptyPage, self::row($emptyPage, self::HELD), $usage, null, false, $guids([]))), 'a held archive that holds nothing');
+        self::assertNotContains('resumed.example.test', self::names(ArchivesView::adoptTargets($emptyPage, self::row($emptyPage, self::HELD), $usage, null, false, $guids(['resumed.example.test' => $resumed]))), 'its binding is still the held archive\'s');
+    }
+
+    public function testATargetWithAnyMailArchivedOrStoredIsNotEmpty(): void
+    {
+        $page = ArchivesView::build(self::held(), self::NOW);
+        $row = self::row($page, self::HELD);
+        foreach (['messages', 'archived_bytes', 'stored_bytes'] as $key) {
+            $usage = self::usage();
+            $at = count($usage['domains']) - 2;
+            self::assertSame('empty.example.test', $usage['domains'][$at]['domain']['name']);
+            $usage['domains'][$at]['archive'][$key] = 1;
+            self::assertNotContains('empty.example.test', self::names(ArchivesView::adoptTargets($page, $row, $usage, null, false)), $key . ' alone');
+            unset($usage['domains'][$at]['archive'][$key]);
+            self::assertNotContains('empty.example.test', self::names(ArchivesView::adoptTargets($page, $row, $usage, null, false)), $key . ' not given');
+        }
     }
 
     public function testADuplicateBindingOffersKeepThisOne(): void
@@ -321,8 +414,57 @@ final class ArchivesViewTest extends TestCase
             self::assertSame(['subscription' => 'twin.example.test', 'flags' => ['--archive', $archive, '--domain', 'twin.example.test', '--confirm', 'twin.example.test']],
                 ArchivesView::adoptFlags($row, $targets, ['domain' => 'twin.example.test', 'confirm' => 'twin.example.test']));
         }
-        self::assertArrayHasKey('restore-into', self::row($page, self::TWIN)['actions'], 'its mail can be restored');
+        self::assertArrayNotHasKey('restore-into', self::row($page, self::TWIN)['actions'], 'the core opens neither archive of a duplicated binding');
         self::assertArrayNotHasKey('restore-into', self::row($page, self::TWIN_EMPTY)['actions'], 'nothing to restore');
+    }
+
+    public function testARestoreIntoAMailboxIsOfferedOnlyForAHeldArchive(): void
+    {
+        foreach (['off', 'owner-changed', 'retired'] as $reason) {
+            $list = self::held();
+            $list[0]['held_reason'] = $reason;
+            self::assertArrayHasKey('restore-into', self::row(ArchivesView::build($list, self::NOW), self::HELD)['actions'], $reason);
+        }
+        foreach (['frozen', 'active'] as $state) {
+            $list = self::held();
+            $list[0] = array_replace($list[0], ['state' => $state, 'held_reason' => null, 'held_since' => null, 'purge_due' => null, 'duplicate_of' => [self::TWIN]]);
+            $row = self::row(ArchivesView::build($list, self::NOW), self::HELD);
+            self::assertTrue($row['has_content']);
+            self::assertArrayNotHasKey('restore-into', $row['actions'], $state . ' with a duplicated binding: the core refuses it');
+            self::assertSame([], ArchivesView::restoreTargets($row, self::usage(), true), $state);
+            self::assertArrayHasKey('adopt', $row['actions'], $state . ': "keep this one" is still offered');
+        }
+    }
+
+    public function testAPurgeNeedsARecentDryRun(): void
+    {
+        $row = self::row(ArchivesView::build(self::held(), self::NOW), self::HELD);
+        $input = ['confirm' => 'old.example.test', 'live_name_ok' => '1'];
+        $flags = ['--archive', self::HELD, '--confirm', 'old.example.test', '--live-name-ok'];
+        self::assertSame($flags, ArchivesView::purgeFlags($row, self::dryRunRecord(['finished' => gmdate(DATE_ATOM, self::NOW - ArchivesView::DRY_RUN_MAX_AGE)]), $input, self::NOW), 'a dry run of exactly an hour ago');
+        self::assertSame($flags, ArchivesView::purgeFlags($row, self::dryRunRecord(['finished' => gmdate(DATE_ATOM, self::NOW)]), $input, self::NOW), 'a dry run that has just finished');
+        self::assertSame(3600, ArchivesView::DRY_RUN_MAX_AGE);
+        self::assertTrue(ArchivesView::dryRunRecent(self::dryRunRecord(), self::NOW));
+
+        foreach ([
+            'one second too old' => gmdate(DATE_ATOM, self::NOW - ArchivesView::DRY_RUN_MAX_AGE - 1),
+            'weeks old' => gmdate(DATE_ATOM, self::NOW - 21 * 86400),
+            'finished later than now' => gmdate(DATE_ATOM, self::NOW + 1),
+            'no time' => '',
+            'not a time' => 'yesterday',
+            'not a string' => self::NOW,
+        ] as $name => $finished) {
+            self::assertFalse(ArchivesView::dryRunRecent(self::dryRunRecord(['finished' => $finished]), self::NOW), $name);
+            try {
+                ArchivesView::purgeFlags($row, self::dryRunRecord(['finished' => $finished]), $input, self::NOW);
+                self::fail('accepted: ' . $name);
+            } catch (InvalidArgumentException $e) {
+                self::assertSame('The dry run of this purge finished more than an hour ago, or when is not known: start the dry run again.', $e->getMessage(), $name);
+            }
+        }
+        $unset = self::dryRunRecord();
+        unset($unset['finished']);
+        self::assertFalse(ArchivesView::dryRunRecent($unset, self::NOW), 'no finished time');
     }
 
     public function testARestoreIntoAMailboxDefaultsToThePreviousAccount(): void

@@ -96,6 +96,12 @@ final class ArchiveJob
      */
     public const AUDITED = ['ack' => 'archive-ack', 'adopt' => 'archive-adopt', 'restore-into' => 'archive-restore', 'purge' => 'archive-purge'];
 
+    /**
+     * The Plesk Action Log event of a purge that was made (design 6.4;
+     * registered by the ActionLog hook, submitted by archive-job.php).
+     */
+    public const PURGE_EVENT = 'relical_archive_purged';
+
     /** What an audited kind is called in its refusal. */
     private const AUDITED_NAMES = ['ack' => 'acknowledgement', 'adopt' => 'adoption', 'restore-into' => 'restore', 'purge' => 'purge'];
 
@@ -355,6 +361,7 @@ final class ArchiveJob
             'finished' => '',
             'result' => null,
             'error' => '',
+            'warning' => '',
             'by' => $job['by'],
             'by_admin' => ($job['admin'] ?? false) === true,
             'pid' => null,
@@ -532,13 +539,17 @@ final class ArchiveJob
      * leaves a failed record (ADMIN_ONLY) and runs nothing. An audited kind
      * (AUDITED) opens the panel audit before its core command runs (it is
      * not made when it cannot be audited) and writes one line with the
-     * outcome after it.
+     * outcome after it. A purge that was made is submitted to Plesk's
+     * Action Log (PURGE_EVENT). The core having acted, a line that could
+     * not be written or an event that was refused leaves the job done
+     * with a `warning` for the status page.
      *
      * @param callable(): int $clock
      * @param ?PanelAudit     $audit where the audited kinds' lines go (AUDITED; required for them)
+     * @param ?callable(string, int, array<string, string>, array<string, string>): void $actionLog pm_ActionLog::submit
      * @return array<string, mixed>
      */
-    public static function execute(JobStore $jobs, RestoreStore $cache, array $job, callable $core, callable $clock, ?PanelAudit $audit = null): array
+    public static function execute(JobStore $jobs, RestoreStore $cache, array $job, callable $core, callable $clock, ?PanelAudit $audit = null, ?callable $actionLog = null): array
     {
         $jobs->ensure();
         $jobs->prune($clock());
@@ -596,9 +607,28 @@ final class ArchiveJob
                     try {
                         $audit->write($handle, self::auditLine($job, $record));
                     } catch (Throwable $e) {
-                        $record['error'] = trim($record['error'] . '; the reason could not be written to the audit: ' . $e->getMessage(), '; ');
+                        $name = self::AUDITED_NAMES[$job['kind']];
+                        if ($record['state'] === 'done') {
+                            $record['warning'] = sprintf('The %s was made, but it could not be written to the panel audit: %s', $name, $e->getMessage());
+                        } else {
+                            $record['error'] = trim(sprintf('%s; the %s could not be written to the panel audit either: %s', $record['error'], $name, $e->getMessage()), '; ');
+                        }
                     } finally {
                         fclose($handle);
+                    }
+                }
+                if ($job['kind'] === 'purge' && $record['state'] === 'done' && $actionLog !== null) {
+                    try {
+                        $actionLog(self::PURGE_EVENT, 0, [], [
+                            'archive' => (string) $record['archive'],
+                            'domain' => (string) self::flag($record['args'], 'confirm'),
+                            'subscription' => $job['subscription'],
+                            'actor' => $job['by'],
+                            'live_name_ok' => in_array('--live-name-ok', $record['args'], true) ? 'yes' : 'no',
+                            'job' => $job['id'],
+                        ]);
+                    } catch (Throwable $e) {
+                        $record['warning'] = trim($record['warning'] . ' The purge was made, but Plesk\'s Action Log refused it: ' . $e->getMessage());
                     }
                 }
             } catch (Throwable $e) {
@@ -681,12 +711,13 @@ final class ArchiveJob
      * @param ?array<mixed> $answer       what `--result` printed (null: no answer)
      * @param ?string       $subscription the viewer's subscription, or null for an administrator, who sees every job; a record of another subscription reads as missing
      * @param string        $startLog     JobStartLog::read() of the job
-     * @return array{state: string, kind: string, domain: string, result: ?array<mixed>, error: string, refresh: bool}
-     *         state: starting, not-started, running, waiting, done, failed or missing
+     * @return array{state: string, kind: string, domain: string, result: ?array<mixed>, error: string, warning: string, refresh: bool}
+     *         state: starting, not-started, running, waiting, done, failed or missing;
+     *         warning: for an administrator, what went wrong after the core acted (a done job's audit line or Action Log event)
      */
     public static function view(?array $answer, ?string $subscription, string $id, int $now, string $startLog, bool $admin): array
     {
-        $view = ['state' => 'missing', 'kind' => '', 'domain' => '', 'result' => null, 'error' => '', 'refresh' => false];
+        $view = ['state' => 'missing', 'kind' => '', 'domain' => '', 'result' => null, 'error' => '', 'warning' => '', 'refresh' => false];
         $record = ($answer['found'] ?? null) === true && is_array($answer['record'] ?? null) ? $answer['record'] : null;
         if ($record === null) {
             $startedAt = self::startedAt($id);
@@ -721,6 +752,7 @@ final class ArchiveJob
         if ($state === 'done') {
             $view['state'] = 'done';
             $view['result'] = is_array($record['result'] ?? null) ? $record['result'] : null;
+            $view['warning'] = $admin && is_string($record['warning'] ?? null) ? $record['warning'] : '';
 
             return $view;
         }

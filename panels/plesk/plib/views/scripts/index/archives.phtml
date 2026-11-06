@@ -75,7 +75,7 @@ $facts = static function (array $row) use ($e): string {
     <?php if ($this->other): ?>
     Domains of every account are listed. <a href="<?php echo $e($this->switchUrl); ?>">Show only the previous account's domains</a>
     <?php else: ?>
-    Only domains of the previous account are listed<?php if ($row['reason'] === 'owner-changed'): ?>, and the archive's own domain under its new account, which needs the "different account" switch<?php endif; ?>.
+    Only domains of the previous account are listed<?php if ($row['reason'] === 'owner-changed'): ?>; the archive's own domain is now under another account, so it is listed with the "different account" switch<?php endif; ?>.
     <a href="<?php echo $e($this->switchUrl); ?>">Different account</a>: list the domains of other accounts too (the previous account's login is then asked for).
     <?php endif; ?>
 </p>
@@ -127,7 +127,7 @@ $facts = static function (array $row) use ($e): string {
 <p class="relical-error"><strong>A purge deletes this archive and all the mail in it for good.</strong></p>
 <?php $g = $this->guards; ?>
 <?php if (!$this->dryRunFound): ?>
-<p>A purge runs only after its own finished dry run. <a class="relical-button" href="<?php echo $e($this->dryRunUrl); ?>">Purge (dry run first)</a></p>
+<p>A purge runs only after its own finished dry run of the last hour. <a class="relical-button" href="<?php echo $e($this->dryRunUrl); ?>">Purge (dry run first)</a></p>
 <?php else: ?>
 <table class="relical-table">
     <thead><tr><th>Guard</th><th>Passed</th><th>Detail</th></tr></thead>

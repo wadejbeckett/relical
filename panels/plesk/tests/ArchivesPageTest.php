@@ -113,7 +113,7 @@ final class ArchivesPageTest extends TestCase
         self::assertStringNotContainsString('<form id="action">', $blocked);
 
         $none = self::render('index/archives.phtml', array_replace($vars, ['dryRunFound' => false]));
-        self::assertStringContainsString('A purge runs only after its own finished dry run.', $none);
+        self::assertStringContainsString('A purge runs only after its own finished dry run of the last hour.', $none);
         self::assertStringNotContainsString('<form id="action">', $none);
     }
 
@@ -196,7 +196,8 @@ final class ArchivesPageTest extends TestCase
         self::assertStringContainsString("\$this->startArchiveJobPost('adopt', \$adopt['subscription'], \$adopt['flags']", $m['adoptHeld']);
         self::assertStringContainsString('$restore = ArchivesView::restoreFlags($row, $status, $targets, $mailboxes, $form->getValues() + [\'other_account\' => $other ? \'1\' : \'\']);', $m['restoreHeld']);
         self::assertStringContainsString("\$this->startArchiveJobPost('restore-into', \$restore['subscription'], \$restore['flags']", $m['restoreHeld']);
-        self::assertStringContainsString('$flags = ArchivesView::purgeFlags($row, $dryRun, $form->getValues());', $m['purgeHeld']);
+        self::assertStringContainsString('$flags = ArchivesView::purgeFlags($row, $dryRun, $form->getValues(), time());', $m['purgeHeld']);
+        self::assertStringContainsString('&& ArchivesView::dryRunRecent($dryRun, time());', $m['purgeHeld'], 'an old dry run shows no purge form');
         self::assertStringContainsString("\$this->startArchiveJobPost('purge-dry-run', \$row['subscription']['name'], ['--archive', \$row['archive']]", $m['purgeDryRunHeld']);
         self::assertStringContainsString('Cleanup::dryRunFlags($row, $status, $form->getValues(), time())', $m['cleanupAction']);
         self::assertStringContainsString("Cleanup::runFlags(\$row, \$dryRun, (string) \$form->getValue('confirm'), time())", $m['cleanupAction']);
@@ -205,7 +206,9 @@ final class ArchivesPageTest extends TestCase
         self::assertStringContainsString("if (\$row === null || \$action === null || !isset(\$row['actions'][\$action])) {", $m['archivesAction']);
         // The switch is the request's, sent along as a hidden field; the targets are built with it.
         self::assertStringContainsString("\$other = (string) \$request->getParam('other') === '1';", $m['archivesAction']);
-        self::assertStringContainsString('ArchivesView::adoptTargets($page, $row, $usage, $this->ownDomain($row), $other)', $m['adoptHeld']);
+        self::assertStringContainsString('ArchivesView::adoptTargets($page, $row, $usage, $this->ownDomain($row), $other, fn (string $name): ?string => $this->liveGuid($name))', $m['adoptHeld']);
+        self::assertStringContainsString('pm_Domain::getByName($name)', $m['liveGuid'], 'the GUID of a live target is Plesk\'s');
+        self::assertStringContainsString('strtolower((string) $domain->getGuid())', $m['liveGuid']);
         self::assertStringContainsString('ArchivesView::restoreTargets($row, $this->usageDocument(), $other)', $m['restoreHeld']);
 
         $start = $m['startArchiveJobPost'];

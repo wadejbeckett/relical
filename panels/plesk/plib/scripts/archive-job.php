@@ -86,7 +86,11 @@ try {
         $job,
         static fn (array $cli, float $timeout, ?callable $started): array => Process::capture(Command::parse($cli)->argv(), $timeout, '', $started),
         static fn (): int => time(),
-        PanelAudit::fromPlesk()
+        PanelAudit::fromPlesk(),
+        // A purge that was made goes to Plesk's Action Log (design 6.4).
+        class_exists('pm_ActionLog') ? static function (string $event, int $objectId, array $old, array $new): void {
+            pm_ActionLog::submit($event, $objectId, $old, $new);
+        } : null
     );
 } catch (Throwable $e) {
     ScriptIO::fail('archive-job: ' . $e->getMessage());

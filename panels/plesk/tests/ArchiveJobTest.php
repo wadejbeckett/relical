@@ -234,7 +234,7 @@ final class ArchiveJobTest extends TestCase
     {
         $record = ArchiveJob::running(ArchiveJob::parseArgs([self::ID, 'cleanup-dry-run', 'example.test', 'admin', '--domain', 'example.test', '--before', '1730851200']), self::NOW);
 
-        self::assertSame(['id', 'kind', 'subscription', 'domain', 'archive', 'args', 'state', 'started', 'finished', 'result', 'error', 'by', 'by_admin', 'pid'], array_keys($record));
+        self::assertSame(['id', 'kind', 'subscription', 'domain', 'archive', 'args', 'state', 'started', 'finished', 'result', 'error', 'warning', 'by', 'by_admin', 'pid'], array_keys($record));
         self::assertFalse($record['by_admin'], 'a job counts as a customer\'s unless archive-job.php found an administrator');
         self::assertTrue(ArchiveJob::running(['admin' => true] + ArchiveJob::parseArgs([self::ID, 'cleanup-dry-run', 'example.test', 'admin', '--domain', 'example.test', '--before', '1730851200']), self::NOW)['by_admin']);
         self::assertSame('cleanup-dry-run', $record['kind']);
@@ -783,7 +783,7 @@ final class ArchiveJobTest extends TestCase
         ];
         $runs = [
             ['adopt', 'example.test', ['--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test', '--other-account-ok', '--confirm-account', 'cust0']],
-            ['restore-into', 'example.test', ['--archive', self::ARCHIVE, '--from', '4', '--into', 'bob@example.test', '--ignore-quota']],
+            ['restore-into', 'example.test', ['--archive', self::ARCHIVE, '--from', '4', '--into', 'bob@example.test', '--ignore-quota', '--other-account-ok', '--confirm-account', 'cust0']],
             ['purge', 'old.example.test', ['--archive', self::ARCHIVE, '--confirm', 'old.example.test', '--live-name-ok']],
         ];
         foreach ($runs as $n => [$kind, $subscription, $flags]) {
@@ -795,10 +795,84 @@ final class ArchiveJobTest extends TestCase
         self::assertSame(['actor' => 'admin', 'subscription' => ['id' => null, 'name' => 'example.test'], 'domain' => 'example.test',
             'after' => ['archive' => self::ARCHIVE, 'domain' => 'example.test', 'other_account' => true, 'previous_account' => 'cust0'],
             'request' => 'j20261106T091200Z-000000', 'result' => 'ok'], array_intersect_key($lines[0], array_flip(['actor', 'subscription', 'domain', 'after', 'request', 'result'])));
-        self::assertSame(['archive' => self::ARCHIVE, 'from' => '4', 'into' => 'bob@example.test', 'other_account' => false, 'previous_account' => null, 'ignore_quota' => true], $lines[1]['after']);
+        self::assertSame(['archive' => self::ARCHIVE, 'from' => '4', 'into' => 'bob@example.test', 'other_account' => true, 'previous_account' => 'cust0', 'ignore_quota' => true], $lines[1]['after']);
         self::assertSame('failed: mailbox bob@example.test is busy', $lines[1]['result'], 'a refused restore is audited too');
         self::assertSame(['archive' => self::ARCHIVE, 'confirm' => 'old.example.test', 'live_name_ok' => true], $lines[2]['after']);
         self::assertSame(['id' => null, 'name' => 'old.example.test'], $lines[2]['subscription']);
+    }
+
+    /** A PanelAudit that opens, but whose lines cannot be written. */
+    private function brokenAudit(): PanelAudit
+    {
+        return new PanelAudit($this->dir . '/panel/audit.jsonl', static function (): string {
+            throw new \RuntimeException('the disk is full');
+        });
+    }
+
+    public function testAnAuditLineThatCouldNotBeWrittenIsShownAsAWarning(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        $calls = [];
+        $answers = ['archive-status' => self::status('old.example.test'), 'archive-adopt' => ['code' => 0, 'stdout' => '{}'], 'archive-purge' => ['code' => 0, 'stdout' => '{}'],
+            'archive-restore' => ['code' => 1, 'stdout' => '{"error": "mailbox bob@example.test is busy"}']];
+        $runs = [
+            'adopt' => ['example.test', ['--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test'], 'adoption'],
+            'purge' => ['old.example.test', ['--archive', self::ARCHIVE, '--confirm', 'old.example.test'], 'purge'],
+        ];
+        $n = 0;
+        foreach ($runs as $kind => [$subscription, $flags, $name]) {
+            $id = sprintf('j20261106T091200Z-00000%d', $n++);
+            $record = ArchiveJob::execute($jobs, $cache, ['admin' => true] + ArchiveJob::parseArgs(array_merge([$id, $kind, $subscription, 'admin'], $flags)), self::core($answers, $calls), self::clock(), $this->brokenAudit());
+            self::assertSame('done', $record['state'], $kind . ': the core did act');
+            self::assertSame('', $record['error'], $kind);
+            self::assertSame(sprintf('The %s was made, but it could not be written to the panel audit: the disk is full', $name), $record['warning'], $kind);
+            $found = ['found' => true, 'record' => $jobs->read($id), 'waiting' => false];
+            $view = ArchiveJob::view($found, null, $id, self::NOW, '', true);
+            self::assertSame(['done', $record['warning']], [$view['state'], $view['warning']], $kind . ': the status page shows it');
+            self::assertSame('', ArchiveJob::view($found, $subscription, $id, self::NOW, '', false)['warning'], $kind . ': a customer reads no server words');
+        }
+        $failed = ArchiveJob::execute($jobs, $cache, ['admin' => true] + ArchiveJob::parseArgs(['j20261106T091200Z-000009', 'restore-into', 'example.test', 'admin', '--archive', self::ARCHIVE, '--from', '4', '--into', 'bob@example.test']), self::core($answers, $calls), self::clock(), $this->brokenAudit());
+        self::assertSame('failed', $failed['state']);
+        self::assertSame('mailbox bob@example.test is busy; the restore could not be written to the panel audit either: the disk is full', $failed['error']);
+        self::assertSame('', $failed['warning']);
+
+        $fine = ArchiveJob::execute($jobs, $cache, ['admin' => true] + ArchiveJob::parseArgs(['j20261106T091200Z-000008', 'adopt', 'example.test', 'admin', '--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test']), self::core($answers, $calls), self::clock(), $this->audit());
+        self::assertSame(['done', ''], [$fine['state'], $fine['warning']]);
+        self::assertSame('', ArchiveJob::view(['found' => true, 'record' => $fine, 'waiting' => false], null, 'j20261106T091200Z-000008', self::NOW, '', true)['warning']);
+    }
+
+    public function testAFinishedPurgeIsSubmittedToTheActionLog(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        $calls = [];
+        $events = [];
+        $log = static function (string $event, int $objectId, array $old, array $new) use (&$events): void {
+            $events[] = [$event, $objectId, $old, $new];
+        };
+        $answers = ['archive-status' => self::status('old.example.test'), 'archive-adopt' => ['code' => 0, 'stdout' => '{}'], 'archive-purge' => ['code' => 0, 'stdout' => '{}']];
+        $purge = ['--archive', self::ARCHIVE, '--confirm', 'old.example.test', '--live-name-ok'];
+        $record = ArchiveJob::execute($jobs, $cache, ['admin' => true] + ArchiveJob::parseArgs(array_merge([self::ID, 'purge', 'old.example.test', 'admin'], $purge)), self::core($answers, $calls), self::clock(), $this->audit(), $log);
+        self::assertSame('done', $record['state']);
+        self::assertSame([[ArchiveJob::PURGE_EVENT, 0, [], ['archive' => self::ARCHIVE, 'domain' => 'old.example.test', 'subscription' => 'old.example.test', 'actor' => 'admin', 'live_name_ok' => 'yes', 'job' => self::ID]]], $events);
+        self::assertSame('relical_archive_purged', ArchiveJob::PURGE_EVENT);
+
+        ArchiveJob::execute($jobs, $cache, ['admin' => true] + ArchiveJob::parseArgs(['j20261106T091200Z-000001', 'adopt', 'example.test', 'admin', '--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test']), self::core($answers, $calls), self::clock(), $this->audit(), $log);
+        $refused = ['archive-purge' => ['code' => 1, 'stdout' => '{"error": "guard 6 failed"}']] + $answers;
+        $failed = ArchiveJob::execute($jobs, $cache, ['admin' => true] + ArchiveJob::parseArgs(array_merge(['j20261106T091200Z-000002', 'purge', 'old.example.test', 'admin'], $purge)), self::core($refused, $calls), self::clock(), $this->audit(), $log);
+        self::assertSame('failed', $failed['state']);
+        self::assertCount(1, $events, 'only a purge that was made');
+
+        $refusing = static function (): void {
+            throw new \RuntimeException('the event is not registered');
+        };
+        $warned = ArchiveJob::execute($jobs, $cache, ['admin' => true] + ArchiveJob::parseArgs(array_merge(['j20261106T091200Z-000003', 'purge', 'old.example.test', 'admin'], $purge)), self::core($answers, $calls), self::clock(), $this->audit(), $refusing);
+        self::assertSame('done', $warned['state'], 'the purge is made and audited');
+        self::assertSame('The purge was made, but Plesk\'s Action Log refused it: the event is not registered', $warned['warning']);
+
+        $hook = (string) file_get_contents(__DIR__ . '/../plib/hooks/ActionLog.php');
+        self::assertStringContainsString('$events[ArchiveJob::PURGE_EVENT] = ', $hook, 'the hook registers the event');
+        $script = (string) file_get_contents(__DIR__ . '/../plib/scripts/archive-job.php');
+        self::assertStringContainsString('pm_ActionLog::submit($event, $objectId, $old, $new);', $script, 'the job submits it');
     }
 
     public function testAnAdoptionThatCannotBeAuditedRunsNothing(): void
