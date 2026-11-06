@@ -913,7 +913,15 @@ final class CommandTest extends TestCase
         yield 'subscription-settings get-domain' => ['subscription-settings.php', ['get-domain', self::DOMAIN_GUID]];
         yield 'subscription-settings set-admin-domain' => ['subscription-settings.php', ['set-admin-domain', self::DOMAIN_GUID, 'admin', '{"rev": 3, "admin": {"archive": "off"}}']];
         yield 'subscription-settings set-client-domain' => ['subscription-settings.php', ['set-client-domain', self::DOMAIN_GUID, 'cust1', '{"rev": 0, "client": {"off": true}}']];
+        yield 'archive-job archive now' => ['archive-job.php', [self::JOB_ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']];
+        yield 'archive-job check' => ['archive-job.php', ['--check', self::JOB_ID, 'purge-dry-run', 'example.test', 'admin', '--archive', 'a3f9c2e17b4d5a608']];
+        yield 'archive-job result' => ['archive-job.php', ['--result', self::JOB_ID]];
+        yield 'archive-read status' => ['archive-read.php', ['status', 'example.test', 'example.test']];
+        yield 'archive-read points' => ['archive-read.php', ['points', 'example.test', 'example.test', '4']];
+        yield 'archive-read list' => ['archive-read.php', ['list']];
     }
+
+    private const JOB_ID = 'j20261106T091200Z-3fa8c2';
 
     /**
      * @dataProvider allowedScripts
@@ -1000,6 +1008,12 @@ final class CommandTest extends TestCase
         yield 'subscription-settings set-client a payload that is not JSON' => ['subscription-settings.php', ['set-client', '17', 'cust1', 'mode=copy']];
         yield 'subscription-settings set-client-domain with an administrator payload' => ['subscription-settings.php', ['set-client-domain', self::DOMAIN_GUID, 'cust1', '{"rev": 0, "admin": {"archive": "on"}}']];
         yield 'subscription-settings set-admin-domain by subscription id' => ['subscription-settings.php', ['set-admin-domain', '17', 'admin', '{"rev": 0, "admin": {"archive": "on"}}']];
+        yield 'archive-job nothing' => ['archive-job.php', []];
+        yield 'archive-job the hourly run' => ['archive-job.php', [self::JOB_ID, 'archive', 'example.test', 'admin', '--due']];
+        yield 'archive-job an unknown kind' => ['archive-job.php', [self::JOB_ID, 'restore', 'example.test', 'admin', '--subscription', 'example.test']];
+        yield 'archive-job a bad id' => ['archive-job.php', ['j1', 'archive', 'example.test', 'admin', '--domain', 'example.test']];
+        yield 'archive-read nothing' => ['archive-read.php', []];
+        yield 'archive-read the server' => ['archive-read.php', ['status', '_server', 'example.test']];
     }
 
     private const DOMAIN_GUID = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
@@ -1119,6 +1133,25 @@ final class CommandTest extends TestCase
         );
     }
 
+    public function testABackgroundJobKeepsItsStderrInItsStartLog(): void
+    {
+        $args = [self::JOB_ID, 'archive', 'example.test', 'admin', '--domain', 'example.test'];
+        self::assertSame(
+            "'/opt/psa/admin/bin/modules/relical/relical-root' 'archive-job.php' '" . self::JOB_ID . "' 'archive' 'example.test' 'admin' '--domain' 'example.test'"
+                . " < /dev/null > /dev/null 2> '/var/x/job-starts/" . self::JOB_ID . ".start' &",
+            str_replace(Paths::rootCommand()[0], '/opt/psa/admin/bin/modules/relical/relical-root', Command::detachedScriptLogged('archive-job.php', $args, '/var/x/job-starts/' . self::JOB_ID . '.start'))
+        );
+        self::assertSame("'/bin/true' < /dev/null > /dev/null 2> '/tmp/it'\''s.start' &", Command::backgroundLogged(['/bin/true'], "/tmp/it's.start"));
+        $this->expectException(InvalidArgumentException::class);
+        Command::backgroundLogged(['/bin/true'], 'relative.start');
+    }
+
+    public function testABackgroundJobRefusesWhatArchiveJobRefuses(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        Command::detachedScriptLogged('archive-job.php', [self::JOB_ID, 'archive', 'example.test', 'admin', '--due'], '/var/x/j.start');
+    }
+
     public function testBackgroundRestoreIsFullyEscapedAndDetached(): void
     {
         self::assertSame(
@@ -1183,6 +1216,17 @@ final class CommandTest extends TestCase
         $result = Process::capture(['/bin/sh', '-c', 'echo oops >&2; exit 3'], 5);
         self::assertSame(3, $result['code']);
         self::assertSame("oops\n", $result['stderr']);
+    }
+
+    public function testCaptureTellsTheCallerTheCommandsProcessId(): void
+    {
+        $pids = [];
+        $result = Process::capture(['/bin/sh', '-c', 'echo $$'], 5, '', static function (int $pid) use (&$pids): void {
+            $pids[] = $pid;
+        });
+
+        self::assertCount(1, $pids);
+        self::assertSame((string) $pids[0], trim($result['stdout']), 'the pid of the command itself, not of a shell around it');
     }
 
     public function testCaptureKillsACommandThatRunsTooLong(): void

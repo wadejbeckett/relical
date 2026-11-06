@@ -15,7 +15,7 @@ use RuntimeException;
  * runbook reads the values from it.
  *
  * The document is {"version": 1, "settings": {"<key>": "<value>", ...}}
- * with the keys of Settings::KEYS in that order. Only the extension reads
+ * with the keys of Settings::ALL_KEYS in that order. Only the extension reads
  * it; the core never does.
  */
 final class PanelSettingsMirror
@@ -28,7 +28,7 @@ final class PanelSettingsMirror
     private const KEY = '/^[a-z][a-z0-9_]{0,63}$/D';
 
     /**
-     * The settings Plesk holds now, for every key of Settings::KEYS that is
+     * The settings Plesk holds now, for every key of Settings::ALL_KEYS that is
      * set.
      *
      * @param callable(string): ?string $get reads one setting, null when it is not set
@@ -37,7 +37,7 @@ final class PanelSettingsMirror
     public static function stored(callable $get): array
     {
         $out = [];
-        foreach (Settings::KEYS as $key) {
+        foreach (Settings::ALL_KEYS as $key) {
             $value = $get($key);
             if ($value !== null) {
                 $out[$key] = (string) $value;
@@ -53,7 +53,7 @@ final class PanelSettingsMirror
     public static function encode(array $values): string
     {
         $settings = [];
-        foreach (Settings::KEYS as $key) {
+        foreach (Settings::ALL_KEYS as $key) {
             if (array_key_exists($key, $values)) {
                 $settings[$key] = (string) $values[$key];
             }
@@ -66,7 +66,7 @@ final class PanelSettingsMirror
     }
 
     /**
-     * The settings the mirror holds, in Settings::KEYS order. A key this
+     * The settings the mirror holds, in Settings::ALL_KEYS order. A key this
      * version does not know (written by a later one) is left out.
      *
      * @return array<string, string>
@@ -106,7 +106,7 @@ final class PanelSettingsMirror
         }
 
         $out = [];
-        foreach (Settings::KEYS as $key) {
+        foreach (Settings::ALL_KEYS as $key) {
             if (array_key_exists($key, $settings)) {
                 $out[$key] = $settings[$key];
             }

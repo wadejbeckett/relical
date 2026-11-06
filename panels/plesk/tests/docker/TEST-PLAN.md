@@ -512,6 +512,33 @@ The same head passed the other suites:
 - `php -l`: 100 of 100 files OK
 - `bash -n`: 5 of 5 scripts OK; `sh -n sbin/relical-root`: OK
 
+## 0.3.0: the email archiving settings (task E2, 6 November 2026)
+
+Step 4 of `run.sh` also checks the email archiving section of the
+settings page (design 4.6, level 1).
+
+- [x] The page has a second `pm_Form_Simple` for email archiving, told
+      apart by the hidden field `relical_form=archive`; its check boxes
+      submit as `client_may[]` and `client_intervals[]`.
+      **Result (2026-11-06):** Confirmed on the package built from `2f3c7a6`.
+- [x] Copy and delete as the default without an escrow recipient comes
+      back as a field error on `archive_mode`.
+      **Result (2026-11-06):** Refuted first, fixed: Plesk answers a
+      form's AJAX POST with the field errors of the view's `form`, which
+      was the main settings form, so the answer was
+      `{"formMessages":null,"status":"success"}`. The view's `form` is
+      now the form that was sent (the page shows both by their own
+      names); the refusal then came back on `archive_mode`.
+- [x] A valid save redirects, writes `/etc/relical/panel-settings.json`
+      0600 root with every stored setting (the main form's and the email
+      archiving ones), puts the hold period into `config.json`, and the
+      page then says what a subscription without settings of its own gets
+      ("archives mail every 12 hours").
+      The mirror is task E13's `PanelSettingsMirror` (the one the
+      installer restores after a reinstall), now over every setting.
+      **Result (2026-11-06):** Confirmed on `2f3c7a6` (phase3 merged in);
+      `run.sh` exited 0 with `PASS` after all its steps (38 ok lines).
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls

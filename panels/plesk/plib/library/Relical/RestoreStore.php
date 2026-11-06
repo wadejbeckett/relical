@@ -21,9 +21,15 @@ use RuntimeException;
  *   to wait instead of opening another Storage Box connection.
  * - `read-slot-<n>.lock`: READ_SLOTS of them, one held by each running
  *   read; caps the customer reads on the whole server.
+ * - `aread-<subscription>.lock`, `aread-_server.lock`: the same for
+ *   archive-read.php (ArchiveRead) about the subscription's archives, and
+ *   about the server's held archives.
  * - `cache-<subscription>_<kind>[_<hash>].cache` (0600): the core's last
  *   answer to `snapshots`, `mailboxes` or one `ls` (per restore point and
- *   folder, told apart by a hash of both), reused for CACHE_TTL seconds.
+ *   folder, told apart by a hash of both), or to the archive screens'
+ *   `archive-status` (per domain) and `archive-points` (per domain and
+ *   archive mailbox), reused for CACHE_TTL seconds. The held list
+ *   (`archive-list`) is server-wide: `cache-_server_archive-list.cache`.
  *   "_" never occurs in a subscription name, so one subscription's files
  *   are never matched for another.
  *
@@ -45,8 +51,14 @@ final class RestoreStore
     /** How long an answer of the core about restore points, mailboxes or a folder is reused. */
     public const CACHE_TTL = 300;
 
-    /** The answers that are cached; `ls` needs a key (restore point and folder). */
-    public const CACHED = ['snapshots', 'mailboxes', 'ls'];
+    /** The answers that are cached. */
+    public const CACHED = ['snapshots', 'mailboxes', 'ls', 'archive-status', 'archive-points', 'archive-list'];
+
+    /** The cached answers that need a key: `ls` the restore point and folder, the archive reads the domain (and mailbox). */
+    public const KEYED = ['ls', 'archive-status', 'archive-points'];
+
+    /** The cached answers that are about the whole server, stored under `_server` and under no subscription. */
+    public const SERVER_WIDE = ['archive-list'];
 
     private string $dir;
 
@@ -85,17 +97,33 @@ final class RestoreStore
         return $this->dir . '/read-' . Command::domain($subscription) . '.lock';
     }
 
-    /** @param string $key what else the answer depends on: '' for snapshots and mailboxes, the restore point and folder for ls */
+    /** The lock of archive-read.php for a subscription, or for the server's held list (`_server`). */
+    public function archiveReadLockPath(string $subscription): string
+    {
+        return $this->dir . '/aread-' . ($subscription === Paths::SERVER_REPO ? $subscription : Command::domain($subscription)) . '.lock';
+    }
+
+    /**
+     * @param string $subscription `_server` for a SERVER_WIDE answer, else a subscription
+     * @param string $key what else the answer depends on: '' for snapshots, mailboxes and the held list; the restore point and folder for ls; the domain (and mailbox) for the archive reads
+     */
     public function cachePath(string $subscription, string $kind, string $key = ''): string
     {
         if (!in_array($kind, self::CACHED, true)) {
             throw new \InvalidArgumentException(sprintf('"%s" is not cached', $kind));
         }
-        if (($kind === 'ls') !== ($key !== '')) {
-            throw new \InvalidArgumentException($kind === 'ls' ? 'an ls answer is cached per restore point and folder' : sprintf('"%s" takes no key', $kind));
+        if (in_array($kind, self::KEYED, true) !== ($key !== '')) {
+            throw new \InvalidArgumentException($kind === 'ls' ? 'an ls answer is cached per restore point and folder' : sprintf('"%s" %s', $kind, $key === '' ? 'needs a key' : 'takes no key'));
+        }
+        if (in_array($kind, self::SERVER_WIDE, true)) {
+            if ($subscription !== Paths::SERVER_REPO) {
+                throw new \InvalidArgumentException(sprintf('"%s" is about the whole server and is cached under %s only', $kind, Paths::SERVER_REPO));
+            }
+        } else {
+            Command::domain($subscription);
         }
 
-        return $this->dir . '/cache-' . Command::domain($subscription) . '_' . $kind
+        return $this->dir . '/cache-' . $subscription . '_' . $kind
             . ($key === '' ? '' : '_' . substr(hash('sha256', $key), 0, 32)) . '.cache';
     }
 
@@ -155,7 +183,18 @@ final class RestoreStore
         return null;
     }
 
-    /** @param resource $lock from lock(), slot(), readLock() or readSlot() */
+    /**
+     * Takes archive-read.php's lock of a subscription (or of the held list,
+     * `_server`) without waiting.
+     *
+     * @return resource|null the held lock, or null while another archive read of it runs
+     */
+    public function archiveReadLock(string $subscription)
+    {
+        return $this->take($this->archiveReadLockPath($subscription));
+    }
+
+    /** @param resource $lock from lock(), slot(), readLock(), archiveReadLock() or readSlot() */
     public static function unlock($lock): void
     {
         flock($lock, LOCK_UN);
@@ -268,12 +307,15 @@ final class RestoreStore
         );
     }
 
-    /** Forgets the cached answers of one subscription, or of all. @return int how many were removed */
+    /**
+     * Forgets the cached answers of one subscription, the server-wide ones
+     * (`_server`: the held list), or all. @return int how many were removed
+     */
     public function clearCache(?string $subscription = null): int
     {
         $paths = $subscription === null
             ? (glob($this->dir . '/*.cache') ?: [])
-            : (glob($this->dir . '/cache-' . Command::domain($subscription) . '_*.cache') ?: []);
+            : (glob($this->dir . '/cache-' . ($subscription === Paths::SERVER_REPO ? $subscription : Command::domain($subscription)) . '_*.cache') ?: []);
         $removed = 0;
         foreach ($paths as $path) {
             if ((is_file($path) || is_link($path)) && @unlink($path)) {

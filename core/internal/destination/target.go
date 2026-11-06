@@ -153,3 +153,12 @@ func (t Transport) Path(elems ...string) (string, error) {
 	}
 	return p, nil
 }
+
+// PlainComponent reports whether c is one plain path component (see
+// Transport): what every remote and local path of a plain-file batch is
+// made of, so it can be written into an sftp batch line as it is.
+func PlainComponent(c string) bool { return plainComponent(c) }
+
+// PlainPath reports whether every component of p is plain, allowing one
+// leading / (an absolute path).
+func PlainPath(p string) bool { return plainPath(p) }

@@ -97,11 +97,11 @@ final class FakeRelicalPlesk implements HttpTransportInterface
 
     private const FIELDS = ['subscription_id', 'subscription_name', 'domain_id', 'domain_name', 'request_id'];
 
-    private const ID = '/^[1-9][0-9]{0,9}$/';
+    private const ID = '/^[1-9][0-9]{0,9}$/D';
 
-    private const NAME = '/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/';
+    private const NAME = '/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/D';
 
-    private const REQUEST_ID = '/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/';
+    private const REQUEST_ID = '/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/D';
 
     private const APPLIES = 'at the next archive run, within one hour';
 
@@ -772,7 +772,7 @@ final class FakeRelicalPlesk implements HttpTransportInterface
             if (!is_string($value)) {
                 return self::error('bad_request', 'field ' . $name . ' is not a string');
             }
-            if (preg_match('/^[\x20-\x7e]+$/', $value) !== 1) {
+            if (preg_match('/^[\x20-\x7e]+$/D', $value) !== 1) {
                 return self::error('bad_request', 'field ' . $name . ' is not printable ASCII');
             }
         }
@@ -1295,7 +1295,7 @@ final class FakeRelicalPlesk implements HttpTransportInterface
 
     private static function time(string $iso): string
     {
-        if (preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/', $iso) !== 1) {
+        if (preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D', $iso) !== 1) {
             throw new \InvalidArgumentException('a time is written as YYYY-MM-DDTHH:MM:SSZ');
         }
 

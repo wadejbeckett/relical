@@ -41,11 +41,11 @@ final class Envelope
     /** The packet version Plesk wrote on its answers in the I2b recording. */
     public const PACKET_VERSION = '1.6.9.1';
 
-    private const OPERATION = '/^[a-z][a-z0-9-]{0,63}$/';
+    private const OPERATION = '/^[a-z][a-z0-9-]{0,63}$/D';
 
-    private const FIELD = '/^[a-z][a-z0-9_]{0,63}$/';
+    private const FIELD = '/^[a-z][a-z0-9_]{0,63}$/D';
 
-    private const VALUE = '/^[\x20-\x7e]+$/';
+    private const VALUE = '/^[\x20-\x7e]+$/D';
 
     private function __construct()
     {
@@ -342,7 +342,7 @@ final class Envelope
             return new MalformedResponseException('the error answer has no error status');
         }
         $code = $values['errcode'] ?? '';
-        if (preg_match('/^[0-9]{1,9}$/', $code) !== 1) {
+        if (preg_match('/^[0-9]{1,9}$/D', $code) !== 1) {
             return new MalformedResponseException('the error answer has no numeric error code');
         }
         $text = $values['errtext'] ?? '';

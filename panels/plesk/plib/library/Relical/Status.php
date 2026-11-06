@@ -323,6 +323,27 @@ final class Status
     }
 
     /**
+     * The process ids that hold an flock on the file with device $device
+     * and inode $inode, from the contents of /proc/locks. A waiter (a line
+     * with "->") holds nothing and is left out.
+     *
+     * @return list<int>
+     */
+    public static function lockHolders(string $procLocks, int $device, int $inode): array
+    {
+        [$major, $minor] = self::deviceNumbers($device);
+        $pids = [];
+        foreach (preg_split('/\R/', $procLocks) ?: [] as $line) {
+            if (preg_match('/^\d+:\s+FLOCK\s+\S+\s+\S+\s+(\d+)\s+([0-9a-f]+):([0-9a-f]+):(\d+)\s/i', $line, $m) === 1
+                && (int) $m[4] === $inode && hexdec($m[2]) === $major && hexdec($m[3]) === $minor) {
+                $pids[] = (int) $m[1];
+            }
+        }
+
+        return $pids;
+    }
+
+    /**
      * The major and minor numbers of a stat() `dev` (glibc's encoding:
      * major in bits 8-19 and 32-43, minor in bits 0-7 and 20-31).
      *
