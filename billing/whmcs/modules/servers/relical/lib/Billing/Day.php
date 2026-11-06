@@ -23,6 +23,15 @@ final class Day
     }
 
     /**
+     * The WHMCS installation's time zone: PHP's configured zone of the
+     * process WHMCS runs in (plan D3.1).
+     */
+    public static function installationZone(): \DateTimeZone
+    {
+        return new \DateTimeZone(date_default_timezone_get());
+    }
+
+    /**
      * The day itself, after checking it is a real calendar day.
      *
      * @throws \InvalidArgumentException for anything else

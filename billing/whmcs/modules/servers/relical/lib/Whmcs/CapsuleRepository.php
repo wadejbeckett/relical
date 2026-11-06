@@ -163,6 +163,20 @@ final class CapsuleRepository implements Repository
         return $this->items($this->db->table('tblinvoiceitems')->where('invoiceid', $invoiceId)->orderBy('id')->get());
     }
 
+    public function invoiceLineRefs(int $invoiceId): array
+    {
+        $out = [];
+        $rows = $this->db->table('tblinvoiceitems')
+            ->where('invoiceid', $invoiceId)
+            ->orderBy('id')
+            ->get(['id', 'type', 'relid', 'userid']);
+        foreach ($rows as $row) {
+            $r = (array) $row;
+            $out[] = new InvoiceLineRef(self::int($r['id']), self::str($r['type']), self::int($r['relid']), self::int($r['userid']));
+        }
+        return $out;
+    }
+
     public function invoiceItem(int $itemId): ?InvoiceItemRow
     {
         $row = $this->db->table('tblinvoiceitems')->where('id', $itemId)->first();
@@ -179,19 +193,26 @@ final class CapsuleRepository implements Repository
     public function billableItem(int $billableId): ?BillableItemRow
     {
         $row = $this->db->table('tblbillableitems')->where('id', $billableId)->first();
-        if ($row === null) {
-            return null;
+        return $row === null ? null : self::billableRow((array) $row);
+    }
+
+    public function billableItemsForClient(int $clientId): array
+    {
+        $out = [];
+        foreach ($this->db->table('tblbillableitems')->where('userid', $clientId)->orderBy('id')->get() as $row) {
+            $out[] = self::billableRow((array) $row);
         }
-        $r = (array) $row;
-        return new BillableItemRow(
-            id: self::int($r['id']),
-            clientId: self::int($r['userid']),
-            description: self::str($r['description']),
-            quantity: self::decimal($r['hours'], 'tblbillableitems.hours'),
-            amountCents: self::cents($r['amount'], 'tblbillableitems.amount'),
-            invoiceAction: self::int($r['invoiceaction']),
-            dueDate: self::date($r['duedate']),
-            invoiceCount: self::int($r['invoicecount']),
+        return $out;
+    }
+
+    public function clientItemsByDescription(int $clientId, string $description): array
+    {
+        return $this->items(
+            $this->db->table('tblinvoiceitems')
+                ->where('userid', $clientId)
+                ->where('description', $description)
+                ->orderBy('id')
+                ->get()
         );
     }
 
@@ -348,6 +369,56 @@ final class CapsuleRepository implements Repository
         });
     }
 
+    public function liveBindings(): array
+    {
+        $out = [];
+        $rows = $this->db->table('mod_relical_bindings')->whereIn('state', BindingRow::LIVE_STATES)->orderBy('addon_id')->get();
+        foreach ($rows as $row) {
+            $out[] = self::bindingRow((array) $row);
+        }
+        return $out;
+    }
+
+    // ---- recovery fees ----
+
+    public function recoveriesForArchive(string $archiveId): array
+    {
+        $out = [];
+        foreach ($this->db->table('mod_relical_recoveries')->where('archive_id', $archiveId)->orderBy('id')->get() as $row) {
+            $r = (array) $row;
+            $out[] = new RecoveryRow(
+                id: self::int($r['id']),
+                archiveId: self::str($r['archive_id']),
+                domainGuid: self::str($r['domain_guid']),
+                domainName: self::str($r['domain_name']),
+                clientId: self::int($r['client_id']),
+                pendingAddonId: $r['pending_addon_id'] === null ? null : self::int($r['pending_addon_id']),
+                billableId: $r['billable_id'] === null ? null : self::int($r['billable_id']),
+                invoiceId: $r['invoice_id'] === null ? null : self::int($r['invoice_id']),
+                amountCents: self::int($r['amount_cents']),
+                currencyCode: self::str($r['currency_code']),
+                raisedBy: self::str($r['raised_by']),
+                raisedAt: self::str($r['raised_at']),
+                paidAt: self::date($r['paid_at']),
+                usedAt: self::date($r['used_at']),
+            );
+        }
+        return $out;
+    }
+
+    public function useRecovery(int $recoveryId, int $addonId, string $at, ?int $abandoned = null): bool
+    {
+        $changed = $this->db->table('mod_relical_recoveries')
+            ->where('id', $recoveryId)
+            ->whereNotNull('paid_at')
+            ->whereNull('used_at')
+            ->where(static function ($query) use ($addonId, $abandoned): void {
+                $query->whereNull('pending_addon_id')->orWhereIn('pending_addon_id', $abandoned === null ? [$addonId] : [$addonId, $abandoned]);
+            })
+            ->update(['used_at' => $at, 'pending_addon_id' => $addonId]);
+        return $changed === 1;
+    }
+
     /**
      * Updates the addon's binding row, or inserts it when there is none.
      * The check reads this transaction's snapshot (MariaDB's REPEATABLE
@@ -447,6 +518,21 @@ final class CapsuleRepository implements Repository
             dueDate: self::date($r['duedate']),
             paymentMethod: self::str($r['paymentmethod']),
             cancelled: self::flag($r['is_cancelled']),
+        );
+    }
+
+    /** @param array<mixed> $r */
+    private static function billableRow(array $r): BillableItemRow
+    {
+        return new BillableItemRow(
+            id: self::int($r['id']),
+            clientId: self::int($r['userid']),
+            description: self::str($r['description']),
+            quantity: self::decimal($r['hours'], 'tblbillableitems.hours'),
+            amountCents: self::cents($r['amount'], 'tblbillableitems.amount'),
+            invoiceAction: self::int($r['invoiceaction']),
+            dueDate: self::date($r['duedate']),
+            invoiceCount: self::int($r['invoicecount']),
         );
     }
 

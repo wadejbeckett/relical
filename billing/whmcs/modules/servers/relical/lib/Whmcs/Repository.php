@@ -60,12 +60,32 @@ interface Repository
     /** @return list<InvoiceItemRow> the invoice's lines in id order */
     public function invoiceItems(int $invoiceId): array;
 
+    /**
+     * The invoice's lines as far as the scope guard may read them before
+     * it has passed one: id, type, relid and client only (plan D8).
+     *
+     * @return list<InvoiceLineRef> in id order
+     */
+    public function invoiceLineRefs(int $invoiceId): array;
+
     public function invoiceItem(int $itemId): ?InvoiceItemRow;
 
     /** @return list<InvoiceItemRow> every "Addon" line of this addon, on any invoice, in id order */
     public function addonInvoiceItems(int $addonId): array;
 
     public function billableItem(int $billableId): ?BillableItemRow;
+
+    /** @return list<BillableItemRow> every billable item of the client, in id order */
+    public function billableItemsForClient(int $clientId): array;
+
+    /**
+     * Every line of the client's invoices with exactly this description, in
+     * id order: where a storage line is found again after WHMCS moved or
+     * replaced it (plan D3.4).
+     *
+     * @return list<InvoiceItemRow>
+     */
+    public function clientItemsByDescription(int $clientId, string $description): array;
 
     /** @return list<CurrencyRow> by id */
     public function currencies(): array;
@@ -123,4 +143,22 @@ interface Repository
      * overlapping save of the same addon (D2.4) is not an error.
      */
     public function saveBinding(BindingRow $binding): void;
+
+    /** @return list<BindingRow> every live binding (BindingRow::LIVE_STATES), by addon id */
+    public function liveBindings(): array;
+
+    // ---- the module's recovery fees (plan D2.2, D4) ----
+
+    /** @return list<RecoveryRow> every recovery raised for the archive, by id */
+    public function recoveriesForArchive(string $archiveId): array;
+
+    /**
+     * Marks a paid recovery used by the addon whose create resumes the held
+     * archive: sets used_at and pending_addon_id, only while the recovery is
+     * paid, not yet used, and raised for no addon, for this one, or for
+     * $abandoned (an addon the caller found deleted, cancelled or released
+     * under its row lock). Returns whether this call marked it, so of two
+     * creates racing for one recovery only one is given it.
+     */
+    public function useRecovery(int $recoveryId, int $addonId, string $at, ?int $abandoned = null): bool;
 }

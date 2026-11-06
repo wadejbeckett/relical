@@ -39,7 +39,8 @@ use Throwable;
  *
  * `--check` answers {"ok": true} when the same start would be accepted
  * (the arguments, root, no job with that id, no job of the subscription
- * running) and does nothing else; the screens ask it before the detached
+ * running, the customer's hourly allowance of removal dry runs) and does
+ * nothing else; the screens ask it before the detached
  * start, whose own refusal goes only to its start log (JobStartLog).
  * `--result` prints the job's record.
  */
@@ -94,8 +95,13 @@ final class ArchiveJob
     /** The job-level flag of an acknowledgement's reason (not a core flag). */
     public const REASON_FLAG = '--reason';
 
+    /** Removal dry runs customers may start per subscription in DRY_RUN_WINDOW seconds (plan 5.9). */
+    public const MAX_CUSTOMER_DRY_RUNS_PER_HOUR = 6;
+    public const DRY_RUN_WINDOW = 3600;
+    public const TOO_MANY_DRY_RUNS = 'This subscription has had 6 removal dry runs in the last hour. Try again later.';
+
     /** What a customer may read of a failed job as it is; anything else reads as FAILED. */
-    private const CUSTOMER_SAFE = [self::BUSY, self::STOPPED];
+    private const CUSTOMER_SAFE = [self::BUSY, self::STOPPED, self::TOO_MANY_DRY_RUNS];
 
     // ----- arguments -----
 
@@ -302,9 +308,11 @@ final class ArchiveJob
     // ----- records -----
 
     /**
-     * The record of a job that is starting.
+     * The record of a job that is starting. `by_admin` is true only when
+     * archive-job.php found, as root, that <by> is an administrator
+     * (`admin` in $job); else the job counts as a customer's.
      *
-     * @param array{id: string, kind: string, subscription: string, by: string, cli: list<string>, reason: ?string} $job from parseArgs()
+     * @param array{id: string, kind: string, subscription: string, by: string, cli: list<string>, reason: ?string, admin?: bool} $job from parseArgs()
      * @return array<string, mixed>
      */
     public static function running(array $job, int $now): array
@@ -322,6 +330,7 @@ final class ArchiveJob
             'result' => null,
             'error' => '',
             'by' => $job['by'],
+            'by_admin' => ($job['admin'] ?? false) === true,
             'pid' => null,
         ];
     }
@@ -377,18 +386,64 @@ final class ArchiveJob
     /**
      * Whether the start would be accepted, for `--check` (after the
      * arguments and root were checked): no job with this id, no job of the
-     * subscription running.
+     * subscription running, and the customer's allowance (rateRefusal()).
      *
-     * @param array{id: string, subscription: string} $job
+     * @param array{id: string, kind: string, subscription: string, admin?: bool} $job
      * @return ?string why not, or null
      */
-    public static function check(JobStore $jobs, array $job): ?string
+    public static function check(JobStore $jobs, array $job, int $now): ?string
     {
         if ($jobs->exists($job['id'])) {
             return 'a job with this id exists already';
         }
+        if ($jobs->isRunning($job['subscription'])) {
+            return self::BUSY;
+        }
 
-        return $jobs->isRunning($job['subscription']) ? self::BUSY : null;
+        return self::rateRefusal($jobs->records(), $job, $now);
+    }
+
+    /**
+     * TOO_MANY_DRY_RUNS when a customer starts a removal dry run past
+     * MAX_CUSTOMER_DRY_RUNS_PER_HOUR for the subscription, else null. An
+     * administrator (`admin` in $job, from archive-job.php) is exempt.
+     *
+     * @param iterable<mixed>                                          $records every job record (JobStore::records())
+     * @param array{kind: string, subscription: string, admin?: bool} $job
+     */
+    public static function rateRefusal(iterable $records, array $job, int $now): ?string
+    {
+        if (($job['admin'] ?? false) === true || $job['kind'] !== 'removal-dry-run') {
+            return null;
+        }
+
+        return self::recentCustomerDryRuns($records, $job['subscription'], $now) >= self::MAX_CUSTOMER_DRY_RUNS_PER_HOUR ? self::TOO_MANY_DRY_RUNS : null;
+    }
+
+    /**
+     * How many removal dry runs customers started for the subscription in
+     * the DRY_RUN_WINDOW seconds before $now. An administrator's do not
+     * count, nor do refusals before the job ran (busy, over the limit); a
+     * run that failed counts, as it made the core work.
+     *
+     * @param iterable<mixed> $records
+     */
+    public static function recentCustomerDryRuns(iterable $records, string $subscription, int $now): int
+    {
+        $count = 0;
+        foreach ($records as $record) {
+            if (!is_array($record) || ($record['kind'] ?? null) !== 'removal-dry-run' || ($record['subscription'] ?? null) !== $subscription
+                || ($record['by_admin'] ?? false) === true
+                || (($record['state'] ?? '') === 'failed' && in_array($record['error'] ?? null, [self::BUSY, self::TOO_MANY_DRY_RUNS], true))) {
+                continue;
+            }
+            $started = is_string($record['started'] ?? null) ? strtotime($record['started']) : false;
+            if ($started !== false && $started <= $now && $now - $started < self::DRY_RUN_WINDOW) {
+                $count++;
+            }
+        }
+
+        return $count;
     }
 
     /**
@@ -429,6 +484,16 @@ final class ArchiveJob
             return $record;
         }
         try {
+            // The customer's allowance, counted under the job lock.
+            $refusal = self::rateRefusal($jobs->records(), $job, $clock());
+            if ($refusal !== null) {
+                $record = self::failed($record, $refusal, $clock());
+                if (!$jobs->create($record)) {
+                    throw new RuntimeException('a job with this id exists already');
+                }
+
+                return $record;
+            }
             if (!$jobs->create($record)) {
                 throw new RuntimeException('a job with this id exists already');
             }
@@ -521,8 +586,8 @@ final class ArchiveJob
         if ($check['code'] === 0 && !$check['timed_out'] && ($check['data']['ok'] ?? null) === true) {
             return null;
         }
-        if (($check['data']['error'] ?? null) === self::BUSY) {
-            return self::BUSY;
+        if (in_array($check['data']['error'] ?? null, [self::BUSY, self::TOO_MANY_DRY_RUNS], true)) {
+            return $check['data']['error'];
         }
         if (!$admin) {
             return $check['timed_out'] ? self::CANNOT_START : self::REFUSED_START;

@@ -15,7 +15,10 @@ declare(strict_types=1);
  * holds its subscription's job lock while it runs, writes its record to
  * <var dir>/jobs/<job id>.json (0600 in 0700), and outlives the page that
  * started it. Its kinds and their flags are ArchiveJob::KINDS; the core
- * command line is checked by Command::parse.
+ * command line is checked by Command::parse. Customers start at most
+ * ArchiveJob::MAX_CUSTOMER_DRY_RUNS_PER_HOUR removal dry runs per
+ * subscription per hour, counted from the records under the job lock (and
+ * by `--check`); a <by> that Plesk says is an administrator is exempt.
  *
  * Every argument is an identifier with an ASCII pattern, or (the reason
  * of an acknowledgement, which goes to the panel audit) one JSON string of
@@ -30,6 +33,7 @@ use Noiz\Relical\PanelAudit;
 use Noiz\Relical\Process;
 use Noiz\Relical\RestoreStore;
 use Noiz\Relical\ScriptIO;
+use Noiz\Relical\SettingsPanel;
 
 // Plesk SDK and module context: see the note in cli.php.
 if (class_exists('pm_Loader')) {
@@ -55,8 +59,11 @@ try {
         ScriptIO::ok(ArchiveJob::result($jobs, $job['id'], time()));
     }
     $jobs->ensure();
+    // Asked of Plesk as root: an administrator is exempt from the
+    // customers' allowance of removal dry runs (ArchiveJob::rateRefusal).
+    $job['admin'] = $job['mode'] !== 'result' && SettingsPanel::fromPlesk()->isAdmin($job['by']);
     if ($job['mode'] === 'check') {
-        $refusal = ArchiveJob::check($jobs, $job);
+        $refusal = ArchiveJob::check($jobs, $job, time());
         if ($refusal !== null) {
             ScriptIO::fail($refusal);
         }
