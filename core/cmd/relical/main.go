@@ -182,6 +182,29 @@ func newFlagSet(cmd string, stderr io.Writer) (*flag.FlagSet, options) {
 	return fs, o
 }
 
+// commandHelp prints the help of one command: only the flags it takes,
+// in the layout of flag.PrintDefaults. The FlagSet defines every flag of
+// every command, so its own PrintDefaults would list flags the command
+// refuses.
+func commandHelp(w io.Writer, fs *flag.FlagSet, cmd string, allowed []string) {
+	take := map[string]bool{}
+	for _, a := range allowed {
+		take[a] = true
+	}
+	fmt.Fprintf(w, "Usage of %s:\n", cmd)
+	sub := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	sub.SetOutput(w)
+	fs.VisitAll(func(f *flag.Flag) {
+		if take[f.Name] {
+			sub.Var(f.Value, f.Name, f.Usage)
+			// A flag parsed before -h has changed its value; the
+			// help shows the default.
+			sub.Lookup(f.Name).DefValue = f.DefValue
+		}
+	})
+	sub.PrintDefaults()
+}
+
 // isBoolFlag says whether the flag name is a boolean on fs.
 func isBoolFlag(fs *flag.FlagSet, name string) bool {
 	f := fs.Lookup(name)
@@ -299,6 +322,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	}
 
 	fs, o := newFlagSet(cmd, stderr)
+	fs.Usage = func() { commandHelp(stderr, fs, cmd, allowed) }
 	subName, all, unit, domain, mailbox := o.subscription, o.all, o.unit, o.domain, o.mailbox
 	snapshot, folder, subset, path, database, noForget := o.snapshot, o.folder, o.subset, o.path, o.database, o.noForget
 	if err := fs.Parse(cmdArgs); err != nil {

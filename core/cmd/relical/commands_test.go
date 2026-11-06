@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -343,6 +345,41 @@ func TestEveryTableFlagIsDefined(t *testing.T) {
 	for _, f := range []string{"archive", "from", "folder-guid", "as-at", "since", "before", "into", "request", "actor", "alarm", "confirm", "confirm-account", "plan", "identity", "in", "out", "domain", "mailbox"} {
 		if isBoolFlag(fs, f) {
 			t.Errorf("--%s is a boolean", f)
+		}
+	}
+}
+
+// `<command> -h` lists only the flags that command takes: the help of
+// backup names no archive flag, and every command's help names each of
+// its own flags and none of the others.
+func TestCommandHelpListsOnlyItsFlags(t *testing.T) {
+	fs, _ := newFlagSet("test", os.Stderr)
+	var every []string
+	fs.VisitAll(func(f *flag.Flag) { every = append(every, f.Name) })
+	for name, flags := range commandFlags {
+		var out, errb bytes.Buffer
+		if code := run(context.Background(), []string{name, "-h"}, &out, &errb); code != 2 {
+			t.Errorf("%s -h: exit %d, want 2", name, code)
+		}
+		help := errb.String()
+		own := map[string]bool{}
+		for _, f := range flags {
+			own[f] = true
+			if !strings.Contains(help, "-"+f+" ") && !strings.Contains(help, "-"+f+"\n") {
+				t.Errorf("%s -h does not name --%s:\n%s", name, f, help)
+			}
+		}
+		for _, f := range every {
+			if !own[f] && regexp.MustCompile(`(?m)^  -`+regexp.QuoteMeta(f)+`( |$)`).MatchString(help) {
+				t.Errorf("%s -h names --%s, which it does not take:\n%s", name, f, help)
+			}
+		}
+	}
+	var out, errb bytes.Buffer
+	run(context.Background(), []string{"backup", "-h"}, &out, &errb)
+	for _, f := range []string{"archive", "due", "dry-run", "actor", "identity"} {
+		if strings.Contains(errb.String(), "-"+f) {
+			t.Errorf("backup -h names --%s:\n%s", f, errb.String())
 		}
 	}
 }
