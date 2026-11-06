@@ -431,13 +431,15 @@ cut from `963de55`, so neither run had the first fix's review changes.
 `run.sh` passed end to end on branch `release/0.2.1` at `35c8bd9`
 ("run.sh step 9: the earlier files snapshot is the newest one, which
 retention keeps"), the first run with both fixes and the first at the
-first fix's final code, against `plesk/plesk:latest` (Plesk Obsidian
+first fix's final code, and again on the package built from `94006c8`,
+which changes only comments in `PleskSource` and its test and this plan
+(the package's binaries are the same), against `plesk/plesk:latest` (Plesk Obsidian
 18.0.81.4, Dovecot 2.4.5). Commands, in order:
 
     make plesk-ext
     panels/plesk/tests/docker/run.sh
 
-It exited 0 and printed `PASS` (67 lines of output) after all ten steps:
+It exited 0 and printed `PASS` (67 lines of output) both times after all ten steps:
 every check of both fixes above passed, step 9 at the first fix's final
 code (mail and `example_wp` backed up without web hosting, the earlier
 files snapshot listed from its own path, files and database restores
