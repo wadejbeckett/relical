@@ -22,15 +22,21 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * is consulted when the caller has one: an archive held for the domain's
  * GUID keeps the guard closed unless mod_relical_recoveries holds a paid
  * recovery for that archive, raised for this addon's client and for no
- * other addon, and not used by any other create. The recovery is marked
- * used by this addon before archive-enable is sent, in one transaction for
- * every held archive, so it opens the guard for one addon and one hold only:
+ * other addon (or for one abandoned before its create: deleted, Cancelled,
+ * Fraud, Terminated, Completed, or its choice released), and not used by
+ * any other create. The recovery is marked used by this addon before
+ * archive-enable is sent, in one transaction for every held archive and
+ * under the binding's row lock, while the binding is still live with the
+ * GUID it was read with; so it opens the guard for one addon and one hold only:
  * the same addon may repeat a create that failed for the same hold, and no
  * second route (another addon, another order, the same addon after a later
  * hold) can resume the archive with it.
  */
 final class HeldGuard
 {
+    /** WHMCS statuses after which an addon is never created (D4: ended). */
+    private const GONE_STATUSES = ['Cancelled', 'Fraud', 'Terminated', 'Completed'];
+
     /** @var \Closure(): \DateTimeImmutable */
     private readonly \Closure $now;
 
@@ -88,16 +94,43 @@ final class HeldGuard
             throw new HeldArchiveException($binding, $closed);
         }
 
-        if ($use !== []) {
-            $at = ($this->now)()->format('Y-m-d H:i:s');
-            $this->whmcs->transaction(function () use ($use, $binding, $at): void {
-                foreach ($use as $recovery) {
-                    if ($recovery->usedAt === null && !$this->whmcs->useRecovery($recovery->id, $binding->addonId, $at)) {
-                        // Another create took it meanwhile: every mark is undone.
+        // Under the row lock, before anything is sent: the copy read before
+        // archive-get must still be this addon's live binding of the same
+        // GUID (a cancelled order released meanwhile, a termination ended
+        // it), and the recoveries are marked used in the same transaction.
+        $at = ($this->now)()->format('Y-m-d H:i:s');
+        /** @var array{bool, BindingRow|null} $checked */
+        $checked = $this->whmcs->transaction(function () use ($use, $binding, $at): array {
+            $now = $this->whmcs->lockBinding($binding->addonId);
+            if (!self::stillHeld($now, $binding)) {
+                return [false, $now];
+            }
+            foreach ($use as $recovery) {
+                if ($recovery->usedAt !== null) {
+                    continue;
+                }
+                $abandoned = null;
+                if ($recovery->pendingAddonId !== null && $recovery->pendingAddonId !== $binding->addonId) {
+                    // Raised for an addon that is gone: checked again under
+                    // that addon's row lock, so a choice made for it
+                    // meanwhile keeps its recovery.
+                    $abandoned = $recovery->pendingAddonId;
+                    if (!$this->abandoned($abandoned, $this->whmcs->lockBinding($abandoned))) {
                         throw new HeldArchiveException($binding, [$recovery->archiveId]);
                     }
                 }
-            });
+                if (!$this->whmcs->useRecovery($recovery->id, $binding->addonId, $at, $abandoned)) {
+                    // Another create took it meanwhile: every mark is undone.
+                    throw new HeldArchiveException($binding, [$recovery->archiveId]);
+                }
+            }
+
+            return [true, $now];
+        });
+        [$live, $now] = $checked;
+        if (!$live) {
+            $this->binding->changedMeanwhile($binding, $now, 'archive-enable was not sent and no recovery was used');
+            throw $this->binding->changed($binding);
         }
 
         $addonId = $binding->addonId;
@@ -171,10 +204,40 @@ final class HeldGuard
     }
 
     /**
+     * Whether the binding read earlier is still the addon's live binding of
+     * the same GUID: unchanged, or bound meanwhile by another create of the
+     * same addon.
+     */
+    private static function stillHeld(?BindingRow $now, BindingRow $copy): bool
+    {
+        if ($now === null || !$now->live() || $now->domainGuid !== $copy->domainGuid) {
+            return false;
+        }
+
+        return Binding::unchanged($now, $copy)
+            || ($copy->state === BindingRow::CHOSEN && $now->state === BindingRow::BOUND);
+    }
+
+    /**
+     * Whether the addon a recovery was raised for can no longer use it: the
+     * addon is deleted, Cancelled, Fraud, Terminated or Completed, or its
+     * binding is released or ended (D2.5), so it will never be created.
+     */
+    private function abandoned(int $addonId, ?BindingRow $binding): bool
+    {
+        $addon = $this->whmcs->addon($addonId);
+        if ($addon === null || in_array($addon->status, self::GONE_STATUSES, true)) {
+            return true;
+        }
+
+        return $binding !== null && !$binding->live();
+    }
+
+    /**
      * A recovery that opens the guard for this hold of the archive: paid,
-     * raised for the binding's client, for no addon or this one, and either
-     * unused or used by this addon after the archive was held (a create of
-     * this addon that failed after taking it).
+     * raised for the binding's client, for no addon, this one or one that
+     * was abandoned, and either unused or used by this addon after the
+     * archive was held (a create of this addon that failed after taking it).
      */
     private function usableRecovery(string|int $archiveId, BindingRow $binding, ?string $heldSince): ?RecoveryRow
     {
@@ -187,6 +250,10 @@ final class HeldGuard
                 continue;
             }
             if ($recovery->pendingAddonId !== null && $recovery->pendingAddonId !== $binding->addonId) {
+                if ($recovery->usedAt === null
+                    && $this->abandoned($recovery->pendingAddonId, $this->whmcs->binding($recovery->pendingAddonId))) {
+                    return $recovery;
+                }
                 continue;
             }
             if ($recovery->usedAt === null) {

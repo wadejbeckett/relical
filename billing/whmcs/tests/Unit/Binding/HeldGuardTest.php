@@ -6,6 +6,7 @@ namespace Relical\Whmcs\Tests\Unit\Binding;
 
 use Relical\Whmcs\Tests\Support\FakeRelicalPlesk;
 use Relical\Whmcs\Tests\Support\InterleavingTransport;
+use Relical\Whmcs\Tests\Support\WhmcsTables;
 use WHMCS\Module\Server\Relical\Api\ControlClient;
 use WHMCS\Module\Server\Relical\Api\Credentials;
 use WHMCS\Module\Server\Relical\Api\Envelope;
@@ -108,13 +109,102 @@ final class HeldGuardTest extends BindingTestCase
         $this->closed($this->client(), $binding);
     }
 
-    public function testARecoveryOfAnotherClientOrForAnotherAddonKeepsTheGuardClosed(): void
+    private function addonRow(int $id, string $status): void
+    {
+        WhmcsTables::insert($this->db, 'tblhostingaddons', [
+            'id' => $id, 'hostingid' => 101, 'addonid' => 7, 'userid' => 301, 'qty' => 1, 'recurring' => '85.00',
+            'billingcycle' => 'Monthly', 'status' => $status, 'regdate' => '2026-10-01', 'paymentmethod' => 'banktransfer',
+        ]);
+    }
+
+    public function testARecoveryOfAnotherClientOrForAnotherWaitingAddonKeepsTheGuardClosed(): void
     {
         $binding = $this->heldScene();
+        // Addon 205 of the same client is still Pending with a live choice
+        // (and addon 204 Pending without one yet): the recoveries raised on
+        // them are still their own.
+        $this->addonRow(205, 'Pending');
+        $this->saved(205, self::MAIN, 1, 'example.test', BindingRow::CHOSEN);
+        $this->addonRow(204, 'Pending');
         $this->recovery(302);
         $this->recovery(301, 205);
+        $this->recovery(301, 204);
         $this->closed($this->client(), $binding);
-        self::assertSame(2, $this->db->table('mod_relical_recoveries')->whereNull('used_at')->count());
+        self::assertSame(3, $this->db->table('mod_relical_recoveries')->whereNull('used_at')->count());
+    }
+
+    /** @return array<string, array{?string, ?string}> the pending addon's status (null: deleted) and its binding's state (null: none) */
+    public static function abandonedPendingAddons(): array
+    {
+        return [
+            'cancelled' => ['Cancelled', BindingRow::RELEASED],
+            'fraud' => ['Fraud', BindingRow::RELEASED],
+            'deleted' => [null, BindingRow::RELEASED],
+            'deleted without a binding' => [null, null],
+            'unpaid order released' => ['Pending', BindingRow::RELEASED],
+            'terminated before its create' => ['Terminated', BindingRow::ENDED],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('abandonedPendingAddons')]
+    public function testAPaidRecoveryOfAnAbandonedPendingAddonOpensTheGuardForTheClientsNextAddon(?string $status, ?string $state): void
+    {
+        // Example 10, with the first re-order given up after the recovery
+        // was paid: addon 205 waited behind the guard, the recovery was
+        // raised on it and paid, and then it was cancelled (or deleted, or
+        // its unpaid order released). The client orders again (202).
+        $binding = $this->heldScene();
+        if ($status !== null) {
+            $this->addonRow(205, $status);
+        }
+        if ($state !== null) {
+            $this->saved(205, self::MAIN, 1, 'example.test', BindingRow::CHOSEN);
+            $this->repo->saveBinding($this->repo->binding(205)?->with(['state' => $state]) ?? throw new \LogicException('no binding'));
+        }
+        $recovery = $this->recovery(301, 205);
+
+        self::assertSame([], $this->guard()->closedBy($this->client(), $binding));
+        $answer = $this->guard()->enable($this->client(), $binding);
+        self::assertSame(BindingRow::BOUND, $answer->binding->state);
+        $row = $this->db->table('mod_relical_recoveries')->where('id', $recovery)->first();
+        self::assertNotNull($row);
+        self::assertSame(['2026-11-06 16:00:00', 202], [$row->used_at, (int) $row->pending_addon_id]);
+    }
+
+    public function testARecoveryOfAnAbandonedAddonOfAnotherClientKeepsTheGuardClosed(): void
+    {
+        $binding = $this->heldScene();
+        $this->recovery(302, 205);
+        $this->closed($this->client(), $binding);
+        self::assertSame(1, $this->db->table('mod_relical_recoveries')->whereNull('used_at')->count());
+    }
+
+    public function testAnAbandonedAddonTakenUpAgainMeanwhileKeepsItsRecovery(): void
+    {
+        // The guard read addon 205 as Cancelled; before the recovery is
+        // marked, the administrator set it Pending again and its domain
+        // was chosen again: the recovery stays 205's and nothing is sent.
+        $binding = $this->heldScene();
+        $this->addonRow(205, 'Cancelled');
+        $recovery = $this->recovery(301, 205);
+        $guard = new HeldGuard($this->repo, $this->binding(), function (): \DateTimeImmutable {
+            if ($this->db->table('tblhostingaddons')->where('id', 205)->value('status') === 'Cancelled') {
+                $this->db->table('tblhostingaddons')->where('id', 205)->update(['status' => 'Pending']);
+                $this->saved(205, self::MAIN, 1, 'example.test', BindingRow::CHOSEN);
+            }
+            return new \DateTimeImmutable($this->now);
+        });
+        $before = count($this->fake->calls());
+        try {
+            $guard->enable($this->client(), $binding);
+            self::fail('the guard was open');
+        } catch (HeldArchiveException $closed) {
+            self::assertSame([$this->held], $closed->archiveIds);
+        }
+        self::assertNotContains('archive-enable', array_column(array_slice($this->fake->calls(), $before), 'operation'));
+        $row = $this->db->table('mod_relical_recoveries')->where('id', $recovery)->first();
+        self::assertNotNull($row);
+        self::assertSame([null, 205], [$row->used_at, (int) $row->pending_addon_id]);
     }
 
     public function testAPaidUnusedRecoveryOpensTheGuardAndIsUsed(): void
@@ -314,6 +404,66 @@ final class HeldGuardTest extends BindingTestCase
         // The administrator is told that shop.example.test is archived without a binding.
         self::assertSame(['changed'], $this->differenceKinds());
         self::assertSame(Binding::GROUP_DOMAINS, $this->differences->recorded[0]['group']);
+        self::assertStringContainsString('shop.example.test', $this->differences->recorded[0]['detail']);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function deadStates(): array
+    {
+        return ['released' => [BindingRow::RELEASED], 'ended' => [BindingRow::ENDED]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('deadStates')]
+    public function testAStaleCopyOfABindingNoLongerLiveSendsNothingAndUsesNoRecovery(string $dead): void
+    {
+        // The converger read addon 202's binding as chosen; before the guard
+        // runs, its order is cancelled and the choice released (or the addon
+        // terminated). archive-enable would archive the domain for a dead addon.
+        $stale = $this->heldScene();
+        $recovery = $this->recovery();
+        if ($dead === BindingRow::RELEASED) {
+            self::assertTrue((new Resolver($this->repo, $this->clock()))->release(202, 'the add-on is Cancelled'));
+        } else {
+            $this->repo->saveBinding($stale->with(['state' => BindingRow::ENDED]));
+        }
+        $before = count($this->fake->calls());
+        try {
+            $this->guard()->enable($this->client(), $stale);
+            self::fail('a binding that is not live was switched on');
+        } catch (BindingRefusedException $changed) {
+            self::assertSame(BindingRefusedException::CHANGED, $changed->reason);
+        }
+        self::assertNotContains('archive-enable', array_column(array_slice($this->fake->calls(), $before), 'operation'));
+        self::assertSame($dead, $this->repo->binding(202)?->state);
+        self::assertNull($this->repo->guidHolder(self::SHOP));
+        self::assertNull($this->db->table('mod_relical_recoveries')->where('id', $recovery)->value('used_at'));
+        self::assertSame(['changed'], $this->differenceKinds());
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('deadStates')]
+    public function testABindingThatStopsBeingLiveWhileArchivingIsSwitchedOnIsRefused(string $dead): void
+    {
+        // archive-enable is in flight when the addon is terminated or its
+        // choice released: the create must fail and the administrator be told.
+        $chosen = $this->saved(201, self::SHOP, 23, 'shop.example.test', BindingRow::CHOSEN);
+        $resolver = new Resolver($this->repo, $this->clock());
+        $transport = new InterleavingTransport($this->fake, 'archive-enable', function () use ($resolver, $chosen, $dead): void {
+            if ($dead === BindingRow::RELEASED) {
+                self::assertTrue($resolver->release(201, 'the add-on is Cancelled'));
+            } else {
+                $this->repo->saveBinding($chosen->with(['state' => BindingRow::ENDED]));
+            }
+        });
+        try {
+            $this->guard()->enable($this->client($transport), $chosen);
+            self::fail('a binding that is no longer live was reported bound');
+        } catch (BindingRefusedException $changed) {
+            self::assertSame(BindingRefusedException::CHANGED, $changed->reason);
+        }
+        self::assertTrue($transport->ran());
+        self::assertSame($dead, $this->repo->binding(201)?->state);
+        self::assertNull($this->repo->guidHolder(self::SHOP));
+        self::assertSame(['changed'], $this->differenceKinds());
         self::assertStringContainsString('shop.example.test', $this->differences->recorded[0]['detail']);
     }
 

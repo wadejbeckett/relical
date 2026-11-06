@@ -573,6 +573,20 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertTrue($this->repo->useRecovery($forAnother, 205, '2026-11-03 10:00:00'));
     }
 
+    public function testARecoveryOfAnAbandonedAddonIsTakenOverOnlyWhenNamed(): void
+    {
+        // The guard found addon 205 gone and names it: addon 202 takes its
+        // paid, unused recovery over; one raised for addon 207 it did not
+        // name stays 207's.
+        $abandoned = $this->recovery('a5d07c3e9b1f24861', 301, 205, '2026-11-02 10:00:00', null);
+        $waiting = $this->recovery('a5d07c3e9b1f24861', 301, 207, '2026-11-02 10:00:00', null);
+        self::assertFalse($this->repo->useRecovery($waiting, 202, '2026-11-03 10:00:00', 205));
+        self::assertTrue($this->repo->useRecovery($abandoned, 202, '2026-11-03 10:00:00', 205));
+        self::assertFalse($this->repo->useRecovery($abandoned, 203, '2026-11-03 10:05:00', 205));
+        $rows = $this->repo->recoveriesForArchive('a5d07c3e9b1f24861');
+        self::assertSame([['2026-11-03 10:00:00', 202], [null, 207]], [[$rows[0]->usedAt, $rows[0]->pendingAddonId], [$rows[1]->usedAt, $rows[1]->pendingAddonId]]);
+    }
+
     private function recovery(string $archiveId, int $clientId, ?int $pendingAddon, ?string $paidAt, ?string $usedAt): int
     {
         return (int) $this->db->table('mod_relical_recoveries')->insertGetId([

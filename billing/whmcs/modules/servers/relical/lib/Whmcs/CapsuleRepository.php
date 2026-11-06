@@ -385,14 +385,14 @@ final class CapsuleRepository implements Repository
         return $out;
     }
 
-    public function useRecovery(int $recoveryId, int $addonId, string $at): bool
+    public function useRecovery(int $recoveryId, int $addonId, string $at, ?int $abandoned = null): bool
     {
         $changed = $this->db->table('mod_relical_recoveries')
             ->where('id', $recoveryId)
             ->whereNotNull('paid_at')
             ->whereNull('used_at')
-            ->where(static function ($query) use ($addonId): void {
-                $query->whereNull('pending_addon_id')->orWhere('pending_addon_id', $addonId);
+            ->where(static function ($query) use ($addonId, $abandoned): void {
+                $query->whereNull('pending_addon_id')->orWhereIn('pending_addon_id', $abandoned === null ? [$addonId] : [$addonId, $abandoned]);
             })
             ->update(['used_at' => $at, 'pending_addon_id' => $addonId]);
         return $changed === 1;

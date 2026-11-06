@@ -135,9 +135,10 @@ interface Repository
     /**
      * Marks a paid recovery used by the addon whose create resumes the held
      * archive: sets used_at and pending_addon_id, only while the recovery is
-     * paid, not yet used, and raised for no addon or for this one. Returns
-     * whether this call marked it, so of two creates racing for one
-     * recovery only one is given it.
+     * paid, not yet used, and raised for no addon, for this one, or for
+     * $abandoned (an addon the caller found deleted, cancelled or released
+     * under its row lock). Returns whether this call marked it, so of two
+     * creates racing for one recovery only one is given it.
      */
-    public function useRecovery(int $recoveryId, int $addonId, string $at): bool;
+    public function useRecovery(int $recoveryId, int $addonId, string $at, ?int $abandoned = null): bool;
 }
