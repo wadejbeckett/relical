@@ -48,6 +48,9 @@ final class ApiWorld
 
     public bool $pleskDown = false;
 
+    /** Plesk fails (not "not found") in the lookups by name and by domain id. */
+    public bool $lookupsDown = false;
+
     /** @var list<array{string, int, array<string, string>, array<string, string>}> */
     public array $actionLog = [];
 
@@ -190,7 +193,13 @@ final class ApiWorld
                 throw new \RuntimeException('Plesk API-RPC error: the panel did not answer');
             }
         };
-        $byId = function (string $id): ?array {
+        $lookupDown = function (): void {
+            if ($this->lookupsDown) {
+                throw new \RuntimeException('Plesk SDK error: the database did not answer');
+            }
+        };
+        $byId = function (string $id) use ($lookupDown): ?array {
+            $lookupDown();
             foreach ($this->subscriptions as $sub) {
                 foreach ($sub['domains'] as $d) {
                     if ($d['id'] === $id) {
@@ -208,8 +217,13 @@ final class ApiWorld
 
                 return $this->subscriptions[$id] ?? null;
             },
-            fn (string $id): ?string => $this->subscriptions[$id]['name'] ?? null,
-            function (string $name): ?string {
+            function (string $id) use ($lookupDown): ?string {
+                $lookupDown();
+
+                return $this->subscriptions[$id]['name'] ?? null;
+            },
+            function (string $name) use ($lookupDown): ?string {
+                $lookupDown();
                 foreach ($this->subscriptions as $sub) {
                     if ($sub['name'] === $name) {
                         return $sub['id'];

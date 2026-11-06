@@ -13,7 +13,13 @@ use Throwable;
  * a domain id lives now, and whether a login is an administrator. Every
  * answer is checked here; a lookup that answers something else reads as
  * "none", and a Plesk that cannot answer at all is a RuntimeException
- * (the caller answers `internal`, never `not_found`).
+ * (the caller answers `internal`, never `not_found`). So is a subscription
+ * Plesk read only in part (`unanswered`: an add-on listing or a mail
+ * service it could not report), which would otherwise leave domains out or
+ * read their mail as off; a domain left out because Plesk reported it
+ * without a valid name or GUID stays left out. Of what a lookup throws,
+ * only Plesk's own "not found" (notFound()) reads as none; anything else
+ * is passed on. A login Plesk cannot check is not an administrator.
  *
  * fromPlesk() reads one subscription through AdminSubscriptionPanel (the
  * administrator's subscription page reads it the same way, for this
@@ -25,6 +31,8 @@ final class ControlPanel
     private const ID = '/^[1-9][0-9]{0,9}$/D';
     private const GUID = '/^[0-9a-f][0-9a-f-]{7,63}$/D';
     private const TYPES = ['admin', 'reseller', 'customer'];
+    /** What pm_Domain::getByDomainId/getByName and pm_Client::getByLogin/getByClientId throw for an object that does not exist. */
+    private const NOT_FOUND = '/^Can not find (?:domain|client) by (?:id|name|login) /';
 
     /** @var callable(string): ?array<string, mixed> */
     private $subscription;
@@ -38,7 +46,9 @@ final class ControlPanel
     private $isAdmin;
 
     /**
-     * @param callable(string): ?array<string, mixed> $subscription     id => as subscription() returns it, null when there is none
+     * @param callable(string): ?array<string, mixed> $subscription     id => as subscription() returns it, with `unanswered` (a list of
+     *                                                                   what Plesk could not report, empty when it answered everything),
+     *                                                                   null when there is none
      * @param callable(string): ?string               $subscriptionName id => the subscription's name, null when there is none
      * @param callable(string): ?string               $subscriptionId   name => the id of the subscription of that name, null when there is none
      * @param callable(string): ?array<string, mixed> $domain           id => {id, name, guid, subscription_id}, null when there is none
@@ -72,6 +82,14 @@ final class ControlPanel
         }
         if (!is_array($found)) {
             throw new RuntimeException(sprintf('Plesk did not report subscription %s as it should', $id));
+        }
+        $unanswered = $found['unanswered'] ?? [];
+        if (!is_array($unanswered) || $unanswered !== []) {
+            throw new RuntimeException(sprintf(
+                'Plesk could not report all of subscription %s: %s',
+                $id,
+                is_array($unanswered) ? implode('; ', array_map('strval', $unanswered)) : 'it did not say what'
+            ));
         }
         $account = $found['account'] ?? null;
         if (
@@ -154,9 +172,27 @@ final class ControlPanel
         return ['id' => $id, 'name' => $found['name'], 'guid' => $found['guid'], 'subscription_id' => $found['subscription_id']];
     }
 
+    /** Whether the login is a Plesk administrator; false when Plesk cannot say. */
     public function isAdmin(string $login): bool
     {
-        return $login !== '' && self::ask(fn () => ($this->isAdmin)($login)) === true;
+        if ($login === '') {
+            return false;
+        }
+        try {
+            return ($this->isAdmin)($login) === true;
+        } catch (Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether a lookup threw Plesk's own "not found": the SDK's
+     * pm_Exception "Can not find domain by id N" (by name 'D', client by
+     * login 'L', by id N), as the Docker image answered for each.
+     */
+    public static function notFound(Throwable $e): bool
+    {
+        return get_class($e) === 'pm_Exception' && preg_match(self::NOT_FOUND, $e->getMessage()) === 1;
     }
 
     public static function fromPlesk(): self
@@ -184,6 +220,7 @@ final class ControlPanel
                     'webspace_suspended' => $read['webspace_suspended'],
                     'plan_item' => $read['plan_item'],
                     'domains' => $read['domains'],
+                    'unanswered' => $read['unanswered'],
                 ];
             },
             static function (string $id) use ($subscriptionOf): ?string {
@@ -211,13 +248,16 @@ final class ControlPanel
         );
     }
 
-    /** A lookup that throws (Plesk's "not found") reads as none. */
+    /** A lookup that throws Plesk's "not found" reads as none; any other failure is passed on. */
     private static function ask(callable $lookup): mixed
     {
         try {
             return $lookup();
         } catch (Throwable $e) {
-            return null;
+            if (self::notFound($e)) {
+                return null;
+            }
+            throw $e;
         }
     }
 }

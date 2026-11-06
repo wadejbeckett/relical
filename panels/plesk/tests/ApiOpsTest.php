@@ -320,6 +320,37 @@ final class ApiOpsTest extends TestCase
         self::assertNull($a['archive']['archive_id'], 'the old GUID\'s archive is not this domain\'s');
     }
 
+    /**
+     * Plesk failing in a lookup is `internal`, never `not_found` (which a
+     * billing system takes for a domain whose id or GUID changed) and
+     * never a silent fall-back to the usage document.
+     */
+    public function testAPleskThatFailsInALookupIsInternalNotNotFound(): void
+    {
+        $w = $this->world;
+        $w->subscriptions['17']['domains'] = [$w->subscriptions['17']['domains'][0]];
+        $w->subscriptions['40'] = ApiWorld::subscription('40', 'second.example.test', ['id' => '5', 'login' => 'cust1', 'type' => 'customer'], false, [
+            ApiWorld::domain('40', ApiWorld::SECOND_GUID, 'second.example.test', true),
+            ApiWorld::domain('23', ApiWorld::SHOP_GUID, 'shop.example.test', false),
+        ]);
+        $w->lookupsDown = true;
+        $internal = ['code' => 'internal', 'message' => 'Plesk could not report the subscription'];
+        self::assertSame($internal, $w->call('archive-get', ['subscription_id' => '17', 'domain_id' => '23', 'domain_name' => 'shop.example.test'])['answer']['error']);
+        self::assertSame(
+            'internal: Plesk could not report the subscription (Plesk SDK error: the database did not answer)',
+            $w->auditLines()[0]['result']
+        );
+        $before = (string) file_get_contents($w->recordPath(ApiWorld::SHOP_GUID));
+        self::assertSame($internal, $w->call('archive-end', ['subscription_id' => '17', 'domain_id' => '23', 'domain_name' => 'shop.example.test'])['answer']['error']);
+        self::assertSame($before, file_get_contents($w->recordPath(ApiWorld::SHOP_GUID)));
+        self::assertSame($internal, $w->call('subscription-get', ['subscription_name' => 'example.test'])['answer']['error']);
+        self::assertSame($internal, $w->call('usage', ['subscription_id' => '9'])['answer']['error'], 'not answered from the document while Plesk fails');
+        self::assertSame($internal, $w->call('usage', ['subscription_name' => 'old.example.test'])['answer']['error']);
+
+        $w->lookupsDown = false;
+        self::assertSame('40', $w->call('archive-get', ['subscription_id' => '17', 'domain_id' => '23', 'domain_name' => 'shop.example.test'])['answer']['subscription']['id']);
+    }
+
     public function testAHeldArchiveOfAnEarlierDomainOfTheSameNameIsNotNamed(): void
     {
         $w = $this->world;
@@ -433,6 +464,33 @@ final class ApiOpsTest extends TestCase
         $out = $this->world->call('archive-enable', ['subscription_id' => '17', 'domain_id' => '17']);
         self::assertSame('internal', $out['answer']['error']['code']);
         self::assertSame('{"format":', file_get_contents($this->world->recordPath(ApiWorld::SUB_GUID)));
+    }
+
+    /**
+     * A subscription Plesk read only in part (an add-on listing or a mail
+     * service it could not report) is Plesk not answering: never a domain
+     * left out and answered not_found, never mail read as false.
+     */
+    public function testASubscriptionPleskReadOnlyInPartIsInternal(): void
+    {
+        $w = $this->world;
+        $w->subscriptions['17']['domains'] = [$w->subscriptions['17']['domains'][0]];
+        $w->subscriptions['17']['unanswered'] = ['Plesk could not list a domain of example.test: internal'];
+        $internal = ['ok' => false, 'error' => ['code' => 'internal', 'message' => 'Plesk could not report the subscription']];
+        self::assertSame($internal, $w->call('subscription-get', ['subscription_id' => '17'])['answer']);
+        self::assertSame($internal, $w->call('archive-get', ['subscription_id' => '17', 'domain_id' => '23', 'domain_name' => 'shop.example.test'])['answer']);
+        self::assertSame($internal, $w->call('archive-get', ['subscription_id' => '17', 'domain_id' => '17'])['answer']);
+        $before = (string) file_get_contents($w->recordPath(ApiWorld::SHOP_GUID));
+        self::assertSame($internal, $w->call('archive-end', ['subscription_id' => '17', 'domain_id' => '23', 'domain_name' => 'shop.example.test'])['answer']);
+        self::assertSame($before, file_get_contents($w->recordPath(ApiWorld::SHOP_GUID)));
+        self::assertFileDoesNotExist($w->recordPath(ApiWorld::SUB_GUID));
+        self::assertSame(
+            'internal: Plesk could not report the subscription (Plesk could not report all of subscription 17: Plesk could not list a domain of example.test: internal)',
+            $w->auditLines()[0]['result']
+        );
+
+        $w->subscriptions['17']['unanswered'] = 'not a list';
+        self::assertSame($internal, $w->call('subscription-get', ['subscription_id' => '17'])['answer']);
     }
 
     public function testAControlCallReadsTheUsageDocumentBeforeItWrites(): void
