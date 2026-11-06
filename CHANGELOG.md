@@ -4,7 +4,15 @@ All notable changes to Relical. Versions follow [Semantic Versioning](https://se
 
 ## 0.2.1 (unreleased)
 
-A fix for Plesk servers with subscriptions that have no web hosting.
+A fix for Plesk servers with subscriptions that have no web hosting, and for mail restores of folders whose names are not plain ASCII.
+
+### Fixed
+
+- Mail restores keep folders whose names are not plain ASCII. On Dovecot 2.4 with `mailbox_list_utf8 = yes` (Plesk's), `doveadm import` from the staged copy left every such folder out and exited 0, so a whole-mailbox restore reported fewer messages as success and a single-folder restore failed with "doveadm import reported success but no folder exists". The core now asks Dovecot once per restore (`doveadm config -h mailbox_list_utf8`) and passes `-p mailbox_list_utf8=yes`, before `--`, only when the answer is exactly `yes`; Dovecot 2.3 answers with an empty line and gets no `-p`, which it refuses. A restore stops before anything is restored when Dovecot cannot be asked.
+- A mail restore checks what arrived, folder by folder: before the import it counts the messages in `cur/` and `new/` of every staged folder, and afterwards it compares them with `doveadm -f tab mailbox status messages`. Any short folder fails the restore with "the restore of LOGIN brought back fewer messages than snapshot S holds: "FOLDER" N of M, ...", and the incomplete folder is removed.
+- A message held twice in the staged copy (two file names that differ only in the flags, from a backup taken while Dovecot renamed the file) is kept once, the copy in `cur/` with the most flags, so Dovecot no longer renames one and leaves it out of the import.
+- A folder restore of a folder without messages, or a restore of a mailbox without any, stops with "... holds no messages; nothing to restore" before the import.
+- `make e2e` makes folders with names that are not ASCII (one nested), with `&` and with a space through Dovecot 2.3, and checks a whole-mailbox restore and two single-folder restores by exact folder names and counts.
 
 ### Changed
 
@@ -19,6 +27,10 @@ A fix for Plesk servers with subscriptions that have no web hosting.
 - A subscription that Plesk cannot report (`pm_Domain` throws for its id, name, hosting or plan items) is left out of the inventory and listed under `skipped` with what could not be read, Plesk's message and `"invalid": true`, so each nightly run fails for it (exit `1`, a failure notice, a failed row in the report) until Plesk reports it again, and every other subscription is still backed up. The inventory still fails when not one subscription can be read. When only its system user or home cannot be read, the subscription stays in the inventory for mail and databases, and its website files are listed as such a failure.
 - The restore screens of a subscription without web hosting offer mail only, for customers and administrators: the restore page says there is no web hosting, and the website files and database screens show a page that says there is no home directory to restore into, instead of starting a restore the core refuses. Both say that the earlier website and database backups are kept and can be restored once web hosting is switched back on.
 - `run.sh` step 9 switches web hosting off for the test subscription and checks the inventory, a mail and database backup, a listing of an earlier files snapshot, a mail restore, refused files and database restores and the restore screens without it.
+- Folder names and paths that are not plain ASCII reach the root scripts. Plesk's `mod_wrapper`, which runs `sbin/relical-root` for the panel user, refuses any argument holding a byte that is not printable ASCII, so a single-folder mail restore of such a folder never started (the customer saw "running" and then "No restore with this reference was found"), and the same held for a website path or browsed folder with such a name. `Command::rootArgv()` and `ScriptIO::runAsRoot()` now send each such argument as `-b64:` and its bytes in base64url (`RootArgs`); `cli.php`, `restore-run.php` and `restore-read.php` decode it before `Command` validates the decoded value in full. An encoded value must be canonical base64url of valid UTF-8 that is not plain ASCII, without control characters and at most 4096 bytes.
+- The screens ask `restore-run.php --check <id> ...` through `relical-root` whether a restore would start before they start it detached, so a refused start shows an error at once (the server's words for an administrator, a plain sentence for a customer) instead of a status page that waits for a restore that never began.
+- Customers read the core's new mail restore errors (a short folder, a folder or mailbox without messages) as they are.
+- `run.sh` steps 2 and 6 make folders with names that are not ASCII (one nested), with `&`, with a space and a literal `Tr&AOQ-ger` through Dovecot, check the whole-mailbox restore by exact folder names and counts, restore `INBOX.Träger` alone through `relical-root` as the panel user and `INBOX.Projekte.Übersicht` through the web form, and browse and restore a website file with a non-ASCII name.
 
 ## 0.2.0 (unreleased)
 
