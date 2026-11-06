@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -529,5 +530,98 @@ func TestDoveadmCallsAreLogged(t *testing.T) {
 	}
 	if d.CallsTo("mailbox status") != 1 || d.CallsTo("config") != 1 {
 		t.Errorf("counts %d %d", d.CallsTo("mailbox status"), d.CallsTo("config"))
+	}
+}
+
+// Plan C7 and contract A7: a search or an expunge on a folder whose
+// uidlist was lost, before any read has renumbered it, fails with exit 75
+// and an "expunged" line per match and removes nothing, so an expunge
+// naming the old (uid, GUID) pairs cannot reach the files under their
+// stale uids. The next status shows the folder's new GUID.
+func TestSearchAndExpungeOnALostUIDListRemoveNothing(t *testing.T) {
+	for _, version := range []string{"2.3", "2.4"} {
+		for _, cmd := range []string{"search", "expunge"} {
+			t.Run(version+"/"+cmd, func(t *testing.T) {
+				d, c := newDovecot(t, version)
+				a := d.Deliver(alice, "INBOX", testutil.Mail{Body: "a\n", Received: old})
+				b := d.Deliver(alice, "INBOX", testutil.Mail{Body: "b\n", Received: old})
+				f0 := folderOf(t, c, "INBOX")
+				ms := listing(t, c, f0.GUID)
+				files := d.Files(alice, "INBOX")
+				d.LoseUIDList(alice, "INBOX")
+				args := []string{cmd, "-u", alice, "--", "mailbox-guid", f0.GUID, "("}
+				for i, m := range ms {
+					if i > 0 {
+						args = append(args, "OR")
+					}
+					args = append(args, "(", "uid", strconv.FormatUint(uint64(m.UID), 10), "guid", m.GUID, ")")
+				}
+				args = append(args, ")", "NOT", "FLAGGED", "before", strconv.FormatInt(cut, 10))
+				out, stderr, code := doveadm(t, d, args...)
+				if code != 75 || out != "" || strings.Count(stderr, "Message was expunged") != 2 {
+					t.Fatalf("%s on the stale index: exit %d, stdout %q, stderr %q", cmd, code, out, stderr)
+				}
+				if got := d.Bases(alice, "INBOX"); !reflect.DeepEqual(got, sorted(a, b)) {
+					t.Errorf("INBOX holds %v after the %s", got, cmd)
+				}
+				for _, f := range files {
+					if _, err := os.Stat(f.Path); err != nil {
+						t.Errorf("%s: %v", f.Path, err)
+					}
+				}
+				if f1 := folderOf(t, c, "INBOX"); f1.GUID == f0.GUID || f1.Messages != 2 {
+					t.Errorf("status after the failed %s: %+v, before %+v", cmd, f1, f0)
+				}
+			})
+		}
+	}
+}
+
+// Contract A7: the raw "quota get" output names the quota "User quota" on
+// 2.3 and "user" on 2.4, and an unset limit is "-".
+func TestQuotaNamePerVersion(t *testing.T) {
+	for _, v := range []struct{ version, name string }{{"2.3", "User quota"}, {"2.4", "user"}} {
+		t.Run(v.version, func(t *testing.T) {
+			d := testutil.NewDovecot(t, v.version)
+			d.AddUser(alice, 10240)
+			d.AddUser("bob@example.test", -1)
+			out, _, code := doveadm(t, d, "-f", "tab", "quota", "get", "-u", alice)
+			want := "Quota name\tType\tValue\tLimit\t%\n" + v.name + "\tSTORAGE\t0\t10240\t0\n" + v.name + "\tMESSAGE\t0\t-\t0\n"
+			if code != 0 || out != want {
+				t.Errorf("exit %d, output %q, want %q", code, out, want)
+			}
+			out, _, code = doveadm(t, d, "-f", "tab", "quota", "get", "-u", "bob@example.test")
+			if code != 0 || !strings.Contains(out, "\n"+v.name+"\tSTORAGE\t0\t-\t0\n") {
+				t.Errorf("unset limit: exit %d, output %q", code, out)
+			}
+		})
+	}
+}
+
+// "before" matches only what was received strictly before the date and
+// "since" what was received at or after it, so an expunge never removes
+// a message received exactly at the cut-off.
+func TestBeforeAndSinceAtTheCutOff(t *testing.T) {
+	at := time.Unix(cut, 0)
+	for _, v := range []struct {
+		key        string
+		keepsAtCut bool // the message received at the cut-off stays
+	}{{"before", true}, {"since", false}} {
+		t.Run(v.key, func(t *testing.T) {
+			d, c := newDovecot(t, "2.4")
+			atCut := d.Deliver(alice, "INBOX", testutil.Mail{Body: "at\n", Received: at})
+			earlier := d.Deliver(alice, "INBOX", testutil.Mail{Body: "earlier\n", Received: at.Add(-time.Second)})
+			g := folderOf(t, c, "INBOX").GUID
+			if _, stderr, code := doveadm(t, d, "expunge", "-u", alice, "--", "mailbox-guid", g, v.key, strconv.FormatInt(cut, 10)); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			want := []string{earlier}
+			if v.keepsAtCut {
+				want = []string{atCut}
+			}
+			if got := d.Bases(alice, "INBOX"); !reflect.DeepEqual(got, want) {
+				t.Errorf("INBOX holds %v, want %v", got, want)
+			}
+		})
 	}
 }
