@@ -9,6 +9,8 @@ use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use SimpleXMLElement;
 
+require_once __DIR__ . '/stubs/pm_Exception.php';
+
 /**
  * The Plesk reads of the administrator's subscription page, against the
  * answers Plesk gave in the Docker image (tests/fixtures/contract/api/
@@ -98,6 +100,7 @@ final class AdminSubscriptionPanelTest extends TestCase
                 ['id' => '2', 'guid' => self::SUB_GUID, 'name' => 'sub.example.test', 'main' => false, 'mail' => false, 'suspended' => false],
             ],
             'notes' => [],
+            'unanswered' => [],
         ], $facts);
         self::assertCount(4, $requests, 'one subscription, never the whole server');
         self::assertStringContainsString('<site-id>1</site-id><site-id>2</site-id>', $requests[3]);
@@ -127,6 +130,7 @@ final class AdminSubscriptionPanelTest extends TestCase
         self::assertTrue($suspended['webspace_suspended']);
         self::assertCount(1, $suspended['domains']);
         self::assertSame([], $suspended['notes'], 'no add-on domain is not a problem');
+        self::assertSame([], $suspended['unanswered']);
     }
 
     /** The parent-id answer may hold a site of another subscription; it is never listed with this one's switches. */
@@ -167,6 +171,10 @@ final class AdminSubscriptionPanelTest extends TestCase
             'Plesk could not list a domain of example.test: internal',
             'Plesk could not say whether example.test has mail service: busy',
         ], $facts['notes']);
+        self::assertSame([
+            'Plesk could not list a domain of example.test: internal',
+            'Plesk could not say whether example.test has mail service: busy',
+        ], $facts['unanswered'], 'what Plesk did not answer, apart from what failed validation');
     }
 
     public function testNotASubscriptionReadsAsNone(): void
@@ -176,10 +184,25 @@ final class AdminSubscriptionPanelTest extends TestCase
         self::assertNull($panel->read('2'), 'a domain inside a subscription, or no domain');
         self::assertNull($panel->read('01'));
         self::assertNull($panel->read('1; drop'));
-        $throws = new AdminSubscriptionPanel(static function (): array {
-            throw new RuntimeException('Domain does not exist');
+        $missing = new AdminSubscriptionPanel(static function (string $id): array {
+            throw new \pm_Exception('Can not find domain by id ' . $id);
         }, self::rpc($requests, []));
-        self::assertNull($throws->read('7'));
+        self::assertNull($missing->read('7'), 'Plesk\'s own "not found"');
+        self::assertSame([], $requests);
+    }
+
+    public function testASubscriptionPleskCannotLookUpIsNotNone(): void
+    {
+        $requests = [];
+        $failing = new AdminSubscriptionPanel(static function (): array {
+            throw new RuntimeException('DB query failed: (2002) SQLSTATE[HY000] [2002] No such file or directory');
+        }, self::rpc($requests, []));
+        try {
+            $failing->read('7');
+            self::fail('a failed lookup read as no subscription');
+        } catch (RuntimeException $e) {
+            self::assertSame('Plesk could not look up subscription 7: DB query failed: (2002) SQLSTATE[HY000] [2002] No such file or directory', $e->getMessage());
+        }
         self::assertSame([], $requests);
     }
 

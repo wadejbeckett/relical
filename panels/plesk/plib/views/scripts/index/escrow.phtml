@@ -1,0 +1,15 @@
+<?php
+/** @var pm_View $this */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+?>
+<?php if ($this->recipients === 0): ?>
+<p class="relical-error">Key escrow is not configured: add at least one escrow recipient in the email archiving settings first.</p>
+<p><a href="<?php echo $e($this->backUrl); ?>">Back to the settings</a></p>
+<?php else: ?>
+<p>
+    Encrypt the archive keys to the <?php echo $e($this->recipients === 1 ? 'escrow recipient' : $this->recipients . ' escrow recipients'); ?>
+    and upload them now, in the background, as the daily upload at 05:30 does.
+    Keys that have not changed since the last verified upload are not uploaded again within seven days of it.
+</p>
+<?php echo $this->form; ?>
+<?php endif; ?>

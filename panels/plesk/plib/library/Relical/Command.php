@@ -37,6 +37,7 @@ final class Command
         'restore-run.php', 'restore-result.php', 'restore-running.php',
         'restore-read.php', 'cache-clear.php', 'run-all.php',
         'subscription-settings.php', 'archive-job.php', 'archive-read.php',
+        'escrow-run.php', 'control.php', 'usage.php',
     ];
 
     /**
@@ -292,7 +293,9 @@ final class Command
      * restore-running.php `<subscription>`, subscription-settings.php one
      * of SETTINGS_OPERATIONS (see settingsArgs()), archive-job.php a job
      * (ArchiveJob::parseArgs), archive-read.php a read
-     * (ArchiveRead::parseArgs), every other script none.
+     * (ArchiveRead::parseArgs), control.php a call of the control
+     * interface (ApiCall::fromArgs), usage.php at most a subscription id
+     * and a domain id, every other script none.
      *
      * @param list<string> $args the arguments after the script name
      * @return list<string> the arguments, unchanged
@@ -360,6 +363,21 @@ final class Command
                 return $args;
             case 'archive-read.php':
                 ArchiveRead::parseArgs($args);
+                return $args;
+            case 'control.php':
+                // The hook's `--call <json>` or the local grammar of 7b.1,
+                // ASCII by every pattern: the script never decodes RootArgs.
+                ApiCall::fromArgs($args);
+                return $args;
+            case 'usage.php':
+                if (count($args) > 2) {
+                    throw new InvalidArgumentException('usage.php takes [<subscription id> [<domain id>]]');
+                }
+                foreach ($args as $id) {
+                    if (preg_match(ApiCall::ID, $id) !== 1) {
+                        throw new InvalidArgumentException('usage.php takes Plesk ids (digits, no leading zero)');
+                    }
+                }
                 return $args;
             case 'cache-clear.php':
                 if (count($args) > 1) {
@@ -450,6 +468,49 @@ final class Command
         }
 
         return ['mode' => 'detached', 'argv' => self::parse(['backup', '--all'])->argv()];
+    }
+
+    /**
+     * How escrow-run.php starts "Upload now" (the key escrow) as root: the
+     * daily unit when systemd runs this server, so the upload is the
+     * timer's in every respect (OnFailure= mails a failure, and systemd
+     * refuses a second start while one runs), else the core's `escrow`
+     * detached. Never a dry run: the button uploads.
+     *
+     * @param ?string $systemctl systemctl's path, or null when systemd is not running
+     * @return array{mode: string, argv: list<string>}
+     */
+    public static function escrowRun(?string $systemctl): array
+    {
+        if ($systemctl !== null) {
+            return ['mode' => 'systemd', 'argv' => [$systemctl, 'start', '--no-block', Units::ESCROW_SERVICE]];
+        }
+
+        return ['mode' => 'detached', 'argv' => self::parse(['escrow'])->argv()];
+    }
+
+    /** How long run-all.php and escrow-run.php wait for `systemctl start --no-block`. */
+    public const START_TIMEOUT = 30.0;
+
+    /**
+     * Why `systemctl start --no-block <unit>` did not start the unit, from
+     * Process::capture()'s result, or null when it did: a non-zero exit
+     * (systemctl's last line on stderr, else the exit code) or no answer
+     * in time, which is never taken for a start.
+     *
+     * @param array{code: int, stdout: string, stderr: string, timed_out: bool} $result
+     */
+    public static function startFailure(array $result, string $unit): ?string
+    {
+        if ($result['timed_out']) {
+            return sprintf('systemctl start %s: no answer within %d seconds', $unit, (int) self::START_TIMEOUT);
+        }
+        if ($result['code'] === 0) {
+            return null;
+        }
+        $lines = array_values(array_filter(array_map('trim', explode("\n", $result['stderr'])), 'strlen'));
+
+        return sprintf('systemctl start %s: %s', $unit, $lines !== [] ? end($lines) : 'exit ' . $result['code']);
     }
 
     /**

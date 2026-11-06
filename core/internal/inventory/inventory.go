@@ -1441,6 +1441,12 @@ func (inv Inventory) NamedBySkip(guid string) (Skip, bool) {
 // that subscription carries its id. While there is one, the panel was not
 // read in full, so no archive may be declared missing from this
 // inventory: every "absent, so held" conclusion waits.
+//
+// A listed subscription whose archive object failed validation without
+// giving a readable, valid GUID for every domain (ArchiveDomainsUnknown)
+// is one too, returned as an invalid entry of its name, id and
+// ArchiveInvalid: its domains are in no valid archive object and no entry
+// names them, so nothing else would keep them from reading as absent.
 func (inv Inventory) HoldsBlocked() []Skip {
 	var out []Skip
 	for _, s := range inv.Skipped {
@@ -1449,7 +1455,43 @@ func (inv Inventory) HoldsBlocked() []Skip {
 		}
 		out = append(out, s)
 	}
+	for _, s := range inv.Subscriptions {
+		if !s.ArchiveDomainsUnknown() {
+			continue
+		}
+		k := Skip{Name: s.Name, Reason: s.ArchiveInvalid + "; " + archiveDomainsUnread, Invalid: true, identity: identityPartial}
+		if idRE.MatchString(s.ID) {
+			k.ID = s.ID
+		}
+		out = append(out, k)
+	}
 	return out
+}
+
+// archiveDomainsUnread is what HoldsBlocked adds to the reason of an
+// archive object whose domains cannot be read.
+const archiveDomainsUnread = "the domains it names cannot be read"
+
+// ArchiveDomainsUnknown reports whether the subscription's archive object
+// failed validation without saying which domains it is about: it is not
+// an object, its domains are missing, null, not a list or empty, or a
+// domain is not an object or has a guid that cannot be read or breaks the
+// GUID rule. A valid object, or an invalid one whose every domain has a
+// valid GUID, names its domains.
+func (s Subscription) ArchiveDomainsUnknown() bool {
+	a := s.Archive
+	if a == nil || s.ArchiveInvalid == "" {
+		return false
+	}
+	if a.problems.has("domains") || len(a.Domains) == 0 {
+		return true
+	}
+	for _, d := range a.Domains {
+		if d.problems.has("guid") || !ValidGUID(d.GUID) {
+			return true
+		}
+	}
+	return false
 }
 
 // lists reports whether the entry is about a subscription the inventory
@@ -1470,9 +1512,10 @@ func (inv Inventory) lists(k Skip) bool {
 // cannot tell the domain's state: the archive object that lists it is
 // invalid; a skipped entry names it; domains_off is absent or cannot be
 // used; domains_off lists it twice or with an off_by that breaks the
-// rule; or, for a domain no archive object lists, an invalid entry blocks
-// every hold (see HoldsBlocked), since the part of the panel that could
-// not be read may hold it. A purge needs known, not listed, and either no
+// rule; or, for a domain no archive object lists, an invalid entry or an
+// archive object whose domains cannot be read blocks every hold (see
+// HoldsBlocked), since the part of the panel that could not be read may
+// hold it. A purge needs known, not listed, and either no
 // offBy (not a live domain) or a non-empty one.
 func (inv Inventory) LiveDomain(guid string) (listed bool, offBy []string, known bool) {
 	for _, s := range inv.Subscriptions {

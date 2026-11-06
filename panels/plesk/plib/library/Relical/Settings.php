@@ -314,6 +314,17 @@ final class Settings
     }
 
     /**
+     * Whether the text holds an age identity (a secret key: `AGE-SECRET-KEY-1...`,
+     * or a plugin's `AGE-PLUGIN-...`), in any case and anywhere in it, so
+     * the escrow recipients field can name it as such and the form can drop
+     * it rather than send it back. Only public keys belong in the settings.
+     */
+    public static function hasSecretKey(string $text): bool
+    {
+        return stripos($text, 'AGE-SECRET-KEY-') !== false || stripos($text, 'AGE-PLUGIN-') !== false;
+    }
+
+    /**
      * Checks the values from the email archiving section of the settings
      * form, field by field. A blank field takes its default; copy and
      * delete as the default mode needs an escrow recipient.
@@ -338,6 +349,33 @@ final class Settings
         }
 
         return $errors;
+    }
+
+    /**
+     * Puts archiveErrors() on the settings form, each message as a
+     * sentence on its own field, and empties the escrow recipients field
+     * when a secret key was pasted into it, so the refused page never
+     * sends the key back to the browser. Other refused values stay for
+     * correcting.
+     *
+     * @param array<string, mixed> $values setting name => submitted value
+     * @param callable(string): object $element the form's element of that name (Zend's addError() and setValue())
+     * @return bool whether the values were refused
+     */
+    public static function refuseArchiveForm(array $values, callable $element): bool
+    {
+        $errors = self::archiveErrors($values);
+        if ($errors === []) {
+            return false;
+        }
+        foreach ($errors as $key => $message) {
+            $element($key)->addError(ucfirst($message) . '.');
+        }
+        if (self::hasSecretKey((string) ($values[self::ESCROW_RECIPIENTS] ?? ''))) {
+            $element(self::ESCROW_RECIPIENTS)->setValue('');
+        }
+
+        return true;
     }
 
     /**
@@ -476,6 +514,10 @@ final class Settings
             case self::ARCHIVE_AUTO_PURGE:
                 return $bool('automatic purge must be on or off');
             case self::ESCROW_RECIPIENTS:
+                if (self::hasSecretKey($value)) {
+                    // Said in words: the message never repeats the key.
+                    throw new \InvalidArgumentException('this is a secret key, which stays on your own computer; paste only its public key (age1 and 58 more characters)');
+                }
                 if (preg_match('/[^\x20-\x7e]/', $value) === 1) {
                     throw new \InvalidArgumentException('escrow recipients are age public keys, one per line (age1 and 58 more characters)');
                 }
