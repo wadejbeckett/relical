@@ -451,6 +451,14 @@ say "9. a subscription without web hosting"
 # its web hosting switched off here, after every step that needs it. Plesk
 # refuses that while the subscription has sites, so the subdomain goes first.
 L9=$(px 'wc -l < /var/log/plesk/panel.log')
+# The plan items for the plan-items check below go on now: once web hosting
+# is off, Plesk refuses to sync the plan (which has physical hosting) onto
+# the subscription ("It is impossible to change hosting type when editing a
+# plan"), and the subscription keeps the items it had.
+for item in relical-mail relical-web; do
+    px "plesk bin service_plan --add-custom-plan-item 'Default Domain' -custom-plan-item-name urn:ext:relical:plan-item-sdk:$item >/dev/null"
+done
+px "plesk bin subscription --sync-subscription example.test >/dev/null"
 px "plesk bin subdomain --remove sub -domain example.test >/dev/null"
 px "plesk bin subscription --update example.test -hosting false >/dev/null"
 [ "$(px "plesk db -Ne \"select htype from domains where id=$DOM\"")" = none ] || fail "web hosting is still on for example.test"
@@ -468,10 +476,6 @@ grep -q '"name":"example.test","reason":"website files and databases: the subscr
 px '/usr/local/lib/relical/relical -config /etc/relical/config.json inventory' > "$WORK/core-nohost.json" || fail "the core cannot read the inventory without web hosting"
 grep -q '"name": "example.test"' "$WORK/core-nohost.json" && ! grep -q '"invalid": true' "$WORK/core-nohost.json" || fail "the core did not accept example.test without hosting: $(cat "$WORK/core-nohost.json")"
 px 'printf "%s\n" "<?php" "pm_Context::init(\"relical\");" "pm_Settings::set(\$argv[1], \$argv[2]);" > /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
-for item in relical-mail relical-web; do
-    px "plesk bin service_plan --add-custom-plan-item 'Default Domain' -custom-plan-item-name urn:ext:relical:plan-item-sdk:$item >/dev/null"
-done
-px "plesk bin subscription --sync-subscription example.test >/dev/null"
 setting scope plan-items
 px "$RR inventory.php" > "$WORK/inv-nohost-plan.json" || fail "plan-items inventory without web hosting: $(cat "$WORK/inv-nohost-plan.json")"
 grep -q "$NOHOST" "$WORK/inv-nohost-plan.json" || fail "scope plan-items with relical-mail and relical-web: example.test is not listed for mail only: $(cat "$WORK/inv-nohost-plan.json")"
