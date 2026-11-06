@@ -1,0 +1,7 @@
+{"archive": "a1b2c3d4e5f607189", "last_name": "old.example.test", "held_since": "2025-10-20T02:00:00Z",
+ "purge_due": "2026-10-20T02:00:00Z", "snapshots": 1302, "stored_bytes": 1073741824,
+ "guards": [{"guard": "held-past-hold", "ok": true}, {"guard": "not-in-inventory", "ok": true},
+            {"guard": "provider-destination", "ok": true}, {"guard": "repo-id", "ok": true},
+            {"guard": "no-snapshot-after-hold", "ok": true}, {"guard": "no-live-name-or-account-match", "ok": false,
+             "detail": "live domain old.example.test (id 41) has archiving on"}],
+ "would_purge": false}

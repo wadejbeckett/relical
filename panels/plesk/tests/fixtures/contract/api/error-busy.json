@@ -1,0 +1,15 @@
+{
+  "operation": "archive-freeze",
+  "request": {
+    "subscription_id": "17",
+    "domain_id": "17",
+    "request_id": "billing-54-freeze-20261106"
+  },
+  "response": {
+    "ok": false,
+    "error": {
+      "code": "busy",
+      "message": "the settings are being changed by another request; try again"
+    }
+  }
+}

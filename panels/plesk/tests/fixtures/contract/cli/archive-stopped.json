@@ -1,0 +1,7 @@
+[{"subscription": "mailonly.example.test", "unit": "archive", "action": "archive", "time": "2026-11-06T02:14:03Z", "ok": true,
+  "snapshot": "314d7a893d643ef3cb7fadee67ac88fd4fca267a5d782e2912afbe09a285b1a1", "note": "removal stopped after 412 of 1690 messages; the rest waits for the next run",
+  "archive": {"id": "a7b8c9d0e1f203145", "domain": "mailonly.example.test", "rid": "r20261106T020000Z-5c7e9a",
+    "batches": 1, "added": 214, "new_contents": 209, "new_bytes": 18874368, "confirmed": 209,
+    "gone": 3, "behind_bytes": 0, "warnings": [],
+    "removal": {"state": "stopped", "reason": "the inventory could not be reloaded between folders (the panel did not answer)", "candidates": 1690, "removed": 412, "removed_bytes": 35651584, "capped": 0},
+    "alarms": [], "clock_skew_seconds": 1}}]

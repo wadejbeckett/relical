@@ -1,0 +1,2 @@
+[{"subscription": "_server", "unit": "escrow", "action": "escrow", "time": "2026-11-06T05:30:12Z", "ok": true,
+  "note": "relical/_escrow/host.example.test/relical-keys-host.example.test-20261106T053012Z.tar.age, 214 files, 2 recipients, verified; rotated 1"}]

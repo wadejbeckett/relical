@@ -1,0 +1,51 @@
+{
+  "operation": "archive-end",
+  "request": {
+    "subscription_id": "31",
+    "domain_id": "31",
+    "request_id": "billing-56-end-20261106"
+  },
+  "response": {
+    "ok": true,
+    "subscription": {
+      "id": "31",
+      "name": "nohost.example.test",
+      "panel_status": "active"
+    },
+    "domain": {
+      "id": "31",
+      "name": "nohost.example.test",
+      "guid": "7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a"
+    },
+    "archive": {
+      "on": false,
+      "state": "off",
+      "enabled_by": [],
+      "frozen_by": [],
+      "sources": {
+        "plan_item": false,
+        "admin_switch": "off",
+        "client_off": false,
+        "api": "ended",
+        "api_frozen": false,
+        "admin_frozen": false
+      },
+      "mode": "copy",
+      "destination_owner": "provider",
+      "archive_id": null,
+      "core_state": null,
+      "core_state_at": null,
+      "on_since": null,
+      "frozen_since": null,
+      "held_since": null,
+      "last_run": null,
+      "last_success": null
+    },
+    "applies": "at the next archive run, within one hour",
+    "request": {
+      "request_id": "billing-56-end-20261106",
+      "changed": true
+    },
+    "overridden": true
+  }
+}

@@ -1,0 +1,6 @@
+{"format": "relical-subscription-settings", "version": 1, "id": "17", "name_at_write": "example.test", "rev": 7,
+ "admin": {"mode": null, "age_days": null, "keep_flagged": null, "interval_hours": null,
+           "backup_retention": null, "locks": ["mode"], "frozen": false},
+ "client": {"mode": "copy-delete", "age_days": 730, "interval_hours": 12, "backup_last": 40,
+            "single_copy_ack": {"at": "2026-11-05T09:12:00Z", "by": "cust1"}},
+ "updated": "2026-11-05T09:12:00Z", "updated_by": "cust1"}

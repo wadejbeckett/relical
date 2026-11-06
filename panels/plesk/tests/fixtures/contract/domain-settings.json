@@ -1,0 +1,6 @@
+{"format": "relical-domain-settings", "version": 1, "guid": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+ "domain_id": "23", "name_at_write": "shop.example.test", "subscription_id_at_write": "17", "account_id": "5", "rev": 3,
+ "admin": {"archive": "auto"},
+ "client": {"off": false},
+ "api": {"archive": "on", "frozen": true, "since": "2026-11-05T08:00:00Z", "last_request": "billing-55-freeze-20261105"},
+ "updated": "2026-11-05T08:00:00Z", "updated_by": "admin"}

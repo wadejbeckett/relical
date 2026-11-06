@@ -1,0 +1,13 @@
+{
+  "operation": "subscription-get",
+  "request": {
+    "subscription_id": "99"
+  },
+  "response": {
+    "ok": false,
+    "error": {
+      "code": "not_found",
+      "message": "no subscription with id 99"
+    }
+  }
+}

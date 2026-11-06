@@ -5,14 +5,11 @@
 package restore
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -21,8 +18,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
-	"unicode/utf16"
 
+	"github.com/wadejbeckett/relical/core/internal/dovecot"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
 	"github.com/wadejbeckett/relical/core/internal/job"
 	"github.com/wadejbeckett/relical/core/internal/restic"
@@ -78,46 +75,17 @@ func pick(snaps []restic.Snapshot, want string) (restic.Snapshot, error) {
 	return restic.Snapshot{}, fmt.Errorf("snapshot id %s is ambiguous", want)
 }
 
-func doveadm(ctx context.Context, env job.Env, args ...string) ([]byte, error) {
-	out, _, err := doveadmRun(ctx, env, args...)
-	return out, err
+// mail is the doveadm client of a restore.
+func mail(env job.Env) *dovecot.Client {
+	return &dovecot.Client{Bin: env.Cfg.DoveadmBin, Env: env.ExtraEnv}
 }
 
-// doveadmRun also returns stderr, for the callers that must read it.
-func doveadmRun(ctx context.Context, env job.Env, args ...string) (out, stderr []byte, err error) {
-	cmd := exec.CommandContext(ctx, env.Cfg.DoveadmBin, args...)
-	// On cancellation ask doveadm to stop cleanly; kill it only if it has not exited a minute later.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 60 * time.Second
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
-	for k, v := range env.ExtraEnv {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-	var o, e bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &o, &e
-	if err := cmd.Run(); err != nil {
-		return nil, e.Bytes(), fmt.Errorf("doveadm %s: %w: %s", args[0], err, strings.TrimSpace(e.String()))
-	}
-	return o.Bytes(), e.Bytes(), nil
-}
-
-// doveadmErrorRE matches doveadm's error lines, which look like
-// "doveadm(user@example.test)<pid><session>: Error: message" or "Error: message".
-var doveadmErrorRE = regexp.MustCompile(`(^|: )Error: `)
-
-// errorLinesMentioning returns the doveadm error lines in stderr that contain substr.
-func errorLinesMentioning(stderr []byte, substr string) []string {
-	var lines []string
-	for _, l := range strings.Split(string(stderr), "\n") {
-		if doveadmErrorRE.MatchString(l) && strings.Contains(l, substr) {
-			lines = append(lines, strings.TrimSpace(l))
-		}
-	}
-	return lines
-}
-
-// exitMailboxMissing is doveadm's exit code for a mailbox that does not exist.
-const exitMailboxMissing = 68
+// The modified UTF-7 and error-line helpers are dovecot's.
+var (
+	encodeMUTF7          = dovecot.EncodeMUTF7
+	decodeMUTF7          = dovecot.DecodeMUTF7
+	errorLinesMentioning = dovecot.ErrorLinesMentioning
+)
 
 func validFolder(f string) bool {
 	for _, r := range f {
@@ -186,21 +154,18 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 	target := env.Cfg.MailFolderPrefix + fmt.Sprintf("Restored %s %s", snap.Time.UTC().Format("2006-01-02"), snap.Short())
 	res.RestoredTo = target
 
-	list, err := doveadm(ctx, env, "mailbox", "list", "-u", box.Login)
-	if err != nil {
+	dv := mail(env)
+	// Fail closed: an unread line could name the target folder, so any
+	// error of the listing stops the restore.
+	if err := dv.List(ctx, box.Login, func(name string) error {
+		if strings.HasPrefix(name, target) {
+			return fmt.Errorf("folder %q already exists in %s (it may be from an earlier, possibly incomplete restore of this snapshot); delete or rename it to restore this snapshot again", target, box.Login)
+		}
+		return nil
+	}); err != nil {
 		return res, err
 	}
-	sc := bufio.NewScanner(bytes.NewReader(list))
-	for sc.Scan() {
-		if strings.HasPrefix(sc.Text(), target) {
-			return res, fmt.Errorf("folder %q already exists in %s (it may be from an earlier, possibly incomplete restore of this snapshot); delete or rename it to restore this snapshot again", target, box.Login)
-		}
-	}
-	if err := sc.Err(); err != nil {
-		// Fail closed: an unread line could name the target folder.
-		return res, fmt.Errorf("reading doveadm mailbox list for %s: %w", box.Login, err)
-	}
-	utf8, err := utf8FolderNames(ctx, env)
+	utf8, err := utf8FolderNames(ctx, dv)
 	if err != nil {
 		return res, err
 	}
@@ -279,45 +244,29 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 	// A plain mail_driver:mail_path location: Dovecot 2.4 (Plesk 18.0.81)
 	// refuses parameters such as :INDEX=MEMORY in it. Dovecot then keeps
 	// its index files in the staging copy, which is deleted afterwards.
-	src := "maildir:" + filepath.Join(stage, box.Path)
-	args := []string{"import", "-s", "-u", box.Login}
-	if utf8 {
-		// Dovecot 2.4 reads the stage's folder directories as modified
-		// UTF-7 unless told otherwise, and then leaves every folder whose
-		// UTF-8 name is not ASCII out of the import, exiting 0. -p applies
-		// to the source only; Dovecot 2.3 has no -p (and no such setting).
-		args = append(args, "-p", "mailbox_list_utf8=yes")
+	// With utf8, -p mailbox_list_utf8=yes goes before "--": Dovecot 2.4
+	// reads the stage's folder directories as modified UTF-7 unless told
+	// otherwise, and then leaves every folder whose UTF-8 name is not ASCII
+	// out of the import, exiting 0. -p applies to the source only.
+	// The import has no deadline of its own, as before: it takes as long
+	// as the mailbox it copies, and the restore's job bounds it.
+	im := dovecot.Import{Login: box.Login, Source: filepath.Join(stage, box.Path), Target: target, UTF8: utf8, ErrorScope: stage, Deadline: -1}
+	if req.Folder != "" {
+		im.Folder = folder
 	}
-	// "--" ends doveadm's options: the folder is the customer's, and one
-	// starting with - must be read as a name, never as an option.
-	args = append(args, "--", src, target)
-	if req.Folder == "" {
-		args = append(args, "all")
-	} else {
-		args = append(args, "mailbox", folder)
-	}
-	_, impErr, err := doveadmRun(ctx, env, args...)
-	if err == nil {
-		// doveadm import exits 0 when it cannot read the source and only logs an
-		// error naming it. Other Error lines (for example Dovecot repairing a
-		// corrupt cache in the live mailbox) do not mean the import failed.
-		if lines := errorLinesMentioning(impErr, stage); len(lines) > 0 {
-			err = fmt.Errorf("doveadm import reported errors reading the restored copy despite exit 0: %s", strings.Join(lines, "; "))
-		}
-	}
+	err = dv.Import(ctx, im)
 	if err == nil {
 		// Exit 0 does not mean everything arrived (a folder Dovecot did not
 		// recognise, a duplicate it renamed): count what did, folder by folder.
-		res.Messages, err = verifyImport(ctx, env, box.Login, target, separator(env.Cfg.MailFolderPrefix), expect, snap.Short())
+		res.Messages, err = verifyImport(ctx, dv, box.Login, target, separator(env.Cfg.MailFolderPrefix), expect, snap.Short())
 	}
 	if err != nil {
 		// The target did not exist before this run, so whatever is there now is ours to remove.
 		// The import may have failed because ctx was cancelled, so clean up on a fresh, bounded context.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		_, derr := doveadm(cctx, env, "mailbox", "delete", "-r", "-s", "-u", box.Login, "--", target)
-		var ee *exec.ExitError
-		if errors.As(derr, &ee) && ee.ExitCode() == exitMailboxMissing {
+		derr := dv.MailboxDelete(cctx, box.Login, target)
+		if errors.Is(derr, dovecot.ErrNoMailbox) {
 			derr = nil // the import failed before creating the folder: already clean
 		}
 		var short shortfall
@@ -335,19 +284,17 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 	return res, nil
 }
 
-// utf8FolderNames asks Dovecot whether it stores folder names in UTF-8
-// (mailbox_list_utf8 = yes, as Plesk's Dovecot 2.4 does), which the
-// staged copy, taken from those directories, then needs too. Both 2.3
-// and 2.4 exit 0 for a setting they do not know, with an empty line, so
-// only the answer "yes" counts. `doveadm config` is doveconf, so no second
-// binary is configured. When Dovecot cannot be asked, the restore stops:
-// a wrong guess loses folders or restores them under other names.
-func utf8FolderNames(ctx context.Context, env job.Env) (bool, error) {
-	out, err := doveadm(ctx, env, "config", "-h", "mailbox_list_utf8")
+// utf8FolderNames asks Dovecot, once per restore, whether it stores
+// folder names in UTF-8 (dovecot.ListUTF8), which the staged copy, taken
+// from those directories, then needs too. When Dovecot cannot be asked,
+// the restore stops: a wrong guess loses folders or restores them under
+// other names.
+func utf8FolderNames(ctx context.Context, dv *dovecot.Client) (bool, error) {
+	yes, err := dv.ListUTF8(ctx)
 	if err != nil {
 		return false, fmt.Errorf("cannot tell whether Dovecot stores folder names in UTF-8 (doveadm config -h mailbox_list_utf8): %v; nothing was restored", err)
 	}
-	return strings.TrimSpace(string(out)) == "yes", nil
+	return yes, nil
 }
 
 // separator is the live namespace's hierarchy separator as the configured
@@ -558,59 +505,30 @@ func (s shortfall) Error() string { return s.msg }
 // target, then "." or "/", then more is this restore's; another name
 // starting with target is not, and is not counted. sep names the
 // folders when nothing arrived below target.
-func verifyImport(ctx context.Context, env job.Env, login, target, sep string, expect []stagedFolder, short string) (int, error) {
-	status, err := doveadm(ctx, env, "-f", "tab", "mailbox", "status", "-u", login, "--", "messages", target+"*")
+func verifyImport(ctx context.Context, dv *dovecot.Client, login, target, sep string, expect []stagedFolder, short string) (int, error) {
+	status, err := dv.Status(ctx, login, []string{"messages"}, target+"*")
 	if err != nil {
 		return 0, err
 	}
 	got := map[string]int{}
 	total := 0
 	seen := false
-	sc := bufio.NewScanner(bytes.NewReader(status))
-	nameCol, countCol := -1, -1
-	for first := true; sc.Scan(); first = false {
-		cols := strings.Split(sc.Text(), "\t")
-		if first {
-			for i, c := range cols {
-				switch c {
-				case "mailbox":
-					nameCol = i
-				case "messages":
-					countCol = i
-				}
-			}
-			if nameCol < 0 || countCol < 0 {
-				return 0, fmt.Errorf("doveadm mailbox status for %s did not answer with a mailbox and messages header: %q", login, sc.Text())
-			}
+	for _, st := range status {
+		if st.Name == target {
+			total += st.Messages
 			continue
 		}
-		if len(cols) <= nameCol || len(cols) <= countCol {
-			return 0, fmt.Errorf("doveadm mailbox status for %s answered a line without its columns: %q", login, sc.Text())
-		}
-		n, err := strconv.Atoi(cols[countCol])
-		if err != nil {
-			return 0, fmt.Errorf("doveadm mailbox status for %s answered %q for messages", login, cols[countCol])
-		}
-		rest, ok := strings.CutPrefix(cols[nameCol], target)
-		switch {
-		case !ok:
-			continue
-		case rest == "":
-			total += n
-			continue
-		case len(rest) < 2 || (rest[0] != '.' && rest[0] != '/'):
+		s, rest, ok := dovecot.Below(target, st.Name)
+		if !ok {
 			continue
 		}
 		if !seen {
-			sep, seen = rest[:1], true
+			sep, seen = s, true
 		}
 		// The staged name has "." between levels.
-		f := stagedFolder{Source: strings.ReplaceAll(rest[1:], rest[:1], ".")}
-		got[f.key()] += n
-		total += n
-	}
-	if err := sc.Err(); err != nil {
-		return 0, fmt.Errorf("reading doveadm mailbox status for %s: %w", login, err)
+		f := stagedFolder{Source: strings.ReplaceAll(rest, s, ".")}
+		got[f.key()] += st.Messages
+		total += st.Messages
 	}
 	var missing []string
 	for _, f := range expect {
@@ -762,122 +680,4 @@ func dirExistsNoFollow(root, rel string) bool {
 	}
 	syscall.Close(fd)
 	return true
-}
-
-// encodeMUTF7 encodes s as IMAP modified UTF-7 (RFC 3501 5.1.3), as
-// Dovecot names non-ASCII folders on disk: printable ASCII stays, "&"
-// becomes "&-", anything else is UTF-16BE in modified base64 between "&"
-// and "-".
-func encodeMUTF7(s string) string {
-	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,"
-	var out strings.Builder
-	var run []rune
-	flush := func() {
-		if len(run) == 0 {
-			return
-		}
-		var b []byte
-		for _, u := range utf16.Encode(run) {
-			b = append(b, byte(u>>8), byte(u))
-		}
-		out.WriteByte('&')
-		for i := 0; i < len(b); i += 3 {
-			var n uint32
-			k := len(b) - i
-			if k > 3 {
-				k = 3
-			}
-			for j := 0; j < 3; j++ {
-				n <<= 8
-				if j < k {
-					n |= uint32(b[i+j])
-				}
-			}
-			for j := 0; j < k+1; j++ {
-				out.WriteByte(b64[(n>>(18-6*j))&63])
-			}
-		}
-		out.WriteByte('-')
-		run = nil
-	}
-	for _, r := range s {
-		switch {
-		case r == '&':
-			flush()
-			out.WriteString("&-")
-		case r >= 0x20 && r <= 0x7e:
-			flush()
-			out.WriteRune(r)
-		default:
-			run = append(run, r)
-		}
-	}
-	flush()
-	return out.String()
-}
-
-// decodeMUTF7 decodes IMAP modified UTF-7 (RFC 3501 5.1.3), the reverse
-// of encodeMUTF7. It reports false for a string that is not valid
-// modified UTF-7, including a base64 run that encodes printable ASCII or
-// follows another run directly, which Dovecot does not decode either.
-func decodeMUTF7(s string) (string, bool) {
-	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,"
-	var out strings.Builder
-	runEnd := -1 // the index just after the last base64 run
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < 0x20 || c > 0x7e {
-			return "", false
-		}
-		if c != '&' {
-			out.WriteByte(c)
-			continue
-		}
-		end := strings.IndexByte(s[i+1:], '-')
-		if end < 0 {
-			return "", false
-		}
-		run := s[i+1 : i+1+end]
-		start := i
-		i += end + 1
-		if run == "" {
-			out.WriteByte('&')
-			continue
-		}
-		if start == runEnd {
-			return "", false // two runs side by side are one run
-		}
-		runEnd = i + 1
-		var bits, n uint32
-		var b []byte
-		for j := 0; j < len(run); j++ {
-			v := strings.IndexByte(b64, run[j])
-			if v < 0 {
-				return "", false
-			}
-			bits = bits<<6 | uint32(v)
-			n += 6
-			if n >= 8 {
-				n -= 8
-				b = append(b, byte(bits>>n))
-				bits &= 1<<n - 1
-			}
-		}
-		if bits != 0 || len(b) == 0 || len(b)%2 != 0 {
-			return "", false
-		}
-		u := make([]uint16, len(b)/2)
-		for j := range u {
-			u[j] = uint16(b[2*j])<<8 | uint16(b[2*j+1])
-		}
-		for _, r := range utf16.Decode(u) {
-			// RFC 3501 5.1.3: a printable ASCII character always stands
-			// for itself, and Dovecot refuses a name that encodes one.
-			if r == unicode.ReplacementChar || (r >= 0x20 && r <= 0x7e) {
-				return "", false
-			}
-			out.WriteRune(r)
-		}
-	}
-	return out.String(), true
 }

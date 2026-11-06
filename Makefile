@@ -1,7 +1,7 @@
 VERSION ?= 0.2.1
 RELICAL_RESTIC ?= $(CURDIR)/.tools/restic
 RELICAL_REST_SERVER ?= $(CURDIR)/.tools/rest-server
-.PHONY: tools test integration e2e build plesk-ext
+.PHONY: tools test contract integration e2e build plesk-ext
 
 # The core's dependencies are vendored (core/vendor/): every go command
 # below passes -mod=vendor, so it reads them from the tree and needs neither
@@ -12,6 +12,11 @@ tools:
 
 test:
 	cd core && go vet -mod=vendor ./... && go test -mod=vendor -count=1 ./...
+
+# The 0.3.0 contract fixtures (docs/contract/0.3.0.md) against the core's
+# structs; -v lists the fixtures still waiting for theirs.
+contract:
+	cd core && go test -tags contract -count=1 -v ./internal/contract/
 
 integration:
 	cd core && RELICAL_RESTIC=$(RELICAL_RESTIC) RELICAL_REST_SERVER=$(RELICAL_REST_SERVER) \

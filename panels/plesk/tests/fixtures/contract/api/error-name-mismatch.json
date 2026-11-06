@@ -1,0 +1,15 @@
+{
+  "operation": "archive-get",
+  "request": {
+    "subscription_id": "17",
+    "subscription_name": "other.example.test",
+    "domain_id": "17"
+  },
+  "response": {
+    "ok": false,
+    "error": {
+      "code": "name_mismatch",
+      "message": "subscription 17 is example.test, not other.example.test"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+{"domain": "example.test", "archive": "a3f9c2e17b4d5a608", "cutoff": 1730851200,
+ "mailboxes": [{"mbx": 4, "login": "alice@example.test", "remove_messages": 30211, "remove_bytes": 2899102720,
+   "capped_at": 5000, "kept_flagged": 77, "not_confirmed": 12, "exempt_folders": 1}],
+ "total": {"remove_messages": 30211, "remove_bytes": 2899102720}}

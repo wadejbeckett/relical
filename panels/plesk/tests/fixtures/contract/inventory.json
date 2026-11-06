@@ -1,0 +1,134 @@
+{
+  "version": 2,
+  "subscriptions": [
+    {
+      "id": "17", "name": "example.test", "renamed_from": "",
+      "sys_user": "u17", "uid": 10017, "gid": 1004, "home": "/var/www/vhosts/example.test",
+      "features": ["files", "db"],
+      "mail_domains": ["example.test", "shop.example.test"],
+      "files": ["/var/www/vhosts/example.test"],
+      "file_excludes": ["logs/**", "statistics/logs/**", "tmp/**", ".cagefs/**", "restored-*"],
+      "databases": [{"type": "mysql", "name": "example_wp"}],
+      "destination": "",
+      "retention": {"daily": 0, "weekly": 0, "monthly": 0, "last": 40},
+      "panel_status": "active",
+      "owner": {"id": "5", "login": "cust1", "type": "customer"},
+      "archive": {
+        "mode": "copy",
+        "age_days": 730,
+        "keep_flagged": true,
+        "interval_hours": 12,
+        "destination": "",
+        "single_copy_ack": true,
+        "domains": [
+          {"id": "17", "guid": "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f", "name": "example.test",
+           "state": "active", "enabled_by": ["plan"], "frozen_by": []},
+          {"id": "23", "guid": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "name": "shop.example.test",
+           "state": "frozen", "enabled_by": ["api"], "frozen_by": ["api"]}
+        ]
+      }
+    },
+    {
+      "id": "30", "name": "mailonly.example.test", "renamed_from": "",
+      "sys_user": "", "uid": 0, "gid": 0, "home": "",
+      "features": [],
+      "mail_domains": ["mailonly.example.test"],
+      "files": [],
+      "file_excludes": ["logs/**", "statistics/logs/**", "tmp/**", ".cagefs/**", "restored-*"],
+      "databases": [],
+      "destination": "",
+      "retention": null,
+      "panel_status": "active",
+      "owner": {"id": "6", "login": "cust2", "type": "customer"},
+      "archive": {
+        "mode": "copy-delete",
+        "age_days": 365,
+        "keep_flagged": true,
+        "interval_hours": 24,
+        "destination": "",
+        "single_copy_ack": false,
+        "domains": [
+          {"id": "30", "guid": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f", "name": "mailonly.example.test",
+           "state": "active", "enabled_by": ["plan"], "frozen_by": []}
+        ]
+      }
+    },
+    {
+      "id": "31", "name": "nohost.example.test", "renamed_from": "",
+      "sys_user": "", "uid": 0, "gid": 0, "home": "",
+      "features": ["mail", "db"],
+      "mail_domains": ["nohost.example.test"],
+      "files": [],
+      "file_excludes": ["logs/**", "statistics/logs/**", "tmp/**", ".cagefs/**", "restored-*"],
+      "databases": [{"type": "mysql", "name": "nohost_shop"}],
+      "destination": "",
+      "retention": null,
+      "panel_status": "active",
+      "owner": {"id": "8", "login": "cust4", "type": "customer"},
+      "archive": null
+    },
+    {
+      "id": "34", "name": "twin.example.test", "renamed_from": "",
+      "sys_user": "", "uid": 0, "gid": 0, "home": "",
+      "features": [],
+      "mail_domains": ["twin.example.test"],
+      "files": [],
+      "file_excludes": ["logs/**", "statistics/logs/**", "tmp/**", ".cagefs/**", "restored-*"],
+      "databases": [],
+      "destination": "",
+      "retention": null,
+      "panel_status": "active",
+      "owner": {"id": "6", "login": "cust2", "type": "customer"},
+      "archive": {
+        "mode": "copy",
+        "age_days": 365,
+        "keep_flagged": true,
+        "interval_hours": 24,
+        "destination": "",
+        "single_copy_ack": false,
+        "domains": [
+          {"id": "34", "guid": "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a", "name": "twin.example.test",
+           "state": "active", "enabled_by": ["plan"], "frozen_by": []}
+        ]
+      }
+    },
+    {
+      "id": "41", "name": "old.example.test", "renamed_from": "",
+      "sys_user": "", "uid": 0, "gid": 0, "home": "",
+      "features": ["mail"],
+      "mail_domains": ["old.example.test"],
+      "files": [],
+      "file_excludes": ["logs/**", "statistics/logs/**", "tmp/**", ".cagefs/**", "restored-*"],
+      "databases": [],
+      "destination": "",
+      "retention": null,
+      "panel_status": "active",
+      "owner": {"id": "7", "login": "cust3", "type": "customer"},
+      "archive": {
+        "mode": "copy",
+        "age_days": 365,
+        "keep_flagged": true,
+        "interval_hours": 24,
+        "destination": "",
+        "single_copy_ack": false,
+        "domains": [
+          {"id": "41", "guid": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", "name": "old.example.test",
+           "state": "active", "enabled_by": ["plan"], "frozen_by": []}
+        ]
+      }
+    }
+  ],
+  "server": {
+    "features": ["panel-config"],
+    "config_command": ["/usr/sbin/plesk", "bin", "pleskbackup", "--server", "-exclude-mail", "-exclude-files", "-exclude-databases", "-exclude-logs", "-include-server-settings", "-output-file", "{output}"],
+    "config_ext": "tar"
+  },
+  "skipped": [
+    {"name": "broken.example.test", "reason": "left out of the backup: Plesk could not report its plan items (the panel did not answer)",
+     "invalid": true, "id": "33", "guids": ["8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1b"]}
+  ],
+  "domains_off": [
+    {"guid": "7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a", "off_by": ["admin"]},
+    {"guid": "8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1b", "off_by": []}
+  ]
+}
