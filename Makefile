@@ -43,10 +43,12 @@ plesk-ext:
 # Relical for WHMCS (billing/whmcs/): composer installs its development tools
 # from composer.lock (fetching them once; the shipped modules need none),
 # then both PHPUnit suites and PHPStan at level 6. `make test` stays Go only.
+# The suites need PHP with pdo_sqlite; tools/test-php runs them in a local
+# PHP image when the PHP on the PATH lacks it.
 WHMCS_DIR := billing/whmcs
 
 whmcs-test:
 	cd $(WHMCS_DIR) && composer install --no-interaction --no-progress --quiet
-	cd $(WHMCS_DIR) && vendor/bin/phpunit --testsuite unit
-	cd $(WHMCS_DIR) && vendor/bin/phpunit --testsuite module
+	cd $(WHMCS_DIR) && tools/test-php vendor/bin/phpunit --testsuite unit
+	cd $(WHMCS_DIR) && tools/test-php vendor/bin/phpunit --testsuite module
 	cd $(WHMCS_DIR) && vendor/bin/phpstan analyse --no-progress --memory-limit=1G

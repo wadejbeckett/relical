@@ -10,3 +10,5 @@ The first version, in development.
 
 - The provisioning module `relical` and the addon module `relicalbilling`, installable in WHMCS; neither does anything yet.
 - Every hook body runs inside a guard that catches any error, writes it to the activity log, keeps it for the daily reconciliation, and lets WHMCS go on.
+- Activating the addon module creates its tables; deactivating it keeps every table and record, and an upgrade adds what a new version needs.
+- A domain can be archived by one add-on at a time: a second add-on asking for a domain another add-on already archives is refused.

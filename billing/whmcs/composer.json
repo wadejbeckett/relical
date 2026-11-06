@@ -7,6 +7,7 @@
         "php": ">=8.2"
     },
     "require-dev": {
+        "illuminate/database": "^10.48",
         "phpstan/phpstan": "^2.0",
         "phpunit/phpunit": "^11.0"
     },

@@ -1,0 +1,120 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+declare(strict_types=1);
+
+namespace WHMCS\Module\Server\Relical\Whmcs;
+
+/**
+ * Every read of WHMCS's own tables, and the bindings with their GUID locks,
+ * behind one interface (plan W5). The rest of the module reads WHMCS's
+ * tables only through it, and changes WHMCS only through WHMCS's API
+ * (localAPI: UpdateInvoice, AddBillableItem, UpdateClientAddon, ...), never
+ * by writing its tables. Money comes back in integer cents and rates as
+ * exact decimal strings; an amount that is not an exact two-decimal figure
+ * is refused (\UnexpectedValueException), never rounded.
+ */
+interface Repository
+{
+    /**
+     * Runs $work in one database transaction: everything it writes is kept
+     * together or not at all. Nested calls join the outer transaction.
+     *
+     * @template T
+     * @param callable(): T $work
+     * @return T
+     */
+    public function transaction(callable $work): mixed;
+
+    // ---- WHMCS's tables (read only) ----
+
+    public function addon(int $addonId): ?AddonRow;
+
+    /**
+     * Every addon whose definition uses this provisioning module
+     * (tbladdons.module = 'relical'), by id; limited to the listed clients
+     * when $clientIds is not empty (the scope guard, plan D8).
+     *
+     * @param list<int> $clientIds
+     * @return list<AddonRow>
+     */
+    public function relicalAddons(array $clientIds = []): array;
+
+    public function addonProduct(int $addonProductId): ?AddonProductRow;
+
+    public function service(int $serviceId): ?ServiceRow;
+
+    public function server(int $serverId): ?ServerRow;
+
+    /**
+     * The server records of type "Relical for WHMCS" (tblservers.type =
+     * 'relical'), by id, disabled ones included.
+     *
+     * @return list<ServerRow>
+     */
+    public function relicalServers(): array;
+
+    public function invoice(int $invoiceId): ?InvoiceRow;
+
+    /** @return list<InvoiceItemRow> the invoice's lines in id order */
+    public function invoiceItems(int $invoiceId): array;
+
+    public function invoiceItem(int $itemId): ?InvoiceItemRow;
+
+    /** @return list<InvoiceItemRow> every "Addon" line of this addon, on any invoice, in id order */
+    public function addonInvoiceItems(int $addonId): array;
+
+    public function billableItem(int $billableId): ?BillableItemRow;
+
+    /** @return list<CurrencyRow> by id */
+    public function currencies(): array;
+
+    public function clientCurrency(int $clientId): ?CurrencyRow;
+
+    /**
+     * The addon's recurring price in one currency and cycle from WHMCS's
+     * pricing (tblpricing), in cents; null when WHMCS has no price for it
+     * (no row, or the cycle switched off with a negative amount). $cycle is
+     * WHMCS's name: Monthly, Quarterly, Semi-Annually, Annually, Biennially
+     * or Triennially; any other is refused.
+     */
+    public function addonPriceCents(int $addonProductId, int $currencyId, string $cycle): ?int;
+
+    /** A general setting (tblconfiguration), or null when WHMCS has none. */
+    public function configuration(string $setting): ?string;
+
+    /**
+     * An addon module's saved settings (tbladdonmodules) as WHMCS stores
+     * them: HTML entities are not decoded here.
+     *
+     * @return array<string, string>
+     */
+    public function addonModuleSettings(string $module): array;
+
+    // ---- the module's bindings and their GUID locks (plan D2.7) ----
+
+    public function binding(int $addonId): ?BindingRow;
+
+    /**
+     * The binding, read with a row lock that lasts until the surrounding
+     * transaction ends; every change to an addon's slots and charges is made
+     * under it (plan D3.2). Refused (\LogicException) outside a transaction.
+     */
+    public function lockBinding(int $addonId): ?BindingRow;
+
+    /** @return list<BindingRow> every binding of the service's addons, by addon id */
+    public function bindingsForService(int $serviceId): array;
+
+    /** The addon whose live binding holds the GUID, or null. */
+    public function guidHolder(string $guid): ?int;
+
+    /**
+     * Writes the binding and, in the same transaction, its GUID lock: a live
+     * binding takes (or keeps) the lock on its GUID and gives up any other it
+     * held; a binding that is not live gives its lock up. Throws
+     * GuidTakenException, writing nothing, when another addon holds the GUID;
+     * \InvalidArgumentException for a live binding without a GUID.
+     */
+    public function saveBinding(BindingRow $binding): void;
+}

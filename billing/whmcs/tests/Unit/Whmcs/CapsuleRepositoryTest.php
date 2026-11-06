@@ -1,0 +1,347 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Relical\Whmcs\Tests\Unit\Whmcs;
+
+use Illuminate\Database\Connection;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Relical\Whmcs\Tests\Support\SqliteCapsule;
+use Relical\Whmcs\Tests\Support\WhmcsTables;
+use WHMCS\Module\Server\Relical\Whmcs\BindingRow;
+use WHMCS\Module\Server\Relical\Whmcs\CapsuleRepository;
+use WHMCS\Module\Server\Relical\Whmcs\GuidTakenException;
+use WHMCS\Module\Server\Relical\Whmcs\Schema;
+
+final class CapsuleRepositoryTest extends TestCase
+{
+    private const GUID_A = '00000000-0000-4000-8000-00000000000a';
+    private const GUID_B = '00000000-0000-4000-8000-00000000000b';
+
+    private Connection $db;
+    private CapsuleRepository $repo;
+
+    protected function setUp(): void
+    {
+        $this->db = SqliteCapsule::connection();
+        Schema::install($this->db);
+        $this->repo = new CapsuleRepository($this->db, static fn (): \DateTimeImmutable => new \DateTimeImmutable('2026-11-03 10:00:00'));
+    }
+
+    // ---- bindings and the GUID lock (plan D2.7) ----
+
+    public function testABindingIsSavedWithItsLock(): void
+    {
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::BOUND));
+        $saved = $this->repo->binding(201);
+        self::assertNotNull($saved);
+        self::assertSame([201, 101, 301, 1, 5001, 'example.test', 6001, 'example.test', self::GUID_A, null, 'bound', 'admin', '2026-11-03 09:00:00', '2026-11-03 09:30:00', '2026-11-03 10:00:00'], [
+            $saved->addonId, $saved->serviceId, $saved->clientId, $saved->serverId, $saved->subscriptionId,
+            $saved->subscriptionName, $saved->domainId, $saved->domainName, $saved->domainGuid, $saved->archiveId,
+            $saved->state, $saved->chosenBy, $saved->chosenAt, $saved->boundAt, $saved->updatedAt,
+        ]);
+        self::assertSame(201, $this->repo->guidHolder(self::GUID_A));
+        self::assertSame('2026-11-03 10:00:00', $this->db->table('mod_relical_guid_locks')->value('taken_at'));
+        self::assertNull($this->repo->binding(202));
+    }
+
+    public function testASecondLiveBindingForOneGuidIsRefused(): void
+    {
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::BOUND));
+        try {
+            $this->repo->saveBinding($this->binding(202, self::GUID_A, BindingRow::CHOSEN));
+            self::fail('a second live binding for one GUID was saved');
+        } catch (GuidTakenException $e) {
+            self::assertSame(self::GUID_A, $e->guid);
+            self::assertSame(201, $e->holder);
+        }
+        self::assertNull($this->repo->binding(202));
+        self::assertSame(201, $this->repo->guidHolder(self::GUID_A));
+        self::assertSame(1, $this->db->table('mod_relical_guid_locks')->count());
+    }
+
+    public function testALockTakenMeanwhileByAnotherAddonIsRefused(): void
+    {
+        // Another process inserts the lock between this process's check and
+        // its insert: the key itself refuses the second holder.
+        $this->db->statement("CREATE TRIGGER race BEFORE INSERT ON mod_relical_guid_locks WHEN NEW.addon_id = 202 BEGIN INSERT INTO mod_relical_guid_locks (domain_guid, addon_id, taken_at) VALUES (NEW.domain_guid, 999, '2026-11-03 10:00:00'); END");
+        try {
+            $this->repo->saveBinding($this->binding(202, self::GUID_A, BindingRow::CHOSEN));
+            self::fail('the lock was taken twice');
+        } catch (GuidTakenException $e) {
+            self::assertSame(self::GUID_A, $e->guid);
+        }
+        self::assertNull($this->repo->binding(202));
+    }
+
+    /**
+     * @return array<string, array{string, bool}>
+     */
+    public static function states(): array
+    {
+        return [
+            'chosen' => [BindingRow::CHOSEN, true],
+            'bound' => [BindingRow::BOUND, true],
+            'moved-away' => [BindingRow::MOVED_AWAY, true],
+            'not-found' => [BindingRow::NOT_FOUND, true],
+            'ended' => [BindingRow::ENDED, false],
+            'released' => [BindingRow::RELEASED, false],
+        ];
+    }
+
+    #[DataProvider('states')]
+    public function testALockExistsExactlyWhileTheBindingIsLive(string $state, bool $live): void
+    {
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::BOUND));
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, $state));
+        self::assertSame($live, BindingRow::isLive($state));
+        self::assertSame($live ? 201 : null, $this->repo->guidHolder(self::GUID_A));
+        self::assertSame($state, $this->repo->binding(201)?->state);
+    }
+
+    public function testAReleasedBindingFreesItsGuid(): void
+    {
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::CHOSEN));
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::RELEASED));
+        self::assertNull($this->repo->guidHolder(self::GUID_A));
+        $this->repo->saveBinding($this->binding(202, self::GUID_A, BindingRow::CHOSEN));
+        self::assertSame(202, $this->repo->guidHolder(self::GUID_A));
+        self::assertSame(BindingRow::RELEASED, $this->repo->binding(201)?->state);
+    }
+
+    public function testSavingAgainKeepsTheLock(): void
+    {
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::CHOSEN));
+        $later = new CapsuleRepository($this->db, static fn (): \DateTimeImmutable => new \DateTimeImmutable('2026-11-04 08:00:00'));
+        $later->saveBinding($this->binding(201, self::GUID_A, BindingRow::BOUND));
+        self::assertSame('2026-11-03 10:00:00', $this->db->table('mod_relical_guid_locks')->value('taken_at'));
+        self::assertSame('2026-11-04 08:00:00', $this->repo->binding(201)?->updatedAt);
+        self::assertSame(1, $this->db->table('mod_relical_bindings')->count());
+    }
+
+    public function testABindingThatChangesItsGuidMovesItsLock(): void
+    {
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::CHOSEN));
+        $this->repo->saveBinding($this->binding(201, self::GUID_B, BindingRow::CHOSEN));
+        self::assertNull($this->repo->guidHolder(self::GUID_A));
+        self::assertSame(201, $this->repo->guidHolder(self::GUID_B));
+        $this->repo->saveBinding($this->binding(202, self::GUID_A, BindingRow::CHOSEN));
+        self::assertSame(202, $this->repo->guidHolder(self::GUID_A));
+    }
+
+    public function testARefusedGuidChangeKeepsTheOldLock(): void
+    {
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::BOUND));
+        $this->repo->saveBinding($this->binding(202, self::GUID_B, BindingRow::BOUND));
+        try {
+            $this->repo->saveBinding($this->binding(202, self::GUID_A, BindingRow::BOUND));
+            self::fail('a GUID held by another addon was taken');
+        } catch (GuidTakenException) {
+        }
+        self::assertSame(202, $this->repo->guidHolder(self::GUID_B));
+        self::assertSame(self::GUID_B, $this->repo->binding(202)?->domainGuid);
+    }
+
+    public function testTheBindingAndItsLockAreWrittenInOneTransaction(): void
+    {
+        try {
+            $this->repo->transaction(function (): void {
+                $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::CHOSEN));
+                throw new \RuntimeException('the order failed');
+            });
+        } catch (\RuntimeException) {
+        }
+        self::assertNull($this->repo->binding(201));
+        self::assertNull($this->repo->guidHolder(self::GUID_A));
+    }
+
+    public function testALiveBindingNeedsAGuid(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->repo->saveBinding($this->binding(201, '', BindingRow::CHOSEN));
+    }
+
+    public function testAnUnknownStateIsRefused(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->binding(201, self::GUID_A, 'active');
+    }
+
+    public function testTheBindingRowIsLockedOnlyInsideATransaction(): void
+    {
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::BOUND));
+        $locked = $this->repo->transaction(fn (): ?BindingRow => $this->repo->lockBinding(201));
+        self::assertSame(self::GUID_A, $locked?->domainGuid);
+        $this->expectException(\LogicException::class);
+        $this->repo->lockBinding(201);
+    }
+
+    public function testBindingsAreFoundByService(): void
+    {
+        $this->repo->saveBinding($this->binding(202, self::GUID_B, BindingRow::BOUND));
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::RELEASED));
+        self::assertSame([201, 202], array_map(static fn (BindingRow $b): int => $b->addonId, $this->repo->bindingsForService(101)));
+        self::assertSame([], $this->repo->bindingsForService(102));
+    }
+
+    // ---- WHMCS tables, read only ----
+
+    public function testRelicalAddonsAreThoseOfAddonsWithTheModuleAndInScope(): void
+    {
+        $relical = WhmcsTables::insert($this->db, 'tbladdons', ['name' => 'Email archiving', 'module' => 'relical', 'type' => 'other', 'billingcycle' => 'recurring', 'packages' => '1,2', 'prorate' => 1]);
+        $other = WhmcsTables::insert($this->db, 'tbladdons', ['name' => 'Something else', 'module' => '']);
+        $a = WhmcsTables::insert($this->db, 'tblhostingaddons', ['hostingid' => 101, 'addonid' => $relical, 'userid' => 301, 'server' => 1, 'qty' => 1, 'recurring' => '85.00', 'billingcycle' => 'Monthly', 'status' => 'Active', 'regdate' => '2026-11-03', 'nextduedate' => '2026-12-03', 'nextinvoicedate' => '2026-12-03', 'paymentmethod' => 'banktransfer']);
+        WhmcsTables::insert($this->db, 'tblhostingaddons', ['hostingid' => 101, 'addonid' => $other, 'userid' => 301]);
+        $c = WhmcsTables::insert($this->db, 'tblhostingaddons', ['hostingid' => 102, 'addonid' => $relical, 'userid' => 302, 'status' => 'Pending']);
+
+        self::assertSame([$a, $c], array_map(static fn ($r): int => $r->id, $this->repo->relicalAddons()));
+        self::assertSame([$c], array_map(static fn ($r): int => $r->id, $this->repo->relicalAddons([302])));
+
+        $addon = $this->repo->addon($a);
+        self::assertNotNull($addon);
+        self::assertSame([101, $relical, 301, 1, 1, 8500, 'Monthly', 'Active', '2026-11-03', '2026-12-03', '2026-12-03', null, null, 'banktransfer'], [
+            $addon->serviceId, $addon->addonProductId, $addon->clientId, $addon->serverId, $addon->qty, $addon->recurringCents,
+            $addon->billingCycle, $addon->status, $addon->regDate, $addon->nextDueDate, $addon->nextInvoiceDate,
+            $addon->prorataDate, $addon->terminationDate, $addon->paymentMethod,
+        ]);
+        self::assertNull($this->repo->addon(9999));
+
+        $product = $this->repo->addonProduct($relical);
+        self::assertNotNull($product);
+        self::assertSame(['Email archiving', 'relical', 'other', '1,2', true, false, false], [
+            $product->name, $product->module, $product->type, $product->packages, $product->prorate, $product->allowQty, $product->hidden,
+        ]);
+    }
+
+    public function testServiceAndServers(): void
+    {
+        $service = WhmcsTables::insert($this->db, 'tblhosting', ['userid' => 301, 'packageid' => 3, 'server' => 2, 'domain' => 'example.test', 'paymentmethod' => 'banktransfer', 'billingcycle' => 'Monthly', 'nextduedate' => '2026-12-01', 'domainstatus' => 'Active']);
+        WhmcsTables::insert($this->db, 'tblservers', ['name' => 'Plesk', 'hostname' => 'panel.example.test', 'ipaddress' => '192.0.2.10', 'type' => 'plesk', 'secure' => 'on']);
+        $relical = WhmcsTables::insert($this->db, 'tblservers', ['name' => 'Relical', 'hostname' => 'panel.example.test', 'ipaddress' => '192.0.2.10', 'type' => 'relical', 'password' => 'encrypted-value', 'secure' => 'on', 'port' => 8443]);
+
+        $row = $this->repo->service($service);
+        self::assertNotNull($row);
+        self::assertSame([301, 3, 2, 'example.test', 'banktransfer', 'Monthly', '2026-12-01', 'Active'], [
+            $row->clientId, $row->productId, $row->serverId, $row->domain, $row->paymentMethod, $row->billingCycle, $row->nextDueDate, $row->status,
+        ]);
+        self::assertSame([$relical], array_map(static fn ($s): int => $s->id, $this->repo->relicalServers()));
+        $server = $this->repo->server($relical);
+        self::assertNotNull($server);
+        self::assertSame(['panel.example.test', '192.0.2.10', 'relical', 'encrypted-value', true, 8443, false], [
+            $server->hostname, $server->ipAddress, $server->type, $server->encryptedPassword, $server->secure, $server->port, $server->disabled,
+        ]);
+        self::assertNull($this->repo->server(9999));
+    }
+
+    public function testInvoicesAndTheirItemsInCents(): void
+    {
+        $invoice = WhmcsTables::insert($this->db, 'tblinvoices', ['userid' => 301, 'date' => '2026-11-26', 'duedate' => '2026-12-03', 'subtotal' => '125.00', 'credit' => '0.00', 'total' => '125.00', 'status' => 'Unpaid', 'paymentmethod' => 'banktransfer']);
+        $base = WhmcsTables::insert($this->db, 'tblinvoiceitems', ['invoiceid' => $invoice, 'userid' => 301, 'type' => 'Addon', 'relid' => 201, 'description' => 'Email archiving - example.test (03/12/2026 - 02/01/2027)', 'amount' => '85.00', 'taxed' => 1, 'duedate' => '2026-12-03', 'paymentmethod' => 'banktransfer']);
+        $storage = WhmcsTables::insert($this->db, 'tblinvoiceitems', ['invoiceid' => $invoice, 'userid' => 301, 'type' => '', 'relid' => 0, 'description' => 'Email archiving storage for example.test: 200 GB, 03/12/2026 - 02/01/2027', 'amount' => '20.10', 'taxed' => 1]);
+        $discount = WhmcsTables::insert($this->db, 'tblinvoiceitems', ['invoiceid' => $invoice, 'userid' => 301, 'type' => 'AgencyDiscount', 'relid' => 0, 'description' => 'Discount', 'amount' => '-8.50']);
+
+        $row = $this->repo->invoice($invoice);
+        self::assertNotNull($row);
+        self::assertSame([301, '2026-11-26', '2026-12-03', null, 'Unpaid', 12500, 0, 12500, 'banktransfer'], [
+            $row->clientId, $row->date, $row->dueDate, $row->datePaid, $row->status, $row->subtotalCents, $row->creditCents, $row->totalCents, $row->paymentMethod,
+        ]);
+        $items = $this->repo->invoiceItems($invoice);
+        self::assertSame([$base, $storage, $discount], array_map(static fn ($i): int => $i->id, $items));
+        self::assertSame([8500, 2010, -850], array_map(static fn ($i): int => $i->amountCents, $items));
+        self::assertSame(['Addon', 201, true, '2026-12-03', false], [$items[0]->type, $items[0]->relId, $items[0]->taxed, $items[0]->dueDate, $items[0]->cancelled]);
+        self::assertNull($items[1]->dueDate);
+        self::assertSame($storage, $this->repo->invoiceItem($storage)?->id);
+        self::assertNull($this->repo->invoiceItem(9999));
+        self::assertSame([$base], array_map(static fn ($i): int => $i->id, $this->repo->addonInvoiceItems(201)));
+        self::assertSame([], $this->repo->invoiceItems(9999));
+    }
+
+    public function testBillableItem(): void
+    {
+        $id = WhmcsTables::insert($this->db, 'tblbillableitems', ['userid' => 301, 'description' => 'Email archive recovery for old.example.test', 'hours' => '1.00', 'amount' => '1320.00', 'invoiceaction' => 1, 'duedate' => '2026-09-01', 'invoicecount' => 0]);
+        $item = $this->repo->billableItem($id);
+        self::assertNotNull($item);
+        self::assertSame([301, 'Email archive recovery for old.example.test', '1', 132000, 1, '2026-09-01', 0], [
+            $item->clientId, $item->description, $item->quantity, $item->amountCents, $item->invoiceAction, $item->dueDate, $item->invoiceCount,
+        ]);
+        self::assertNull($this->repo->billableItem(9999));
+    }
+
+    public function testCurrenciesKeepTheirRateExactly(): void
+    {
+        $zar = WhmcsTables::insert($this->db, 'tblcurrencies', ['code' => 'ZAR', 'rate' => '1.00000', 'default' => 1]);
+        $eur = WhmcsTables::insert($this->db, 'tblcurrencies', ['code' => 'EUR', 'rate' => '0.05000', 'default' => 0]);
+        WhmcsTables::insert($this->db, 'tblclients', ['firstname' => 'Alice', 'lastname' => 'Example', 'email' => 'alice@example.test', 'currency' => $eur]);
+        $currencies = $this->repo->currencies();
+        self::assertSame([['ZAR', '1', true], ['EUR', '0.05', false]], array_map(static fn ($c): array => [$c->code, $c->rate, $c->isDefault], $currencies));
+        self::assertSame([$zar, $eur], array_map(static fn ($c): int => $c->id, $currencies));
+        self::assertSame('EUR', $this->repo->clientCurrency(1)?->code);
+        self::assertNull($this->repo->clientCurrency(9999));
+    }
+
+    public function testAddonPriceByCurrencyAndCycle(): void
+    {
+        WhmcsTables::insert($this->db, 'tblpricing', ['type' => 'addon', 'currency' => 1, 'relid' => 7, 'monthly' => '85.00', 'quarterly' => '-1.00', 'annually' => '1020.00']);
+        WhmcsTables::insert($this->db, 'tblpricing', ['type' => 'product', 'currency' => 1, 'relid' => 7, 'monthly' => '999.00']);
+        self::assertSame(8500, $this->repo->addonPriceCents(7, 1, 'Monthly'));
+        self::assertSame(102000, $this->repo->addonPriceCents(7, 1, 'Annually'));
+        self::assertNull($this->repo->addonPriceCents(7, 1, 'Quarterly'), 'a cycle WHMCS has switched off (-1.00) has no price');
+        self::assertNull($this->repo->addonPriceCents(7, 2, 'Monthly'));
+        self::assertNull($this->repo->addonPriceCents(8, 1, 'Monthly'));
+        $this->expectException(\InvalidArgumentException::class);
+        $this->repo->addonPriceCents(7, 1, 'One Time');
+    }
+
+    public function testConfigurationAndModuleSettings(): void
+    {
+        WhmcsTables::insert($this->db, 'tblconfiguration', ['setting' => 'DateFormat', 'value' => 'DD/MM/YYYY']);
+        WhmcsTables::insert($this->db, 'tbladdonmodules', ['module' => 'relicalbilling', 'setting' => 'archive_block_price', 'value' => '10.00']);
+        WhmcsTables::insert($this->db, 'tbladdonmodules', ['module' => 'relicalbilling', 'setting' => 'archive_prices_other', 'value' => 'EUR=0.50&amp;']);
+        WhmcsTables::insert($this->db, 'tbladdonmodules', ['module' => 'othermodule', 'setting' => 'archive_block_price', 'value' => '1.00']);
+        self::assertSame('DD/MM/YYYY', $this->repo->configuration('DateFormat'));
+        self::assertNull($this->repo->configuration('NoSuchSetting'));
+        self::assertSame(['archive_block_price' => '10.00', 'archive_prices_other' => 'EUR=0.50&amp;'], $this->repo->addonModuleSettings('relicalbilling'));
+    }
+
+    public function testAnAmountWithMoreThanTwoDecimalsIsRefusedNotRounded(): void
+    {
+        // A WHMCS amount column holds two decimals; anything else is not a
+        // price this module may round.
+        $this->db->getSchemaBuilder()->drop('tblinvoiceitems');
+        $this->db->getSchemaBuilder()->create('tblinvoiceitems', static function ($t): void {
+            $t->increments('id');
+            foreach (['invoiceid', 'userid', 'relid', 'taxed', 'is_cancelled'] as $c) {
+                $t->integer($c)->default(0);
+            }
+            foreach (['type', 'description', 'paymentmethod', 'notes'] as $c) {
+                $t->text($c)->default('');
+            }
+            $t->string('amount');
+            $t->date('duedate')->nullable();
+        });
+        $this->db->table('tblinvoiceitems')->insert(['invoiceid' => 1, 'amount' => '10.005']);
+        $this->expectException(\UnexpectedValueException::class);
+        $this->repo->invoiceItems(1);
+    }
+
+    private function binding(int $addonId, string $guid, string $state): BindingRow
+    {
+        return new BindingRow(
+            addonId: $addonId,
+            serviceId: 101,
+            clientId: 301,
+            serverId: 1,
+            subscriptionId: 5001,
+            subscriptionName: 'example.test',
+            domainId: 6001,
+            domainName: 'example.test',
+            domainGuid: $guid,
+            archiveId: null,
+            state: $state,
+            chosenBy: 'admin',
+            chosenAt: '2026-11-03 09:00:00',
+            boundAt: '2026-11-03 09:30:00',
+        );
+    }
+}
