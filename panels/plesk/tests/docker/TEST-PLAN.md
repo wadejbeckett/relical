@@ -520,7 +520,7 @@ settings page (design 4.6, level 1).
 - [x] The page has a second `pm_Form_Simple` for email archiving, told
       apart by the hidden field `relical_form=archive`; its check boxes
       submit as `client_may[]` and `client_intervals[]`.
-      **Result (2026-11-06):** Confirmed on the package built from `4675d26`.
+      **Result (2026-11-06):** Confirmed on the package built from `2f3c7a6`.
 - [x] Copy and delete as the default without an escrow recipient comes
       back as a field error on `archive_mode`.
       **Result (2026-11-06):** Refuted first, fixed: Plesk answers a
@@ -534,8 +534,10 @@ settings page (design 4.6, level 1).
       archiving ones), puts the hold period into `config.json`, and the
       page then says what a subscription without settings of its own gets
       ("archives mail every 12 hours").
-      **Result (2026-11-06):** Confirmed; `run.sh` exited 0 with `PASS`
-      after all ten steps (37 ok lines).
+      The mirror is task E13's `PanelSettingsMirror` (the one the
+      installer restores after a reinstall), now over every setting.
+      **Result (2026-11-06):** Confirmed on `2f3c7a6` (phase3 merged in);
+      `run.sh` exited 0 with `PASS` after all its steps (38 ok lines).
 
 ## Docker Plesk run, 29 October 2026 (final)
 
