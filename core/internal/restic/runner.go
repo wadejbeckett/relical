@@ -70,9 +70,16 @@ type Runner struct {
 	LimitUploadKiB int
 	LowPriority    bool
 	SftpArgs       string // passed as -o sftp.args=... when set
+	// Options are further restic -o key=value options (a destination
+	// type's, such as s3.region), each passed CSV-quoted as sftp.args is.
+	Options []string
 	// TmpDir is restic's TMPDIR (check without --with-cache builds a
 	// temporary cache there), when set.
 	TmpDir string
+
+	// retryLocks replaces retriesLock when set: ArchiveRepo's waits
+	// differ from the backup runner's.
+	retryLocks map[string]string
 }
 
 type BackupSummary struct {
@@ -85,6 +92,9 @@ type BackupSummary struct {
 	TotalBytesProcessed uint64  `json:"total_bytes_processed"`
 	TotalDuration       float64 `json:"total_duration"`
 	SnapshotID          string  `json:"snapshot_id"`
+	// DryRun is set on the summary of backup --dry-run, which names a
+	// snapshot id that restic never saved.
+	DryRun bool `json:"dry_run"`
 }
 
 type Snapshot struct {
@@ -202,15 +212,20 @@ func (r Runner) command(ctx context.Context, args ...string) *exec.Cmd {
 		sftp = sshArgs(sftp)
 	}
 	if sftp != "" {
-		// restic parses each -o value as CSV: quoted, a comma in the
-		// value (such as -o Ciphers=a,b) is kept instead of cutting it off.
-		full = append(full, "-o", `"sftp.args=`+strings.ReplaceAll(sftp, `"`, `""`)+`"`)
+		full = append(full, "-o", csvQuote("sftp.args="+sftp))
+	}
+	for _, o := range r.Options {
+		full = append(full, "-o", csvQuote(o))
 	}
 	if r.LimitUploadKiB > 0 {
 		full = append(full, "--limit-upload", strconv.Itoa(r.LimitUploadKiB))
 	}
-	if len(args) > 0 && retriesLock[args[0]] != "" {
-		full = append(full, "--retry-lock", retriesLock[args[0]])
+	locks := retriesLock
+	if r.retryLocks != nil {
+		locks = r.retryLocks
+	}
+	if len(args) > 0 && locks[args[0]] != "" {
+		full = append(full, "--retry-lock", locks[args[0]])
 	}
 	full = append(full, args...)
 	name := r.Bin
@@ -221,19 +236,35 @@ func (r Runner) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, full...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 60 * time.Second
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"RESTIC_REPOSITORY=" + r.Repository,
-		"RESTIC_PASSWORD_FILE=" + r.PasswordFile,
-		"RESTIC_CACHE_DIR=" + r.CacheDir,
-	}
-	if r.TmpDir != "" {
-		cmd.Env = append(cmd.Env, "TMPDIR="+r.TmpDir)
-	}
+	// r.Env first: exec keeps the last value of a variable, so the ones
+	// set here always win over an Env entry of the same name.
+	cmd.Env = []string{}
 	for k, v := range r.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
+	cmd.Env = append(cmd.Env,
+		"PATH="+os.Getenv("PATH"),
+		"RESTIC_REPOSITORY="+r.Repository,
+		"RESTIC_PASSWORD_FILE="+r.PasswordFile,
+		"RESTIC_CACHE_DIR="+r.CacheDir,
+	)
+	if r.TmpDir != "" {
+		cmd.Env = append(cmd.Env, "TMPDIR="+r.TmpDir)
+	}
 	return cmd
+}
+
+// csvQuote quotes an -o value as restic reads it (CSV), so a comma in it
+// (such as -o Ciphers=a,b) is kept instead of cutting it off.
+func csvQuote(v string) string {
+	return `"` + strings.ReplaceAll(v, `"`, `""`) + `"`
+}
+
+// GlobEscape escapes s for a restic --include or --exclude pattern, so that
+// a literal \, *, ? or [ in a path matches itself.
+func GlobEscape(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+	return r.Replace(s)
 }
 
 func (r Runner) run(ctx context.Context, args ...string) ([]byte, error) {
@@ -370,20 +401,38 @@ func (r Runner) Snapshots(ctx context.Context, tag string) ([]Snapshot, error) {
 	return s, nil
 }
 
-// Forget applies keep to every group of snapshots (groupBy, for example
-// "tags", so mail, files and each database are kept apart) and prunes
-// when prune is set. It considers every snapshot in the repository,
-// whichever host made it: the runner sets no RESTIC_HOST, which restic
-// would take as a host filter.
-func (r Runner) Forget(ctx context.Context, groupBy string, keep config.Retention, prune bool) error {
+// ArchiveTag is the tag of every archive snapshot. Backup retention
+// always keeps snapshots that carry it (--keep-tag), so even an archive
+// snapshot written into a backup repository by mistake is never pruned.
+const ArchiveTag = "archive"
+
+// ForgetArgs is the restic forget command line (without the global
+// flags the runner adds) that Forget runs: keep applied to every group
+// of snapshots, --keep-last only when keep.Last is above 0, --keep-tag
+// archive always, and --prune when prune is set. The note for a
+// destination that prunes on its own host prints the same arguments.
+func ForgetArgs(groupBy string, keep config.Retention, prune bool) []string {
 	args := []string{"forget", "--group-by", groupBy,
 		"--keep-daily", strconv.Itoa(keep.Daily),
 		"--keep-weekly", strconv.Itoa(keep.Weekly),
 		"--keep-monthly", strconv.Itoa(keep.Monthly)}
+	if keep.Last > 0 {
+		args = append(args, "--keep-last", strconv.Itoa(keep.Last))
+	}
+	args = append(args, "--keep-tag", ArchiveTag)
 	if prune {
 		args = append(args, "--prune")
 	}
-	_, err := r.run(ctx, args...)
+	return args
+}
+
+// Forget applies keep to every group of snapshots (groupBy, for example
+// "tags", so mail, files and each database are kept apart) and prunes
+// when prune is set (ForgetArgs). It considers every snapshot in the
+// repository, whichever host made it: the runner sets no RESTIC_HOST,
+// which restic would take as a host filter.
+func (r Runner) Forget(ctx context.Context, groupBy string, keep config.Retention, prune bool) error {
+	_, err := r.run(ctx, ForgetArgs(groupBy, keep, prune)...)
 	return err
 }
 

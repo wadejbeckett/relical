@@ -1,0 +1,104 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/*
+ * Relical for WHMCS: the addon module. It holds the settings, the tables, the
+ * hooks (hooks.php), the administrator page and the client page; the
+ * provisioning module modules/servers/relical carries the addon's lifecycle.
+ * https://developers.whmcs.com/addon-modules/
+ */
+
+declare(strict_types=1);
+
+if (!defined('WHMCS')) {
+    die('This file cannot be accessed directly');
+}
+
+require_once __DIR__ . '/../../servers/relical/lib/autoload.php';
+
+/**
+ * The settings of plan 4.2; Support\Settings reads, validates and explains
+ * them, and Billing\TermsStore freezes the prices, block size and floor into
+ * terms.
+ * https://developers.whmcs.com/addon-modules/configuration/
+ *
+ * @return array{name: string, description: string, version: string, author: string, fields: array<string, array<string, mixed>>}
+ */
+function relicalbilling_config(): array
+{
+    return [
+        'name' => \WHMCS\Module\Server\Relical\Support\Module::DISPLAY_NAME,
+        'description' => 'Sells Email Archiving as a product addon on hosting services in Plesk, '
+            . 'bills the storage it uses, and switches archiving on, off and back with the addon. '
+            . 'Needs Relical for Plesk 0.3.0 or later on each Plesk server.',
+        'version' => \WHMCS\Module\Server\Relical\Support\Module::VERSION,
+        'author' => 'Noiz',
+        'fields' => \WHMCS\Module\Server\Relical\Support\Settings::fields(),
+    ];
+}
+
+/**
+ * Creates the module's tables (plan 4.1). Creating is idempotent, so
+ * activating again after a deactivation finds every table and row as it was.
+ * https://developers.whmcs.com/addon-modules/installation-uninstallation/
+ *
+ * @return array{status: string, description: string}
+ */
+function relicalbilling_activate(): array
+{
+    try {
+        \WHMCS\Module\Server\Relical\Whmcs\Schema::install(\WHMCS\Database\Capsule::connection());
+    } catch (\Throwable $e) {
+        return [
+            'status' => 'error',
+            'description' => 'Relical for WHMCS could not create its tables: ' . $e->getMessage(),
+        ];
+    }
+    return [
+        'status' => 'success',
+        'description' => 'Relical for WHMCS is active and its tables are ready. '
+            . 'Set its prices and limits under Configure before you sell the Email Archiving add-on.',
+    ];
+}
+
+/**
+ * Deactivation keeps every table and record: the tables hold the charges
+ * already billed and the domains bound to add-ons, which a later activation
+ * needs to bill neither twice nor too little.
+ * https://developers.whmcs.com/addon-modules/installation-uninstallation/
+ *
+ * @return array{status: string, description: string}
+ */
+function relicalbilling_deactivate(): array
+{
+    return [
+        'status' => 'success',
+        'description' => 'Relical for WHMCS is deactivated. Its tables and records are kept; '
+            . 'activate it again to continue where it stopped.',
+    ];
+}
+
+/**
+ * Runs when WHMCS finds a newer version of the module than the one recorded:
+ * creates the tables and columns the new version adds, and writes one line
+ * to the activity log for what changed. A failure is logged, not thrown, so
+ * that the WHMCS administration area still opens; the next daily cron
+ * (hooks.php, DailyCronJob), upgrade or activation tries again.
+ * https://developers.whmcs.com/addon-modules/upgrades/
+ *
+ * @param array<string, mixed> $vars carries 'version', the version before the upgrade
+ */
+function relicalbilling_upgrade(array $vars): void
+{
+    $from = is_scalar($vars['version'] ?? null) ? (string) $vars['version'] : 'unknown';
+    try {
+        $done = \WHMCS\Module\Server\Relical\Whmcs\Schema::install(\WHMCS\Database\Capsule::connection());
+    } catch (\Throwable $e) {
+        logActivity('Relical for WHMCS: upgrade from ' . $from . ' could not update its tables: ' . $e->getMessage());
+        return;
+    }
+    if ($done !== []) {
+        logActivity('Relical for WHMCS: upgrade from ' . $from . ': ' . implode('; ', $done) . '.');
+    }
+}

@@ -3,19 +3,28 @@
 package restic
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
+	"github.com/wadejbeckett/relical/core/internal/destination"
 )
 
 func realRunner(t *testing.T, repo string) Runner {
@@ -239,6 +248,83 @@ func TestForgetGroupsByTags(t *testing.T) {
 	}
 	if len(snaps) != 2 || got["files"] != newest["files"] || got["db,db:db1"] != newest["db,db:db1"] {
 		t.Fatalf("kept %+v, want the newest of each group %v", snaps, newest)
+	}
+}
+
+// TestForgetKeepsArchiveTagged shows that backup retention never removes
+// a snapshot tagged archive: with keep-daily 1 and prune, every
+// archive-tagged snapshot survives (also in a group of its own tag set
+// where only one would otherwise be kept), and the files group keeps only
+// its newest. It also pins --keep-last: with keep-daily 0 and keep-last 2
+// the two newest snapshots of a group survive.
+func TestForgetKeepsArchiveTagged(t *testing.T) {
+	ctx := context.Background()
+	r := realRunner(t, filepath.Join(t.TempDir(), "repo"))
+	if err := r.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	archived := map[string]bool{}
+	var files []string
+	for i := 0; i < 3; i++ {
+		os.WriteFile(filepath.Join(src, "f"), []byte(fmt.Sprint(i)), 0o600)
+		sum, err := r.Backup(ctx, []string{src}, []string{"files"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, sum.SnapshotID)
+		for _, tags := range [][]string{{ArchiveTag, "aid:a1", "kind:content"}, {ArchiveTag, "aid:a1", fmt.Sprint("rid:r", i)}} {
+			sum, err := r.Backup(ctx, []string{src}, tags, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			archived[sum.SnapshotID] = true
+		}
+	}
+	if err := r.Forget(ctx, "tags", config.Retention{Daily: 1}, true); err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := r.Snapshots(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]bool{}
+	for _, s := range snaps {
+		kept[s.ID] = true
+	}
+	for id := range archived {
+		if !kept[id] {
+			t.Errorf("archive snapshot %s was forgotten", id)
+		}
+	}
+	if len(snaps) != len(archived)+1 || !kept[files[2]] {
+		t.Fatalf("kept %d snapshots, want the %d archive ones and the newest files one", len(snaps), len(archived))
+	}
+	if err := r.Check(ctx, ""); err != nil {
+		t.Fatalf("check after prune: %v", err)
+	}
+
+	// keep-last 2 with no other keep: the two newest of the files group.
+	for i := 3; i < 5; i++ {
+		os.WriteFile(filepath.Join(src, "f"), []byte(fmt.Sprint(i)), 0o600)
+		sum, err := r.Backup(ctx, []string{src}, []string{"files"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, sum.SnapshotID)
+	}
+	if err := r.Forget(ctx, "tags", config.Retention{Last: 2}, true); err != nil {
+		t.Fatal(err)
+	}
+	if snaps, err = r.Snapshots(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	kept = map[string]bool{}
+	for _, s := range snaps {
+		kept[s.ID] = true
+	}
+	if len(snaps) != len(archived)+2 || !kept[files[3]] || !kept[files[4]] {
+		t.Fatalf("keep-last 2 kept %d snapshots", len(snaps))
 	}
 }
 
@@ -523,5 +609,510 @@ func TestEveryHostIsSeen(t *testing.T) {
 	snaps, err = cur.Snapshots(ctx, "")
 	if err != nil || len(snaps) != 1 || snaps[0].Hostname != "newhost" {
 		t.Fatalf("after forget: %+v %v", snaps, err)
+	}
+}
+
+// realArchive is an ArchiveRepo on a fresh local archive repository under
+// root, built from its destination.Target as the archive pipelines get it.
+func realArchive(t *testing.T, root string) ArchiveRepo {
+	t.Helper()
+	bin := os.Getenv("RELICAL_RESTIC")
+	if bin == "" {
+		t.Skip("RELICAL_RESTIC not set (run make tools, then make integration)")
+	}
+	tg, err := destination.Build(config.Destination{
+		Repository:        root + "/{subscription}",
+		ArchiveRepository: root + "/_archive/{archive}",
+	}, destination.RoleArchive, "a0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw := filepath.Join(t.TempDir(), "pw")
+	os.WriteFile(pw, []byte("archive-test-password\n"), 0o600)
+	a, err := NewArchiveRepo(tg, ArchiveSettings{Bin: bin, PasswordFile: pw, Host: "itest", CacheDir: t.TempDir(), TmpDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// stageContents puts each body into stage as c/<h2>/<sha> (removing what
+// an earlier batch left there) with a manifest, and returns the shas.
+func stageContents(t *testing.T, stage string, bodies ...string) []string {
+	t.Helper()
+	os.RemoveAll(filepath.Join(stage, "c"))
+	var shas []string
+	for _, b := range bodies {
+		sum := sha256.Sum256([]byte(b))
+		sha := hex.EncodeToString(sum[:])
+		p := filepath.Join(stage, contentPath(sha))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		shas = append(shas, sha)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "manifest.jsonl"), []byte(`{"t":"batch","n":`+strconv.Itoa(len(bodies))+"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return shas
+}
+
+func archiveRepoDir(root string) string { return filepath.Join(root, "_archive", "a0123456789abcdef") }
+
+// The archive's restic calls against restic 0.19.1 (plan 3.2): a backup
+// of the stage records one path; dump names its members relative to it;
+// include lines relative to the subfolder restore exactly what they name,
+// while a line with the stage's own path restores nothing with exit 0;
+// ls tells a present file from an absent one.
+func TestRealArchiveStageRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	a := realArchive(t, root)
+	rb := readBack(t, a)
+	if ok, err := a.Exists(ctx); ok || err != nil {
+		t.Fatalf("before init: %v %v", ok, err)
+	}
+	if err := a.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id, err := a.ConfigID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := os.ReadFile(filepath.Join(archiveRepoDir(root), "config"))
+	if len(cfg) == 0 {
+		t.Fatal("no config file in the archive repository's directory")
+	}
+	stage := filepath.Join(t.TempDir(), "a0123456789abcdef", "stage")
+	tags := []string{"aid:a0123456789abcdef", "rid:r20261107T080000Z-abcdef.1", "kind:content"}
+
+	first := stageContents(t, stage, "Subject: one\n\n1\n", "Subject: two\n\n2\n")
+	b1, err := a.BackupDir(ctx, stage, tags)
+	if err != nil || b1.Partial || b1.Summary.SnapshotID == "" {
+		t.Fatalf("%+v %v", b1, err)
+	}
+	second := stageContents(t, stage, "Subject: three\n\n3\n", "Subject: four\n\n4\n")
+	tags[1] = "rid:r20261107T080000Z-abcdef.2"
+	b2, err := a.BackupDir(ctx, stage, tags)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := a.SnapshotsJSON(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := a.ListSnapshotFiles(ctx)
+	if err != nil || len(files) != 2 || !l.Clean(files) {
+		t.Fatalf("files %v listing %+v: %v", files, l, err)
+	}
+	for _, s := range l.Snapshots {
+		if !reflect.DeepEqual(s.Paths, []string{stage}) || s.Hostname != "itest" || s.Tags[0] != ArchiveTag {
+			t.Errorf("snapshot %+v", s)
+		}
+	}
+	if again, err := a.ConfigID(ctx); err != nil || again != id {
+		t.Errorf("config id %q then %q (%v)", id, again, err)
+	}
+
+	// dump: the members are relative to the stage.
+	var tarball bytes.Buffer
+	if err := rb.DumpTar(ctx, b1.Summary.SnapshotID, stage, &tarball); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	tr := tar.NewReader(&tarball)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag == tar.TypeReg {
+			names = append(names, strings.TrimPrefix(h.Name, "/"))
+		}
+	}
+	sort.Strings(names)
+	want := []string{contentPath(first[0]), contentPath(first[1]), "manifest.jsonl"}
+	sort.Strings(want)
+	if !reflect.DeepEqual(names, want) {
+		t.Errorf("dump names %q, want %q", names, want)
+	}
+	// dump of one file: the manifest of each snapshot, as it was staged.
+	for i, b := range []ArchiveBackup{b1, b2} {
+		var m bytes.Buffer
+		if err := rb.DumpFile(ctx, b.Summary.SnapshotID, stage+"/manifest.jsonl", &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.String() != `{"t":"batch","n":2}`+"\n" {
+			t.Errorf("manifest of snapshot %d: %q", i+1, m.String())
+		}
+	}
+	if err := rb.DumpFile(ctx, b1.Summary.SnapshotID, stage+"/absent.jsonl", io.Discard); err == nil {
+		t.Error("dump of an absent file succeeded")
+	}
+
+	// A line carrying the stage's own path matches nothing: 0 files, exit 0.
+	prefixed := filepath.Join(t.TempDir(), "include")
+	os.WriteFile(prefixed, []byte(GlobEscape(stage+"/"+contentPath(first[0]))+"\n"), 0o600)
+	none := filepath.Join(t.TempDir(), "none")
+	if _, err := a.r.run(ctx, "restore", subfolder(b1.Summary.SnapshotID, stage), "--target", none, "--include-file", prefixed); err != nil {
+		t.Fatalf("restore with a prefixed line: %v", err)
+	}
+	n := 0
+	filepath.WalkDir(none, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			n++
+		}
+		return nil
+	})
+	if n != 0 {
+		t.Errorf("a prefixed include line restored %d files", n)
+	}
+
+	// The relative form restores exactly the set asked for, from each of
+	// several snapshots; a content of another snapshot is reported missing.
+	for _, c := range []struct {
+		snap          string
+		ask, got, not []string
+	}{
+		{b1.Summary.SnapshotID, []string{first[1]}, []string{first[1]}, nil},
+		{b1.Summary.SnapshotID, first, first, nil},
+		{b2.Summary.SnapshotID, []string{second[0], first[0]}, []string{second[0]}, []string{first[0]}},
+	} {
+		target := filepath.Join(t.TempDir(), "verify")
+		res, err := rb.RestoreInclude(ctx, c.snap, stage, target, c.ask)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Requested != len(c.ask) || !reflect.DeepEqual(res.Found, c.got) || !reflect.DeepEqual(res.Missing, c.not) || len(res.Extra) != 0 {
+			t.Errorf("asked %q: %+v", c.ask, res)
+		}
+		for _, sha := range res.Found {
+			b, _ := os.ReadFile(filepath.Join(target, contentPath(sha)))
+			if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != sha {
+				t.Errorf("restored %s does not hash to its name", sha)
+			}
+		}
+	}
+
+	// ls: a present path gives a node, an absent one none; both exit 0.
+	if ok, err := rb.LsPath(ctx, b1.Summary.SnapshotID, stage+"/"+contentPath(first[0])); !ok || err != nil {
+		t.Errorf("present: %v %v", ok, err)
+	}
+	if ok, err := rb.LsPath(ctx, b1.Summary.SnapshotID, stage+"/"+contentPath(second[0])); ok || err != nil {
+		t.Errorf("absent: %v %v", ok, err)
+	}
+	var listed []string
+	if err := rb.LsFiles(ctx, b2.Summary.SnapshotID, stage+"/c", func(n Node) error {
+		if n.Type == "file" {
+			listed = append(listed, n.Path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 2 {
+		t.Errorf("ls --recursive of c: %q", listed)
+	}
+
+	// Sizes, packs, check and repair on a healthy repository.
+	if n, err := a.StatsRaw(ctx); err != nil || n == 0 {
+		t.Errorf("stats: %d %v", n, err)
+	}
+	packs, _ := os.ReadDir(filepath.Join(archiveRepoDir(root), "data"))
+	var ids []string
+	filepath.WalkDir(filepath.Join(archiveRepoDir(root), "data"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			ids = append(ids, d.Name())
+		}
+		return nil
+	})
+	if len(packs) == 0 || len(ids) == 0 {
+		t.Fatal("no packs")
+	}
+	found, err := a.FindPacks(ctx, ids)
+	if err != nil || len(found) == 0 {
+		t.Fatalf("find --pack: %+v %v", found, err)
+	}
+	paths := map[string]bool{}
+	for _, f := range found {
+		paths[f.Path] = true
+		if f.Snapshot != b1.Summary.SnapshotID && f.Snapshot != b2.Summary.SnapshotID {
+			t.Errorf("find names snapshot %q", f.Snapshot)
+		}
+	}
+	for _, sha := range append(append([]string{}, first...), second...) {
+		if !paths[stage+"/"+contentPath(sha)] {
+			t.Errorf("find --pack over every pack does not name %s:\n%v", sha, paths)
+		}
+	}
+	if err := a.CheckSubset(ctx, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RepairIndex(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// repair packs removes the pack from the repository after saving a
+	// copy of it in the directory given, never in the working directory.
+	save := t.TempDir()
+	cwd, _ := os.Getwd()
+	before, _ := os.ReadDir(cwd)
+	if err := a.RepairPacks(ctx, ids[:1], save); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(save, "pack-"+ids[0])); err != nil {
+		t.Errorf("no copy of the repaired pack in the save directory: %v", err)
+	}
+	if after, _ := os.ReadDir(cwd); len(after) != len(before) {
+		t.Errorf("repair packs wrote into the working directory %s", cwd)
+	}
+	if err := a.CheckSubset(ctx, 1, 1); err != nil {
+		t.Fatalf("check after repair: %v", err)
+	}
+	if err := a.Unlock(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A file restic cannot read gives exit 3, a snapshot and the item.
+func TestRealArchiveBackupExit3(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode 000 file")
+	}
+	ctx := context.Background()
+	a := realArchive(t, t.TempDir())
+	if err := a.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(t.TempDir(), "stage")
+	shas := stageContents(t, stage, "readable\n", "unreadable\n")
+	bad := filepath.Join(stage, contentPath(shas[1]))
+	os.Chmod(bad, 0)
+	t.Cleanup(func() { os.Chmod(bad, 0o600) })
+	res, err := a.BackupDir(ctx, stage, []string{"aid:a0123456789abcdef"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Partial || res.Summary.SnapshotID == "" || len(res.Errors) != 1 || res.Errors[0].Item != bad ||
+		!strings.Contains(res.Errors[0].Message, "permission denied") {
+		t.Fatalf("%+v", res)
+	}
+	target := filepath.Join(t.TempDir(), "verify")
+	got, err := readBack(t, a).RestoreInclude(ctx, res.Summary.SnapshotID, stage, target, shas)
+	if err != nil || !reflect.DeepEqual(got.Found, shas[:1]) || !reflect.DeepEqual(got.Missing, shas[1:]) {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// A snapshot file restic cannot load (mode 000, or corrupted) is left out
+// of snapshots --json with exit 0 and a load error on stderr, and still
+// named by list snapshots, so the listing is not clean (plan 5.6 step 2).
+// The listing is read through the same ArchiveRepo that wrote the
+// snapshots, whose cache holds a good copy of every snapshot file: the
+// listing must read the destination, not that cache.
+func TestRealArchiveUnreadableSnapshotFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode 000 file")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	a := realArchive(t, root)
+	if err := a.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(t.TempDir(), "stage")
+	var snaps []string
+	for i := 0; i < 3; i++ {
+		stageContents(t, stage, "message "+strconv.Itoa(i)+"\n")
+		res, err := a.BackupDir(ctx, stage, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snaps = append(snaps, res.Summary.SnapshotID)
+	}
+	dir := filepath.Join(archiveRepoDir(root), "snapshots")
+	locked := filepath.Join(dir, snaps[0])
+	os.Chmod(locked, 0)
+	t.Cleanup(func() { os.Chmod(locked, 0o600) })
+	corrupt := filepath.Join(dir, snaps[1])
+	os.Chmod(corrupt, 0o600)
+	b, err := os.ReadFile(corrupt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 20; i < 40 && i < len(b); i++ {
+		b[i] ^= 0xff
+	}
+	if err := os.WriteFile(corrupt, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := a.SnapshotsJSON(ctx)
+	if err != nil {
+		t.Fatalf("snapshots: %v", err)
+	}
+	if len(l.Snapshots) != 1 || l.Snapshots[0].ID != snaps[2] {
+		t.Errorf("snapshots --json loaded %+v, want only %s", l.Snapshots, snaps[2])
+	}
+	joined := strings.Join(l.LoadErrors, "\n")
+	for _, s := range snaps[:2] {
+		if !strings.Contains(joined, "Ignoring \""+s+"\"") {
+			t.Errorf("no Ignoring line for %s:\n%s", s, joined)
+		}
+	}
+	files, err := a.ListSnapshotFiles(ctx)
+	sort.Strings(files)
+	want := append([]string{}, snaps...)
+	sort.Strings(want)
+	if err != nil || !reflect.DeepEqual(files, want) {
+		t.Errorf("list snapshots: %v %v, want %v", files, err, want)
+	}
+	if l.Clean(files) {
+		t.Error("a listing that could not load two snapshot files is clean")
+	}
+}
+
+// restic keeps the tree packs it wrote in its cache and reads them from
+// there, so a tree pack damaged at the destination is seen only through a
+// fresh cache: a restore through the archive's own cache still brings the
+// file back, while every read-back, which runs through a ReadBack's own
+// cache, fails.
+func TestRealArchiveReadBackSeesDamagedTrees(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	a := realArchive(t, root)
+	if err := a.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(t.TempDir(), "stage")
+	shas := stageContents(t, stage, "Subject: one\n\n1\n")
+	res, err := a.BackupDir(ctx, stage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, file := res.Summary.SnapshotID, stage+"/"+contentPath(shas[0])
+
+	// The packs in the cache are the tree packs: damage every byte of each
+	// at the destination.
+	var damaged int
+	filepath.WalkDir(a.r.CacheDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() || filepath.Base(filepath.Dir(filepath.Dir(p))) != "data" {
+			return nil
+		}
+		dst := filepath.Join(archiveRepoDir(root), "data", filepath.Base(filepath.Dir(p)), d.Name())
+		os.Chmod(dst, 0o600)
+		b, rerr := os.ReadFile(dst)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		for i := range b {
+			b[i] ^= 0xff
+		}
+		if werr := os.WriteFile(dst, b, 0o600); werr != nil {
+			t.Fatal(werr)
+		}
+		damaged++
+		return nil
+	})
+	if damaged == 0 {
+		t.Fatal("no tree pack in the cache")
+	}
+
+	cached := filepath.Join(t.TempDir(), "cached")
+	if _, err := a.r.run(ctx, "restore", subfolder(snap, stage), "--target", cached); err != nil {
+		t.Fatalf("through the archive's cache (restic's behaviour this test relies on): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cached, contentPath(shas[0]))); err != nil {
+		t.Fatalf("through the archive's cache (restic's behaviour this test relies on): %v", err)
+	}
+	rb := readBack(t, a)
+	if rb.r.CacheDir == a.r.CacheDir {
+		t.Fatal("the read-back uses the archive's cache")
+	}
+	if got, err := rb.RestoreInclude(ctx, snap, stage, filepath.Join(t.TempDir(), "fresh"), shas); err == nil && len(got.Found) != 0 {
+		t.Errorf("a read-back restored from a damaged tree: %+v", got)
+	}
+	if ok, err := rb.LsPath(ctx, snap, file); err == nil {
+		t.Errorf("a read-back's ls of a damaged tree: %v, no error", ok)
+	}
+	if err := rb.DumpTar(ctx, snap, stage, io.Discard); err == nil {
+		t.Error("a read-back's dump of a damaged tree: no error")
+	}
+	if err := rb.DumpFile(ctx, snap, stage+"/manifest.jsonl", io.Discard); err == nil {
+		t.Error("a read-back's dump of a file below a damaged tree: no error")
+	}
+}
+
+// restic check is exclusive: while it runs, the archive's backup and dump
+// exit 11 once their (here shortened) --retry-lock has passed.
+func TestRealArchiveCheckIsExclusive(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	a := realArchive(t, root)
+	if err := a.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(t.TempDir(), "stage")
+	big := make([]byte, 4<<20)
+	rand.New(rand.NewSource(2)).Read(big)
+	stageContents(t, stage, string(big))
+	res, err := a.BackupDir(ctx, stage, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The check, throttled (4 MiB at 64 KiB/s) so it holds its lock for
+	// about a minute.
+	cmd := a.r.command(ctx, "check", "--read-data")
+	cmd.Args = append(cmd.Args[:1], append([]string{"--limit-download", "64"}, cmd.Args[1:]...)...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	locked := false
+	for i := 0; i < 500 && !locked; i++ {
+		entries, _ := os.ReadDir(filepath.Join(archiveRepoDir(root), "locks"))
+		locked = len(entries) > 0
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !locked {
+		t.Fatal("the check never took its lock")
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	quick := a
+	quick.r.retryLocks = map[string]string{}
+	for k, v := range archiveRetriesLock {
+		quick.r.retryLocks[k] = v
+	}
+	quick.r.retryLocks["backup"] = "0s"
+	quick.r.retryLocks["dump"] = "0s"
+	if _, err := quick.BackupDir(ctx, stage, nil); ExitCode(err) != ExitLocked {
+		t.Errorf("backup during the check: %v", err)
+	}
+	if err := readBack(t, quick).DumpTar(ctx, res.Summary.SnapshotID, stage, io.Discard); ExitCode(err) != ExitLocked {
+		t.Errorf("dump during the check: %v", err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the check ended before the backup and dump were tried (%v): slow it down further", err)
+	default:
+	}
+	cmd.Process.Kill()
+	<-done
+	// The killed check's lock is stale (its process is gone), so unlock
+	// removes it and the repository is usable again.
+	if err := a.Unlock(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.BackupDir(ctx, stage, nil); err != nil {
+		t.Fatal(err)
 	}
 }

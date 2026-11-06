@@ -42,6 +42,16 @@ final class Paths
     public const SSH_KEY = self::SSH_DIR . '/id_ed25519';
     public const KNOWN_HOSTS = self::SSH_DIR . '/known_hosts';
     public const MYSQL_CNF = self::ETC_DIR . '/mysql.cnf';
+    /** The 0.2.x configuration, kept once by the upgrade to 0.3.0 for a rollback. */
+    public const CONFIG_PRE_030 = self::CONFIG . '.pre-0.3.0';
+    /** The mirror of pm_Settings, which outlives an uninstall (PanelSettingsMirror). */
+    public const PANEL_SETTINGS = self::ETC_DIR . '/panel-settings.json';
+    /** The archive keys and binding records; the core writes into it, the installer only creates it. */
+    public const ARCHIVE_KEYS_DIR = self::KEYS_DIR . '/archive';
+    /** The per-subscription settings files (SubscriptionSettings), `<Plesk subscription id>.json`. */
+    public const SUBSCRIPTION_SETTINGS_DIR = self::ETC_DIR . '/subscriptions';
+    /** The per-domain records (DomainSettings), `<domain GUID>.json`. */
+    public const DOMAIN_SETTINGS_DIR = self::ETC_DIR . '/domains';
 
     public const STATE_DIR = '/var/lib/relical';
     /**
@@ -52,8 +62,21 @@ final class Paths
     /** The core's log of each run (core Task 5) and its run lock. */
     public const LOG = self::STATE_DIR . '/relical.log';
     public const LOCK = self::STATE_DIR . '/relical.lock';
-    /** The last failed backup or check, written by notify.php, shown on the settings page. */
+    /** The last failed Relical service, written by notify.php, shown on the settings page. */
     public const LAST_FAILURE = self::STATE_DIR . '/last-failure.json';
+    /** The extension's audit trail of settings writes and control calls (PanelAudit). */
+    public const PANEL_AUDIT = self::STATE_DIR . '/panel/audit.jsonl';
+
+    /** When notify.php last mailed each service's failures, and which (Notify::markSent()). */
+    public const NOTIFY_SENT = self::STATE_DIR . '/notify-sent.json';
+    /** The core's archive state, one directory per archive. */
+    public const ARCHIVE_STATE_DIR = self::STATE_DIR . '/archive';
+    /** Restored folders the archive leaves alone, written by restores. */
+    public const EXEMPT_DIR = self::ARCHIVE_STATE_DIR . '/exempt';
+    /** The per-mailbox locks of removal and mail restores. */
+    public const LOCKS_DIR = self::STATE_DIR . '/locks';
+    /** The extension's own state: the audit of settings changes and control calls. */
+    public const PANEL_STATE_DIR = self::STATE_DIR . '/panel';
 
     public const DOVEADM_BIN = '/usr/bin/doveadm';
 

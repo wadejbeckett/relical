@@ -1,8 +1,12 @@
 // Package testutil provides fake restic, doveadm, mysqldump and inventory
 // commands for tests.
-// They log their arguments and behave according to FAKE_* variables,
-// which tests pass through the runner's own Env (the runner does not
-// inherit the parent environment).
+//
+// The shell fakes of this file log their arguments and behave according
+// to FAKE_* variables, which tests pass through the runner's own Env (the
+// runner does not inherit the parent environment). The stateful Go fakes
+// (Dovecot in fakedovecot.go, Restic in fakerestic.go) model Dovecot over
+// real Maildirs and restic repositories that hold what was backed up;
+// a package that uses them builds them in TestMain (MainWithFakes).
 package testutil
 
 import (
@@ -153,6 +157,15 @@ printf -- '-- fake dump of %s (%s)\nCREATE TABLE t (id int);\nINSERT INTO t VALU
 // them (a header line, then "<name>\t<messages>"), or FAKE_STATUS_OUT.
 const fakeDoveadm = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
+# hold PATH: when PATH is set, create PATH.started and wait (up to 10
+# seconds) until the test creates PATH.release, so that a test can look
+# at the state of things while this step runs.
+hold() {
+  [ -n "$1" ] || return 0
+  : > "$1.started"
+  i=0
+  while [ ! -e "$1.release" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+}
 case "$*" in
   "config"*)
     if [ -n "$FAKE_CONFIG_EXIT" ]; then echo "doveconf: Fatal: Error in configuration file" >&2; exit "$FAKE_CONFIG_EXIT"; fi
@@ -197,9 +210,11 @@ case "$*" in
       done
     fi
     exit "${FAKE_IMPORT_EXIT:-0}" ;;
-  "mailbox delete"*) [ -n "$FAKE_DELETE_EXIT" ] && echo "doveadm(alice@example.test): Error: Can't delete mailbox: Mailbox doesn't exist" >&2
+  "mailbox delete"*) hold "$FAKE_DELETE_HOLD"
+                     [ -n "$FAKE_DELETE_EXIT" ] && echo "doveadm(alice@example.test): Error: Can't delete mailbox: Mailbox doesn't exist" >&2
                      exit "${FAKE_DELETE_EXIT:-0}" ;;
   "-f tab mailbox status"*)
+    hold "$FAKE_STATUS_HOLD"
     [ -n "$FAKE_STATUS_EMPTY" ] && exit 0
     if [ -n "$FAKE_STATUS_OUT" ]; then cat "$FAKE_STATUS_OUT"; exit 0; fi
     while [ $# -gt 0 ] && [ "$1" != messages ]; do shift; done

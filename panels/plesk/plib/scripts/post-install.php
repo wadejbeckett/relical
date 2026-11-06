@@ -9,20 +9,26 @@ declare(strict_types=1);
  *
  * 1. Checks plib/bin/relical and plib/bin/restic against plib/bin/SHA256SUMS
  *    and refuses to go on if either is missing or differs.
- * 2. Checks that the saved settings render a valid configuration.
- *    Nothing is changed before steps 1 and 2 pass.
+ * 2. Checks that the saved settings render a valid configuration, by the
+ *    rules of the core it installs. When Plesk holds no settings and
+ *    /etc/relical/panel-settings.json does (a reinstall), those are the
+ *    saved settings. Nothing is changed before steps 1 and 2 pass.
+ * 2a. Puts the settings back from panel-settings.json in that case; copies
+ *    a configuration 0.2.x wrote to /etc/relical/config.json.pre-0.3.0
+ *    (0600) once, for a rollback; and mirrors the settings to
+ *    panel-settings.json (0600), which outlives an uninstall.
  * 3. Copies both binaries into /usr/local/lib/relical/ under staging names
  *    (.relical.new, .restic.new), checks each copy, and only then renames
  *    both into place (0755, root).
- * 4. Creates /etc/relical, /etc/relical/keys, /etc/relical/ssh and
- *    /var/lib/relical (0700).
+ * 4. Creates /etc/relical, /etc/relical/keys, /etc/relical/ssh,
+ *    /var/lib/relical and the archive's directories (Installer::DIRS, 0700).
  * 5. Generates the Storage Box key /etc/relical/ssh/id_ed25519 if there is
  *    none, under a staging name renamed into place. An existing key,
  *    known_hosts and the repository keys are never touched.
  * 6. Writes /etc/relical/mysql.cnf and, once the destination is set,
  *    /etc/relical/config.json (as write-config.php does).
- * 7. Installs the backup and check units into /etc/systemd/system/, reloads
- *    systemd and enables both timers.
+ * 7. Installs the backup, check, archive, escrow and notice units into
+ *    /etc/systemd/system/, reloads systemd and enables the four timers.
  *
  * Every step is idempotent and printed. Any failure stops the run with exit
  * code 1 and a message on stderr naming the failed step, the steps already
@@ -33,6 +39,7 @@ use Noiz\Relical\Command;
 use Noiz\Relical\InstallRunner;
 use Noiz\Relical\Installer;
 use Noiz\Relical\LocalProbe;
+use Noiz\Relical\PanelSettingsMirror;
 use Noiz\Relical\ScriptIO;
 use Noiz\Relical\Paths;
 use Noiz\Relical\Settings;
@@ -89,14 +96,20 @@ try {
         Installer::findTool($probe, ['/usr/bin/ssh-keygen', '/bin/ssh-keygen'])
     );
 
-    $settings = Settings::fromPlesk();
+    // What Plesk holds, or, on a reinstall (Plesk dropped them with the
+    // extension), what the mirror kept.
+    $saved = $installer->savedSettings(PanelSettingsMirror::stored(static fn (string $key): ?string => pm_Settings::get($key, null)));
+    $values = $saved['values'];
+    $settings = new Settings(static fn (string $name, ?string $default): ?string => $values[$name] ?? $default);
     $units = Units::renderAll(Units::loadTemplates(__DIR__ . '/../resources/systemd'), $settings->backupTime(), Paths::rootScript());
 
     // Plans every step, verifies both binaries and renders the configuration
     // before changing anything.
-    $plan = $installer->install($isUpgrade, $units, $settings->configInput(), (string) gethostname());
+    $plan = $installer->install($isUpgrade, $units, $settings->configInput(), (string) gethostname(), $values, $saved['restore']);
 
-    (new InstallRunner(STDOUT, STDERR))->run(
+    (new InstallRunner(STDOUT, STDERR, 'Relical: ', static function (string $key, string $value): void {
+        pm_Settings::set($key, $value);
+    }))->run(
         $plan,
         'Every step is safe to repeat: fix the cause and run `plesk bin extension --exec relical post-install.php` again.'
     );

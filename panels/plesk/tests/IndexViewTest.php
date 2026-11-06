@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Noiz\Relical\Tests;
 
 use DateTimeZone;
+use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\Report;
+use Noiz\Relical\Settings;
 use Noiz\Relical\Status;
 use PHPUnit\Framework\TestCase;
 
@@ -17,7 +19,7 @@ use PHPUnit\Framework\TestCase;
 final class IndexViewTest extends TestCase
 {
     /** @param array<string, mixed> $report Report::fromCli() */
-    private static function render(array $report, array $rows): string
+    private static function render(array $report, array $rows, ?array $archiveDefaults = null): string
     {
         foreach ($rows as &$row) {
             $row += ['stored' => Status::bytes($row['stored_bytes']), 'backup_url' => '', 'adopt_url' => ''];
@@ -25,7 +27,8 @@ final class IndexViewTest extends TestCase
         unset($row);
         $view = (object) [
             'headline' => ['last_success' => '', 'failed' => null, 'skipped' => null, 'last_failure' => ''],
-            'form' => '<form></form>',
+            'settingsForm' => '<form></form>',
+            'form' => '<form id="posted"></form>',
             'publicKey' => ['key' => 'ssh-ed25519 AAAA relical', 'error' => ''],
             'destination' => null,
             'configDestination' => '',
@@ -35,6 +38,8 @@ final class IndexViewTest extends TestCase
             'logUrl' => '/l',
             'status' => ['rows' => $rows, 'error' => ''],
             'report' => $report,
+            'archiveForm' => '<form id="archive"></form>',
+            'archiveDefaults' => $archiveDefaults ?? self::defaults()->withoutOwnSettings(),
         ];
         $file = __DIR__ . '/../plib/views/scripts/index/index.phtml';
         $render = function () use ($file): void {
@@ -48,6 +53,34 @@ final class IndexViewTest extends TestCase
         }
 
         return $html;
+    }
+
+    private static function defaults(array $set = []): EffectiveSettings
+    {
+        return EffectiveSettings::fromSettings(new Settings(static fn (string $name, ?string $default): ?string => $set[$name] ?? $default));
+    }
+
+    public function testTheEmailArchivingSectionFollowsTheSettingsAndSaysWhatIsInForce(): void
+    {
+        $html = self::render(Report::fromCli(2, '', 'no report'), []);
+
+        self::assertStringContainsString('Email archiving</h3>', $html);
+        self::assertStringContainsString('<form id="archive"></form>', $html);
+        // `form` is the form Plesk reads a POST's field errors from; the page shows both forms by their own names.
+        self::assertStringNotContainsString('<form id="posted"></form>', $html);
+        self::assertLessThan(strpos($html, 'Email archiving</h3>'), strpos($html, '<form></form>'), 'after the main settings form');
+        self::assertLessThan(strpos($html, 'Storage Box access'), strpos($html, '<form id="archive"></form>'));
+        self::assertMatchesRegularExpression('/archives mail every 24 hours\s+and leaves the mail in the mailboxes\./', $html);
+
+        $html = self::render(Report::fromCli(2, '', 'no report'), [], self::defaults([
+            'archive_interval_hours' => '6', 'archive_mode' => 'copy-delete', 'archive_age_days' => '400',
+        ])->withoutOwnSettings());
+        self::assertMatchesRegularExpression('/every 6 hours\s+and removes mail older than 400 days from the mailboxes once it is archived, except flagged messages\./', $html);
+
+        $html = self::render(Report::fromCli(2, '', 'no report'), [], self::defaults([
+            'archive_mode' => 'copy-delete', 'archive_keep_flagged' => '0',
+        ])->withoutOwnSettings());
+        self::assertStringContainsString('older than 365 days from the mailboxes once it is archived.', $html);
     }
 
     private static function contractReport(): array

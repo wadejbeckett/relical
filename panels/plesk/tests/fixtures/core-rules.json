@@ -12,6 +12,43 @@
         "accept": ["example_wp", "wp$1", "a-b", "_x", "9db", "Shop_DB", "phpmy", "sysadmin", "my_phpmyadmin", "mysql2", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
         "refuse": ["", "-x", "$x", "x y", "x`; DROP", "x.y", "mysql", "MySQL", "information_schema", "performance_schema", "SYS", "sys", "psa", "apsc", "horde", "roundcubemail", "atmail", "sitebuilder5", "phpmyadmin", "phpMyAdmin2", "phpmyadmin_old", "PHPMYADMINBACKUP", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
     },
+    "sftp_hosts": {
+        "about": "The host of every sftp: repository and archive_repository (core config.ValidSftpHost; the extension's ConfigWriter::host() must accept and refuse exactly these). An IPv4 literal matches the host name pattern.",
+        "accept": ["u000000-sub1.your-storagebox.example", "box.example.test", "localhost", "a", "1-2.example.test", "192.0.2.10", "xn--bcher-kva.example.test"],
+        "refuse": ["", "-oProxyCommand=x", "-Fx", "a@b", "h%x", "box.example.test.", "box-.example.test", "box.example-.test", "-box.example.test", "Box.example.test", "box..example.test", ".box.example.test", "box example.test", "box_1.example.test", "[::1]", "bücher.example.test"]
+    },
+    "sftp_users": {
+        "about": "The user of every sftp: repository and archive_repository (core config.ValidSftpUser). The extension's ConfigWriter::user() may be stricter (it refuses \".\"), but must refuse every value in refuse.",
+        "accept": ["u000000-sub1", "backup", "_svc", "u0", "john.smith", "j.s.", "web-user_1", "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"],
+        "refuse": ["", "-oProxyCommand=x", "-u", ".u", "Backup", "a@b", "u%x", "u x", "u:x", "jöhn", "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"]
+    },
+    "repository_paths": {
+        "about": "The Storage Box path of a repository as the extension renders it, sftp:<user>@<host>:<path>/{subscription} (core config.Validate). No path component may be empty, \".\", \"..\", _archive or _escrow (a leading / and one trailing / are allowed). The extension's ConfigWriter::path() accepts and refuses exactly these (0.2.1 accepted relical/_archive, _escrow/x, a/./b and a//b), and every accepted path also loads as the archive repository the extension renders, sftp:<user>@<host>:<path>/_archive/{archive}.",
+        "accept": ["relical", "/relical", "relical/_archived", "backups/relical-2", "a/.b/c", "x_escrow"],
+        "refuse": ["relical/_archive", "_escrow/x", "a/../b", "..", "a/./b", ".", "a//b", "_archive"]
+    },
+    "escrow_recipients": {
+        "about": "One line of escrow.recipients (core age.ParseX25519Recipient; the extension's CoreRules::validAgeRecipient() and ConfigWriter must accept and refuse exactly these): lower-case age1 and the bech32 encoding of a 32-byte key, with a valid checksum and zero padding bits.",
+        "accept": [
+            "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
+            "age1g7apd8qgl6d74hu449egryzhlexa042ru6pk3agas24kvz24epjq8tk7kj",
+            "age16nm27y7gua9h38msaa2cqz7d86kddkpalj606tcuny9tphvagk3q0ctwse"
+        ],
+        "refuse": [
+            "",
+            "age1",
+            "age16nm27y7gua9h38msaa2cqz7d86kddkpalj606tcuny9tphvagk3q0ctwsq",
+            "age16nm27y7gua9h38msaa2cqz7d86kddkpalj606tcuny9tphvagk3pjwlmdt",
+            "age16nm27y7gua9h38msaa2cqz7d86kddkpalj606tcuny9tphvag5tfnxja",
+            "age16nm27y7gua9h38msaa2cqz7d86kddkpalj606tcuny9tphvagk3qz5ru055",
+            "agf16nm27y7gua9h38msaa2cqz7d86kddkpalj606tcuny9tphvagk3q89jp7j",
+            "AGE16NM27Y7GUA9H38MSAA2CQZ7D86KDDKPALJ606TCUNY9TPHVAGK3Q0CTWSE",
+            "age16nm27y7gua9h38msaa2cqz7d86kddkpalj606tcuny9tphvagk3q0ctwsE",
+            " age16nm27y7gua9h38msaa2cqz7d86kddkpalj606tcuny9tphvagk3q0ctwse",
+            "age16nm27y7gua9h38msaa2cqz7d86kddkpalj606tcuny9tphvagk3q0ctwse\n",
+            "AGE-SECRET-KEY-1QYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQY"
+        ]
+    },
     "homes": {
         "files_roots": ["/var/www/vhosts"],
         "accept": [
@@ -25,6 +62,69 @@
             {"name": "example.test", "home": "/var/www/vhosts/x/../example.test"},
             {"name": "example.test", "home": "/home/example.test"},
             {"name": "example.test", "home": ""}
+        ]
+    },
+    "domain_guids": {
+        "about": "The GUID of a domain in the inventory's archive.domains[], domains_off and skipped[].guids: lower case, as Plesk prints it.",
+        "accept": ["6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f", "9b034f3f-e725-481e-90c2-48960bd2916e", "0a1b2c3d", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"],
+        "refuse": ["", "6F1C2D3E-4B5A-4C6D-8E7F-9A0B1C2D3E4F", "-f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f", "0a1b2c3", "{6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f}", "6f1c2d3e 4b5a", "6f1c2d3e,4b5a4c6d", "g0a1b2c3d", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"]
+    },
+    "panel_ids": {
+        "about": "The id of a domain in archive.domains[] and of the owner account (owner.id).",
+        "accept": ["1", "17", "4294967295", "9999999999"],
+        "refuse": ["", "0", "017", "-1", "+1", "1.0", "12345678901", "1 ", "x1"]
+    },
+    "owner_logins": {
+        "about": "owner.login, the panel account's login.",
+        "accept": ["admin", "cust1", "Cust.One", "res_1", "jo+mail@example.test", "a", "1abc"],
+        "refuse": ["", "-cust", ".cust", "_cust", "cu st", "cust/1", "cust;rm", "cüst"]
+    },
+    "archive_domain_names": {
+        "about": "archive.domains[].name must be one of the subscription's mail_domains.",
+        "mail_domains": ["example.test", "shop.example.test"],
+        "accept": ["example.test", "shop.example.test"],
+        "refuse": ["other.test", "www.example.test", "Example.test", "example.test."]
+    },
+    "sftp_args": {
+        "about": "A destination's sftp_args (core config.ParseSftpArgs, applied by config.Validate and destination.Build alike). Only options: the letters -4 -6 -C -q -v, and with a value -p, -i, -c, -m, -o Key=Value with an allowed key, and -F only as -F /dev/null wherever it stands; no quote, backslash, bare word or control character other than a tab. Options that could take restic to another server, account or host key than Relical's plain-file transport, or run a program, are refused. The extension renders sftp_args itself (ConfigWriter::sftpArgs), and its rendering for port 23 must be in accept; the 0.2.x rendering stays in accept so an upgraded config keeps loading.",
+        "accept": [
+            "-F /dev/null -p 23 -i /etc/relical/ssh/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/relical/ssh/known_hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes",
+            "-p 23 -i /etc/relical/ssh/id_ed25519 -o UserKnownHostsFile=/etc/relical/ssh/known_hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes",
+            "",
+            "-p 23 -F /dev/null",
+            "-F/dev/null -p23 -i/k -oUserKnownHostsFile=/kh",
+            "-p 23\t-i /k",
+            "-4 -C -qv -o Ciphers=aes128-ctr,aes256-ctr -c aes256-ctr -m hmac-sha2-256"
+        ],
+        "refuse": [
+            "-o ProxyCommand=nc",
+            "-o HostName=other.example.test",
+            "-o ProxyJump=jump.example.test",
+            "-J jump.example.test",
+            "-W other.example.test:22",
+            "-o HostKeyAlias=other.example.test",
+            "-o User=other",
+            "-l other",
+            "-S /tmp/c",
+            "-o ControlPath=/tmp/c",
+            "-o KnownHostsCommand=/bin/true",
+            "-o LocalCommand=id",
+            "-I /lib/x.so",
+            "-A",
+            "-G",
+            "-Z",
+            "-qZ",
+            "-o Port",
+            "-F /root/.ssh/config",
+            "-F /dev/null -F /root/.ssh/config",
+            "-qF /dev/null",
+            "-F",
+            "x",
+            "-p 23 x",
+            "-o 'Port=23'",
+            "-o \"Port=23\"",
+            "-i /k\\ x",
+            "-p 23\n-i /k"
         ]
     }
 }

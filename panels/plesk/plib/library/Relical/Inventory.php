@@ -353,6 +353,47 @@ final class Inventory
         return is_array($value) ? array_values(array_map('strval', $value)) : [];
     }
 
+    /**
+     * The retention a subscription's backups keep while its settings file
+     * cannot be read: every snapshot, so a file that is broken never makes
+     * the core forget snapshots its administrator or client chose to keep.
+     */
+    public const KEEP_EVERYTHING = ['daily' => 10000, 'weekly' => 10000, 'monthly' => 10000, 'last' => 10000];
+
+    /**
+     * Puts each subscription's backup retention from its settings file
+     * (design 4.6, through EffectiveSettings: the client's backup copies,
+     * else the administrator's override, else null for the server's).
+     * A subscription whose file cannot be read keeps every snapshot and
+     * gets a failure entry, so the run fails and the administrator is told;
+     * its backups still run.
+     *
+     * @param array{subscriptions: list<array<string, mixed>>, skipped: list<array<string, mixed>>}&array<string, mixed> $inventory from build()
+     * @param array<string, array<string, mixed>> $files      SettingsFiles::subscriptions()['files']
+     * @param array<string, string>               $unreadable SettingsFiles::subscriptions()['unreadable']
+     * @param ?string                             $dirError   why the directory could not be read, null when it could
+     * @return array<string, mixed>
+     */
+    public static function withSettings(array $inventory, array $files, array $unreadable, ?string $dirError, EffectiveSettings $effective): array
+    {
+        foreach ($inventory['subscriptions'] as $i => $subscription) {
+            $id = (string) $subscription['id'];
+            $why = $dirError ?? $unreadable[$id] ?? null;
+            if ($why !== null) {
+                $inventory['subscriptions'][$i]['retention'] = self::KEEP_EVERYTHING;
+                $inventory['skipped'][] = self::failure($subscription['name'], sprintf(
+                    'the email archiving and backup settings of %s cannot be read: %s; its backups keep every snapshot until they can',
+                    $subscription['name'],
+                    $why
+                ));
+                continue;
+            }
+            $inventory['subscriptions'][$i]['retention'] = $effective->retention($files[$id] ?? SubscriptionSettings::blank($id));
+        }
+
+        return $inventory;
+    }
+
     /** @return array{name: string, reason: string} the core's Skip shape: informational */
     public static function skip(string $name, string $reason): array
     {

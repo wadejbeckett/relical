@@ -7,9 +7,11 @@ declare(strict_types=1);
  * removing the extension.
  *
  * It keeps /etc/relical (configuration, the Storage Box key, the pinned host
- * key and the repository keys) and /var/lib/relical (state and log), so a
- * reinstall carries on with the same repositories and the backups stay
- * readable. It deletes only what the installer put in /usr/local/lib/relical
+ * key, the repository and archive keys, the copy of the settings in
+ * panel-settings.json from which a reinstall puts them back, and the
+ * 0.2.x configuration kept for a rollback) and /var/lib/relical (state,
+ * archive state and log), so a reinstall carries on with the same
+ * repositories and archives and the backups stay readable. It deletes only what the installer put in /usr/local/lib/relical
  * (the two binaries and its own staging and temporary copies); if anything
  * else is in that directory, the directory is kept and the names are printed
  * as a note, without failing the uninstall. Every step runs even when an

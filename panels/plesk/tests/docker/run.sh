@@ -16,7 +16,7 @@
 #   make plesk-ext && panels/plesk/tests/docker/run.sh
 #
 # Environment:
-#   ZIP=<path>   the package to install (default dist/relical-0.2.2.zip)
+#   ZIP=<path>   the package to install (default dist/relical-0.3.0.zip)
 #   KEEP=1       leave the containers running afterwards (removed otherwise)
 #
 # Re-running is safe: containers and the network from an earlier run are
@@ -31,7 +31,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
-ZIP=${ZIP:-$ROOT/dist/relical-0.2.2.zip}
+ZIP=${ZIP:-$ROOT/dist/relical-0.3.0.zip}
 NET=relical-test
 P=relical-plesk
 SFTP=relical-sftp
@@ -163,6 +163,9 @@ px 'cd /opt/psa/admin/plib/modules/relical/bin && sed "s#  #  /usr/local/lib/rel
     || fail "installed binaries do not match the package's SHA256SUMS"
 [ "$(px 'stat -c %a:%U /usr/local/lib/relical/relical /usr/local/lib/relical/restic | sort -u')" = 755:root ] || fail "binary modes"
 [ "$(px 'stat -c %a /etc/relical /etc/relical/keys /etc/relical/ssh /var/lib/relical | sort -u')" = 700 ] || fail "directory modes"
+[ "$(px 'stat -c %a:%U /etc/relical/keys/archive /etc/relical/subscriptions /etc/relical/domains /var/lib/relical/archive /var/lib/relical/archive/exempt /var/lib/relical/locks /var/lib/relical/panel | sort -u')" = 700:root ] || fail "the archive's directories are not 0700 root"
+px 'test -z "$(ls -A /etc/relical/keys)" || test "$(ls -A /etc/relical/keys)" = archive' || fail "the install wrote into /etc/relical/keys"
+px 'test ! -e /etc/relical/panel-settings.json && test ! -e /etc/relical/config.json.pre-0.3.0' || fail "a fresh install without settings wrote the settings mirror or a rollback copy"
 [ "$(px 'stat -c %a:%U /etc/relical/mysql.cnf /etc/relical/ssh/id_ed25519')" = "$(printf '600:root\n600:root')" ] || fail "mysql.cnf or the SSH key is not 0600 root"
 px 'test ! -e /etc/relical/config.json' || fail "config.json was written before the destination was saved"
 px 'systemctl is-enabled relical-backup.timer relical-check.timer >/dev/null' || fail "timers are not enabled"
@@ -170,7 +173,7 @@ px 'grep -q "^Nice=19" /etc/systemd/system/relical-backup.service && grep -q "^I
 px 'grep -q "^OnFailure=relical-notify@%n.service" /etc/systemd/system/relical-backup.service && grep -q "^OnFailure=relical-notify@%n.service" /etc/systemd/system/relical-check.service' || fail "services do not name relical-notify@ in OnFailure="
 px 'grep -q "^ExecStart=/opt/psa/admin/sbin/modules/relical/relical-root notify.php %i$" "/etc/systemd/system/relical-notify@.service"' || fail "relical-notify@.service does not run notify.php through relical-root"
 px 'systemd-analyze verify /etc/systemd/system/relical-backup.service /etc/systemd/system/relical-check.service "/etc/systemd/system/relical-notify@.service" 2>&1 | grep relical' && fail "systemd-analyze verify complains about a Relical unit"
-ok "binaries match SHA256SUMS; /etc/relical, keys, ssh, mysql.cnf modes; timers enabled; no config.json yet; OnFailure= and relical-notify@ in place"
+ok "binaries match SHA256SUMS; /etc/relical, keys, ssh, the archive's directories, mysql.cnf modes; timers enabled; no config.json yet; OnFailure= and relical-notify@ in place"
 # Plesk runs the hooks and `extension --exec` as psaadm; the scripts hand themselves to relical-root.
 [ "$(px 'plesk bin extension --exec relical running.php')" = '{"running":false}' ] || fail "running.php through extension --exec"
 ok "plesk bin extension --exec relical <script> reaches root"
@@ -247,6 +250,26 @@ grep -q '"name": "example.test"' "$WORK/inventory.json" || fail "example.test is
 grep -q '"restored-\*"' "$WORK/inventory.json" || fail "restored-* is not excluded"
 px 'systemctl show relical-backup.timer -p TimersCalendar' | grep -q '02:15:00' || fail "saving 02:15 did not reach systemd"
 ok "forgery token required, field errors, save writes config.json 0600, inventory resolves, timer moved to 02:15"
+
+# The email archiving section (design 4.6, level 1): its own form on the
+# same page, told apart by relical_form=archive; check boxes as name[].
+grep -q 'name="relical_form" value="archive"' "$WORK/admin.html" || fail "the settings page has no email archiving form"
+grep -q 'name="client_may\[\]"' "$WORK/admin.html" || fail "the email archiving form has no client_may check boxes"
+AFORM='relical_form=archive&archive_interval_hours=12&archive_mode=copy-delete&archive_age_days=400&archive_keep_flagged=1&client_may%5B%5D=interval&client_may%5B%5D=domain_off&client_intervals%5B%5D=24&client_intervals%5B%5D=12&client_min_age_days=180&backup_last_max=30&archive_hold_days=400&archive_auto_purge=0&escrow_recipients=&hidden='
+post admin /modules/relical/index.php/index/index "$WORK/admin.html" "$AFORM" > "$WORK/archive-refused.json"
+grep -q '"archive_mode":\["Copy and delete can be the default only once an escrow recipient' "$WORK/archive-refused.json" \
+    || fail "copy and delete without an escrow recipient was not a field error: $(head -c 600 "$WORK/archive-refused.json")"
+post admin /modules/relical/index.php/index/index "$WORK/admin.html" "${AFORM/archive_mode=copy-delete/archive_mode=copy}" > "$WORK/archive-saved.json"
+grep -q '"redirect":"\\/modules\\/relical\\/"' "$WORK/archive-saved.json" || fail "a valid email archiving save did not redirect: $(head -c 600 "$WORK/archive-saved.json")"
+[ "$(px 'stat -c %a:%U /etc/relical/panel-settings.json')" = 600:root ] || fail "panel-settings.json is not 0600 root"
+px 'cat /etc/relical/panel-settings.json' > "$WORK/mirror.json"
+for kv in '"sftp_host": "sftp.example.test"' '"backup_time": "02:15"' '"archive_interval_hours": "12"' '"archive_mode": "copy"' '"client_may": "interval,domain_off"' '"client_intervals": "24,12"' '"archive_hold_days": "400"'; do
+    grep -qF "$kv" "$WORK/mirror.json" || fail "the settings mirror lacks $kv"
+done
+px "grep -q '\"hold_days\": 400' /etc/relical/config.json" || fail "the hold period did not reach config.json"
+[ "$(get admin /modules/relical/index.php "$WORK/admin.html")" = 200 ] || fail "the settings page after the email archiving save"
+grep -q 'archives mail every 12 hours' "$WORK/admin.html" || fail "the settings page does not show what a subscription without settings gets"
+ok "email archiving form: copy and delete needs an escrow recipient, save writes the 0600 mirror and the hold period"
 
 px 'plesk bin extension --exec relical hostkey.php scan' > "$WORK/scan.json"
 FP=$(sed -n 's/.*"fingerprint":"\([^"]*\)".*/\1/p' "$WORK/scan.json")
@@ -675,17 +698,43 @@ px 'printf "%s\n" "<?php" "pm_Context::init(\"relical\");" "pm_Settings::set(\"s
 px '/opt/psa/admin/bin/php -dauto_prepend_file=sdk.php /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php 0'
 before=$(px 'stat -c %Y /etc/relical/config.json')
 if px 'plesk bin extension --exec relical post-install.php' > "$WORK/bad-install.txt" 2>&1; then fail "post-install accepted invalid settings"; fi
-grep -q 'installation failed: Storage Box port must be between 1 and 65535' "$WORK/bad-install.txt" || fail "invalid settings: $(cat "$WORK/bad-install.txt")"
+grep -q 'installation failed: the saved settings cannot be used: Storage Box port must be between 1 and 65535; nothing was changed' "$WORK/bad-install.txt" || fail "invalid settings: $(cat "$WORK/bad-install.txt")"
 [ "$(px 'stat -c %Y /etc/relical/config.json')" = "$before" ] || fail "config.json changed although post-install stopped"
 px '/opt/psa/admin/bin/php -dauto_prepend_file=sdk.php /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php 2222; rm /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
-px 'plesk bin extension --exec relical post-install.php upgrade 0.2.2' | grep -q 'Relical: done' || fail "post-install upgrade run"
-ok "invalid saved settings stop post-install before anything changes; a re-run as upgrade finishes"
+px 'plesk bin extension --exec relical post-install.php upgrade 0.3.0' | grep -q 'Relical: done' || fail "post-install upgrade run"
+[ "$(px 'stat -c %a:%U /etc/relical/panel-settings.json')" = 600:root ] || fail "the settings mirror is not 0600 root"
+px 'grep -q "\"sftp_user\": \"u000000-sub1\"" /etc/relical/panel-settings.json' || fail "the settings mirror does not hold the saved settings"
+px 'test ! -e /etc/relical/config.json.pre-0.3.0' || fail "a configuration written by 0.3.0 was kept as the 0.2.x one"
+ok "invalid saved settings stop post-install before anything changes; a re-run as upgrade finishes and mirrors the settings"
 
 px 'touch /usr/local/lib/relical/local-note.txt'
 px 'plesk bin extension -u relical' > "$WORK/uninstall.txt" 2>&1 || { cat "$WORK/uninstall.txt"; fail "uninstall"; }
 px 'test -e /usr/local/lib/relical/local-note.txt && test ! -e /usr/local/lib/relical/relical && test ! -e /etc/systemd/system/relical-backup.timer' \
     || fail "removal did not keep the foreign file or left Relical's files"
 px 'test -d /etc/relical/keys && test -d /var/lib/relical' || fail "removal deleted the keys or state"
-ok "removal keeps a foreign file in /usr/local/lib/relical, removes the units and binaries, keeps keys and state"
+px 'test -f /etc/relical/panel-settings.json && test -f /etc/relical/config.json' || fail "removal deleted the settings mirror or the configuration"
+ok "removal keeps a foreign file in /usr/local/lib/relical, removes the units and binaries, keeps keys, state and the settings mirror"
+
+# Plesk drops pm_Settings with the extension; installing it again puts
+# them back from the mirror before anything else. `plesk bin extension -i`
+# prints none of the installer's steps, so the settings are read back
+# through the SDK: first without the mirror (they are gone), then with it.
+settingsNow() {
+    px 'printf "%s\n" "<?php" "pm_Context::init(\"relical\");" "echo pm_Settings::get(\"sftp_user\"), \"/\", pm_Settings::get(\"sftp_port\");" > /opt/psa/admin/plib/modules/relical/scripts/zz-test-get.php'
+    px '/opt/psa/admin/bin/php -dauto_prepend_file=sdk.php /opt/psa/admin/plib/modules/relical/scripts/zz-test-get.php; rm /opt/psa/admin/plib/modules/relical/scripts/zz-test-get.php'
+}
+config=$(px 'sha256sum /etc/relical/config.json')
+px 'mv /etc/relical/panel-settings.json /root/panel-settings.json'
+px 'plesk bin extension -i /root/relical.zip' > "$WORK/reinstall.txt" 2>&1 || { cat "$WORK/reinstall.txt"; fail "install without the mirror"; }
+[ "$(settingsNow)" = "/" ] || fail "the settings outlived the removal: '$(settingsNow)'"
+px 'test ! -e /etc/relical/panel-settings.json' || fail "an install without settings wrote a settings mirror"
+px 'plesk bin extension -u relical' > "$WORK/uninstall2.txt" 2>&1 || { cat "$WORK/uninstall2.txt"; fail "the second removal"; }
+px 'mv /root/panel-settings.json /etc/relical/panel-settings.json'
+px 'plesk bin extension -i /root/relical.zip' > "$WORK/reinstall.txt" 2>&1 || { cat "$WORK/reinstall.txt"; fail "reinstall"; }
+got=$(settingsNow)
+[ "$got" = "u000000-sub1/2222" ] || fail "the settings after the reinstall are '$got'"
+[ "$(px 'sha256sum /etc/relical/config.json')" = "$config" ] || fail "the reinstall rendered another configuration from the restored settings"
+px 'systemctl is-enabled relical-backup.timer relical-archive.timer relical-escrow.timer >/dev/null' || fail "the timers are not enabled after the reinstall"
+ok "removal drops the settings in Plesk; a reinstall restores them from the mirror, renders the same configuration and enables the timers"
 
 say "PASS"

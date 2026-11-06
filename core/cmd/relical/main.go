@@ -17,14 +17,17 @@ import (
 	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
+	"github.com/wadejbeckett/relical/core/internal/destination"
+	"github.com/wadejbeckett/relical/core/internal/escrow"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
 	"github.com/wadejbeckett/relical/core/internal/job"
 	"github.com/wadejbeckett/relical/core/internal/locator"
 	"github.com/wadejbeckett/relical/core/internal/restore"
+	"github.com/wadejbeckett/relical/core/internal/sftpbatch"
 )
 
 // version is set by the Makefile (-X main.version).
-var version = "0.2.2-dev"
+var version = "0.3.0-dev"
 
 const usage = `usage: relical [-config PATH] COMMAND [flags]
 commands:
@@ -106,7 +109,7 @@ var notImplemented = map[string]bool{
 	"archive": true, "archive-status": true, "archive-list": true, "archive-points": true,
 	"archive-restore": true, "archive-cleanup": true, "archive-rebuild": true, "archive-repair": true,
 	"archive-ack": true, "archive-adopt": true, "archive-purge": true,
-	"escrow": true, "escrow-keygen": true, "escrow-decrypt": true, "usage": true,
+	"usage": true,
 }
 
 // errNotImplemented is the error of a command in notImplemented.
@@ -353,6 +356,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return emit(stdout, map[string]string{"version": version}, nil)
 	case "commands":
 		return emit(stdout, commandsTable(), nil)
+	case "escrow-keygen":
+		// Printed once and stored nowhere: not logged, no file written.
+		if err := escrow.Keygen(stdout, time.Now()); err != nil {
+			return emit(stdout, nil, err)
+		}
+		return 0
+	case "escrow-decrypt":
+		if *o.identity == "" || *o.in == "" || *o.out == "" {
+			return usageError(stderr, "escrow-decrypt needs --identity, --in and --out")
+		}
+		d, err := escrow.Decrypt(*o.identity, *o.in, *o.out)
+		return emit(stdout, d, err)
 	case "backup", "forget", "check":
 		if (*subName == "") == !*all {
 			return usageError(stderr, "give exactly one of --subscription or --all")
@@ -469,6 +484,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	case "status":
 		st, err := job.ReadState(cfg.StateDir)
 		return emit(stdout, st, err)
+	case "escrow":
+		res := runEscrow(ctx, cfg, env.Now, *o.dryRun)
+		if !*o.dryRun {
+			if err := env.Record([]job.Result{res}); err != nil {
+				fmt.Fprintln(stderr, "warning: state not saved:", err)
+			}
+		}
+		code = emit(stdout, []job.Result{res}, nil)
+		if !res.OK {
+			code = 1
+		}
+		return code
 	case "adopt":
 		sub, err := env.Subscription(*subName)
 		if err != nil {
@@ -601,6 +628,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		}
 	}
 	return code
+}
+
+// runEscrow runs one key escrow: to the escrow destination's Target,
+// built here so the escrow pipeline never sees the destination itself.
+func runEscrow(ctx context.Context, cfg *config.Config, now func() time.Time, dryRun bool) job.Result {
+	var t destination.Target
+	if len(cfg.Escrow.Recipients) > 0 {
+		var err error
+		if t, err = destination.Escrow(cfg); err != nil {
+			return escrow.Failed(now(), err)
+		}
+	}
+	o := escrow.OptionsFrom(cfg, t, version)
+	o.Now, o.DryRun = now, dryRun
+	o.Runner = sftpbatch.Runner{Env: fakeEnvFromProcess()}
+	return escrow.Run(ctx, o)
 }
 
 // exitInterrupted is the exit code of a run stopped by SIGINT or SIGTERM.

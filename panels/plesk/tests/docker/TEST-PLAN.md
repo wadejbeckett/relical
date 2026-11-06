@@ -69,6 +69,29 @@ Legend: [x] checked here (the result says what was and was not covered),
       extension).
       **Result (2026-10-29):** Confirmed: with `local-note.txt` in `/usr/local/lib/relical`, `plesk bin extension -u relical` exits 0, removes the binaries and units, keeps the directory with the file, and keeps `/etc/relical` and `/var/lib/relical`. Also seen: when pre-uninstall fails (the old build, as psaadm), Plesk removes the extension anyway and leaves the timers and binaries behind.
 
+- [x] 0.3.0: the install creates the archive's directories root-only and
+      writes nothing into `/etc/relical/keys` but the empty `archive`
+      directory; a fresh install without settings writes neither the
+      settings mirror nor `config.json.pre-0.3.0` (run.sh step 3).
+      **Result (2026-11-06):** Confirmed (run.sh PASS with relical-0.3.0.zip).
+- [x] 0.3.0: a refused saved setting says "the saved settings cannot be
+      used: ...; nothing was changed"; the re-run as upgrade writes
+      `/etc/relical/panel-settings.json` (0600 root) with the saved
+      settings and keeps no `config.json.pre-0.3.0` of a 0.3.0
+      configuration (run.sh step 10).
+      **Result (2026-11-06):** Confirmed (run.sh PASS with relical-0.3.0.zip).
+- [x] 0.3.0: removal keeps the settings mirror and Plesk drops its
+      settings (an install with the mirror moved aside reads them empty);
+      installing the package again with the mirror in place gives Plesk
+      the saved values back, the configuration rendered from them is byte
+      for byte the one before the removal, and the timers are enabled
+      (run.sh step 10). `plesk bin extension -i` prints none of the
+      installer's steps, so the values are read back through the SDK.
+      **Result (2026-11-06):** Confirmed: after the removal an install
+      without the mirror reads `sftp_user` and `sftp_port` empty; with the
+      mirror they read `u000000-sub1` and `2222`, and `config.json` has the
+      same sha256 as before the removal.
+
 ## Administrator screens
 
 - [x] The web process (Plesk's panel user) runs root scripts through the
@@ -488,6 +511,33 @@ The same head passed the other suites:
 - PHPUnit (`vendor/bin/phpunit`): OK (785 tests, 2017 assertions)
 - `php -l`: 100 of 100 files OK
 - `bash -n`: 5 of 5 scripts OK; `sh -n sbin/relical-root`: OK
+
+## 0.3.0: the email archiving settings (task E2, 6 November 2026)
+
+Step 4 of `run.sh` also checks the email archiving section of the
+settings page (design 4.6, level 1).
+
+- [x] The page has a second `pm_Form_Simple` for email archiving, told
+      apart by the hidden field `relical_form=archive`; its check boxes
+      submit as `client_may[]` and `client_intervals[]`.
+      **Result (2026-11-06):** Confirmed on the package built from `2f3c7a6`.
+- [x] Copy and delete as the default without an escrow recipient comes
+      back as a field error on `archive_mode`.
+      **Result (2026-11-06):** Refuted first, fixed: Plesk answers a
+      form's AJAX POST with the field errors of the view's `form`, which
+      was the main settings form, so the answer was
+      `{"formMessages":null,"status":"success"}`. The view's `form` is
+      now the form that was sent (the page shows both by their own
+      names); the refusal then came back on `archive_mode`.
+- [x] A valid save redirects, writes `/etc/relical/panel-settings.json`
+      0600 root with every stored setting (the main form's and the email
+      archiving ones), puts the hold period into `config.json`, and the
+      page then says what a subscription without settings of its own gets
+      ("archives mail every 12 hours").
+      The mirror is task E13's `PanelSettingsMirror` (the one the
+      installer restores after a reinstall), now over every setting.
+      **Result (2026-11-06):** Confirmed on `2f3c7a6` (phase3 merged in);
+      `run.sh` exited 0 with `PASS` after all its steps (38 ok lines).
 
 ## Docker Plesk run, 29 October 2026 (final)
 

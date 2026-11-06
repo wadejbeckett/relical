@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="tests/bootstrap.php"
+         cacheDirectory=".phpunit.cache"
+         executionOrder="depends,defects"
+         requireCoverageMetadata="false"
+         beStrictAboutCoverageMetadata="false"
+         beStrictAboutOutputDuringTests="true"
+         failOnRisky="true"
+         failOnWarning="true"
+         failOnNotice="true"
+         failOnDeprecation="true"
+         failOnSkipped="true"
+         failOnIncomplete="true"
+         failOnEmptyTestSuite="true"
+         colors="true">
+    <testsuites>
+        <testsuite name="unit">
+            <directory>tests/Unit</directory>
+            <exclude>tests/Unit/ReleaseScriptTest.php</exclude>
+        </testsuite>
+        <testsuite name="release">
+            <file>tests/Unit/ReleaseScriptTest.php</file>
+        </testsuite>
+        <testsuite name="module">
+            <directory>tests/Module</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>modules</directory>
+        </include>
+    </source>
+</phpunit>

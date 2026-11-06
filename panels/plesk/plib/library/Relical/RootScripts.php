@@ -81,4 +81,30 @@ final class RootScripts
 
         return $ran !== false && $code === 0;
     }
+
+    /**
+     * Starts an archive job detached (archive-job.php, ArchiveJob), with
+     * its stderr in a fresh start log, so a start that is refused before
+     * the job writes its record can still say why. Start logs older than
+     * JobStartLog::MAX_AGE are removed first; this runs as the panel user,
+     * who owns job-starts/.
+     *
+     * @param list<string> $args validated by Command::scriptArgs (no --check, no --result)
+     * @return bool false when the background job could not be started
+     */
+    public static function startJobInBackground(array $args, JobStartLog $logs): bool
+    {
+        try {
+            $logs->prune(time());
+            $log = $logs->prepare((string) ($args[0] ?? ''));
+            $command = Command::detachedScriptLogged('archive-job.php', $args, $log);
+        } catch (Throwable $e) {
+            return false;
+        }
+        $output = [];
+        $code = -1;
+        $ran = @exec($command, $output, $code);
+
+        return $ran !== false && $code === 0;
+    }
 }

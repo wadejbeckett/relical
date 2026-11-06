@@ -21,7 +21,7 @@
 # Usage:
 #   build/build-panel.sh <panel> <version>
 # Example:
-#   build/build-panel.sh plesk 0.2.2   ->  dist/relical-0.2.2.zip and dist/relical.zip
+#   build/build-panel.sh plesk 0.3.0   ->  dist/relical-0.3.0.zip and dist/relical.zip
 #
 # Environment:
 #   BUILD_REF          the commit or tag to build (default: HEAD)
@@ -36,7 +36,7 @@ REF="${BUILD_REF:-HEAD}"
 
 die() { echo "build-panel: $*" >&2; exit 1; }
 
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "version '$VERSION' is not like 0.2.0"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "version '$VERSION' is not like 0.3.0"
 [[ "$PANEL" =~ ^[a-z0-9-]+$ ]] || die "panel '$PANEL' is not a plain name"
 for tool in git go make zip bunzip2 sha256sum tar; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
