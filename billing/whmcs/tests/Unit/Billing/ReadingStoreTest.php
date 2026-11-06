@@ -152,6 +152,41 @@ final class ReadingStoreTest extends TestCase
         self::assertEquals($this->at('2027-03-10 04:40'), $carried->measuredAt());
     }
 
+    public function testAFigureMeasuredBeforeTheAssumptionReplacesItAndTheDaysItCarries(): void
+    {
+        // The addon was created on the 6th, but the archive was last measured
+        // on the 5th (frozen, or switched on before the addon was sold).
+        $this->store->keep(7, Reading::assumed(Blocks::OWNER_PROVIDER, $this->at('2026-11-06 08:00'), $this->zone));
+        $this->store->carryTo(7, '2026-11-07', $this->at('2026-11-07 09:00'));
+        $this->store->keep(7, $this->measured('2026-11-05 11:00', 500 * self::GB, readLocal: '2026-11-07 09:00'));
+        $this->store->carryTo(7, '2026-11-08', $this->at('2026-11-08 09:00'));
+
+        self::assertSame([
+            '2026-11-05' => [500 * self::GB, 'read'],
+            '2026-11-06' => [500 * self::GB, 'carried'],
+            '2026-11-07' => [500 * self::GB, 'carried'],
+            '2026-11-08' => [500 * self::GB, 'carried'],
+        ], $this->rows(7));
+        $superseded = $this->store->onDay(7, '2026-11-06');
+        self::assertNotNull($superseded);
+        self::assertEquals($this->at('2026-11-05 11:00'), $superseded->measuredAt(), 'with the time it was measured');
+        self::assertEquals($this->at('2026-11-06 08:00'), $superseded->readAt());
+        self::assertSame(5, $this->store->series(7)->blocksOn('2026-11-08', Blocks::bytesForGb(100), 1));
+    }
+
+    public function testAnAssumptionOfAnotherOwnerIsKeptOverAnEarlierFigure(): void
+    {
+        // archive-enable said the client's own destination on the 6th: a
+        // newer fact than a figure on the provider's storage of the 5th.
+        $this->store->keep(7, Reading::assumed(Blocks::OWNER_CLIENT, $this->at('2026-11-06 08:00'), $this->zone));
+        $this->store->keep(7, $this->measured('2026-11-05 11:00', 500 * self::GB, readLocal: '2026-11-06 09:00'));
+
+        self::assertSame([
+            '2026-11-05' => [500 * self::GB, 'read'],
+            '2026-11-06' => [0, 'assumed'],
+        ], $this->rows(7));
+    }
+
     public function testTheClientsOwnDestinationIsKeptAsZero(): void
     {
         $this->store->keep(7, $this->measured('2026-11-06 04:00', 0, Blocks::OWNER_CLIENT));

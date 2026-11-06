@@ -42,6 +42,10 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   with archived_bytes_measured_at on the provider's storage. On the
  *   client's own destination the figure is 0 either way. A setting that
  *   cannot be read records no new figure: the last one is carried.
+ * - The client's own destination is a fact as of the document's writing:
+ *   its 0 sits on the day of the document's generated time, never on an
+ *   older measured time, so it never zeroes days billed from a figure on
+ *   the provider's storage.
  * - A reading sits on the local day of its measured time (a time after
  *   the read is taken as the time of the read), and the day keeps its
  *   highest figure (ReadingStore). A figure is never written over a day
@@ -59,6 +63,9 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *
  * Differences go to reconciliation group 9 (readings) and, for an archive
  * id that changed, group 8 (domains); the daily reconciliation mails them.
+ * A scope setting that cannot be read stops every reading and is recorded
+ * as such. A difference that cannot be recorded (the table cannot be
+ * written) goes to the activity log and never stops a reading.
  */
 final class UsageReader
 {
@@ -74,6 +81,8 @@ final class UsageReader
     public const KIND_PROVIDER_BYTES = 'provider-bytes-differ';
 
     public const KIND_READ_FAILED = 'usage-read-failed';
+
+    public const KIND_READ_SKIPPED = 'usage-read-skipped';
 
     public const KIND_NOT_RECORDED = 'reading-not-recorded';
 
@@ -151,6 +160,15 @@ final class UsageReader
         $settings = Settings::load($this->whmcs);
         $run = new UsageRun();
         if (!$settings->scopeValid()) {
+            $this->record(
+                self::GROUP_READINGS,
+                self::KIND_READ_SKIPPED,
+                sprintf(
+                    'No usage is read until the setting is corrected: %s',
+                    $settings->problems()['scope_client_ids'] ?? 'Only these clients cannot be read.'
+                ),
+            );
+
             return $run;
         }
 
@@ -180,7 +198,7 @@ final class UsageReader
                 } catch (\Throwable $fault) {
                     $message = $fault::class . ': ' . $fault->getMessage();
                     $run->faults[$addonId] = $message;
-                    $this->differences->record(
+                    $this->record(
                         self::GROUP_READINGS,
                         self::KIND_NOT_RECORDED,
                         sprintf('The reading of addon #%d could not be recorded: %s', $addonId, $message),
@@ -228,7 +246,7 @@ final class UsageReader
     private function failed(int $serverId, string $why, UsageRun $run): void
     {
         $run->serversFailed[$serverId] = $why;
-        $this->differences->record(
+        $this->record(
             self::GROUP_READINGS,
             self::KIND_READ_FAILED,
             sprintf(
@@ -287,7 +305,7 @@ final class UsageReader
         }
         $owner = $entry->destinationOwner;
         if ($owner !== Blocks::OWNER_PROVIDER && $owner !== Blocks::OWNER_CLIENT) {
-            $this->differences->record(
+            $this->record(
                 self::GROUP_READINGS,
                 self::KIND_UNKNOWN_OWNER,
                 sprintf('%s: Plesk names an unknown destination owner "%s"; the last size is carried.', $binding->domainName, $owner),
@@ -298,7 +316,7 @@ final class UsageReader
         }
         $expected = $owner === Blocks::OWNER_PROVIDER ? $entry->storedBytes : 0;
         if ($entry->bytesAtProvider !== $expected) {
-            $this->differences->record(
+            $this->record(
                 self::GROUP_READINGS,
                 self::KIND_PROVIDER_BYTES,
                 sprintf(
@@ -316,9 +334,10 @@ final class UsageReader
         $measuredAt = $size === Settings::BILLED_ARCHIVED ? $entry->archivedBytesMeasuredAt : $entry->storedBytesMeasuredAt;
         if ($owner === Blocks::OWNER_CLIENT) {
             // The client's own destination bills nothing whatever its size;
-            // the owner is a fact as of the document's writing.
+            // the owner is a fact as of the document's writing, so the 0
+            // sits there and never on an older measured day.
             $bytes = 0;
-            $measuredAt ??= $usage->generated;
+            $measuredAt = $usage->generated;
         } elseif ($measuredAt === null) {
             return null;
         } else {
@@ -341,7 +360,7 @@ final class UsageReader
             return;
         }
         if ($binding->archiveId !== null) {
-            $this->differences->record(
+            $this->record(
                 self::GROUP_DOMAINS,
                 self::KIND_ARCHIVE_CHANGED,
                 sprintf(
@@ -384,7 +403,7 @@ final class UsageReader
         if ($age <= $staleDays) {
             return;
         }
-        $this->differences->record(
+        $this->record(
             self::GROUP_READINGS,
             self::KIND_STALE,
             sprintf(
@@ -395,6 +414,28 @@ final class UsageReader
             ),
             $binding->addonId,
         );
+    }
+
+    /**
+     * Records a difference; when it cannot be recorded, the activity log
+     * gets it instead and the reading goes on.
+     */
+    private function record(int $group, string $kind, string $detail, ?int $addonId = null): void
+    {
+        try {
+            $this->differences->record($group, $kind, $detail, $addonId);
+        } catch (\Throwable $fault) {
+            $this->logLine(sprintf(
+                '%s: a difference (group %d, %s%s) could not be recorded (%s: %s): %s',
+                Module::DISPLAY_NAME,
+                $group,
+                $kind,
+                $addonId === null ? '' : ', addon #' . $addonId,
+                $fault::class,
+                $fault->getMessage(),
+                $detail
+            ));
+        }
     }
 
     private function logLine(string $message): void

@@ -22,7 +22,9 @@ use Illuminate\Database\Connection;
  *   an earlier day that is not itself carried. When keep() places a figure
  *   on a day before some carried rows (a figure Plesk measured during an
  *   outage, learned later), the carried rows after that day, up to the next
- *   row that is not carried, are brought to carry it. No row of a day
+ *   row that is not carried, are brought to carry it; an assumption on the
+ *   same owner's storage after it is replaced the same way (the assumption
+ *   stands only before the first measured figure). No row of a day
  *   before the one a figure was measured on is ever changed: a later figure
  *   is not backfilled over a gap.
  * - carryTo() writes a carried row on a day that has none, when an earlier
@@ -109,7 +111,12 @@ final class ReadingStore
 
     /**
      * The carried rows after $figure's day, up to the next row that is not
-     * carried, now repeat $figure.
+     * carried, now repeat $figure. A measured figure also replaces an
+     * assumption of a later day on the same owner's storage: the assumption
+     * stands only before the first measured figure, and one Plesk measured
+     * before the addon's first day is that figure. An assumption of another
+     * owner (the client's own destination named at archive-enable) is a
+     * newer fact and is kept.
      */
     private function carryForward(int $addonId, Reading $figure): void
     {
@@ -119,11 +126,13 @@ final class ReadingStore
             ->orderBy('day')
             ->get();
         foreach ($later as $row) {
-            $row = (array) $row;
-            if ((string) $row['source'] !== Reading::SOURCE_CARRIED) {
+            $old = $this->reading((array) $row);
+            $superseded = $old->source() === Reading::SOURCE_ASSUMED
+                && $figure->source() === Reading::SOURCE_READ
+                && $old->owner() === $figure->owner();
+            if ($old->source() !== Reading::SOURCE_CARRIED && !$superseded) {
                 return;
             }
-            $old = $this->reading($row);
             $this->write($addonId, Reading::carried($figure, $old->day(), $old->readAt()), true);
         }
     }

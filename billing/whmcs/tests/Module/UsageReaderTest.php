@@ -17,6 +17,7 @@ use WHMCS\Module\Server\Relical\Billing\Reading;
 use WHMCS\Module\Server\Relical\Billing\ReadingStore;
 use WHMCS\Module\Server\Relical\Billing\UsageReader;
 use WHMCS\Module\Server\Relical\Billing\UsageRun;
+use WHMCS\Module\Server\Relical\Support\DifferenceRecorder;
 use WHMCS\Module\Server\Relical\Support\Factory;
 use WHMCS\Module\Server\Relical\Support\ServerResolver;
 use WHMCS\Module\Server\Relical\Support\Settings;
@@ -70,14 +71,14 @@ final class UsageReaderTest extends ModuleTestCase
         $this->now = new \DateTimeImmutable($local, $this->zone);
     }
 
-    private function reader(): UsageReader
+    private function reader(?DifferenceRecorder $differences = null): UsageReader
     {
         $whmcs = new CapsuleRepository($this->db);
 
         return new UsageReader(
             $whmcs,
             $this->store,
-            $this->differences,
+            $differences ?? $this->differences,
             new ServerResolver($whmcs, [], static fn (string $encrypted): string => FakeRelicalPlesk::ADMIN_KEY),
             $this->zone,
             fn (): \DateTimeImmutable => $this->now,
@@ -434,6 +435,114 @@ final class UsageReaderTest extends ModuleTestCase
         self::assertNull($binding->archiveId);
     }
 
+    public function testABlockedEntryOnTheClientsOwnDestinationCarriesTheLastFigure(): void
+    {
+        [$host, , $addon] = $this->scripted(UsageEstate::GUID_TWIN);
+        $this->store->keep($addon, Reading::measured(40 * self::GB, Blocks::OWNER_PROVIDER, $this->now->modify('-1 day'), $this->now->modify('-1 day'), $this->zone));
+        $this->estate->answer($host, UsageEstate::withArchive(UsageEstate::GUID_TWIN, ['destination_owner' => 'client']));
+
+        $run = $this->reader()->readAll();
+
+        self::assertSame([], $run->measured);
+        self::assertSame([
+            '2026-11-05' => [40 * self::GB, 'read', 'provider'],
+            '2026-11-06' => [40 * self::GB, 'carried', 'provider'],
+        ], $this->rows($addon), 'no zero is written for a blocked archive');
+    }
+
+    public function testABlockedEntryWithAMeasuredSizeCarriesTheLastFigure(): void
+    {
+        [$host, , $addon] = $this->scripted(UsageEstate::GUID_TWIN);
+        $this->store->keep($addon, Reading::measured(40 * self::GB, Blocks::OWNER_PROVIDER, $this->now->modify('-1 day'), $this->now->modify('-1 day'), $this->zone));
+        $this->estate->answer($host, UsageEstate::withArchive(UsageEstate::GUID_TWIN, [
+            'stored_bytes' => 7 * self::GB, 'bytes_at_provider' => 7 * self::GB, 'stored_bytes_measured_at' => '2026-11-06T02:00:00Z',
+        ]));
+
+        $run = $this->reader()->readAll();
+
+        self::assertSame([], $run->measured);
+        self::assertSame([40 * self::GB, 'carried', 'provider'], $this->rows($addon)['2026-11-06']);
+    }
+
+    public function testAFigureMeasuredBeforeTheAddonsAssumptionBillsFromTheAssumptionsDay(): void
+    {
+        // Created on the 6th; the archive was last measured on the 5th and
+        // stays frozen, so Plesk gives that figure every day.
+        [$host, , $addon] = $this->scripted();
+        $this->store->keep($addon, Reading::assumed(Blocks::OWNER_PROVIDER, new \DateTimeImmutable('2026-11-06 08:00', $this->zone), $this->zone));
+        $days = ['2026-11-06', '2026-11-07', '2026-11-08', '2026-11-09', '2026-11-10', '2026-11-11'];
+        foreach ($days as $day) {
+            $this->at($day . ' 09:00');
+            $this->estate->newProcess();
+            $this->estate->answer($host, UsageEstate::withArchive(UsageEstate::GUID_EXAMPLE, [
+                'stored_bytes' => 500 * self::GB, 'bytes_at_provider' => 500 * self::GB, 'stored_bytes_measured_at' => '2026-11-05T10:00:00Z',
+            ]));
+            $this->reader()->readAll();
+        }
+
+        $series = $this->store->series($addon);
+        self::assertSame([500 * self::GB, 'read', 'provider'], $this->rows($addon)['2026-11-05']);
+        foreach ($days as $day) {
+            self::assertSame([500 * self::GB, 'carried', 'provider'], $this->rows($addon)[$day], $day);
+            self::assertSame(5, $series->blocksOn($day, Blocks::bytesForGb(100), 1), $day);
+        }
+        $stale = array_values(array_filter($this->differences->recorded, static fn (array $d): bool => $d['kind'] === UsageReader::KIND_STALE));
+        self::assertNotSame([], $stale);
+        self::assertStringContainsString('last measured on 2026-11-05, 6 days ago', $stale[array_key_last($stale)]['detail']);
+    }
+
+    public function testASwitchToTheClientsOwnDestinationAfterAnOutageNeverZeroesTheCarriedDays(): void
+    {
+        [$host, , $addon] = $this->scripted();
+        $this->estate->answer($host, UsageEstate::withArchive(UsageEstate::GUID_EXAMPLE, [
+            'stored_bytes' => 300 * self::GB, 'bytes_at_provider' => 300 * self::GB, 'stored_bytes_measured_at' => '2026-11-06T02:00:00Z',
+        ]));
+        $this->reader()->readAll();
+        foreach (['2026-11-07', '2026-11-08', '2026-11-09', '2026-11-10'] as $day) {
+            $this->at($day . ' 09:00');
+            $this->estate->newProcess();
+            $this->estate->answer($host, UsageEstate::unreachable($host));
+            $this->reader()->readAll();
+        }
+
+        // Back on the 11th: the archive is now on the client's own
+        // destination, its size last measured on the 7th.
+        $this->at('2026-11-11 09:00');
+        $this->estate->newProcess();
+        $document = UsageEstate::withArchive(UsageEstate::GUID_EXAMPLE, [
+            'destination_owner' => 'client', 'bytes_at_provider' => 0, 'stored_bytes_measured_at' => '2026-11-07T02:00:00Z',
+        ]);
+        $document['generated'] = '2026-11-11T07:30:00Z';
+        $this->estate->answer($host, $document);
+        $this->reader()->readAll();
+
+        self::assertSame([
+            '2026-11-06' => [300 * self::GB, 'read', 'provider'],
+            '2026-11-07' => [300 * self::GB, 'carried', 'provider'],
+            '2026-11-08' => [300 * self::GB, 'carried', 'provider'],
+            '2026-11-09' => [300 * self::GB, 'carried', 'provider'],
+            '2026-11-10' => [300 * self::GB, 'carried', 'provider'],
+            '2026-11-11' => [0, 'read', 'client'],
+        ], $this->rows($addon));
+        $reading = $this->store->onDay($addon, '2026-11-11');
+        self::assertNotNull($reading);
+        self::assertEquals(new \DateTimeImmutable('2026-11-11T07:30:00Z'), $reading->measuredAt(), 'the document\'s time');
+    }
+
+    public function testTheClientsOwnDestinationInADocumentFromTheFutureCountsFromTheRead(): void
+    {
+        [$host, , $addon] = $this->scripted();
+        $document = UsageEstate::withArchive(UsageEstate::GUID_EXAMPLE, ['destination_owner' => 'client', 'bytes_at_provider' => 0]);
+        $document['generated'] = '2026-11-06T23:30:00Z';
+        $this->estate->answer($host, $document);
+
+        $this->reader()->readAll();
+
+        $reading = $this->store->onDay($addon, '2026-11-06');
+        self::assertNotNull($reading);
+        self::assertEquals($this->now, $reading->measuredAt());
+    }
+
     // ---- the billed size ----
 
     public function testBytesAtProviderDifferingFromStoredIsRecordedAndTheHigherBilled(): void
@@ -582,6 +691,57 @@ final class UsageReaderTest extends ModuleTestCase
         self::assertSame([], $this->estate->calls);
         self::assertSame([], $run->serversRead);
         self::assertSame([], $this->rows($addon));
+        self::assertSame([UsageReader::KIND_READ_SKIPPED], $this->kinds());
+        self::assertSame(UsageReader::GROUP_READINGS, $this->differences->recorded[0]['group']);
+        self::assertNull($this->differences->recorded[0]['addonId']);
+        self::assertStringContainsString('Only these clients "301,abc"', $this->differences->recorded[0]['detail']);
+        self::assertStringContainsString('No usage is read', $this->differences->recorded[0]['detail']);
+    }
+
+    public function testADifferencesTableThatCannotBeWrittenStopsNoReading(): void
+    {
+        $down = UsageEstate::freshHost();
+        $up = UsageEstate::freshHost();
+        $downServer = $this->estate->server($down);
+        $upServer = $this->estate->server($up);
+        $onDown = $this->estate->addon($downServer, UsageEstate::GUID_SHOP, 'shop.example.test');
+        $onUp = $this->estate->addon($upServer, UsageEstate::GUID_EXAMPLE);
+        $this->store->keep($onDown, Reading::measured(40 * self::GB, Blocks::OWNER_PROVIDER, $this->now->modify('-1 day'), $this->now->modify('-1 day'), $this->zone));
+        $this->useTransport($this->estate);
+        $this->estate->answer($down, UsageEstate::unreachable($down));
+        // A difference on the server that answers, too.
+        $this->estate->answer($up, UsageEstate::withArchive(UsageEstate::GUID_EXAMPLE, ['bytes_at_provider' => 100 * self::GB]));
+
+        $run = $this->reader(new RecordedDifferences(new \RuntimeException('no such table: mod_relical_differences')))->readAll();
+
+        self::assertSame([$downServer], array_keys($run->serversFailed));
+        self::assertSame([$upServer], $run->serversRead);
+        self::assertSame([], $run->faults);
+        self::assertSame([40 * self::GB, 'carried', 'provider'], $this->rows($onDown)['2026-11-06']);
+        self::assertSame(['2026-11-06' => [self::SAMPLE_STORED, 'read', 'provider']], $this->rows($onUp));
+        $unrecorded = array_values(array_filter($this->log, static fn (string $line): bool => str_contains($line, 'no such table')));
+        self::assertCount(2, $unrecorded, 'each difference that could not be recorded is logged');
+        self::assertStringContainsString(UsageReader::KIND_READ_FAILED, $unrecorded[0]);
+        self::assertStringContainsString(UsageReader::KIND_PROVIDER_BYTES, $unrecorded[1]);
+    }
+
+    public function testAFaultOnOneAddonIsLoggedWhenItCannotBeRecorded(): void
+    {
+        [$host, $server, $broken] = $this->scripted();
+        $fine = $this->estate->addon($server, UsageEstate::GUID_SHOP, 'shop.example.test');
+        $this->db->table('mod_relical_readings')->insert([
+            'addon_id' => $broken, 'day' => '2026-11-06', 'billed_bytes' => 1, 'destination_owner' => 'provider',
+            'measured_at' => '2026-11-06 01:00:00', 'read_at' => '2026-11-06 01:00:00', 'source' => 'guessed',
+        ]);
+        $this->estate->answer($host, UsageEstate::document());
+
+        $run = $this->reader(new RecordedDifferences(new \RuntimeException('no such table: mod_relical_differences')))->readAll();
+
+        self::assertSame([$broken], array_keys($run->faults));
+        self::assertSame([1_932_735_283, 'read', 'provider'], $this->rows($fine)['2026-11-05']);
+        $unrecorded = array_values(array_filter($this->log, static fn (string $line): bool => str_contains($line, UsageReader::KIND_NOT_RECORDED)));
+        self::assertCount(1, $unrecorded);
+        self::assertStringContainsString('#' . $broken, $unrecorded[0]);
     }
 
     public function testNoLiveBindingMeansNoCall(): void
