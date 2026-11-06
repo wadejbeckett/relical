@@ -29,6 +29,10 @@ final class Action
     public const REMOVE_DIR = 'remove_dir';
     /** Rename `from` to `path` (same directory, so atomic). */
     public const RENAME = 'rename';
+    /** Copy `from` to `path` with `mode` unless `path` is already there; an existing copy is kept. */
+    public const COPY_ONCE = 'copy_once';
+    /** Put `values` back into the extension's pm_Settings (a reinstall). */
+    public const RESTORE_SETTINGS = 'restore_settings';
 
     /**
      * @param array<string, mixed> $params
@@ -107,6 +111,21 @@ final class Action
     public static function rename(string $from, string $to): self
     {
         return new self(self::RENAME, sprintf('rename %s to %s', $from, $to), ['from' => $from, 'path' => $to]);
+    }
+
+    public static function copyOnce(string $from, string $to, int $mode): self
+    {
+        return new self(self::COPY_ONCE, sprintf('keep a copy of %s as %s (%04o)', $from, $to, $mode), ['from' => $from, 'path' => $to, 'mode' => $mode]);
+    }
+
+    /**
+     * @param array<string, string> $values setting => value
+     * @param string                $source where they come from, for the printed line
+     */
+    public static function restoreSettings(array $values, string $source): self
+    {
+        // The line names how many, never the values.
+        return new self(self::RESTORE_SETTINGS, sprintf('restore %d settings from %s (Plesk dropped them with the extension)', count($values), $source), ['values' => $values]);
     }
 
     /** The file or directory this step changes, or null for a note or a command. */

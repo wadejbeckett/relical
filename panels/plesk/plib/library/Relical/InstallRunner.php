@@ -22,10 +22,11 @@ final class InstallRunner
     private array $warnings = [];
 
     /**
-     * @param resource $out
-     * @param resource $err
+     * @param resource                       $out
+     * @param resource                       $err
+     * @param ?\Closure(string, string): void $setSetting writes one pm_Settings value (RESTORE_SETTINGS)
      */
-    public function __construct(private $out, private $err, private string $prefix = 'Relical: ')
+    public function __construct(private $out, private $err, private string $prefix = 'Relical: ', private ?\Closure $setSetting = null)
     {
     }
 
@@ -124,6 +125,26 @@ final class InstallRunner
                 }
                 if (!@rename($p['from'], $p['path'])) {
                     throw new RuntimeException(sprintf('could not rename %s to %s', $p['from'], $p['path']));
+                }
+                return;
+            case Action::COPY_ONCE:
+                if (is_link($p['from'])) {
+                    throw new RuntimeException(sprintf('%s is a symbolic link', $p['from']));
+                }
+                $content = is_file($p['from']) ? @file_get_contents($p['from']) : false;
+                if ($content === false) {
+                    throw new RuntimeException(sprintf('could not read %s', $p['from']));
+                }
+                if (!RootFile::writeNew($p['path'], $content, $p['mode'])) {
+                    fwrite($this->out, sprintf("%skept the existing %s\n", $this->prefix, $p['path']));
+                }
+                return;
+            case Action::RESTORE_SETTINGS:
+                if ($this->setSetting === null) {
+                    throw new RuntimeException('there is no settings store to restore into');
+                }
+                foreach ($p['values'] as $key => $value) {
+                    ($this->setSetting)((string) $key, (string) $value);
                 }
                 return;
             case Action::REMOVE_DIR:

@@ -36,7 +36,7 @@ final class Command
         'hostkey.php', 'probe.php', 'log-tail.php', 'running.php',
         'restore-run.php', 'restore-result.php', 'restore-running.php',
         'restore-read.php', 'cache-clear.php', 'run-all.php',
-        'subscription-settings.php',
+        'subscription-settings.php', 'archive-job.php', 'archive-read.php',
     ];
 
     /**
@@ -287,7 +287,9 @@ final class Command
      * restore, see customerRestore(); `--admin` when an administrator
      * started it; `--check` to ask only whether it would start), restore-result.php `<id>`,
      * restore-running.php `<subscription>`, subscription-settings.php one
-     * of SETTINGS_OPERATIONS (see settingsArgs()), every other script none.
+     * of SETTINGS_OPERATIONS (see settingsArgs()), archive-job.php a job
+     * (ArchiveJob::parseArgs), archive-read.php a read
+     * (ArchiveRead::parseArgs), every other script none.
      *
      * @param list<string> $args the arguments after the script name
      * @return list<string> the arguments, unchanged
@@ -338,6 +340,14 @@ final class Command
                 return $args;
             case 'subscription-settings.php':
                 self::settingsArgs($args);
+                return $args;
+            case 'archive-job.php':
+                // Identifiers only, by their ASCII patterns: the script takes
+                // no free text and never decodes RootArgs.
+                ArchiveJob::parseArgs($args);
+                return $args;
+            case 'archive-read.php':
+                ArchiveRead::parseArgs($args);
                 return $args;
             case 'cache-clear.php':
                 if (count($args) > 1) {
@@ -439,6 +449,33 @@ final class Command
     public static function background(array $argv): string
     {
         return implode(' ', array_map([self::class, 'shellQuote'], $argv)) . ' < /dev/null > /dev/null 2>&1 &';
+    }
+
+    /**
+     * The same, with the command's stderr written to $log instead of
+     * /dev/null (an archive job's start log, JobStartLog): what refuses
+     * the start before the job has written its record is kept there.
+     *
+     * @param list<string> $argv
+     */
+    public static function backgroundLogged(array $argv, string $log): string
+    {
+        if ($log === '' || $log[0] !== '/') {
+            throw new InvalidArgumentException('the start log must be an absolute path');
+        }
+
+        return implode(' ', array_map([self::class, 'shellQuote'], $argv)) . ' < /dev/null > /dev/null 2> ' . self::shellQuote($log) . ' &';
+    }
+
+    /**
+     * A root script started detached with its stderr in $log
+     * (archive-job.php and its start log).
+     *
+     * @param list<string> $args validated by scriptArgs()
+     */
+    public static function detachedScriptLogged(string $script, array $args, string $log): string
+    {
+        return self::backgroundLogged(self::rootArgv($script, $args), $log);
     }
 
     /**

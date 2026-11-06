@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Noiz\Relical\Tests;
 
 use InvalidArgumentException;
+use Noiz\Relical\Paths;
 use Noiz\Relical\RestoreRecord;
 use Noiz\Relical\RestoreStore;
 use PHPUnit\Framework\TestCase;
@@ -188,6 +189,67 @@ final class RestoreStoreTest extends TestCase
                 self::assertNotSame('', $e->getMessage());
             }
         }
+    }
+
+    public function testTheArchiveReadsAreCachedPerSubscriptionAndTheHeldListForTheServer(): void
+    {
+        $store = new RestoreStore($this->dir);
+        $store->ensure();
+        $now = 1793275200;
+
+        $store->cache('example.test', 'archive-status', '{"s":1}', $now, 'example.test');
+        $store->cache('example.test', 'archive-points', '{"p":4}', $now, "example.test\0" . '4');
+        $store->cache(Paths::SERVER_REPO, 'archive-list', '[]', $now);
+        self::assertSame('{"s":1}', $store->cached('example.test', 'archive-status', $now + 299, 'example.test'));
+        self::assertNull($store->cached('example.test', 'archive-status', $now + 300, 'example.test'));
+        self::assertNull($store->cached('example.test', 'archive-status', $now, 'shop.example.test'), 'per domain');
+        self::assertNull($store->cached('other.example.test', 'archive-status', $now, 'example.test'), 'per subscription');
+        self::assertSame('{"p":4}', $store->cached('example.test', 'archive-points', $now, "example.test\0" . '4'));
+        self::assertNull($store->cached('example.test', 'archive-points', $now, "example.test\0" . '5'), 'per mailbox');
+        self::assertSame('[]', $store->cached(Paths::SERVER_REPO, 'archive-list', $now));
+        self::assertSame($this->dir . '/cache-_server_archive-list.cache', $store->cachePath(Paths::SERVER_REPO, 'archive-list'));
+
+        foreach ([['example.test', 'archive-list', ''], [Paths::SERVER_REPO, 'archive-status', 'example.test'], [Paths::SERVER_REPO, 'snapshots', ''], ['example.test', 'archive-status', ''], ['example.test', 'archive-points', ''], [Paths::SERVER_REPO, 'archive-list', 'x']] as [$subscription, $kind, $key]) {
+            try {
+                $store->cachePath($subscription, $kind, $key);
+                self::fail(sprintf('%s of %s with key "%s" was accepted', $kind, $subscription, $key));
+            } catch (InvalidArgumentException $e) {
+                self::assertNotSame('', $e->getMessage());
+            }
+        }
+    }
+
+    public function testClearingASubscriptionClearsItsArchiveAnswersButNotTheHeldList(): void
+    {
+        $store = new RestoreStore($this->dir);
+        $store->ensure();
+        $store->cache('example.test', 'archive-status', '{}', 1, 'example.test');
+        $store->cache('example.test', 'snapshots', '[]', 1);
+        $store->cache('other.example.test', 'archive-status', '{}', 1, 'other.example.test');
+        $store->cache(Paths::SERVER_REPO, 'archive-list', '[]', 1);
+
+        self::assertSame(2, $store->clearCache('example.test'));
+        self::assertSame(1, $store->clearCache(Paths::SERVER_REPO));
+        self::assertSame(1, $store->clearCache());
+    }
+
+    public function testArchiveReadLocksAreTheirOwnFiles(): void
+    {
+        $store = new RestoreStore($this->dir);
+        $store->ensure();
+
+        self::assertSame($this->dir . '/aread-example.test.lock', $store->archiveReadLockPath('example.test'));
+        self::assertSame($this->dir . '/aread-_server.lock', $store->archiveReadLockPath(Paths::SERVER_REPO));
+        self::assertNotSame($store->readLockPath('example.test'), $store->archiveReadLockPath('example.test'));
+        $held = $store->archiveReadLock('example.test');
+        self::assertNotNull($held);
+        self::assertNull($store->archiveReadLock('example.test'));
+        self::assertNotNull($other = $store->readLock('example.test'), 'a restore read is not held up');
+        RestoreStore::unlock($other);
+        RestoreStore::unlock($held);
+
+        $this->expectException(InvalidArgumentException::class);
+        $store->archiveReadLockPath('../x');
     }
 
     public function testLsIsCachedPerRestorePointAndFolder(): void

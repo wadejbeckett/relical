@@ -12,9 +12,17 @@ use RuntimeException;
  * anything; InstallRunner carries the plan out.
  *
  * Install and upgrade plan the same steps, so an upgrade repairs whatever a
- * fresh install would create. Neither ever writes into /etc/relical/keys,
+ * fresh install would create. Neither ever writes a file into
+ * /etc/relical/keys (it only creates the empty keys/archive directory),
  * /etc/relical/ssh/known_hosts or over an existing SSH key, and uninstall
  * leaves /etc/relical and /var/lib/relical in place.
+ *
+ * The upgrade to 0.3.0 (plan 8.6) adds three things to every run: a
+ * configuration written by 0.2.x is copied once to config.json.pre-0.3.0
+ * before anything changes, so a rollback can put it back; the saved
+ * settings are mirrored to panel-settings.json, which outlives an
+ * uninstall; and when Plesk holds no settings but the mirror does (a
+ * reinstall), the settings are put back from it first.
  */
 final class Installer
 {
@@ -22,6 +30,16 @@ final class Installer
     public const BINARIES = ['relical' => Paths::RELICAL_BIN, 'restic' => Paths::RESTIC_BIN];
 
     public const SUMS_FILE = 'SHA256SUMS';
+
+    /**
+     * Every directory the installer creates, in order (a parent before its
+     * children): root-only, apart from LIB_DIR, which is created first.
+     */
+    public const DIRS = [
+        Paths::ETC_DIR, Paths::KEYS_DIR, Paths::SSH_DIR, Paths::STATE_DIR,
+        Paths::ARCHIVE_KEYS_DIR, Paths::SUBSCRIPTION_SETTINGS_DIR, Paths::DOMAIN_SETTINGS_DIR,
+        Paths::ARCHIVE_STATE_DIR, Paths::EXEMPT_DIR, Paths::LOCKS_DIR, Paths::PANEL_STATE_DIR,
+    ];
 
     /**
      * Names the installer may leave in /usr/local/lib/relical after an
@@ -45,25 +63,92 @@ final class Installer
     }
 
     /**
-     * @param bool                  $upgrade     Plesk passed `upgrade`
-     * @param array<string, string> $units       Units::renderAll()
-     * @param array<string, mixed>  $configInput Settings::configInput()
-     * @param string                $serverId    this server's host name
+     * The settings to install with: what Plesk holds, or, when it holds
+     * none and the mirror has some (the extension was removed and is being
+     * installed again), the mirror's, to be put back (`restore`).
+     *
+     * @param array<string, string> $stored PanelSettingsMirror::stored() of pm_Settings
+     * @return array{values: array<string, string>, restore: bool}
+     * @throws RuntimeException when the settings would have to come from a mirror that cannot be read
+     */
+    public function savedSettings(array $stored): array
+    {
+        if ($stored !== []) {
+            return ['values' => $stored, 'restore' => false];
+        }
+        $json = $this->probe->read(Paths::PANEL_SETTINGS);
+        if ($json === null && !$this->probe->exists(Paths::PANEL_SETTINGS)) {
+            return ['values' => [], 'restore' => false];
+        }
+        try {
+            if ($json === null) {
+                throw new RuntimeException('it cannot be read');
+            }
+            $values = PanelSettingsMirror::decode($json);
+        } catch (RuntimeException $e) {
+            throw new RuntimeException(sprintf(
+                'Plesk holds no settings for Relical and %s, which keeps them across a removal, cannot be used: %s. Nothing was changed. Correct or remove the file, then install again',
+                Paths::PANEL_SETTINGS,
+                $e->getMessage()
+            ), 0, $e);
+        }
+
+        return ['values' => $values, 'restore' => $values !== []];
+    }
+
+    /**
+     * @param bool                  $upgrade         Plesk passed `upgrade`
+     * @param array<string, string> $units           Units::renderAll()
+     * @param array<string, mixed>  $configInput     Settings::configInput() of $settings
+     * @param string                $serverId        this server's host name
+     * @param array<string, string> $settings        savedSettings()['values']: mirrored to panel-settings.json
+     * @param bool                  $restoreSettings savedSettings()['restore']: put $settings back into pm_Settings first
      * @return list<Action>
      * @throws RuntimeException when a bundled binary is missing or does not match SHA256SUMS
-     * @throws \InvalidArgumentException when the saved destination settings are not valid
+     * @throws \InvalidArgumentException when the saved destination settings or this server's host name are not valid
      */
-    public function install(bool $upgrade, array $units, array $configInput, string $serverId): array
+    public function install(bool $upgrade, array $units, array $configInput, string $serverId, array $settings = [], bool $restoreSettings = false): array
     {
         $binaries = $this->verifiedBinaries();
         $withDestination = trim((string) ($configInput['sftp_host'] ?? '')) !== '';
         if ($withDestination) {
             // A bad setting stops the install here, before anything changes,
-            // rather than after the new binaries are live.
-            ConfigWriter::render($configInput, $serverId);
+            // rather than after the new binaries are live. The rules are the
+            // new core's (ConfigWriter mirrors them through core-rules.json),
+            // so a host 0.2.x accepted and 0.3.0 refuses stops the upgrade
+            // with the old core and configuration still in place.
+            // The server name is the host's own name, not a setting, so it is
+            // checked first and its message does not point at the settings.
+            try {
+                ConfigWriter::host(strtolower($serverId), 'server name');
+            } catch (\InvalidArgumentException $e) {
+                throw new \InvalidArgumentException(sprintf(
+                    "this server's host name %s cannot be used as the server name: %s; nothing was changed. Give the server a host name of lower-case letters, digits, inner \"-\" and dots, then run the installer again",
+                    $serverId,
+                    $e->getMessage()
+                ), 0, $e);
+            }
+            try {
+                ConfigWriter::render($configInput, $serverId);
+            } catch (\InvalidArgumentException $e) {
+                throw new \InvalidArgumentException(sprintf(
+                    'the saved settings cannot be used: %s; nothing was changed. Correct it in Extensions > Relical Backup and save, or run the installer again once it is corrected',
+                    $e->getMessage()
+                ), 0, $e);
+            }
         }
 
         $plan = [Action::note($upgrade ? 'upgrading the installed files and timers' : 'installing')];
+
+        if ($restoreSettings) {
+            $plan[] = Action::restoreSettings($settings, Paths::PANEL_SETTINGS);
+        }
+        if ($this->configNeedsBackup()) {
+            // Before the new core is live and before the configuration is
+            // rewritten: the 0.2.x core refuses the 0.3.0 keys, so a
+            // rollback needs this copy (README, rollback).
+            $plan[] = Action::copyOnce(Paths::CONFIG, Paths::CONFIG_PRE_030, 0600);
+        }
 
         $plan[] = Action::ensureDir(Paths::LIB_DIR, 0755);
         // Both binaries are copied and checked under staging names first and
@@ -83,8 +168,15 @@ final class Installer
         }
         array_push($plan, ...$renames);
 
-        foreach ([Paths::ETC_DIR, Paths::KEYS_DIR, Paths::SSH_DIR, Paths::STATE_DIR] as $dir) {
+        foreach (self::DIRS as $dir) {
             $plan[] = Action::ensureDir($dir, 0700);
+        }
+
+        if ($settings !== [] && !$restoreSettings) {
+            $mirror = PanelSettingsMirror::encode($settings);
+            if ($this->probe->read(Paths::PANEL_SETTINGS) !== $mirror) {
+                $plan[] = Action::writeFile(Paths::PANEL_SETTINGS, $mirror, 0600);
+            }
         }
 
         if ($this->probe->exists(Paths::SSH_KEY)) {
@@ -108,6 +200,22 @@ final class Installer
         array_push($plan, ...$this->unitActions($units));
 
         return $plan;
+    }
+
+    /**
+     * Whether config.json is one 0.2.x wrote and has no copy yet. The 0.2.x
+     * renderer never wrote `archive`, and the 0.3.0 one always does, so a
+     * configuration with that key is never taken for the old one; anything
+     * else that is there (even a file that is not JSON) is kept, once.
+     */
+    private function configNeedsBackup(): bool
+    {
+        if (!$this->probe->exists(Paths::CONFIG) || $this->probe->exists(Paths::CONFIG_PRE_030)) {
+            return false;
+        }
+        $doc = json_decode((string) $this->probe->read(Paths::CONFIG), true);
+
+        return !(is_array($doc) && array_key_exists('archive', $doc));
     }
 
     /** Where a file is staged before it is renamed over $target (same directory). */
