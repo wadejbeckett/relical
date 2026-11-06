@@ -22,7 +22,7 @@ import (
 )
 
 // version is set by the Makefile (-X main.version).
-var version = "0.2.1-dev"
+var version = "0.2.2-dev"
 
 const usage = `usage: relical [-config PATH] COMMAND [flags]
 commands:

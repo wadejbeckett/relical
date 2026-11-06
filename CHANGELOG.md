@@ -2,6 +2,12 @@
 
 All notable changes to Relical. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.2.2 (unreleased)
+
+### Fixed
+
+- The panel's configuration backup (`panel-config`) gets 3 hours instead of 30 minutes. Plesk's configuration backup works through every subscription in turn, and on a server with several hundred subscriptions it ran for close to half an hour, so a slower night would have ended it at the limit and failed the unit. The limit is only there to end a command that hangs.
+
 ## 0.2.1 (unreleased)
 
 A fix for Plesk servers with subscriptions that have no web hosting, and for mail restores of folders whose names are not plain ASCII.
