@@ -163,6 +163,7 @@ func TestInvalidArchiveFailsOnlyTheArchivePart(t *testing.T) {
 		many[i] = dom(nil)[0]
 	}
 	frozenByPanel := dom(map[string]any{"state": "frozen", "frozen_by": []string{"panel"}})
+	null := json.RawMessage("null")
 	cases := map[string]struct {
 		archive map[string]any
 		over    map[string]any
@@ -206,6 +207,30 @@ func TestInvalidArchiveFailsOnlyTheArchivePart(t *testing.T) {
 		"owner id":                  {archiveObj(nil), map[string]any{"owner": map[string]any{"id": "0", "login": "cust1", "type": "customer"}}, `owner.id: "0" must be a panel id`},
 		"owner login":               {archiveObj(nil), map[string]any{"owner": map[string]any{"id": "5", "login": "-cust1", "type": "customer"}}, `owner.login: "-cust1"`},
 		"owner type":                {archiveObj(nil), map[string]any{"owner": map[string]any{"id": "5", "login": "cust1", "type": "client"}}, `owner.type: "client" must be admin, reseller or customer`},
+		// A null reads as the zero value, so it counts as missing: a null
+		// keep_flagged would otherwise let flagged mail be removed.
+		"mode null":            {archiveObj(map[string]any{"mode": null}), nil, "mode: is required"},
+		"age null":             {archiveObj(map[string]any{"age_days": null}), nil, "age_days: is required"},
+		"interval null":        {archiveObj(map[string]any{"interval_hours": null}), nil, "interval_hours: is required"},
+		"keep_flagged null":    {archiveObj(map[string]any{"keep_flagged": null}), nil, "keep_flagged: is required"},
+		"destination null":     {archiveObj(map[string]any{"destination": null}), nil, "destination: is required"},
+		"single_copy_ack null": {archiveObj(map[string]any{"single_copy_ack": null}), nil, "single_copy_ack: is required"},
+		"domains null":         {archiveObj(map[string]any{"domains": null}), nil, "domains: must list 1-1000 domains, got 0"},
+		// A value of the wrong type is an adapter's bug in one object: it
+		// fails that archive, never the backups of the whole server.
+		"keep_flagged a string":   {archiveObj(map[string]any{"keep_flagged": "true"}), nil, "keep_flagged: has the wrong type (a JSON string where bool is expected)"},
+		"age a string":            {archiveObj(map[string]any{"age_days": "730"}), nil, "age_days: has the wrong type (a JSON string where int is expected)"},
+		"age a fraction":          {archiveObj(map[string]any{"age_days": 730.5}), nil, "age_days: has the wrong type"},
+		"mode a number":           {archiveObj(map[string]any{"mode": 1}), nil, "mode: has the wrong type"},
+		"domains an object":       {archiveObj(map[string]any{"domains": map[string]any{}}), nil, "domains: has the wrong type (a JSON object where"},
+		"domain state a number":   {archiveObj(map[string]any{"domains": dom(map[string]any{"state": 5})}), nil, "domains[0].state: has the wrong type"},
+		"domain enabled_by a str": {archiveObj(map[string]any{"domains": dom(map[string]any{"enabled_by": "plan"})}), nil, "domains[0].enabled_by: has the wrong type"},
+		"domain not an object":    {archiveObj(map[string]any{"domains": []any{"example.test"}}), nil, "domains[0]: is not a JSON object"},
+		"archive not an object":   {map[string]any{}, map[string]any{"archive": "copy"}, "archive: is not a JSON object"},
+		"owner id a number":       {archiveObj(nil), map[string]any{"owner": map[string]any{"id": 5, "login": "cust1", "type": "customer"}}, "owner.id: has the wrong type (a JSON number where string is expected)"},
+		"owner not an object":     {archiveObj(nil), map[string]any{"owner": "cust1"}, "owner: is not a JSON object"},
+		"panel_status a number":   {archiveObj(nil), map[string]any{"panel_status": 1}, `panel_status: "1" must be active or suspended`},
+		"panel_status a list":     {archiveObj(nil), map[string]any{"panel_status": []string{"active"}}, `panel_status: "[\"active\"]" must be active or suspended`},
 	}
 	for name, c := range cases {
 		inv, err := loadOutput(t, output(list(archived(c.archive, c.over)), ""))
@@ -258,7 +283,10 @@ func TestUnknownKeyInsideArchiveFailsTheLoad(t *testing.T) {
 		"owner":           output(list(archived(archiveObj(nil), map[string]any{"owner": map[string]any{"id": "5", "login": "cust1", "type": "customer", "name": "x"}})), ""),
 		"subscription":    output(list(archived(archiveObj(nil), map[string]any{"archive_invalid": "x"})), ""),
 		"domains_off":     output("[]", `, "domains_off": [{"guid": "`+guidNohost+`", "off_by": [], "why": "x"}]`),
-		"archive type":    output(list(archived(archiveObj(map[string]any{"age_days": "730"}), nil)), ""),
+		// A value of the wrong type fails only its part (see the cases above
+		// and TestDomainsOff), but never hides an unknown key next to it.
+		"archive and a type":     output(list(archived(archiveObj(map[string]any{"age_days": "730", "keep_flaged": true}), nil)), ""),
+		"domains_off and a type": output("[]", `, "domains_off": [{"guid": "`+guidNohost+`", "off_by": "admin", "why": "x"}]`),
 	} {
 		if _, err := loadOutput(t, out); err == nil || !strings.Contains(err.Error(), "inventory_command output") {
 			t.Errorf("%s: %v", name, err)
@@ -324,9 +352,9 @@ func TestSkipEntriesWithIDAndGUIDs(t *testing.T) {
 	want := []Skip{
 		{Name: "broken.example.test", Reason: "Plesk could not report it", Invalid: true, ID: "33", GUIDs: GUIDList(guidBroken)},
 		{Name: "nomail.example.test", Reason: "archiving is on but the domain has no mail service", ID: "35", GUIDs: GUIDList(guidNohost)},
-		{Name: "odd.example.test", Reason: "x; " + skipGUIDsUnread, Invalid: true},
-		{Name: "upper.example.test", Reason: "y; " + skipGUIDsUnread, Invalid: true},
-		{Name: "badid.example.test", Reason: "z; " + skipIDUnread, Invalid: true},
+		{Name: "odd.example.test", Reason: "x; " + skipGUIDsUnread, Invalid: true, identity: identityPartial},
+		{Name: "upper.example.test", Reason: "y; " + skipGUIDsUnread, Invalid: true, identity: identityPartial},
+		{Name: "badid.example.test", Reason: "z; " + skipIDUnread, Invalid: true, identity: identityPartial},
 		{Name: "noid.example.test", Reason: "left out: the panel did not answer", Invalid: true, ID: "37"},
 		{Name: "note.example.test", Reason: "no web hosting"},
 	}
@@ -378,6 +406,41 @@ func TestSkipEntriesWithIDAndGUIDs(t *testing.T) {
 		if listed, _, known := inv.LiveDomain(guidExample); !listed || !known {
 			t.Errorf("%s: LiveDomain = listed %v known %v", entry, listed, known)
 		}
+	}
+	// An entry whose id or guids could not be read does not say which
+	// domains it is about, even when its name or id matches a listed
+	// subscription: an adapter's line for a dropped domain of that
+	// subscription carries its id, and the dropped domain is in no archive
+	// object. It blocks every hold, and LiveDomain knows no domain outside
+	// the archives (ruling 5).
+	for _, entry := range []string{
+		`{"name": "shop.example.test", "reason": "dropped", "id": "17", "guids": ["` + strings.ToUpper(guidShop) + `"]}`,
+		`{"name": "example.test", "reason": "dropped", "guids": "` + guidShop + `"}`,
+		`{"name": "example.test", "reason": "dropped", "id": 17, "guids": ["` + guidShop + `"]}`,
+	} {
+		inv = mustLoadOutput(t, output(listed, `, "skipped": [`+entry+`], "domains_off": []`))
+		if len(inv.HoldsBlocked()) != 1 {
+			t.Errorf("%s: HoldsBlocked = %+v", entry, inv.HoldsBlocked())
+		}
+		if listed, _, known := inv.LiveDomain(guidShop); listed || known {
+			t.Errorf("%s: LiveDomain(shop) = listed %v known %v", entry, listed, known)
+		}
+		if listed, _, known := inv.LiveDomain(guidExample); !listed || !known {
+			t.Errorf("%s: LiveDomain(example) = listed %v known %v", entry, listed, known)
+		}
+	}
+	// While a webspace could not be read at all, any domain outside the
+	// archives may be one of its own, so none is known not to be live; the
+	// archives that were read still answer.
+	inv = mustLoadOutput(t, output(listed, `, "skipped": [{"name": "unread.example.test", "reason": "the panel did not answer", "invalid": true, "id": "50"}], "domains_off": []`))
+	if len(inv.HoldsBlocked()) != 1 {
+		t.Errorf("HoldsBlocked = %+v", inv.HoldsBlocked())
+	}
+	if listed, _, known := inv.LiveDomain(guidNohost); listed || known {
+		t.Errorf("unread webspace: LiveDomain(nohost) = listed %v known %v", listed, known)
+	}
+	if listed, _, known := inv.LiveDomain(guidExample); !listed || !known {
+		t.Errorf("unread webspace: LiveDomain(example) = listed %v known %v", listed, known)
 	}
 	// An invalid entry with GUIDs blocks only its own domains.
 	inv = mustLoadOutput(t, `{"version": 2, "subscriptions": [], "skipped": [{"name": "b.example.test", "reason": "r", "invalid": true, "guids": ["`+guidBroken+`"]}]}`)
@@ -530,6 +593,35 @@ func TestDomainsOff(t *testing.T) {
 	}
 	if s, _ := inv.Find("example.test"); s.ArchiveInvalid != "" {
 		t.Errorf("%q", s.ArchiveInvalid)
+	}
+
+	// A value of the wrong type in domains_off fails only the list: it
+	// answers nothing, and the inventory, its archives and backups load.
+	for name, entries := range map[string]string{
+		"off_by a string": e(guidNohost, `"admin"`) + "," + e(guidMailonly, `["api"]`),
+		"guid a number":   `{"guid": 7, "off_by": []},` + e(guidMailonly, `["api"]`),
+		"not an object":   `"` + guidNohost + `",` + e(guidMailonly, `["api"]`),
+	} {
+		inv, err := loadOutput(t, off(entries))
+		if err != nil {
+			t.Errorf("%s: the whole inventory failed: %v", name, err)
+			continue
+		}
+		if !strings.HasPrefix(inv.DomainsOffInvalid, "domains_off cannot be used: domains_off[0]") {
+			t.Errorf("%s: DomainsOffInvalid = %q", name, inv.DomainsOffInvalid)
+		}
+		if _, _, known := inv.LiveDomain(guidMailonly); known {
+			t.Errorf("%s: a broken domains_off still answers", name)
+		}
+		if s, _ := inv.Find("example.test"); s.ArchiveInvalid != "" || len(inv.Invalid()) != 0 {
+			t.Errorf("%s: %q %+v", name, s.ArchiveInvalid, inv.Skipped)
+		}
+	}
+	inv, err := loadOutput(t, output(ex, `, "domains_off": {}`))
+	if err != nil || !strings.Contains(inv.DomainsOffInvalid, "domains_off: has the wrong type") {
+		t.Errorf("domains_off an object: %v %q", err, inv.DomainsOffInvalid)
+	} else if _, _, known := inv.LiveDomain(guidNohost); known {
+		t.Error("domains_off an object still answers")
 	}
 
 	// A domain a skip entry names is live with its state unknown, even when
