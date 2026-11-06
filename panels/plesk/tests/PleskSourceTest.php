@@ -13,6 +13,9 @@ use SimpleXMLElement;
 
 final class PleskSourceTest extends TestCase
 {
+    private const ITEM_MAIL = 'urn:ext:relical:plan-item-sdk:relical-mail';
+    private const ITEM_WEB = 'urn:ext:relical:plan-item-sdk:relical-web';
+
     public function testASubdomainWithoutMailServiceIsNotAProblem(): void
     {
         // What Plesk 18.0.81 answers for a subdomain (Docker Plesk test).
@@ -21,196 +24,32 @@ final class PleskSourceTest extends TestCase
         self::assertFalse(PleskSource::hasNoMailService(''));
     }
 
-    /** A pm_Domain stand-in whose getPlanItems() records that it was called. */
-    private static function domain(int $id, string $name, int &$planCalls): object
-    {
-        return new class ($id, $name, $planCalls) {
-            public function __construct(private int $id, private string $name, private int &$planCalls)
-            {
-            }
-
-            public function getId(): int { return $this->id; }
-            public function getName(): string { return $this->name; }
-            public function getHomePath(): string { return '/var/www/vhosts/' . $this->name; }
-            public function hasHosting(): bool { return false; }
-            public function getSysUserLogin(): string { return ''; }
-
-            /** @return list<string> */
-            public function getPlanItems(): array
-            {
-                $this->planCalls++;
-
-                return ['relical-mail'];
-            }
-        };
-    }
-
-    /** @return array{0: PleskSource, 1: callable(): int} */
-    private static function source(): array
-    {
-        $planCalls = 0;
-        $domains = [self::domain(1, 'a.example.test', $planCalls), self::domain(2, 'b.example.test', $planCalls)];
-        $source = new PleskSource(
-            static fn (): array => $domains,
-            static fn (string $request): SimpleXMLElement => new SimpleXMLElement('<packet/>')
-        );
-
-        return [$source, static function () use (&$planCalls): int { return $planCalls; }];
-    }
-
-    public function testScopeAllNeverReadsPlanItems(): void
-    {
-        [$source, $calls] = self::source();
-
-        $webspaces = $source->webspaces('all');
-
-        self::assertSame(0, $calls());
-        self::assertSame(['a.example.test', 'b.example.test'], array_column($webspaces, 'name'));
-        self::assertSame([[], []], array_column($webspaces, 'plan_items'));
-    }
-
-    public function testScopePlanItemsReadsThem(): void
-    {
-        [$source, $calls] = self::source();
-
-        $webspaces = $source->webspaces('plan-items');
-
-        self::assertSame(2, $calls());
-        self::assertSame([['relical-mail'], ['relical-mail']], array_column($webspaces, 'plan_items'));
-    }
-
-    public function testARequestLevelErrorFailsTheInventory(): void
-    {
-        $planCalls = 0;
-        $source = new PleskSource(
-            static fn (): array => [self::domain(1, 'a.example.test', $planCalls)],
-            static fn (string $request): SimpleXMLElement => new SimpleXMLElement('<packet><system><status>error</status><errtext>boom</errtext></system></packet>')
-        );
-
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Plesk API-RPC error: boom');
-        $source->webspaces('all');
-    }
-
-    /** What Plesk Obsidian throws (PleskFatalException) from a pm_Domain call that needs physical hosting. */
-    public const NO_HOSTING = 'Site without PhysicalHosting cannot be Webspace';
-
-    /**
-     * A pm_Domain stand-in that behaves as Plesk Obsidian does: on a
-     * webspace without physical hosting (hosting type "none" or
-     * forwarding) getHomePath() and getSysUserLogin() throw, while getId(),
-     * getName(), hasHosting() and getPlanItems() answer.
-     *
-     * @param list<string>              $planItems
-     * @param array<string, \Throwable> $throws    method name => what it throws instead of answering
-     */
-    private static function webspaceDomain(int $id, string $name, bool $hosting, array $planItems = [], array $throws = []): object
-    {
-        return new class ($id, $name, $hosting, $planItems, $throws) {
-            /**
-             * @param list<string>              $planItems
-             * @param array<string, \Throwable> $throws
-             */
-            public function __construct(private int $id, private string $name, private bool $hosting, private array $planItems, private array $throws)
-            {
-            }
-
-            private function answer(string $method, mixed $value): mixed
-            {
-                if (isset($this->throws[$method])) {
-                    throw $this->throws[$method];
-                }
-
-                return $value;
-            }
-
-            public function getId(): int { return $this->answer('getId', $this->id); }
-            public function getName(): string { return $this->answer('getName', $this->name); }
-            public function hasHosting(): bool { return $this->answer('hasHosting', $this->hosting); }
-
-            public function getHomePath(): string
-            {
-                if (!$this->hosting) {
-                    throw new Exception(PleskSourceTest::NO_HOSTING);
-                }
-
-                return $this->answer('getHomePath', '/var/www/vhosts/' . $this->name);
-            }
-
-            public function getSysUserLogin(): string
-            {
-                if (!$this->hosting) {
-                    throw new Exception(PleskSourceTest::NO_HOSTING);
-                }
-
-                return $this->answer('getSysUserLogin', 'exampleuser');
-            }
-
-            /** @return list<string> */
-            public function getPlanItems(): array { return $this->answer('getPlanItems', $this->planItems); }
-        };
-    }
-
-    /**
-     * API-RPC answers for a small server: webspace 1 example.test (web
-     * hosting, database example_wp), 2 mailonly.example.test (no hosting,
-     * with the addon domain other-mail.example.test, id 12), 3
-     * mailweb.example.test (no hosting, but an old database is still listed
-     * for it), 4 webonly.example.test (no hosting). Mail is on everywhere.
-     */
-    private static function rpc(string $request): SimpleXMLElement
-    {
-        if (str_starts_with($request, '<site><get>')) {
-            return new SimpleXMLElement('<packet><site><get>'
-                . '<result><status>ok</status><filter-id>2</filter-id><id>12</id><data><gen_info><ascii-name>other-mail.example.test</ascii-name><webspace-id>2</webspace-id></gen_info></data></result>'
-                . '</get></site></packet>');
-        }
-        if (str_starts_with($request, '<mail><get_prefs>')) {
-            $results = '';
-            foreach ([1, 2, 3, 4, 12] as $siteId) {
-                if (str_contains($request, '<site-id>' . $siteId . '</site-id>')) {
-                    $results .= '<result><status>ok</status><site-id>' . $siteId . '</site-id><prefs><mailservice>true</mailservice></prefs></result>';
-                }
-            }
-
-            return new SimpleXMLElement('<packet><mail><get_prefs>' . $results . '</get_prefs></mail></packet>');
-        }
-        if (str_starts_with($request, '<database><get-db>')) {
-            $results = '';
-            foreach ([1 => 'example_wp', 3 => 'mailweb_old'] as $webspaceId => $db) {
-                if (str_contains($request, '<webspace-id>' . $webspaceId . '</webspace-id>')) {
-                    $results .= '<result><status>ok</status><filter-id>' . $webspaceId . '</filter-id><webspace-id>' . $webspaceId . '</webspace-id><name>' . $db . '</name><type>mysql</type><db-server-id>1</db-server-id></result>';
-                }
-            }
-
-            return new SimpleXMLElement('<packet><database><get-db>' . $results . '</get-db></database></packet>');
-        }
-        if (str_starts_with($request, '<db_server><get-local>')) {
-            return new SimpleXMLElement('<packet><db_server><get-local><result><status>ok</status><id>1</id><type>mysql</type></result></get-local></db_server></packet>');
-        }
-
-        return new SimpleXMLElement('<packet/>');
-    }
-
-    /** @param list<object> $domains */
-    private static function server(array $domains): PleskSource
+    private static function source(PleskStandIn $plesk): PleskSource
     {
         return new PleskSource(
-            static fn (): array => $domains,
-            static fn (string $request): SimpleXMLElement => self::rpc($request),
-            static fn (string $login) => $login === 'exampleuser' ? ['uid' => 10001, 'gid' => 1004] : false
+            static fn (): array => $plesk->domains(),
+            static fn (string $request): SimpleXMLElement => $plesk->rpc($request),
+            static fn (string $login) => preg_match('/^u[0-9]+$/', $login) === 1 ? ['uid' => 10000 + (int) substr($login, 1), 'gid' => 1004] : false,
+            static fn (string $by, string $value): object => $plesk->client($by, $value)
         );
     }
 
-    /** @return list<object> */
-    private static function mixedServer(): array
+    /**
+     * The small server most tests use: webspace 1 example.test (web
+     * hosting, database example_wp, the subdomain shop.example.test with
+     * id 12), 2 mailonly.example.test (no hosting, the addon domain
+     * other-mail.example.test with id 13), 3 mailweb.example.test (no
+     * hosting, an old database still listed), 4 webonly.example.test (no
+     * hosting). Mail is on everywhere.
+     */
+    private static function mixed(): PleskStandIn
     {
-        return [
-            self::webspaceDomain(1, 'example.test', true, ['relical-mail', 'relical-web']),
-            self::webspaceDomain(2, 'mailonly.example.test', false, ['relical-mail']),
-            self::webspaceDomain(3, 'mailweb.example.test', false, ['relical-mail', 'relical-web']),
-            self::webspaceDomain(4, 'webonly.example.test', false, ['relical-web']),
-        ];
+        return (new PleskStandIn())
+            ->add(1, ['name' => 'example.test', 'hosting' => true, 'items' => [self::ITEM_MAIL, self::ITEM_WEB], 'databases' => ['example_wp'],
+                'children' => [[12, 'shop.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 0]]])
+            ->add(2, ['name' => 'mailonly.example.test', 'items' => [self::ITEM_MAIL], 'children' => [[13, 'other-mail.example.test', 'bfefd8bb-5c50-4c81-8639-3ee9e641948a', 0]]])
+            ->add(3, ['name' => 'mailweb.example.test', 'items' => [self::ITEM_MAIL, self::ITEM_WEB], 'databases' => ['mailweb_old']])
+            ->add(4, ['name' => 'webonly.example.test', 'items' => [self::ITEM_WEB]]);
     }
 
     /**
@@ -222,19 +61,332 @@ final class PleskSourceTest extends TestCase
         return array_column($inventory['subscriptions'], null, 'name');
     }
 
-    /** @return array<string, mixed> the hosted subscription as it must come out in every scope */
-    private static function hosted(): array
+    /** @return array<string, array{0: string}> */
+    public static function scopeProvider(): array
+    {
+        return ['scope all' => ['all'], 'scope plan-items' => ['plan-items']];
+    }
+
+    /**
+     * No pm_Domain::getPlanItems() in any scope: from the command line each
+     * call logs two error lines in panel.log (the pilot's finding P1). The
+     * plan items come from the bulk webspace read instead.
+     *
+     * @dataProvider scopeProvider
+     */
+    public function testNoPlanItemsAreReadPerWebspace(string $scope): void
+    {
+        $plesk = self::mixed();
+
+        $webspaces = self::source($plesk)->webspaces($scope);
+
+        self::assertSame(0, $plesk->planItemCalls);
+        self::assertSame(['example.test', 'mailonly.example.test', 'mailweb.example.test', 'webonly.example.test'], array_column($webspaces, 'name'));
+        self::assertSame(
+            $scope === 'all' ? [[], [], [], []] : [['relical-mail', 'relical-web'], ['relical-mail'], ['relical-mail', 'relical-web'], ['relical-web']],
+            array_column($webspaces, 'plan_items')
+        );
+        $planItems = array_values(array_filter($plesk->requests, static fn (string $r): bool => str_contains($r, '<plan-items/>')));
+        self::assertCount($scope === 'all' ? 0 : 1, $planItems, 'the plan-items dataset only when the scope needs it');
+    }
+
+    /**
+     * A few requests per 200 webspaces, whatever the number of webspaces:
+     * one webspace read, two site reads, the plan lists, one mail read
+     * (per 200 domains), one database read and the local server.
+     */
+    public function testTheReadsAreInBulk(): void
+    {
+        $plesk = new PleskStandIn();
+        for ($id = 1; $id <= 450; $id++) {
+            $plesk->add($id, ['items' => [self::ITEM_MAIL], 'owner' => ['id' => $id % 2 === 0 ? '5' : '6']]);
+        }
+
+        $webspaces = self::source($plesk)->webspaces('plan-items');
+
+        self::assertCount(450, $webspaces);
+        self::assertSame(0, $plesk->planItemCalls);
+        self::assertSame(3, $plesk->count('webspace'));
+        self::assertSame(6, $plesk->count('site'));
+        self::assertSame(1, $plesk->count('service-plan'));
+        self::assertSame(1, $plesk->count('service-plan-addon'));
+        self::assertSame(3, $plesk->count('mail'));
+        self::assertSame(3, $plesk->count('database'));
+        self::assertSame(1, $plesk->count('db_server'));
+        self::assertSame(['id:6', 'id:5'], $plesk->lookups, 'one account lookup per distinct owner');
+    }
+
+    public function testEachWebspaceCarriesWhatArchivingNeeds(): void
+    {
+        $plesk = self::mixed();
+
+        $webspaces = array_column(self::source($plesk)->webspaces('plan-items'), null, 'name');
+
+        $w = $webspaces['example.test'];
+        self::assertSame('00000001-0000-4000-8000-000000000001', $w['guid']);
+        self::assertSame(0, $w['status']);
+        self::assertSame(['id' => '5', 'login' => 'cust1', 'type' => 'customer'], $w['owner']);
+        self::assertSame('', $w['owner_error']);
+        self::assertSame([
+            ['id' => 1, 'name' => 'example.test', 'guid' => '00000001-0000-4000-8000-000000000001', 'status' => 0, 'main' => true, 'mail' => true],
+            ['id' => 12, 'name' => 'shop.example.test', 'guid' => 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 'status' => 0, 'main' => false, 'mail' => true],
+        ], $w['domains']);
+        self::assertSame(['example.test', 'shop.example.test'], $w['mail_domains']);
+        self::assertSame([], self::source(self::mixed())->notes());
+    }
+
+    /**
+     * A1: a customer's subscription names its owner by owner-id, the
+     * administrator's by owner-login; both give the owner's client id,
+     * and the type comes from the account.
+     */
+    public function testTheOwnerReadsTheSameThroughBothForms(): void
+    {
+        $byId = (new PleskStandIn())->add(1, ['owner' => ['id' => '5']]);
+        $byLogin = (new PleskStandIn())->add(1, ['owner' => ['login' => 'cust1']]);
+        $admin = (new PleskStandIn())->add(1, ['owner' => ['login' => 'admin']]);
+        $reseller = (new PleskStandIn())->add(1, ['owner' => ['id' => '9']]);
+
+        self::assertSame(['id' => '5', 'login' => 'cust1', 'type' => 'customer'], self::source($byId)->webspaces('all')[0]['owner']);
+        self::assertSame(['id' => '5', 'login' => 'cust1', 'type' => 'customer'], self::source($byLogin)->webspaces('all')[0]['owner']);
+        self::assertSame(['id' => '1', 'login' => 'admin', 'type' => 'admin'], self::source($admin)->webspaces('all')[0]['owner']);
+        self::assertSame(['id' => '9', 'login' => 'res1', 'type' => 'reseller'], self::source($reseller)->webspaces('all')[0]['owner']);
+        self::assertSame(['login:admin'], $admin->lookups);
+    }
+
+    /** F33, F34: a change of owner to the administrator and back keeps the GUIDs; the owner follows. */
+    public function testAChangeOfOwnerToTheAdministratorAndBack(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, ['children' => [[2, 'sub.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 0]]]);
+        $before = self::source($plesk)->webspaces('all')[0];
+        $plesk->webspaces[1]['owner'] = ['login' => 'admin'];
+        $admin = self::source($plesk)->webspaces('all')[0];
+        $plesk->webspaces[1]['owner'] = ['id' => '5'];
+        $back = self::source($plesk)->webspaces('all')[0];
+
+        self::assertSame('5', $before['owner']['id']);
+        self::assertSame('1', $admin['owner']['id']);
+        self::assertSame('admin', $admin['owner']['type']);
+        self::assertSame($before['owner'], $back['owner']);
+        self::assertSame(array_column($before['domains'], 'guid'), array_column($admin['domains'], 'guid'));
+    }
+
+    public function testAnOwnerPleskCannotReportIsGivenWithItsReason(): void
+    {
+        $none = (new PleskStandIn())->add(1, ['owner' => []]);
+        $unknown = (new PleskStandIn())->add(1, ['owner' => ['id' => '77']]);
+
+        $a = self::source($none)->webspaces('all')[0];
+        $b = self::source($unknown)->webspaces('all')[0];
+
+        self::assertNull($a['owner']);
+        self::assertSame('Plesk gave neither owner-id nor owner-login', $a['owner_error']);
+        self::assertNull($b['owner']);
+        self::assertSame('the account with id 77: no such account', $b['owner_error']);
+    }
+
+    /**
+     * A subscription that follows its plans carries its own items and its
+     * plans'; a customised one (locked, A2) only its own, though its plan
+     * still carries the item removed from it by hand (F11, F12).
+     */
+    public function testPlanItemsOfSynchronisedAndCustomisedSubscriptions(): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(1, ['items' => []])
+            ->add(2, ['items' => [], 'locked' => true])
+            ->add(3, ['items' => [], 'synchronized' => false])
+            ->add(4, ['items' => [self::ITEM_WEB, 'urn:ext:other:plan-item-sdk:relical-mail']]);
+        $plesk->addons[PleskStandIn::ADDON] = [self::ITEM_MAIL];
+        $plesk->webspaces[1]['plans'] = [PleskStandIn::PLAN, PleskStandIn::ADDON];
+        $plesk->webspaces[2]['plans'] = [PleskStandIn::PLAN, PleskStandIn::ADDON];
+        $plesk->webspaces[3]['plans'] = [PleskStandIn::PLAN, PleskStandIn::ADDON];
+
+        $items = array_column(self::source($plesk)->webspaces('plan-items'), 'plan_items', 'id');
+
+        self::assertSame(['relical-mail'], $items[1], 'the add-on plan carries the item');
+        self::assertSame([], $items[2], 'locked: its own items only');
+        self::assertSame([], $items[3], 'not synchronised: its own items only');
+        self::assertSame(['relical-web'], $items[4], "another extension's item of the same key is not Relical's");
+        $planReads = array_values(array_filter($plesk->requests, static fn (string $r): bool => str_starts_with($r, '<service-plan')));
+        self::assertSame([
+            '<service-plan><get><filter><guid>' . PleskStandIn::PLAN . '</guid><guid>' . PleskStandIn::ADDON . '</guid></filter></get></service-plan>',
+            '<service-plan-addon><get><filter><guid>' . PleskStandIn::PLAN . '</guid><guid>' . PleskStandIn::ADDON . '</guid></filter></get></service-plan-addon>',
+        ], $planReads);
+    }
+
+    /**
+     * The webspace answer Plesk gave for a customised subscription (I2b,
+     * F11): locked true, synchronized true. Asked without the plan-items
+     * dataset, as I2b asked; with scope plan-items such an answer leaves
+     * the webspace out, since its items are unknown.
+     */
+    public function testTheCustomisedAnswerOfTheImage(): void
+    {
+        $xml = (string) file_get_contents(__DIR__ . '/fixtures/contract/api/plesk-xml/webspace-get-customised-response.xml');
+        $plesk = (new PleskStandIn())->add(1, ['name' => 'example.test', 'owner' => ['id' => '2']]);
+        $plesk->accounts['id:2'] = ['id' => '2', 'login' => 'cust1', 'type' => 'customer'];
+        $rpc = static fn (string $request): SimpleXMLElement => str_starts_with($request, '<webspace><get>') ? new SimpleXMLElement($xml) : $plesk->rpc($request);
+        $source = static fn (): PleskSource => new PleskSource(static fn (): array => $plesk->domains(), $rpc, static fn () => false, static fn (string $by, string $v): object => $plesk->client($by, $v));
+
+        $all = $source()->webspaces('all')[0];
+        self::assertSame('9b034f3f-e725-481e-90c2-48960bd2916e', $all['guid']);
+        self::assertSame(['id' => '2', 'login' => 'cust1', 'type' => 'customer'], $all['owner']);
+        self::assertSame(0, $all['status']);
+
+        $s = $source();
+        try {
+            $s->webspaces('plan-items');
+            self::fail('the only webspace was left out, so the inventory fails');
+        } catch (RuntimeException $e) {
+            self::assertStringStartsWith('Plesk could not report any webspace (1 tried)', $e->getMessage());
+        }
+        self::assertSame([[
+            'name' => 'example.test',
+            'reason' => 'left out of the backup: Plesk could not report its plan items (the answer has no plan-items)',
+            'invalid' => true,
+            'id' => '1',
+            'guids' => ['9b034f3f-e725-481e-90c2-48960bd2916e'],
+        ]], $s->notes());
+    }
+
+    /** The answers of inventory-reads.sh: the plan-items dataset of a synchronised and of a locked subscription. */
+    public function testThePlanItemsAnswersOfTheImage(): void
+    {
+        $dir = __DIR__ . '/fixtures/contract/api/plesk-xml/';
+        $synced = new SimpleXMLElement((string) file_get_contents($dir . 'inventory-webspace-get-response.xml'));
+        $locked = new SimpleXMLElement((string) file_get_contents($dir . 'inventory-webspace-get-locked-response.xml'));
+
+        self::assertSame(['urn:ext:relicalfacts:plan-item-sdk:facts-item'], array_map('strval', $synced->xpath('//data/plan-items/item/name')));
+        self::assertSame('false', (string) $synced->xpath('//subscription/locked')[0]);
+        self::assertSame([], $locked->xpath('//data/plan-items/item'));
+        self::assertCount(1, $locked->xpath('//data/plan-items'), 'an empty plan-items element, not none');
+        self::assertSame('true', (string) $locked->xpath('//subscription/locked')[0]);
+        $parent = new SimpleXMLElement((string) file_get_contents($dir . 'inventory-site-get-parent-response.xml'));
+        $main = new SimpleXMLElement((string) file_get_contents($dir . 'inventory-site-get-main-response.xml'));
+        $webspaceId = (string) $synced->xpath('//result/id')[0];
+        self::assertNotContains($webspaceId, array_map('strval', $parent->xpath('//result/id')), 'a parent-id read does not list the main domain');
+        self::assertSame([$webspaceId], array_map('strval', $main->xpath('//result/id')));
+        self::assertSame((string) $synced->xpath('//gen_info/guid')[0], (string) $main->xpath('//gen_info/guid')[0]);
+    }
+
+    /**
+     * A3: the main domain's own site status is read with the domains; a
+     * webspace at 0 with its main domain at 16 or a subdomain at 2 shows
+     * both, and a main domain Plesk did not answer for has no status.
+     */
+    public function testSiteStatusesAreRead(): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(1, ['main_status' => 16, 'children' => [[2, 'sub.w1.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 2]]])
+            ->add(3, ['main_status' => null]);
+
+        $source = self::source($plesk);
+        $webspaces = array_column($source->webspaces('all'), null, 'id');
+
+        self::assertSame(0, $webspaces[1]['status']);
+        self::assertSame([16, 2], array_column($webspaces[1]['domains'], 'status'));
+        self::assertNull($webspaces[3]['domains'][0]['status']);
+        self::assertSame([['name' => 'w3.example.test', 'reason' => 'Plesk did not report the status of the domain; its email archiving is frozen until it does']], $source->notes());
+    }
+
+    /**
+     * Ruling 4: a chunk whose request fails is read again one id at a
+     * time; a webspace that still cannot be read is left out with a
+     * failure entry with its id and no GUIDs, and the others are kept.
+     */
+    public function testAFailedChunkIsReadAgainOneByOne(): void
+    {
+        $plesk = new PleskStandIn();
+        for ($id = 1; $id <= 5; $id++) {
+            $plesk->add($id, []);
+        }
+        $plesk->fail = static fn (string $r): ?string => str_starts_with($r, '<webspace><get>') && (substr_count($r, '<id>') > 1 || str_contains($r, '<id>3</id>')) ? 'internal error' : null;
+
+        $source = self::source($plesk);
+        $webspaces = $source->webspaces('all');
+
+        self::assertSame([1, 2, 4, 5], array_column($webspaces, 'id'));
+        self::assertSame([[
+            'name' => 'w3.example.test',
+            'reason' => 'left out of the backup: Plesk could not report it (Plesk API-RPC error: internal error)',
+            'invalid' => true,
+            'id' => '3',
+        ]], $source->notes());
+        self::assertSame(6, $plesk->count('webspace'), 'the chunk, then each of its five ids');
+    }
+
+    public function testAWebspaceWhoseDomainsCannotBeReadIsLeftOutWithoutGuids(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, [])->add(2, []);
+        $plesk->fail = static fn (string $r): ?string => str_contains($r, '<parent-id>2</parent-id>') ? 'busy' : null;
+
+        $source = self::source($plesk);
+
+        self::assertSame([1], array_column($source->webspaces('all'), 'id'));
+        self::assertSame([[
+            'name' => 'w2.example.test',
+            'reason' => 'left out of the backup: Plesk could not report its additional domains (Plesk API-RPC error: busy)',
+            'invalid' => true,
+            'id' => '2',
+        ]], $source->notes());
+    }
+
+    public function testAWebspaceDeletedDuringTheReadIsANote(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, [])->add(2, []);
+        $rpc = static function (string $request) use ($plesk): SimpleXMLElement {
+            if (str_starts_with($request, '<webspace><get>')) {
+                unset($plesk->webspaces[2]);
+            }
+
+            return $plesk->rpc($request);
+        };
+        $source = new PleskSource(static fn (): array => $plesk->domains(), $rpc, static fn () => false, static fn (string $by, string $v): object => $plesk->client($by, $v));
+
+        self::assertSame([1], array_column($source->webspaces('all'), 'id'));
+        self::assertSame([['name' => 'w2.example.test', 'reason' => 'left out of the backup: Plesk no longer lists the webspace (Webspace does not exist)']], $source->notes());
+    }
+
+    public function testMailStatusesPerDomain(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, ['children' => [
+            [2, 'a.w1.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 0],
+            [3, 'b.w1.example.test', 'bfefd8bb-5c50-4c81-8639-3ee9e641948a', 0],
+            [4, 'c.w1.example.test', 'c0f0e9cc-6d61-4d92-974a-4ff0f752a59b', 0],
+        ], 'mail' => [2 => false, 3 => 'error', 4 => 'none']]);
+
+        $source = self::source($plesk);
+        $w = $source->webspaces('all')[0];
+
+        self::assertSame([true, false, null, false], array_column($w['domains'], 'mail'));
+        self::assertSame(['w1.example.test'], $w['mail_domains']);
+        self::assertSame([['name' => 'b.w1.example.test', 'reason' => 'mail status: Plesk did not report it: Mail service is temporarily unavailable']], $source->notes());
+    }
+
+    public function testARequestLevelErrorOfTheMailReadFailsTheInventory(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, []);
+        $plesk->fail = static fn (string $r): ?string => str_starts_with($r, '<mail>') ? 'boom' : null;
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Plesk API-RPC error: boom');
+        self::source($plesk)->webspaces('all');
+    }
+
+    /** @return array<string, mixed> the hosted subscription as it must come out in every scope, before archiving */
+    private static function hosted(array $features): array
     {
         return [
             'id' => '1',
             'name' => 'example.test',
             'renamed_from' => '',
-            'sys_user' => 'exampleuser',
+            'sys_user' => 'u1',
             'uid' => 10001,
             'gid' => 1004,
             'home' => '/var/www/vhosts/example.test',
-            'features' => ['mail', 'files', 'db'],
-            'mail_domains' => ['example.test'],
+            'features' => $features,
+            'mail_domains' => ['example.test', 'shop.example.test'],
             'files' => ['/var/www/vhosts/example.test'],
             'file_excludes' => Inventory::DEFAULT_FILE_EXCLUDES,
             'databases' => [['type' => 'mysql', 'name' => 'example_wp']],
@@ -247,11 +399,12 @@ final class PleskSourceTest extends TestCase
      * A subscription without web hosting: backed up for mail and, when
      * Plesk still lists databases for it, for those.
      *
+     * @param list<string>                             $features
      * @param list<string>                             $mailDomains
      * @param list<array{type: string, name: string}> $databases
      * @return array<string, mixed>
      */
-    private static function mailOnly(string $id, string $name, array $mailDomains, array $databases = []): array
+    private static function noHosting(string $id, string $name, array $features, array $mailDomains, array $databases = []): array
     {
         return [
             'id' => $id,
@@ -261,7 +414,7 @@ final class PleskSourceTest extends TestCase
             'uid' => 0,
             'gid' => 0,
             'home' => '',
-            'features' => $databases === [] ? ['mail'] : ['mail', 'db'],
+            'features' => $features,
             'mail_domains' => $mailDomains,
             'files' => [],
             'file_excludes' => Inventory::DEFAULT_FILE_EXCLUDES,
@@ -281,7 +434,7 @@ final class PleskSourceTest extends TestCase
      */
     public function testAWebspaceWithoutHostingIsReadWithoutAHomeOrSystemUser(string $scope): void
     {
-        $source = self::server(self::mixedServer());
+        $source = self::source(self::mixed());
 
         $webspaces = array_column($source->webspaces($scope), null, 'name');
 
@@ -294,67 +447,51 @@ final class PleskSourceTest extends TestCase
         }
         self::assertSame(['mailonly.example.test', 'other-mail.example.test'], $webspaces['mailonly.example.test']['mail_domains']);
         self::assertSame('/var/www/vhosts/example.test', $webspaces['example.test']['home']);
-        self::assertSame('exampleuser', $webspaces['example.test']['sys_user']);
+        self::assertSame('u1', $webspaces['example.test']['sys_user']);
         self::assertSame(10001, $webspaces['example.test']['uid']);
         self::assertSame([], $source->notes());
     }
 
-    /** @return array<string, array{0: string}> */
-    public static function scopeProvider(): array
-    {
-        return ['scope all' => ['all'], 'scope plan-items' => ['plan-items']];
-    }
-
     public function testWithScopeAllAWebspaceWithoutHostingIsBackedUpForMailAndItsDatabases(): void
     {
-        $source = self::server(self::mixedServer());
-
-        $inventory = Inventory::build($source->webspaces('all'), 'all');
+        $inventory = Inventory::build(self::source(self::mixed())->webspaces('all'), 'all');
         $subscriptions = self::byName($inventory);
 
-        self::assertSame(self::hosted(), $subscriptions['example.test']);
-        self::assertSame(self::mailOnly('2', 'mailonly.example.test', ['mailonly.example.test', 'other-mail.example.test']), $subscriptions['mailonly.example.test']);
+        self::assertSame(self::hosted(['mail', 'files', 'db']), $subscriptions['example.test']);
+        self::assertSame(self::noHosting('2', 'mailonly.example.test', ['mail'], ['mailonly.example.test', 'other-mail.example.test']), $subscriptions['mailonly.example.test']);
         // The database Plesk still lists without hosting is backed up.
-        self::assertSame(self::mailOnly('3', 'mailweb.example.test', ['mailweb.example.test'], [['type' => 'mysql', 'name' => 'mailweb_old']]), $subscriptions['mailweb.example.test']);
-        self::assertSame(self::mailOnly('4', 'webonly.example.test', ['webonly.example.test']), $subscriptions['webonly.example.test']);
+        self::assertSame(self::noHosting('3', 'mailweb.example.test', ['mail', 'db'], ['mailweb.example.test'], [['type' => 'mysql', 'name' => 'mailweb_old']]), $subscriptions['mailweb.example.test']);
+        self::assertSame(self::noHosting('4', 'webonly.example.test', ['mail'], ['webonly.example.test']), $subscriptions['webonly.example.test']);
         self::assertSame([], $inventory['skipped']);
     }
 
+    /**
+     * With scope plan-items the mail item gives no backup feature since
+     * 0.3.0 (it switches archiving on); the web item gives website files
+     * and databases, without hosting the databases only.
+     */
     public function testWithScopePlanItemsAWebspaceWithoutHostingFollowsItsPlanItems(): void
     {
-        $source = self::server(self::mixedServer());
-
-        $inventory = Inventory::build($source->webspaces('plan-items'), 'plan-items');
+        $inventory = Inventory::build(self::source(self::mixed())->webspaces('plan-items'), 'plan-items');
         $subscriptions = self::byName($inventory);
 
-        self::assertSame(['example.test', 'mailonly.example.test', 'mailweb.example.test'], array_keys($subscriptions));
-        self::assertSame(self::hosted(), $subscriptions['example.test']);
-        // A mail item gives mail.
-        self::assertSame(self::mailOnly('2', 'mailonly.example.test', ['mailonly.example.test', 'other-mail.example.test']), $subscriptions['mailonly.example.test']);
-        // A web item on a subscription without hosting gives no files, but
-        // its databases.
-        self::assertSame(self::mailOnly('3', 'mailweb.example.test', ['mailweb.example.test'], [['type' => 'mysql', 'name' => 'mailweb_old']]), $subscriptions['mailweb.example.test']);
+        self::assertSame(['example.test', 'mailweb.example.test'], array_keys($subscriptions));
+        self::assertSame(self::hosted(['files', 'db']), $subscriptions['example.test']);
+        self::assertSame(self::noHosting('3', 'mailweb.example.test', ['db'], ['mailweb.example.test'], [['type' => 'mysql', 'name' => 'mailweb_old']]), $subscriptions['mailweb.example.test']);
         self::assertSame([
             ['name' => 'webonly.example.test', 'reason' => 'nothing to back up: the subscription has no system user (no web hosting)'],
         ], $inventory['skipped']);
     }
 
     /**
-     * @return array<string, array{0: string, 1: object, 2: array{name: string, reason: string, invalid: true}}>
+     * @return array<string, array{0: string, 1: string, 2: array<string, mixed>}>
      */
     public static function unreadableProvider(): array
     {
-        $boom = static fn (): RuntimeException => new RuntimeException('boom');
-
         return [
-            'hosting' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['hasHosting' => $boom()]),
-                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report whether it has web hosting (boom)', 'invalid' => true]],
-            'plan items' => ['plan-items', self::webspaceDomain(5, 'broken.example.test', false, [], ['getPlanItems' => $boom()]),
-                ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report its plan items (boom)', 'invalid' => true]],
-            'name' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getName' => $boom()]),
-                ['name' => '', 'reason' => 'the webspace with Plesk id 5 is left out of the backup: Plesk could not report its name (boom)', 'invalid' => true]],
-            'id' => ['all', self::webspaceDomain(5, 'broken.example.test', true, [], ['getId' => new \Error('no id')]),
-                ['name' => '', 'reason' => 'a webspace is left out of the backup: Plesk could not report its id (no id)', 'invalid' => true]],
+            'hosting' => ['all', 'hasHosting', ['name' => 'broken.example.test', 'reason' => 'left out of the backup: Plesk could not report whether it has web hosting (boom)', 'invalid' => true, 'id' => '5']],
+            'name' => ['all', 'getName', ['name' => '', 'reason' => 'the webspace with Plesk id 5 is left out of the backup: Plesk could not report its name (boom)', 'invalid' => true, 'id' => '5']],
+            'id' => ['plan-items', 'getId', ['name' => '', 'reason' => 'a webspace is left out of the backup: Plesk could not report its id (boom)', 'invalid' => true]],
         ];
     }
 
@@ -366,21 +503,20 @@ final class PleskSourceTest extends TestCase
      * it up; every other subscription is still backed up.
      *
      * @dataProvider unreadableProvider
-     * @param array{name: string, reason: string, invalid: true} $note
+     * @param array<string, mixed> $note
      */
-    public function testAWebspacePleskCannotReportIsLeftOutAndTheRestAreListed(string $scope, object $broken, array $note): void
+    public function testAWebspacePleskCannotReportIsLeftOutAndTheRestAreListed(string $scope, string $method, array $note): void
     {
-        $domains = self::mixedServer();
-        array_splice($domains, 1, 0, [$broken]);
-        $source = self::server($domains);
+        $plesk = self::mixed()->add(5, ['name' => 'broken.example.test', 'hosting' => true, 'throws' => [$method => 'boom']]);
+        $source = self::source($plesk);
 
         $webspaces = $source->webspaces($scope);
 
         self::assertSame(['example.test', 'mailonly.example.test', 'mailweb.example.test', 'webonly.example.test'], array_column($webspaces, 'name'));
         self::assertSame([$note], $source->notes());
-        $inventory = Inventory::build($webspaces, $scope);
-        self::assertSame(self::hosted(), self::byName($inventory)['example.test']);
-        self::assertSame(self::mailOnly('2', 'mailonly.example.test', ['mailonly.example.test', 'other-mail.example.test']), self::byName($inventory)['mailonly.example.test']);
+        foreach ($plesk->requests as $request) {
+            self::assertStringNotContainsString('>5<', $request, 'no API-RPC call names a webspace that was left out');
+        }
     }
 
     /** @return array<string, array{0: string, 1: string}> */
@@ -402,20 +538,17 @@ final class PleskSourceTest extends TestCase
      */
     public function testAHostedWebspaceWithoutItsSystemUserOrHomeKeepsMailAndDatabases(string $method, string $what): void
     {
-        $source = self::server([
-            self::webspaceDomain(1, 'example.test', true, ['relical-mail', 'relical-web'], [$method => new RuntimeException('boom')]),
-            self::webspaceDomain(2, 'mailonly.example.test', false, ['relical-mail']),
-        ]);
+        $plesk = (new PleskStandIn())
+            ->add(1, ['name' => 'example.test', 'hosting' => true, 'items' => [self::ITEM_WEB], 'databases' => ['example_wp'], 'throws' => [$method => 'boom']]);
+        $source = self::source($plesk);
 
-        foreach (['all', 'plan-items'] as $scope) {
+        foreach (['all' => ['mail', 'db'], 'plan-items' => ['db']] as $scope => $features) {
             $webspaces = $source->webspaces($scope);
-            self::assertSame(['example.test', 'mailonly.example.test'], array_column($webspaces, 'name'), $scope);
             self::assertSame(['', null, null, ''], [$webspaces[0]['sys_user'], $webspaces[0]['uid'], $webspaces[0]['gid'], $webspaces[0]['home']], $scope);
 
             $inventory = Inventory::build($webspaces, $scope);
             $subscription = self::byName($inventory)['example.test'];
-            self::assertSame(['mail', 'db'], $subscription['features'], $scope);
-            self::assertSame(['example.test'], $subscription['mail_domains'], $scope);
+            self::assertSame($features, $subscription['features'], $scope);
             self::assertSame([['type' => 'mysql', 'name' => 'example_wp']], $subscription['databases'], $scope);
             self::assertSame([], $subscription['files'], $scope);
             self::assertSame([
@@ -427,66 +560,24 @@ final class PleskSourceTest extends TestCase
         self::assertSame([], $source->notes());
     }
 
-    /**
-     * With scope plan-items, a hosted webspace whose plan does not cover
-     * website files (a mail-only plan, or no Relical item) is not failed
-     * for website files Plesk cannot report: they were never to be backed
-     * up, and a failure would fail every nightly run for nothing.
-     *
-     * @dataProvider webCallProvider
-     */
-    public function testWebsiteFilesNotInThePlanAreNoFailureWhenPleskCannotReportThem(string $method, string $what): void
-    {
-        $source = self::server([
-            self::webspaceDomain(1, 'example.test', true, ['relical-mail'], [$method => new RuntimeException('boom')]),
-            self::webspaceDomain(2, 'nothing.example.test', true, [], [$method => new RuntimeException('boom')]),
-            self::webspaceDomain(3, 'mailonly.example.test', false, ['relical-mail']),
-        ]);
-
-        $inventory = Inventory::build($source->webspaces('plan-items'), 'plan-items');
-
-        $subscriptions = self::byName($inventory);
-        self::assertSame(['example.test', 'mailonly.example.test'], array_keys($subscriptions));
-        self::assertSame(['mail'], $subscriptions['example.test']['features']);
-        self::assertSame([], $inventory['skipped'], $what);
-        self::assertSame([], $source->notes(), $what);
-    }
-
-    public function testNoApiRpcCallNamesAWebspaceThatWasLeftOut(): void
-    {
-        $requests = [];
-        $source = new PleskSource(
-            static fn (): array => [
-                self::webspaceDomain(1, 'example.test', true),
-                self::webspaceDomain(5, 'broken.example.test', true, [], ['hasHosting' => new RuntimeException('boom')]),
-            ],
-            static function (string $request) use (&$requests): SimpleXMLElement {
-                $requests[] = $request;
-
-                return self::rpc($request);
-            },
-            static fn (string $login) => ['uid' => 10001, 'gid' => 1004]
-        );
-
-        self::assertSame(['example.test'], array_column($source->webspaces('all'), 'name'));
-        self::assertNotSame([], $requests);
-        foreach ($requests as $request) {
-            self::assertStringNotContainsString('>5<', $request);
-        }
-    }
-
     public function testWhenNoWebspaceCanBeReportedTheInventoryFails(): void
     {
-        $source = new PleskSource(
-            static fn (): array => [self::webspaceDomain(5, 'broken.example.test', true, [], ['hasHosting' => new RuntimeException('boom')])],
-            static function (string $request): SimpleXMLElement {
-                throw new RuntimeException('no API-RPC call is needed');
-            }
-        );
+        $plesk = (new PleskStandIn())->add(5, ['name' => 'broken.example.test', 'hosting' => true, 'throws' => ['hasHosting' => 'boom']]);
+        $plesk->fail = static fn (string $r): ?string => 'no API-RPC call is needed';
 
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Plesk could not report any webspace (1 tried); the first: broken.example.test left out of the backup: Plesk could not report whether it has web hosting (boom)');
-        $source->webspaces('all');
+        self::source($plesk)->webspaces('all');
+    }
+
+    public function testWhenTheBulkReadFailsForEveryWebspaceTheInventoryFails(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, [])->add(2, []);
+        $plesk->fail = static fn (string $r): ?string => str_starts_with($r, '<webspace>') ? 'down' : null;
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Plesk could not report any webspace (2 tried); the first: w1.example.test left out of the backup: Plesk could not report it (Plesk API-RPC error: down)');
+        self::source($plesk)->webspaces('all');
     }
 
     public function testAServerWithoutWebspacesStillGivesAnEmptyInventory(): void
@@ -500,5 +591,19 @@ final class PleskSourceTest extends TestCase
 
         self::assertSame([], $source->webspaces('all'));
         self::assertSame([], $source->notes());
+    }
+
+    /** The pm_Domain stand-in of an older test: an exception from Plesk that is not a RuntimeException is caught too. */
+    public function testAnyThrowableFromPleskLeavesTheWebspaceOut(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, []);
+        $domains = $plesk->domains();
+        $broken = new class () {
+            public function getId(): int { throw new Exception('gone'); }
+        };
+        $source = new PleskSource(static fn (): array => [$broken, ...$domains], static fn (string $r): SimpleXMLElement => $plesk->rpc($r), static fn () => false, static fn (string $by, string $v): object => $plesk->client($by, $v));
+
+        self::assertSame([1], array_column($source->webspaces('all'), 'id'));
+        self::assertSame('a webspace is left out of the backup: Plesk could not report its id (gone)', $source->notes()[0]['reason']);
     }
 }

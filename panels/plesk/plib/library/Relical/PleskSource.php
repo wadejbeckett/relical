@@ -14,17 +14,33 @@ use Throwable;
  * calls themselves are exercised in the Docker Plesk test, and PHPUnit
  * drives this class with stand-ins that answer as Plesk does.
  *
- * Calls used:
+ * Calls used (none of them per webspace except the pm_Domain getters,
+ * which read the object Plesk already loaded):
  *  - pm_Domain::getAllDomains(true): the webspaces (subscriptions' main
  *    domains), with getId(), getName(), hasHosting(), getSysUserLogin()
- *    and getHomePath() (only with hosting: see webspace()) and, for scope
- *    "plan-items" only, getPlanItems() (which is slow on a large server
- *    and logs two notices per call in panel.log);
+ *    and getHomePath() (only with hosting: see webspace());
  *  - posix_getpwnam(): the system user's uid and gid;
+ *  - API-RPC <webspace><get><filter><id>…</id></filter><dataset><gen_info/>
+ *    <subscriptions/><plan-items/></dataset></get></webspace>: each
+ *    webspace's `gen_info/status` (0 active, anything else suspended or
+ *    disabled), `gen_info/guid`, `gen_info/owner-id` (a customer's or a
+ *    reseller's subscription) or `gen_info/owner-login` (the
+ *    administrator's, F04, F33), `subscriptions/subscription/locked`,
+ *    `synchronized` and `plan/plan-guid`, and the subscription's own
+ *    `plan-items` (scope plan-items only; see PlanIndex);
+ *  - API-RPC <service-plan><get> and <service-plan-addon><get> with a
+ *    <guid> filter per plan: each plan's `plan-items` (scope plan-items
+ *    only);
+ *  - pm_Client::getByClientId() or pm_Client::getByLogin(), once per
+ *    distinct owner: its id, login and type (amendment A1);
  *  - API-RPC <site><get><filter><parent-id>…</parent-id></filter>
  *    <dataset><gen_info/></dataset></get></site>: the addon domains and
  *    subdomains of each webspace, by `gen_info/ascii-name` (the punycode
- *    form; `gen_info/name` is the display name, Unicode for an IDN);
+ *    form; `gen_info/name` is the display name, Unicode for an IDN), with
+ *    `gen_info/guid` and `gen_info/status`. It does not list the main
+ *    domain itself, so the same read <filter><id>…</id></filter> of the
+ *    main domains gives their own site status: Plesk can suspend the main
+ *    domain alone, and the webspace status then stays 0 (F17, A3);
  *  - API-RPC <mail><get_prefs><filter><site-id>…</site-id></filter></get_prefs></mail>:
  *    `prefs/mailservice` says whether mail is on for each domain;
  *  - API-RPC <database><get-db><filter><webspace-id>…</webspace-id></filter></get-db></database>:
@@ -35,14 +51,24 @@ use Throwable;
  * pm_Domain::getName() is the punycode name (getDisplayName() is Unicode).
  * Requests list up to CHUNK ids at a time so a large server needs a handful
  * of calls rather than one per webspace (the core allows the inventory
- * command 60 seconds).
+ * command 60 seconds). No pm_Domain::getPlanItems() or
+ * pm_Plan::getPlanItems(): from the command line each call makes Plesk run
+ * every extension's plan-items hook, which costs about a second and logs
+ * two error lines in panel.log (the production pilot's finding P1;
+ * tests/docker/inventory-reads.sh measures every read above at none).
+ *
+ * A webspace, site or plan chunk whose request fails is read again one id
+ * at a time, so one webspace Plesk cannot report is left out with a
+ * failure entry and the others are kept. An entry for a webspace whose
+ * domains are not all known carries its id and no `guids`, so the core
+ * concludes no hold from that inventory (contract 4.2).
  */
 final class PleskSource
 {
     private const CHUNK = 200;
     private const NOT_FOUND = '1013';
 
-    /** @var list<array{name: string, reason: string, invalid?: true}> */
+    /** @var list<array<string, mixed>> */
     private array $notes = [];
 
     /** @var callable(): iterable<object> */
@@ -54,16 +80,23 @@ final class PleskSource
     /** @var callable(string): mixed */
     private $users;
 
+    /** @var callable(string, string): object */
+    private $clients;
+
     /**
-     * @param ?callable(): iterable<object> $domains the webspaces (pm_Domain::getAllDomains(true); replaceable in tests)
-     * @param ?callable(string): mixed      $rpc     one API-RPC request (pm_ApiRpc; replaceable in tests)
-     * @param ?callable(string): mixed      $users   a system user's passwd entry (posix_getpwnam; replaceable in tests)
+     * @param ?callable(): iterable<object>  $domains the webspaces (pm_Domain::getAllDomains(true); replaceable in tests)
+     * @param ?callable(string): mixed       $rpc     one API-RPC request (pm_ApiRpc; replaceable in tests)
+     * @param ?callable(string): mixed       $users   a system user's passwd entry (posix_getpwnam; replaceable in tests)
+     * @param ?callable(string, string): object $clients a panel account by `id` or by `login` (pm_Client; replaceable in tests)
      */
-    public function __construct(?callable $domains = null, ?callable $rpc = null, ?callable $users = null)
+    public function __construct(?callable $domains = null, ?callable $rpc = null, ?callable $users = null, ?callable $clients = null)
     {
         $this->domains = $domains ?? static fn (): iterable => \pm_Domain::getAllDomains(true);
         $this->rpc = $rpc ?? static fn (string $request) => \pm_ApiRpc::getService()->call($request);
         $this->users = $users ?? static fn (string $login) => posix_getpwnam($login);
+        $this->clients = $clients ?? static fn (string $by, string $value): object => $by === 'id'
+            ? \pm_Client::getByClientId((int) $value)
+            : \pm_Client::getByLogin($value);
     }
 
     /**
@@ -76,44 +109,159 @@ final class PleskSource
         $webspaces = [];
         $unreadable = [];
         foreach (($this->domains)() as $domain) {
-            $webspace = $this->webspace($domain, $planItems);
+            $webspace = $this->webspace($domain);
             if ($webspace === null) {
                 $unreadable[] = end($this->notes);
                 continue;
             }
             $webspaces[$webspace['id']] = $webspace;
         }
-        if ($webspaces === [] && $unreadable !== []) {
-            // Not one webspace could be read: that is Plesk failing, not one
-            // odd subscription, and an empty list would back up nothing.
-            $first = $unreadable[0];
-            throw new RuntimeException(sprintf('Plesk could not report any webspace (%d tried); the first: %s', count($unreadable), trim($first['name'] . ' ' . $first['reason'])));
-        }
+        $this->noneRead($webspaces, $unreadable);
         if ($webspaces === []) {
             return [];
         }
 
-        // Every domain of every webspace, keyed by domain id.
+        // gen_info, owner, plans and the subscription's own items.
+        $leftOut = [];
+        [$results, $failed] = $this->bulk(array_keys($webspaces), static fn (array $ids): string => '<webspace><get><filter>'
+            . implode('', array_map(static fn ($id): string => '<id>' . (int) $id . '</id>', $ids))
+            . '</filter><dataset><gen_info/><subscriptions/>' . ($planItems ? '<plan-items/>' : '') . '</dataset></get></webspace>', '//webspace/get/result');
+        $info = [];
+        foreach ($results as $result) {
+            $id = (int) ($result->id ?? 0) ?: (int) $result->{'filter-id'};
+            if (!isset($webspaces[$id])) {
+                continue;
+            }
+            if ((string) $result->status !== 'ok') {
+                if ((string) $result->errcode === self::NOT_FOUND) {
+                    // Deleted since getAllDomains(): it is gone, not unread.
+                    $this->notes[] = $unreadable[] = Inventory::skip($webspaces[$id]['name'], sprintf('left out of the backup: Plesk no longer lists the webspace (%s)', trim((string) $result->errtext)));
+                    $leftOut[$id] = true;
+                    continue;
+                }
+                $failed[$id] = trim((string) $result->errtext);
+                continue;
+            }
+            $info[$id] = self::webspaceInfo($result->data, $planItems);
+        }
+        foreach (array_keys($webspaces) as $id) {
+            if (!isset($info[$id]) && !isset($leftOut[$id])) {
+                $unreadable[] = $this->leaveOut($webspaces[$id], 'it', $failed[$id] ?? 'it is missing from the answer', []);
+                $leftOut[$id] = true;
+            }
+        }
+        $webspaces = array_diff_key($webspaces, $leftOut);
+        $this->noneRead($webspaces, $unreadable);
+        if ($webspaces === []) {
+            return [];
+        }
+
+        [$plans, $plansUnread] = $planItems ? $this->plans($info) : [null, []];
+        $owners = $this->owners($info);
+
+        // Every domain of every webspace: the main domain from the webspace
+        // read, the others from the site reads.
+        $children = [];
+        [$results, $failed] = $this->bulk(array_keys($webspaces), static fn (array $ids): string => '<site><get><filter>'
+            . implode('', array_map(static fn ($id): string => '<parent-id>' . (int) $id . '</parent-id>', $ids))
+            . '</filter><dataset><gen_info/></dataset></get></site>', '//site/get/result');
+        foreach ($results as $result) {
+            $gen = $result->data->gen_info;
+            if ((string) $result->status !== 'ok') {
+                if ((string) $result->errcode !== self::NOT_FOUND) {
+                    $failed[(int) $result->{'filter-id'}] = trim((string) $result->errtext);
+                }
+                continue;
+            }
+            $siteId = (int) $result->id;
+            $name = (string) $gen->{'ascii-name'};
+            $webspaceId = (int) $gen->{'webspace-id'};
+            // A site without a name is kept: it is live, and if its
+            // archiving is on it gets its skipped line instead of vanishing.
+            if ($siteId > 0 && isset($webspaces[$webspaceId]) && $siteId !== $webspaceId) {
+                $children[$webspaceId][$siteId] = [
+                    'id' => $siteId,
+                    'name' => $name,
+                    'guid' => (string) $gen->guid,
+                    'status' => self::status($gen->status),
+                    'main' => false,
+                    'mail' => false,
+                ];
+            }
+        }
+        $mainStatus = [];
+        [$results, $mainFailed] = $this->bulk(array_keys($webspaces), static fn (array $ids): string => '<site><get><filter>'
+            . implode('', array_map(static fn ($id): string => '<id>' . (int) $id . '</id>', $ids))
+            . '</filter><dataset><gen_info/></dataset></get></site>', '//site/get/result');
+        foreach ($results as $result) {
+            if ((string) $result->status === 'ok') {
+                $mainStatus[(int) $result->id] = self::status($result->data->gen_info->status);
+            }
+        }
+
+        foreach ($webspaces as $id => $webspace) {
+            $i = $info[$id];
+            $main = ['id' => $id, 'name' => $webspace['name'], 'guid' => $i['guid'], 'status' => $mainStatus[$id] ?? null, 'main' => true, 'mail' => false];
+            if (isset($failed[$id])) {
+                // Its domains are not all known: the entry names no GUID.
+                $unreadable[] = $this->leaveOut($webspace, 'its additional domains', $failed[$id], []);
+                unset($webspaces[$id]);
+                continue;
+            }
+            $domains = [$id => $main] + ($children[$id] ?? []);
+            $guids = array_values(array_filter(array_column($domains, 'guid'), [CoreRules::class, 'validGuid']));
+            $items = [];
+            if ($plans !== null) {
+                $missing = $i['own_items'] === null ? 'the answer has no plan-items' : null;
+                foreach ($i['customised'] ? [] : $i['plan_guids'] as $guid) {
+                    $missing ??= isset($plansUnread[$guid]) ? sprintf('the plan %s: %s', $guid, $plansUnread[$guid]) : null;
+                }
+                if ($missing !== null) {
+                    $unreadable[] = $this->leaveOut($webspace, 'its plan items', $missing, $guids);
+                    unset($webspaces[$id]);
+                    continue;
+                }
+                $items = $plans->itemsOf($i['plan_guids'], $i['own_items'], $i['customised']);
+            }
+            if (!isset($mainStatus[$id])) {
+                $this->notes[] = Inventory::skip($webspace['name'], sprintf('Plesk did not report the status of the domain%s; its email archiving is frozen until it does', isset($mainFailed[$id]) ? ' (' . $mainFailed[$id] . ')' : ''));
+            }
+            $owner = $owners[$i['owner_key']] ?? ['owner' => null, 'error' => 'Plesk gave neither owner-id nor owner-login'];
+            $webspaces[$id] = $webspace + [
+                'guid' => $i['guid'],
+                'status' => $i['status'],
+                'owner' => $owner['owner'],
+                'owner_error' => $owner['error'],
+                'domains' => $domains,
+            ];
+            $webspaces[$id]['plan_items'] = $items;
+        }
+        $this->noneRead($webspaces, $unreadable);
+        if ($webspaces === []) {
+            return [];
+        }
+
         $domainNames = [];
         $owner = [];
         foreach ($webspaces as $id => $webspace) {
-            $domainNames[$id] = $webspace['name'];
-            $owner[$id] = $id;
-        }
-        $webspaceNames = array_column($webspaces, 'name', 'id');
-        foreach ($this->sites($webspaceNames) as $siteId => [$name, $webspaceId]) {
-            if (isset($webspaces[$webspaceId]) && !isset($domainNames[$siteId])) {
-                $domainNames[$siteId] = $name;
-                $owner[$siteId] = $webspaceId;
+            foreach ($webspace['domains'] as $siteId => $domain) {
+                $domainNames[$siteId] = $domain['name'];
+                $owner[$siteId] = $id;
             }
         }
-
-        foreach ($this->mailOn($domainNames) as $siteId) {
+        foreach ($this->mailOn($domainNames) as $siteId => $on) {
             if (isset($owner[$siteId])) {
-                $webspaces[$owner[$siteId]]['mail_domains'][] = $domainNames[$siteId];
+                $webspaces[$owner[$siteId]]['domains'][$siteId]['mail'] = $on;
+                if ($on === true) {
+                    $webspaces[$owner[$siteId]]['mail_domains'][] = $domainNames[$siteId];
+                }
             }
         }
+        foreach ($webspaces as $id => $webspace) {
+            $webspaces[$id]['domains'] = array_values($webspace['domains']);
+        }
 
+        $webspaceNames = array_column($webspaces, 'name', 'id');
         $localServers = $this->localMysqlServers();
         foreach ($this->databases($webspaceNames) as [$webspaceId, $type, $name, $serverId]) {
             if (isset($webspaces[$webspaceId])) {
@@ -129,6 +277,179 @@ final class PleskSource
     }
 
     /**
+     * Not one webspace could be read: that is Plesk failing, not one odd
+     * subscription, and an empty list would back up nothing.
+     *
+     * @param array<int, array<string, mixed>> $webspaces the webspaces still kept
+     * @param list<array<string, mixed>>       $unreadable the entries of those left out
+     */
+    private function noneRead(array $webspaces, array $unreadable): void
+    {
+        if ($webspaces === [] && $unreadable !== []) {
+            $first = $unreadable[0];
+            throw new RuntimeException(sprintf('Plesk could not report any webspace (%d tried); the first: %s', count($unreadable), trim($first['name'] . ' ' . $first['reason'])));
+        }
+    }
+
+    /**
+     * Leaves one webspace out with a failure entry naming its id and the
+     * GUIDs given (none when its domains are not all known).
+     *
+     * @param array<string, mixed> $webspace
+     * @param list<string>         $guids
+     * @return array<string, mixed> the entry
+     */
+    private function leaveOut(array $webspace, string $what, string $why, array $guids): array
+    {
+        $entry = Inventory::failure($webspace['name'], sprintf('left out of the backup: Plesk could not report %s (%s)', $what, $why));
+        $entry['id'] = (string) $webspace['id'];
+        if ($guids !== []) {
+            $entry['guids'] = $guids;
+        }
+
+        return $this->notes[] = $entry;
+    }
+
+    /**
+     * One webspace's answer to the bulk read.
+     *
+     * @return array{status: ?int, guid: string, owner_key: string, plan_guids: list<string>, customised: bool, own_items: ?list<string>}
+     *         own_items null when the answer has no plan-items (only asked for in scope plan-items)
+     */
+    private static function webspaceInfo(SimpleXMLElement $data, bool $planItems): array
+    {
+        $gen = $data->gen_info;
+        $ownerId = trim((string) $gen->{'owner-id'});
+        $ownerLogin = trim((string) $gen->{'owner-login'});
+        $subscription = $data->subscriptions->subscription;
+        $planGuids = [];
+        foreach ($subscription->plan ?? [] as $plan) {
+            $guid = strtolower(trim((string) $plan->{'plan-guid'}));
+            if ($guid !== '') {
+                $planGuids[] = $guid;
+            }
+        }
+        $locked = strtolower(trim((string) $subscription->locked)) === 'true';
+        $synchronized = strtolower(trim((string) $subscription->synchronized)) !== 'false';
+
+        return [
+            'status' => self::status($gen->status),
+            'guid' => (string) $gen->guid,
+            'owner_key' => $ownerId !== '' ? 'id:' . $ownerId : ($ownerLogin !== '' ? 'login:' . $ownerLogin : ''),
+            'plan_guids' => $planGuids,
+            // A2: Plesk marks a subscription changed by hand as locked and
+            // leaves synchronized true; synchronized false is kept too.
+            'customised' => $locked || !$synchronized,
+            'own_items' => $planItems && isset($data->{'plan-items'}) ? PlanIndex::keys($data->{'plan-items'}) : null,
+        ];
+    }
+
+    /** A gen_info status as a number, null when Plesk gave none. */
+    private static function status(?SimpleXMLElement $status): ?int
+    {
+        $text = trim((string) $status);
+
+        return preg_match('/^[0-9]{1,9}$/D', $text) === 1 ? (int) $text : null;
+    }
+
+    /**
+     * The items of every plan the subscriptions that follow their plans
+     * name, from the two plan lists by GUID.
+     *
+     * @param array<int, array<string, mixed>> $info webspaceInfo() by webspace id
+     * @return array{0: PlanIndex, 1: array<string, string>} the index, and plan GUID => why a list could not be read for it
+     */
+    private function plans(array $info): array
+    {
+        $guids = [];
+        foreach ($info as $i) {
+            if (!$i['customised']) {
+                foreach ($i['plan_guids'] as $guid) {
+                    $guids[$guid] = true;
+                }
+            }
+        }
+        $index = new PlanIndex();
+        $unread = [];
+        foreach (['service-plan', 'service-plan-addon'] as $list) {
+            [$results, $failed] = $this->bulk(array_map('strval', array_keys($guids)), static fn (array $chunk): string => '<' . $list . '><get><filter>'
+                . implode('', array_map(static fn ($g): string => '<guid>' . htmlspecialchars((string) $g, ENT_XML1) . '</guid>', $chunk))
+                . '</filter></get></' . $list . '>', '//' . $list . '/get/result');
+            foreach ($results as $result) {
+                $index->add($result);
+            }
+            foreach ($failed as $guid => $why) {
+                $unread[(string) $guid] = $why;
+            }
+        }
+
+        return [$index, $unread];
+    }
+
+    /**
+     * The owner of each webspace, by its owner key: one pm_Client lookup
+     * per distinct owner. The type comes from the account itself, never
+     * from which field Plesk gave (A1); a lookup that fails gives the
+     * reason instead.
+     *
+     * @param array<int, array<string, mixed>> $info
+     * @return array<string, array{owner: ?array{id: string, login: string, type: string}, error: string}>
+     */
+    private function owners(array $info): array
+    {
+        $out = [];
+        foreach ($info as $i) {
+            $key = $i['owner_key'];
+            if ($key === '' || isset($out[$key])) {
+                continue;
+            }
+            [$by, $value] = explode(':', $key, 2);
+            try {
+                $client = ($this->clients)($by, $value);
+                $type = $client->isAdmin() ? 'admin' : ($client->isReseller() ? 'reseller' : ($client->isClient() ? 'customer' : ''));
+                if ($type === '') {
+                    throw new RuntimeException('the account is neither the administrator, a reseller nor a customer');
+                }
+                $out[$key] = ['owner' => ['id' => $by === 'id' ? $value : (string) $client->getId(), 'login' => (string) $client->getLogin(), 'type' => $type], 'error' => ''];
+            } catch (Throwable $e) {
+                $out[$key] = ['owner' => null, 'error' => sprintf('the account with %s %s: %s', $by === 'id' ? 'id' : 'login', $value, trim($e->getMessage()))];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * One API-RPC read for many ids, CHUNK at a time. A chunk whose request
+     * fails as a whole is read again one id at a time (ruling 4 of the
+     * base-0.2.1 delta), so one id Plesk cannot answer is left out alone.
+     *
+     * @param list<int|string>                  $ids
+     * @param callable(list<int|string>): string $request
+     * @return array{0: list<SimpleXMLElement>, 1: array<int|string, string>} the results, and id => why for each id that failed alone
+     */
+    private function bulk(array $ids, callable $request, string $path): array
+    {
+        $results = [];
+        $failed = [];
+        foreach (array_chunk($ids, self::CHUNK) as $chunk) {
+            try {
+                $results = array_merge($results, $this->call($request($chunk))->xpath($path) ?: []);
+            } catch (Throwable $e) {
+                foreach ($chunk as $id) {
+                    try {
+                        $results = array_merge($results, $this->call($request([$id]))->xpath($path) ?: []);
+                    } catch (Throwable $e) {
+                        $failed[$id] = trim($e->getMessage());
+                    }
+                }
+            }
+        }
+
+        return [$results, $failed];
+    }
+
+    /**
      * One webspace as Inventory::build() takes it, before its domains and
      * databases are added; null when Plesk could not report it.
      *
@@ -139,13 +460,13 @@ final class PleskSource
      * are only called when hasHosting() is true, and if they throw for a
      * hosted webspace only its website files are lost: the webspace is
      * kept with the reason in `web_error` (webspaceUser()).
-     * Anything else a call throws (its id, name, hosting or plan items)
+     * Anything else a call throws (its id, name or hosting)
      * leaves this one webspace out, reported in notes() as a failure, and
      * every other webspace is still listed.
      *
      * @return ?array<string, mixed>
      */
-    private function webspace(object $domain, bool $planItems): ?array
+    private function webspace(object $domain): ?array
     {
         $id = null;
         $name = null;
@@ -157,8 +478,6 @@ final class PleskSource
             $reading = 'whether it has web hosting';
             $hosting = (bool) $domain->hasHosting();
             [$sysUser, $home, $webError] = $hosting ? $this->webspaceUser($domain) : ['', '', ''];
-            $reading = 'its plan items';
-            $items = $planItems ? array_values(array_map('strval', (array) $domain->getPlanItems())) : [];
         } catch (Throwable $e) {
             $why = sprintf('left out of the backup: Plesk could not report %s (%s)', $reading, trim($e->getMessage()));
             if ($name === null || $name === '') {
@@ -166,7 +485,11 @@ final class PleskSource
             }
             // A failure, not a note: the subscription stops being backed
             // up, which must not go unnoticed (see Inventory::failure()).
-            $this->notes[] = Inventory::failure((string) $name, $why);
+            $entry = Inventory::failure((string) $name, $why);
+            if ($id !== null && $id > 0) {
+                $entry['id'] = (string) $id;
+            }
+            $this->notes[] = $entry;
 
             return null;
         }
@@ -191,7 +514,7 @@ final class PleskSource
             'web_error' => $webError,
             'mail_domains' => [],
             'databases' => [],
-            'plan_items' => $items,
+            'plan_items' => [],
         ];
     }
 
@@ -221,10 +544,12 @@ final class PleskSource
 
     /**
      * Problems that did not stop the inventory (a webspace Plesk could not
-     * report, which is a failure, or a domain whose mail status could not
-     * be read), in Inventory's `skipped` shape.
+     * report, which is a failure with its `id` and, when all its domains are
+     * known, their `guids`; or a domain whose mail status could not be
+     * read), in Inventory's `skipped` shape. Inventory::withNotes() adds
+     * them to the inventory.
      *
-     * @return list<array{name: string, reason: string, invalid?: true}>
+     * @return list<array<string, mixed>>
      */
     public function notes(): array
     {
@@ -232,38 +557,9 @@ final class PleskSource
     }
 
     /**
-     * @param array<int, string> $webspaceNames webspace id => name
-     * @return array<int, array{0: string, 1: int}> site id => [ascii name, webspace id]
-     */
-    private function sites(array $webspaceNames): array
-    {
-        $out = [];
-        foreach (array_chunk(array_keys($webspaceNames), self::CHUNK) as $chunk) {
-            $filter = '';
-            foreach ($chunk as $id) {
-                $filter .= '<parent-id>' . (int) $id . '</parent-id>';
-            }
-            $response = $this->call('<site><get><filter>' . $filter . '</filter><dataset><gen_info/></dataset></get></site>');
-            foreach ($response->xpath('//site/get/result') ?: [] as $result) {
-                if ((string) $result->status !== 'ok') {
-                    $this->noteError($result, $webspaceNames[(int) $result->{'filter-id'}] ?? '', 'additional domains');
-                    continue;
-                }
-                $siteId = (int) $result->id;
-                $name = (string) $result->data->gen_info->{'ascii-name'};
-                $webspaceId = (int) $result->data->gen_info->{'webspace-id'};
-                if ($siteId > 0 && $name !== '' && $webspaceId > 0) {
-                    $out[$siteId] = [$name, $webspaceId];
-                }
-            }
-        }
-
-        return $out;
-    }
-
-    /**
      * @param array<int, string> $domainNames domain id => name
-     * @return list<int> the ids of the domains whose mail service is on
+     * @return array<int, ?bool> domain id => whether its mail service is on;
+     *         null when Plesk did not say (the reason is in notes())
      */
     private function mailOn(array $domainNames): array
     {
@@ -278,14 +574,19 @@ final class PleskSource
                 $siteId = (int) $result->{'site-id'};
                 if ((string) $result->status !== 'ok') {
                     if (self::hasNoMailService((string) $result->errtext)) {
+                        // The answer names the domain in its text only.
+                        if (preg_match('/\bid = ([1-9][0-9]*)\b/', (string) $result->errtext, $m) === 1) {
+                            $on[(int) $m[1]] = false;
+                        }
                         continue;
+                    }
+                    if ($siteId > 0) {
+                        $on[$siteId] = null;
                     }
                     $this->noteError($result, $domainNames[$siteId] ?? '', 'mail status');
                     continue;
                 }
-                if (strtolower(trim((string) $result->prefs->mailservice)) === 'true') {
-                    $on[] = $siteId;
-                }
+                $on[$siteId] = strtolower(trim((string) $result->prefs->mailservice)) === 'true';
             }
         }
 

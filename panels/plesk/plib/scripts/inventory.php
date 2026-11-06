@@ -15,8 +15,14 @@ declare(strict_types=1);
  * PleskSource leaves it out and lists it in `skipped` with the reason and
  * "invalid": true, so the core fails the run for that subscription only
  * (a failed result and report row, exit 1) and backs up the others.
+ *
+ * It times itself (design 8.1 step 5): past Inventory::MAX_SECONDS it
+ * fails as a whole, so the core reports a clear error instead of killing
+ * it at its 60 s limit, and past Inventory::SLOW_SECONDS it says how long
+ * it took in a skipped line.
  */
 
+use Noiz\Relical\ArchiveSettings;
 use Noiz\Relical\Command;
 use Noiz\Relical\ConfigFiles;
 use Noiz\Relical\Coverage;
@@ -57,8 +63,10 @@ try {
 
 ScriptIO::requireRoot('inventory.php');
 
+$started = microtime(true);
 try {
-    $scope = Settings::fromPlesk()->scope();
+    $settings = Settings::fromPlesk();
+    $scope = $settings->scope();
     if (!Coverage::isValidScope($scope)) {
         throw new RuntimeException(sprintf('the scope setting "%s" is not valid', $scope));
     }
@@ -77,10 +85,9 @@ try {
     }
     [$webspaces, $nextKnown] = Inventory::trackRenames($known, $webspaces);
 
-    $inventory = Inventory::build($webspaces, $scope);
-
-    // Each subscription's own settings (design 4.6), resolved by the same
-    // class the screens and subscription-settings.php use.
+    // Each subscription's own settings and each domain's record (design
+    // 4.6), each directory read once, resolved by the same class the
+    // screens and subscription-settings.php use.
     $settingsFiles = ['files' => [], 'unreadable' => []];
     $settingsError = null;
     try {
@@ -88,8 +95,25 @@ try {
     } catch (Throwable $e) {
         $settingsError = $e->getMessage();
     }
-    $inventory = Inventory::withSettings($inventory, $settingsFiles['files'], $settingsFiles['unreadable'], $settingsError, EffectiveSettings::fromSettings(Settings::fromPlesk()));
-    $inventory['skipped'] = array_merge($inventory['skipped'], $source->notes());
+    $records = ['files' => [], 'unreadable' => []];
+    $recordsError = null;
+    try {
+        $records = SettingsFiles::domains(Paths::DOMAIN_SETTINGS_DIR);
+    } catch (Throwable $e) {
+        $recordsError = $e->getMessage();
+    }
+    $effective = EffectiveSettings::fromSettings($settings);
+    $inventory = Inventory::build($webspaces, $scope, [Paths::FILES_ROOT], new ArchiveSettings(
+        $effective,
+        $settingsFiles['files'],
+        $settingsFiles['unreadable'],
+        $settingsError,
+        $records['files'],
+        $records['unreadable'],
+        $recordsError
+    ));
+    $inventory = Inventory::withSettings($inventory, $settingsFiles['files'], $settingsFiles['unreadable'], $settingsError, $effective);
+    $inventory = Inventory::withNotes($inventory, $source->notes());
 
     // Plesk's MySQL admin password can change (a repair, --set-mysql-password);
     // the option file follows it here, every run, not only on a settings save.
@@ -106,6 +130,7 @@ try {
         $inventory['skipped'][] = Inventory::skip('', 'rename tracking: ' . $e->getMessage());
     }
 
+    $inventory = Inventory::timed($inventory, microtime(true) - $started);
     echo json_encode($inventory, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), "\n";
     exit(0);
 } catch (Throwable $e) {

@@ -11,8 +11,11 @@ use InvalidArgumentException;
  *
  * Scope `all` covers every subscription with every feature. Scope
  * `plan-items` covers a subscription only through the Relical plan items its
- * plan (or an add-on plan) carries: `relical-mail` gives mail,
- * `relical-web` gives website files and databases.
+ * plan (or an add-on plan) carries: `relical-web` gives website files and
+ * databases. `relical-mail` ("Email archiving and backup") gives no backup
+ * feature since 0.3.0: in scope `plan-items` it switches email archiving
+ * on for the subscription's main domain (design 4.6, row 6), and the
+ * archive is that mail's backup. Scope `all` never switches archiving on.
  */
 final class Coverage
 {
@@ -45,12 +48,29 @@ final class Coverage
 
         $items = array_map('strval', $planItems);
         $features = [];
-        if (in_array(self::ITEM_MAIL, $items, true)) {
-            $features[] = self::FEATURE_MAIL;
-        }
         if (in_array(self::ITEM_WEB, $items, true)) {
             $features[] = self::FEATURE_FILES;
             $features[] = self::FEATURE_DB;
+        }
+
+        return $features;
+    }
+
+    /**
+     * The units a customer may restore from the backups: the features, and
+     * in scope `plan-items` mail too when the plans carry `relical-mail`.
+     * Until 0.3.0 that item gave the mail backup, and the mail snapshots it
+     * made stay restorable until the retention forgets them; the archive
+     * that the item now switches on has its own restore.
+     *
+     * @param list<string> $planItems
+     * @return list<string> in backup order (mail, files, db)
+     */
+    public static function restoreFeatures(string $scope, array $planItems): array
+    {
+        $features = self::features($scope, $planItems);
+        if (self::archivesByPlan($scope, $planItems)) {
+            $features = array_values(array_intersect(self::ALL_FEATURES, array_merge([self::FEATURE_MAIL], $features)));
         }
 
         return $features;
@@ -62,6 +82,18 @@ final class Coverage
     public static function isCovered(string $scope, array $planItems): bool
     {
         return self::features($scope, $planItems) !== [];
+    }
+
+    /**
+     * Whether the plan items switch email archiving on for the main domain
+     * (the 4.6 table's row 6): only in scope `plan-items`, and only by
+     * `relical-mail`. Scope `all` never does.
+     *
+     * @param list<string> $planItems
+     */
+    public static function archivesByPlan(string $scope, array $planItems): bool
+    {
+        return $scope === self::SCOPE_PLAN_ITEMS && in_array(self::ITEM_MAIL, array_map('strval', $planItems), true);
     }
 
     public static function isValidScope(string $scope): bool
