@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Relical\Whmcs\Tests\Unit\Billing;
 
 use Illuminate\Database\Connection;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Relical\Whmcs\Tests\Support\SqliteCapsule;
 use Relical\Whmcs\Tests\Support\WhmcsTables;
@@ -33,11 +34,27 @@ final class TermsStoreTest extends TestCase
     }
 
     /**
+     * Saves $stored as the module's settings, as WHMCS's settings page
+     * does: every row of the module is replaced.
+     *
+     * @param array<string, string> $stored
+     */
+    private function save(array $stored): void
+    {
+        $this->db->table('tbladdonmodules')->where('module', Settings::MODULE)->delete();
+        foreach ($stored as $setting => $value) {
+            WhmcsTables::insert($this->db, 'tbladdonmodules', ['module' => Settings::MODULE, 'setting' => $setting, 'value' => $value]);
+        }
+    }
+
+    /**
      * @param array<string, string> $stored
      */
     private function settings(array $stored): Settings
     {
-        return Settings::fromStored($stored, $this->repo);
+        $this->save($stored);
+
+        return Settings::load($this->repo);
     }
 
     /**
@@ -45,7 +62,9 @@ final class TermsStoreTest extends TestCase
      */
     private function sync(array $stored, string $by = 'admin:1'): TermsRow
     {
-        return $this->store->sync($this->settings($stored), $by);
+        $this->save($stored);
+
+        return $this->store->sync($by);
     }
 
     public function testASaveWritesTermsWithAPricePerCurrency(): void
@@ -106,7 +125,7 @@ final class TermsStoreTest extends TestCase
     {
         WhmcsTables::insert($this->db, 'tblcurrencies', ['code' => 'USD', 'rate' => '0.00000', 'default' => 0]);
         $settings = $this->settings(['archive_block_price' => '10.00']);
-        $row = $this->store->sync($settings, 'cron');
+        $row = $this->store->sync('cron');
 
         self::assertFalse($row->hasCurrency('USD'));
         self::assertNull($row->blockCents('USD'));
@@ -216,7 +235,7 @@ final class TermsStoreTest extends TestCase
     public function testCurrenciesThatThePricesNameWronglyAreReported(): void
     {
         $settings = $this->settings(['archive_block_price' => '10.00', 'archive_prices_other' => "ZAR=11.00\nGBP=0.40"]);
-        $row = $this->store->sync($settings, 'cron');
+        $row = $this->store->sync('cron');
 
         // The default currency's price is archive_block_price, never a line.
         self::assertSame(1000, $row->blockCents('ZAR'));
@@ -230,7 +249,7 @@ final class TermsStoreTest extends TestCase
     {
         $this->db->table('tblcurrencies')->where('code', 'EUR')->update(['code' => 'eur']);
         $settings = $this->settings(['archive_block_price' => '10.00', 'archive_prices_other' => 'EUR=0.60']);
-        $row = $this->store->sync($settings, 'cron');
+        $row = $this->store->sync('cron');
 
         // A code outside the form the terms keep is listed and not priced.
         self::assertFalse($row->hasCurrency('eur'));
@@ -241,11 +260,73 @@ final class TermsStoreTest extends TestCase
     {
         $this->db->table('tblcurrencies')->update(['default' => 0]);
         $settings = $this->settings(['archive_block_price' => '10.00', 'archive_prices_other' => 'EUR=0.60']);
-        $row = $this->store->sync($settings, 'cron');
+        $row = $this->store->sync('cron');
 
         self::assertFalse($row->hasCurrency('ZAR'));
         self::assertSame(60, $row->blockCents('EUR'));
         self::assertNotSame([], $this->store->currencyProblems($settings));
+    }
+
+    public function testASyncReadsTheSettingsSavedWhenItRunsSoAnEarlierReaderNeverRevertsThem(): void
+    {
+        // A cron run read the settings at 10.00 before the administrator
+        // saved 12.00; the administrator page then froze 12.00.
+        $this->save(['archive_block_price' => '10.00']);
+        $this->store->sync('cron');
+        $readByTheCron = Settings::load($this->repo);
+        self::assertSame(1000, $readByTheCron->blockPriceCents());
+        $this->now = new \DateTimeImmutable('2026-11-03 10:01:00');
+        $this->save(['archive_block_price' => '12.00']);
+        $this->store->sync('admin:1');
+
+        // The cron's later sync prices what is saved now, not what it read.
+        $this->now = new \DateTimeImmutable('2026-11-03 10:02:00');
+        $row = $this->store->sync('cron');
+
+        self::assertSame(2, $row->id);
+        self::assertSame(1200, $row->blockCents('ZAR'));
+        self::assertSame(2, $this->db->table('mod_relical_terms')->count());
+    }
+
+    public function testAnInvalidFeeForACurrencyIsNotSetAndNotReplacedByTheRate(): void
+    {
+        $row = $this->sync(['archive_block_price' => '10.00', 'recovery_fee' => '1320.00', 'archive_prices_other' => 'EUR=0.60;66.005']);
+
+        self::assertSame(60, $row->blockCents('EUR'));
+        self::assertNull($row->recoveryCents('EUR'));
+        self::assertNull($row->recoverySource('EUR'));
+        self::assertSame(132000, $row->recoveryCents('ZAR'));
+    }
+
+    public function testALineThatGivesNoPriceLeavesTheCurrencyUnpriced(): void
+    {
+        $row = $this->sync(['archive_block_price' => '10.00', 'recovery_fee' => '1320.00', 'archive_prices_other' => 'EUR=']);
+
+        self::assertTrue($row->hasCurrency('EUR'));
+        self::assertNull($row->blockCents('EUR'));
+        self::assertNull($row->recoveryCents('EUR'));
+        self::assertSame(1000, $row->blockCents('ZAR'));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function entriesNotOfTheShapeOfTerms(): iterable
+    {
+        yield 'a key missing' => ['{"ZAR":{"block_cents":1000,"recovery_cents":null,"source":"setting","rate":null}}'];
+        yield 'a key more' => ['{"ZAR":{"block_cents":1000,"recovery_cents":null,"source":"setting","rate":null,"recovery_source":null,"discount":5}}'];
+    }
+
+    #[DataProvider('entriesNotOfTheShapeOfTerms')]
+    public function testAStoredEntryNotOfTheShapeOfTermsIsRefused(string $prices): void
+    {
+        $this->db->table('mod_relical_terms')->insert([
+            'effective_from' => '2026-11-01 00:00:00', 'block_bytes' => 100_000_000_000, 'floor_blocks' => 1,
+            'prices' => $prices, 'saved_by' => 'admin:1',
+        ]);
+
+        $this->expectException(\UnexpectedValueException::class);
+        $this->store->latest();
     }
 
     public function testAStoredRowThatCannotBeReadIsRefusedNotGuessed(): void

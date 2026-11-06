@@ -93,6 +93,19 @@ final class SettingsTest extends TestCase
         }
     }
 
+    /**
+     * An empty recovery fee never makes recovery free: a held archive is not
+     * resumed until a fee is set and paid (D2, W18), and the description
+     * says so instead of promising no fee.
+     */
+    public function testTheRecoveryFeeDescriptionSaysAnEmptyFeeHoldsTheArchive(): void
+    {
+        $description = Settings::fields()['recovery_fee']['Description'];
+
+        self::assertStringNotContainsString('raise no fee', $description);
+        self::assertStringContainsString('not resumed until a fee is set and paid', $description);
+    }
+
     public function testValidValuesAreRead(): void
     {
         $addon = WhmcsTables::insert($this->db, 'tbladdons', ['name' => 'Email Archiving', 'module' => 'relical']);

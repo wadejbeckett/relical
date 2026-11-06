@@ -56,6 +56,16 @@ final class TermsRow
         return $out;
     }
 
+    /**
+     * The prices per currency as stored, recovery_source included.
+     *
+     * @return array<string, array{block_cents: int|null, recovery_cents: int|null, source: string, rate: string|null, recovery_source: string|null}>
+     */
+    public function entries(): array
+    {
+        return $this->prices;
+    }
+
     public function hasCurrency(string $code): bool
     {
         return isset($this->prices[$code]);

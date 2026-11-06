@@ -293,7 +293,8 @@ final class Settings
                 'FriendlyName' => 'Recovery fee',
                 'Type' => 'text', 'Size' => '10', 'Default' => $d['recovery_fee'],
                 'Description' => 'The fee in the default currency for bringing back an archive that is held after its add-on ended, '
-                    . 'for example 1320.00. Leave it empty to raise no fee.',
+                    . 'for example 1320.00. Leave it empty until it is decided: an archive held after its add-on ended '
+                    . 'is not resumed until a fee is set and paid.',
             ],
             'stale_alert_days' => [
                 'FriendlyName' => 'Stale size alert (days)',

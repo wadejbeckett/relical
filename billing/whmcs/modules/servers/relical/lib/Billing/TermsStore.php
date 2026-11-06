@@ -14,14 +14,21 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
 /**
  * Freezes the settings into terms (plan 4.1 mod_relical_terms, D3.2).
  *
- * sync() prices the settings in every WHMCS currency and writes a new terms
- * row whenever the result differs from the latest row: a change of the block
- * price, the prices per currency, the recovery fee, the block size, the
- * floor, or a WHMCS rate that a converted price uses. WHMCS offers no
- * documented hook for an addon module's settings save, so a save takes
- * effect when the module next syncs (the administrator page, the cron, and
- * before any storage charge is planned). Earlier rows are never changed:
- * a slot keeps the terms in force when it began.
+ * sync() prices the settings as they are saved when it runs, in every WHMCS
+ * currency, and writes a new terms row whenever the result differs from the
+ * latest row: a change of the block price, the prices per currency, the
+ * recovery fee, the block size, the floor, or a WHMCS rate that a converted
+ * price uses. WHMCS offers no documented hook for an addon module's settings
+ * save, so hooks.php syncs on the load of the addon modules page that WHMCS
+ * shows again after a save, which freezes a save within seconds of it; the
+ * cron, the invoice hooks and the administrator page sync as well (W14,
+ * W16, W17), so a change made any other way takes effect at the next of
+ * them. Earlier rows are never changed: a slot keeps the terms in force when
+ * it began.
+ *
+ * The settings and the rates are read after the lock on the latest row is
+ * taken, never by the caller beforehand: a caller that read them earlier
+ * could otherwise write older terms over a newer row.
  *
  * Prices per currency:
  * - the default currency: archive_block_price and recovery_fee;
@@ -52,27 +59,30 @@ final class TermsStore
     }
 
     /**
-     * The terms the settings give now: the latest row when it already says
-     * the same, else a new row written now. $savedBy names who or what
+     * The terms the saved settings give now: the latest row when it already
+     * says the same, else a new row written now. $savedBy names who or what
      * synced (for example admin:3 or cron).
+     *
+     * An unchanged setting costs one read of the settings, the currencies
+     * and the latest row, without a lock; only a difference takes the lock,
+     * and is then decided again from what is saved once the lock is held.
      */
-    public function sync(Settings $settings, string $savedBy): TermsRow
+    public function sync(string $savedBy): TermsRow
     {
-        [$prices] = $this->price($settings);
-        $blockBytes = $settings->blockBytes();
-        $floor = $settings->floorBlocks();
-        $json = self::encode($prices);
+        $latest = $this->latest();
+        if ($latest !== null && self::same($latest, $this->terms())) {
+            return $latest;
+        }
 
         /** @var TermsRow */
-        return $this->db->transaction(function () use ($prices, $blockBytes, $floor, $json, $savedBy): TermsRow {
+        return $this->db->transaction(function () use ($savedBy): TermsRow {
             $row = $this->db->table(self::TABLE)->orderByDesc('id')->lockForUpdate()->first();
             $latest = $row === null ? null : self::row((array) $row);
-            if ($latest !== null
-                && $latest->blockBytes === $blockBytes
-                && $latest->floorBlocks === $floor
-                && self::encode(self::storedPrices((array) $row)) === $json) {
+            $terms = $this->terms();
+            if ($latest !== null && self::same($latest, $terms)) {
                 return $latest;
             }
+            ['block_bytes' => $blockBytes, 'floor_blocks' => $floor, 'prices' => $prices] = $terms;
 
             $effective = ($this->clock)();
             if ($latest !== null && $latest->effectiveFrom > $effective) {
@@ -82,7 +92,7 @@ final class TermsStore
                 'effective_from' => $effective->format('Y-m-d H:i:s'),
                 'block_bytes' => $blockBytes,
                 'floor_blocks' => $floor,
-                'prices' => $json,
+                'prices' => self::encode($prices),
                 'saved_by' => mb_substr($savedBy, 0, 64),
             ]);
 
@@ -121,6 +131,32 @@ final class TermsStore
         }
 
         return $out;
+    }
+
+    /**
+     * The terms of the settings and the rates as saved at this moment.
+     *
+     * @return array{block_bytes: int, floor_blocks: int, prices: array<string, array{block_cents: int|null, recovery_cents: int|null, source: string, rate: string|null, recovery_source: string|null}>}
+     */
+    private function terms(): array
+    {
+        $settings = Settings::load($this->whmcs);
+
+        return [
+            'block_bytes' => $settings->blockBytes(),
+            'floor_blocks' => $settings->floorBlocks(),
+            'prices' => $this->price($settings)[0],
+        ];
+    }
+
+    /**
+     * @param array{block_bytes: int, floor_blocks: int, prices: array<string, array{block_cents: int|null, recovery_cents: int|null, source: string, rate: string|null, recovery_source: string|null}>} $terms
+     */
+    private static function same(TermsRow $row, array $terms): bool
+    {
+        return $row->blockBytes === $terms['block_bytes']
+            && $row->floorBlocks === $terms['floor_blocks']
+            && self::encode($row->entries()) === self::encode($terms['prices']);
     }
 
     /**
