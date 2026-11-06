@@ -67,6 +67,18 @@ interface Repository
 
     public function billableItem(int $billableId): ?BillableItemRow;
 
+    /** @return list<BillableItemRow> every billable item of the client, in id order */
+    public function billableItemsForClient(int $clientId): array;
+
+    /**
+     * Every line of the client's invoices with exactly this description, in
+     * id order: where a storage line is found again after WHMCS moved or
+     * replaced it (plan D3.4).
+     *
+     * @return list<InvoiceItemRow>
+     */
+    public function clientItemsByDescription(int $clientId, string $description): array;
+
     /** @return list<CurrencyRow> by id */
     public function currencies(): array;
 

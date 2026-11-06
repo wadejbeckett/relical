@@ -209,9 +209,13 @@ final class Schema
                     'created_at' => static fn (Blueprint $t) => $t->dateTime('created_at'),
                     'confirmed_at' => static fn (Blueprint $t) => $t->dateTime('confirmed_at')->nullable(),
                     'voided_at' => static fn (Blueprint $t) => $t->dateTime('voided_at')->nullable(),
+                    // The text of the line or billable item the charge was
+                    // added as, so it is found again on the invoice (W14).
+                    'line_description' => static fn (Blueprint $t) => $t->text('line_description')->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->index(['addon_id', 'slot_start']);
+                    $t->index(['line_group']);
                     $t->index(['invoice_item_id']);
                     $t->index(['billable_id']);
                     $t->index(['state']);

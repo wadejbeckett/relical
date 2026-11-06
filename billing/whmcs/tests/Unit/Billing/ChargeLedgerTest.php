@@ -1,0 +1,251 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Relical\Whmcs\Tests\Unit\Billing;
+
+use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Connection;
+use Illuminate\Database\Events\QueryExecuted;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\TestCase;
+use Relical\Whmcs\Tests\Support\SqliteCapsule;
+use WHMCS\Module\Server\Relical\Billing\Blocks;
+use WHMCS\Module\Server\Relical\Billing\Charge;
+use WHMCS\Module\Server\Relical\Billing\ChargeLedger;
+use WHMCS\Module\Server\Relical\Billing\ChargeRow;
+use WHMCS\Module\Server\Relical\Billing\PlannedCharge;
+use WHMCS\Module\Server\Relical\Billing\Slot;
+use WHMCS\Module\Server\Relical\Billing\Terms;
+use WHMCS\Module\Server\Relical\Whmcs\Schema;
+
+/**
+ * mod_relical_slots and mod_relical_charges (plan 4.1, D3.2): a slot's
+ * charged_blocks is always the sum of its live rows, written with a
+ * compare-and-set on its version; confirm is a compare-and-set on the
+ * rows' state; nothing that changes a count is written outside a
+ * transaction.
+ */
+#[CoversClass(ChargeLedger::class)]
+#[CoversClass(ChargeRow::class)]
+final class ChargeLedgerTest extends TestCase
+{
+    private const ADDON = 201;
+
+    private Connection $db;
+
+    private ChargeLedger $ledger;
+
+    private Slot $slot;
+
+    protected function setUp(): void
+    {
+        $this->db = SqliteCapsule::connection(false);
+        Schema::install($this->db);
+        $zone = new \DateTimeZone('Europe/Berlin');
+        $this->ledger = new ChargeLedger($this->db, $zone, static fn (): \DateTimeImmutable => new \DateTimeImmutable('2026-11-26 00:10', $zone));
+        $terms = new Terms(1, new \DateTimeImmutable('2026-01-01', $zone), Blocks::bytesForGb(100), 1, [
+            'XTS' => ['block_cents' => 1000, 'recovery_cents' => null, 'source' => 'setting', 'rate' => null],
+        ]);
+        $this->slot = Slot::open('2026-12-03', '2027-01-02', $terms, 'XTS');
+    }
+
+    /** @return list<int> */
+    private function add(int $delta, string $group, ?int $invoice = 7): array
+    {
+        $slot = $this->ledger->slots(self::ADDON)[0] ?? $this->slot;
+
+        return $this->db->transaction(fn (): array => $this->ledger->add(
+            self::ADDON,
+            [new PlannedCharge($slot, Charge::KIND_ADVANCE, $delta, 0)],
+            $invoice,
+            $group,
+            'Email archiving storage for example.test: 200 GB, 03/12/2026 - 02/01/2027',
+        ));
+    }
+
+    public function testAddingStoresTheSlotWithItsTermsAndCountsTheRows(): void
+    {
+        [$id] = $this->add(2, 'g1');
+
+        $slots = $this->ledger->slots(self::ADDON);
+        self::assertCount(1, $slots);
+        self::assertSame('2027-01-02', $slots[0]->end());
+        self::assertSame(1000, $slots[0]->blockCents());
+        self::assertSame(1, $slots[0]->version());
+        self::assertSame(2, $this->ledger->slotCharged(self::ADDON, '2026-12-03'));
+        $row = $this->ledger->row($id);
+        self::assertNotNull($row);
+        self::assertSame(Charge::STATE_ADDING, $row->state);
+        self::assertSame(2000, $row->amountCents);
+        self::assertSame(7, $row->invoiceId);
+        self::assertSame('2026-11-26 00:10:00', $row->createdAt);
+        self::assertSame('Email archiving storage for example.test: 200 GB, 03/12/2026 - 02/01/2027', $row->lineDescription);
+    }
+
+    public function testConfirmIsACompareAndSetOnTheState(): void
+    {
+        $this->add(2, 'g1');
+        self::assertSame(1, $this->ledger->confirm('g1', 55));
+        self::assertSame(0, $this->ledger->confirm('g1', 56), 'confirmed once');
+        self::assertSame(55, $this->ledger->group('g1')[0]->invoiceItemId);
+        self::assertSame(2, $this->ledger->slotCharged(self::ADDON, '2026-12-03'));
+
+        $this->add(1, 'g2');
+        $this->db->transaction(fn (): int => $this->ledger->release(self::ADDON, 'g2', ChargeLedger::VOID_NOT_ADDED));
+        self::assertSame(0, $this->ledger->confirm('g2', 57), 'a released group is never confirmed');
+    }
+
+    public function testVoidAndUnvoidRecountTheSlot(): void
+    {
+        [$a] = $this->add(2, 'g1');
+        [$b] = $this->add(1, 'g2');
+        $this->ledger->confirm('g1', 55);
+        $this->ledger->confirm('g2', 56);
+        self::assertSame(3, $this->ledger->slotCharged(self::ADDON, '2026-12-03'));
+
+        $this->db->transaction(fn (): int => $this->ledger->void(self::ADDON, [$b], ChargeLedger::VOID_INVOICE_CANCELLED));
+        self::assertSame(2, $this->ledger->slotCharged(self::ADDON, '2026-12-03'));
+        self::assertSame(0, $this->db->transaction(fn (): int => $this->ledger->void(self::ADDON, [$b], ChargeLedger::VOID_ITEM_GONE)), 'void once');
+        self::assertSame(ChargeLedger::VOID_INVOICE_CANCELLED, $this->ledger->row($b)?->voidReason);
+        self::assertSame($b, $this->ledger->rebillTarget(self::ADDON, '2026-12-03')?->id);
+        self::assertNull($this->ledger->rebillTarget(self::ADDON, '2026-12-03', [$b]));
+
+        self::assertSame(1, $this->db->transaction(fn (): int => $this->ledger->unvoid(self::ADDON, [$b])));
+        self::assertSame(3, $this->ledger->slotCharged(self::ADDON, '2026-12-03'));
+        self::assertSame(5, $this->ledger->slots(self::ADDON)[0]->version(), 'each count is a new version');
+        self::assertSame(Charge::STATE_CONFIRMED, $this->ledger->row($a)?->state);
+    }
+
+    public function testARowReleasedBeforeItWasConfirmedIsNeverBroughtBack(): void
+    {
+        [$id] = $this->add(2, 'g1');
+        $this->db->transaction(fn (): int => $this->ledger->release(self::ADDON, 'g1', ChargeLedger::VOID_NOT_ADDED));
+        self::assertSame(0, $this->db->transaction(fn (): int => $this->ledger->unvoid(self::ADDON, [$id])));
+        self::assertSame(0, $this->ledger->slotCharged(self::ADDON, '2026-12-03'));
+    }
+
+    public function testACountChangedMeanwhileWritesNothing(): void
+    {
+        $this->add(2, 'g1');
+        $this->ledger->confirm('g1', 55);
+        $stored = $this->ledger->slots(self::ADDON)[0];
+
+        // Another writer moves the slot's version between this writer's
+        // read of the slot and its update.
+        $armed = true;
+        $this->db->setEventDispatcher(new class (function (object $event) use (&$armed): void {
+            if ($armed && $event instanceof QueryExecuted && str_starts_with($event->sql, 'select * from "mod_relical_slots"')) {
+                $armed = false;
+                $this->db->table('mod_relical_slots')->update(['version' => 99]);
+            }
+        }) implements Dispatcher {
+            /** @param \Closure(object): void $after */
+            public function __construct(private readonly \Closure $after)
+            {
+            }
+
+            /**
+             * @param \Closure|string|array<mixed> $events
+             * @param \Closure|string|array<mixed>|null $listener
+             */
+            public function listen($events, $listener = null): void
+            {
+            }
+
+            public function hasListeners($eventName): bool
+            {
+                return true;
+            }
+
+            public function subscribe($subscriber): void
+            {
+            }
+
+            public function until($event, $payload = []): mixed
+            {
+                return null;
+            }
+
+            /** @return array<mixed>|null */
+            public function dispatch($event, $payload = [], $halt = false): ?array
+            {
+                if (is_object($event)) {
+                    ($this->after)($event);
+                }
+
+                return null;
+            }
+
+            /** @param array<mixed> $payload */
+            public function push($event, $payload = []): void
+            {
+            }
+
+            public function flush($event): void
+            {
+            }
+
+            public function forget($event): void
+            {
+            }
+
+            public function forgetPushed(): void
+            {
+            }
+        });
+        try {
+            $this->db->transaction(fn (): array => $this->ledger->add(
+                self::ADDON,
+                [new PlannedCharge($stored, Charge::KIND_TOPUP, 1, 2)],
+                7,
+                'g2',
+                'x',
+            ));
+            self::fail('a count written over a newer version');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('changed meanwhile', $e->getMessage());
+        }
+        self::assertSame(2, $this->ledger->slotCharged(self::ADDON, '2026-12-03'));
+        self::assertSame([], $this->ledger->group('g2'), 'the rows went with the transaction');
+    }
+
+    public function testCopiesBillWhatTheVoidRowsBilledAsABillableGroup(): void
+    {
+        $this->add(2, 'g1');
+        $this->ledger->confirm('g1', 55);
+        $rows = $this->ledger->group('g1');
+        $this->db->transaction(function () use ($rows): void {
+            $this->ledger->void(self::ADDON, [$rows[0]->id], ChargeLedger::VOID_PAID_BEFORE_LINES);
+            $this->ledger->addCopies(self::ADDON, $rows, 'g3', 'text');
+        });
+        $copy = $this->ledger->group('g3')[0];
+        self::assertTrue($copy->isBillable());
+        self::assertSame($rows[0]->id, $copy->rebillOf);
+        self::assertSame(2, $this->ledger->slotCharged(self::ADDON, '2026-12-03'));
+        self::assertSame(1, $this->ledger->confirm('g3', null, 44));
+        self::assertSame(44, $this->ledger->onBillables([44])[0]->billableId);
+    }
+
+    public function testNothingThatChangesACountIsWrittenOutsideATransaction(): void
+    {
+        $this->expectException(\LogicException::class);
+        $this->ledger->add(self::ADDON, [new PlannedCharge($this->slot, Charge::KIND_ADVANCE, 1, 0)], 7, 'g1', 'x');
+    }
+
+    public function testAConfirmNamesExactlyOneKindOfItem(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->ledger->confirm('g1', 55, 44);
+    }
+
+    public function testRowsLeftAddingAreFoundByAge(): void
+    {
+        $this->add(2, 'g1');
+        $zone = new \DateTimeZone('Europe/Berlin');
+        self::assertSame([], $this->ledger->addingBefore(new \DateTimeImmutable('2026-11-26 00:10', $zone)));
+        self::assertSame([['g1', self::ADDON]], $this->ledger->addingBefore(new \DateTimeImmutable('2026-11-26 00:11', $zone)));
+        $this->ledger->confirm('g1', 55);
+        self::assertSame([], $this->ledger->addingBefore(new \DateTimeImmutable('2026-11-26 00:11', $zone)));
+    }
+}
