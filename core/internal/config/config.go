@@ -8,8 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
+	"unicode"
+
+	"filippo.io/age"
 )
 
 // Version is the configuration format this build reads.
@@ -24,11 +28,20 @@ type Retention struct {
 	Daily   int `json:"daily"`
 	Weekly  int `json:"weekly"`
 	Monthly int `json:"monthly"`
+	// Last keeps the newest Last snapshots whatever their age (0: none
+	// beyond the daily, weekly and monthly ones).
+	Last int `json:"last"`
 }
+
+// MaxRetentionLast bounds Retention.Last.
+const MaxRetentionLast = 10000
 
 // Validate refuses a policy that would keep nothing.
 func (r Retention) Validate() error {
-	if r.Daily < 0 || r.Weekly < 0 || r.Monthly < 0 || r.Daily+r.Weekly+r.Monthly == 0 {
+	if r.Last < 0 || r.Last > MaxRetentionLast {
+		return fmt.Errorf("retention.last %d must be 0-%d", r.Last, MaxRetentionLast)
+	}
+	if r.Daily < 0 || r.Weekly < 0 || r.Monthly < 0 || r.Daily+r.Weekly+r.Monthly+r.Last == 0 {
 		return errors.New("retention must keep at least one snapshot")
 	}
 	return nil
@@ -43,7 +56,79 @@ type Destination struct {
 	// SftpArgs, for sftp: repositories only, is passed to restic as
 	// -o sftp.args=<value> (for example the port, key and known_hosts).
 	SftpArgs string `json:"sftp_args"`
+	// ArchiveRepository, optional, is where the destination keeps mail
+	// archives: it ends in /_archive/{archive} ({archive} is expanded to
+	// an archive id), and the part before that is the destination's base
+	// (see Base).
+	ArchiveRepository string `json:"archive_repository"`
+	// Owner is OwnerProvider (the default) for every destination of
+	// config.json; OwnerClient exists only for a client's own destination
+	// records.
+	Owner string `json:"owner"`
 }
+
+// The owners of a destination.
+const (
+	OwnerProvider = "provider"
+	OwnerClient   = "client"
+)
+
+// Archive is the configuration of email archiving. A key left out of the
+// config takes its default (DefaultArchive); StageDir defaults to
+// .relical-archive directly below the first mail root.
+type Archive struct {
+	StageDir               string `json:"stage_dir"`
+	BatchMaxBytes          int64  `json:"batch_max_bytes"`
+	BatchMaxContents       int    `json:"batch_max_contents"`
+	RunBudgetBytes         int64  `json:"run_budget_bytes"`
+	MaxRunHours            int    `json:"max_run_hours"`
+	HoldDays               int    `json:"hold_days"`
+	AutoPurge              bool   `json:"auto_purge"`
+	CheckParts             int    `json:"check_parts"`
+	CheckpointEveryBatches int    `json:"checkpoint_every_batches"`
+	ExpungeBatch           int    `json:"expunge_batch"`
+	RemovalCapMessages     int    `json:"removal_cap_messages"`
+	RemovalCapPercent      int    `json:"removal_cap_percent"`
+	RemovalGraceHours      int    `json:"removal_grace_hours"`
+	MaxClockSkewSeconds    int    `json:"max_clock_skew_seconds"`
+	DoveadmTimeoutSeconds  int    `json:"doveadm_timeout_seconds"`
+}
+
+// DefaultArchive is the archive configuration of an absent block, but for
+// StageDir, which depends on the mail roots.
+func DefaultArchive() Archive {
+	return Archive{
+		BatchMaxBytes:          8 << 30,
+		BatchMaxContents:       50000,
+		RunBudgetBytes:         32 << 30,
+		MaxRunHours:            20,
+		HoldDays:               365,
+		CheckParts:             12,
+		CheckpointEveryBatches: 20,
+		ExpungeBatch:           500,
+		RemovalCapMessages:     5000,
+		RemovalCapPercent:      10,
+		RemovalGraceHours:      24,
+		MaxClockSkewSeconds:    3600,
+		DoveadmTimeoutSeconds:  600,
+	}
+}
+
+// DefaultStageName is the last component of the default archive stage.
+const DefaultStageName = ".relical-archive"
+
+// Escrow is where the archive keys are escrowed: encrypted to Recipients
+// (age X25519 public keys) and written below the base of Destination ("":
+// the default destination).
+type Escrow struct {
+	Recipients  []string `json:"recipients"`
+	Destination string   `json:"destination"`
+	KeepDaily   int      `json:"keep_daily"`
+	KeepMonthly int      `json:"keep_monthly"`
+}
+
+// DefaultEscrow is the escrow configuration of an absent block.
+func DefaultEscrow() Escrow { return Escrow{Recipients: []string{}, KeepDaily: 30, KeepMonthly: 12} }
 
 // Roots are the directories inventory paths must sit under.
 type Roots struct {
@@ -76,6 +161,8 @@ type Config struct {
 	Retention          Retention              `json:"retention"`
 	LimitUploadKiB     int                    `json:"limit_upload_kib"`
 	LowPriority        bool                   `json:"low_priority"`
+	Archive            Archive                `json:"archive"`
+	Escrow             Escrow                 `json:"escrow"`
 
 	// The inventory: either static (subscriptions, and optionally server)
 	// or produced by inventory_command. Package inventory parses and
@@ -93,6 +180,26 @@ func ValidDomain(d string) bool { return len(d) <= 253 && domainRE.MatchString(d
 
 // ValidRepoName accepts a subscription name or the reserved server name.
 func ValidRepoName(n string) bool { return n == ServerName || ValidDomain(n) }
+
+var archiveIDRE = regexp.MustCompile(`^a[0-9a-f]{16}$`)
+
+// ValidArchiveID accepts an archive id (a and 16 lower-case hex digits).
+// It is never a subscription name, so ValidRepoName refuses it.
+func ValidArchiveID(id string) bool { return archiveIDRE.MatchString(id) }
+
+var (
+	sftpHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
+	sftpUserRE = regexp.MustCompile(`^[a-z0-9_][a-z0-9_.-]{0,63}$`)
+)
+
+// ValidSftpHost accepts the host of an sftp: repository: lower-case
+// labels of letters, digits and inner hyphens, which also covers an IPv4
+// literal. Nothing ssh could read as an option or as a user, port or
+// token gets through: no leading -, and no @, %, : or whitespace.
+func ValidSftpHost(h string) bool { return sftpHostRE.MatchString(h) }
+
+// ValidSftpUser accepts the user of an sftp: repository.
+func ValidSftpUser(u string) bool { return sftpUserRE.MatchString(u) }
 
 // present reports whether a raw JSON value was given (and is not null).
 func present(raw json.RawMessage) bool {
@@ -132,7 +239,10 @@ func Load(path string) (*Config, error) {
 	}
 	dec := json.NewDecoder(f)
 	dec.DisallowUnknownFields()
-	var c Config
+	// Decoding onto the defaults keeps them for every archive and escrow
+	// key the file leaves out, while a key given as 0 stays 0 and is
+	// validated as such.
+	c := Config{Archive: DefaultArchive(), Escrow: DefaultEscrow()}
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -183,6 +293,18 @@ func (c *Config) applyDefaults() {
 	}
 	if c.MailboxPattern == "" {
 		c.MailboxPattern = "/var/qmail/mailnames/{domain}/{mailbox}/Maildir"
+	}
+	if c.Archive.StageDir == "" {
+		c.Archive.StageDir = c.Roots.Mail[0] + "/" + DefaultStageName
+	}
+	if c.Escrow.Recipients == nil {
+		c.Escrow.Recipients = []string{}
+	}
+	for name, d := range c.Destinations {
+		if d.Owner == "" {
+			d.Owner = OwnerProvider
+			c.Destinations[name] = d
+		}
 	}
 }
 
@@ -284,11 +406,351 @@ func (c *Config) Validate() error {
 		if dst.Prune != "local" && dst.Prune != "remote" {
 			errs = append(errs, fmt.Errorf(`destination %s: prune must be "local" or "remote"`, name))
 		}
+		switch dst.Owner {
+		case OwnerProvider:
+		case OwnerClient:
+			errs = append(errs, fmt.Errorf(`destination %s: owner "client" is only for a client's own destination, never in config.json`, name))
+		default:
+			errs = append(errs, fmt.Errorf(`destination %s: owner must be "provider"`, name))
+		}
+		errs = append(errs, validRepositories(name, dst, c.Destinations)...)
 	}
 	if err := c.Retention.Validate(); err != nil {
 		errs = append(errs, err)
 	}
+	errs = append(errs, c.validArchive()...)
+	errs = append(errs, c.validEscrow()...)
 	return errors.Join(errs...)
+}
+
+// archiveSuffix ends every archive repository; what comes before it is
+// the destination's base.
+const archiveSuffix = "/_archive/{archive}"
+
+// reservedComponents are the path components below a base that only
+// Relical writes: archive repositories and escrow. No backup repository
+// may use them, so no expansion of a repository can ever be an archive
+// repository, a base's escrow or anything inside them.
+var reservedComponents = []string{"_archive", "_escrow"}
+
+// validRepositories checks the repository and archive_repository of a
+// destination beyond the {subscription} rules: the sftp host and user,
+// the path components, the reserved components, and the archive
+// repository's form, which keeps it apart from every expansion of the
+// repository of every destination on the same server (all).
+func validRepositories(name string, d Destination, all map[string]Destination) []error {
+	var errs []error
+	if strings.HasPrefix(d.Repository, "sftp:") {
+		if err := validSftp(d.Repository); err != nil {
+			errs = append(errs, fmt.Errorf("destination %s: repository: %w", name, err))
+		}
+	}
+	_, _, repoPath := splitRepository(d.Repository)
+	if err := plainComponents(repoPath); err != nil {
+		errs = append(errs, fmt.Errorf("destination %s: repository: %w", name, err))
+	}
+	for _, part := range strings.Split(repoPath, "/") {
+		for _, r := range reservedComponents {
+			if part == r {
+				errs = append(errs, fmt.Errorf("destination %s: repository must not use the reserved path component %s (it is where archives and escrow live)", name, r))
+			}
+		}
+	}
+	a := d.ArchiveRepository
+	if a == "" {
+		return errs
+	}
+	fail := func(format string, args ...any) []error {
+		return append(errs, fmt.Errorf("destination %s: archive_repository %q "+format, append([]any{name, a}, args...)...))
+	}
+	switch {
+	case strings.Count(a, "{archive}") != 1:
+		return fail("must contain {archive} once")
+	case strings.Contains(a, "{subscription}"):
+		return fail("must not contain {subscription}: archives are not kept per subscription")
+	case strings.ContainsAny(strings.Replace(a, "{archive}", "", 1), "{}"):
+		return fail("must contain no other placeholder than {archive}")
+	case !strings.HasSuffix(a, archiveSuffix):
+		return fail("must end in %s", archiveSuffix)
+	}
+	base := strings.TrimSuffix(a, archiveSuffix)
+	rs, ra, _ := splitRepository(d.Repository)
+	as, aa, basePath := splitRepository(base)
+	if rs != as || ra != aa {
+		return fail("must have the same scheme and authority as the repository (%s %s)", schemeName(rs), authorityName(ra))
+	}
+	if base == "" {
+		return fail("needs a base: a directory before %s", archiveSuffix)
+	}
+	if err := plainComponents(basePath); err != nil {
+		return append(errs, fmt.Errorf("destination %s: archive_repository: %w", name, err))
+	}
+	if strings.HasPrefix(a, "sftp:") {
+		if err := validSftp(a); err != nil {
+			return append(errs, fmt.Errorf("destination %s: archive_repository: %w", name, err))
+		}
+	}
+	// Every destination on the same server, this one first: a base inside
+	// another destination's backup repository is as bad as one inside its
+	// own.
+	names := make([]string, 0, len(all))
+	for n := range all {
+		if n != name {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	for _, n := range append([]string{name}, names...) {
+		other := d
+		if n != name {
+			other = all[n]
+		}
+		otherScheme, otherAuthority, otherPath := splitRepository(other.Repository)
+		if otherScheme != as || otherAuthority != aa {
+			continue
+		}
+		if insideAnExpansion(basePath, otherPath) {
+			if n == name {
+				return fail("must not lie inside the backup repository of a subscription (an expansion of %q)", other.Repository)
+			}
+			return fail("must not lie inside the backup repository of a subscription (an expansion of %q, the repository of destination %s on the same server)", other.Repository, n)
+		}
+	}
+	return errs
+}
+
+// plainComponents refuses a path with an empty, "." or ".." component.
+// Leading slashes (an absolute path, or the URL form's //) and one
+// trailing slash are allowed. Without this rule a base such as
+// relical/../relical/example.test would get past the whole-component
+// comparison with the repository and land inside a backup repository.
+func plainComponents(path string) error {
+	p := strings.TrimSuffix(strings.TrimLeft(path, "/"), "/")
+	if p == "" {
+		return nil
+	}
+	for _, c := range strings.Split(p, "/") {
+		if c == "" || c == "." || c == ".." {
+			return fmt.Errorf("the path %q must not have an empty, \".\" or \"..\" path component", path)
+		}
+	}
+	return nil
+}
+
+func schemeName(s string) string {
+	if s == "" {
+		return "a local path"
+	}
+	return s
+}
+
+func authorityName(a string) string {
+	if a == "" {
+		return "without a host"
+	}
+	return "on " + a
+}
+
+// splitRepository splits a restic repository string into its scheme
+// ("" for a local path, "rest:https" or "sftp" for URL forms), its
+// authority (the user and host, or the bucket or remote) and its path.
+func splitRepository(repo string) (scheme, authority, path string) {
+	if strings.HasPrefix(repo, "/") {
+		return "", "", repo
+	}
+	if rest, ok := strings.CutPrefix(repo, "local:"); ok {
+		return "", "", rest
+	}
+	if i := strings.Index(repo, "://"); i >= 0 && !strings.ContainsAny(repo[:i], "/@") {
+		rest := repo[i+len("://"):]
+		authority, path, _ = strings.Cut(rest, "/")
+		return repo[:i], authority, "/" + path
+	}
+	scheme, rest, ok := strings.Cut(repo, ":")
+	if !ok || strings.Contains(scheme, "/") {
+		return "", "", repo
+	}
+	if i := strings.IndexAny(rest, ":/"); i >= 0 {
+		return scheme, rest[:i], rest[i+1:]
+	}
+	return scheme, rest, ""
+}
+
+// insideAnExpansion reports whether a base path lies at or below the
+// directory of some expansion of a repository path, comparing whole
+// components (and ignoring a leading /, so a relative and an absolute
+// path that might meet count as meeting).
+func insideAnExpansion(base, repo string) bool {
+	parts := func(p string) []string {
+		var out []string
+		for _, c := range strings.Split(p, "/") {
+			if c != "" {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	b, r := parts(base), parts(repo)
+	k := -1
+	for i, c := range r {
+		if c == "{subscription}" {
+			k = i
+		}
+	}
+	if k < 0 || len(b) < len(r) {
+		return false
+	}
+	for i := range r {
+		switch {
+		case i == k:
+			if !ValidRepoName(b[i]) {
+				return false
+			}
+		case b[i] != r[i]:
+			return false
+		}
+	}
+	return true
+}
+
+// validSftp checks an sftp: repository string: sftp:[user@]host:path or
+// sftp://[user@]host[:port]/path, with the host and user rules and no @,
+// %, whitespace or control character anywhere else, so neither can carry
+// an ssh option, a second user or an escape.
+func validSftp(repo string) error {
+	for _, r := range repo {
+		if r == '%' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("an sftp: repository must not contain %%, whitespace or control characters")
+		}
+	}
+	var userHost, port string
+	if rest, ok := strings.CutPrefix(repo, "sftp://"); ok {
+		var path string
+		userHost, path, _ = strings.Cut(rest, "/")
+		if path == "" {
+			return errors.New("an sftp:// repository needs a path after the host")
+		}
+		if i := strings.LastIndex(userHost, ":"); i >= 0 {
+			userHost, port = userHost[:i], userHost[i+1:]
+			if !validPort(port) {
+				return fmt.Errorf("port %q must be 1-65535", port)
+			}
+		}
+	} else {
+		rest := strings.TrimPrefix(repo, "sftp:")
+		var path string
+		var ok bool
+		userHost, path, ok = strings.Cut(rest, ":")
+		if !ok || path == "" {
+			return errors.New("an sftp: repository is sftp:user@host:path and needs a path after the host")
+		}
+	}
+	if strings.Count(repo, "@") != strings.Count(userHost, "@") {
+		return errors.New("an sftp: repository must not contain @ beyond the one after its user")
+	}
+	host := userHost
+	if user, h, ok := strings.Cut(userHost, "@"); ok {
+		if !ValidSftpUser(user) {
+			return fmt.Errorf("sftp user %q must match %s", user, sftpUserRE)
+		}
+		host = h
+	}
+	if !ValidSftpHost(host) {
+		return fmt.Errorf("sftp host %q must be a lower-case host name or IPv4 address (%s)", host, sftpHostRE)
+	}
+	return nil
+}
+
+func validPort(p string) bool {
+	if p == "" || len(p) > 5 || p[0] == '0' {
+		return false
+	}
+	n := 0
+	for _, r := range p {
+		if r < '0' || r > '9' {
+			return false
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n <= 65535
+}
+
+var stageNameRE = regexp.MustCompile(`^\.[a-z0-9-]{1,32}$`)
+
+func (c *Config) validArchive() []error {
+	a := c.Archive
+	var errs []error
+	if !CleanAbs(a.StageDir) || !stageNameRE.MatchString(filepath.Base(a.StageDir)) || !contains(c.Roots.Mail, filepath.Dir(a.StageDir)) {
+		errs = append(errs, fmt.Errorf("archive.stage_dir %q must be a clean absolute directory directly below a mail root (%s) whose name matches %s", a.StageDir, strings.Join(c.Roots.Mail, ", "), stageNameRE))
+	}
+	for _, r := range []struct {
+		key      string
+		v        int64
+		min, max int64
+	}{
+		{"batch_max_bytes", a.BatchMaxBytes, 256 << 20, 64 << 30},
+		{"batch_max_contents", int64(a.BatchMaxContents), 1000, 200000},
+		{"max_run_hours", int64(a.MaxRunHours), 1, 23},
+		{"hold_days", int64(a.HoldDays), 30, 3650},
+		{"check_parts", int64(a.CheckParts), 1, 52},
+		{"checkpoint_every_batches", int64(a.CheckpointEveryBatches), 1, 1000},
+		{"expunge_batch", int64(a.ExpungeBatch), 1, 2000},
+		{"removal_cap_messages", int64(a.RemovalCapMessages), 1, 1000000},
+		{"removal_cap_percent", int64(a.RemovalCapPercent), 1, 100},
+		{"removal_grace_hours", int64(a.RemovalGraceHours), 1, 720},
+		{"max_clock_skew_seconds", int64(a.MaxClockSkewSeconds), 60, 86400},
+		{"doveadm_timeout_seconds", int64(a.DoveadmTimeoutSeconds), 300, 3600},
+	} {
+		if r.v < r.min || r.v > r.max {
+			errs = append(errs, fmt.Errorf("archive.%s %d must be %d-%d", r.key, r.v, r.min, r.max))
+		}
+	}
+	if a.RunBudgetBytes < a.BatchMaxBytes {
+		errs = append(errs, fmt.Errorf("archive.run_budget_bytes %d must be at least archive.batch_max_bytes (%d)", a.RunBudgetBytes, a.BatchMaxBytes))
+	}
+	return errs
+}
+
+// MaxEscrowRecipients bounds escrow.recipients.
+const MaxEscrowRecipients = 10
+
+func (c *Config) validEscrow() []error {
+	e := c.Escrow
+	var errs []error
+	if len(e.Recipients) > MaxEscrowRecipients {
+		errs = append(errs, fmt.Errorf("escrow.recipients: at most %d, not %d", MaxEscrowRecipients, len(e.Recipients)))
+	}
+	for i, r := range e.Recipients {
+		if _, err := age.ParseX25519Recipient(r); err != nil {
+			errs = append(errs, fmt.Errorf("escrow.recipients[%d] is not an age X25519 recipient (age1...): %v", i, err))
+		}
+	}
+	if e.Destination != "" {
+		if _, ok := c.Destinations[e.Destination]; !ok {
+			errs = append(errs, fmt.Errorf("escrow.destination %q is not in destinations", e.Destination))
+		}
+	}
+	if len(e.Recipients) > 0 {
+		if _, err := c.Base(e.Destination); err != nil && !strings.Contains(err.Error(), "not defined") {
+			errs = append(errs, fmt.Errorf("escrow is written below the base of its destination: %w", err))
+		}
+	}
+	if e.KeepDaily < 1 || e.KeepDaily > 365 {
+		errs = append(errs, fmt.Errorf("escrow.keep_daily %d must be 1-365", e.KeepDaily))
+	}
+	if e.KeepMonthly < 0 || e.KeepMonthly > 120 {
+		errs = append(errs, fmt.Errorf("escrow.keep_monthly %d must be 0-120", e.KeepMonthly))
+	}
+	return errs
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // wholeComponent reports whether ph is preceded by / or : and followed by
@@ -343,6 +805,17 @@ func (c *Config) DestinationFor(name, repo string) (string, Destination, error) 
 	if !ValidRepoName(repo) {
 		return "", Destination{}, fmt.Errorf("invalid subscription name %q", repo)
 	}
+	name, d, err := c.destination(name)
+	if err != nil {
+		return "", Destination{}, err
+	}
+	d.Repository = strings.ReplaceAll(d.Repository, "{subscription}", repo)
+	return name, d, nil
+}
+
+// destination returns the named destination (the default when name is
+// empty) with its name.
+func (c *Config) destination(name string) (string, Destination, error) {
 	if name == "" {
 		name = c.DefaultDestination
 	}
@@ -350,8 +823,40 @@ func (c *Config) DestinationFor(name, repo string) (string, Destination, error) 
 	if !ok {
 		return "", Destination{}, fmt.Errorf("destination %q is not defined", name)
 	}
-	d.Repository = strings.ReplaceAll(d.Repository, "{subscription}", repo)
 	return name, d, nil
+}
+
+// ArchiveFor returns the named destination (the default when name is
+// empty) for archive aid: its Repository is the destination's
+// archive_repository with {archive} expanded.
+func (c *Config) ArchiveFor(name, aid string) (string, Destination, error) {
+	if !ValidArchiveID(aid) {
+		return "", Destination{}, fmt.Errorf("invalid archive id %q", aid)
+	}
+	name, d, err := c.destination(name)
+	if err != nil {
+		return "", Destination{}, err
+	}
+	if d.ArchiveRepository == "" {
+		return "", Destination{}, fmt.Errorf("destination %q has no archive_repository, so it cannot hold archives", name)
+	}
+	d.Repository = strings.Replace(d.ArchiveRepository, "{archive}", aid, 1)
+	return name, d, nil
+}
+
+// Base returns the base of the named destination (the default when name
+// is empty): its archive_repository without the trailing
+// /_archive/{archive}. Escrow, purge and the clock check build their
+// paths from the base only, never from repository.
+func (c *Config) Base(name string) (string, error) {
+	name, d, err := c.destination(name)
+	if err != nil {
+		return "", err
+	}
+	if d.ArchiveRepository == "" {
+		return "", fmt.Errorf("destination %q has no archive_repository, so it has no base", name)
+	}
+	return strings.TrimSuffix(d.ArchiveRepository, archiveSuffix), nil
 }
 
 // RedactRepository returns repo with the whole user information of a
