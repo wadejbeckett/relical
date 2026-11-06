@@ -357,6 +357,7 @@ func TestNoteHostAppendsANewServerID(t *testing.T) {
 
 func TestLedgerSurvivesACutShortLine(t *testing.T) {
 	p := testPaths(t)
+	place(t, p, placed{aid: aid1, guid: guidA})
 	if err := AppendLedger(p, Entry{Event: EventCreate, AID: aid1}, t0); err != nil {
 		t.Fatal(err)
 	}
@@ -369,18 +370,60 @@ func TestLedgerSurvivesACutShortLine(t *testing.T) {
 	if e := ledger(t, p); len(e) != 1 {
 		t.Fatalf("%+v", e)
 	}
+	// The next append drops the fragment its writer never finished, so the
+	// ledger stays readable and nothing that reads it stops.
+	if err := AppendLedger(p, Entry{Event: EventHostAdded, AID: aid1}, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	e, err := ReadLedger(p)
+	if err != nil {
+		t.Fatalf("the ledger cannot be read after an append: %v", err)
+	}
+	if len(e) != 2 || e[0].Event != EventCreate || e[1].Event != EventHostAdded {
+		t.Errorf("entries %+v", e)
+	}
+	b, _ := os.ReadFile(p.Ledger())
+	if strings.Contains(string(b), "adopt-st") || strings.Count(string(b), "\n") != 2 || !strings.HasSuffix(string(b), "\n") {
+		t.Errorf("ledger %q", b)
+	}
+	if _, found, err := Locate(p, guidA); err != nil || !found {
+		t.Errorf("locate after the append: %v %v", found, err)
+	}
+	if fi, _ := os.Stat(p.Ledger()); fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+	// A fragment with nothing before it is dropped as well.
+	q := testPaths(t)
+	if err := ensureStateDir(q); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(q.Ledger(), []byte(`{"at":"2026-11-06T03:05:00Z","ev`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendLedger(q, Entry{Event: EventCreate, AID: aid2}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if e := ledger(t, q); len(e) != 1 || e[0].AID != aid2 {
+		t.Errorf("entries %+v", e)
+	}
+}
+
+func TestLedgerFailsOnACompletedLineThatIsNotAnEntry(t *testing.T) {
+	p := testPaths(t)
+	if err := AppendLedger(p, Entry{Event: EventCreate, AID: aid1}, t0); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(p.Ledger(), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("{\"at\":\"2026-11-06T03:05:00Z\",\"event\":\"adopt-st\n")
+	f.Close()
 	if err := AppendLedger(p, Entry{Event: EventHostAdded, AID: aid1}, t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReadLedger(p); err == nil {
-		t.Error("a broken line in the middle of the ledger was read past")
-	}
-	b, _ := os.ReadFile(p.Ledger())
-	if !strings.HasSuffix(string(b), "\n") || strings.Count(string(b), "\n") != 3 {
-		t.Errorf("ledger %q", b)
-	}
-	if fi, _ := os.Stat(p.Ledger()); fi.Mode().Perm() != 0o600 {
-		t.Errorf("mode %v", fi.Mode().Perm())
+		t.Error("a completed line that is not an entry was read past")
 	}
 }
 

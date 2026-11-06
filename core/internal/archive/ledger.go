@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -53,8 +54,12 @@ type Entry struct {
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 // AppendLedger appends e (its At set from now when empty) and syncs the
-// file. A last line that a crash cut short is ended first, so the new
-// line is always whole on its own line.
+// file. A last line without its newline is a write a crash cut short: its
+// writer never got past that write and its sync, so nothing relied on it,
+// and it is cut off (and the cut synced) before the new line is written.
+// The ledger stays readable, and a broken line in the middle of it is
+// always a completed write. Appenders hold an exclusive lock on the file
+// for the whole append, so a cut never takes another writer's line.
 func AppendLedger(p Paths, e Entry, now time.Time) error {
 	if e.Event == "" {
 		return errors.New("ledger: an entry needs an event")
@@ -74,21 +79,51 @@ func AppendLedger(p Paths, e Entry, now time.Time) error {
 		return err
 	}
 	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("ledger: lock %s: %w", p.Ledger(), err)
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	if err := dropCutShort(f); err != nil {
+		return fmt.Errorf("ledger: drop the cut-short last line of %s: %w", p.Ledger(), err)
+	}
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// dropCutShort truncates f to just after its last newline, when it does
+// not already end with one, and syncs the truncation.
+func dropCutShort(f *os.File) error {
 	st, err := f.Stat()
 	if err != nil {
 		return err
 	}
-	line := append(b, '\n')
-	if st.Size() > 0 {
-		last := make([]byte, 1)
-		if _, err := f.ReadAt(last, st.Size()-1); err != nil {
+	size := st.Size()
+	if size == 0 {
+		return nil
+	}
+	end := size
+	buf := make([]byte, 64*1024)
+	for end > 0 {
+		n := int64(len(buf))
+		if n > end {
+			n = end
+		}
+		chunk := buf[:n]
+		if _, err := f.ReadAt(chunk, end-n); err != nil {
 			return err
 		}
-		if last[0] != '\n' {
-			line = append([]byte{'\n'}, line...)
+		if i := bytes.LastIndexByte(chunk, '\n'); i >= 0 {
+			end = end - n + int64(i) + 1
+			break
 		}
+		end -= n
 	}
-	if _, err := f.Write(line); err != nil {
+	if end == size {
+		return nil
+	}
+	if err := f.Truncate(end); err != nil {
 		return err
 	}
 	return f.Sync()
