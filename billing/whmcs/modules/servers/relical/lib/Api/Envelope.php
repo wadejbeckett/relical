@@ -262,8 +262,11 @@ final class Envelope
         } finally {
             libxml_use_internal_errors($previous);
         }
-        if ($loaded !== true || $document->doctype !== null) {
+        if ($loaded !== true) {
             self::fail($response, 'the packet is not well-formed XML');
+        }
+        if ($document->doctype !== null) {
+            self::fail($response, 'the packet declares a DOCTYPE');
         }
         $root = $document->documentElement;
         if ($root === null || $root->nodeName !== 'packet') {

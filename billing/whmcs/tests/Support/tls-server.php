@@ -14,7 +14,9 @@
  * when no connection arrives for 30 seconds.
  *
  * script.json: {"mode": "answer" | "hang" | "close", "status": int,
- * "headers": [string], "body": string, "bodyBytes": int}. "answer" sends the
+ * "headers": [string], "body": string, "bodyBytes": int, "later": string}.
+ * With "later" set, the first connection gets cert.pem and every later one
+ * <directory>/later-cert.pem and later-key.pem. "answer" sends the
  * status, the headers and the body (bodyBytes bytes of "x" when set, with a
  * matching Content-Length); "hang" reads the request and answers nothing for
  * ten seconds; "close" reads the request and closes without answering.
@@ -35,11 +37,9 @@ if (!is_array($script)) {
     exit(2);
 }
 
-$context = stream_context_create(['ssl' => [
-    'local_cert' => $directory . '/cert.pem',
-    'local_pk' => $directory . '/key.pem',
-]]);
-$server = stream_socket_server('tls://127.0.0.1:0', $errno, $errstr, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, $context);
+// TCP, with TLS started on each accepted connection, so the certificate can
+// be chosen per connection.
+$server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN);
 if ($server === false) {
     fwrite(STDERR, 'cannot listen: ' . $errstr . "\n");
     exit(1);
@@ -50,17 +50,21 @@ fflush(STDOUT);
 
 set_error_handler(static fn (): bool => true);
 
+$accepted = 0;
 while (true) {
-    $waited = microtime(true);
     $connection = stream_socket_accept($server, 30);
     if ($connection === false) {
-        // A refused handshake is not a reason to stop; a quiet half minute is.
-        if (microtime(true) - $waited < 29) {
-            continue;
-        }
         exit(0);
     }
+    $prefix = ++$accepted > 1 && isset($script['later']) ? 'later-' : '';
+    stream_context_set_option($connection, 'ssl', 'local_cert', $directory . '/' . $prefix . 'cert.pem');
+    stream_context_set_option($connection, 'ssl', 'local_pk', $directory . '/' . $prefix . 'key.pem');
     stream_set_timeout($connection, 10);
+    if (stream_socket_enable_crypto($connection, true, STREAM_CRYPTO_METHOD_TLS_SERVER) !== true) {
+        // A refused handshake is not a reason to stop.
+        fclose($connection);
+        continue;
+    }
 
     $head = '';
     while (!str_contains($head, "\r\n\r\n")) {

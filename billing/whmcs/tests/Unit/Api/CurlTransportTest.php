@@ -23,10 +23,23 @@ final class CurlTransportTest extends TestCase
 
     private ?TlsTestServer $server = null;
 
+    private string|false $ignoreArgs = false;
+
+    protected function setUp(): void
+    {
+        // Hosts often run with arguments kept in exception traces (the
+        // php.ini-development default); every failure is checked that way.
+        $this->ignoreArgs = ini_get('zend.exception_ignore_args');
+        ini_set('zend.exception_ignore_args', '0');
+    }
+
     protected function tearDown(): void
     {
         $this->server?->stop();
         $this->server = null;
+        if ($this->ignoreArgs !== false) {
+            ini_set('zend.exception_ignore_args', $this->ignoreArgs);
+        }
     }
 
     /** @param array<string, mixed> $script */
@@ -48,7 +61,24 @@ final class CurlTransportTest extends TestCase
             self::assertStringNotContainsString(self::KEY, $cause->getMessage());
             self::assertStringNotContainsString('KEY:', $cause->getMessage());
             self::assertStringNotContainsString(self::KEY, $cause->getTraceAsString());
+            $frames = self::moduleFrames($cause);
+            self::assertStringNotContainsString(self::KEY, print_r($frames, true));
+            self::assertStringNotContainsString(self::KEY, var_export($frames, true));
         }
+    }
+
+    /**
+     * The frames of $e's trace inside the module (the test's own frames
+     * hold the key in the test's arguments).
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function moduleFrames(\Throwable $e): array
+    {
+        return array_values(array_filter(
+            $e->getTrace(),
+            static fn (array $frame): bool => str_starts_with((string) ($frame['class'] ?? ''), 'WHMCS\\Module\\Server\\Relical\\')
+        ));
     }
 
     private static function failure(\Closure $call): TransportException
@@ -117,6 +147,73 @@ final class CurlTransportTest extends TestCase
 
         self::assertStringContainsString('pinned', $e->getMessage());
         self::assertSame([], $server->requests());
+    }
+
+    public function testTheTraceOfAFailureKeepsArguments(): void
+    {
+        $server = $this->serve(['mode' => 'answer', 'status' => 500, 'body' => 'internal error']);
+
+        $e = self::failure(fn () => (new CurlTransport())->post($this->credentials($server, $server->fingerprint()), self::PACKET));
+
+        // The check above means something only if the trace holds arguments.
+        $frames = self::moduleFrames($e);
+        self::assertContains('exchange', array_column($frames, 'function'));
+        self::assertNotSame([], array_filter(array_column($frames, 'args')));
+    }
+
+    /**
+     * The certificate check is a connection of its own; the request that
+     * carries the key is another. A server that answers the second with a
+     * different certificate (a second machine behind the name, or someone in
+     * between) gets nothing.
+     */
+    public function testAPinnedPanelThatChangesCertificateAfterTheCheckGetsNoKey(): void
+    {
+        $server = $this->serve(['mode' => 'answer', 'status' => 200, 'body' => '<packet/>', 'later' => 'other']);
+
+        self::failure(fn () => (new CurlTransport())->post($this->credentials($server, $server->fingerprint()), self::PACKET));
+
+        self::assertSame([], $server->requests(), 'the key was sent to a certificate other than the pinned one');
+    }
+
+    /**
+     * As above, with a leaf certificate that the pinned certificate signed:
+     * trusting the pinned certificate as a CA lets it through, so only the
+     * public-key pin stops it.
+     */
+    public function testAPinnedPanelThatServesALeafSignedByThePinnedCertificateGetsNoKey(): void
+    {
+        $server = $this->serve(['mode' => 'answer', 'status' => 200, 'body' => '<packet/>', 'later' => 'signed']);
+
+        self::failure(fn () => (new CurlTransport())->post($this->credentials($server, $server->fingerprint()), self::PACKET));
+
+        self::assertSame([], $server->requests(), 'the key was sent to a certificate other than the pinned one');
+    }
+
+    public function testAPinnedPanelThatNeverAnswersTheHandshakeIsBoundByTheTotalTimeout(): void
+    {
+        // Listens and never accepts: the connection is made, the TLS
+        // handshake gets no answer.
+        $socket = stream_socket_server('tcp://127.0.0.1:0');
+        self::assertIsResource($socket);
+        $name = (string) stream_socket_get_name($socket, false);
+        $port = (int) substr($name, (int) strrpos($name, ':') + 1);
+        $started = microtime(true);
+
+        try {
+            $e = self::failure(fn () => (new CurlTransport(totalTimeoutMs: 1500))->post(
+                Credentials::create('localhost', self::KEY, str_repeat('ab', 32), $port),
+                self::PACKET
+            ));
+        } finally {
+            fclose($socket);
+        }
+
+        self::assertLessThan(2.5, microtime(true) - $started);
+        self::assertStringContainsString('the TLS handshake with localhost:' . $port . ' did not complete', $e->getMessage());
+        self::assertStringContainsString('1500 ms', $e->getMessage());
+        self::assertStringNotContainsString('fingerprint', $e->getMessage());
+        self::assertStringNotContainsString('certificate', $e->getMessage());
     }
 
     public function testAPinDoesNotSwitchOffTheNameCheck(): void

@@ -25,7 +25,8 @@ use WHMCS\Module\Server\Relical\Api\Exception\TransportException;
  * pin. The request then trusts that certificate alone as its CA (CAINFO) and
  * pins its public key (PINNEDPUBLICKEY), so it reaches the same server with
  * verification still on. A pinned certificate must therefore name the host
- * the module calls, like any other.
+ * the module calls, like any other. The handshake ends by the same deadline
+ * as the request.
  */
 final class CurlTransport implements HttpTransportInterface
 {
@@ -95,8 +96,14 @@ final class CurlTransport implements HttpTransportInterface
         }
     }
 
-    /** @param array<int, mixed> $options */
-    private function exchange(array $options, string $server): string
+    /**
+     * The options hold the KEY header: marked sensitive so that a trace
+     * kept with its arguments (zend.exception_ignore_args off) never shows
+     * them.
+     *
+     * @param array<int, mixed> $options
+     */
+    private function exchange(#[\SensitiveParameter] array $options, string $server): string
     {
         $handle = curl_init();
         if ($handle === false) {
@@ -177,26 +184,14 @@ final class CurlTransport implements HttpTransportInterface
                 'tcp://' . $server,
                 $errno,
                 $errstr,
-                $this->connectTimeoutMs / 1000,
+                min($this->connectTimeoutMs, $this->remainingMs($deadline, $server)) / 1000,
                 STREAM_CLIENT_CONNECT,
                 $context
             );
             if ($socket === false) {
                 throw new TransportException('Plesk at ' . $server . ' could not be reached: ' . ($errstr !== '' ? $errstr : implode('; ', $warnings)));
             }
-            $remaining = $this->remainingMs($deadline, $server);
-            stream_set_timeout($socket, intdiv($remaining, 1000), ($remaining % 1000) * 1000);
-            $secured = stream_socket_enable_crypto(
-                $socket,
-                true,
-                STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT
-            );
-            if ($secured !== true) {
-                throw new TransportException(
-                    'the certificate of ' . $server . ' failed verification against its pinned fingerprint: '
-                    . ($warnings !== [] ? implode('; ', $warnings) : 'the handshake did not complete')
-                );
-            }
+            $this->handshake($socket, $server, $deadline, $warnings);
             $params = stream_context_get_params($socket);
             $certificate = $params['options']['ssl']['peer_certificate'] ?? null;
             if (!$certificate instanceof \OpenSSLCertificate || openssl_x509_fingerprint($certificate, 'sha256') !== $pin) {
@@ -221,6 +216,50 @@ final class CurlTransport implements HttpTransportInterface
             if (is_resource($socket)) {
                 fclose($socket);
             }
+        }
+    }
+
+    /**
+     * The TLS handshake on $socket, without blocking, so that it ends by
+     * the deadline (a blocking handshake would wait for the connect timeout
+     * whatever the deadline). A failure names the certificate only when
+     * PHP's checks refused it.
+     *
+     * @param resource $socket
+     * @param list<string> $warnings filled by the caller's error handler
+     */
+    private function handshake($socket, string $server, int $deadline, array &$warnings): void
+    {
+        stream_set_blocking($socket, false);
+        while (true) {
+            $secured = stream_socket_enable_crypto(
+                $socket,
+                true,
+                STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT
+            );
+            if ($secured === true) {
+                stream_set_blocking($socket, true);
+
+                return;
+            }
+            if ($secured === false) {
+                $reason = $warnings !== [] ? implode('; ', $warnings) : 'the connection ended';
+                if (preg_match('/fingerprint|did not match|certificate verify failed/i', $reason) === 1) {
+                    throw new TransportException('the certificate of ' . $server . ' failed verification against its pinned fingerprint: ' . $reason);
+                }
+                throw new TransportException('the TLS handshake with ' . $server . ' did not complete: ' . $reason);
+            }
+            $remaining = intdiv($deadline - hrtime(true), 1_000_000);
+            if ($remaining <= 0) {
+                throw new TransportException('the TLS handshake with ' . $server . ' did not complete within the total timeout of ' . $this->totalTimeoutMs . ' ms');
+            }
+            // OpenSSL waits for the server; a write it could not finish is
+            // retried after at most 50 ms.
+            $read = [$socket];
+            $write = null;
+            $except = null;
+            $wait = min($remaining, 50);
+            stream_select($read, $write, $except, 0, $wait * 1000);
         }
     }
 

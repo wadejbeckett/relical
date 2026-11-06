@@ -348,6 +348,39 @@ final class EnvelopeTest extends TestCase
         Envelope::parseResponse($xml, 'info');
     }
 
+    /**
+     * Answers that are valid in every way but their DTD. The DTD refusal is
+     * what makes LIBXML_PARSEHUGE safe, so each must be refused for it, not
+     * for anything else.
+     *
+     * @return iterable<string, array{string}>
+     */
+    public static function answersWithADtd(): iterable
+    {
+        $answer = '<packet version="1.6.9.1"><extension><call><result><status>ok</status>'
+            . '<relical><info><json>{"ok":true}</json></info></relical></result></call></extension></packet>';
+
+        yield 'doctype alone' => ['<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<!DOCTYPE packet>' . $answer];
+        yield 'entity in an attribute only' => ['<?xml version="1.0" encoding="UTF-8"?>' . "\n"
+            . '<!DOCTYPE packet [<!ENTITY v "1.6.9.1">]>' . str_replace('"1.6.9.1"', '"&v;"', $answer)];
+    }
+
+    public function testTheAnswerWithoutItsDtdIsRead(): void
+    {
+        $answer = '<packet version="1.6.9.1"><extension><call><result><status>ok</status>'
+            . '<relical><info><json>{"ok":true}</json></info></relical></result></call></extension></packet>';
+
+        self::assertSame(['ok' => true], Envelope::parseResponse($answer, 'info'));
+    }
+
+    #[DataProvider('answersWithADtd')]
+    public function testAnAnswerWithADtdIsRefusedForIt(string $xml): void
+    {
+        $this->expectException(MalformedResponseException::class);
+        $this->expectExceptionMessage('the packet declares a DOCTYPE');
+        Envelope::parseResponse($xml, 'info');
+    }
+
     public function testAnErrorAnswerCarriesPleskCodeAndText(): void
     {
         try {
