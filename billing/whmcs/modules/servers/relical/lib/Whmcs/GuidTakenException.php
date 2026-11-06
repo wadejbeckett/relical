@@ -8,8 +8,8 @@ namespace WHMCS\Module\Server\Relical\Whmcs;
 
 /**
  * The guid of a live binding was already held by another addon (plan D2.7);
- * nothing was written. $holder is the addon holding it, or null when it was
- * taken by a write that finished after this one began.
+ * nothing was written. $holder is the addon holding it, or null when the
+ * write that refused this one was gone again by the time the lock was read.
  */
 final class GuidTakenException extends \RuntimeException
 {

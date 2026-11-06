@@ -80,8 +80,8 @@ function relicalbilling_deactivate(): array
  * Runs when WHMCS finds a newer version of the module than the one recorded:
  * creates the tables and columns the new version adds, and writes one line
  * to the activity log for what changed. A failure is logged, not thrown, so
- * that the WHMCS administration area still opens; the next upgrade or
- * activation tries again.
+ * that the WHMCS administration area still opens; the next daily cron
+ * (hooks.php, DailyCronJob), upgrade or activation tries again.
  * https://developers.whmcs.com/addon-modules/upgrades/
  *
  * @param array<string, mixed> $vars carries 'version', the version before the upgrade

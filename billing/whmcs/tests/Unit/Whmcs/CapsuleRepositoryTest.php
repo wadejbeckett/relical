@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Relical\Whmcs\Tests\Unit\Whmcs;
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\QueryException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Relical\Whmcs\Tests\Support\SqliteCapsule;
@@ -156,6 +157,82 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertNull($this->repo->guidHolder(self::GUID_A));
     }
 
+    public function testARefusedGuidChangeIsUndoneWithoutAnOuterTransaction(): void
+    {
+        // saveBinding is its own transaction: when the new lock cannot be
+        // taken, the old lock it gave up is given back, so the binding that
+        // still names GUID A keeps A locked and no other addon can take it.
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::BOUND));
+        $this->db->statement("CREATE TRIGGER race BEFORE INSERT ON mod_relical_guid_locks WHEN NEW.domain_guid = '" . self::GUID_B . "' AND NEW.addon_id = 201 BEGIN INSERT INTO mod_relical_guid_locks (domain_guid, addon_id, taken_at) VALUES (NEW.domain_guid, 999, '2026-11-03 10:00:00'); END");
+        try {
+            $this->repo->saveBinding($this->binding(201, self::GUID_B, BindingRow::BOUND));
+            self::fail('a GUID taken meanwhile was taken again');
+        } catch (GuidTakenException $e) {
+            self::assertSame(self::GUID_B, $e->guid);
+        }
+        self::assertSame(201, $this->repo->guidHolder(self::GUID_A));
+        self::assertSame(self::GUID_A, $this->repo->binding(201)?->domainGuid);
+        self::assertSame(0, $this->db->transactionLevel());
+    }
+
+    public function testASaveThatFindsItsOwnLockTakenMeanwhileGoesOn(): void
+    {
+        // Two saves of the same addon and GUID overlap (the converger and an
+        // administrator's Create, D2.4): the other one inserts the lock
+        // between this one's check and its insert. The lock is this addon's
+        // own, so the binding is written and nothing is refused.
+        $this->db->beforeExecuting(function (string $query): void {
+            static $done = false;
+            if (!$done && str_starts_with(strtolower($query), 'insert into "mod_relical_guid_locks"')) {
+                $done = true;
+                $this->db->getPdo()->exec("INSERT INTO mod_relical_guid_locks (domain_guid, addon_id, taken_at) VALUES ('" . self::GUID_A . "', 201, '2026-11-03 09:59:00')");
+            }
+        });
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::CHOSEN));
+        self::assertSame(BindingRow::CHOSEN, $this->repo->binding(201)?->state);
+        self::assertSame(201, $this->repo->guidHolder(self::GUID_A));
+        self::assertSame('2026-11-03 09:59:00', $this->db->table('mod_relical_guid_locks')->value('taken_at'));
+    }
+
+    public function testALockConflictReportedAsAPlainQueryExceptionIsRefused(): void
+    {
+        // An illuminate/database older than 10.x reports MariaDB's duplicate
+        // key (SQLSTATE 23000, error 1062) as a plain QueryException, not as
+        // UniqueConstraintViolationException: it is still the lock taken.
+        $this->db->beforeExecuting(function (string $query, array $bindings): void {
+            if (str_starts_with(strtolower($query), 'insert into "mod_relical_guid_locks"')) {
+                $this->db->getPdo()->exec("INSERT INTO mod_relical_guid_locks (domain_guid, addon_id, taken_at) VALUES ('" . self::GUID_A . "', 999, '2026-11-03 09:59:00')");
+                throw new QueryException('mysql', $query, $bindings, self::pdoException('23000', 1062, "Duplicate entry '" . self::GUID_A . "' for key 'PRIMARY'"));
+            }
+        });
+        try {
+            $this->repo->saveBinding($this->binding(202, self::GUID_A, BindingRow::CHOSEN));
+            self::fail('the lock was taken twice');
+        } catch (GuidTakenException $e) {
+            self::assertSame([self::GUID_A, 999], [$e->guid, $e->holder]);
+        }
+        self::assertNull($this->repo->binding(202));
+        self::assertNull($this->repo->guidHolder(self::GUID_A), 'the refused save was not rolled back');
+    }
+
+    public function testAnotherDatabaseErrorOnTheLockIsNotReportedAsTheLockTaken(): void
+    {
+        $this->db->beforeExecuting(function (string $query, array $bindings): void {
+            if (str_starts_with(strtolower($query), 'insert into "mod_relical_guid_locks"')) {
+                throw new QueryException('mysql', $query, $bindings, self::pdoException('HY000', 1205, 'Lock wait timeout exceeded; try restarting transaction'));
+            }
+        });
+        try {
+            $this->repo->saveBinding($this->binding(202, self::GUID_A, BindingRow::CHOSEN));
+            self::fail('a lock wait timeout was not reported');
+        } catch (GuidTakenException) {
+            self::fail('a lock wait timeout was reported as the domain archived by another add-on');
+        } catch (QueryException $e) {
+            self::assertSame('HY000', $e->errorInfo[0] ?? null);
+        }
+        self::assertNull($this->repo->binding(202));
+    }
+
     public function testALiveBindingNeedsAGuid(): void
     {
         $this->expectException(\InvalidArgumentException::class);
@@ -240,6 +317,8 @@ final class CapsuleRepositoryTest extends TestCase
         $base = WhmcsTables::insert($this->db, 'tblinvoiceitems', ['invoiceid' => $invoice, 'userid' => 301, 'type' => 'Addon', 'relid' => 201, 'description' => 'Email archiving - example.test (03/12/2026 - 02/01/2027)', 'amount' => '85.00', 'taxed' => 1, 'duedate' => '2026-12-03', 'paymentmethod' => 'banktransfer']);
         $storage = WhmcsTables::insert($this->db, 'tblinvoiceitems', ['invoiceid' => $invoice, 'userid' => 301, 'type' => '', 'relid' => 0, 'description' => 'Email archiving storage for example.test: 200 GB, 03/12/2026 - 02/01/2027', 'amount' => '20.10', 'taxed' => 1]);
         $discount = WhmcsTables::insert($this->db, 'tblinvoiceitems', ['invoiceid' => $invoice, 'userid' => 301, 'type' => 'AgencyDiscount', 'relid' => 0, 'description' => 'Discount', 'amount' => '-8.50']);
+        // A hosting service with the same id as the addon: its line is not the addon's.
+        $hosting = WhmcsTables::insert($this->db, 'tblinvoiceitems', ['invoiceid' => $invoice, 'userid' => 301, 'type' => 'Hosting', 'relid' => 201, 'description' => 'Hosting - example.test (03/12/2026 - 02/01/2027)', 'amount' => '28.40', 'taxed' => 1, 'duedate' => '2026-12-03', 'paymentmethod' => 'banktransfer']);
 
         $row = $this->repo->invoice($invoice);
         self::assertNotNull($row);
@@ -247,8 +326,8 @@ final class CapsuleRepositoryTest extends TestCase
             $row->clientId, $row->date, $row->dueDate, $row->datePaid, $row->status, $row->subtotalCents, $row->creditCents, $row->totalCents, $row->paymentMethod,
         ]);
         $items = $this->repo->invoiceItems($invoice);
-        self::assertSame([$base, $storage, $discount], array_map(static fn ($i): int => $i->id, $items));
-        self::assertSame([8500, 2010, -850], array_map(static fn ($i): int => $i->amountCents, $items));
+        self::assertSame([$base, $storage, $discount, $hosting], array_map(static fn ($i): int => $i->id, $items));
+        self::assertSame([8500, 2010, -850, 2840], array_map(static fn ($i): int => $i->amountCents, $items));
         self::assertSame(['Addon', 201, true, '2026-12-03', false], [$items[0]->type, $items[0]->relId, $items[0]->taxed, $items[0]->dueDate, $items[0]->cancelled]);
         self::assertNull($items[1]->dueDate);
         self::assertSame($storage, $this->repo->invoiceItem($storage)?->id);
@@ -282,8 +361,9 @@ final class CapsuleRepositoryTest extends TestCase
 
     public function testAddonPriceByCurrencyAndCycle(): void
     {
+        // The product with the same id comes first, so only the type picks the addon's row.
+        WhmcsTables::insert($this->db, 'tblpricing', ['type' => 'product', 'currency' => 1, 'relid' => 7, 'monthly' => '999.00', 'annually' => '9990.00']);
         WhmcsTables::insert($this->db, 'tblpricing', ['type' => 'addon', 'currency' => 1, 'relid' => 7, 'monthly' => '85.00', 'quarterly' => '-1.00', 'annually' => '1020.00']);
-        WhmcsTables::insert($this->db, 'tblpricing', ['type' => 'product', 'currency' => 1, 'relid' => 7, 'monthly' => '999.00']);
         self::assertSame(8500, $this->repo->addonPriceCents(7, 1, 'Monthly'));
         self::assertSame(102000, $this->repo->addonPriceCents(7, 1, 'Annually'));
         self::assertNull($this->repo->addonPriceCents(7, 1, 'Quarterly'), 'a cycle WHMCS has switched off (-1.00) has no price');
@@ -323,6 +403,20 @@ final class CapsuleRepositoryTest extends TestCase
         $this->db->table('tblinvoiceitems')->insert(['invoiceid' => 1, 'amount' => '10.005']);
         $this->expectException(\UnexpectedValueException::class);
         $this->repo->invoiceItems(1);
+    }
+
+    /** A PDOException as a driver throws it, with its SQLSTATE and error info. */
+    private static function pdoException(string $sqlState, int $driverCode, string $message): \PDOException
+    {
+        $e = new class ("SQLSTATE[$sqlState]: $driverCode $message") extends \PDOException {
+            public function withState(string $sqlState): self
+            {
+                $this->code = $sqlState;
+                return $this;
+            }
+        };
+        $e->errorInfo = [$sqlState, $driverCode, $message];
+        return $e->withState($sqlState);
     }
 
     private function binding(int $addonId, string $guid, string $state): BindingRow

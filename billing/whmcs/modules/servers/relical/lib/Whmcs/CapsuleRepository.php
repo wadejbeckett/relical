@@ -7,7 +7,7 @@ declare(strict_types=1);
 namespace WHMCS\Module\Server\Relical\Whmcs;
 
 use Illuminate\Database\Connection;
-use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Database\QueryException;
 
 /**
  * The Repository on WHMCS's Capsule (https://developers.whmcs.com/advanced/db-interaction/),
@@ -301,9 +301,25 @@ final class CapsuleRepository implements Repository
                 if ($holder === null) {
                     try {
                         $locks->insert(['domain_guid' => $binding->domainGuid, 'addon_id' => $binding->addonId, 'taken_at' => $now]);
-                    } catch (UniqueConstraintViolationException) {
-                        // Another write took it between the check and the insert.
-                        throw new GuidTakenException($binding->domainGuid, $this->guidHolder($binding->domainGuid));
+                    } catch (QueryException $e) {
+                        if (!self::isDuplicateKey($e)) {
+                            throw $e;
+                        }
+                        // Another write took it between the check and the
+                        // insert. A locking read sees the latest committed
+                        // lock, which the plain read above, held to this
+                        // transaction's snapshot under MariaDB's REPEATABLE
+                        // READ, does not. When that write was this addon's
+                        // own (two saves of one idempotent create, D2.4),
+                        // the lock is already right and the binding is written.
+                        $holder = $this->db->table('mod_relical_guid_locks')
+                            ->where('domain_guid', $binding->domainGuid)
+                            ->lockForUpdate()
+                            ->value('addon_id');
+                        $holder = $holder === null ? null : self::int($holder);
+                        if ($holder !== $binding->addonId) {
+                            throw new GuidTakenException($binding->domainGuid, $holder);
+                        }
                     }
                 }
             } else {
@@ -326,6 +342,29 @@ final class CapsuleRepository implements Repository
                 'updated_at' => $now,
             ]);
         });
+    }
+
+    /**
+     * Whether a failed write broke a primary or unique key, read from the
+     * driver's error rather than from the exception's class:
+     * UniqueConstraintViolationException exists only from illuminate/database
+     * 10.x, and the version WHMCS bundles is not known (plan 5.3 item 18).
+     * SQLSTATE 23000 alone also covers a missing value or a foreign key, so
+     * the driver's own code decides: MariaDB 1062 (and 1586, the same with
+     * the key's name), SQLite 2067 and 1555 (unique and primary key), or its
+     * plain 19 with a UNIQUE constraint named.
+     */
+    private static function isDuplicateKey(QueryException $e): bool
+    {
+        $info = is_array($e->errorInfo) ? $e->errorInfo : [];
+        if (($info[0] ?? null) !== '23000' || !is_numeric($info[1] ?? null)) {
+            return false;
+        }
+        $code = (int) $info[1];
+        if (in_array($code, [1062, 1586, 2067, 1555], true)) {
+            return true;
+        }
+        return $code === 19 && is_string($info[2] ?? null) && str_contains($info[2], 'UNIQUE constraint failed');
     }
 
     // ---- rows ----

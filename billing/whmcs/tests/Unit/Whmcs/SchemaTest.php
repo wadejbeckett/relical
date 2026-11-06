@@ -119,6 +119,18 @@ final class SchemaTest extends TestCase
         self::assertSame(['other'], $this->db->getSchemaBuilder()->getColumnListing('mod_relical_cache'), 'the foreign table was changed');
     }
 
+    public function testUpgradeLogsAFailureInsteadOfThrowing(): void
+    {
+        $this->db->getSchemaBuilder()->create('mod_relical_cache', static function ($table): void {
+            $table->integer('other');
+        });
+        relicalbilling_upgrade(['version' => '0.0.0']);
+        self::assertCount(1, ActivityLog::messages());
+        self::assertStringContainsString('upgrade from 0.0.0 could not update its tables', ActivityLog::messages()[0]);
+        self::assertStringContainsString('mod_relical_cache', ActivityLog::messages()[0]);
+        self::assertSame(['other'], $this->db->getSchemaBuilder()->getColumnListing('mod_relical_cache'), 'the foreign table was changed');
+    }
+
     public function testKeysHoldOnEveryDatabase(): void
     {
         Schema::install($this->db);
