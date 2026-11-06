@@ -28,9 +28,12 @@ namespace WHMCS\Module\Server\Relical\Billing;
  * - topUp: for every started slot of the span, peak − charged.
  * - catchUp: the same, for a slot whose shortfall has been recorded for at
  *   least the catch-up days.
- * - final: for every slot from the span's start up to the end day (also
- *   past the invoiced span: the archive occupied the storage until the end),
- *   peak − charged.
+ * - final: for every slot of the span, and past the paid-up or invoiced
+ *   span for every slot that started before the end day (the archive
+ *   occupied the storage until the end), peak − charged. A slot past the
+ *   span that starts on the end day is not charged.
+ * - A slot that ended before the first reading takes the first measured
+ *   figure's blocks as its peak (D3.1).
  *
  * Only positive deltas become charges: usage that falls is never refunded
  * and nothing is ever a zero line.
@@ -128,13 +131,22 @@ final class ChargePlanner
     }
 
     /**
-     * The highest billable blocks of a slot so far; 0 before it starts.
+     * The highest billable blocks of a slot so far; 0 before it starts. A
+     * slot that ended before the first reading (the addon waited for its
+     * binding) takes the first measured figure's blocks at its own terms,
+     * once there is one (D3.1).
      */
     public function peakBlocks(Slot $slot, \DateTimeImmutable $now): int
     {
         $last = $this->lastDay($now);
         if (strcmp($slot->start(), $last) > 0) {
             return 0;
+        }
+        $firstDay = $this->readings->firstDay();
+        if ($firstDay !== null && strcmp($slot->end(), $firstDay) < 0) {
+            $measured = $this->readings->firstMeasured($last);
+
+            return $measured === null ? 0 : $measured->billableBlocks($slot->blockBytes(), $slot->floorBlocks());
         }
 
         return $this->readings->peakBlocks(
@@ -220,18 +232,25 @@ final class ChargePlanner
     }
 
     /**
-     * Final charges at the end: every slot from the span's start up to the
-     * end day, to its peak.
+     * Final charges at the end, to each slot's peak: every slot of the span,
+     * and past the span every slot that started before the end day. A slot
+     * past the span that starts on the end day is not charged: an addon
+     * cancelled at the end of its period ends on its next due date.
      *
      * @throws \LogicException when the addon has not ended
      */
     public function final(\DateTimeImmutable $now): ChargePlan
     {
-        if ($this->grid->endDay() === null) {
+        $endDay = $this->grid->endDay();
+        if ($endDay === null) {
             throw new \LogicException('A final charge needs the day the addon ended');
         }
+        $through = Day::earlier(
+            $this->lastDay($now),
+            Day::later($this->grid->spanEnd(), Day::addDays($endDay, -1)),
+        );
         $charges = [];
-        [$slots, $unpriced] = $this->slotsFrom($this->firstDay(), $this->lastDay($now));
+        [$slots, $unpriced] = $this->slotsFrom($this->firstDay(), $through);
         foreach ($slots as $slot) {
             $this->plan($charges, $slot, Charge::KIND_FINAL, $this->peakBlocks($slot, $now));
         }

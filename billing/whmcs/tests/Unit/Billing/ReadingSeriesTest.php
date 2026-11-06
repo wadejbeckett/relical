@@ -233,4 +233,25 @@ final class ReadingSeriesTest extends TestCase
         self::assertSame(['2027-07-20'], array_map(static fn (Reading $r): string => $r->day(), $series->all()));
         self::assertSame(4, $series->peakBlocks('2027-07-03', '2027-08-02', self::BLOCK, 1));
     }
+
+    public function testTheFirstMeasuredFigureSkipsAssumedAndCarriedRowsAndLaterDays(): void
+    {
+        $empty = ReadingSeries::of([]);
+        self::assertNull($empty->firstDay());
+        self::assertNull($empty->firstMeasured('2027-12-31'));
+
+        $assumed = Reading::assumed(Blocks::OWNER_PROVIDER, $this->at('2027-10-05 10:00'), $this->zone);
+        $measured = $this->read('2027-10-06 03:40', 150 * self::GB);
+        $series = ReadingSeries::of([
+            $measured,
+            Reading::carried($measured, '2027-10-07', $this->at('2027-10-07 00:05')),
+            $assumed,
+            $this->read('2027-10-09 03:40', 400 * self::GB),
+        ]);
+
+        self::assertSame('2027-10-05', $series->firstDay());
+        self::assertNull($series->firstMeasured('2027-10-05'));
+        self::assertSame($measured, $series->firstMeasured('2027-10-06'));
+        self::assertSame($measured, $series->firstMeasured('2027-12-31'));
+    }
 }

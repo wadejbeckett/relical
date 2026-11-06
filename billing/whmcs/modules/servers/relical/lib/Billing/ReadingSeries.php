@@ -14,7 +14,9 @@ namespace WHMCS\Module\Server\Relical\Billing;
  *   (carried forward): a failed or missing read never bills zero.
  * - A reading counts from its own day on, never for earlier days: a later
  *   figure is not backfilled over a gap.
- * - Before the first reading there is nothing to bill.
+ * - Before the first reading there is nothing to bill on a day; the planner
+ *   charges a slot that ended before it by the first measured figure
+ *   (firstMeasured(), plan D3.1).
  *
  * Immutable: with() returns a new series.
  */
@@ -98,6 +100,35 @@ final class ReadingSeries
         }
 
         return $found;
+    }
+
+    /**
+     * The day of the first reading of any source, or null when there is none.
+     */
+    public function firstDay(): ?string
+    {
+        $first = array_key_first($this->byDay);
+
+        return $first === null ? null : (string) $first;
+    }
+
+    /**
+     * The first figure Plesk measured (source `read`) on or before $through;
+     * null when there is none yet. Assumed and carried rows are skipped.
+     */
+    public function firstMeasured(string $through): ?Reading
+    {
+        Day::check($through);
+        foreach ($this->byDay as $day => $reading) {
+            if (strcmp((string) $day, $through) > 0) {
+                break;
+            }
+            if ($reading->source() === Reading::SOURCE_READ) {
+                return $reading;
+            }
+        }
+
+        return null;
     }
 
     /**

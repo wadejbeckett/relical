@@ -362,17 +362,37 @@ final class ChargePlannerTest extends TestCase
         self::assertSame(['advance 2027-10-01' => 2000, 'topup 2027-09-01' => 2000], self::lines($oct));
     }
 
-    public function testExample10ASlotThatEndedBeforeTheBindingBillsNoStorage(): void
+    public function testExample10ASlotThatEndedBeforeTheBindingIsChargedByTheFirstRealReading(): void
     {
-        // The recovery is paid only on 5 October: September had no binding
-        // and no reading, so nothing measured it.
+        // The recovery is paid only on 5 October: slot 01/09-30/09 ran before
+        // any reading and is charged by the first real reading's top-up
+        // (D3.1), as example 10 tops up the slots since 1 September.
         $l = $this->ledger();
         $l->assume(Blocks::OWNER_PROVIDER, '2027-10-05 10:00');
+
+        // Only the assumed block so far: September waits for a real reading.
+        $early = $l->planner($this->grid('2027-11-01', '2027-09-01'))->topUp($l->at('2027-10-05 12:00'));
+        self::assertSame(['topup 2027-10-01' => 1000], self::lines($early));
+
         $l->read('2027-10-06 03:40', 150 * self::GB);
 
         $nov = $l->planner($this->grid('2027-11-01', '2027-09-01'))
             ->forInvoiceLine('2027-11-01', '2027-11-30', $l->at('2027-10-25 00:10'));
-        self::assertSame(['advance 2027-11-01' => 2000, 'topup 2027-10-01' => 2000], self::lines($nov));
+        self::assertSame(
+            ['advance 2027-11-01' => 2000, 'topup 2027-09-01' => 2000, 'topup 2027-10-01' => 2000],
+            self::lines($nov),
+        );
+    }
+
+    public function testASlotBeforeTheFirstReadingOnTheClientsOwnStorageBillsNothing(): void
+    {
+        $l = $this->ledger();
+        $l->assume(Blocks::OWNER_CLIENT, '2027-10-05 10:00');
+        $l->read('2027-10-06 03:40', 0, Blocks::OWNER_CLIENT);
+
+        $nov = $l->planner($this->grid('2027-11-01', '2027-09-01'))
+            ->forInvoiceLine('2027-11-01', '2027-11-30', $l->at('2027-10-25 00:10'));
+        self::assertSame([], self::lines($nov));
     }
 
     public function testExample11ACancelledTopUpIsChargedAgainAndOnlyOnce(): void
@@ -731,6 +751,45 @@ final class ChargePlannerTest extends TestCase
             ['advance 2027-03-03' => 4000],
             self::lines($l->planner($ended)->advance('2027-03-03', '2027-05-02', $l->at('2027-02-24 00:10'))),
         );
+    }
+
+    public function testAnAddonEndedOnItsNextDueDateIsNotChargedForTheSlotStartingThatDay(): void
+    {
+        // Paid to 02/12 (next due 03/12); slot 03/11 charged in full at two
+        // blocks; the archive grows to three blocks on 25/11; a cancellation
+        // at the end of the period is processed on 03/12 at 00:30.
+        $l = $this->ledger();
+        $l->read('2026-11-04 03:40', self::TWO);
+        $l->apply($l->planner($this->grid('2026-12-03', '2026-11-03'))->topUp($l->at('2026-11-20 00:10')), 'A');
+        $l->read('2026-11-25 03:40', self::THREE);
+
+        $ended = $this->grid('2026-12-03', '2026-11-03', null, '2026-12-03');
+        $final = $l->planner($ended)->final($l->at('2026-12-03 00:30'));
+        self::assertSame(['final 2026-11-03' => 1000], self::lines($final));
+        self::assertSame([], $final->unpricedSlots());
+
+        // Ended a day later, slot 03/12 had started before the end: charged.
+        $later = $this->grid('2026-12-03', '2026-11-03', null, '2026-12-04');
+        self::assertSame(
+            ['final 2026-11-03' => 1000, 'final 2026-12-03' => 3000],
+            self::lines($l->planner($later)->final($l->at('2026-12-04 09:00'))),
+        );
+    }
+
+    public function testTermsEffectiveAtASlotsFirstMomentPriceThatSlot(): void
+    {
+        $l = $this->ledger();
+        $l->read('2026-11-04 03:40', self::TWO);
+        $l->addTerms($this->terms(2, '2026-12-03 00:00', 100, 1, 1500));
+
+        $plan = $l->planner($this->grid('2026-12-03', '2026-11-03'))
+            ->forInvoiceLine('2026-12-03', '2027-01-02', $l->at('2026-11-26 00:10'));
+        self::assertSame(['advance 2026-12-03' => 3000, 'topup 2026-11-03' => 2000], self::lines($plan));
+        $bySlot = [];
+        foreach ($plan->charges() as $charge) {
+            $bySlot[$charge->slot()->start()] = $charge->slot()->termsId();
+        }
+        self::assertSame(['2026-12-03' => 2, '2026-11-03' => 1], $bySlot);
     }
 
     public function testFallingUsageAndTheClientsOwnStorageNeverGiveANegativeOrZeroLine(): void
