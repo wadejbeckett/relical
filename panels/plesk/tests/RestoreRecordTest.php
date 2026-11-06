@@ -290,6 +290,23 @@ final class RestoreRecordTest extends TestCase
         self::assertTrue($check < $error && $error < $detach, 'checked, and a refusal shown, before the detached start');
     }
 
+    /**
+     * The core's words for a mail restore that Dovecot left incomplete (the
+     * folder is removed) and for an empty folder: plain, and the
+     * customer's own folder names.
+     */
+    public function testTheMailRestoreChecksReachTheCustomer(): void
+    {
+        $short = 'the restore of alice@example.test brought back fewer messages than snapshot c73e5cd9 holds: "Projekte.Übersicht" 0 of 5, "Träger" 0 of 4; the incomplete folder "INBOX.Restored 2026-11-06 c73e5cd9" was removed, so nothing was restored';
+        self::assertSame(ucfirst($short) . '.', RestoreRecord::customerError($short, 'example.test'));
+        $empty = 'folder "INBOX.Trash" in snapshot c73e5cd9 of alice@example.test holds no messages; nothing to restore';
+        self::assertSame(ucfirst($empty) . '.', RestoreRecord::customerError($empty, 'example.test'));
+        $none = 'mailbox alice@example.test in snapshot c73e5cd9 holds no messages; nothing to restore';
+        self::assertSame(ucfirst($none) . '.', RestoreRecord::customerError($none, 'example.test'));
+        $ask = 'cannot tell whether Dovecot stores folder names in UTF-8 (doveadm config -h mailbox_list_utf8): doveadm config: exit status 89: doveconf: Fatal: x; nothing was restored';
+        self::assertStringContainsString('Contact your hosting provider', RestoreRecord::customerError($ask, 'example.test'));
+    }
+
     public function testAnUnreadableStateRefuses(): void
     {
         self::assertSame(RestoreRecord::CANNOT_START, RestoreRecord::startRefusal(null, 'mail', true));
