@@ -75,7 +75,9 @@ final class RestoreRecord
         '/^snapshot [0-9a-f]+ not found/',
         '/has no backup of database/',
         '/ holds no messages; nothing to restore$/',
-        '/^the restore of \S+@\S+ brought back fewer messages than snapshot [0-9a-f]+ holds: /',
+        // Only the variant whose incomplete folder was removed: when that
+        // failed too, doveadm's own words follow and the folder is still there.
+        '/^the restore of \S+@\S+ brought back fewer messages than snapshot [0-9a-f]+ holds: .*; the incomplete folder "(?:[^"\\\\]|\\\\.)*" was removed, so nothing was restored$/D',
     ];
 
     /**
