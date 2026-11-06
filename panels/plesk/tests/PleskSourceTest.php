@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Noiz\Relical\Tests;
 
+use Exception;
+use Noiz\Relical\Inventory;
 use Noiz\Relical\PleskSource;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -88,5 +90,246 @@ final class PleskSourceTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Plesk API-RPC error: boom');
         $source->webspaces('all');
+    }
+
+    /** What Plesk 18.0.82 throws (PleskFatalException) from a pm_Domain call that needs physical hosting. */
+    public const NO_HOSTING = 'Site without PhysicalHosting cannot be Webspace';
+
+    /**
+     * A pm_Domain stand-in that behaves as Plesk 18.0.82 does: on a
+     * webspace without physical hosting (hosting type "none" or
+     * forwarding) getHomePath() and getSysUserLogin() throw, while getId(),
+     * getName(), hasHosting() and getPlanItems() answer.
+     *
+     * @param list<string>              $planItems
+     * @param array<string, \Throwable> $throws    method name => what it throws instead of answering
+     */
+    private static function webspaceDomain(int $id, string $name, bool $hosting, array $planItems = [], array $throws = []): object
+    {
+        return new class ($id, $name, $hosting, $planItems, $throws) {
+            /**
+             * @param list<string>              $planItems
+             * @param array<string, \Throwable> $throws
+             */
+            public function __construct(private int $id, private string $name, private bool $hosting, private array $planItems, private array $throws)
+            {
+            }
+
+            private function answer(string $method, mixed $value): mixed
+            {
+                if (isset($this->throws[$method])) {
+                    throw $this->throws[$method];
+                }
+
+                return $value;
+            }
+
+            public function getId(): int { return $this->answer('getId', $this->id); }
+            public function getName(): string { return $this->answer('getName', $this->name); }
+            public function hasHosting(): bool { return $this->answer('hasHosting', $this->hosting); }
+
+            public function getHomePath(): string
+            {
+                if (!$this->hosting) {
+                    throw new Exception(PleskSourceTest::NO_HOSTING);
+                }
+
+                return $this->answer('getHomePath', '/var/www/vhosts/' . $this->name);
+            }
+
+            public function getSysUserLogin(): string
+            {
+                if (!$this->hosting) {
+                    throw new Exception(PleskSourceTest::NO_HOSTING);
+                }
+
+                return $this->answer('getSysUserLogin', 'exampleuser');
+            }
+
+            /** @return list<string> */
+            public function getPlanItems(): array { return $this->answer('getPlanItems', $this->planItems); }
+        };
+    }
+
+    /**
+     * API-RPC answers for a small server: webspace 1 example.test (web
+     * hosting, database example_wp), 2 mailonly.example.test (no hosting,
+     * with the addon domain other-mail.example.test, id 12), 3
+     * mailweb.example.test (no hosting, but an old database is still listed
+     * for it), 4 webonly.example.test (no hosting). Mail is on everywhere.
+     */
+    private static function rpc(string $request): SimpleXMLElement
+    {
+        if (str_starts_with($request, '<site><get>')) {
+            return new SimpleXMLElement('<packet><site><get>'
+                . '<result><status>ok</status><filter-id>2</filter-id><id>12</id><data><gen_info><ascii-name>other-mail.example.test</ascii-name><webspace-id>2</webspace-id></gen_info></data></result>'
+                . '</get></site></packet>');
+        }
+        if (str_starts_with($request, '<mail><get_prefs>')) {
+            $results = '';
+            foreach ([1, 2, 3, 4, 12] as $siteId) {
+                if (str_contains($request, '<site-id>' . $siteId . '</site-id>')) {
+                    $results .= '<result><status>ok</status><site-id>' . $siteId . '</site-id><prefs><mailservice>true</mailservice></prefs></result>';
+                }
+            }
+
+            return new SimpleXMLElement('<packet><mail><get_prefs>' . $results . '</get_prefs></mail></packet>');
+        }
+        if (str_starts_with($request, '<database><get-db>')) {
+            $results = '';
+            foreach ([1 => 'example_wp', 3 => 'mailweb_old'] as $webspaceId => $db) {
+                if (str_contains($request, '<webspace-id>' . $webspaceId . '</webspace-id>')) {
+                    $results .= '<result><status>ok</status><filter-id>' . $webspaceId . '</filter-id><webspace-id>' . $webspaceId . '</webspace-id><name>' . $db . '</name><type>mysql</type><db-server-id>1</db-server-id></result>';
+                }
+            }
+
+            return new SimpleXMLElement('<packet><database><get-db>' . $results . '</get-db></database></packet>');
+        }
+        if (str_starts_with($request, '<db_server><get-local>')) {
+            return new SimpleXMLElement('<packet><db_server><get-local><result><status>ok</status><id>1</id><type>mysql</type></result></get-local></db_server></packet>');
+        }
+
+        return new SimpleXMLElement('<packet/>');
+    }
+
+    /** @param list<object> $domains */
+    private static function server(array $domains): PleskSource
+    {
+        return new PleskSource(
+            static fn (): array => $domains,
+            static fn (string $request): SimpleXMLElement => self::rpc($request),
+            static fn (string $login) => $login === 'exampleuser' ? ['uid' => 10001, 'gid' => 1004] : false
+        );
+    }
+
+    /** @return list<object> */
+    private static function mixedServer(): array
+    {
+        return [
+            self::webspaceDomain(1, 'example.test', true, ['relical-mail', 'relical-web']),
+            self::webspaceDomain(2, 'mailonly.example.test', false, ['relical-mail']),
+            self::webspaceDomain(3, 'mailweb.example.test', false, ['relical-mail', 'relical-web']),
+            self::webspaceDomain(4, 'webonly.example.test', false, ['relical-web']),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $inventory
+     * @return array<string, array<string, mixed>> name => subscription
+     */
+    private static function byName(array $inventory): array
+    {
+        return array_column($inventory['subscriptions'], null, 'name');
+    }
+
+    /** @return array<string, mixed> the hosted subscription as it must come out in every scope */
+    private static function hosted(): array
+    {
+        return [
+            'id' => '1',
+            'name' => 'example.test',
+            'renamed_from' => '',
+            'sys_user' => 'exampleuser',
+            'uid' => 10001,
+            'gid' => 1004,
+            'home' => '/var/www/vhosts/example.test',
+            'features' => ['mail', 'files', 'db'],
+            'mail_domains' => ['example.test'],
+            'files' => ['/var/www/vhosts/example.test'],
+            'file_excludes' => Inventory::DEFAULT_FILE_EXCLUDES,
+            'databases' => [['type' => 'mysql', 'name' => 'example_wp']],
+            'destination' => '',
+            'retention' => null,
+        ];
+    }
+
+    /** @return array<string, mixed> a subscription without web hosting, backed up for mail only */
+    private static function mailOnly(string $id, string $name, array $mailDomains): array
+    {
+        return [
+            'id' => $id,
+            'name' => $name,
+            'renamed_from' => '',
+            'sys_user' => '',
+            'uid' => 0,
+            'gid' => 0,
+            'home' => '',
+            'features' => ['mail'],
+            'mail_domains' => $mailDomains,
+            'files' => [],
+            'file_excludes' => Inventory::DEFAULT_FILE_EXCLUDES,
+            'databases' => [],
+            'destination' => '',
+            'retention' => null,
+        ];
+    }
+
+    /**
+     * A subscription without web hosting (a mail-only customer) is read
+     * without any call that needs physical hosting: on a production Plesk
+     * server getHomePath() threw for each of them and took the whole
+     * inventory down.
+     *
+     * @dataProvider scopeProvider
+     */
+    public function testAWebspaceWithoutHostingIsReadWithoutAHomeOrSystemUser(string $scope): void
+    {
+        $source = self::server(self::mixedServer());
+
+        $webspaces = array_column($source->webspaces($scope), null, 'name');
+
+        self::assertSame(['example.test', 'mailonly.example.test', 'mailweb.example.test', 'webonly.example.test'], array_keys($webspaces));
+        foreach (['mailonly.example.test', 'mailweb.example.test', 'webonly.example.test'] as $name) {
+            self::assertSame('', $webspaces[$name]['home'], $name);
+            self::assertSame('', $webspaces[$name]['sys_user'], $name);
+            self::assertNull($webspaces[$name]['uid'], $name);
+            self::assertNull($webspaces[$name]['gid'], $name);
+        }
+        self::assertSame(['mailonly.example.test', 'other-mail.example.test'], $webspaces['mailonly.example.test']['mail_domains']);
+        self::assertSame('/var/www/vhosts/example.test', $webspaces['example.test']['home']);
+        self::assertSame('exampleuser', $webspaces['example.test']['sys_user']);
+        self::assertSame(10001, $webspaces['example.test']['uid']);
+        self::assertSame([], $source->notes());
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function scopeProvider(): array
+    {
+        return ['scope all' => ['all'], 'scope plan-items' => ['plan-items']];
+    }
+
+    public function testWithScopeAllAWebspaceWithoutHostingIsBackedUpForMailOnly(): void
+    {
+        $source = self::server(self::mixedServer());
+
+        $inventory = Inventory::build($source->webspaces('all'), 'all');
+        $subscriptions = self::byName($inventory);
+
+        self::assertSame(self::hosted(), $subscriptions['example.test']);
+        self::assertSame(self::mailOnly('2', 'mailonly.example.test', ['mailonly.example.test', 'other-mail.example.test']), $subscriptions['mailonly.example.test']);
+        self::assertSame(self::mailOnly('3', 'mailweb.example.test', ['mailweb.example.test']), $subscriptions['mailweb.example.test']);
+        self::assertSame(self::mailOnly('4', 'webonly.example.test', ['webonly.example.test']), $subscriptions['webonly.example.test']);
+        self::assertSame([
+            ['name' => 'mailweb.example.test', 'reason' => 'website files and databases: the subscription has no system user (no web hosting)'],
+        ], $inventory['skipped']);
+    }
+
+    public function testWithScopePlanItemsAWebspaceWithoutHostingFollowsItsPlanItems(): void
+    {
+        $source = self::server(self::mixedServer());
+
+        $inventory = Inventory::build($source->webspaces('plan-items'), 'plan-items');
+        $subscriptions = self::byName($inventory);
+
+        self::assertSame(['example.test', 'mailonly.example.test', 'mailweb.example.test'], array_keys($subscriptions));
+        self::assertSame(self::hosted(), $subscriptions['example.test']);
+        // A mail item gives mail.
+        self::assertSame(self::mailOnly('2', 'mailonly.example.test', ['mailonly.example.test', 'other-mail.example.test']), $subscriptions['mailonly.example.test']);
+        // A web item on a subscription without hosting gives no files or db.
+        self::assertSame(self::mailOnly('3', 'mailweb.example.test', ['mailweb.example.test']), $subscriptions['mailweb.example.test']);
+        self::assertSame([
+            ['name' => 'mailweb.example.test', 'reason' => 'website files and databases: the subscription has no system user (no web hosting)'],
+            ['name' => 'webonly.example.test', 'reason' => 'nothing to back up: the subscription has no system user (no web hosting)'],
+        ], $inventory['skipped']);
     }
 }

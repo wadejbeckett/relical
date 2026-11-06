@@ -48,14 +48,19 @@ final class PleskSource
     /** @var callable(string): mixed */
     private $rpc;
 
+    /** @var callable(string): mixed */
+    private $users;
+
     /**
      * @param ?callable(): iterable<object> $domains the webspaces (pm_Domain::getAllDomains(true); replaceable in tests)
      * @param ?callable(string): mixed      $rpc     one API-RPC request (pm_ApiRpc; replaceable in tests)
+     * @param ?callable(string): mixed      $users   a system user's passwd entry (posix_getpwnam; replaceable in tests)
      */
-    public function __construct(?callable $domains = null, ?callable $rpc = null)
+    public function __construct(?callable $domains = null, ?callable $rpc = null, ?callable $users = null)
     {
         $this->domains = $domains ?? static fn (): iterable => \pm_Domain::getAllDomains(true);
         $this->rpc = $rpc ?? static fn (string $request) => \pm_ApiRpc::getService()->call($request);
+        $this->users = $users ?? static fn (string $login) => posix_getpwnam($login);
     }
 
     /**
@@ -72,7 +77,7 @@ final class PleskSource
             $uid = null;
             $gid = null;
             if ($sysUser !== '') {
-                $pw = posix_getpwnam($sysUser);
+                $pw = ($this->users)($sysUser);
                 if (is_array($pw)) {
                     $uid = (int) $pw['uid'];
                     $gid = (int) $pw['gid'];
