@@ -1,0 +1,7 @@
+[{"subscription": "mailonly.example.test", "unit": "archive", "action": "archive", "time": "2026-11-06T14:06:27Z", "ok": true,
+  "snapshot": "7180f17d949d837a143951118d508d3e6e2d9e2998b6f484ee15e489d02aa27c", "note": "removal waits for its grace period until 2026-11-07T14:05:00Z",
+  "archive": {"id": "a7b8c9d0e1f203145", "domain": "mailonly.example.test", "rid": "r20261106T140500Z-d2f4b6",
+    "batches": 1, "added": 37, "new_contents": 37, "new_bytes": 3145728, "confirmed": 37,
+    "gone": 0, "behind_bytes": 0, "warnings": [],
+    "removal": {"state": "grace", "due": "2026-11-07T14:05:00Z", "candidates": 9046, "removed": 0, "removed_bytes": 0, "capped": 0},
+    "alarms": [], "clock_skew_seconds": 1}}]

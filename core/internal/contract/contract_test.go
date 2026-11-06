@@ -29,6 +29,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
@@ -55,9 +56,13 @@ var coreFixtures = map[string]coreFixture{
 	"usage.json":                       {waiting: "C14"},
 	"cli/archive.json":                 {waiting: "C14"},
 	"cli/archive-dry-run.json":         {waiting: "C19"},
+	"cli/archive-stopped.json":         {waiting: "C19"},
+	"cli/archive-grace.json":           {waiting: "C19"},
 	"cli/archive-status.json":          {waiting: "C15"},
+	"cli/archive-status-grace.json":    {waiting: "C15"},
 	"cli/archive-points.json":          {waiting: "C15"},
 	"cli/archive-restore.json":         {waiting: "C15"},
+	"cli/archive-restore-partial.json": {waiting: "C15"},
 	"cli/archive-list-held.json":       {waiting: "C15"},
 	"cli/archive-cleanup-dry-run.json": {waiting: "C20"},
 	"cli/archive-cleanup.json":         {waiting: "C20"},
@@ -317,6 +322,65 @@ func TestReportFixtureWithoutTheNewKeysDecodes(t *testing.T) {
 	}
 	if len(r.Rows) == 0 {
 		t.Fatal("report.json has no rows")
+	}
+}
+
+// The 0.2.x part of the report fixture is what 0.2.1's BuildReport makes
+// of the sample server: the inventory fixture without its 0.3.0 keys and
+// a state holding exactly the fixture's backup rows and repository sizes.
+// Only archives, critical and the archive warnings (all new in 0.3.0) are
+// left out of the comparison, so C14 can regenerate the core's report
+// fixture without changing what 0.2.1 reports about backups.
+func TestReportFixtureIsWhatBuildReportMakesOfTheSampleServer(t *testing.T) {
+	doc := object(t, read(t, "report.json"))
+	delete(doc, "archives")
+	delete(doc, "critical")
+	var warnings []any
+	for _, w := range doc["warnings"].([]any) {
+		if !strings.HasPrefix(w.(string), "archive ") {
+			warnings = append(warnings, w)
+		}
+	}
+	doc["warnings"] = append([]any{}, warnings...)
+	var want job.Report
+	if err := strict(encode(t, doc), &want); err != nil {
+		t.Fatal(err)
+	}
+	now, err := time.Parse(time.RFC3339, want.Generated)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st := job.State{}
+	for _, r := range want.Rows {
+		if r.Unit == job.InventoryUnit {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, r.Time)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st[r.Subscription] == nil {
+			st[r.Subscription] = map[string]map[string]job.Result{}
+		}
+		st[r.Subscription][r.Unit] = map[string]job.Result{
+			"backup": {Subscription: r.Subscription, Unit: r.Unit, Action: "backup", Time: at, OK: r.OK, Error: r.Error},
+		}
+		st[r.Subscription][job.RepositoryKey] = map[string]job.Result{
+			"stats": {Subscription: r.Subscription, Action: "stats", Time: at, OK: true, StoredBytes: r.StoredBytes},
+		}
+	}
+
+	invDoc := object(t, read(t, "inventory.json"))
+	stripInventory(invDoc)
+	inv, err := loadInventoryDoc(t, encode(t, invDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := job.BuildReport(st, &inv, nil, now)
+	g, w := encode(t, got), encode(t, want)
+	if !bytes.Equal(g, w) {
+		t.Errorf("BuildReport of the sample server:\n%s\nreport.json without its 0.3.0 keys:\n%s", g, w)
 	}
 }
 

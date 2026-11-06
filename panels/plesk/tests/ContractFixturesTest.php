@@ -405,6 +405,123 @@ final class ContractFixturesTest extends TestCase
         self::assertTrue($movedFrom, 'a fixture with moved_from');
     }
 
+    /**
+     * Each variant 4.3 describes in words has a fixture: every removal
+     * state with exactly its own extra keys, a status with a grace object,
+     * and a failed restore with not_restored entries and an error.
+     */
+    public function testEveryVariantOfTheCommandLineOutputHasAFixture(): void
+    {
+        $section = self::section('### 4.3 Command line (one `flag.FlagSet` per invocation, as today; one type per flag name)', '### 4.4 Results, state and report');
+        self::assertSame(1, preg_match('/^`removal\.state` is one of (.*?);/m', $section, $m));
+        preg_match_all('/`([a-z]+)`(?: \(with `"?([a-z]+)"?)?/', $m[1], $states, PREG_SET_ORDER);
+        $extra = [];
+        foreach ($states as $st) {
+            $extra[$st[1]] = $st[2] ?? '';
+        }
+        self::assertSame(['skipped', 'grace', 'done', 'stopped'], array_keys($extra));
+        $base = ['state', 'candidates', 'removed', 'removed_bytes', 'capped'];
+        $seen = [];
+        $grace = 0;
+        $partial = 0;
+        foreach (self::fixtureFiles() as $file) {
+            if (!str_starts_with($file, 'cli/') || !str_ends_with($file, '.json')) {
+                continue;
+            }
+            $f = self::loadArray($file);
+            if (array_is_list($f)) {
+                foreach ($f as $r) {
+                    if (!isset($r['archive']['removal'])) {
+                        continue;
+                    }
+                    $rm = $r['archive']['removal'];
+                    self::assertArrayHasKey($rm['state'], $extra, $file);
+                    $seen[$rm['state']] = true;
+                    $keys = array_values(array_diff(array_keys($rm), $base, $r['action'] === 'cleanup' ? ['plan', 'planned'] : []));
+                    self::assertSame($extra[$rm['state']] === '' ? [] : [$extra[$rm['state']]], $keys, $file . ': the keys of removal state ' . $rm['state']);
+                }
+                continue;
+            }
+            if (array_key_exists('grace', $f) && $f['grace'] !== null) {
+                self::assertSame(['due', 'messages', 'bytes'], array_keys($f['grace']), $file);
+                $grace++;
+            }
+            if (isset($f['not_restored']) && $f['not_restored'] !== []) {
+                foreach ($f['not_restored'] as $n) {
+                    self::assertSame(['sha', 'reason'], array_keys($n), $file);
+                    self::assertContains($n['reason'], ['read-back mismatch', 'missing from snapshot'], $file);
+                }
+                self::assertIsString($f['error'] ?? null, $file . ' has an error');
+                $partial++;
+            }
+        }
+        $s = array_keys($seen);
+        sort($s);
+        $want = array_keys($extra);
+        sort($want);
+        self::assertSame($want, $s, 'a fixture for every removal state');
+        self::assertGreaterThan(0, $grace, 'a status with a grace period');
+        self::assertGreaterThan(0, $partial, 'a restore that left messages out');
+    }
+
+    /**
+     * Every api/ request sends the fields its operation takes by the table
+     * of 7b.2, and the bad_request fixture is a call the table refuses.
+     */
+    public function testEveryRequestSendsTheFieldsItsOperationTakes(): void
+    {
+        $section = self::section('### 7b.2 Operations (exact JSON)', '### 7b.3 Precedence');
+        preg_match_all('/^\| `([a-z-]+)` \| (none|required|optional) \| (none|required|optional)(?: \([^|]*\))? \| (none|optional) \|$/m', $section, $rows, PREG_SET_ORDER);
+        $info = self::loadArray('api/info.json');
+        $table = [];
+        foreach ($rows as $r) {
+            $table[$r[1]] = ['subscription' => $r[2], 'domain' => $r[3], 'request' => $r[4]];
+        }
+        $ops = array_keys($table);
+        sort($ops);
+        $want = $info['response']['operations'];
+        sort($want);
+        self::assertSame($want, $ops, 'the field table has a row for every operation');
+
+        $pairs = ['subscription' => ['subscription_id', 'subscription_name'], 'domain' => ['domain_id', 'domain_name'], 'request' => ['request_id']];
+        $refused = 0;
+        foreach (self::fixtureFiles() as $file) {
+            if (!str_starts_with($file, 'api/')) {
+                continue;
+            }
+            $f = self::loadArray($file);
+            $rule = $table[$f['operation']];
+            $problems = [];
+            foreach ($pairs as $what => $fields) {
+                $sent = array_intersect($fields, array_keys($f['request']));
+                if ($rule[$what] === 'none' && $sent !== []) {
+                    $problems[] = $what . ' not taken';
+                }
+                if ($rule[$what] === 'required' && $sent === []) {
+                    $problems[] = $what . ' missing';
+                }
+            }
+            if (isset($f['request']['domain_id']) || isset($f['request']['domain_name'])) {
+                if (!isset($f['request']['subscription_id']) && !isset($f['request']['subscription_name'])) {
+                    $problems[] = 'domain without a subscription';
+                }
+            }
+            $badRequest = $f['response']['ok'] === false && $f['response']['error']['code'] === 'bad_request';
+            if ($badRequest) {
+                self::assertNotSame([], $problems, $file . ' is a bad_request the table accepts');
+                $refused++;
+            } else {
+                self::assertSame([], $problems, $file);
+            }
+            if (isset($f['response']['moved_from']) || ($f['response']['ok'] === false && $f['response']['error']['code'] === 'moved')) {
+                foreach (['subscription_id', 'subscription_name', 'domain_id', 'domain_name'] as $k) {
+                    self::assertArrayHasKey($k, $f['request'], $file . ': a moved case sends both fields of the domain');
+                }
+            }
+        }
+        self::assertGreaterThan(0, $refused);
+    }
+
     /** @return array<string, mixed> the archive-get answer the document shows */
     private function archiveGetShape(): array
     {

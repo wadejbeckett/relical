@@ -1,11 +1,12 @@
 {
   "generated": "2026-11-06T06:00:00Z",
-  "subscriptions": 5,
-  "ok": 5,
+  "subscriptions": 3,
+  "ok": 6,
   "failed": 1,
   "skipped_rows": 0,
-  "stored_bytes": 10393717670,
+  "stored_bytes": 10551004070,
   "rows": [
+    {"subscription": "_server", "unit": "panel-config", "ok": true, "time": "2026-11-06T01:30:00Z", "error": "", "stored_bytes": 157286400},
     {"subscription": "example.test", "unit": "db:example_wp", "ok": true, "time": "2026-11-06T02:09:12Z", "error": "", "stored_bytes": 9876543210},
     {"subscription": "example.test", "unit": "files", "ok": true, "time": "2026-11-06T02:08:40Z", "error": "", "stored_bytes": 9876543210},
     {"subscription": "nohost.example.test", "unit": "db:nohost_shop", "ok": true, "time": "2026-11-06T02:12:30Z", "error": "", "stored_bytes": 412316860},

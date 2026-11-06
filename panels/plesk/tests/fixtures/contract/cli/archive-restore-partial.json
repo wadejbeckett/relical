@@ -1,0 +1,8 @@
+{"domain": "example.test", "unit": "archive", "archive": "a3f9c2e17b4d5a608", "from": ["alice@example.test"],
+ "domain_target": "example.test", "mailbox": "alice", "restored_to": "INBOX.Restored archive of alice 2026-11-06 7b1d3e5f",
+ "messages": 1494, "bytes": 140509184, "snapshots": 3,
+ "folders": [{"name": "INBOX.Restored archive of alice 2026-11-06 7b1d3e5f.Work", "staged": 1494, "imported": 1494}],
+ "not_restored": [{"sha": "2442c8712b306e76f76ec5bfc58e2aa73b5f5fda45589ac56c35667dadc1668b", "reason": "read-back mismatch"},
+   {"sha": "688fdb422d5c65da55cbf8950a2e2530179f03a942f2ab5e11889c007ad9a732", "reason": "read-back mismatch"},
+   {"sha": "cd502cc751c76e5430e5fa062e9c4b7839793bb911e8e098cf2998a3ae9aa0af", "reason": "read-back mismatch"}],
+ "error": "3 of 1497 messages were not restored: their archived copies failed read-back; the other 1494 are in INBOX.Restored archive of alice 2026-11-06 7b1d3e5f"}

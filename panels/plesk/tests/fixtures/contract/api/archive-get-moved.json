@@ -2,7 +2,9 @@
   "operation": "archive-get",
   "request": {
     "subscription_id": "17",
-    "domain_id": "23"
+    "subscription_name": "example.test",
+    "domain_id": "23",
+    "domain_name": "shop.example.test"
   },
   "response": {
     "ok": false,
