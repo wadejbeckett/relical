@@ -41,8 +41,29 @@ userdb {
   args = /etc/dovecot/e2e-users
 }
 EOC
-echo 'alice@example.test:{PLAIN}e2e:2000:2000::/var/qmail/mailnames/example.test/alice::' > /etc/dovecot/e2e-users
+printf '%s\n' 'alice@example.test:{PLAIN}e2e:2000:2000::/var/qmail/mailnames/example.test/alice::' \
+  'bob@example.test:{PLAIN}e2e:2000:2000::/var/qmail/mailnames/example.test/bob::' > /etc/dovecot/e2e-users
 dovecot
+
+# bob's folders are made by Dovecot itself, as a mail client would make
+# them: names that are not ASCII (one nested), with "&" and with a space.
+# Each holds its own number of messages, so the restores can be checked
+# by exact name and count.
+B=bob@example.test
+bob_folders() { printf '%s\n' 'INBOX 1' 'INBOX.Träger 4' 'INBOX.Projekte.Übersicht 5' 'INBOX.R&D 2' 'INBOX.Plain Folder 3'; }
+while read -r line; do
+  f=${line% *}; n=${line##* }
+  [ "$f" = INBOX ] || doveadm mailbox create -u $B -- "$f"
+  for i in $(seq "$n"); do
+    printf 'From: b@example.test\nSubject: %s %s\n\nbody\n' "$f" "$i" | doveadm save -u $B -m "$f"
+  done
+done < <(bob_folders)
+doveadm -f tab mailbox status -u $B messages INBOX 'INBOX.*'
+# Dovecot 2.3's default store: folder directories in modified UTF-7, and
+# no mailbox_list_utf8 setting (an empty answer, so no -p for the import).
+ls -a /var/qmail/mailnames/example.test/bob/Maildir
+[ -d '/var/qmail/mailnames/example.test/bob/Maildir/.Tr&AOQ-ger' ] || fail "bob's Träger is not stored in modified UTF-7"
+[ -z "$(doveadm config -h mailbox_list_utf8)" ] || fail "Dovecot 2.3 answered for mailbox_list_utf8"
 
 # A webspace owned by its system user, with a log that the default
 # file_excludes keep out of the backup.
@@ -233,6 +254,31 @@ grep -q "^mailbox: $T2" /tmp/fetch-folder.txt
 if grep -q -E '^hdr.subject: (one|two)$' /tmp/fetch-folder.txt; then
   echo "FAIL: folder restore of Sent imported INBOX messages"; exit 1
 fi
+
+# bob's whole mailbox from the latest snapshot: every folder comes back
+# under its exact name with its exact count, and nothing else.
+$R restore --domain example.test --mailbox bob | tee /tmp/restore-bob.json
+grep -q '"messages": 15' /tmp/restore-bob.json || fail "bob's restore did not bring back 15 messages"
+T3=$(restored_to /tmp/restore-bob.json)
+# status lists the folders under the target, with their counts, one per line.
+restored() { doveadm -f tab mailbox status -u $B messages -- "$1.*" | tail -n +2 | LC_ALL=C sort; }
+restored "$T3" | tee /tmp/bob-restored.txt
+printf '%s\t%s\n' "$T3.INBOX" 1 "$T3.Plain Folder" 3 "$T3.Projekte.Übersicht" 5 "$T3.R&D" 2 "$T3.Träger" 4 | LC_ALL=C sort > /tmp/bob-want.txt
+diff /tmp/bob-want.txt /tmp/bob-restored.txt || fail "bob's whole-mailbox restore: folders or counts differ"
+
+# One folder with a name that is not ASCII, and one nested below another,
+# each from a new snapshot (the earlier targets exist).
+n=4
+for f in 'INBOX.Träger' 'INBOX.Projekte.Übersicht'; do
+  $R backup --subscription example.test > /tmp/backup-bob.json
+  grep -q '"ok": true' /tmp/backup-bob.json || fail "backup before restoring $f"
+  $R restore --domain example.test --mailbox bob --folder "$f" | tee /tmp/restore-bob-folder.json
+  grep -q "\"messages\": $n" /tmp/restore-bob-folder.json || fail "folder restore of $f did not bring back $n messages"
+  T=$(restored_to /tmp/restore-bob-folder.json)
+  restored "$T" > /tmp/bob-folder.txt
+  printf '%s\t%s\n' "$T.${f#INBOX.}" "$n" | diff - /tmp/bob-folder.txt || fail "folder restore of $f: folders or counts differ"
+  n=5
+done
 
 $R forget --all | tee /tmp/forget.json
 if grep -q '"ok": false' /tmp/forget.json; then fail "forget --all"; fi
