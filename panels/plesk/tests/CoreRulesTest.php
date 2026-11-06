@@ -73,6 +73,80 @@ final class CoreRulesTest extends TestCase
         self::assertStringContainsString('strings.HasPrefix(n, "' . CoreRules::RESERVED_DB_PREFIX . '")', $source);
     }
 
+    /** @return iterable<string, array{0: string, 1: string, 2: bool}> */
+    public static function configCases(): iterable
+    {
+        $fixture = self::fixture();
+        foreach (['sftp_hosts', 'sftp_users', 'repository_paths', 'escrow_recipients'] as $kind) {
+            self::assertNotEmpty($fixture[$kind]['accept'], $kind);
+            self::assertNotEmpty($fixture[$kind]['refuse'], $kind);
+            foreach (['accept' => true, 'refuse' => false] as $key => $want) {
+                foreach ($fixture[$kind][$key] as $value) {
+                    yield sprintf('%s %s %s', $kind, $key, json_encode($value)) => [$kind, $value, $want];
+                }
+            }
+        }
+    }
+
+    /**
+     * The config rules of 4.1: the host and the escrow recipients exactly as
+     * the core, the path exactly as the core for the repository the
+     * extension renders, and the user at least as strict as the core.
+     *
+     * @dataProvider configCases
+     */
+    public function testSharedConfigCases(string $kind, string $value, bool $want): void
+    {
+        $accepts = static function (callable $check) use ($value): bool {
+            try {
+                $check($value);
+
+                return true;
+            } catch (\InvalidArgumentException $e) {
+                return false;
+            }
+        };
+        switch ($kind) {
+            case 'sftp_hosts':
+                self::assertSame($want, CoreRules::validSftpHost($value));
+                self::assertSame($want, $accepts(static fn (string $v) => ConfigWriter::host($v)), 'ConfigWriter::host()');
+                break;
+            case 'sftp_users':
+                self::assertSame($want, CoreRules::validSftpUser($value));
+                $writer = $accepts(static fn (string $v) => ConfigWriter::user($v));
+                if ($want) {
+                    // Stricter is allowed: ConfigWriter::user() refuses ".".
+                    self::assertSame(!str_contains($value, '.'), $writer, 'ConfigWriter::user()');
+                } else {
+                    self::assertFalse($writer, 'ConfigWriter::user() accepts what the core refuses');
+                }
+                break;
+            case 'repository_paths':
+                self::assertSame($want, $accepts(static fn (string $v) => ConfigWriter::path($v)), 'ConfigWriter::path()');
+                break;
+            case 'escrow_recipients':
+                self::assertSame($want, CoreRules::validAgeRecipient($value));
+                self::assertSame($want, $accepts(static fn (string $v) => ConfigWriter::escrowRecipients([$v])), 'ConfigWriter::escrowRecipients()');
+                break;
+        }
+    }
+
+    public function testSftpRulesMatchTheCoreSource(): void
+    {
+        $core = dirname(__DIR__, 3) . '/core/internal/config/config.go';
+        self::assertFileExists($core);
+        $source = (string) file_get_contents($core);
+        foreach (['sftpHostRE' => CoreRules::SFTP_HOST, 'sftpUserRE' => CoreRules::SFTP_USER] as $name => $mirror) {
+            self::assertSame(1, preg_match('/' . $name . '\s*=\s*regexp\.MustCompile\(`([^`]*)`\)/', $source, $m), $name);
+            self::assertSame('/' . $m[1] . '/D', $mirror, $name);
+        }
+        self::assertSame(1, preg_match('/const MaxEscrowRecipients = (\d+)/', $source, $m));
+        self::assertSame((int) $m[1], CoreRules::MAX_ESCROW_RECIPIENTS);
+        self::assertSame(1, preg_match('/var reservedComponents = \[\]string\{([^}]*)\}/', $source, $m));
+        preg_match_all('/"([^"]*)"/', $m[1], $words);
+        self::assertSame($words[1], CoreRules::RESERVED_COMPONENTS);
+    }
+
     public function testSysUserIsAtMostAsLenientAsTheCore(): void
     {
         $core = dirname(__DIR__, 3) . '/core/internal/inventory/inventory.go';

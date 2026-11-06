@@ -70,7 +70,7 @@ final class DestinationTest extends TestCase
         $argv = Destination::fromInput(self::INPUT)->sftpProbeArgv('/usr/bin/sftp');
 
         self::assertSame([
-            '/usr/bin/sftp', '-b', '-', '-P', '23',
+            '/usr/bin/sftp', '-F', '/dev/null', '-b', '-', '-P', '23',
             '-i', '/etc/relical/ssh/id_ed25519',
             '-o', 'IdentitiesOnly=yes',
             '-o', 'UserKnownHostsFile=/etc/relical/ssh/known_hosts',

@@ -1,0 +1,24 @@
+# Relical key escrow upload: encrypts the archive keys to the escrow
+# recipients and writes them below the destination's base. Started daily by
+# relical-escrow.timer. Local changes belong in a drop-in
+# (systemctl edit relical-escrow.service).
+[Unit]
+Description=Relical key escrow upload
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/relical/config.json
+# A failed upload is logged and mailed to the administrator.
+OnFailure=relical-notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/relical/relical -config /etc/relical/config.json escrow
+# An upload moves a few hundred small files; one that hangs is stopped
+# well before the next day's.
+TimeoutStartSec=2h
+TimeoutStopSec=15min
+# Exit 4 ("interrupted") is a deliberate stop, not a failure. A run stopped
+# by TimeoutStartSec= is still a failure (Result=timeout).
+SuccessExitStatus=4
+Nice=19
+IOSchedulingClass=idle
