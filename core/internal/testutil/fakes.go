@@ -85,6 +85,11 @@ case "$1" in
     fi
     # FAKE_RESTORE_TREE: a Maildir to restore instead of the default one
     # (INBOX and Sent, one message each).
+    # FAKE_RESTORE_LINK: the snapshot holds the Maildir as a symlink to that path.
+    if [ -n "$FAKE_RESTORE_LINK" ]; then
+      mkdir -p "$(dirname "$t$i")" && ln -s "$FAKE_RESTORE_LINK" "$t$i"
+      exit "${FAKE_RESTORE_EXIT:-0}"
+    fi
     if [ -n "$FAKE_RESTORE_TREE" ]; then
       mkdir -p "$t$i" && cp -a "$FAKE_RESTORE_TREE/." "$t$i/"
       exit "${FAKE_RESTORE_EXIT:-0}"
