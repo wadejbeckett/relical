@@ -631,14 +631,18 @@ func (e Env) Stats(ctx context.Context, sub inventory.Subscription) Result {
 
 // NoUnitsRetentionNote is the note of a forget for a subscription that
 // has no unit left but whose repository has a key: its existing
-// snapshots still age out under its retention.
+// snapshots are still thinned to its retention.
 const NoUnitsRetentionNote = "no backup unit; retention still applies to existing snapshots"
 
 // Forget applies the subscription's retention to every tag group of its
 // repository (one call per repository) and prunes when prune is local.
 // A subscription without units is forgotten too once its key exists (a
-// subscription that became archive-only keeps old mail snapshots that
-// must age out); without a key there is nothing to forget.
+// subscription that became archive-only keeps old mail snapshots, which
+// are thinned to its retention); without a key there is nothing to
+// forget. The keep-daily, keep-weekly and keep-monthly rules count the
+// last days, weeks and months that have a snapshot, not time back from
+// now, so once no new snapshots arrive the newest of them are kept and
+// never age out entirely.
 func (e Env) Forget(ctx context.Context, sub inventory.Subscription) Result {
 	res := e.result(sub.Name, "", "forget")
 	note := ""
