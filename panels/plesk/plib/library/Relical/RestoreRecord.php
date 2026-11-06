@@ -23,6 +23,7 @@ final class RestoreRecord
     public const STOPPED = 'The restore stopped before it finished.';
     public const SERVER_BUSY = 'The server is busy with other restores. Try again later.';
     public const CANNOT_START = 'The restore could not be started just now. Try again later; if it keeps happening, contact your hosting provider.';
+    public const REFUSED_START = 'The restore could not be started: the server refused the request. Nothing was restored. If it keeps happening, contact your hosting provider.';
     public const READ_BUSY = 'The backups of this subscription are being read for another page. Try again in a moment.';
     /** Files and database restores a customer may start per subscription in DAILY_WINDOW seconds. */
     public const MAX_RESTORES_PER_DAY = 3;
@@ -226,6 +227,36 @@ final class RestoreRecord
         }
 
         return null;
+    }
+
+    /**
+     * What to show when restore-run.php's `--check` (run through
+     * relical-root, see Command::CHECK_FLAG) did not accept a start, or
+     * null when it answered {"ok": true}. Anything else refuses: an
+     * administrator reads the server's own words (Plesk's mod_wrapper, the
+     * script's refusal), a customer a plain sentence, or CANNOT_START when
+     * the check did not answer in time.
+     *
+     * @param array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $check from RootScripts::run
+     */
+    public static function startError(array $check, bool $admin): ?string
+    {
+        if ($check['code'] === 0 && !$check['timed_out'] && ($check['data']['ok'] ?? null) === true) {
+            return null;
+        }
+        if (!$admin) {
+            return $check['timed_out'] ? self::CANNOT_START : self::REFUSED_START;
+        }
+        if ($check['timed_out']) {
+            $why = 'the server did not finish in time';
+        } elseif (is_string($check['data']['error'] ?? null) && $check['data']['error'] !== '') {
+            $why = $check['data']['error'];
+        } else {
+            $lines = array_values(array_filter(array_map('trim', explode("\n", $check['stderr'])), 'strlen'));
+            $why = $lines !== [] ? implode('; ', $lines) : sprintf('exit %d', $check['code']);
+        }
+
+        return 'The restore was not started: ' . $why;
     }
 
     /**

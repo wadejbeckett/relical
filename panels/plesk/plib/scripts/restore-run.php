@@ -23,6 +23,13 @@ declare(strict_types=1);
  *
  * The arguments are a customer restore only (Command::customerRestore):
  * never `_server`, never the panel configuration.
+ *
+ * `restore-run.php --check <id> ...` only answers {"ok": true} when the
+ * same start would be accepted, and does nothing else. The screens ask it
+ * through relical-root first, because the detached start's own refusal
+ * (Plesk's mod_wrapper refuses arguments that are not printable ASCII, for
+ * one) goes nowhere and would leave the customer waiting for a restore
+ * that never began.
  */
 
 use Noiz\Relical\Command;
@@ -53,6 +60,9 @@ try {
 }
 ScriptIO::requireRoot('restore-run.php');
 
+if ($args[0] === Command::CHECK_FLAG) {
+    ScriptIO::ok(['ok' => true]);
+}
 $id = $args[0];
 $admin = $args[1] === Command::ADMIN_FLAG;
 $cliArgs = array_slice($args, $admin ? 2 : 1);
