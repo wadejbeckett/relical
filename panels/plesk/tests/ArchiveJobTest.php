@@ -511,6 +511,9 @@ final class ArchiveJobTest extends TestCase
         $failed = ArchiveJob::finished($record, 1, '{"error": "repository /srv/x is locked by host.example.test"}', '', false, self::NOW);
         self::assertSame('repository /srv/x is locked by host.example.test', ArchiveJob::view($found($failed), null, self::ID, self::NOW, '', true)['error']);
         self::assertSame(ArchiveJob::FAILED, ArchiveJob::view($found($failed), 'example.test', self::ID, self::NOW, '', false)['error'], 'a customer reads a plain sentence');
+        self::assertIsArray($failed['result'] ?? null, 'the failed record carries the core\'s answer');
+        self::assertSame($failed['result'], ArchiveJob::view($found($failed), null, self::ID, self::NOW, '', true)['result'], 'an administrator sees the core\'s answer');
+        self::assertNull(ArchiveJob::view($found($failed), 'example.test', self::ID, self::NOW, '', false)['result'], 'a customer never sees a failed job\'s raw result');
         self::assertSame(ArchiveJob::BUSY, ArchiveJob::view($found(ArchiveJob::failed($record, ArchiveJob::BUSY, self::NOW)), 'example.test', self::ID, self::NOW, '', false)['error']);
     }
 

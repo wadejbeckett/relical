@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use Noiz\Relical\ArchiveJob;
 use Noiz\Relical\JobStartLog;
 use Noiz\Relical\JobStore;
+use Noiz\Relical\RootScripts;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -300,5 +301,19 @@ final class JobStoreTest extends TestCase
         self::assertSame(1, $logs->prune($now));
         self::assertFileDoesNotExist($old);
         self::assertFileExists($new);
+    }
+
+    public function testStartingAJobPrunesOldStartLogs(): void
+    {
+        $logs = new JobStartLog($this->dir);
+        $old = $logs->prepare('j20261001T000000Z-000001');
+        touch($old, time() - JobStartLog::MAX_AGE - 60);
+        // The job's own start log exists already, so the start is refused
+        // before anything is run; the prune comes first all the same.
+        $current = $logs->prepare(self::ID);
+
+        self::assertFalse(RootScripts::startJobInBackground([self::ID], $logs));
+        self::assertFileDoesNotExist($old, 'a stale start log is removed when a job starts');
+        self::assertFileExists($current);
     }
 }
