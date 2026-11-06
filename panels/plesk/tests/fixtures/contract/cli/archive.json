@@ -1,0 +1,7 @@
+[{"subscription": "example.test", "unit": "archive", "action": "archive", "time": "2026-11-06T03:41:12Z", "ok": true,
+  "snapshot": "8c1d0e5f2a3b4c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d", "note": "behind: 92.4 GiB left; continues next run",
+  "archive": {"id": "a3f9c2e17b4d5a608", "domain": "example.test", "rid": "r20261106T030500Z-3fa8c2",
+    "batches": 4, "added": 182311, "new_contents": 179022, "new_bytes": 34359738368, "confirmed": 179022,
+    "gone": 0, "behind_bytes": 99213004800, "warnings": [],
+    "removal": {"state": "skipped", "reason": "mode is copy", "candidates": 0, "removed": 0, "removed_bytes": 0, "capped": 0},
+    "alarms": [], "clock_skew_seconds": 2}}]

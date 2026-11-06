@@ -1,0 +1,49 @@
+{
+  "generated": "2026-11-06T06:00:00Z",
+  "subscriptions": 3,
+  "ok": 6,
+  "failed": 1,
+  "skipped_rows": 0,
+  "stored_bytes": 10551004070,
+  "rows": [
+    {"subscription": "_server", "unit": "panel-config", "ok": true, "time": "2026-11-06T01:30:00Z", "error": "", "stored_bytes": 157286400},
+    {"subscription": "example.test", "unit": "db:example_wp", "ok": true, "time": "2026-11-06T02:09:12Z", "error": "", "stored_bytes": 9876543210},
+    {"subscription": "example.test", "unit": "files", "ok": true, "time": "2026-11-06T02:08:40Z", "error": "", "stored_bytes": 9876543210},
+    {"subscription": "nohost.example.test", "unit": "db:nohost_shop", "ok": true, "time": "2026-11-06T02:12:30Z", "error": "", "stored_bytes": 412316860},
+    {"subscription": "nohost.example.test", "unit": "mail", "ok": true, "time": "2026-11-06T02:11:58Z", "error": "", "stored_bytes": 412316860},
+    {"subscription": "old.example.test", "unit": "mail", "ok": true, "time": "2026-11-06T02:05:44Z", "error": "", "stored_bytes": 104857600},
+    {"subscription": "broken.example.test", "unit": "inventory", "ok": false, "time": "2026-11-06T06:00:00Z", "error": "left out of the backup: Plesk could not report its plan items (the panel did not answer)", "stored_bytes": 0}
+  ],
+  "renamed": [],
+  "skipped": [
+    {"name": "broken.example.test", "reason": "left out of the backup: Plesk could not report its plan items (the panel did not answer)"}
+  ],
+  "warnings": [
+    "archive a1b2c3d4e5f607189 (old.example.test) is held since 2025-10-20T02:00:00Z (off)",
+    "archive a1b2c3d4e5f607189 (old.example.test): purge due since 2026-10-20T02:00:00Z"
+  ],
+  "archives": [
+    {"domain": "example.test", "subscription": "example.test", "archive": "a3f9c2e17b4d5a608", "state": "active", "ok": true,
+     "last_run": "2026-11-06T03:41:12Z", "last_success": "2026-11-06T03:41:12Z", "messages": 1532001, "stored_bytes": 141733920768,
+     "behind_bytes": 99213004800, "removed_24h": 0, "warning": "", "error": ""},
+    {"domain": "shop.example.test", "subscription": "example.test", "archive": "a5d07c3e9b1f24861", "state": "frozen", "ok": true,
+     "last_run": "2026-11-05T07:30:00Z", "last_success": "2026-11-05T07:30:00Z", "messages": 18204, "stored_bytes": 1932735283,
+     "behind_bytes": 0, "removed_24h": 0, "warning": "", "error": ""},
+    {"domain": "mailonly.example.test", "subscription": "mailonly.example.test", "archive": "a7b8c9d0e1f203145", "state": "active", "ok": true,
+     "last_run": "2026-11-06T02:14:03Z", "last_success": "2026-11-06T02:14:03Z", "messages": 61230, "stored_bytes": 4724464025,
+     "behind_bytes": 0, "removed_24h": 412, "warning": "", "error": ""},
+    {"domain": "twin.example.test", "subscription": "twin.example.test", "archive": null, "state": "blocked", "ok": false,
+     "last_run": null, "last_success": null, "messages": 0, "stored_bytes": 0,
+     "behind_bytes": 0, "removed_24h": 0, "warning": "", "error": "archives a0c1d2e3f4a5b6c7d and a0c2d3e4f5a6b7c8e carry the same binding; nothing is archived until an administrator resolves it"},
+    {"domain": "old.example.test", "subscription": "old.example.test", "archive": "a9c8b7d6e5f403127", "state": "active", "ok": true,
+     "last_run": "2026-11-06T02:40:51Z", "last_success": "2026-11-06T02:40:51Z", "messages": 2871, "stored_bytes": 650117120,
+     "behind_bytes": 0, "removed_24h": 0, "warning": "", "error": ""},
+    {"domain": "old.example.test", "subscription": "old.example.test", "archive": "a1b2c3d4e5f607189", "state": "held", "ok": true,
+     "last_run": "2025-10-19T02:30:00Z", "last_success": "2025-10-19T02:30:00Z", "messages": 10422, "stored_bytes": 1073741824,
+     "behind_bytes": 0, "removed_24h": 0, "warning": "held since 2025-10-20T02:00:00Z (off); purge due since 2026-10-20T02:00:00Z", "error": ""}
+  ],
+  "critical": [
+    "example.test: integrity alarm al3f9c2e17b4d5 raised 2026-11-06T04:00:00Z: 3 contents failed read-back",
+    "twin.example.test: archives a0c1d2e3f4a5b6c7d and a0c2d3e4f5a6b7c8e carry the same binding"
+  ]
+}

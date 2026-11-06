@@ -1,0 +1,137 @@
+{
+  "operation": "usage",
+  "request": {
+    "subscription_id": "17"
+  },
+  "response": {
+    "ok": true,
+    "format": "relical-usage",
+    "version": 1,
+    "generated": "2026-11-06T04:00:00Z",
+    "server_id": "host.example.test",
+    "relical": "0.3.0",
+    "domains": [
+      {
+        "domain": {
+          "id": "17",
+          "name": "example.test",
+          "guid": "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f"
+        },
+        "subscription": {
+          "id": "17",
+          "name": "example.test"
+        },
+        "account": {
+          "id": "5",
+          "login": "cust1",
+          "type": "customer"
+        },
+        "archive": {
+          "id": "a3f9c2e17b4d5a608",
+          "state": "active",
+          "enabled_by": [
+            "plan"
+          ],
+          "frozen_by": [],
+          "mode": "copy",
+          "destination_owner": "provider",
+          "archived_bytes": 165000000000,
+          "archived_bytes_measured_at": "2026-11-06T03:41:12Z",
+          "stored_bytes": 141733920768,
+          "stored_bytes_measured_at": "2026-11-06T03:41:12Z",
+          "stored_bytes_method": "packed-sum",
+          "bytes_at_provider": 141733920768,
+          "mailboxes": 41,
+          "messages": 1532001,
+          "oldest_message": "2009-03-01T08:00:00Z",
+          "newest_message": "2026-11-06T03:30:00Z",
+          "active_since": "2026-10-30T03:05:12Z",
+          "frozen_since": null,
+          "held_since": null,
+          "purge_due": null,
+          "last_run": "2026-11-06T03:41:12Z",
+          "last_success": "2026-11-06T03:41:12Z",
+          "first_pass_complete": false
+        }
+      },
+      {
+        "domain": {
+          "id": "23",
+          "name": "shop.example.test",
+          "guid": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+        },
+        "subscription": {
+          "id": "17",
+          "name": "example.test"
+        },
+        "account": {
+          "id": "5",
+          "login": "cust1",
+          "type": "customer"
+        },
+        "archive": {
+          "id": "a5d07c3e9b1f24861",
+          "state": "frozen",
+          "enabled_by": [
+            "api"
+          ],
+          "frozen_by": [
+            "api"
+          ],
+          "mode": "copy",
+          "destination_owner": "provider",
+          "archived_bytes": 2147483648,
+          "archived_bytes_measured_at": "2026-11-05T07:31:40Z",
+          "stored_bytes": 1932735283,
+          "stored_bytes_measured_at": "2026-11-05T07:31:40Z",
+          "stored_bytes_method": "raw-data",
+          "bytes_at_provider": 1932735283,
+          "mailboxes": 3,
+          "messages": 18204,
+          "oldest_message": "2021-06-14T10:02:00Z",
+          "newest_message": "2026-11-05T07:12:09Z",
+          "active_since": "2026-11-01T09:00:00Z",
+          "frozen_since": "2026-11-05T09:00:00Z",
+          "held_since": null,
+          "purge_due": null,
+          "last_run": "2026-11-05T07:30:00Z",
+          "last_success": "2026-11-05T07:30:00Z",
+          "first_pass_complete": true
+        }
+      }
+    ],
+    "subscriptions": [
+      {
+        "id": "17",
+        "name": "example.test",
+        "panel_status": "active",
+        "account": {
+          "id": "5",
+          "login": "cust1",
+          "type": "customer"
+        },
+        "archived_domains": [
+          "example.test",
+          "shop.example.test"
+        ],
+        "backup": {
+          "units": [
+            "files",
+            "db"
+          ],
+          "destination_owner": "provider",
+          "stored_bytes": 9876543210,
+          "stored_bytes_measured_at": "2026-11-06T02:10:00Z",
+          "bytes_at_provider": 9876543210,
+          "retention": {
+            "daily": 0,
+            "weekly": 0,
+            "monthly": 0,
+            "last": 40
+          }
+        }
+      }
+    ],
+    "held_archives": []
+  }
+}
