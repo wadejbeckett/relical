@@ -459,11 +459,9 @@ func saved(res Result, sum restic.BackupSummary, err error) Result {
 }
 
 // GlobEscape escapes s for a restic --include or --exclude pattern, so that
-// a literal \, *, ? or [ in a path matches itself.
-func GlobEscape(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
-	return r.Replace(s)
-}
+// a literal \, *, ? or [ in a path matches itself (restic.GlobEscape, which
+// the archive's include files use too).
+func GlobEscape(s string) string { return restic.GlobEscape(s) }
 
 // unitOrder is the order in which a subscription's units run.
 var unitOrder = []string{MailTag, FilesTag, DBTag}

@@ -17,14 +17,16 @@ declare(strict_types=1);
  * started it. Its kinds and their flags are ArchiveJob::KINDS; the core
  * command line is checked by Command::parse.
  *
- * Every argument is an identifier with an ASCII pattern, so this script
- * takes no free text and does not decode RootArgs: a value the screens
- * had to encode arrives starting with "-" and is refused.
+ * Every argument is an identifier with an ASCII pattern, or (the reason
+ * of an acknowledgement, which goes to the panel audit) one JSON string of
+ * printable ASCII, so this script does not decode RootArgs: a value the
+ * screens had to encode arrives starting with "-" and is refused.
  */
 
 use Noiz\Relical\ArchiveJob;
 use Noiz\Relical\Command;
 use Noiz\Relical\JobStore;
+use Noiz\Relical\PanelAudit;
 use Noiz\Relical\Process;
 use Noiz\Relical\RestoreStore;
 use Noiz\Relical\ScriptIO;
@@ -65,7 +67,8 @@ try {
         RestoreStore::fromPlesk(),
         $job,
         static fn (array $cli, float $timeout, ?callable $started): array => Process::capture(Command::parse($cli)->argv(), $timeout, '', $started),
-        static fn (): int => time()
+        static fn (): int => time(),
+        PanelAudit::fromPlesk()
     );
 } catch (Throwable $e) {
     ScriptIO::fail('archive-job: ' . $e->getMessage());
