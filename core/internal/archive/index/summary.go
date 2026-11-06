@@ -58,6 +58,39 @@ func unixTime(v int64) *string {
 
 func strp(s string) *string { return &s }
 
+// StoredBytes is what the archive's repository stores, as summary.json
+// gives it: the last raw-data figure when no snapshot is newer, else the
+// sum of the snapshots' packed additions; with when and how it was had.
+// It walks the snapshots only, not the instances.
+func (r *ReadTx) StoredBytes() (uint64, *string, *string, error) {
+	m, err := r.Meta()
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	return r.storedBytes(m)
+}
+
+func (r *ReadTx) storedBytes(m Meta) (uint64, *string, *string, error) {
+	var packed uint64
+	var packedAt int64
+	if err := r.ForEachSnapshot(func(sn Snapshot) error {
+		packed += sn.DataAddedPacked
+		if sn.Time > packedAt {
+			packedAt = sn.Time
+		}
+		return nil
+	}); err != nil {
+		return 0, nil, nil, err
+	}
+	if m.StoredRawAt > 0 && m.StoredRawAt >= packedAt {
+		return uint64(m.StoredRaw), unixTime(m.StoredRawAt), strp("raw-data"), nil
+	}
+	if packedAt > 0 {
+		return packed, unixTime(packedAt), strp("packed-sum"), nil
+	}
+	return 0, nil, nil, nil
+}
+
 // Summarize computes summary.json from one read transaction, walking each
 // bucket with a cursor.
 func (r *ReadTx) Summarize() (Summary, error) {
@@ -90,21 +123,8 @@ func (r *ReadTx) Summarize() (Summary, error) {
 	}); err != nil {
 		return Summary{}, err
 	}
-	var packed uint64
-	var packedAt int64
-	if err := r.ForEachSnapshot(func(sn Snapshot) error {
-		packed += sn.DataAddedPacked
-		if sn.Time > packedAt {
-			packedAt = sn.Time
-		}
-		return nil
-	}); err != nil {
+	if s.StoredBytes, s.StoredBytesAt, s.StoredBytesMethod, err = r.storedBytes(m); err != nil {
 		return Summary{}, err
-	}
-	if m.StoredRawAt > 0 && m.StoredRawAt >= packedAt {
-		s.StoredBytes, s.StoredBytesAt, s.StoredBytesMethod = uint64(m.StoredRaw), unixTime(m.StoredRawAt), strp("raw-data")
-	} else if packedAt > 0 {
-		s.StoredBytes, s.StoredBytesAt, s.StoredBytesMethod = packed, unixTime(packedAt), strp("packed-sum")
 	}
 	s.LastRun = unixTime(m.LastRunEnd)
 	c := r.b(bRuns).Cursor()

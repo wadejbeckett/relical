@@ -342,7 +342,9 @@ func TestRestoreRefusesBeforeAnyDownload(t *testing.T) {
 		"frozen in the inventory": {func(g *rig) { g.inv.Subscriptions[0].Archive.Domains[0].State = "frozen" }, RestoreRequest{Into: "alice@example.test"},
 			"is frozen"},
 		"frozen, by archive id": {func(g *rig) { setState(g, StateFrozen, "") }, RestoreRequest{AID: aid1, Into: "alice@example.test"}, "is frozen"},
-		"held, by domain":       {func(g *rig) { setState(g, StateHeld, HeldOff) }, RestoreRequest{Into: "alice@example.test"}, "is held"},
+		"frozen in the inventory, by archive id": {func(g *rig) { g.inv.Subscriptions[0].Archive.Domains[0].State = "frozen" },
+			RestoreRequest{AID: aid1, Into: "alice@example.test"}, "is frozen"},
+		"held, by domain": {func(g *rig) { setState(g, StateHeld, HeldOff) }, RestoreRequest{Into: "alice@example.test"}, "is held"},
 		"quota": {func(g *rig) { g.dv.SetUser("alice@example.test", func(u *dovecotmodel.User) { u.QuotaKiB = 0 }) },
 			RestoreRequest{Into: "alice@example.test"}, "would exceed the mailbox's quota"},
 		"quota unreadable": {func(g *rig) {
@@ -688,5 +690,89 @@ func TestValidMailLogin(t *testing.T) {
 		if got := ValidMailLogin(s); got != want {
 			t.Errorf("%q: %v", s, got)
 		}
+	}
+}
+
+// A failed import removes the partial folder and restores nothing.
+func TestRestoreFailedImportRemovesThePartialFolder(t *testing.T) {
+	g := newRig(t, "2.3")
+	_, _, _ = g.base()
+	g.dv.Fault(dovecotmodel.Fault{Command: "import", Exit: 75, Run: true, Stderr: "doveadm(alice@example.test): Error: temporary failure"})
+	res, err := g.restore(RestoreRequest{Into: "alice@example.test"})
+	if err == nil || res != nil || !strings.Contains(err.Error(), "the partial folder \""+sameTarget+"\" was removed, so nothing was restored") {
+		t.Fatalf("%v %+v", err, res)
+	}
+	// doveadm import creates only the folders below the target: each is
+	// removed.
+	if n := g.dv.CallsTo("mailbox delete"); n != 2 {
+		t.Errorf("%d mailbox deletes, want one per created folder", n)
+	}
+	for _, f := range []string{sameTarget, sameTarget + ".Sent", sameTarget + ".Work"} {
+		if _, err := os.Stat(g.dv.Dir("alice@example.test", f)); !os.IsNotExist(err) {
+			t.Errorf("%s is left behind: %v", f, err)
+		}
+	}
+	if entries, _ := os.ReadDir(g.restoreDir); len(entries) != 0 {
+		t.Errorf("the stage was left behind: %v", entries)
+	}
+}
+
+// As at a run, one content held twice under different received dates
+// comes back twice, each file with its own received date as its mtime.
+func TestRestoreAsAtKeepsEachInstancesReceivedDate(t *testing.T) {
+	g := newRig(t, "2.3")
+	m := g.body("message twice\n")
+	g.run(rid(1), mailboxLine(1, "alice", inboxA), folderLine(1, inboxA, "INBOX", 1), folderLine(1, workA, "INBOX.Work", 1),
+		g.content(m), g.add(inboxA, 1, m, recv1, ""), g.add(workA, 1, m, recv2, ""))
+	res, err := g.restore(RestoreRequest{Into: "alice@example.test", Scope: Scope{AsAt: rid(1)}})
+	if err != nil || res.Error != "" || res.Messages != 2 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	for folder, want := range map[string]int64{sameTarget + ".INBOX": recv1, sameTarget + ".Work": recv2} {
+		files := g.dv.Files("alice@example.test", folder)
+		if len(files) != 1 || files[0].MTime != want {
+			t.Errorf("%s: %+v, want one file with mtime %d", folder, files, want)
+		}
+	}
+}
+
+// The folders' status fails once after the import: it is read again, and
+// the restored folders are registered as exempt.
+func TestRestoreStatusFailingOnceStillRegistersExempt(t *testing.T) {
+	g := newRig(t, "2.3")
+	_, _, _ = g.base()
+	g.dv.Fault(dovecotmodel.Fault{Command: "mailbox status", Login: "carol@shop.example.test", Exit: 75, Times: 1})
+	res, err := g.restore(RestoreRequest{Into: "carol@shop.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Error != "" || res.Messages != 3 || len(res.Folders) != 2 {
+		t.Fatalf("%+v", res)
+	}
+	entries, err := os.ReadDir(g.p.ExemptDir(guidB))
+	if err != nil || len(entries) != 2 {
+		t.Errorf("exempt files %v %v, want 2", entries, err)
+	}
+}
+
+// The folders' status cannot be read at all after the import: the mail
+// stays, and the error says the folders are not registered as exempt.
+func TestRestoreStatusFailingSaysTheFoldersAreNotExempt(t *testing.T) {
+	g := newRig(t, "2.3")
+	_, _, _ = g.base()
+	g.dv.Fault(dovecotmodel.Fault{Command: "mailbox status", Login: "carol@shop.example.test", Exit: 75})
+	res, err := g.restore(RestoreRequest{Into: "carol@shop.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Error, "the import ran, but its folders could not be counted") ||
+		!strings.Contains(res.Error, "the restored folders in "+otherTarget+" are not registered as exempt from removal") {
+		t.Errorf("error %q", res.Error)
+	}
+	if got := g.bodiesIn("carol@shop.example.test", otherTarget+".Sent"); len(got) != 2 {
+		t.Errorf("Sent holds %q", got)
+	}
+	if _, err := os.Stat(g.p.ExemptDir(guidB)); !os.IsNotExist(err) {
+		t.Errorf("an exempt directory: %v", err)
 	}
 }

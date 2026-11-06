@@ -449,10 +449,7 @@ func Restore(ctx context.Context, env RestoreEnv, req RestoreRequest) (*RestoreR
 	if err := dv.Import(ctx, im); err != nil {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		derr := dv.MailboxDelete(cctx, box.Login, target)
-		if errors.Is(derr, dovecot.ErrNoMailbox) {
-			derr = nil
-		}
+		derr := removeTarget(cctx, dv, box.Login, target)
 		if errors.Is(err, dovecot.ErrUsage) {
 			err = fmt.Errorf("Dovecot refused the folder %q or a folder below it (%v)", target, err)
 		}
@@ -462,10 +459,23 @@ func Restore(ctx context.Context, env RestoreEnv, req RestoreRequest) (*RestoreR
 		return nil, fmt.Errorf("%v; the partial folder %q was removed, so nothing was restored", err, target)
 	}
 
-	// 8. Verify per folder; what arrived stays.
-	status, err := dv.Status(ctx, box.Login, []string{"messages", "guid"}, target+"*")
+	// 8. Verify per folder; what arrived stays. The folders' GUIDs are what
+	// step 9 registers, so a failed status is read once more, on a fresh
+	// context, before the restore gives up on counting and registering.
+	guid := domainGUID(env.Inv, sub, tdom)
+	fields := []string{"messages", "guid"}
+	status, err := dv.Status(ctx, box.Login, fields, target+"*")
 	if err != nil {
-		res.Error = strings.Join(append(notes, fmt.Sprintf("the import ran, but its folders could not be counted: %v", err)), "; ")
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		status, err = dv.Status(cctx, box.Login, fields, target+"*")
+		cancel()
+	}
+	if err != nil {
+		msg := fmt.Sprintf("the import ran, but its folders could not be counted: %v", err)
+		if guid != "" {
+			msg += fmt.Sprintf("; the restored folders in %s are not registered as exempt from removal", target)
+		}
+		res.Error = strings.Join(append(notes, msg), "; ")
 		return res, nil
 	}
 	got := map[string]int{}
@@ -507,7 +517,7 @@ func Restore(ctx context.Context, env RestoreEnv, req RestoreRequest) (*RestoreR
 	}
 
 	// 9. Register the folders as exempt from removal for the target domain.
-	if guid := domainGUID(env.Inv, sub, tdom); guid != "" {
+	if guid != "" {
 		if err := registerExempt(env.Paths, guid, local, req.Request, created, now); err != nil {
 			notes = append(notes, fmt.Sprintf("the restored folders could not all be registered as exempt from removal: %v", err))
 		}
@@ -537,6 +547,11 @@ func restoreArchive(env RestoreEnv, req RestoreRequest) (keys.Owner, error) {
 		}
 		if o.IsRetired() {
 			return keys.Owner{}, refuse("archive %s was retired into %s: restore from that archive", o.AID, o.Retired.Into)
+		}
+		// Frozen is refused for everyone (ruling 020): the inventory says so
+		// before the next run commits it to the index's meta.
+		if _, d, ok := env.Inv.ArchivedDomain(o.Binding); ok && d.State == StateFrozen {
+			return keys.Owner{}, refuse("archiving of %s is frozen: no restore runs while it is frozen", d.Name)
 		}
 		return o, nil
 	}
@@ -568,6 +583,31 @@ func restoreArchive(env RestoreEnv, req RestoreRequest) (keys.Owner, error) {
 		return keys.Owner{}, refuse("%s has no archive yet", req.Domain)
 	}
 	return o, nil
+}
+
+// removeTarget removes the target folder of a failed import and every
+// folder below it. doveadm import creates only the folders below the
+// target (<target>.INBOX, <target>.Sent, ...), so the target itself may not
+// exist; the folders are listed and removed deepest first, each one that
+// is already gone (a removal of its parent took it) is no error.
+func removeTarget(ctx context.Context, dv *dovecot.Client, login, target string) error {
+	var names []string
+	if err := dv.List(ctx, login, func(name string) error {
+		if _, _, below := dovecot.Below(target, name); below || name == target {
+			names = append(names, name)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
+	var errs []error
+	for _, n := range names {
+		if err := dv.MailboxDelete(ctx, login, n); err != nil && !errors.Is(err, dovecot.ErrNoMailbox) {
+			errs = append(errs, fmt.Errorf("%q: %w", n, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // targetSubscription is the live subscription that receives the mail:

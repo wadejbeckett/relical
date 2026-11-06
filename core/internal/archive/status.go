@@ -403,12 +403,11 @@ func ArchiveList(ctx context.Context, p Paths, held bool, holdDays int, repo fun
 		if o.IsRetired() {
 			e.State, e.HeldReason = StateHeld, strPtr(HeldRetired)
 		}
+		// The meta decides whether --held lists the archive, before any
+		// walk; the instances are then walked once, for both counts.
+		skip := false
 		err := index.Read(p.Index(o.AID), func(r *index.ReadTx) error {
 			m, err := r.Meta()
-			if err != nil {
-				return err
-			}
-			sum, err := r.Summarize()
 			if err != nil {
 				return err
 			}
@@ -420,8 +419,15 @@ func ArchiveList(ctx context.Context, p Paths, held bool, holdDays int, repo fun
 			if m.State == StateHeld {
 				e.HeldReason, e.HeldSince, e.PurgeDue = strPtr(m.HeldReason), unixPtr(m.HeldSince), purgeDue(m, holdDays)
 			}
-			e.StoredBytes, e.Messages = sum.StoredBytes, sum.Messages
+			if held && e.State != StateHeld && len(dups) == 0 {
+				skip = true
+				return nil
+			}
+			if e.StoredBytes, _, _, err = r.StoredBytes(); err != nil {
+				return err
+			}
 			if err := r.ForEachInstanceAll(func(in index.Instance) error {
+				e.Messages++
 				if in.GoneWhy == index.GoneRemoved || in.GoneWhy == index.GoneCleanup {
 					e.RemovedEver++
 				}
@@ -432,15 +438,12 @@ func ArchiveList(ctx context.Context, p Paths, held bool, holdDays int, repo fun
 			if e.RemovedEver > 0 {
 				e.HasContent = true
 			}
-			if err := r.ForEachSnapshot(func(s index.Snapshot) error {
+			return r.ForEachSnapshot(func(s index.Snapshot) error {
 				if s.Kind == index.KindContent {
 					e.HasContent = true
 				}
 				return nil
-			}); err != nil {
-				return err
-			}
-			return nil
+			})
 		})
 		if errors.Is(err, index.ErrMissing) {
 			// No index (the state directory was lost, a rebuild is due):
@@ -457,7 +460,7 @@ func ArchiveList(ctx context.Context, p Paths, held bool, holdDays int, repo fun
 		if err != nil {
 			return nil, fmt.Errorf("archive %s: %w", o.AID, err)
 		}
-		if held && e.State != StateHeld && len(dups) == 0 {
+		if skip || held && e.State != StateHeld && len(dups) == 0 {
 			continue
 		}
 		if !e.HasContent {

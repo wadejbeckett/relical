@@ -14,6 +14,7 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/archive/manifest"
 	"github.com/wadejbeckett/relical/core/internal/keys"
 	"github.com/wadejbeckett/relical/core/internal/restic"
+	bolt "go.etcd.io/bbolt"
 )
 
 func TestArchivePointsListsFoldersAndRuns(t *testing.T) {
@@ -280,5 +281,45 @@ func (g *rig) backupOnly(repo restic.ArchiveRepo, aid, kind string, lines ...man
 	}
 	if _, err := repo.BackupDir(context.Background(), stage, []string{"aid:" + aid, "rid:" + rid + ".1", "kind:" + kind}); err != nil {
 		g.t.Fatal(err)
+	}
+}
+
+// archive-list --held reads only the meta of an archive it does not list:
+// an active archive whose instances cannot be decoded is skipped by the
+// held listing, and fails the full one.
+func TestArchiveListHeldReadsOnlyTheMetaOfOthers(t *testing.T) {
+	g := newRig(t, "2.3")
+	_, _, _ = g.base()
+	const aid3 = "a3333333333333333"
+	place(t, g.p, placed{aid: aid3, guid: guidB, domain: "shop.example.test", domainID: "23", state: StateHeld, reason: HeldOff})
+	repo3, _ := g.newRepo(aid3)
+	db, err := bolt.Open(g.p.Index(aid1), 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("inst")).Put([]byte("x"), []byte("not an instance")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	repoFor := func(o keys.Owner) (ListRepo, error) { return repo3, nil }
+	held, err := ArchiveList(context.Background(), g.p, true, 30, repoFor)
+	if err != nil || len(held) != 1 || held[0].Archive != aid3 {
+		t.Errorf("--held: %v %+v", err, held)
+	}
+	if _, err := ArchiveList(context.Background(), g.p, false, 30, repoFor); err == nil || !strings.Contains(err.Error(), "archive "+aid1) {
+		t.Errorf("the full listing: %v", err)
+	}
+}
+
+// archive-list counts every message instance and those Relical removed.
+func TestArchiveListCountsRemovedEver(t *testing.T) {
+	g := newRig(t, "2.3")
+	_, _, _ = g.base()
+	g.run(rid(3), &manifest.Gone{FGUID: workA, UID: 2, Why: manifest.WhyRemoved})
+	all, err := ArchiveList(context.Background(), g.p, false, 30, func(keys.Owner) (ListRepo, error) { return g.repo, nil })
+	if err != nil || len(all) != 1 || all[0].Messages != 5 || all[0].RemovedEver != 1 || !all[0].HasContent {
+		t.Errorf("%v %+v", err, all)
 	}
 }
