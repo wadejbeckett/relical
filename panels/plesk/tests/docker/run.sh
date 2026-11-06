@@ -437,6 +437,27 @@ RU=$(px "ls -d $W/restored-*-$FILESU")
 px "rm -r '$RU'"
 ok "httpdocs/Bücher/Übersicht.txt: listed and restored through relical-root with the path encoded"
 
+# The same through the files screens, which encode the path themselves:
+# the browse page of httpdocs/Bücher lists the file, and its form restores
+# the folder.
+[ "$(get admin "/modules/relical/index.php/restore/index?dom_id=$DOM" "$WORK/a-idx-u.html")" = 200 ] || fail "the restore index"
+FULLU=$(grep -o "snapshot=$FILESU[0-9a-f]*" "$WORK/a-idx-u.html" | head -n 1 | cut -d= -f2)
+[ -n "$FULLU" ] || fail "restore point $FILESU is not offered on the restore index"
+BROWSE="/modules/relical/index.php/restore/files?dom_id=$DOM&snapshot=$FULLU&path=httpdocs%2FB%C3%BCcher"
+[ "$(get admin "$BROWSE" "$WORK/a-files-u.html")" = 200 ] || fail "the files screen for httpdocs/Bücher"
+grep -q 'Übersicht.txt' "$WORK/a-files-u.html" || fail "the files screen does not list Übersicht.txt: $(grep -o 'relical-[a-z-]*error[^<]*<[^<]*' "$WORK/a-files-u.html" | head -n 3)"
+postForm admin "$BROWSE" "$WORK/a-files-u.html" "snapshot=$FULLU" 'path=httpdocs/Bücher' what=folder > "$WORK/fu-post.json"
+ID=$(grep -o '[0-9]\{14\}-[0-9a-f]\{24\}' "$WORK/fu-post.json" | head -n 1)
+[ -n "$ID" ] && grep -q 'restore\\/status' "$WORK/fu-post.json" || fail "the files form did not start the restore: $(cat "$WORK/fu-post.json")"
+timeout 300 bash -c "until docker exec $P su -s /bin/sh psaadm -c '$RR restore-result.php $ID' | grep -q '\"state\":\"\(done\|failed\)\"'; do sleep 3; done" \
+    || fail "the files restore started by the form did not finish: $(asPanel "restore-result.php $ID")"
+asPanel "restore-result.php $ID" | grep -q '"state":"done"' || fail "the files form's restore: $(asPanel "restore-result.php $ID")"
+asPanel "restore-result.php $ID" | grep -q '"path":"httpdocs\\\?/B\\u00fccher"' || fail "the record does not hold the decoded path: $(asPanel "restore-result.php $ID")"
+RU=$(px "ls -d $W/restored-*-$FILESU")
+[ "$(px "cat '$RU/httpdocs/Bücher/Übersicht.txt'")" = 'a file whose name is not ASCII' ] || fail "the file restored by the form"
+px "rm -r '$RU'"
+ok "httpdocs/Bücher through the files screens: the browse page lists Übersicht.txt, and the form restores it (path encoded by the screens)"
+
 # ---------------------------------------------------------------------------
 say "7. HTTP: admin and customer screens"
 [ "$(get admin "/modules/relical/index.php/restore/index?dom_id=$DOM" "$WORK/a-idx.html")" = 200 ] || fail "admin restore index"
@@ -464,6 +485,24 @@ px "plesk bin subscription_settings --update example.test -ext_permission_relica
 denied "/modules/relical/index.php/restore/index?dom_id=$DOM" || fail "relical_restore switched off still lets the customer in"
 px "plesk bin subscription_settings --update example.test -ext_permission_relical_relical_restore true >/dev/null"
 ok "customer: foreign subscription and admin screens refused; own subscription opens; relical_restore off refuses"
+
+# A start the root helper refuses is shown at once, not as "running": with
+# restore-run.php moved aside relical-root refuses (" ... is missing"), and
+# the customer's mail form goes back to the index with the plain sentence,
+# writing no record.
+SCRIPTS=/opt/psa/admin/plib/modules/relical/scripts
+STORE=/opt/psa/var/modules/relical/restores
+[ "$(get cust "/modules/relical/index.php/restore/mail?dom_id=$DOM" "$WORK/c-mail.html")" = 200 ] || fail "the customer's mail form"
+BEFORE=$(px "find $STORE -type f | wc -l")
+px "mv $SCRIPTS/restore-run.php $SCRIPTS/restore-run.php.aside"
+postForm cust "/modules/relical/index.php/restore/mail?dom_id=$DOM" "$WORK/c-mail.html" mailbox=alice@example.test "snapshot=$FULLB" 'folder=INBOX.Träger' hidden= > "$WORK/c-refused.json"
+px "mv $SCRIPTS/restore-run.php.aside $SCRIPTS/restore-run.php"
+grep -q 'restore\\/index' "$WORK/c-refused.json" && ! grep -q 'restore\\/status' "$WORK/c-refused.json" || fail "a refused start did not go back to the index: $(cat "$WORK/c-refused.json")"
+[ "$(get cust "/modules/relical/index.php/restore/index?dom_id=$DOM" "$WORK/c-refused.html")" = 200 ] || fail "the customer's index after a refused start"
+grep -q 'The restore could not be started: the server refused the request. Nothing was restored.' "$WORK/c-refused.html" || fail "the refused start is not shown on the index"
+grep -q 'is missing\|relical-root' "$WORK/c-refused.html" && fail "the customer reads the root helper's own words"
+[ "$(px "find $STORE -type f | wc -l")" = "$BEFORE" ] || fail "a refused start wrote a restore record"
+ok "customer: a start the root helper refuses goes back to the index at once with REFUSED_START, and no record is written"
 
 # Coverage by plan item.
 px "/opt/psa/admin/sbin/modules/relical/relical-root inventory.php" > /dev/null
