@@ -1,0 +1,37 @@
+<?php
+/** @var pm_View $this */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+echo $this->render('index/_archive-style.phtml');
+$dry = $this->dryRun;
+?>
+<?php if (!$this->confirming): ?>
+<p>
+    Removes old mail of <strong><?php echo $e($this->domain); ?></strong> from
+    the mailboxes once it is archived, whatever the domain's mode. First a dry
+    run shows, per mailbox, what would be removed now and what is older than
+    the date but must be archived first; nothing is removed. The clean-up
+    itself then runs that plan once you type the domain name. Flagged
+    messages are kept when the settings keep them, and restored folders are
+    never removed.
+</p>
+<?php echo $this->form; ?>
+<?php else: ?>
+<?php if ($dry === null): ?>
+<p class="relical-error">The dry run of this clean-up was not found. <a class="relical-button" href="<?php echo $e($this->restartUrl); ?>">Start the dry run again</a></p>
+<?php else: ?>
+<p><strong>The dry run</strong></p>
+<?php foreach ($dry['lines'] as $line): ?><p><?php echo $e($line); ?></p><?php endforeach; ?>
+<?php if ($dry['table'] !== null && $dry['table']['rows'] !== []): ?>
+<table class="relical-table">
+    <thead><tr><?php foreach ($dry['table']['head'] as $head): ?><th><?php echo $e($head); ?></th><?php endforeach; ?></tr></thead>
+    <tbody>
+    <?php foreach ($dry['table']['rows'] as $cells): ?><tr><?php foreach ($cells as $cell): ?><td><?php echo $e($cell); ?></td><?php endforeach; ?></tr><?php endforeach; ?>
+    </tbody>
+</table>
+<?php endif; ?>
+<p class="relical-notice">The messages above are removed from the mailboxes of <?php echo $e($this->domain); ?>. They stay in the archive, from where they can be restored.</p>
+<?php echo $this->form; ?>
+<?php endif; ?>
+<?php endif; ?>
+<p class="relical-muted">It runs in the background; the next page shows how it is getting on, and you can leave it at any time.</p>
+<p><a href="<?php echo $e($this->backUrl); ?>">Back to the subscription</a></p>

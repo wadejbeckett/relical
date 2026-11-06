@@ -241,9 +241,10 @@ final class SubscriptionPageTest extends TestCase
                 }
             }
         }
-        self::assertSame(['saveSwitchesPost', 'saveSubscriptionSettingsPost', 'startJobPost', 'cancelGracePost'], array_keys($posts));
+        self::assertSame(['saveSwitchesPost', 'saveSubscriptionSettingsPost', 'startJobPost', 'startArchiveJobPost', 'cancelGracePost'], array_keys($posts));
 
-        foreach (['subscriptionAction', 'jobAction', 'graceAction'] as $action) {
+        $actions = ['subscriptionAction', 'jobAction', 'graceAction', 'cleanupAction', 'adoptHeld', 'restoreHeld', 'purgeDryRunHeld', 'purgeHeld'];
+        foreach ($actions as $action) {
             $body = $methods[$action];
             $first = strpos($body, '->isPost()');
             self::assertNotFalse($first, $action);
@@ -258,7 +259,7 @@ final class SubscriptionPageTest extends TestCase
         foreach (array_keys($posts) as $post) {
             $callers = array_keys(array_filter($methods, static fn (string $body): bool => str_contains($body, '$this->' . $post . '(')));
             self::assertNotSame([], $callers, $post);
-            self::assertSame([], array_diff($callers, ['subscriptionAction', 'jobAction', 'graceAction']), $post . ' is called only from the actions\' POST branches');
+            self::assertSame([], array_diff($callers, $actions), $post . ' is called only from the actions\' POST branches');
         }
         self::assertStringNotContainsString('isPost', $methods['jobStatusAction'], 'the status page only reads');
         self::assertStringNotContainsString('startJob', $methods['jobStatusAction']);

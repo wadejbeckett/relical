@@ -5,6 +5,9 @@ declare(strict_types=1);
 use Noiz\Relical\AdminSubscriptionPanel;
 use Noiz\Relical\AdminSubscriptionView;
 use Noiz\Relical\ArchiveJob;
+use Noiz\Relical\ArchiveRequest;
+use Noiz\Relical\ArchivesView;
+use Noiz\Relical\Cleanup;
 use Noiz\Relical\Command;
 use Noiz\Relical\CoreRules;
 use Noiz\Relical\Coverage;
@@ -15,7 +18,9 @@ use Noiz\Relical\HostKey;
 use Noiz\Relical\JobStartLog;
 use Noiz\Relical\Overview;
 use Noiz\Relical\Paths;
+use Noiz\Relical\PleskDomains;
 use Noiz\Relical\Report;
+use Noiz\Relical\RestoreRequest;
 use Noiz\Relical\RootScripts;
 use Noiz\Relical\Settings;
 use Noiz\Relical\Status;
@@ -24,8 +29,10 @@ use Noiz\Relical\SubscriptionSettings;
 /**
  * The administrator's screens: settings, the Storage Box connection, the
  * status of every subscription's backups and email archives (with a banner
- * for the report's critical entries), "Back up now", the log, and each
- * subscription's archiving page with its long archive jobs.
+ * for the report's critical entries), "Back up now", the log, each
+ * subscription's archiving page with its long archive jobs and the
+ * clean-up by date, and the archives page (held archives and duplicate
+ * bindings: adopt, restore into a mailbox, purge).
  *
  * Administrators only. The controller never runs relical, restic or ssh
  * itself: every privileged step goes through a root script
@@ -109,6 +116,7 @@ class IndexController extends pm_Controller_Action
         $this->view->probeUrl = pm_Context::getActionUrl('index', 'probe');
         $this->view->backupUrl = pm_Context::getActionUrl('index', 'backup');
         $this->view->logUrl = pm_Context::getActionUrl('index', 'log');
+        $this->view->archivesUrl = pm_Context::getActionUrl('index', 'archives');
     }
 
     /**
@@ -386,6 +394,8 @@ class IndexController extends pm_Controller_Action
         // administrator every archived mailbox, deleted ones included, and
         // "ignore the quota".
         $this->view->archiveRestoreUrl = pm_Context::getActionUrl('archive', 'restore') . '?dom_id=' . rawurlencode($id);
+        $this->view->cleanupUrl = pm_Context::getActionUrl('index', 'cleanup') . '?id=' . rawurlencode($id);
+        $this->view->archivesUrl = pm_Context::getActionUrl('index', 'archives');
         $this->view->backUrl = pm_Context::getBaseUrl();
     }
 
@@ -515,22 +525,390 @@ class IndexController extends pm_Controller_Action
         $this->view->pageTitle = 'Relical Backup: archive job';
         $this->view->job = $job;
         $this->view->status = $view;
-        $this->view->label = AdminSubscriptionView::JOB_LABELS[$view['kind']] ?? $view['kind'];
+        $this->view->label = AdminSubscriptionView::allJobLabels()[$view['kind']] ?? $view['kind'];
         $this->view->summary = AdminSubscriptionView::jobSummary($view['kind'], $view['result']);
         $this->view->next = '';
         $base = pm_Context::getActionUrl('index', 'job') . '?';
+        $query = static fn (array $q): string => http_build_query($q, '', '&', PHP_QUERY_RFC3986);
+        $archive = is_string($record['archive'] ?? null) ? $record['archive'] : '';
         if ($view['state'] === 'done' && $subscription !== '') {
             $next = array_search($view['kind'], AdminSubscriptionView::AFTER_DRY_RUN, true);
             if ($next !== false) {
-                $this->view->next = $base . http_build_query(['name' => $subscription, 'domain' => $view['domain'] !== '' ? $view['domain'] : $domain, 'kind' => $next, 'after' => $job], '', '&', PHP_QUERY_RFC3986);
+                $this->view->next = $base . $query(['name' => $subscription, 'domain' => $view['domain'] !== '' ? $view['domain'] : $domain, 'kind' => $next, 'after' => $job]);
                 $this->view->nextLabel = AdminSubscriptionView::JOB_LABELS[$next];
+            } elseif ($view['kind'] === 'cleanup-dry-run' && $view['domain'] !== '') {
+                // The run of the dry run's plan, with the domain name typed.
+                $this->view->next = pm_Context::getActionUrl('index', 'cleanup') . '?' . $query(['name' => $subscription, 'domain' => $view['domain'], 'after' => $job]);
+                $this->view->nextLabel = Cleanup::JOB_LABELS['cleanup'];
+            } elseif ($view['kind'] === 'purge-dry-run' && $archive !== '' && !ArchivesView::purgeGuards(is_array($view['result']) ? $view['result'] : [])['blocked']) {
+                $this->view->next = pm_Context::getActionUrl('index', 'archives') . '?' . $query(['archive' => $archive, 'do' => 'purge', 'after' => $job]);
+                $this->view->nextLabel = ArchivesView::JOB_LABELS['purge'];
             }
         }
-        $this->view->refreshUrl = $job !== '' ? pm_Context::getActionUrl('index', 'job-status') . '?' . http_build_query(['job' => $job, 'domain' => $domain], '', '&', PHP_QUERY_RFC3986) : '';
+        $this->view->refreshUrl = $job !== '' ? pm_Context::getActionUrl('index', 'job-status') . '?' . $query(['job' => $job, 'domain' => $domain]) : '';
         $this->view->refreshSeconds = self::REFRESH_SECONDS;
-        $this->view->backUrl = $subscription !== ''
-            ? pm_Context::getActionUrl('index', 'subscription') . '?name=' . rawurlencode($subscription)
-            : pm_Context::getBaseUrl();
+        if (isset(ArchivesView::JOB_LABELS[$view['kind']])) {
+            $this->view->backUrl = pm_Context::getActionUrl('index', 'archives');
+        } else {
+            $this->view->backUrl = $subscription !== ''
+                ? pm_Context::getActionUrl('index', 'subscription') . '?name=' . rawurlencode($subscription)
+                : pm_Context::getBaseUrl();
+        }
+    }
+
+    /**
+     * The clean-up by date of one domain (design 5.4, 8.2; Cleanup):
+     * `?id=<subscription id>&domain=<name>` (or `?name=`). Without
+     * `after`: GET asks for the date or the age and the optional mailbox,
+     * POST starts the dry run. With `after=<dry run job id>`: GET shows that
+     * dry run's plan and asks for the domain name, POST starts the run of
+     * that plan. Each start is a long job (ArchiveJob), after `--check`.
+     */
+    public function cleanupAction()
+    {
+        $id = $this->subscriptionId();
+        if ($id === null) {
+            return;
+        }
+        $request = $this->getRequest();
+        $domain = (string) $request->getParam('domain');
+        $after = (string) $request->getParam('after');
+        $page = $this->subscriptionPage($id, true, $domain);
+        if ($page === null) {
+            return;
+        }
+        $row = null;
+        foreach ($page['view']['domains'] as $candidate) {
+            if ($candidate['name'] === $domain) {
+                $row = $candidate;
+            }
+        }
+        if ($row === null || !Cleanup::offered($row)) {
+            $this->_status->addMessage('error', sprintf('Clean-up: %s is not a domain of %s with an active archive.', $domain, $page['facts']['name']));
+            $this->redirectTo($this->subscriptionUrl($id));
+            return;
+        }
+        $status = is_array($page['statuses'][$domain]['data'] ?? null) ? $page['statuses'][$domain]['data'] : [];
+        $dryRun = null;
+        if ($after !== '') {
+            try {
+                $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, Command::jobId($after)], self::SCRIPT_TIMEOUT);
+                $dryRun = ($result['data']['found'] ?? false) === true && is_array($result['data']['record'] ?? null) ? $result['data']['record'] : null;
+            } catch (InvalidArgumentException $e) {
+                $dryRun = null;
+            }
+        }
+
+        $form = new pm_Form_Simple();
+        $form->setAction(pm_Context::getActionUrl('index', 'cleanup'));
+        foreach (['id' => $id, 'domain' => $domain, 'after' => $after] as $name => $value) {
+            $form->addElement('hidden', $name, ['value' => $value]);
+        }
+        if ($after === '') {
+            $form->addElement('radio', 'when', [
+                'label' => 'Remove mail',
+                'multiOptions' => ['date' => 'received before a date', 'days' => 'older than a number of days'],
+                'value' => 'days',
+                'required' => true,
+            ]);
+            $form->addElement('text', 'date', ['label' => 'Date', 'description' => 'YYYY-MM-DD, server time; at least one day in the past.']);
+            $form->addElement('text', 'days', ['label' => 'Days', 'value' => '365', 'description' => sprintf('1 to %d.', Cleanup::MAX_DAYS)]);
+            $form->addElement('select', 'mailbox', [
+                'label' => 'Mailbox',
+                'multiOptions' => ['' => 'Every mailbox of ' . $domain] + Cleanup::mailboxOptions($status, $domain),
+            ]);
+            $form->addControlButtons(['sendTitle' => 'Show what would be removed', 'cancelLink' => $this->subscriptionUrl($id)]);
+        } else {
+            $form->addElement('text', 'confirm', [
+                'label' => 'Type the domain name to confirm',
+                'required' => true,
+                'description' => sprintf('Type %s. The mail the dry run named is removed from the mailboxes; it stays in the archive.', $domain),
+            ]);
+            $form->addControlButtons(['sendTitle' => Cleanup::JOB_LABELS['cleanup'], 'cancelLink' => $this->subscriptionUrl($id)]);
+        }
+
+        if ($request->isPost() && $form->isValid($request->getPost())) {
+            try {
+                $flags = $after === ''
+                    ? Cleanup::dryRunFlags($row, $status, $form->getValues(), time())
+                    : Cleanup::runFlags($row, $dryRun, (string) $form->getValue('confirm'), time());
+            } catch (InvalidArgumentException $e) {
+                $flags = null;
+                $form->getElement($after === '' ? 'when' : 'confirm')->addError($e->getMessage());
+            }
+            if ($flags !== null) {
+                $this->startArchiveJobPost($after === '' ? 'cleanup-dry-run' : 'cleanup', $page['facts']['name'], $flags, $this->cleanupUrlOf($id, $domain), $domain);
+                return;
+            }
+        }
+
+        $this->view->pageTitle = 'Relical Backup: clean-up of ' . $domain;
+        $this->view->domain = $domain;
+        $this->view->confirming = $after !== '';
+        $this->view->dryRun = $after !== '' && $dryRun !== null ? Cleanup::summary('cleanup-dry-run', is_array($dryRun['result'] ?? null) ? $dryRun['result'] : null) : null;
+        $this->view->form = $form;
+        $this->view->restartUrl = $this->cleanupUrlOf($id, $domain);
+        $this->view->backUrl = $this->subscriptionUrl($id);
+    }
+
+    private function cleanupUrlOf(string $id, string $domain): string
+    {
+        return pm_Context::getActionUrl('index', 'cleanup') . '?' . http_build_query(['id' => $id, 'domain' => $domain], '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /**
+     * The archives page (design 8.2, 6.3, 6.4; ArchivesView):
+     * `index/archives` lists the held archives and duplicate bindings
+     * (`archive-list --held`). With `?archive=<id>&do=<action>` it shows one
+     * action's form: `adopt` and `restore` (with `other=1` for the
+     * "different account" switch, and for a restore `subscription=<name>`
+     * once a subscription is chosen), `purge-dry-run`, and `purge` (with
+     * `after=<dry run job id>`). GET reads only; POST starts the action as
+     * a long job (ArchiveJob), after `--check`. What may be sent is what
+     * ArchivesView offers for that archive now.
+     */
+    public function archivesAction()
+    {
+        $request = $this->getRequest();
+        $list = RootScripts::run('archive-read.php', ['list'], self::SCRIPT_TIMEOUT);
+        $page = ArchivesView::build($list['code'] === 0 && is_array($list['data']) ? $list['data'] : ['error' => RootScripts::error($list)], time());
+        $this->view->pageTitle = 'Relical Backup: email archives';
+        $this->view->page = $page;
+        $this->view->url = pm_Context::getActionUrl('index', 'archives');
+        $this->view->backUrl = pm_Context::getBaseUrl();
+        $this->view->mode = 'list';
+        $this->view->readError = '';
+        $this->view->targets = [];
+        $this->view->target = null;
+        $this->view->guards = null;
+        $this->view->dryRunFound = false;
+
+        $do = (string) $request->getParam('do');
+        if ($do === '') {
+            return;
+        }
+        $archive = (string) $request->getParam('archive');
+        $row = null;
+        foreach ($page['rows'] as $candidate) {
+            if ($candidate['archive'] === $archive) {
+                $row = $candidate;
+            }
+        }
+        $action = ['adopt' => 'adopt', 'restore' => 'restore-into', 'purge-dry-run' => 'purge-dry-run', 'purge' => 'purge-dry-run'][$do] ?? null;
+        if ($row === null || $action === null || !isset($row['actions'][$action])) {
+            $this->_status->addMessage('error', $row === null ? 'Archives: there is no held archive with this id.' : sprintf('Archives: that is not offered for the archive %s now.', $row['archive']) . ($action === 'purge-dry-run' ? ' ' . $row['purge']['why'] : ''));
+            $this->redirectTo($this->view->url);
+            return;
+        }
+        $this->view->row = $row;
+        $this->view->mode = $do;
+        $other = (string) $request->getParam('other') === '1';
+        $this->view->other = $other;
+        $self = $this->view->url . '?' . http_build_query(['archive' => $archive, 'do' => $do], '', '&', PHP_QUERY_RFC3986);
+        $this->view->switchUrl = $self . ($other ? '' : '&other=1');
+
+        $form = new pm_Form_Simple();
+        $form->setAction($this->view->url);
+        foreach (['archive' => $archive, 'do' => $do, 'other' => $other ? '1' : ''] as $name => $value) {
+            $form->addElement('hidden', $name, ['value' => $value]);
+        }
+        $this->view->form = $form;
+        match ($do) {
+            'adopt' => $this->adoptHeld($page, $row, $form, $other, $self),
+            'restore' => $this->restoreHeld($row, $form, $other, $self),
+            'purge-dry-run' => $this->purgeDryRunHeld($row, $form, $self),
+            default => $this->purgeHeld($row, $form, $self),
+        };
+    }
+
+    /** The adoption form of a held archive or a duplicate binding (archivesAction). */
+    private function adoptHeld(array $page, array $row, pm_Form_Simple $form, bool $other, string $self): void
+    {
+        $usage = $this->usageDocument();
+        $targets = ArchivesView::adoptTargets($page, $row, $usage, $this->ownDomain($row), $other);
+        $this->view->targets = $targets;
+        if ($targets === []) {
+            return;
+        }
+        $options = [];
+        foreach ($targets as $target) {
+            $options[$target['domain']] = $target['label'];
+        }
+        $form->addElement('select', 'domain', ['label' => 'Adopt into', 'multiOptions' => $options, 'required' => true]);
+        $this->accountFields($form, $row, $other || in_array(false, array_column($targets, 'same_account'), true));
+        $form->addElement('text', 'confirm', ['label' => 'Type the domain name to confirm', 'required' => true, 'description' => 'The name of the domain chosen above, exactly.']);
+        $form->addControlButtons(['sendTitle' => ArchivesView::JOB_LABELS['adopt'], 'cancelLink' => $this->view->url]);
+        if (!$this->getRequest()->isPost() || !$form->isValid($this->getRequest()->getPost())) {
+            return;
+        }
+        try {
+            $adopt = ArchivesView::adoptFlags($row, $targets, $form->getValues() + ['other_account' => $other ? '1' : '']);
+        } catch (InvalidArgumentException $e) {
+            $form->getElement('domain')->addError($e->getMessage());
+            return;
+        }
+        $this->startArchiveJobPost('adopt', $adopt['subscription'], $adopt['flags'], $self, (string) $form->getValue('domain'));
+    }
+
+    /** The restore of an archive's mail into a mailbox (archivesAction): first the subscription, then the mailboxes. */
+    private function restoreHeld(array $row, pm_Form_Simple $form, bool $other, string $self): void
+    {
+        $targets = ArchivesView::restoreTargets($row, $this->usageDocument(), $other);
+        $this->view->targets = $targets;
+        $name = (string) $this->getRequest()->getParam('subscription');
+        $target = null;
+        foreach ($targets as $candidate) {
+            if ($candidate['subscription'] === $name) {
+                $target = $candidate;
+            }
+        }
+        $this->view->target = $target;
+        $this->view->chooseUrl = $self . ($other ? '&other=1' : '') . '&subscription=';
+        if ($target === null) {
+            return;
+        }
+        $status = RootScripts::run('archive-read.php', ['held-status', $row['archive']], self::SCRIPT_TIMEOUT);
+        $status = $status['code'] === 0 && is_array($status['data']) ? $status['data'] : null;
+        try {
+            $mailboxes = RestoreRequest::mailboxes(RootScripts::run('restore-read.php', ['mailboxes', Command::domain($target['subscription'])], self::SCRIPT_TIMEOUT)['data']);
+        } catch (RuntimeException | InvalidArgumentException $e) {
+            $mailboxes = [];
+            $this->view->readError = 'The mailboxes of ' . $target['subscription'] . ' could not be read: ' . $e->getMessage();
+        }
+        $sources = $status === null ? [] : ArchiveRequest::mailboxOptions($status);
+        if ($status === null || $sources === [] || $mailboxes === []) {
+            if ($this->view->readError === '') {
+                $this->view->readError = $status === null ? 'The mailboxes of this archive could not be read.' : ($sources === [] ? 'This archive holds no mailbox.' : 'The subscription has no mailbox to restore into.');
+            }
+            return;
+        }
+        $form->addElement('hidden', 'subscription', ['value' => $target['subscription']]);
+        $form->addElement('select', 'mbx', ['label' => 'Archived mailbox', 'multiOptions' => $sources, 'required' => true]);
+        $form->addElement('select', 'into', ['label' => 'Restore into', 'multiOptions' => array_combine(array_keys($mailboxes), array_keys($mailboxes)), 'required' => true]);
+        $form->addElement('checkbox', 'ignore_quota', ['label' => 'Restore even if the mailbox goes over its quota', 'value' => '0']);
+        $this->accountFields($form, $row, !$target['same_account']);
+        $form->addControlButtons(['sendTitle' => ArchivesView::JOB_LABELS['restore-into'], 'cancelLink' => $this->view->url]);
+        if (!$this->getRequest()->isPost() || !$form->isValid($this->getRequest()->getPost())) {
+            return;
+        }
+        try {
+            $restore = ArchivesView::restoreFlags($row, $status, $targets, $mailboxes, $form->getValues() + ['other_account' => $other ? '1' : '']);
+        } catch (InvalidArgumentException $e) {
+            $form->getElement('mbx')->addError($e->getMessage());
+            return;
+        }
+        $this->startArchiveJobPost('restore-into', $restore['subscription'], $restore['flags'], $self, '');
+    }
+
+    /** The confirmation of a purge's dry run (archivesAction). */
+    private function purgeDryRunHeld(array $row, pm_Form_Simple $form, string $self): void
+    {
+        $form->addControlButtons(['sendTitle' => ArchivesView::JOB_LABELS['purge-dry-run'], 'cancelLink' => $this->view->url]);
+        if ($this->getRequest()->isPost() && $form->isValid($this->getRequest()->getPost())) {
+            $this->startArchiveJobPost('purge-dry-run', $row['subscription']['name'], ['--archive', $row['archive']], $self, '');
+        }
+    }
+
+    /** The purge of a held archive after its dry run (archivesAction): every guard, the typed name, the second tick. */
+    private function purgeHeld(array $row, pm_Form_Simple $form, string $self): void
+    {
+        $after = (string) $this->getRequest()->getParam('after');
+        $dryRun = null;
+        try {
+            $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, Command::jobId($after)], self::SCRIPT_TIMEOUT);
+            $dryRun = ($result['data']['found'] ?? false) === true && is_array($result['data']['record'] ?? null) ? $result['data']['record'] : null;
+        } catch (InvalidArgumentException $e) {
+            $dryRun = null;
+        }
+        $result = is_array($dryRun['result'] ?? null) ? $dryRun['result'] : [];
+        $guards = ArchivesView::purgeGuards($result);
+        $this->view->guards = $guards;
+        $this->view->dryRunUrl = $this->view->url . '?' . http_build_query(['archive' => $row['archive'], 'do' => 'purge-dry-run'], '', '&', PHP_QUERY_RFC3986);
+        $this->view->dryRunFound = $dryRun !== null && ($dryRun['archive'] ?? null) === $row['archive'] && ($dryRun['kind'] ?? null) === 'purge-dry-run' && ($dryRun['state'] ?? null) === 'done';
+        if (!$this->view->dryRunFound || $guards['blocked']) {
+            return;
+        }
+        $form->addElement('hidden', 'after', ['value' => $after]);
+        $form->addElement('text', 'confirm', [
+            'label' => 'Type the old domain name to confirm',
+            'required' => true,
+            'description' => sprintf('Type %s. The archive and all the mail in it are deleted for good.', $row['domain']['name']),
+        ]);
+        if ($guards['live_match']) {
+            $form->addElement('checkbox', 'live_name_ok', [
+                'label' => 'Purge although a live domain or account matches it (see the guard above)',
+                'value' => '0',
+            ]);
+        }
+        $form->addControlButtons(['sendTitle' => ArchivesView::JOB_LABELS['purge'], 'cancelLink' => $this->view->url]);
+        if (!$this->getRequest()->isPost() || !$form->isValid($this->getRequest()->getPost())) {
+            return;
+        }
+        try {
+            $flags = ArchivesView::purgeFlags($row, $dryRun, $form->getValues());
+        } catch (InvalidArgumentException $e) {
+            $form->getElement('confirm')->addError($e->getMessage());
+            return;
+        }
+        $this->startArchiveJobPost('purge', $row['subscription']['name'], $flags, $self, '');
+    }
+
+    /**
+     * The "different account" fields: when they are needed, the previous
+     * account's login, typed again.
+     */
+    private function accountFields(pm_Form_Simple $form, array $row, bool $needed): void
+    {
+        if (!$needed) {
+            return;
+        }
+        $form->addElement('text', 'confirm_account', [
+            'label' => 'Login of the previous account',
+            'description' => sprintf('This archive belonged to the account %s. A target under another account needs that login typed here, and needs the "different account" switch.', $row['account']['login']),
+        ]);
+    }
+
+    /**
+     * The live domain named like a held archive's last domain, for an
+     * archive held because its owner changed (its own domain under the new
+     * account): its GUID, subscription and owner account as Plesk has them
+     * now. Null for any other archive, or when Plesk does not know it.
+     *
+     * @return ?array{name: string, guid: string, subscription: ?string, account: array{id: string, login: string}}
+     */
+    private function ownDomain(array $row): ?array
+    {
+        if ($row['reason'] !== 'owner-changed') {
+            return null;
+        }
+        try {
+            $domain = pm_Domain::getByName($row['domain']['name']);
+            if ((string) $domain->getName() !== $row['domain']['name']) {
+                return null;
+            }
+            $client = $domain->getClient();
+
+            return [
+                'name' => (string) $domain->getName(),
+                'guid' => strtolower((string) $domain->getGuid()),
+                'subscription' => PleskDomains::subscriptionOfName($row['domain']['name']),
+                'account' => ['id' => (string) $client->getId(), 'login' => (string) $client->getLogin()],
+            ];
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
+    /** The core's usage document (archive-read.php usage, cached), or null with the reason shown. @return ?array<mixed> */
+    private function usageDocument(): ?array
+    {
+        $result = RootScripts::run('archive-read.php', ['usage'], self::SCRIPT_TIMEOUT);
+        if ($result['code'] === 0 && is_array($result['data'])) {
+            return $result['data'];
+        }
+        $this->view->readError = 'The list of domains and subscriptions could not be read: ' . RootScripts::error($result);
+
+        return null;
     }
 
     /**
@@ -973,7 +1351,7 @@ class IndexController extends pm_Controller_Action
      * report for the whole page. Null after an error message and a
      * redirect to the main page.
      *
-     * @return ?array{facts: array<string, mixed>, doc: array<string, mixed>, view: array<string, mixed>, settings: Settings}
+     * @return ?array{facts: array<string, mixed>, doc: array<string, mixed>, view: array<string, mixed>, settings: Settings, statuses: array<string, array{data: ?array<mixed>, error: string}>}
      */
     private function subscriptionPage(string $id, bool $archives, ?string $onlyDomain = null): ?array
     {
@@ -1013,7 +1391,7 @@ class IndexController extends pm_Controller_Action
         $settings = Settings::fromPlesk();
         $view = AdminSubscriptionView::build($facts, $doc, $records, EffectiveSettings::fromSettings($settings), $settings->clientLimits(), $statuses, $report);
 
-        return ['facts' => $facts, 'doc' => $doc, 'view' => $view, 'settings' => $settings];
+        return ['facts' => $facts, 'doc' => $doc, 'view' => $view, 'settings' => $settings, 'statuses' => $statuses];
     }
 
     /**
@@ -1232,6 +1610,39 @@ class IndexController extends pm_Controller_Action
         // repair's record names its archive, not its domain); the job page
         // checks it again like any other request.
         $this->_helper->json(['redirect' => pm_Context::getActionUrl('index', 'job-status') . '?' . http_build_query(['job' => $job, 'domain' => $row['name']], '', '&', PHP_QUERY_RFC3986)]);
+    }
+
+    /**
+     * Starts a job of the clean-up or the archives page (POST only), whose
+     * flags Cleanup or ArchivesView built from what the page offers now:
+     * `--check` first, then the detached start, then its status page; back
+     * to $back with the error when it was not started.
+     *
+     * @param list<string> $flags
+     */
+    private function startArchiveJobPost(string $kind, string $subscription, array $flags, string $back, string $domain): void
+    {
+        try {
+            $actor = $this->actor();
+            Command::domain($subscription);
+        } catch (InvalidArgumentException $e) {
+            $this->_status->addMessage('error', $e->getMessage());
+            $this->_helper->json(['redirect' => $back]);
+            return;
+        }
+        $job = ArchiveJob::newId(time(), random_bytes(3));
+        $args = array_merge([$job, $kind, $subscription, $actor], $flags);
+        $check = RootScripts::run('archive-job.php', array_merge([ArchiveJob::CHECK_FLAG], $args), self::SCRIPT_TIMEOUT);
+        $error = ArchiveJob::startError($check, true);
+        if ($error === null && !RootScripts::startJobInBackground($args, JobStartLog::fromPlesk())) {
+            $error = ArchiveJob::CANNOT_START;
+        }
+        if ($error !== null) {
+            $this->_status->addMessage('error', $error);
+            $this->_helper->json(['redirect' => $back]);
+            return;
+        }
+        $this->_helper->json(['redirect' => pm_Context::getActionUrl('index', 'job-status') . '?' . http_build_query(['job' => $job, 'domain' => $domain], '', '&', PHP_QUERY_RFC3986)]);
     }
 
     /** Sets the mode back to copy (POST only). */

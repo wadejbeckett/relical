@@ -148,6 +148,7 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <p>
     <a class="relical-button" href="<?php echo $e($this->backupUrl . '?all=1'); ?>">Run everything now</a>
     <a class="relical-button" href="<?php echo $e($this->logUrl); ?>">Show the log</a>
+    <?php if (($this->archivesUrl ?? '') !== ''): ?><a class="relical-button" href="<?php echo $e($this->archivesUrl); ?>">Held email archives</a><?php endif; ?>
 </p>
 
 <h3 class="relical-section">Last report<?php if ($this->report['skipped_count'] > 0): ?> <span class="relical-error">(<?php echo $e($this->report['skipped_count']); ?> skipped)</span><?php endif; ?></h3>
