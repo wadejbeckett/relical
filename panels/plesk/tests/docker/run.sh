@@ -61,6 +61,14 @@ px() { docker exec "$P" bash -c "$1"; }
 RR=/opt/psa/admin/bin/modules/relical/relical-root
 asPanel() { docker exec "$P" su -s /bin/sh psaadm -c "$RR $*"; }
 newId() { printf '%s-%s' "$(date -u +%Y%m%d%H%M%S)" "$(openssl rand -hex 12)"; }
+# enc <text>: a value as the screens send it through mod_wrapper, which
+# refuses arguments that are not printable ASCII (RootArgs::encode).
+enc() { printf -- '-b64:%s' "$(printf '%s' "$1" | base64 -w0 | tr '+/' '-_' | tr -d '=')"; }
+# restored <mailbox> <target>: the folders below a restore's target, with
+# their message counts, one "<name><TAB><count>" per line, sorted.
+restored() { px "doveadm -f tab mailbox status -u $1 messages -- '$2.*' | tail -n +2 | LC_ALL=C sort"; }
+# want <target> <name> <count> ...: the lines restored() must print.
+want() { local t=$1; shift; while [ $# -gt 0 ]; do printf '%s.%s\t%s\n' "$t" "$1" "$2"; shift 2; done | LC_ALL=C sort; }
 
 [ -f "$ZIP" ] || fail "$ZIP is missing; run make plesk-ext first"
 
@@ -104,14 +112,38 @@ px "plesk bin customer --create cust1 -name 'Customer One' -passwd 'Cust1-Pass-x
 px 'M=/var/qmail/mailnames/example.test/alice/Maildir; t=$(mktemp)
     printf "From: bob@example.test\r\nTo: alice@example.test\r\nSubject: relical test message\r\nMessage-ID: <relical-test-1@example.test>\r\n\r\nHello from the Relical Docker test.\r\n" > $t
     f="$M/cur/1761700000.M1P1.plesk.example.test,S=$(stat -c %s $t):2,S"; mv $t "$f"; chown popuser:popuser "$f"; chmod 600 "$f"'
+# alice's folders are made by Dovecot itself, as a mail client makes them:
+# names that are not ASCII (one nested), with "&", with a space, and a
+# literal name that happens to be valid modified UTF-7. Each holds its own
+# number of messages, so restores can be checked by exact name and count.
+# Plesk's Dovecot 2.4 has mailbox_list_utf8 = yes: the directories are UTF-8.
+docker exec -i "$P" bash -s <<'EOS' || fail "could not make alice's folders through Dovecot"
+set -eu
+while IFS='|' read -r f n; do
+    doveadm mailbox create -u alice@example.test -- "$f"
+    for i in $(seq "$n"); do
+        printf 'From: bob@example.test\r\nTo: alice@example.test\r\nSubject: %s %s\r\n\r\nA message in a folder.\r\n' "$f" "$i" | doveadm save -u alice@example.test -m "$f"
+    done
+done <<'LIST'
+INBOX.Träger|4
+INBOX.Projekte.Übersicht|5
+INBOX.R&D|2
+INBOX.Plain Folder|3
+INBOX.Tr&AOQ-ger|6
+LIST
+EOS
+[ "$(px 'doveadm config -h mailbox_list_utf8')" = yes ] || fail "Plesk's Dovecot does not report mailbox_list_utf8 = yes"
+px 'test -d "/var/qmail/mailnames/example.test/alice/Maildir/.Träger" && test -d "/var/qmail/mailnames/example.test/alice/Maildir/.Tr&AOQ-ger"' \
+    || fail "alice's folders are not stored with UTF-8 directory names"
 px 'mysql -uadmin -p"$(cat /etc/psa/.psa.shadow)" example_wp -e "CREATE TABLE posts (id INT PRIMARY KEY, title VARCHAR(100)); INSERT INTO posts VALUES (1, \"hello relical\")"'
 px 'echo "relical docker test file" > /var/www/vhosts/example.test/httpdocs/relical-test.txt; chown exampleuser:psacln /var/www/vhosts/example.test/httpdocs/relical-test.txt'
+px 'd=/var/www/vhosts/example.test/httpdocs/Bücher; mkdir "$d" && echo "a file whose name is not ASCII" > "$d/Übersicht.txt" && chown -R exampleuser:psacln "$d"'
 [ "$(px 'find /var/www/vhosts/example.test/dev -type c | wc -l')" -ge 1 ] || fail "the chroot webspace has no device nodes"
 DOM=$(px "plesk db -Ne \"select id from domains where name='example.test'\"")
 SUB=$(px "plesk db -Ne \"select id from domains where name='sub.example.test'\"")
 [ "$(px "plesk db -Ne \"select webspace_id from domains where id=$DOM\"")" = 0 ] || fail "webspace_id of a main domain is not 0"
 [ "$(px "plesk db -Ne \"select webspace_id from domains where id=$SUB\"")" = "$DOM" ] || fail "webspace_id of the subdomain is not its subscription"
-ok "subscription example.test (id $DOM, chroot shell), subdomain (id $SUB), alias, mailbox, database, customer cust1"
+ok "subscription example.test (id $DOM, chroot shell), subdomain (id $SUB), alias, mailbox with folders made by Dovecot (UTF-8 names), database, customer cust1"
 
 # ---------------------------------------------------------------------------
 say "3. install"
@@ -293,10 +325,16 @@ ok "db: example_wp.sql (0600, exampleuser) loads into a scratch database; the re
 asPanel "restore-run.php $(newId) restore --subscription example.test --unit mail --domain example.test --mailbox alice --snapshot $MAIL1" > "$WORK/r-mail.json"
 grep -q "\"restored_to\":\"INBOX.Restored [0-9-]* $MAIL1\"" "$WORK/r-mail.json" || fail "mail restore: $(cat "$WORK/r-mail.json")"
 px "doveadm fetch -u alice@example.test hdr.subject mailbox 'INBOX.Restored*' ALL" | grep -q 'relical test message' || fail "restored message not found"
+# Every folder, under its exact name and with its exact count (0.2.0 left
+# out the UTF-8 ones and reported the smaller count as success).
+grep -q '"messages":21' "$WORK/r-mail.json" || fail "the whole-mailbox restore did not bring back 21 messages: $(cat "$WORK/r-mail.json")"
+T=$(sed -n 's/.*"restored_to":"\([^"]*\)".*/\1/p' "$WORK/r-mail.json")
+diff <(want "$T" INBOX 1 'Plain Folder' 3 'Projekte.Übersicht' 5 'R&D' 2 'Tr&AOQ-ger' 6 'Träger' 4) <(restored alice@example.test "$T") \
+    || fail "the whole-mailbox restore: folders or counts differ"
 ID=$(newId)
 if asPanel "restore-run.php $ID restore --subscription example.test --unit mail --domain example.test --mailbox alice --snapshot $MAIL1 --folder INBOX" >/dev/null 2>&1; then fail "a second mail restore of the same point was not refused"; fi
 asPanel "restore-result.php $ID" | grep -q 'already exists' || fail "mail refusal not recorded"
-ok "mail: whole mailbox into INBOX.Restored <date> $MAIL1; the same point again is refused"
+ok "mail: whole mailbox into INBOX.Restored <date> $MAIL1, every folder by exact name and count (Träger, Projekte.Übersicht, R&D, Tr&AOQ-ger, Plain Folder); the same point again is refused"
 
 for args in "--subscription _server --unit panel-config" "--subscription _server --unit files"; do
     if asPanel "restore-run.php $(newId) restore $args" > "$WORK/server.json" 2>&1; then fail "restore-run accepted $args"; fi
@@ -336,6 +374,68 @@ asPanel "restore-run.php $(newId) --admin restore --subscription example.test --
 px "test -s $W/restored-*-$DB2/example_wp.sql" || fail "the administrator's restore past the limit wrote no dump"
 asPanel "restore-running.php example.test" | grep -q '"recent_restores":3' || fail "the administrator's restore counted towards the customer's limit"
 ok "a fourth customer restore in 24 hours is refused (TOO_MANY_RESTORES, nothing written); an administrator's runs and does not count"
+
+# One folder with a name that is not ASCII, started as the screens start
+# it: through relical-root as the panel user, the folder encoded. Raw, it
+# never gets past Plesk's mod_wrapper, which is why the screens encode it.
+mailsnap() { px 'plesk bin extension --exec relical cli.php backup --subscription example.test --unit mail' > "$WORK/b-mail.json" || fail "mail backup"; snap mail "$WORK/b-mail.json"; }
+MAILA=$(mailsnap)
+ID=$(newId)
+if asPanel "restore-run.php $ID restore --subscription example.test --unit mail --domain example.test --mailbox alice --snapshot $MAILA --folder INBOX.Träger" > "$WORK/r-raw.txt" 2>&1; then
+    fail "mod_wrapper let a raw non-ASCII argument through; the encoding is no longer needed: $(cat "$WORK/r-raw.txt")"
+fi
+grep -q 'contains unprintable characters' "$WORK/r-raw.txt" || fail "a raw non-ASCII folder failed for another reason: $(cat "$WORK/r-raw.txt")"
+asPanel "restore-run.php --check $(newId) restore --subscription example.test --unit mail --domain example.test --mailbox alice --snapshot $MAILA --folder $(enc INBOX.Träger)" \
+    | grep -q '"ok":true' || fail "restore-run.php --check refused the encoded folder"
+ID=$(newId)
+asPanel "restore-run.php $ID restore --subscription example.test --unit mail --domain example.test --mailbox alice --snapshot $MAILA --folder $(enc INBOX.Träger)" > "$WORK/r-trager.json" \
+    || fail "the encoded single-folder restore of INBOX.Träger: $(cat "$WORK/r-trager.json")"
+grep -q '"messages":4' "$WORK/r-trager.json" || fail "INBOX.Träger: $(cat "$WORK/r-trager.json")"
+asPanel "restore-result.php $ID" | grep -q '"folder":"INBOX.Tr\\u00e4ger"' || fail "the record does not hold the decoded folder: $(asPanel "restore-result.php $ID")"
+T=$(sed -n 's/.*"restored_to":"\([^"]*\)".*/\1/p' "$WORK/r-trager.json")
+diff <(want "$T" 'Träger' 4) <(restored alice@example.test "$T") || fail "INBOX.Träger alone: folders or counts differ"
+ok "INBOX.Träger alone through relical-root: raw it is refused by mod_wrapper; encoded it is checked, restored (4 messages) and recorded under its own name"
+
+# The same through the web form, for the nested folder.
+MAILB=$(mailsnap)
+postForm() { # postForm <cookie> <path> <form page> <field=value>...: each field url-encoded
+    local c=$1 path=$2 page=$3 token f; shift 3
+    token=$(grep -o 'name="forgery_protection_token" value="[0-9a-f]*"' "$page" | head -n 1 | grep -o '[0-9a-f]\{32\}')
+    local args=(--data-urlencode "forgery_protection_token=$token")
+    for f in "$@"; do args+=(--data-urlencode "$f"); done
+    curl -sk -b "$COOKIES/$c" -c "$COOKIES/$c" -H 'X-Requested-With: XMLHttpRequest' "${args[@]}" "https://127.0.0.1:8443$path"
+}
+[ "$(get admin "/modules/relical/index.php/restore/mail?dom_id=$DOM" "$WORK/a-mail.html")" = 200 ] || fail "the mail restore form"
+FULLB=$(grep -o "option value=\"$MAILB[0-9a-f]*\"" "$WORK/a-mail.html" | head -n 1 | sed 's/.*value="\([0-9a-f]*\)"/\1/')
+[ -n "$FULLB" ] || fail "restore point $MAILB is not offered on the mail form"
+postForm admin "/modules/relical/index.php/restore/mail?dom_id=$DOM" "$WORK/a-mail.html" mailbox=alice@example.test "snapshot=$FULLB" 'folder=INBOX.Projekte.Übersicht' hidden= > "$WORK/f-post.json"
+ID=$(grep -o '[0-9]\{14\}-[0-9a-f]\{24\}' "$WORK/f-post.json" | head -n 1)
+[ -n "$ID" ] && grep -q 'restore\\/status' "$WORK/f-post.json" || fail "the form did not start the restore: $(cat "$WORK/f-post.json")"
+timeout 300 bash -c "until docker exec $P su -s /bin/sh psaadm -c '$RR restore-result.php $ID' | grep -q '\"state\":\"\(done\|failed\)\"'; do sleep 3; done" \
+    || fail "the restore started by the form did not finish: $(asPanel "restore-result.php $ID")"
+asPanel "restore-result.php $ID" > "$WORK/f-result.json"
+grep -q '"state":"done"' "$WORK/f-result.json" && grep -q '"messages":5' "$WORK/f-result.json" || fail "the form's restore: $(cat "$WORK/f-result.json")"
+T=$(sed -n 's/.*"restored_to":"\([^"]*\)".*/\1/p' "$WORK/f-result.json")
+diff <(want "$T" 'Projekte.Übersicht' 5) <(restored alice@example.test "$T") || fail "INBOX.Projekte.Übersicht from the form: folders or counts differ"
+get admin "/modules/relical/index.php/restore/status?dom_id=$DOM&id=$ID" "$WORK/f-status.html" >/dev/null
+grep -q 'The restore has finished' "$WORK/f-status.html" && grep -q '(5 messages)' "$WORK/f-status.html" || fail "the status page of the form's restore"
+ok "INBOX.Projekte.Übersicht through the web form: started, finished (5 messages), exact folder and count, and the status page says so"
+
+# A website file whose name is not ASCII: browsed and restored the way the
+# screens do (restore-read.php ls, then restore-run.php --path), both
+# encoded. An administrator's restore, so the customer limits stay as they
+# are, from a new files snapshot (the earlier ones have restored-* folders).
+px 'plesk bin extension --exec relical cli.php backup --subscription example.test --unit files' > "$WORK/b-files.json" || fail "files backup"
+FILESU=$(snap files "$WORK/b-files.json")
+asPanel "restore-read.php ls example.test $FILESU $(enc httpdocs/Bücher)" > "$WORK/ls-u.json" || fail "browsing httpdocs/Bücher: $(cat "$WORK/ls-u.json")"
+grep -q '"name": *"Übersicht.txt"' "$WORK/ls-u.json" || fail "the listing of httpdocs/Bücher: $(cat "$WORK/ls-u.json")"
+px 'rm -r /var/www/vhosts/example.test/httpdocs/Bücher'
+asPanel "restore-run.php $(newId) --admin restore --subscription example.test --unit files --snapshot $FILESU --path $(enc httpdocs/Bücher)" > "$WORK/r-u.json" \
+    || fail "restoring httpdocs/Bücher: $(cat "$WORK/r-u.json")"
+RU=$(px "ls -d $W/restored-*-$FILESU")
+[ "$(px "cat '$RU/httpdocs/Bücher/Übersicht.txt'")" = 'a file whose name is not ASCII' ] || fail "the restored file with a non-ASCII name"
+px "rm -r '$RU'"
+ok "httpdocs/Bücher/Übersicht.txt: listed and restored through relical-root with the path encoded"
 
 # ---------------------------------------------------------------------------
 say "7. HTTP: admin and customer screens"
