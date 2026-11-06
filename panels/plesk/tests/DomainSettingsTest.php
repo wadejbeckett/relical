@@ -132,6 +132,7 @@ final class DomainSettingsTest extends TestCase
         // Plesk moves the domain to another subscription of the same account.
         $this->fakes->subscriptions['19'] = ['id' => '19', 'name' => 'second.example.test', 'account_id' => '5'];
         $this->fakes->domains[SettingsFakes::SHOP_GUID]['subscription_id'] = '19';
+        $this->fakes->standing['19'] = ['suspended' => false, 'domains' => [['guid' => SettingsFakes::SHOP_GUID, 'main' => false, 'suspended' => false]]];
 
         $got = $this->fakes->store()->domain(SettingsFakes::SHOP_GUID);
         self::assertTrue($got['record']['client']['off']);

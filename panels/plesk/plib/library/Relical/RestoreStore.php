@@ -29,7 +29,9 @@ use RuntimeException;
  *   folder, told apart by a hash of both), or to the archive screens'
  *   `archive-status` (per domain) and `archive-points` (per domain and
  *   archive mailbox), reused for CACHE_TTL seconds. The held list
- *   (`archive-list`) is server-wide: `cache-_server_archive-list.cache`.
+ *   (`archive-list`) and the usage document the customer archive screens
+ *   take their domains from (`usage`) are server-wide:
+ *   `cache-_server_archive-list.cache`, `cache-_server_usage.cache`.
  *   "_" never occurs in a subscription name, so one subscription's files
  *   are never matched for another.
  *
@@ -52,13 +54,13 @@ final class RestoreStore
     public const CACHE_TTL = 300;
 
     /** The answers that are cached. */
-    public const CACHED = ['snapshots', 'mailboxes', 'ls', 'archive-status', 'archive-points', 'archive-list'];
+    public const CACHED = ['snapshots', 'mailboxes', 'ls', 'archive-status', 'archive-points', 'archive-list', 'usage'];
 
     /** The cached answers that need a key: `ls` the restore point and folder, the archive reads the domain (and mailbox). */
     public const KEYED = ['ls', 'archive-status', 'archive-points'];
 
     /** The cached answers that are about the whole server, stored under `_server` and under no subscription. */
-    public const SERVER_WIDE = ['archive-list'];
+    public const SERVER_WIDE = ['archive-list', 'usage'];
 
     private string $dir;
 

@@ -41,6 +41,23 @@ final class SettingsFakes
         self::OTHER_GUID => ['id' => '18', 'guid' => self::OTHER_GUID, 'name' => 'other.example.test', 'subscription_id' => '18', 'account_id' => '6'],
     ];
 
+    /**
+     * What Plesk says about each subscription's suspension (SettingsPanel::standing()):
+     * the webspace and each of its domains. A subscription missing here
+     * reads as "Plesk did not answer".
+     *
+     * @var array<string, array{suspended: bool, domains: list<array{guid: string, main: bool, suspended: bool}>}>
+     */
+    public array $standing = [
+        '17' => ['suspended' => false, 'domains' => [
+            ['guid' => self::SUB_GUID, 'main' => true, 'suspended' => false],
+            ['guid' => self::SHOP_GUID, 'main' => false, 'suspended' => false],
+        ]],
+        '18' => ['suspended' => false, 'domains' => [
+            ['guid' => self::OTHER_GUID, 'main' => true, 'suspended' => false],
+        ]],
+    ];
+
     /** @var array<string, string> customer login => account id */
     public array $accounts = ['cust1' => '5', 'cust2' => '6'];
 
@@ -71,7 +88,8 @@ final class SettingsFakes
 
                 return isset($this->accounts[$login], $this->subscriptions[$subscriptionId])
                     && $this->subscriptions[$subscriptionId]['account_id'] === $this->accounts[$login];
-            }
+            },
+            fn (string $id): ?array => $this->standing[$id] ?? null
         );
 
         return new SettingsStore(

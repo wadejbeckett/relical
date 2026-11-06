@@ -8,12 +8,14 @@ declare(strict_types=1);
  *     plesk bin extension --exec relical archive-read.php status <subscription> <domain>
  *     plesk bin extension --exec relical archive-read.php points <subscription> <domain> <mailbox number>
  *     plesk bin extension --exec relical archive-read.php list
+ *     plesk bin extension --exec relical archive-read.php domains <subscription id> <subscription>
  *
  * Answers are cached for RestoreStore::CACHE_TTL seconds per subscription
  * (the held list server-wide), only after the core's answer showed the
  * domain's archive under that subscription; archive-job.php,
  * restore-run.php and cache-clear.php forget them early. Prints the core's
- * JSON as cli.php would, with its exit code.
+ * JSON as cli.php would, with its exit code; `domains` prints only the
+ * archived domains of that one subscription, from the usage document.
  *
  * Every argument is an identifier with an ASCII pattern, so this script
  * takes no free text and does not decode RootArgs.

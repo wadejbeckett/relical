@@ -320,12 +320,12 @@ final class SubscriptionSettingsTest extends TestCase
     public function testAClientWritesItsOwnSectionOnly(): void
     {
         $store = $this->fakes->store();
-        $store->setAdmin('17', 'admin', SubscriptionSettings::adminPayload(SettingsFakes::json(['rev' => 0, 'admin' => SettingsFakes::admin(['age_days' => 500, 'frozen' => true])])));
+        $store->setAdmin('17', 'admin', SubscriptionSettings::adminPayload(SettingsFakes::json(['rev' => 0, 'admin' => SettingsFakes::admin(['age_days' => 500, 'keep_flagged' => false])])));
 
         $doc = $store->setClient('17', 'cust1', SubscriptionSettings::clientPayload(SettingsFakes::json(['rev' => 1, 'client' => SettingsFakes::client(['interval_hours' => 12, 'backup_last' => 40])])));
 
         self::assertSame(2, $doc['rev']);
-        self::assertSame(SettingsFakes::admin(['age_days' => 500, 'frozen' => true]), $doc['admin'], 'the administrator section is untouched');
+        self::assertSame(SettingsFakes::admin(['age_days' => 500, 'keep_flagged' => false]), $doc['admin'], 'the administrator section is untouched');
         self::assertSame(['mode' => null, 'age_days' => null, 'interval_hours' => 12, 'backup_last' => 40, 'single_copy_ack' => null], $doc['client']);
         self::assertSame('cust1', $doc['updated_by']);
         $line = $this->fakes->auditLines()[1];

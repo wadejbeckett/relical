@@ -919,6 +919,18 @@ final class CommandTest extends TestCase
         yield 'archive-read status' => ['archive-read.php', ['status', 'example.test', 'example.test']];
         yield 'archive-read points' => ['archive-read.php', ['points', 'example.test', 'example.test', '4']];
         yield 'archive-read list' => ['archive-read.php', ['list']];
+        yield 'archive-read domains' => ['archive-read.php', ['domains', '17', 'example.test']];
+        yield 'restore-run archive' => ['restore-run.php', array_merge([self::RESTORE_ID], self::archiveRestore())];
+        yield 'restore-run archive of a run with dates' => ['restore-run.php', [self::RESTORE_ID, 'archive-restore', '--subscription', 'example.test', '--domain', 'shop.example.test', '--from', '12', '--into', 'alice@example.test', '--as-at', 'r20261106T030500Z-3fa8c2', '--since', '1790812800', '--before', '1793404800', '--request', self::RESTORE_ID]];
+        yield 'restore-run archive check' => ['restore-run.php', array_merge(['--check', self::RESTORE_ID], self::archiveRestore())];
+        yield 'restore-run archive by an administrator over the quota' => ['restore-run.php', array_merge([self::RESTORE_ID, '--admin'], self::archiveRestore(['--ignore-quota']))];
+    }
+
+    /** @return list<string> */
+    private static function archiveRestore(array $extra = [], string $request = self::RESTORE_ID): array
+    {
+        return array_merge(['archive-restore', '--subscription', 'example.test', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test',
+            '--folder-guid', 'd588773410aced6ade0d0000d23dd890', '--request', $request], $extra);
     }
 
     private const JOB_ID = 'j20261106T091200Z-3fa8c2';
@@ -956,6 +968,20 @@ final class CommandTest extends TestCase
         yield 'cli probe' => ['cli.php', ['probe']];
         yield 'cli bad value' => ['cli.php', ['backup', '--subscription', '-x']];
         yield 'restore-run without an id' => ['restore-run.php', ['restore', '--subscription', 'example.test', '--unit', 'files']];
+        yield 'restore-run archive over the quota by a customer' => ['restore-run.php', array_merge([self::RESTORE_ID], self::archiveRestore(['--ignore-quota']))];
+        yield 'restore-run archive by its archive id' => ['restore-run.php', array_merge([self::RESTORE_ID], self::archiveRestore(['--archive', 'a3f9c2e17b4d5a608']))];
+        yield 'restore-run archive into another account' => ['restore-run.php', array_merge([self::RESTORE_ID, '--admin'], self::archiveRestore(['--other-account-ok', '--confirm-account', 'cust0']))];
+        yield 'restore-run archive under another request' => ['restore-run.php', array_merge([self::RESTORE_ID], self::archiveRestore([], '20261029120000-0123456789abcdef01234568'))];
+        yield 'restore-run archive without its request' => ['restore-run.php', [self::RESTORE_ID, 'archive-restore', '--subscription', 'example.test', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test']];
+        yield 'restore-run archive without the subscription' => ['restore-run.php', [self::RESTORE_ID, 'archive-restore', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--request', self::RESTORE_ID]];
+        yield 'restore-run archive of the server' => ['restore-run.php', [self::RESTORE_ID, 'archive-restore', '--subscription', '_server', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--request', self::RESTORE_ID]];
+        yield 'restore-run archive of a folder by its name' => ['restore-run.php', [self::RESTORE_ID, 'archive-restore', '--subscription', 'example.test', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test', '--folder', 'INBOX.Sent', '--request', self::RESTORE_ID]];
+        yield 'restore-run archive of a folder and a run' => ['restore-run.php', array_merge([self::RESTORE_ID], self::archiveRestore(['--as-at', 'r20261106T030500Z-3fa8c2']))];
+        yield 'restore-run archive into a mailbox without its domain' => ['restore-run.php', [self::RESTORE_ID, 'archive-restore', '--subscription', 'example.test', '--domain', 'example.test', '--from', '4', '--into', 'bob', '--request', self::RESTORE_ID]];
+        yield 'restore-run archive from mailbox 0' => ['restore-run.php', [self::RESTORE_ID, 'archive-restore', '--subscription', 'example.test', '--domain', 'example.test', '--from', '0', '--into', 'bob@example.test', '--request', self::RESTORE_ID]];
+        yield 'restore-run archive with the dates the wrong way round' => ['restore-run.php', array_merge([self::RESTORE_ID], self::archiveRestore(['--since', '1793404800', '--before', '1790812800']))];
+        yield 'restore-run archive encoded' => ['restore-run.php', RootArgs::encode([self::RESTORE_ID, 'archive-restore', '--subscription', 'example.test', '--domain', 'bücher.example.test', '--from', '4', '--into', 'bob@example.test', '--request', self::RESTORE_ID])];
+        yield 'archive-read domains of the server' => ['archive-read.php', ['domains', '17', '_server']];
         yield 'restore-run with a bad id' => ['restore-run.php', ['../x', 'restore', '--subscription', 'example.test', '--unit', 'files']];
         yield 'restore-run with an upper-case id' => ['restore-run.php', ['20261029120000-ABCDEF0123456789ABCDEF01', 'restore', '--subscription', 'example.test', '--unit', 'files']];
         yield 'restore-run without a command' => ['restore-run.php', [self::RESTORE_ID]];

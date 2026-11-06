@@ -209,7 +209,7 @@ final class RestoreStoreTest extends TestCase
         self::assertSame('[]', $store->cached(Paths::SERVER_REPO, 'archive-list', $now));
         self::assertSame($this->dir . '/cache-_server_archive-list.cache', $store->cachePath(Paths::SERVER_REPO, 'archive-list'));
 
-        foreach ([['example.test', 'archive-list', ''], [Paths::SERVER_REPO, 'archive-status', 'example.test'], [Paths::SERVER_REPO, 'snapshots', ''], ['example.test', 'archive-status', ''], ['example.test', 'archive-points', ''], [Paths::SERVER_REPO, 'archive-list', 'x']] as [$subscription, $kind, $key]) {
+        foreach ([['example.test', 'archive-list', ''], [Paths::SERVER_REPO, 'archive-status', 'example.test'], [Paths::SERVER_REPO, 'snapshots', ''], ['example.test', 'archive-status', ''], ['example.test', 'archive-points', ''], [Paths::SERVER_REPO, 'archive-list', 'x'], ['example.test', 'usage', ''], [Paths::SERVER_REPO, 'usage', 'x']] as [$subscription, $kind, $key]) {
             try {
                 $store->cachePath($subscription, $kind, $key);
                 self::fail(sprintf('%s of %s with key "%s" was accepted', $kind, $subscription, $key));
