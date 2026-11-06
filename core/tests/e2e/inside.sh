@@ -294,4 +294,19 @@ grep -q '"unit": "panel-config"' /tmp/report.json || fail "report lacks the pane
 for c in backup restore forget check; do
   grep -q "\"event\":\"end\",\"command\":\"$c\"" /var/lib/relical/relical.log || fail "no end line for $c in relical.log"
 done
+
+# The doveadm forms of the archive pipeline (plan task I2) on Dovecot 2.3,
+# in a mailbox of their own with a storage quota of 10 MiB.
+cat > /etc/dovecot/conf.d/98-relical-forms-quota.conf <<'EOC'
+mail_plugins = $mail_plugins quota
+plugin {
+  quota = maildir:User quota
+  quota_rule = *:storage=10M
+}
+EOC
+doveadm reload
+echo 'forms@example.test:{PLAIN}e2e:2000:2000::/var/qmail/mailnames/example.test/forms::' >> /etc/dovecot/e2e-users
+mkdir -p /var/qmail/mailnames/example.test/forms/Maildir/{cur,new,tmp}
+chown -R popuser:popuser /var/qmail/mailnames/example.test/forms
+FORMS_QUOTA_KIB=10240 bash /work/dovecot-forms.sh forms@example.test || fail "the doveadm forms do not hold on Dovecot 2.3"
 echo "E2E PASS"
