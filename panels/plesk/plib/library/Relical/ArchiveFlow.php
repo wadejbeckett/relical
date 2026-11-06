@@ -95,6 +95,31 @@ final class ArchiveFlow
     }
 
     /**
+     * Whether the client's settings are closed: the administrator froze
+     * the subscription, or the core lists an archive of it frozen (by the
+     * administrator, the control interface or the panel's suspension).
+     * Frozen means frozen (plan 5.9 item 8), for customers and
+     * administrators alike; subscription-settings.php refuses the writes
+     * as root as well.
+     *
+     * @param array{admin: array{frozen: bool}} $doc     the subscription's settings
+     * @param list<array{state: string}>        $domains from domains()
+     */
+    public static function settingsFrozen(array $doc, array $domains): bool
+    {
+        if (($doc['admin']['frozen'] ?? null) === true) {
+            return true;
+        }
+        foreach ($domains as $domain) {
+            if (($domain['state'] ?? null) === 'frozen') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * The domains a restore can be started for: archived and active (a
      * frozen archive offers no restore, design 6.1).
      *

@@ -69,6 +69,38 @@ final class RestoreFlowTest extends TestCase
         'ArchiveController.php' => [ArchiveFlow::class, 'PleskDomains::archiveAccess'],
     ];
 
+    /**
+     * The whole body of each customer controller's gate(): it asks its
+     * flow for this viewer and action, throws "Permission denied" where
+     * the flow denies, and goes on (true) only where the flow says so.
+     */
+    private const GATES = [
+        'RestoreController.php' => <<<'PHP'
+                    $decision = RestoreFlow::gate($this->access, $action);
+                    if ($decision === RestoreFlow::DENY) {
+                        throw new pm_Exception('Permission denied');
+                    }
+                    if ($decision === RestoreFlow::NOT_COVERED) {
+                        $this->view->pageTitle = 'Backups';
+                        $this->_helper->viewRenderer->setRender('not-covered');
+                        return false;
+                    }
+                    if ($decision === RestoreFlow::NO_HOSTING) {
+                        $this->_helper->viewRenderer->setRender('no-hosting');
+                        return false;
+                    }
+
+                    return true;
+            PHP,
+        'ArchiveController.php' => <<<'PHP'
+                    if (ArchiveFlow::gate($this->access, $action) !== ArchiveFlow::PROCEED) {
+                        throw new pm_Exception('Permission denied');
+                    }
+
+                    return true;
+            PHP,
+    ];
+
     /** @return iterable<string, array{string}> */
     public static function controllers(): iterable
     {
@@ -114,6 +146,8 @@ final class RestoreFlowTest extends TestCase
         self::assertSame(array_keys($flow::ACTIONS), $actions, $name);
         self::assertStringContainsString($access, $init[1]);
         self::assertSame(1, substr_count($source, 'private function gate(string $action): bool'), $name . ' has one gate');
+        self::assertSame(1, preg_match('/    private function gate\(string \$action\): bool\n    \{\n(.*?)\n    \}\n/s', $source, $gate), $name . ': gate() is found');
+        self::assertSame(self::GATES[$name], $gate[1], $name . ': gate() asks its flow and stops every viewer the flow does not let through');
     }
 
     public function testEveryControllerIsKnown(): void

@@ -108,17 +108,12 @@ try {
         $store->write(RestoreRecord::failed($record, RestoreRecord::BUSY, time()));
         ScriptIO::fail(RestoreRecord::BUSY);
     }
-    if (!$admin && in_array($record['unit'], ['files', 'db'], true)
-        && RestoreRecord::recentCustomerRestores($store->records(), $record['subscription'], time()) >= RestoreRecord::MAX_RESTORES_PER_DAY) {
+    // The day's counters (customers only), decided under the restore lock.
+    $refusal = RestoreRecord::runRefusal($store->records(), $record, $admin, time());
+    if ($refusal !== null) {
         RestoreStore::unlock($lock);
-        $store->write(RestoreRecord::failed($record, RestoreRecord::TOO_MANY_RESTORES, time()));
-        ScriptIO::fail(RestoreRecord::TOO_MANY_RESTORES);
-    }
-    if (!$admin && $record['unit'] === RestoreRecord::ARCHIVE_UNIT
-        && RestoreRecord::recentArchiveRestores($store->records(), $record['subscription'], time()) >= RestoreRecord::MAX_ARCHIVE_RESTORES_PER_DAY) {
-        RestoreStore::unlock($lock);
-        $store->write(RestoreRecord::failed($record, RestoreRecord::TOO_MANY_ARCHIVE_RESTORES, time()));
-        ScriptIO::fail(RestoreRecord::TOO_MANY_ARCHIVE_RESTORES);
+        $store->write(RestoreRecord::failed($record, $refusal, time()));
+        ScriptIO::fail($refusal);
     }
     // At most RestoreStore::SLOTS customer restores run on the server at once.
     $slot = $store->slot();

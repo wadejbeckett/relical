@@ -4,7 +4,9 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 echo $this->render('restore/_style.phtml');
 $p = $this->page;
 ?>
-<?php if ($p === null): ?>
+<?php if ($this->frozen): ?>
+<p><?php echo $e(\Noiz\Relical\CustomerArchiveView::NOT_AVAILABLE); ?></p>
+<?php elseif ($p === null): ?>
 <p class="relical-error"><?php echo $e($this->error); ?></p>
 <?php else: ?>
 <table class="relical-table">

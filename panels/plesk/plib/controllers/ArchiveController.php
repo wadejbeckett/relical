@@ -89,7 +89,10 @@ class ArchiveController extends pm_Controller_Action
 
     /**
      * GET: the settings the client may change. POST: saves them through
-     * subscription-settings.php (set-client, set-client-domain).
+     * subscription-settings.php (set-client, set-client-domain). While an
+     * archive of the subscription is frozen (plan 5.9 item 8), for
+     * customers and administrators alike: one sentence, no form, nothing
+     * saved; the root script refuses the writes too.
      */
     public function settingsAction()
     {
@@ -99,9 +102,19 @@ class ArchiveController extends pm_Controller_Action
         $this->view->pageTitle = 'Email archive settings of ' . $this->access->subscription();
         $this->view->form = null;
         $this->view->page = null;
+        $this->view->frozen = false;
         $this->view->removalUrl = '';
+        $domains = $this->archivedDomains();
+        if ($domains['error'] !== '') {
+            $this->view->error = $domains['error'];
+            return;
+        }
         $page = $this->settingsPage();
         if ($page === null) {
+            return;
+        }
+        if (ArchiveFlow::settingsFrozen($page['doc'], $domains['domains'])) {
+            $this->view->frozen = true;
             return;
         }
         $form = $this->settingsForm($page);
@@ -219,7 +232,7 @@ class ArchiveController extends pm_Controller_Action
             $this->redirectTo($this->url('restore'));
             return;
         } catch (RuntimeException $e) {
-            $this->view->error = $e->getMessage();
+            $this->view->error = $this->safeError($e->getMessage());
             return;
         }
         if ($mailboxes === []) {
@@ -303,7 +316,7 @@ class ArchiveController extends pm_Controller_Action
 
             return ['domains' => ArchiveFlow::domains($data, (string) $this->access->subscriptionId(), $this->subscription()), 'error' => ''];
         } catch (RuntimeException $e) {
-            return ['domains' => [], 'error' => $e->getMessage()];
+            return ['domains' => [], 'error' => $this->safeError($e->getMessage())];
         }
     }
 
@@ -324,7 +337,7 @@ class ArchiveController extends pm_Controller_Action
             try {
                 $out[$domain['name']] = ['data' => $this->status($domain['name']), 'error' => ''];
             } catch (RuntimeException $e) {
-                $out[$domain['name']] = ['data' => null, 'error' => $e->getMessage()];
+                $out[$domain['name']] = ['data' => null, 'error' => $this->safeError($e->getMessage())];
             }
         }
 
@@ -422,7 +435,7 @@ class ArchiveController extends pm_Controller_Action
         try {
             $doc = $this->settingsDoc();
         } catch (RuntimeException $e) {
-            $this->view->error = $e->getMessage();
+            $this->view->error = $this->safeError($e->getMessage());
             return null;
         }
         $settings = Settings::fromPlesk();
@@ -470,7 +483,7 @@ class ArchiveController extends pm_Controller_Action
 
             return ['record' => $data['exists'] ? DomainSettings::decode((string) json_encode($data['record'], JSON_UNESCAPED_SLASHES), $guid) : DomainSettings::blank($guid), 'error' => ''];
         } catch (RuntimeException | InvalidArgumentException $e) {
-            return ['record' => null, 'error' => $e->getMessage()];
+            return ['record' => null, 'error' => $this->safeError($e->getMessage())];
         }
     }
 
@@ -618,7 +631,7 @@ class ArchiveController extends pm_Controller_Action
         }
         if (str_starts_with($message, 'refused: ')) {
             $why = substr($message, strlen('refused: '));
-            if (preg_match('/^(?:these settings were changed since the page was opened|whether mail|the age|how often|the number of backup|mail can be|you can keep|removing mail|switching archiving off|the archiving switches)/', $why) === 1) {
+            if (preg_match('/^(?:the email archive is not available|these settings were changed since the page was opened|whether mail|the age|how often|the number of backup|mail can be|you can keep|removing mail|switching archiving off|the archiving switches)/', $why) === 1) {
                 return ucfirst($why) . '.';
             }
         }

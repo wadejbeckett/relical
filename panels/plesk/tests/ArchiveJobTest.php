@@ -228,7 +228,9 @@ final class ArchiveJobTest extends TestCase
     {
         $record = ArchiveJob::running(ArchiveJob::parseArgs([self::ID, 'cleanup-dry-run', 'example.test', 'admin', '--domain', 'example.test', '--before', '1730851200']), self::NOW);
 
-        self::assertSame(['id', 'kind', 'subscription', 'domain', 'archive', 'args', 'state', 'started', 'finished', 'result', 'error', 'by', 'pid'], array_keys($record));
+        self::assertSame(['id', 'kind', 'subscription', 'domain', 'archive', 'args', 'state', 'started', 'finished', 'result', 'error', 'by', 'by_admin', 'pid'], array_keys($record));
+        self::assertFalse($record['by_admin'], 'a job counts as a customer\'s unless archive-job.php found an administrator');
+        self::assertTrue(ArchiveJob::running(['admin' => true] + ArchiveJob::parseArgs([self::ID, 'cleanup-dry-run', 'example.test', 'admin', '--domain', 'example.test', '--before', '1730851200']), self::NOW)['by_admin']);
         self::assertSame('cleanup-dry-run', $record['kind']);
         self::assertSame('example.test', $record['domain']);
         self::assertNull($record['archive']);
@@ -349,7 +351,7 @@ final class ArchiveJobTest extends TestCase
             self::assertSame(['failed', ArchiveJob::BUSY], [$record['state'], $record['error']]);
             self::assertSame([], $calls);
             self::assertSame('failed', $jobs->read(self::ID)['state']);
-            self::assertSame(ArchiveJob::BUSY, ArchiveJob::check($jobs, ArchiveJob::parseArgs(['j20261106T091200Z-000001', 'archive', 'example.test', 'admin', '--domain', 'example.test'])));
+            self::assertSame(ArchiveJob::BUSY, ArchiveJob::check($jobs, ArchiveJob::parseArgs(['j20261106T091200Z-000001', 'archive', 'example.test', 'admin', '--domain', 'example.test']), self::NOW));
 
             $other = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs(['j20261106T091200Z-000002', 'archive', 'other.example.test', 'admin', '--domain', 'other.example.test']), self::core(['archive' => ['code' => 0, 'stdout' => '[]']], $calls), self::clock());
             self::assertSame('done', $other['state'], 'another subscription is not held up');
@@ -366,7 +368,7 @@ final class ArchiveJobTest extends TestCase
         ArchiveJob::execute($jobs, $cache, $job, self::core(['archive' => ['code' => 0, 'stdout' => '[]']], $calls), self::clock());
         $before = $jobs->read(self::ID);
 
-        self::assertSame('a job with this id exists already', ArchiveJob::check($jobs, $job));
+        self::assertSame('a job with this id exists already', ArchiveJob::check($jobs, $job, self::NOW));
         try {
             ArchiveJob::execute($jobs, $cache, $job, self::core([], $calls), self::clock());
             self::fail('ran twice');
@@ -380,8 +382,85 @@ final class ArchiveJobTest extends TestCase
     {
         [$jobs] = $this->stores();
         $jobs->ensure();
-        self::assertNull(ArchiveJob::check($jobs, ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test'])));
+        self::assertNull(ArchiveJob::check($jobs, ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']), self::NOW));
         self::assertFalse($jobs->exists(self::ID), 'a check writes no record');
+    }
+
+    /** A removal dry run's record, started $ago seconds before NOW. */
+    private static function dryRun(int $n, int $ago, array $extra = []): array
+    {
+        $job = ArchiveJob::parseArgs([sprintf('j20261106T091200Z-%06d', $n), 'removal-dry-run', 'example.test', 'cust1', '--domain', 'example.test']);
+
+        return array_replace(ArchiveJob::running($job, self::NOW - $ago), ['state' => 'done', 'finished' => gmdate(DATE_ATOM, self::NOW - $ago + 60)], $extra);
+    }
+
+    /**
+     * Plan 5.9: customers start at most six removal dry runs per
+     * subscription per hour. Refusals before the job ran do not count;
+     * administrators are exempt.
+     */
+    public function testCustomersStartSixRemovalDryRunsAnHour(): void
+    {
+        $records = [];
+        for ($n = 1; $n <= 5; $n++) {
+            $records[] = self::dryRun($n, 600 * $n);           // 10 to 50 minutes ago
+        }
+        $records[] = self::dryRun(6, 3600);                      // an hour ago: out
+        $records[] = self::dryRun(7, 60, ['by_admin' => true]);  // an administrator's: out
+        $records[] = self::dryRun(8, 60, ['state' => 'failed', 'error' => ArchiveJob::BUSY]);
+        $records[] = self::dryRun(9, 60, ['state' => 'failed', 'error' => ArchiveJob::TOO_MANY_DRY_RUNS]);
+        $records[] = self::dryRun(10, 60, ['subscription' => 'other.example.test']);
+        $records[] = self::dryRun(11, 60, ['kind' => 'archive']);
+        $records[] = self::dryRun(12, -60);                      // in the future: out
+        $records[] = self::dryRun(13, 60, ['started' => 'not a date']);
+        self::assertSame(5, ArchiveJob::recentCustomerDryRuns($records, 'example.test', self::NOW));
+
+        $next = ArchiveJob::parseArgs([self::ID, 'removal-dry-run', 'example.test', 'cust1', '--domain', 'example.test']);
+        self::assertNull(ArchiveJob::rateRefusal($records, $next, self::NOW), 'the sixth runs');
+        $records[] = self::dryRun(14, 120, ['state' => 'failed', 'error' => 'the archive is locked']); // ran and failed: counts
+        self::assertSame(6, ArchiveJob::recentCustomerDryRuns($records, 'example.test', self::NOW));
+        self::assertSame(ArchiveJob::TOO_MANY_DRY_RUNS, ArchiveJob::rateRefusal($records, $next, self::NOW), 'the seventh is refused');
+        self::assertNull(ArchiveJob::rateRefusal($records, ['admin' => true] + $next, self::NOW), 'administrators are exempt');
+        self::assertNull(ArchiveJob::rateRefusal($records, ArchiveJob::parseArgs([self::ID, 'removal-dry-run', 'other.example.test', 'cust2', '--domain', 'other.example.test']), self::NOW), 'per subscription');
+        self::assertNull(ArchiveJob::rateRefusal($records, ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test']), self::NOW), 'only the removal dry run is counted');
+        self::assertNull(ArchiveJob::rateRefusal($records, $next, self::NOW + 1200), 'twenty minutes later two have left the hour');
+    }
+
+    public function testTheSeventhDryRunIsRefusedAsRootAndByTheCheck(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        $jobs->ensure();
+        for ($n = 1; $n <= 6; $n++) {
+            $jobs->create(self::dryRun($n, 300 * $n));
+        }
+        $calls = [];
+        $job = ArchiveJob::parseArgs([self::ID, 'removal-dry-run', 'example.test', 'cust1', '--domain', 'example.test']);
+
+        self::assertSame(ArchiveJob::TOO_MANY_DRY_RUNS, ArchiveJob::check($jobs, $job, self::NOW), 'the screens are told before the job is detached');
+        $record = ArchiveJob::execute($jobs, $cache, $job, self::core([], $calls), self::clock());
+        self::assertSame(['failed', ArchiveJob::TOO_MANY_DRY_RUNS], [$record['state'], $record['error']]);
+        self::assertSame([], $calls, 'the core ran nothing');
+        self::assertSame($record, $jobs->read(self::ID));
+        self::assertFalse($jobs->isRunning('example.test'), 'the lock is let go');
+        self::assertSame(ArchiveJob::TOO_MANY_DRY_RUNS, ArchiveJob::startError(['code' => 1, 'data' => ['error' => ArchiveJob::TOO_MANY_DRY_RUNS], 'stdout' => '', 'stderr' => '', 'timed_out' => false], false), 'a customer reads why');
+        self::assertSame(ArchiveJob::TOO_MANY_DRY_RUNS, ArchiveJob::view(['found' => true, 'record' => $record, 'waiting' => false], 'example.test', self::ID, self::NOW, '', false)['error']);
+
+        $admin = ['admin' => true] + ArchiveJob::parseArgs(['j20261106T091200Z-000100', 'removal-dry-run', 'example.test', 'admin', '--domain', 'example.test']);
+        self::assertNull(ArchiveJob::check($jobs, $admin, self::NOW));
+        $done = ArchiveJob::execute($jobs, $cache, $admin, self::core(['archive' => ['code' => 0, 'stdout' => '[]']], $calls), self::clock());
+        self::assertSame('done', $done['state'], 'an administrator is exempt');
+        self::assertTrue($done['by_admin']);
+    }
+
+    public function testTheScriptAsksWhetherTheStarterIsAnAdministratorAsRoot(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/archive-job.php');
+        $root = strpos($source, "ScriptIO::requireRoot('archive-job.php')");
+        $admin = strpos($source, "\$job['admin'] = \$job['mode'] !== 'result' && SettingsPanel::fromPlesk()->isAdmin(\$job['by']);");
+        $check = strpos($source, '$refusal = ArchiveJob::check($jobs, $job, time());');
+        $execute = strpos($source, 'ArchiveJob::execute(');
+        self::assertTrue(is_int($root) && is_int($admin) && is_int($check) && is_int($execute));
+        self::assertTrue($root < $admin && $admin < $check && $check < $execute, 'the administrator is asked of Plesk as root, before the check and the run');
     }
 
     public function testAnArchiveRecordedUnderAnotherSubscriptionIsRefused(): void

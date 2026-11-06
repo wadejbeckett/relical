@@ -102,6 +102,54 @@ final class ArchiveControllerTest extends TestCase
         self::assertStringContainsString("\$view['kind'] !== 'removal-dry-run'", self::method('private function removalStatus(string $job): void'), 'no other job of the subscription is shown');
     }
 
+    /**
+     * Frozen means frozen (plan 5.9 item 8): GET and POST of the settings
+     * page read the archived domains and the settings first, and while an
+     * archive of the subscription is frozen build no form, save nothing and
+     * show one sentence. subscription-settings.php refuses the writes as
+     * root too (SettingsFreezeTest).
+     */
+    public function testAFrozenSubscriptionGetsNoSettingsForm(): void
+    {
+        $action = self::method('public function settingsAction()');
+        $domains = strpos($action, '$domains = $this->archivedDomains();');
+        $unread = strpos($action, "if (\$domains['error'] !== '') {\n            \$this->view->error = \$domains['error'];\n            return;\n        }");
+        $page = strpos($action, '$page = $this->settingsPage();');
+        $frozen = strpos($action, "if (ArchiveFlow::settingsFrozen(\$page['doc'], \$domains['domains'])) {\n            \$this->view->frozen = true;\n            return;\n        }");
+        $form = strpos($action, '$form = $this->settingsForm($page);');
+        foreach (['domains' => $domains, 'unread' => $unread, 'page' => $page, 'frozen' => $frozen, 'form' => $form] as $what => $at) {
+            self::assertIsInt($at, $what);
+        }
+        self::assertTrue($domains < $unread && $unread < $page && $page < $frozen && $frozen < $form, 'no form, and nothing saved, while frozen');
+        self::assertSame(1, substr_count($action, 'isPost()'), 'the POST is handled after the frozen check only');
+        self::assertTrue(strpos($action, 'isPost()') > $frozen);
+
+        $html = self::render('archive/settings.phtml', ['page' => null, 'frozen' => true, 'error' => '', 'form' => null, 'removalUrl' => '', 'indexUrl' => '/i']);
+        self::assertStringContainsString('<p>' . CustomerArchiveView::NOT_AVAILABLE . '</p>', $html);
+        self::assertStringNotContainsString('class="relical-error"', $html);
+        self::assertStringNotContainsString('<form', $html);
+    }
+
+    public function testACustomerReadsTheFrozenRefusalOfTheRootScript(): void
+    {
+        $settingsError = self::method('private function settingsError(string $message): string');
+        self::assertSame(1, preg_match("/preg_match\('(\/\^\(\?:.*?\)\/)', \\\$why\)/", $settingsError, $m), 'the plain refusals are listed');
+        self::assertSame(1, preg_match($m[1], \Noiz\Relical\SettingsStore::FROZEN), 'the frozen refusal is one of them');
+    }
+
+    public function testErrorsOfTheDecodersAreMadeSafeForCustomers(): void
+    {
+        $source = self::source();
+        // Every RuntimeException's message reaches the view through safeError().
+        preg_match_all('/catch \((?:\w+ \| )*RuntimeException(?: \| \w+)* \$e\) \{(.*?)\n        \}/s', $source, $m);
+        self::assertNotEmpty($m[1]);
+        foreach ($m[1] as $block) {
+            $raw = preg_replace('/\$this->safeError\(\$e->getMessage\(\)\)/', '', $block);
+            self::assertStringNotContainsString('$e->getMessage()', (string) $raw, 'a raw message in: ' . trim($block));
+        }
+        self::assertStringContainsString("return ['domains' => [], 'error' => \$this->safeError(\$e->getMessage())];", self::method('private function archivedDomains(): array'));
+    }
+
     public function testTheStatusPageShowsOnlyRestoresFromTheArchive(): void
     {
         self::assertStringContainsString("(\$result['data']['record']['unit'] ?? null) === RestoreRecord::ARCHIVE_UNIT", self::method('public function statusAction()'));

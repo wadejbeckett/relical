@@ -140,6 +140,27 @@ final class ArchiveFlowTest extends TestCase
         self::assertSame([], ArchiveFlow::domains(self::answer([]), '17', 'example.test'));
     }
 
+    /**
+     * Frozen means frozen (plan 5.9 item 8): the settings page offers no
+     * change while the administrator froze the subscription or the core
+     * lists any of its archives frozen (by the administrator, the control
+     * interface or the panel's suspension).
+     */
+    public function testTheSettingsAreClosedWhileAnArchiveOfTheSubscriptionIsFrozen(): void
+    {
+        $doc = static fn (bool $frozen): array => ['admin' => ['frozen' => $frozen]];
+        $active = ['name' => 'example.test', 'state' => 'active'];
+        $frozen = ['name' => 'shop.example.test', 'state' => 'frozen'];
+        $blocked = ['name' => 'twin.example.test', 'state' => 'blocked'];
+
+        self::assertFalse(ArchiveFlow::settingsFrozen($doc(false), []));
+        self::assertFalse(ArchiveFlow::settingsFrozen($doc(false), [$active, $blocked]));
+        self::assertTrue(ArchiveFlow::settingsFrozen($doc(false), [$active, $frozen]), 'a frozen domain of the subscription');
+        self::assertTrue(ArchiveFlow::settingsFrozen($doc(false), [$frozen]));
+        self::assertTrue(ArchiveFlow::settingsFrozen($doc(true), [$active]), 'the administrator\'s freeze, before the core lists it');
+        self::assertTrue(ArchiveFlow::settingsFrozen($doc(true), []), 'the administrator\'s freeze of a subscription not archived yet');
+    }
+
     public function testOnlyAnActiveArchiveCanBeRestored(): void
     {
         self::assertSame(['example.test'], ArchiveFlow::restorable([

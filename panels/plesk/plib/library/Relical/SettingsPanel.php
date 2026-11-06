@@ -19,6 +19,8 @@ use Throwable;
 final class SettingsPanel
 {
     private const ID = '/^[1-9][0-9]{0,9}$/D';
+    /** A domain GUID as AdminSubscriptionPanel reads it (lower case). */
+    private const GUID = '/^[0-9a-f][0-9a-f-]{7,63}$/D';
 
     /** @var callable(string): ?array<string, mixed> */
     private $subscription;
@@ -28,19 +30,23 @@ final class SettingsPanel
     private $isAdmin;
     /** @var callable(string, string): bool */
     private $mayManage;
+    /** @var callable(string): ?array<string, mixed> */
+    private $standing;
 
     /**
      * @param callable(string): ?array<string, mixed> $subscription id => {id, name, account_id}, null when there is none
      * @param callable(string): ?array<string, mixed> $domain       GUID => {id, guid, name, subscription_id, account_id}, null when there is none
      * @param callable(string): bool                  $isAdmin      whether the login is the administrator
      * @param callable(string, string): bool          $mayManage    whether the login may change the client settings of the subscription
+     * @param callable(string): ?array<string, mixed> $standing     subscription id => {suspended, domains: list<{guid, main, suspended}>}, null when there is none
      */
-    public function __construct(callable $subscription, callable $domain, callable $isAdmin, callable $mayManage)
+    public function __construct(callable $subscription, callable $domain, callable $isAdmin, callable $mayManage, callable $standing)
     {
         $this->subscription = $subscription;
         $this->domain = $domain;
         $this->isAdmin = $isAdmin;
         $this->mayManage = $mayManage;
+        $this->standing = $standing;
     }
 
     /** @return ?array{id: string, name: string, account_id: string} the live subscription */
@@ -80,6 +86,33 @@ final class SettingsPanel
         }
 
         return $out['guid'] === $guid && CoreRules::validDomain($out['name']) ? $out : null;
+    }
+
+    /**
+     * Whether Plesk has the subscription's webspace suspended, and each of
+     * its domains with its GUID and its own suspension (amendment A3: a
+     * suspension of the main domain, or of an archived domain, freezes the
+     * subscription's archives too).
+     *
+     * @return ?array{suspended: bool, domains: list<array{guid: string, main: bool, suspended: bool}>}
+     *         null when Plesk did not answer as it should
+     */
+    public function standing(string $id): ?array
+    {
+        $found = self::ask(fn () => ($this->standing)($id));
+        if (!is_array($found) || !is_bool($found['suspended'] ?? null) || !is_array($found['domains'] ?? null) || !array_is_list($found['domains'])) {
+            return null;
+        }
+        $domains = [];
+        foreach ($found['domains'] as $domain) {
+            if (!is_array($domain) || !is_string($domain['guid'] ?? null) || preg_match(self::GUID, $domain['guid']) !== 1
+                || !is_bool($domain['main'] ?? null) || !is_bool($domain['suspended'] ?? null)) {
+                return null;
+            }
+            $domains[] = ['guid' => $domain['guid'], 'main' => $domain['main'], 'suspended' => $domain['suspended']];
+        }
+
+        return ['suspended' => $found['suspended'], 'domains' => $domains];
     }
 
     public function isAdmin(string $login): bool
@@ -134,6 +167,19 @@ final class SettingsPanel
 
                 return (bool) $client->hasAccessToDomain((int) $subscriptionId)
                     && PleskDomains::hasPermission($client, (int) $subscriptionId, SubscriptionSettings::PERMISSION);
+            },
+            static function (string $id): ?array {
+                // Without the plan items: pm_Domain::getPlanItems() logs
+                // other extensions' errors from the command line (delta P1).
+                $facts = AdminSubscriptionPanel::fromPlesk(false)->read($id);
+                if ($facts === null) {
+                    return null;
+                }
+
+                return [
+                    'suspended' => $facts['webspace_suspended'],
+                    'domains' => array_map(static fn (array $d): array => ['guid' => $d['guid'], 'main' => $d['main'], 'suspended' => $d['suspended']], $facts['domains']),
+                ];
             }
         );
     }

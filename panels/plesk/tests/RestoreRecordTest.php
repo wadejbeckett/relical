@@ -523,6 +523,34 @@ final class RestoreRecordTest extends TestCase
         self::assertSame(RestoreRecord::TOO_MANY_RESTORES, RestoreRecord::startRefusal(['restored_folders' => 0, 'recent_archive_restores' => 0] + $state, 'files', false), 'the archive counter does not free a files restore');
     }
 
+    /**
+     * What restore-run.php decides, as root and under the subscription's
+     * restore lock, before a restore runs: each counter stops its own kind
+     * for customers only.
+     */
+    public function testTheCountersStopTheNextRestoreAsRootForCustomersOnly(): void
+    {
+        $now = strtotime('2026-11-06T12:00:00Z');
+        $three = static fn (string $unit): array => [
+            self::record($unit, '2026-11-06T11:00:00Z'),
+            self::record($unit, '2026-11-06T10:00:00Z'),
+            self::record($unit, '2026-11-06T09:00:00Z'),
+        ];
+        $archive = RestoreRecord::running(self::ARCHIVE_ID, self::archiveArgs(), $now, false);
+        $files = self::record('files', '2026-11-06T12:00:00Z');
+
+        self::assertSame(RestoreRecord::TOO_MANY_ARCHIVE_RESTORES, RestoreRecord::runRefusal($three('archive'), $archive, false, $now));
+        self::assertNull(RestoreRecord::runRefusal($three('archive'), $archive, true, $now), 'administrators are exempt');
+        self::assertNull(RestoreRecord::runRefusal(array_slice($three('archive'), 0, 2), $archive, false, $now), 'the third restore of the day runs');
+        self::assertNull(RestoreRecord::runRefusal($three('files'), $archive, false, $now), 'files restores do not stop an archive restore');
+
+        self::assertSame(RestoreRecord::TOO_MANY_RESTORES, RestoreRecord::runRefusal($three('files'), $files, false, $now));
+        self::assertSame(RestoreRecord::TOO_MANY_RESTORES, RestoreRecord::runRefusal($three('db'), ['unit' => 'db'] + $files, false, $now));
+        self::assertNull(RestoreRecord::runRefusal($three('files'), $files, true, $now), 'administrators are exempt');
+        self::assertNull(RestoreRecord::runRefusal($three('archive'), $files, false, $now), 'archive restores do not stop a files restore');
+        self::assertNull(RestoreRecord::runRefusal($three('files'), ['unit' => 'mail'] + $files, false, $now), 'mail has no counter');
+    }
+
     public function testRestoreRunEnforcesTheArchiveCounterAndChecksTheDomainsAsRoot(): void
     {
         $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/restore-run.php');
@@ -531,8 +559,23 @@ final class RestoreRecordTest extends TestCase
         self::assertIsInt($rootCheck);
         self::assertIsInt($checkOk);
         self::assertTrue($rootCheck < $checkOk, 'the root check answers --check too');
-        self::assertStringContainsString('RestoreRecord::recentArchiveRestores($store->records(), $record[\'subscription\'], time()) >= RestoreRecord::MAX_ARCHIVE_RESTORES_PER_DAY', $source);
-        self::assertStringContainsString("in_array(\$record['unit'], ['files', 'db'], true)", $source, 'the files and databases counter counts only those');
+        // The counters are decided by runRefusal() (tested above), under the
+        // restore lock and before the slot, and the refusal is what is written.
+        $guard = "    \$refusal = RestoreRecord::runRefusal(\$store->records(), \$record, \$admin, time());\n"
+            . "    if (\$refusal !== null) {\n"
+            . "        RestoreStore::unlock(\$lock);\n"
+            . "        \$store->write(RestoreRecord::failed(\$record, \$refusal, time()));\n"
+            . "        ScriptIO::fail(\$refusal);\n"
+            . "    }\n";
+        $lock = strpos($source, '$lock = $store->lock($record[\'subscription\']);');
+        $at = strpos($source, $guard);
+        $slot = strpos($source, '$slot = $store->slot();');
+        self::assertIsInt($lock);
+        self::assertIsInt($at, 'restore-run.php refuses what runRefusal() refuses');
+        self::assertIsInt($slot);
+        self::assertTrue($lock < $at && $at < $slot, 'the counters are checked under the lock, before the slot');
+        self::assertSame(1, substr_count($source, 'RestoreRecord::runRefusal('));
+        self::assertSame(1, preg_match('/\$admin = \$run\[1\] === Command::ADMIN_FLAG;/', $source));
         self::assertStringContainsString('Command::parse($coreArgs)->argv()', $source, 'the core runs without the panel\'s --subscription');
 
         $running = (string) file_get_contents(__DIR__ . '/../plib/scripts/restore-running.php');

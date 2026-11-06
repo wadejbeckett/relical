@@ -303,7 +303,13 @@ not count; administrators are exempt and may also ignore the mailbox's
 quota). The permissions "Email archive" (`relical_archive`) and "Email
 archive settings" (`relical_archive_settings`), both on by default on the
 Permissions tab, switch the pages and the settings off; the settings
-permission is checked again as root when they are saved.
+permission is checked again as root when they are saved. While an archive
+of the subscription is frozen (by the administrator, the billing interface
+or a suspension in Plesk), the settings page shows only that the archive
+is not available, and `subscription-settings.php` refuses the client's
+changes as root, whoever makes them. Customers may start six removal dry
+runs per subscription per hour (`archive-job.php` counts them as root;
+administrators are exempt).
 
 ## Building
 

@@ -387,6 +387,36 @@ final class RestoreRecord
     }
 
     /**
+     * What restore-run.php refuses as root, under the subscription's
+     * restore lock, before the restore runs: a customer's files or database
+     * restore past MAX_RESTORES_PER_DAY, and a customer's restore from the
+     * email archive past MAX_ARCHIVE_RESTORES_PER_DAY. An administrator is
+     * exempt from both; mail restores have no counter.
+     *
+     * @param iterable<mixed>      $records every restore record (RestoreStore::records())
+     * @param array<string, mixed> $record  the record of the restore about to run (running())
+     * @return ?string the refusal, null when the restore may run
+     */
+    public static function runRefusal(iterable $records, array $record, bool $admin, int $now): ?string
+    {
+        if ($admin) {
+            return null;
+        }
+        $subscription = (string) ($record['subscription'] ?? '');
+        $unit = $record['unit'] ?? null;
+        if (in_array($unit, ['files', 'db'], true)
+            && self::recentCustomerRestores($records, $subscription, $now) >= self::MAX_RESTORES_PER_DAY) {
+            return self::TOO_MANY_RESTORES;
+        }
+        if ($unit === self::ARCHIVE_UNIT
+            && self::recentArchiveRestores($records, $subscription, $now) >= self::MAX_ARCHIVE_RESTORES_PER_DAY) {
+            return self::TOO_MANY_ARCHIVE_RESTORES;
+        }
+
+        return null;
+    }
+
+    /**
      * How many restores from the email archive customers started for the
      * subscription in the DAILY_WINDOW seconds before $now: their own
      * counter, apart from files and databases. Restores started by an
