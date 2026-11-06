@@ -34,8 +34,12 @@ final class EffectiveSettings
     /** What clientMay() can be asked about. */
     public const CLIENT_CHOICES = ['mode', 'age', 'interval', 'copies', 'domain_off'];
 
-    /** The orders the inventory lists the sources in (contract 4.2). */
-    private const ENABLED_ORDER = ['plan', 'admin', 'api'];
+    /**
+     * The orders the inventory and the control interface list the sources
+     * in (contract 4.2 and 4.6): `enabled_by` in the order of the rows of
+     * the 4.6 table that switch archiving on (2, 5, 6).
+     */
+    private const ENABLED_ORDER = ['admin', 'api', 'plan'];
     private const OFF_ORDER = ['admin', 'api', 'client'];
     private const FROZEN_ORDER = ['panel', 'admin', 'api'];
 

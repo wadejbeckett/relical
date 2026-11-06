@@ -244,8 +244,8 @@ final class EffectiveSettingsTest extends TestCase
         yield 'row 2: admin on' => [[], self::record(['archive' => 'on']), self::facts(), [], 2, true, ['admin'], []];
         yield 'row 2: admin on wins over the api ended' => [[], self::record(['archive' => 'on'], [], ['archive' => 'ended']), $mainPlan, [], 2, true, ['admin'], []];
         yield 'row 2: admin on wins over the client off' => [[], self::record(['archive' => 'on'], ['off' => true]), self::facts(), $offAll, 2, true, ['admin'], []];
-        yield 'row 2: admin on with the plan' => [[], self::record(['archive' => 'on']), $mainPlan, [], 2, true, ['plan', 'admin'], []];
-        yield 'row 2: admin on with the api and the plan' => [[], self::record(['archive' => 'on'], [], ['archive' => 'on']), $mainPlan, [], 2, true, ['plan', 'admin', 'api'], []];
+        yield 'row 2: admin on with the plan' => [[], self::record(['archive' => 'on']), $mainPlan, [], 2, true, ['admin', 'plan'], []];
+        yield 'row 2: admin on with the api and the plan' => [[], self::record(['archive' => 'on'], [], ['archive' => 'on']), $mainPlan, [], 2, true, ['admin', 'api', 'plan'], []];
         yield 'row 3: client off where allowed' => [[], self::record([], ['off' => true]), $mainPlan, $offAll, 3, false, [], ['client']];
         yield 'row 3: client off wins over the api on' => [[], self::record([], ['off' => true], ['archive' => 'on']), $mainPlan, $offAll, 3, false, [], ['client']];
         yield 'row 3: client off and api ended' => [[], self::record([], ['off' => true], ['archive' => 'ended']), $mainPlan, $offAll, 3, false, [], ['api', 'client']];
@@ -254,7 +254,7 @@ final class EffectiveSettingsTest extends TestCase
         yield 'row 4: api ended' => [[], self::record([], [], ['archive' => 'ended']), self::facts(), [], 4, false, [], ['api']];
         yield 'row 4: api ended wins over the plan' => [[], self::record([], [], ['archive' => 'ended']), $mainPlan, [], 4, false, [], ['api']];
         yield 'row 5: api on' => [[], self::record([], [], ['archive' => 'on']), self::facts(), [], 5, true, ['api'], []];
-        yield 'row 5: api on with the plan' => [[], self::record([], [], ['archive' => 'on']), $mainPlan, [], 5, true, ['plan', 'api'], []];
+        yield 'row 5: api on with the plan' => [[], self::record([], [], ['archive' => 'on']), $mainPlan, [], 5, true, ['api', 'plan'], []];
         yield 'row 5: api on, plan item on a domain that is not the main one' => [[], self::record([], [], ['archive' => 'on']), self::facts(false, true), [], 5, true, ['api'], []];
         yield 'row 6: main domain with the plan item, no record' => [[], null, $mainPlan, [], 6, true, ['plan'], []];
         yield 'row 6: main domain with the plan item, automatic record' => [[], self::record(), $mainPlan, [], 6, true, ['plan'], []];
@@ -284,6 +284,60 @@ final class EffectiveSettingsTest extends TestCase
         self::assertSame([], $got['frozen_by']);
         self::assertSame($record !== null, $got['record_applies']);
         self::assertFalse($got['other_account']);
+    }
+
+    /**
+     * Every control-interface fixture that answers an archive, with the
+     * `sources` it reports.
+     *
+     * @return iterable<string, array{array<string, mixed>, string}>
+     */
+    public static function apiArchiveFixtures(): iterable
+    {
+        $files = glob(__DIR__ . '/fixtures/contract/api/*.json');
+        self::assertNotFalse($files);
+        $found = 0;
+        foreach ($files as $file) {
+            $fixture = json_decode((string) file_get_contents($file), true, 512, JSON_THROW_ON_ERROR);
+            if (!isset($fixture['response']['archive']['sources'])) {
+                continue;
+            }
+            ++$found;
+            yield basename($file) => [$fixture['response'], basename($file)];
+        }
+        self::assertGreaterThanOrEqual(8, $found);
+    }
+
+    /**
+     * The answers of the control interface are built from domain(): fed
+     * each fixture's `sources`, it gives the fixture's `on`, `state`,
+     * `enabled_by` and `frozen_by` exactly, order included.
+     *
+     * @param array<string, mixed> $response
+     * @dataProvider apiArchiveFixtures
+     */
+    public function testEachControlFixtureResolvesFromItsSources(array $response, string $name): void
+    {
+        $archive = $response['archive'];
+        $sources = $archive['sources'];
+        $doc = self::doc(['frozen' => $sources['admin_frozen']]);
+        $record = self::record(
+            ['archive' => $sources['admin_switch']],
+            ['off' => $sources['client_off']],
+            ['archive' => $sources['api'], 'frozen' => $sources['api_frozen']],
+        );
+        $facts = self::facts(
+            $sources['plan_item'],
+            $sources['plan_item'],
+            $response['subscription']['panel_status'] !== 'active',
+        );
+
+        $got = self::effective(['client_may' => 'interval,mode,copies,domain_off'])->domain($doc, $record, $facts);
+
+        self::assertSame($archive['on'], $got['on'], $name);
+        self::assertSame($archive['state'], $got['state'], $name);
+        self::assertSame($archive['enabled_by'], $got['enabled_by'], $name);
+        self::assertSame($archive['frozen_by'], $got['frozen_by'], $name);
     }
 
     /** @return iterable<string, array{array<string, mixed>, array<string, mixed>, bool, list<string>}> */
