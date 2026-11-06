@@ -343,13 +343,20 @@ func aidTaken(p Paths, aid string) (bool, error) {
 	return len(kept) > 0, err
 }
 
+// The owner file and index writes of Create, replaced in tests to make
+// them fail.
+var (
+	writeNewOwner = keys.WriteNewOwner
+	createIndex   = index.Create
+)
+
 // rand ids are 64 bits, so a second try is already unheard of.
 const aidTries = 8
 
 // Create makes a new archive for the domain of s (plan 5.1 step 1): a
-// fresh archive id, its key (keys.EnsureArchiveKey), its owner file
-// (written before the repository is made, and with its ledger line
-// `create`), its index with the archive's identity, then the repository:
+// fresh archive id, its key (keys.EnsureArchiveKey), its index with the
+// archive's identity, its owner file (written before the repository is
+// made, and with its ledger line `create`), then the repository:
 // `restic cat config` exit 10 inits it; any other failure (exit 12, a key
 // that does not open what is there) stops and never inits. The
 // repository's config id is stored as meta.repo_id. The whole is
@@ -359,9 +366,11 @@ const aidTries = 8
 // adoption with Locate's errors. On success the new archive's run.lock is
 // held (Created.Lock).
 //
-// A failure after the owner file was written leaves the archive in place
-// (key, owner file, index without repo_id): the next run finds it by its
-// binding, and FinishCreate completes it under its run.lock.
+// A failure before the owner file was written leaves nothing the next
+// run finds, which then creates the archive under a new id. A failure
+// after it leaves the archive in place (key, owner file, index without
+// repo_id): the next run finds it by its binding, and FinishCreate
+// completes it under its run.lock.
 func Create(ctx context.Context, p Paths, s Spec, repoFor RepoFor, now time.Time) (*Created, error) {
 	if err := s.validate(); err != nil {
 		return nil, err
@@ -407,23 +416,27 @@ func Create(ctx context.Context, p Paths, s Spec, repoFor RepoFor, now time.Time
 	} else if !fresh {
 		return nil, fmt.Errorf("archive %s: a key appeared while the archive was being created", aid)
 	}
-	owner := keys.NewOwner(s.ownerSpec(aid), now)
-	if err := keys.WriteNewOwner(p.Keys, owner); err != nil {
-		return nil, err
-	}
-	if err := AppendLedger(p, Entry{Event: EventCreate, AID: aid, Binding: s.Binding, By: s.By, ServerID: s.ServerID,
-		Detail: map[string]string{"domain": s.DomainName, "domain_id": s.DomainID, "subscription_id": s.SubscriptionID, "account": s.Account.Login}}, now); err != nil {
-		return nil, err
-	}
+	// The index comes before the owner file: until the owner file exists
+	// nothing finds the archive (an orphan key or state directory only
+	// keeps its id from being drawn again), and once it exists the index
+	// does too, so FinishCreate can complete it.
 	m := index.Meta{
 		AID: aid, Binding: s.Binding, DomainID: s.DomainID, DomainName: s.DomainName,
 		SubscriptionID: s.SubscriptionID, SubscriptionName: s.SubscriptionName, Account: accountJSON(s.Account),
 		Destination: s.Destination, DestinationOwner: s.DestinationOwner, State: StateActive, StateSince: now.Unix(),
 	}
-	if err := index.Create(p.Index(aid), m); err != nil {
+	if err := createIndex(p.Index(aid), m); err != nil {
 		return nil, err
 	}
 	if err := writeSummary(p, aid); err != nil {
+		return nil, err
+	}
+	owner := keys.NewOwner(s.ownerSpec(aid), now)
+	if err := writeNewOwner(p.Keys, owner); err != nil {
+		return nil, err
+	}
+	if err := appendLedger(p, Entry{Event: EventCreate, AID: aid, Binding: s.Binding, By: s.By, ServerID: s.ServerID,
+		Detail: map[string]string{"domain": s.DomainName, "domain_id": s.DomainID, "subscription_id": s.SubscriptionID, "account": s.Account.Login}}, now); err != nil {
 		return nil, err
 	}
 	// Other processes may find the archive from here on; its run.lock

@@ -229,6 +229,70 @@ func TestFinishCreateCompletesAnInterruptedCreate(t *testing.T) {
 	c.Lock.Release()
 }
 
+// A Create stopped before its owner file (the index or the owner file
+// could not be written: a kill, a full disk) leaves no owner file without
+// an index: Locate finds nothing, and the next Create makes the archive.
+// One stopped after the owner file (its ledger line failed) leaves an
+// index, and FinishCreate completes it.
+func TestAnInterruptedCreateNeverLeavesAnOwnerFileWithoutAnIndex(t *testing.T) {
+	broken := errors.New("injected write failure")
+	for _, c := range []struct {
+		name string
+		fail func()
+	}{
+		{"the index", func() { createIndex = func(string, index.Meta) error { return broken } }},
+		{"the owner file", func() { writeNewOwner = func(string, keys.Owner) error { return broken } }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := testPaths(t)
+			c.fail()
+			f := &fakeRepo{ids: []error{exit(restic.ExitNoRepository)}, id: strings.Repeat("ab", 32)}
+			_, err := Create(context.Background(), p, spec(guidA), f.repoFor, t0)
+			createIndex, writeNewOwner = index.Create, keys.WriteNewOwner
+			if !errors.Is(err, broken) || len(f.calls) != 0 {
+				t.Fatalf("%v %v", err, f.calls)
+			}
+			if _, found, err := Locate(p, guidA); err != nil || found {
+				t.Fatalf("an owner file was left: %v %v", found, err)
+			}
+			if cr := events(t, p, EventCreate); len(cr) != 0 {
+				t.Errorf("ledger %+v", cr)
+			}
+			cr, err := Create(context.Background(), p, spec(guidA), f.repoFor, t0)
+			if err != nil {
+				t.Fatalf("the next create: %v", err)
+			}
+			defer cr.Lock.Release()
+			if m := meta(t, p, cr.Owner.AID); m.RepoID != f.id || m.Binding != guidA {
+				t.Errorf("%+v", m)
+			}
+		})
+	}
+	p := testPaths(t)
+	appendLedger = func(Paths, Entry, time.Time) error { return broken }
+	f := &fakeRepo{ids: []error{exit(restic.ExitNoRepository)}, id: strings.Repeat("ab", 32)}
+	_, err := Create(context.Background(), p, spec(guidA), f.repoFor, t0)
+	appendLedger = AppendLedger
+	if !errors.Is(err, broken) {
+		t.Fatalf("%v", err)
+	}
+	o, found, err := Locate(p, guidA)
+	if err != nil || !found {
+		t.Fatalf("%v %v", found, err)
+	}
+	if m := meta(t, p, o.AID); m.Binding != guidA || m.State != StateActive || m.RepoID != "" {
+		t.Errorf("%+v", m)
+	}
+	l, err := LockRun(p, o.AID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	if id, err := FinishCreate(context.Background(), p, l, f.repoFor); err != nil || id != f.id {
+		t.Errorf("%s %v", id, err)
+	}
+}
+
 func TestDuplicateOwnerFilesCreateNothing(t *testing.T) {
 	p := testPaths(t)
 	place(t, p, placed{aid: aid1, guid: guidA})
