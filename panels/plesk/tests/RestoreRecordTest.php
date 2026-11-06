@@ -303,6 +303,11 @@ final class RestoreRecordTest extends TestCase
         self::assertSame(ucfirst($empty) . '.', RestoreRecord::customerError($empty, 'example.test'));
         $none = 'mailbox alice@example.test in snapshot c73e5cd9 holds no messages; nothing to restore';
         self::assertSame(ucfirst($none) . '.', RestoreRecord::customerError($none, 'example.test'));
+        // When removing the incomplete folder failed too, the folder is
+        // still there and doveadm's own words follow: an administrator's.
+        $stuck = 'the restore of alice@example.test brought back fewer messages than snapshot c73e5cd9 holds: "Träger" 0 of 4; removing the incomplete folder "INBOX.Restored 2026-11-06 c73e5cd9" also failed: doveadm mailbox: signal: killed: ';
+        self::assertStringContainsString('Contact your hosting provider', RestoreRecord::customerError($stuck, 'example.test'));
+        self::assertStringContainsString('Contact your hosting provider', RestoreRecord::customerError($short . '; and more', 'example.test'));
         $ask = 'cannot tell whether Dovecot stores folder names in UTF-8 (doveadm config -h mailbox_list_utf8): doveadm config: exit status 89: doveconf: Fatal: x; nothing was restored';
         self::assertStringContainsString('Contact your hosting provider', RestoreRecord::customerError($ask, 'example.test'));
     }
