@@ -83,6 +83,18 @@ final class PinnedFactsTest extends TestCase
         return $out;
     }
 
+    /** @return array<string, string> the entries `- **ID. Title** ...` of a section, ID => its title and text */
+    private static function wholeEntries(string $section, string $prefix): array
+    {
+        preg_match_all('/^- \*\*(' . $prefix . '[0-9]+)\.(.*?)(?=^- \*\*|^#|\z)/ms', $section, $m, PREG_SET_ORDER);
+        $out = [];
+        foreach ($m as $e) {
+            $out[$e[1]] = $e[2];
+        }
+
+        return $out;
+    }
+
     private static function names(string $text, string $id): bool
     {
         return preg_match('/\b' . preg_quote($id, '/') . '\b/', $text) === 1;
@@ -170,6 +182,139 @@ final class PinnedFactsTest extends TestCase
         foreach ($entries as $id => $text) {
             self::assertStringContainsString('Settled by:', $text, $id);
             self::assertMatchesRegularExpression(self::TASK, substr($text, (int) strpos($text, 'Settled by:')), $id . ' names no task');
+        }
+    }
+
+    /**
+     * The verdict column of the contract's table for a section:
+     * fact id => its last cell.
+     *
+     * @return array<string, string>
+     */
+    private static function verdicts(string $title): array
+    {
+        preg_match_all('/^\| ((?:F[0-9]{2})|(?:D[0-9]+)) \| .* \| ([^|]+) \|$/m', self::section($title), $m, PREG_SET_ORDER);
+        $out = [];
+        foreach ($m as $row) {
+            self::assertArrayNotHasKey($row[1], $out, $row[1] . ' has two rows');
+            $out[$row[1]] = trim($row[2]);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Each row's verdict is the pinned file's verdict: a fact that
+     * differs ends `differs (An)` and that amendment names it, a fact not
+     * observed is `open (On)` and that open fact names it, and every other
+     * row starts with `confirmed`. A Dovecot fact that differs names its
+     * amendment in the row.
+     */
+    public function testEachRowStatesThePinnedVerdict(): void
+    {
+        $amendments = self::wholeEntries(self::section(self::AMENDMENTS), 'A');
+        $open = self::wholeEntries(self::section(self::OPEN), 'O');
+
+        $rows = self::verdicts(self::PLESK);
+        self::assertSame(array_keys(self::pleskFacts()), array_keys($rows));
+        foreach (self::pleskFacts() as $id => $text) {
+            $row = $rows[$id];
+            if (str_contains($text, 'Verdict: differs')) {
+                self::assertSame(1, preg_match('/^differs \((A[0-9]+)\)$/D', $row, $m), $id . ' differs but its row says "' . $row . '"');
+                self::assertArrayHasKey($m[1], $amendments, $id . ' names no existing amendment');
+                self::assertTrue(self::names($amendments[$m[1]], $id), $m[1] . ' does not name ' . $id);
+            } elseif (str_contains($text, 'Verdict: not observed')) {
+                self::assertSame(1, preg_match('/^open \((O[0-9]+)\)$/D', $row, $m), $id . ' was not observed but its row says "' . $row . '"');
+                self::assertArrayHasKey($m[1], $open, $id . ' names no existing open fact');
+                self::assertTrue(self::names($open[$m[1]], $id), $m[1] . ' does not name ' . $id);
+            } else {
+                self::assertStringStartsWith('confirmed', $row, $id . ' agrees with the plan');
+            }
+        }
+
+        $rows = self::verdicts(self::DOVECOT);
+        self::assertSame(array_keys(self::dovecotFacts()), array_keys($rows));
+        foreach (self::dovecotFacts() as $id => $text) {
+            $row = $rows[$id];
+            self::assertStringStartsWith('confirmed', $row, $id);
+            if (str_contains($text, 'Differs') || str_contains($text, 'not in the plan')) {
+                self::assertSame(1, preg_match('/\((A[0-9]+)\)/', $row, $m), $id . ' differs but its row names no amendment');
+                self::assertArrayHasKey($m[1], $amendments, $id);
+                self::assertTrue(self::names($amendments[$m[1]], $id), $m[1] . ' does not name ' . $id);
+            }
+        }
+    }
+
+    /** The row of 4.2's inventory table whose first cell is `$field`. */
+    private static function inventoryRow(string $field): string
+    {
+        $doc = self::read('0.3.0.md');
+        self::assertSame(1, preg_match('/^\| `' . preg_quote($field, '/') . '` \|(.*)$/m', $doc, $m), 'the 4.2 row of ' . $field);
+
+        return $m[1];
+    }
+
+    /** The text of a `### ` subsection of the contract, up to the next heading of level 2 or 3. */
+    private static function subsection(string $title): string
+    {
+        $doc = self::read('0.3.0.md');
+        $start = strpos($doc, "\n### " . $title);
+        self::assertNotFalse($start, 'the contract has no subsection "' . $title . '"');
+        self::assertSame(1, preg_match('/\n#{2,3} /', $doc, $m, PREG_OFFSET_CAPTURE, $start + 1));
+
+        return substr($doc, $start, $m[0][1] - $start);
+    }
+
+    /**
+     * The contract's own rules state what was observed, not what the plan
+     * assumed: 4.2 reads the main domain's site status (F17) and the owner
+     * from either field (F04, F33), 4.3 puts the INBOX at
+     * `<restored_to>.INBOX` (D9), and 7b.1 refuses non-string and
+     * non-ASCII values and still audits them losslessly (F46, F50).
+     */
+    public function testTheContractRulesStateTheObservedBehaviour(): void
+    {
+        $status = self::inventoryRow('panel_status');
+        foreach (['`site` `gen_info/status`', 'main domain', 'F17', 'A3'] as $needle) {
+            self::assertStringContainsString($needle, $status, 'the panel_status rule of 4.2');
+        }
+        $owner = self::inventoryRow('owner');
+        foreach (['`owner-id`', '`owner-login`', 'F04', 'F33', 'A1'] as $needle) {
+            self::assertStringContainsString($needle, $owner, 'the owner rule of 4.2');
+        }
+
+        $cli = self::subsection('4.3 Command line');
+        self::assertStringContainsString('lands as `<restored_to>.INBOX`, never in `restored_to` itself', $cli);
+
+        $hook = self::subsection('7b.1 Transport, authentication, audit');
+        foreach (['not a string', 'not printable ASCII', '`bad_request`', 'F46', 'F50'] as $needle) {
+            self::assertStringContainsString($needle, $hook, 'the hook input rule of 7b.1');
+        }
+        self::assertSame(1, preg_match('/^- Audit: .*$/m', $hook, $audit), 'the audit rule of 7b.1');
+        foreach (['"refused"', '"hex"', 'lower-case hexadecimal', 'never fails', 'still answers `bad_request`'] as $needle) {
+            self::assertStringContainsString($needle, $audit[0], 'the audit of a refused value');
+        }
+    }
+
+    /**
+     * The rollback runbook of A9 covers every place Plesk keeps the plan
+     * item (service plans, add-on plans and subscriptions that carry it
+     * themselves), names the release it returns to, and leaves what F57
+     * did not observe open.
+     */
+    public function testTheRollbackAmendmentCoversEveryPlaceThePlanItemLives(): void
+    {
+        $a9 = self::entries(self::section(self::AMENDMENTS), 'A')['A9'] ?? '';
+        foreach (['service plan', 'add-on plan', 'locked', 'plesk bin subscription --add-custom-plan-item', 'plesk bin service_plan --add-custom-plan-item', 'service_plan_addon', '0.2.2'] as $needle) {
+            self::assertStringContainsString($needle, $a9, 'A9');
+        }
+        self::assertStringNotContainsString('0.2.1', $a9, 'A9 names the rollback target of delta section 9');
+        $open = self::wholeEntries(self::section(self::OPEN), 'O');
+        $f57 = array_filter($open, static fn (string $t): bool => self::names($t, 'F57'));
+        self::assertCount(1, $f57, 'what F57 did not observe is one open fact');
+        $text = (string) reset($f57);
+        foreach (['add-on plan', 'locked', 'install'] as $needle) {
+            self::assertStringContainsString($needle, $text, 'the open fact of F57');
         }
     }
 

@@ -1,4 +1,5 @@
 {"archive": "a3f9c2e17b4d5a608", "mbx": 4, "logins": ["alice@example.test"],
- "folders": [{"guid": "d588773410aced6ade0d0000d23dd890", "names": ["INBOX.Sent"], "messages": 912, "live": true},
+ "folders": [{"guid": "c1a2b3c4d5e6f708192a3b4c5d6e7f80", "names": ["INBOX"], "messages": 35210, "live": true},
+             {"guid": "d588773410aced6ade0d0000d23dd890", "names": ["INBOX.Sent"], "messages": 912, "live": true},
              {"guid": "e3b1c5d7f9a20416b8d0e2f4a6c8e0b2", "names": ["INBOX.Work"], "messages": 1497, "live": true}],
  "runs": [{"run": "r20261106T030500Z-3fa8c2", "time": "2026-11-06T03:41:12Z"}]}
