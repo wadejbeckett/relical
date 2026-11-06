@@ -1,0 +1,249 @@
+{
+  "commands": {
+    "adopt": {
+      "flags": [
+        "subscription"
+      ],
+      "bool": []
+    },
+    "archive": {
+      "flags": [
+        "archive",
+        "domain",
+        "dry-run",
+        "due",
+        "no-remove"
+      ],
+      "bool": [
+        "dry-run",
+        "due",
+        "no-remove"
+      ]
+    },
+    "archive-ack": {
+      "flags": [
+        "actor",
+        "alarm",
+        "archive"
+      ],
+      "bool": []
+    },
+    "archive-adopt": {
+      "flags": [
+        "actor",
+        "archive",
+        "confirm",
+        "confirm-account",
+        "domain",
+        "other-account-ok"
+      ],
+      "bool": [
+        "other-account-ok"
+      ]
+    },
+    "archive-cleanup": {
+      "flags": [
+        "before",
+        "confirm",
+        "domain",
+        "dry-run",
+        "mailbox",
+        "plan"
+      ],
+      "bool": [
+        "dry-run"
+      ]
+    },
+    "archive-list": {
+      "flags": [
+        "held"
+      ],
+      "bool": [
+        "held"
+      ]
+    },
+    "archive-points": {
+      "flags": [
+        "archive",
+        "domain",
+        "from"
+      ],
+      "bool": []
+    },
+    "archive-purge": {
+      "flags": [
+        "actor",
+        "archive",
+        "confirm",
+        "dry-run",
+        "due",
+        "live-name-ok"
+      ],
+      "bool": [
+        "dry-run",
+        "due",
+        "live-name-ok"
+      ]
+    },
+    "archive-rebuild": {
+      "flags": [
+        "archive",
+        "domain",
+        "dry-run"
+      ],
+      "bool": [
+        "dry-run"
+      ]
+    },
+    "archive-repair": {
+      "flags": [
+        "actor",
+        "archive",
+        "dry-run"
+      ],
+      "bool": [
+        "dry-run"
+      ]
+    },
+    "archive-restore": {
+      "flags": [
+        "archive",
+        "as-at",
+        "before",
+        "confirm-account",
+        "domain",
+        "folder-guid",
+        "from",
+        "ignore-quota",
+        "into",
+        "other-account-ok",
+        "request",
+        "since"
+      ],
+      "bool": [
+        "ignore-quota",
+        "other-account-ok"
+      ]
+    },
+    "archive-status": {
+      "flags": [
+        "archive",
+        "domain"
+      ],
+      "bool": []
+    },
+    "backup": {
+      "flags": [
+        "all",
+        "no-forget",
+        "subscription",
+        "unit"
+      ],
+      "bool": [
+        "all",
+        "no-forget"
+      ]
+    },
+    "check": {
+      "flags": [
+        "all",
+        "read-data-subset",
+        "subscription"
+      ],
+      "bool": [
+        "all"
+      ]
+    },
+    "commands": {
+      "flags": [],
+      "bool": []
+    },
+    "escrow": {
+      "flags": [
+        "dry-run"
+      ],
+      "bool": [
+        "dry-run"
+      ]
+    },
+    "escrow-decrypt": {
+      "flags": [
+        "identity",
+        "in",
+        "out"
+      ],
+      "bool": []
+    },
+    "escrow-keygen": {
+      "flags": [],
+      "bool": []
+    },
+    "forget": {
+      "flags": [
+        "all",
+        "subscription"
+      ],
+      "bool": [
+        "all"
+      ]
+    },
+    "inventory": {
+      "flags": [],
+      "bool": []
+    },
+    "ls": {
+      "flags": [
+        "path",
+        "snapshot",
+        "subscription"
+      ],
+      "bool": []
+    },
+    "mailboxes": {
+      "flags": [
+        "subscription"
+      ],
+      "bool": []
+    },
+    "report": {
+      "flags": [],
+      "bool": []
+    },
+    "restore": {
+      "flags": [
+        "database",
+        "domain",
+        "folder",
+        "mailbox",
+        "path",
+        "snapshot",
+        "subscription",
+        "unit"
+      ],
+      "bool": []
+    },
+    "snapshots": {
+      "flags": [
+        "subscription",
+        "unit"
+      ],
+      "bool": []
+    },
+    "status": {
+      "flags": [],
+      "bool": []
+    },
+    "usage": {
+      "flags": [
+        "write"
+      ],
+      "bool": [
+        "write"
+      ]
+    },
+    "version": {
+      "flags": [],
+      "bool": []
+    }
+  }
+}
