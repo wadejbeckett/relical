@@ -20,6 +20,7 @@ use Noiz\Relical\LocalProbe;
 use Noiz\Relical\Paths;
 use Noiz\Relical\Process;
 use Noiz\Relical\ScriptIO;
+use Noiz\Relical\Units;
 
 // Plesk SDK and module context: see the note in cli.php.
 if (class_exists('pm_Loader')) {
@@ -49,10 +50,9 @@ try {
     }
     $plan = Command::escrowRun($systemctl);
     if ($plan['mode'] === 'systemd') {
-        $result = Process::capture($plan['argv'], 30.0);
-        if ($result['code'] !== 0 || $result['timed_out']) {
-            $lines = array_values(array_filter(array_map('trim', explode("\n", $result['stderr'])), 'strlen'));
-            throw new RuntimeException('systemctl start relical-escrow.service: ' . ($lines !== [] ? end($lines) : 'exit ' . $result['code']));
+        $failure = Command::startFailure(Process::capture($plan['argv'], Command::START_TIMEOUT), Units::ESCROW_SERVICE);
+        if ($failure !== null) {
+            throw new RuntimeException($failure);
         }
     } else {
         $output = [];

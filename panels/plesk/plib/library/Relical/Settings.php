@@ -352,6 +352,33 @@ final class Settings
     }
 
     /**
+     * Puts archiveErrors() on the settings form, each message as a
+     * sentence on its own field, and empties the escrow recipients field
+     * when a secret key was pasted into it, so the refused page never
+     * sends the key back to the browser. Other refused values stay for
+     * correcting.
+     *
+     * @param array<string, mixed> $values setting name => submitted value
+     * @param callable(string): object $element the form's element of that name (Zend's addError() and setValue())
+     * @return bool whether the values were refused
+     */
+    public static function refuseArchiveForm(array $values, callable $element): bool
+    {
+        $errors = self::archiveErrors($values);
+        if ($errors === []) {
+            return false;
+        }
+        foreach ($errors as $key => $message) {
+            $element($key)->addError(ucfirst($message) . '.');
+        }
+        if (self::hasSecretKey((string) ($values[self::ESCROW_RECIPIENTS] ?? ''))) {
+            $element(self::ESCROW_RECIPIENTS)->setValue('');
+        }
+
+        return true;
+    }
+
+    /**
      * The submitted email archiving values as they are stored, once
      * archiveErrors() found nothing: lists in a fixed order, an empty
      * `client_may` as NONE, the recipients separated by commas (a stored

@@ -11,6 +11,7 @@ use Noiz\Relical\Coverage;
 use Noiz\Relical\Destination;
 use Noiz\Relical\DomainSettings;
 use Noiz\Relical\EffectiveSettings;
+use Noiz\Relical\EscrowUpload;
 use Noiz\Relical\HostKey;
 use Noiz\Relical\JobStartLog;
 use Noiz\Relical\Overview;
@@ -304,16 +305,11 @@ class IndexController extends pm_Controller_Action
 
         if ($this->getRequest()->isPost()) {
             if ($form->isValid($this->getRequest()->getPost())) {
-                if ($recipients === 0) {
-                    $this->_status->addMessage('error', 'Key escrow is not configured: add at least one escrow recipient in the email archiving settings first.');
-                } else {
-                    $result = RootScripts::run('escrow-run.php', [], self::SCRIPT_TIMEOUT);
-                    if ($result['code'] === 0) {
-                        $this->_status->addMessage('info', 'The key escrow upload has started in the background. The settings page shows the result when it has finished.');
-                    } else {
-                        $this->_status->addMessage('error', 'Upload now: ' . RootScripts::error($result));
-                    }
-                }
+                $message = EscrowUpload::now(
+                    $recipients,
+                    static fn (string $script, array $args): array => RootScripts::run($script, $args, self::SCRIPT_TIMEOUT)
+                );
+                $this->_status->addMessage($message['level'], $message['message']);
             }
             $this->_helper->json(['redirect' => pm_Context::getBaseUrl()]);
             return;
@@ -831,15 +827,7 @@ class IndexController extends pm_Controller_Action
         foreach (Settings::ARCHIVE_KEYS as $key) {
             $values[$key] = $form->getValue($key);
         }
-        $errors = Settings::archiveErrors($values);
-        if ($errors !== []) {
-            foreach ($errors as $key => $message) {
-                $form->getElement($key)->addError(ucfirst($message) . '.');
-            }
-            if (Settings::hasSecretKey((string) $values[Settings::ESCROW_RECIPIENTS])) {
-                // A pasted secret key is not sent back in the form.
-                $form->getElement(Settings::ESCROW_RECIPIENTS)->setValue('');
-            }
+        if (Settings::refuseArchiveForm($values, [$form, 'getElement'])) {
             return false;
         }
         foreach (Settings::archiveValidated($values) as $key => $value) {

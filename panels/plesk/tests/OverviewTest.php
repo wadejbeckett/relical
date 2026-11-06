@@ -159,15 +159,28 @@ final class OverviewTest extends TestCase
         self::assertSame('a@b.example:c (port 22)', Overview::parse(['config_destination' => 'a@b.example:c (port 22)'], 'x')['config_destination']);
         self::assertSame('', Overview::parse(null, 'x')['config_destination']);
     }
+    public function testAnEscrowRecordOfTheReadLimitIsNotRead(): void
+    {
+        // A valid record padded to exactly the limit: it may have been cut, so it is not read.
+        $record = (string) json_encode(['name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age', 'time' => '2026-11-06T05:30:12Z']);
+        $limit = 16 << 20;
+        file_put_contents($this->dir . '/limit.json', $record . str_repeat(' ', $limit - strlen($record)));
+        self::assertSame($limit, filesize($this->dir . '/limit.json'));
+        self::assertNull(Overview::escrowRecord($this->dir . '/limit.json'));
+
+        file_put_contents($this->dir . '/below.json', $record . str_repeat(' ', $limit - 1 - strlen($record)));
+        self::assertSame(['name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age', 'time' => '2026-11-06T05:30:12Z'], Overview::escrowRecord($this->dir . '/below.json'));
+    }
+
     public function testTheLastVerifiedEscrowUploadIsReadFromItsRecord(): void
     {
-        // escrow.json as the core writes it (json.MarshalIndent of escrow.Record).
-        $record = [
-            'name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age',
-            'time' => '2026-11-06T05:30:12Z',
-            'recipients' => ['age1g7apd8qgl6d74hu449egryzhlexa042ru6pk3agas24kvz24epjq8tk7kj'],
-            'files' => [],
-        ];
+        // escrow.json as the contract fixes it (json.MarshalIndent of the core's escrow.Record).
+        $fixture = __DIR__ . '/fixtures/contract/escrow-record.json';
+        $expected = ['name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age', 'time' => '2026-11-06T05:30:12Z'];
+        self::assertSame($expected, Overview::escrowRecord($fixture));
+
+        $record = json_decode((string) file_get_contents($fixture), true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame(['name', 'time', 'recipients', 'files'], array_keys($record));
         for ($i = 0; $i < 20000; $i++) {
             // Many archives: the record is larger than any other file the page reads.
             $record['files'][sprintf('archive/a%016x.key', $i)] = hash('sha256', (string) $i);
@@ -175,7 +188,6 @@ final class OverviewTest extends TestCase
         file_put_contents($this->dir . '/escrow.json', json_encode($record, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
         self::assertGreaterThan(1 << 20, filesize($this->dir . '/escrow.json'));
 
-        $expected = ['name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age', 'time' => '2026-11-06T05:30:12Z'];
         self::assertSame($expected, Overview::escrowRecord($this->dir . '/escrow.json'));
         self::assertSame($expected, Overview::parse(['escrow_record' => $expected], 'x')['escrow_record']);
         self::assertNull(Overview::parse(null, 'x')['escrow_record']);

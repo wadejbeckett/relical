@@ -266,16 +266,27 @@ final class SettingsTest extends TestCase
      */
     private const SECRET = 'AGE-SECRET-KEY-14NDUX5PLKL9P6RMGKYV9X6VGEM3XP89FA0W3U4GE06MFTLRA8YCS95QU7M';
 
-    /** @return iterable<string, array{string}> */
+    /**
+     * A plugin identity (here the form age-plugin-yubikey prints): it
+     * names a key held by the plugin, and is no public key either.
+     */
+    private const PLUGIN = 'AGE-PLUGIN-YUBIKEY-1QYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQS3290GQ';
+
+    /** @return iterable<string, array{string, string}> the pasted text, and a part of the identity it must never repeat */
     public static function pastedSecretKeys(): iterable
     {
-        yield 'the identity alone' => [self::SECRET];
-        yield 'below a public key' => [self::AGE2 . "\n" . self::SECRET];
-        yield 'in lower case' => [strtolower(self::SECRET)];
-        yield 'with spaces around it' => ["  " . self::SECRET . " \r\n"];
-        yield 'the whole age-keygen output' => [(string) file_get_contents(__DIR__ . '/fixtures/contract/cli/escrow-keygen.txt')];
-        yield 'after a comma' => [self::AGE2 . ',' . self::SECRET];
-        yield 'run together with a public key' => [self::AGE2 . self::SECRET];
+        $secret = substr(self::SECRET, 16, 20);
+        $plugin = substr(self::PLUGIN, 20, 20);
+        yield 'the identity alone' => [self::SECRET, $secret];
+        yield 'below a public key' => [self::AGE2 . "\n" . self::SECRET, $secret];
+        yield 'in lower case' => [strtolower(self::SECRET), $secret];
+        yield 'with spaces around it' => ["  " . self::SECRET . " \r\n", $secret];
+        yield 'the whole age-keygen output' => [(string) file_get_contents(__DIR__ . '/fixtures/contract/cli/escrow-keygen.txt'), $secret];
+        yield 'after a comma' => [self::AGE2 . ',' . self::SECRET, $secret];
+        yield 'run together with a public key' => [self::AGE2 . self::SECRET, $secret];
+        yield 'a plugin identity' => [self::PLUGIN, $plugin];
+        yield 'a plugin identity in lower case' => [strtolower(self::PLUGIN), $plugin];
+        yield 'a plugin identity below a public key' => [self::AGE1 . "\n" . self::PLUGIN, $plugin];
     }
 
     /**
@@ -286,7 +297,7 @@ final class SettingsTest extends TestCase
      *
      * @dataProvider pastedSecretKeys
      */
-    public function testASecretKeyIsNeverAcceptedAsARecipient(string $text): void
+    public function testASecretKeyIsNeverAcceptedAsARecipient(string $text, string $part): void
     {
         self::assertTrue(Settings::hasSecretKey($text));
         $errors = Settings::archiveErrors(['escrow_recipients' => $text, 'archive_mode' => 'copy-delete'] + self::archiveForm());
@@ -295,13 +306,46 @@ final class SettingsTest extends TestCase
         self::assertStringContainsString('secret key', $errors['escrow_recipients']);
         self::assertStringContainsString('public key', $errors['escrow_recipients']);
         self::assertStringNotContainsStringIgnoringCase('AGE-SECRET-KEY-1', $errors['escrow_recipients']);
-        self::assertStringNotContainsStringIgnoringCase(substr(self::SECRET, 16, 20), $errors['escrow_recipients']);
+        self::assertStringNotContainsStringIgnoringCase('AGE-PLUGIN-', $errors['escrow_recipients']);
+        self::assertStringNotContainsStringIgnoringCase($part, $errors['escrow_recipients']);
         try {
             Settings::archiveValidated(['escrow_recipients' => $text] + self::archiveForm());
             self::fail('a secret key was accepted');
         } catch (\InvalidArgumentException $e) {
-            self::assertStringNotContainsStringIgnoringCase(substr(self::SECRET, 16, 20), $e->getMessage());
+            self::assertStringNotContainsStringIgnoringCase($part, $e->getMessage());
         }
+    }
+
+    /**
+     * A refused form shows each error on its own field, and a pasted
+     * secret key is emptied from the field so the page never sends it
+     * back; any other refused value is shown again for correcting.
+     *
+     * @dataProvider pastedSecretKeys
+     */
+    public function testARefusedFormDoesNotSendASecretKeyBack(string $text, string $part): void
+    {
+        $form = new FakeArchiveForm();
+        self::assertTrue(Settings::refuseArchiveForm(['escrow_recipients' => $text] + self::archiveForm(), [$form, 'getElement']));
+
+        self::assertSame([Settings::ESCROW_RECIPIENTS], array_keys($form->errors));
+        self::assertStringContainsString('secret key', $form->errors[Settings::ESCROW_RECIPIENTS][0]);
+        self::assertSame(['escrow_recipients' => ''], $form->values, 'the field is emptied');
+        self::assertStringNotContainsStringIgnoringCase($part, (string) json_encode([$form->errors, $form->values]));
+    }
+
+    public function testARefusedFormKeepsTheOtherValues(): void
+    {
+        $form = new FakeArchiveForm();
+        self::assertTrue(Settings::refuseArchiveForm(['escrow_recipients' => 'age1short', 'archive_age_days' => 'x'] + self::archiveForm(), [$form, 'getElement']));
+        self::assertSame(['archive_age_days', 'escrow_recipients'], array_keys($form->errors));
+        self::assertMatchesRegularExpression('/^[A-Z].*\.$/', $form->errors['escrow_recipients'][0], 'a sentence on the field');
+        self::assertSame([], $form->values, 'nothing is emptied');
+
+        $form = new FakeArchiveForm();
+        self::assertFalse(Settings::refuseArchiveForm(self::archiveForm(), [$form, 'getElement']));
+        self::assertSame([], $form->errors);
+        self::assertSame([], $form->values);
     }
 
     public function testPublicKeysAreNotTakenForSecretKeys(): void
@@ -405,5 +449,39 @@ final class SettingsTest extends TestCase
         self::assertLessThan($mirror, $render);
         self::assertLessThan($write, $mirror);
         self::assertSame('/etc/relical/panel-settings.json', \Noiz\Relical\Paths::PANEL_SETTINGS);
+    }
+}
+
+/** The elements of a Plesk form as Settings::refuseArchiveForm() uses them. */
+final class FakeArchiveForm
+{
+    /** @var array<string, list<string>> */
+    public array $errors = [];
+    /** @var array<string, mixed> */
+    public array $values = [];
+
+    public function getElement(string $name): object
+    {
+        $form = $this;
+
+        return new class ($form, $name) {
+            public function __construct(private FakeArchiveForm $form, private string $name)
+            {
+            }
+
+            public function addError(string $message): self
+            {
+                $this->form->errors[$this->name][] = $message;
+
+                return $this;
+            }
+
+            public function setValue(mixed $value): self
+            {
+                $this->form->values[$this->name] = $value;
+
+                return $this;
+            }
+        };
     }
 }

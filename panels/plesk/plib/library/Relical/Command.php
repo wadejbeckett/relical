@@ -472,6 +472,30 @@ final class Command
         return ['mode' => 'detached', 'argv' => self::parse(['escrow'])->argv()];
     }
 
+    /** How long run-all.php and escrow-run.php wait for `systemctl start --no-block`. */
+    public const START_TIMEOUT = 30.0;
+
+    /**
+     * Why `systemctl start --no-block <unit>` did not start the unit, from
+     * Process::capture()'s result, or null when it did: a non-zero exit
+     * (systemctl's last line on stderr, else the exit code) or no answer
+     * in time, which is never taken for a start.
+     *
+     * @param array{code: int, stdout: string, stderr: string, timed_out: bool} $result
+     */
+    public static function startFailure(array $result, string $unit): ?string
+    {
+        if ($result['timed_out']) {
+            return sprintf('systemctl start %s: no answer within %d seconds', $unit, (int) self::START_TIMEOUT);
+        }
+        if ($result['code'] === 0) {
+            return null;
+        }
+        $lines = array_values(array_filter(array_map('trim', explode("\n", $result['stderr'])), 'strlen'));
+
+        return sprintf('systemctl start %s: %s', $unit, $lines !== [] ? end($lines) : 'exit ' . $result['code']);
+    }
+
     /**
      * An argv as a shell command run in the background, detached from the
      * caller: every word quoted, no input or output.

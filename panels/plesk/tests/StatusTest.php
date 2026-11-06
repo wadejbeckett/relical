@@ -392,7 +392,7 @@ JSON;
 
     public function testTheEscrowSummaryShowsTheLastVerifiedUploadAndTheLastRun(): void
     {
-        $note = 'relical/_escrow/host.example.test/relical-keys-host.example.test-20261106T053012Z.tar.age, 214 files, 2 recipients, verified; rotated 1';
+        $note = 'relical/_escrow/host.example.test/relical-keys-host.example.test-20261106T053012Z.tar.age, 21 files, 2 recipients, verified; rotated 1';
         $state = Status::parse((string) json_encode([
             '_server' => ['escrow' => ['escrow' => ['ok' => true, 'time' => '2026-11-06T05:30:12Z', 'note' => $note]]],
         ]));

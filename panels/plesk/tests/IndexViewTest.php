@@ -191,7 +191,7 @@ final class IndexViewTest extends TestCase
     {
         $escrow = [
             'last_verified' => ['time' => '2026-11-06 05:30', 'name' => 'relical-keys-host.example.test-20261106T053012Z.tar.age'],
-            'last' => ['ok' => true, 'time' => '2026-11-06 05:30', 'error' => '', 'note' => '214 files, 2 recipients, verified; rotated 1'],
+            'last' => ['ok' => true, 'time' => '2026-11-06 05:30', 'error' => '', 'note' => '21 files, 2 recipients, verified; rotated 1'],
         ];
         $html = self::render(Report::fromCli(2, '', 'no report'), [], null, $escrow, 2);
 
@@ -199,7 +199,7 @@ final class IndexViewTest extends TestCase
         self::assertLessThan(strpos($html, 'Key escrow</h4>'), strpos($html, '<form id="archive"></form>'), 'below the email archiving form');
         self::assertLessThan(strpos($html, 'Storage Box access'), strpos($html, 'Key escrow</h4>'));
         self::assertMatchesRegularExpression('#Last verified upload</td><td class="relical-ok">2026-11-06 05:30 \(relical-keys-host\.example\.test-20261106T053012Z\.tar\.age\)</td>#', $html);
-        self::assertMatchesRegularExpression('#Last run</td><td class="relical-ok">2026-11-06 05:30: 214 files, 2 recipients, verified; rotated 1</td>#', $html);
+        self::assertMatchesRegularExpression('#Last run</td><td class="relical-ok">2026-11-06 05:30: 21 files, 2 recipients, verified; rotated 1</td>#', $html);
         self::assertStringContainsString('<tr><td>Recipients</td><td>2 public keys</td></tr>', $html);
         self::assertStringContainsString('<a class="relical-button" href="/e">Upload now</a>', $html);
         self::assertStringNotContainsString('relical-error', substr($html, (int) strpos($html, 'Key escrow</h4>'), (int) strpos($html, 'Storage Box access') - (int) strpos($html, 'Key escrow</h4>')));

@@ -157,6 +157,31 @@ final class CommandTest extends TestCase
         self::assertSame([], Command::scriptArgs('escrow-run.php', []));
     }
 
+    public function testAFailedSystemctlStartIsAnError(): void
+    {
+        $ok = ['code' => 0, 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+        self::assertNull(Command::startFailure($ok, 'relical-escrow.service'));
+        self::assertSame(
+            'systemctl start relical-escrow.service: Unit relical-escrow.service is masked.',
+            Command::startFailure(['code' => 1, 'stderr' => "\nUnit relical-escrow.service is masked.\n \n"] + $ok, 'relical-escrow.service')
+        );
+        self::assertSame('systemctl start relical-backup.service: exit 5', Command::startFailure(['code' => 5] + $ok, 'relical-backup.service'));
+        // Stopped after its time: code -1, and no answer to rely on.
+        self::assertSame(
+            'systemctl start relical-escrow.service: no answer within 30 seconds',
+            Command::startFailure(['code' => -1, 'timed_out' => true] + $ok, 'relical-escrow.service')
+        );
+        self::assertSame(
+            'systemctl start relical-escrow.service: no answer within 30 seconds',
+            Command::startFailure(['code' => 0, 'timed_out' => true] + $ok, 'relical-escrow.service'),
+            'a timed out start is never a started one'
+        );
+        foreach (['escrow-run.php' => 'Units::ESCROW_SERVICE', 'run-all.php' => 'Units::BACKUP_SERVICE'] as $script => $unit) {
+            $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/' . $script);
+            self::assertStringContainsString('Command::startFailure(Process::capture($plan[\'argv\'], Command::START_TIMEOUT), ' . $unit . ')', $source, $script);
+        }
+    }
+
     public function testTheUploadNowScriptChecksItsArgumentsBeforeItNeedsRoot(): void
     {
         $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/escrow-run.php');
