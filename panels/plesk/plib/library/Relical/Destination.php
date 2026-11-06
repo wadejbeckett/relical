@@ -68,14 +68,16 @@ final class Destination
      * An sftp session in batch mode (commands on stdin, see probeCommands())
      * with the same key and pinned host key restic uses: it proves that the
      * key is authorised and the host key matches, over the protocol the
-     * backups use.
+     * backups use. Like the backups' sftp_args it reads no ssh
+     * configuration (`-F /dev/null`), so root's ~/.ssh/config cannot make
+     * the probe pass where the backups would fail, or the other way round.
      *
      * @return list<string>
      */
     public function sftpProbeArgv(string $sftp, int $connectTimeout = 10): array
     {
         return [
-            $sftp, '-b', '-', '-P', (string) $this->port,
+            $sftp, '-F', '/dev/null', '-b', '-', '-P', (string) $this->port,
             '-i', Paths::SSH_KEY,
             '-o', 'IdentitiesOnly=yes',
             '-o', 'UserKnownHostsFile=' . Paths::KNOWN_HOSTS,

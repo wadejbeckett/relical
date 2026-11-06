@@ -1,0 +1,13 @@
+# Starts relical-escrow.service every day at 05:30 server local time,
+# spread over fifteen minutes.
+[Unit]
+Description=Relical key escrow upload (05:30 server local time)
+
+[Timer]
+OnCalendar=*-*-* 05:30:00
+RandomizedDelaySec=15min
+# A day missed while the server was off runs at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
