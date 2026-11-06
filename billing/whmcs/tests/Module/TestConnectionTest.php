@@ -12,6 +12,7 @@ use Relical\Whmcs\Tests\Support\SqliteCapsule;
 use Relical\Whmcs\Tests\Support\WhmcsTables;
 use WHMCS\Module\Server\Relical\Api\Credentials;
 use WHMCS\Module\Server\Relical\Api\Envelope;
+use WHMCS\Module\Server\Relical\Api\Exception\TransportException;
 use WHMCS\Module\Server\Relical\Api\HttpTransportInterface;
 use WHMCS\Module\Server\Relical\Support\Factory;
 use WHMCS\Module\Server\Relical\Support\Settings;
@@ -236,6 +237,65 @@ final class TestConnectionTest extends ModuleTestCase
         self::assertFalse($result['success']);
         self::assertStringContainsString('host name', $result['error']);
         self::assertCount(0, $seen);
+    }
+
+    public function testAKeyInATransportFaultIsMaskedByTheConnectionTest(): void
+    {
+        $key = FakeRelicalPlesk::ADMIN_KEY;
+        Factory::$transportFactory = static fn (): HttpTransportInterface => new class ($key) implements HttpTransportInterface {
+            public function __construct(private readonly string $key)
+            {
+            }
+
+            public function post(Credentials $credentials, string $packet): string
+            {
+                throw new TransportException('request header KEY: ' . $this->key . ' was refused');
+            }
+        };
+
+        // Its own host: the failure opens that server's breaker for the
+        // rest of the PHP process, which the other tests share.
+        $result = $this->test($this->serverParams(['serverhostname' => 'faulty.example.test']));
+
+        self::assertFalse($result['success']);
+        self::assertStringContainsString('request header KEY: *** was refused', $result['error']);
+    }
+
+    public function testAKeyInAFaultThatEscapesTheConnectionTestIsMasked(): void
+    {
+        $this->answering(self::infoAnswer());
+        ActivityLog::failNext(new \RuntimeException('the activity log refused a line holding ' . FakeRelicalPlesk::ADMIN_KEY));
+
+        $result = $this->test($this->serverParams());
+
+        self::assertFalse($result['success']);
+        self::assertSame('the activity log refused a line holding ***', $result['error']);
+    }
+
+    public function testThePinIsFoundForAHostNameInCapitals(): void
+    {
+        $pin = str_repeat('d', 64);
+        WhmcsTables::insert($this->db, 'tbladdonmodules', ['module' => Settings::MODULE, 'setting' => 'tls_pins', 'value' => 'panel.example.test=' . $pin]);
+        $seen = $this->answering(self::infoAnswer());
+
+        $result = $this->test($this->serverParams(['serverhostname' => 'Panel.Example.Test']));
+
+        self::assertTrue($result['success']);
+        self::assertCount(1, $seen);
+        self::assertSame($pin, $seen[0]->pin());
+    }
+
+    public function testUnreadableSettingsFailTheTestWithoutACall(): void
+    {
+        $this->db->getSchemaBuilder()->drop('tbladdonmodules');
+        $seen = $this->answering(self::infoAnswer());
+
+        $result = $this->test($this->serverParams());
+
+        self::assertFalse($result['success']);
+        self::assertStringContainsString('The settings of the addon module could not be read', $result['error']);
+        self::assertCount(0, $seen);
+        self::assertSame([], ModuleCallLog::entries());
     }
 
     public function testAnUnreachableServerIsReported(): void
