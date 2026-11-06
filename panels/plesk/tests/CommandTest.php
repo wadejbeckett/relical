@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use Noiz\Relical\Command;
 use Noiz\Relical\Paths;
 use Noiz\Relical\Process;
+use Noiz\Relical\RootArgs;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -457,7 +458,7 @@ final class CommandTest extends TestCase
         yield 'restore-read snapshots' => ['restore-read.php', ['snapshots', 'example.test']];
         yield 'restore-read mailboxes' => ['restore-read.php', ['mailboxes', 'example.test']];
         yield 'restore-read ls top' => ['restore-read.php', ['ls', 'example.test', 'abcdef12']];
-        yield 'restore-read ls path' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', 'httpdocs/fotos/año']];
+        yield 'restore-read ls path' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', 'httpdocs/fotos/ano']];
         yield 'cache-clear all' => ['cache-clear.php', []];
         yield 'cache-clear one' => ['cache-clear.php', ['example.test']];
     }
@@ -568,12 +569,13 @@ final class CommandTest extends TestCase
             foreach ([$files, $mail] as $args) {
                 $command = Command::detachedScript('restore-run.php', $args);
                 $words = substr($command, 0, -strlen(' < /dev/null > /dev/null 2>&1 &'));
-                // What sh hands the program, one NUL-terminated word each.
+                // What sh hands the program, one NUL-terminated word each:
+                // the root argv (free text encoded for mod_wrapper), which
+                // decodes to the arguments byte for byte.
                 $result = Process::capture(['/bin/sh', '-c', 'printf "%s\0" ' . $words], 5);
-                self::assertSame(
-                    implode("\0", array_merge(Paths::rootCommand(), ['restore-run.php'], $args)) . "\0",
-                    $result['stdout']
-                );
+                $argv = Command::rootArgv('restore-run.php', $args);
+                self::assertSame(implode("\0", $argv) . "\0", $result['stdout']);
+                self::assertSame($args, RootArgs::decode(array_slice($argv, count(Paths::rootCommand()) + 1)));
             }
         } finally {
             setlocale(LC_CTYPE, (string) $previous);

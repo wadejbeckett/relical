@@ -45,14 +45,16 @@ final class ScriptIO
 
     /**
      * Runs a root script through relical-root, sharing this process's
-     * stdin, stdout and stderr, and returns its exit code. Fails (exit 1)
-     * when relical-root is not installed or cannot start.
+     * stdin, stdout and stderr, and returns its exit code. Arguments that
+     * are not printable ASCII go encoded (RootArgs), as Plesk's mod_wrapper
+     * refuses them; an argument already encoded stays as it is. Fails
+     * (exit 1) when relical-root is not installed or cannot start.
      *
      * @param list<string> $args
      */
     public static function runAsRoot(string $script, array $args): int
     {
-        $argv = array_merge(Paths::rootCommand(), [$script], $args);
+        $argv = array_merge(Paths::rootCommand(), [$script], RootArgs::encode($args));
         if (!is_executable($argv[0])) {
             self::fail(sprintf(
                 '%s must run as root, and %s is missing: reinstall the extension, or run %s %s as root',
