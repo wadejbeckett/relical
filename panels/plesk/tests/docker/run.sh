@@ -253,9 +253,11 @@ ok "forgery token required, field errors, save writes config.json 0600, inventor
 grep -q 'name="relical_form" value="archive"' "$WORK/admin.html" || fail "the settings page has no email archiving form"
 grep -q 'name="client_may\[\]"' "$WORK/admin.html" || fail "the email archiving form has no client_may check boxes"
 AFORM='relical_form=archive&archive_interval_hours=12&archive_mode=copy-delete&archive_age_days=400&archive_keep_flagged=1&client_may%5B%5D=interval&client_may%5B%5D=domain_off&client_intervals%5B%5D=24&client_intervals%5B%5D=12&client_min_age_days=180&backup_last_max=30&archive_hold_days=400&archive_auto_purge=0&escrow_recipients=&hidden='
-post admin /modules/relical/index.php/index/index "$WORK/admin.html" "$AFORM" \
-    | grep -q '"archive_mode":\["Copy and delete can be the default only once an escrow recipient' || fail "copy and delete without an escrow recipient was not a field error"
-post admin /modules/relical/index.php/index/index "$WORK/admin.html" "${AFORM/archive_mode=copy-delete/archive_mode=copy}" | grep -q '"redirect":"\\/modules\\/relical\\/"' || fail "a valid email archiving save did not redirect"
+post admin /modules/relical/index.php/index/index "$WORK/admin.html" "$AFORM" > "$WORK/archive-refused.json"
+grep -q '"archive_mode":\["Copy and delete can be the default only once an escrow recipient' "$WORK/archive-refused.json" \
+    || fail "copy and delete without an escrow recipient was not a field error: $(head -c 600 "$WORK/archive-refused.json")"
+post admin /modules/relical/index.php/index/index "$WORK/admin.html" "${AFORM/archive_mode=copy-delete/archive_mode=copy}" > "$WORK/archive-saved.json"
+grep -q '"redirect":"\\/modules\\/relical\\/"' "$WORK/archive-saved.json" || fail "a valid email archiving save did not redirect: $(head -c 600 "$WORK/archive-saved.json")"
 [ "$(px 'stat -c %a:%U /etc/relical/panel-settings.json')" = 600:root ] || fail "panel-settings.json is not 0600 root"
 px 'cat /etc/relical/panel-settings.json' > "$WORK/mirror.json"
 for kv in '"sftp_host":"sftp.example.test"' '"backup_time":"02:15"' '"archive_interval_hours":"12"' '"archive_mode":"copy"' '"client_may":"interval,domain_off"' '"client_intervals":"24,12"' '"archive_hold_days":"400"'; do
