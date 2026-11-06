@@ -119,6 +119,27 @@ final class OverviewTest extends TestCase
         );
     }
 
+    /** @return iterable<string, array{string, string}> */
+    public static function failedServices(): iterable
+    {
+        yield 'backup' => ['relical-backup.service', 'the nightly backup at 2026-10-29 03:00'];
+        yield 'check' => ['relical-check.service', 'the weekly check at 2026-10-29 03:00'];
+        yield 'archive' => ['relical-archive.service', 'an email archive run at 2026-10-29 03:00'];
+        yield 'escrow' => ['relical-escrow.service', 'the key escrow upload at 2026-10-29 03:00'];
+    }
+
+    /** @dataProvider failedServices */
+    public function testTheHeadlineNamesEachServiceByItsLabel(string $unit, string $line): void
+    {
+        $file = $this->dir . '/last-failure.json';
+        file_put_contents($file, (string) json_encode(['unit' => $unit, 'time' => '2026-10-29T03:00:00+00:00']));
+        $failure = Overview::lastFailure($file);
+        self::assertNotNull($failure, 'notify.php writes a record for every service it reports');
+
+        $headline = Overview::headline([], ['available' => false, 'failed_count' => 0, 'skipped_count' => 0], $failure, new \DateTimeZone('UTC'));
+        self::assertSame($line, $headline['last_failure']);
+    }
+
     public function testTheDestinationInForceIsReadFromConfigJson(): void
     {
         $config = \Noiz\Relical\ConfigWriter::render([

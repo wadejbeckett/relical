@@ -14,7 +14,10 @@ use RuntimeException;
  * Pure apart from loadTemplates(). The nightly backup timer runs at the
  * `backup_time` setting (HH:MM, server local time); the weekly check runs on
  * Sunday twelve hours later, so it cannot start while that night's backup
- * still holds the repository lock.
+ * still holds the repository lock. The archive run is hourly and the key
+ * escrow upload daily at 05:30; their units have no placeholder and equal
+ * packaging/systemd/ but for the OnFailure= notice, which only the
+ * extension has.
  */
 final class Units
 {
@@ -24,12 +27,40 @@ final class Units
     public const BACKUP_TIMER = 'relical-backup.timer';
     public const CHECK_SERVICE = 'relical-check.service';
     public const CHECK_TIMER = 'relical-check.timer';
-    /** Started by both services on failure (OnFailure=); runs notify.php. */
+    /** The hourly email archive run (`archive --due`, plan 5.8). */
+    public const ARCHIVE_SERVICE = 'relical-archive.service';
+    public const ARCHIVE_TIMER = 'relical-archive.timer';
+    /** The daily key escrow upload (`escrow`). */
+    public const ESCROW_SERVICE = 'relical-escrow.service';
+    public const ESCROW_TIMER = 'relical-escrow.timer';
+    /** Started by every service on failure (OnFailure=); runs notify.php. */
     public const NOTIFY_SERVICE = 'relical-notify@.service';
 
-    public const ALL = [self::BACKUP_SERVICE, self::BACKUP_TIMER, self::CHECK_SERVICE, self::CHECK_TIMER, self::NOTIFY_SERVICE];
-    public const SERVICES = [self::BACKUP_SERVICE, self::CHECK_SERVICE];
-    public const TIMERS = [self::BACKUP_TIMER, self::CHECK_TIMER];
+    /**
+     * Every unit the extension installs, and so every unit uninstall
+     * removes: exactly the templates in plib/resources/systemd/.
+     */
+    public const ALL = [
+        self::BACKUP_SERVICE, self::BACKUP_TIMER,
+        self::CHECK_SERVICE, self::CHECK_TIMER,
+        self::ARCHIVE_SERVICE, self::ARCHIVE_TIMER,
+        self::ESCROW_SERVICE, self::ESCROW_TIMER,
+        self::NOTIFY_SERVICE,
+    ];
+    public const SERVICES = [self::BACKUP_SERVICE, self::CHECK_SERVICE, self::ARCHIVE_SERVICE, self::ESCROW_SERVICE];
+    public const TIMERS = [self::BACKUP_TIMER, self::CHECK_TIMER, self::ARCHIVE_TIMER, self::ESCROW_TIMER];
+
+    /**
+     * What each service is called on the settings page and in the failure
+     * mail (Overview::headline, Notify::message): one map, so no service
+     * can borrow another's name.
+     */
+    public const LABELS = [
+        self::BACKUP_SERVICE => 'the nightly backup',
+        self::CHECK_SERVICE => 'the weekly check',
+        self::ARCHIVE_SERVICE => 'an email archive run',
+        self::ESCROW_SERVICE => 'the key escrow upload',
+    ];
 
     public const DEFAULT_ROOT_SCRIPT = '/opt/psa/admin/sbin/modules/relical/relical-root';
 
@@ -78,6 +109,16 @@ final class Units
         }
 
         return $unit;
+    }
+
+    /** @throws InvalidArgumentException for a unit that is not one of SERVICES */
+    public static function label(string $service): string
+    {
+        if (!isset(self::LABELS[$service])) {
+            throw new InvalidArgumentException(sprintf('%s is not a Relical service', $service));
+        }
+
+        return self::LABELS[$service];
     }
 
     /** The weekly check's time: twelve hours after the backup time. */

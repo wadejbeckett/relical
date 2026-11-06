@@ -145,7 +145,8 @@ final class Overview
         if ($lastFailure !== null) {
             $zone ??= new \DateTimeZone(date_default_timezone_get());
             $when = (new \DateTimeImmutable($lastFailure['time']))->setTimezone($zone)->format('Y-m-d H:i');
-            $failure = sprintf('%s at %s', $lastFailure['unit'] === Units::BACKUP_SERVICE ? 'the nightly backup' : 'the weekly check', $when);
+            // parseRecord() admits only Notify::UNITS, each of which has a label.
+            $failure = sprintf('%s at %s', Units::label($lastFailure['unit']), $when);
         }
 
         return [

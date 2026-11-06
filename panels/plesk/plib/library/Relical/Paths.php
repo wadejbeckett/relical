@@ -56,10 +56,13 @@ final class Paths
     /** The core's log of each run (core Task 5) and its run lock. */
     public const LOG = self::STATE_DIR . '/relical.log';
     public const LOCK = self::STATE_DIR . '/relical.lock';
-    /** The last failed backup or check, written by notify.php, shown on the settings page. */
+    /** The last failed Relical service, written by notify.php, shown on the settings page. */
     public const LAST_FAILURE = self::STATE_DIR . '/last-failure.json';
     /** The extension's audit trail of settings writes and control calls (PanelAudit). */
     public const PANEL_AUDIT = self::STATE_DIR . '/panel/audit.jsonl';
+
+    /** When notify.php last mailed each service's failures, and which (Notify::markSent()). */
+    public const NOTIFY_SENT = self::STATE_DIR . '/notify-sent.json';
 
     public const DOVEADM_BIN = '/usr/bin/doveadm';
 
