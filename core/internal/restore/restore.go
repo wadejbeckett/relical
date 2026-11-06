@@ -239,8 +239,7 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 	}
 	// Before the stage is handed to the mail user, while only root can
 	// change it: one file per message, and the count of each folder.
-	sep := separator(env.Cfg.MailFolderPrefix)
-	staged, err := prepareStage(filepath.Join(stage, box.Path), utf8, sep)
+	staged, err := prepareStage(filepath.Join(stage, box.Path), utf8)
 	if err != nil {
 		return res, err
 	}
@@ -309,7 +308,7 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 	if err == nil {
 		// Exit 0 does not mean everything arrived (a folder Dovecot did not
 		// recognise, a duplicate it renamed): count what did, folder by folder.
-		res.Messages, err = verifyImport(ctx, env, box.Login, target, sep, expect, snap.Short())
+		res.Messages, err = verifyImport(ctx, env, box.Login, target, separator(env.Cfg.MailFolderPrefix), expect, snap.Short())
 	}
 	if err != nil {
 		// The target did not exist before this run, so whatever is there now is ours to remove.
@@ -351,8 +350,10 @@ func utf8FolderNames(ctx context.Context, env job.Env) (bool, error) {
 	return strings.TrimSpace(string(out)) == "yes", nil
 }
 
-// separator is the live namespace's hierarchy separator, from the
-// configured prefix: "/" when it ends in "/", else Maildir++'s ".".
+// separator is the live namespace's hierarchy separator as the configured
+// prefix shows it: "/" when it ends in "/", else Maildir++'s ".". An empty
+// prefix does not show it, so verifyImport takes the separator from
+// Dovecot's answer and uses this only to name folders when nothing arrived.
 func separator(prefix string) string {
 	if strings.HasSuffix(prefix, "/") {
 		return "/"
@@ -360,16 +361,18 @@ func separator(prefix string) string {
 	return "."
 }
 
-// stagedFolder is one folder of a staged Maildir: its name below the
-// restore's target as Dovecot will name it (INBOX, Sent, Work.Projects,
-// with the live separator), the name doveadm import selects it by in the
-// stage (always "." between levels), and how many messages it holds.
+// stagedFolder is one folder of a staged Maildir: its name as Dovecot
+// will name it below the restore's target and as doveadm import selects
+// it in the stage (INBOX, Sent, Work.Projects: always "." between levels
+// here; see name), its directory, and how many messages it holds.
 type stagedFolder struct {
-	Name     string
 	Source   string
 	Dir      string // the directory in the staged Maildir: "" for INBOX, else "." + its name on disk
 	Messages int
 }
+
+// name is the folder's name below the target with sep between levels.
+func (f stagedFolder) name(sep string) string { return strings.ReplaceAll(f.Source, ".", sep) }
 
 // key is the folder's name as Dovecot tells folders apart: INBOX in any
 // case is INBOX.
@@ -430,7 +433,7 @@ func twoFolders(short, login, name string, dirs []string) error {
 // otherwise they are modified UTF-7 and decoded, as Dovecot decodes them.
 // It runs as root on the stage before it is handed to the mail user;
 // Run has checked that maildir is a directory reached without a symlink.
-func prepareStage(maildir string, utf8 bool, sep string) ([]stagedFolder, error) {
+func prepareStage(maildir string, utf8 bool) ([]stagedFolder, error) {
 	entries, err := os.ReadDir(maildir)
 	if err != nil {
 		return nil, fmt.Errorf("reading the restored copy: %w", err)
@@ -448,7 +451,7 @@ func prepareStage(maildir string, utf8 bool, sep string) ([]stagedFolder, error)
 		if err != nil {
 			return nil, err
 		}
-		f := stagedFolder{Name: "INBOX", Source: "INBOX", Dir: d, Messages: n}
+		f := stagedFolder{Source: "INBOX", Dir: d, Messages: n}
 		if d != "" {
 			f.Source = d[1:]
 			if !utf8 {
@@ -456,7 +459,6 @@ func prepareStage(maildir string, utf8 bool, sep string) ([]stagedFolder, error)
 					f.Source = dec
 				}
 			}
-			f.Name = strings.ReplaceAll(f.Source, ".", sep)
 		}
 		out = append(out, f)
 	}
@@ -548,13 +550,22 @@ func (s shortfall) Error() string { return s.msg }
 // with what was staged, and returns the number of messages under target.
 // Any folder with fewer messages than staged fails the restore, naming
 // each such folder and its counts.
+//
+// It asks for target* and takes the hierarchy separator from the answer:
+// the character after target in a folder below it ("." on Plesk, "/" for
+// a namespace with separator = /, which an empty prefix does not show).
+// Run refused a target that already existed, so every folder named
+// target, then "." or "/", then more is this restore's; another name
+// starting with target is not, and is not counted. sep names the
+// folders when nothing arrived below target.
 func verifyImport(ctx context.Context, env job.Env, login, target, sep string, expect []stagedFolder, short string) (int, error) {
-	status, err := doveadm(ctx, env, "-f", "tab", "mailbox", "status", "-u", login, "--", "messages", target, target+sep+"*")
+	status, err := doveadm(ctx, env, "-f", "tab", "mailbox", "status", "-u", login, "--", "messages", target+"*")
 	if err != nil {
 		return 0, err
 	}
 	got := map[string]int{}
 	total := 0
+	seen := false
 	sc := bufio.NewScanner(bytes.NewReader(status))
 	nameCol, countCol := -1, -1
 	for first := true; sc.Scan(); first = false {
@@ -580,7 +591,22 @@ func verifyImport(ctx context.Context, env job.Env, login, target, sep string, e
 		if err != nil {
 			return 0, fmt.Errorf("doveadm mailbox status for %s answered %q for messages", login, cols[countCol])
 		}
-		got[cols[nameCol]] = n
+		rest, ok := strings.CutPrefix(cols[nameCol], target)
+		switch {
+		case !ok:
+			continue
+		case rest == "":
+			total += n
+			continue
+		case len(rest) < 2 || (rest[0] != '.' && rest[0] != '/'):
+			continue
+		}
+		if !seen {
+			sep, seen = rest[:1], true
+		}
+		// The staged name has "." between levels.
+		f := stagedFolder{Source: strings.ReplaceAll(rest[1:], rest[:1], ".")}
+		got[f.key()] += n
 		total += n
 	}
 	if err := sc.Err(); err != nil {
@@ -588,8 +614,8 @@ func verifyImport(ctx context.Context, env job.Env, login, target, sep string, e
 	}
 	var missing []string
 	for _, f := range expect {
-		if n := got[target+sep+f.Name]; n < f.Messages {
-			missing = append(missing, fmt.Sprintf("%q %d of %d", f.Name, n, f.Messages))
+		if n := got[f.key()]; n < f.Messages {
+			missing = append(missing, fmt.Sprintf("%q %d of %d", f.name(sep), n, f.Messages))
 		}
 	}
 	if len(missing) > 0 {

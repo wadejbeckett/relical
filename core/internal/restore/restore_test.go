@@ -697,7 +697,7 @@ func TestRestoreBringsBackNonASCIIFoldersOnDovecot24(t *testing.T) {
 	if res.Messages != 22 || res.RestoredTo != "INBOX.Restored 2026-10-15 fedcba98" {
 		t.Errorf("%+v", res)
 	}
-	if l := log(); !strings.Contains(l, "-f tab mailbox status -u alice@example.test -- messages INBOX.Restored 2026-10-15 fedcba98 INBOX.Restored 2026-10-15 fedcba98.*") {
+	if l := log(); !strings.Contains(l, "-f tab mailbox status -u alice@example.test -- messages INBOX.Restored 2026-10-15 fedcba98*\n") {
 		t.Errorf("status args:\n%s", l)
 	}
 }
@@ -872,13 +872,13 @@ func TestStagedFolderNames(t *testing.T) {
 		{true, ".", map[string]int{"INBOX": 1, "Tr&AOQ-ger": 2, "R&-D": 3, "Projekte.&ANw-bersicht": 4, "Bad&Zm9v": 1}},
 		{false, "/", map[string]int{"INBOX": 1, "Träger": 2, "R&D": 3, "Projekte/Übersicht": 4, "Bad&Zm9v": 1}},
 	} {
-		folders, err := prepareStage(m, c.utf8, c.sep)
+		folders, err := prepareStage(m, c.utf8)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := map[string]int{}
 		for _, f := range folders {
-			got[f.Name] = f.Messages
+			got[f.name(c.sep)] = f.Messages
 		}
 		if fmt.Sprint(got) != fmt.Sprint(c.want) {
 			t.Errorf("utf8 %v sep %q: %v, want %v", c.utf8, c.sep, got, c.want)
@@ -990,4 +990,51 @@ func TestRestoreRefusesASymlinkedMaildir(t *testing.T) {
 	if n := stagingEntries(e); len(n) != 0 {
 		t.Errorf("staging left behind: %v", n)
 	}
+}
+
+// The hierarchy separator comes from Dovecot's own answer, not from the
+// configured prefix: with an empty prefix the namespace may still use
+// "/" (separator = /), and what arrived is still found and checked.
+func TestRestoreReadsTheSeparatorFromDovecot(t *testing.T) {
+	status := func(t *testing.T, lines ...string) string {
+		out := filepath.Join(t.TempDir(), "status")
+		os.WriteFile(out, []byte("mailbox\tmessages\n"+strings.Join(lines, "\n")+"\n"), 0o600)
+		return out
+	}
+	tree := map[string][]string{"": messages(1), ".Sent": messages(2), ".Projekte.Übersicht": messages(5)}
+	t.Run("all arrived", func(t *testing.T) {
+		e, env, log := setup(t)
+		env["FAKE_CONFIG_UTF8"] = "yes"
+		env["FAKE_RESTORE_TREE"] = maildirTree(t, tree)
+		env["FAKE_STATUS_OUT"] = status(t, "Restored 2026-10-15 fedcba98\t0", "Restored 2026-10-15 fedcba98/INBOX\t1",
+			"Restored 2026-10-15 fedcba98/Sent\t2", "Restored 2026-10-15 fedcba98/Projekte\t0", "Restored 2026-10-15 fedcba98/Projekte/Übersicht\t5")
+		res, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
+		if err != nil || res.Messages != 8 {
+			t.Fatalf("%+v, %v", res, err)
+		}
+		if l := log(); !strings.Contains(l, "-f tab mailbox status -u alice@example.test -- messages Restored 2026-10-15 fedcba98*\n") {
+			t.Errorf("status args:\n%s", l)
+		}
+	})
+	t.Run("one short", func(t *testing.T) {
+		e, env, _ := setup(t)
+		env["FAKE_CONFIG_UTF8"] = "yes"
+		env["FAKE_RESTORE_TREE"] = maildirTree(t, tree)
+		env["FAKE_STATUS_OUT"] = status(t, "Restored 2026-10-15 fedcba98\t0", "Restored 2026-10-15 fedcba98/INBOX\t1",
+			"Restored 2026-10-15 fedcba98/Sent\t2", "Restored 2026-10-15 fedcba98/Projekte/Übersicht\t4")
+		_, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest"})
+		if err == nil || !strings.Contains(err.Error(), `holds: "Projekte/Übersicht" 4 of 5;`) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("single folder", func(t *testing.T) {
+		e, env, _ := setup(t)
+		env["FAKE_CONFIG_UTF8"] = "yes"
+		env["FAKE_RESTORE_TREE"] = maildirTree(t, tree)
+		env["FAKE_STATUS_OUT"] = status(t, "Restored 2026-10-15 fedcba98\t0", "Restored 2026-10-15 fedcba98/Projekte\t0", "Restored 2026-10-15 fedcba98/Projekte/Übersicht\t5")
+		res, err := Run(context.Background(), e, Request{Domain: "example.test", Mailbox: "alice", Snapshot: "latest", Folder: "Projekte.Übersicht"})
+		if err != nil || res.Messages != 5 {
+			t.Fatalf("%+v, %v", res, err)
+		}
+	})
 }
