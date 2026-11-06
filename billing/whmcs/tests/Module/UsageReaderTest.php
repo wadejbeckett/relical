@@ -491,6 +491,40 @@ final class UsageReaderTest extends ModuleTestCase
         self::assertStringContainsString('last measured on 2026-11-05, 6 days ago', $stale[array_key_last($stale)]['detail']);
     }
 
+    public function testAnAssumptionMadeAfterTheFigureWasReadNeverReplacesIt(): void
+    {
+        // The domain was archived before the addon: the 5th's read finds
+        // 500 GB, frozen from then on. The addon is created on the 6th
+        // before that day's cron, and every later read repeats the 5th.
+        [$host, , $addon] = $this->scripted();
+        $frozen = UsageEstate::withArchive(UsageEstate::GUID_EXAMPLE, [
+            'stored_bytes' => 500 * self::GB, 'bytes_at_provider' => 500 * self::GB, 'stored_bytes_measured_at' => '2026-11-05T10:00:00Z',
+        ]);
+        $this->at('2026-11-05 11:00');
+        $this->estate->answer($host, $frozen);
+        $this->reader()->readAll();
+        self::assertFalse(
+            $this->store->keep($addon, Reading::assumed(Blocks::OWNER_PROVIDER, new \DateTimeImmutable('2026-11-06 07:00', $this->zone), $this->zone)),
+            'the assumption stands only before the first measured figure'
+        );
+        $days = ['2026-11-06', '2026-11-07', '2026-11-08', '2026-11-09', '2026-11-10'];
+        foreach ($days as $day) {
+            $this->at($day . ' 09:00');
+            $this->estate->newProcess();
+            $this->reader()->readAll();
+        }
+
+        $series = $this->store->series($addon);
+        self::assertSame([500 * self::GB, 'read', 'provider'], $this->rows($addon)['2026-11-05']);
+        foreach ($days as $day) {
+            self::assertSame([500 * self::GB, 'carried', 'provider'], $this->rows($addon)[$day], $day);
+            self::assertSame(5, $series->blocksOn($day, Blocks::bytesForGb(100), 1), $day);
+        }
+        $stale = array_values(array_filter($this->differences->recorded, static fn (array $d): bool => $d['kind'] === UsageReader::KIND_STALE));
+        self::assertNotSame([], $stale);
+        self::assertStringContainsString('last measured on 2026-11-05, 5 days ago', $stale[array_key_last($stale)]['detail']);
+    }
+
     public function testASwitchToTheClientsOwnDestinationAfterAnOutageNeverZeroesTheCarriedDays(): void
     {
         [$host, , $addon] = $this->scripted();
@@ -600,6 +634,25 @@ final class UsageReaderTest extends ModuleTestCase
         $this->reader()->readAll();
 
         self::assertSame([40 * self::GB, 'carried', 'provider'], $this->rows($addon)['2026-11-06']);
+        self::assertSame([UsageReader::KIND_READ_SKIPPED], $this->kinds(), 'once for the run, not once per addon');
+        self::assertSame(UsageReader::GROUP_READINGS, $this->differences->recorded[0]['group']);
+        self::assertNull($this->differences->recorded[0]['addonId']);
+        self::assertStringContainsString('Billed size "both"', $this->differences->recorded[0]['detail']);
+    }
+
+    public function testAnUnreadableBilledSizeSettingIsRecordedOncePerRun(): void
+    {
+        $this->setting('archive_billed_size', 'both');
+        $host = UsageEstate::freshHost();
+        $server = $this->estate->server($host);
+        $this->estate->addon($server, UsageEstate::GUID_EXAMPLE);
+        $this->estate->addon($server, UsageEstate::GUID_SHOP, 'shop.example.test');
+        $this->useTransport($this->estate);
+        $this->estate->answer($host, UsageEstate::document());
+
+        $this->reader()->readAll();
+
+        self::assertSame([UsageReader::KIND_READ_SKIPPED], $this->kinds());
     }
 
     public function testAnUnknownDestinationOwnerRecordsNothingNew(): void
@@ -742,6 +795,45 @@ final class UsageReaderTest extends ModuleTestCase
         $unrecorded = array_values(array_filter($this->log, static fn (string $line): bool => str_contains($line, UsageReader::KIND_NOT_RECORDED)));
         self::assertCount(1, $unrecorded);
         self::assertStringContainsString('#' . $broken, $unrecorded[0]);
+    }
+
+    public function testABindingMovedToAnotherServerDuringTheRunTakesNoFigureFromTheOldOne(): void
+    {
+        $old = UsageEstate::freshHost();
+        $oldServer = $this->estate->server($old);
+        $newServer = $this->estate->server(UsageEstate::freshHost());
+        $addon = $this->estate->addon($oldServer, UsageEstate::GUID_EXAMPLE);
+        $this->estate->answer($old, UsageEstate::document());
+        $db = $this->db;
+        $estate = $this->estate;
+        // The domain moves while the old server answers: after the run
+        // listed the addon on it and before its binding is locked. The old
+        // server still lists the domain under the same GUID.
+        $this->useTransport(new class ($estate, $db, $addon, $newServer) implements HttpTransportInterface {
+            public function __construct(
+                private readonly UsageEstate $estate,
+                private readonly Connection $db,
+                private readonly int $addon,
+                private readonly int $newServer,
+            ) {
+            }
+
+            public function post(\WHMCS\Module\Server\Relical\Api\Credentials $credentials, string $packet): string
+            {
+                $answer = $this->estate->post($credentials, $packet);
+                $this->db->table('mod_relical_bindings')->where('addon_id', $this->addon)->update(['server_id' => $this->newServer]);
+
+                return $answer;
+            }
+        });
+
+        $run = $this->reader()->readAll();
+
+        self::assertSame([$old], $this->estate->calls);
+        self::assertSame([$oldServer], $run->serversRead);
+        self::assertSame([], $run->measured);
+        self::assertSame([], $this->rows($addon), 'nothing from the old server\'s document');
+        self::assertSame([], $run->faults);
     }
 
     public function testNoLiveBindingMeansNoCall(): void

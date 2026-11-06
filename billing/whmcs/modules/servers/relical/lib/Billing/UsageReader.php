@@ -41,7 +41,8 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   wrong figure from Plesk never bills less. "archived": archived_bytes
  *   with archived_bytes_measured_at on the provider's storage. On the
  *   client's own destination the figure is 0 either way. A setting that
- *   cannot be read records no new figure: the last one is carried.
+ *   cannot be read records no new figure: the last one is carried, and
+ *   the setting is recorded once per run.
  * - The client's own destination is a fact as of the document's writing:
  *   its 0 sits on the day of the document's generated time, never on an
  *   older measured time, so it never zeroes days billed from a figure on
@@ -170,6 +171,17 @@ final class UsageReader
             );
 
             return $run;
+        }
+        if ($settings->billedSize() === null) {
+            // Archive ids and carried rows are still kept; no new size is.
+            $this->record(
+                self::GROUP_READINGS,
+                self::KIND_READ_SKIPPED,
+                sprintf(
+                    'No new size is recorded until the setting is corrected: %s',
+                    $settings->problems()['archive_billed_size'] ?? 'Billed size cannot be read.'
+                ),
+            );
         }
 
         /** @var array<int, list<int>> $byServer server record id => addon ids */

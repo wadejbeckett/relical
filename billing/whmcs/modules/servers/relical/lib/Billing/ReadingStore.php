@@ -24,7 +24,8 @@ use Illuminate\Database\Connection;
  *   outage, learned later), the carried rows after that day, up to the next
  *   row that is not carried, are brought to carry it; an assumption on the
  *   same owner's storage after it is replaced the same way (the assumption
- *   stands only before the first measured figure). No row of a day
+ *   stands only before the first measured figure). An assumption whose
+ *   day follows such a figure is refused. No row of a day
  *   before the one a figure was measured on is ever changed: a later figure
  *   is not backfilled over a gap.
  * - carryTo() writes a carried row on a day that has none, when an earlier
@@ -73,6 +74,9 @@ final class ReadingStore
      */
     public function keep(int $addonId, Reading $reading): bool
     {
+        if ($reading->source() === Reading::SOURCE_ASSUMED && $this->measuredBefore($addonId, $reading)) {
+            return false;
+        }
         $current = $this->onDay($addonId, $reading->day());
         if ($current !== null && !$reading->outranks($current)) {
             return false;
@@ -135,6 +139,28 @@ final class ReadingStore
             }
             $this->write($addonId, Reading::carried($figure, $old->day(), $old->readAt()), true);
         }
+    }
+
+    /**
+     * Whether the figure in force before $assumption's day is one Plesk
+     * measured on the same owner's storage: the assumption stands only
+     * before the first measured figure, so it is then refused, whichever of
+     * the two arrived first (carryForward() covers the other order).
+     */
+    private function measuredBefore(int $addonId, Reading $assumption): bool
+    {
+        $row = $this->db->table(self::TABLE)
+            ->where('addon_id', $addonId)
+            ->where('day', '<', $assumption->day())
+            ->where('source', '<>', Reading::SOURCE_CARRIED)
+            ->orderByDesc('day')
+            ->first();
+        if ($row === null) {
+            return false;
+        }
+        $last = $this->reading((array) $row);
+
+        return $last->source() === Reading::SOURCE_READ && $last->owner() === $assumption->owner();
     }
 
     private function write(int $addonId, Reading $reading, bool $exists): void

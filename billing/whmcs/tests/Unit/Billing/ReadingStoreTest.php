@@ -174,6 +174,39 @@ final class ReadingStoreTest extends TestCase
         self::assertSame(5, $this->store->series(7)->blocksOn('2026-11-08', Blocks::bytesForGb(100), 1));
     }
 
+    public function testAnAssumptionAfterAFigureOnTheSameStorageIsRefused(): void
+    {
+        // Read on the 12th; the addon is created again on the 14th and its
+        // readings survive. A carried row between them changes nothing.
+        $this->store->keep(7, $this->measured('2026-11-12 04:00', 500 * self::GB));
+        $this->store->carryTo(7, '2026-11-13', $this->at('2026-11-13 09:00'));
+
+        self::assertFalse($this->store->keep(7, Reading::assumed(Blocks::OWNER_PROVIDER, $this->at('2026-11-14 08:00'), $this->zone)));
+        // The same figure delivered again changes nothing either.
+        self::assertFalse($this->store->keep(7, $this->measured('2026-11-12 04:00', 500 * self::GB, readLocal: '2026-11-15 09:00')));
+        $this->store->carryTo(7, '2026-11-15', $this->at('2026-11-15 09:00'));
+
+        self::assertSame([
+            '2026-11-12' => [500 * self::GB, 'read'],
+            '2026-11-13' => [500 * self::GB, 'carried'],
+            '2026-11-15' => [500 * self::GB, 'carried'],
+        ], $this->rows(7));
+        self::assertSame(5, $this->store->series(7)->blocksOn('2026-11-14', Blocks::bytesForGb(100), 1));
+    }
+
+    public function testAnAssumptionAfterAFigureOnAnotherStorageIsKept(): void
+    {
+        // The last figure is on the client's own destination; archive-enable
+        // then names the provider's storage: a newer fact.
+        $this->store->keep(7, $this->measured('2026-11-12 04:00', 0, Blocks::OWNER_CLIENT));
+
+        self::assertTrue($this->store->keep(7, Reading::assumed(Blocks::OWNER_PROVIDER, $this->at('2026-11-14 08:00'), $this->zone)));
+        self::assertSame([
+            '2026-11-12' => [0, 'read'],
+            '2026-11-14' => [1, 'assumed'],
+        ], $this->rows(7));
+    }
+
     public function testAnAssumptionOfAnotherOwnerIsKeptOverAnEarlierFigure(): void
     {
         // archive-enable said the client's own destination on the 6th: a
