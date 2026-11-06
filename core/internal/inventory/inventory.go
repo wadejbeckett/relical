@@ -42,7 +42,117 @@ type Subscription struct {
 	Databases    []Database        `json:"databases"`
 	Destination  string            `json:"destination"`
 	Retention    *config.Retention `json:"retention"`
+	// PanelStatus is PanelActive or PanelSuspended (the panel suspended or
+	// disabled the subscription); Owner is the panel account it belongs
+	// to. Both are required when Archive is set.
+	PanelStatus string `json:"panel_status"`
+	Owner       *Owner `json:"owner"`
+	// Archive is the email archiving of the subscription's domains (nil:
+	// no archived domain).
+	Archive *Archive `json:"archive"`
+	// ArchiveInvalid, when not empty, is why the archive object (or a
+	// field it depends on: panel_status, owner, id) failed validation.
+	// Only the archive part fails: the subscription stays in the inventory
+	// and its backups run, but none of its domains counts as archived (see
+	// ArchivedDomain) and the state of each GUID it names is unknown (see
+	// LiveDomain). It is the core's finding, never the adapter's, so it is
+	// not part of the JSON.
+	ArchiveInvalid string `json:"-"`
 }
+
+// The panel statuses of a subscription.
+const (
+	PanelActive    = "active"
+	PanelSuspended = "suspended"
+)
+
+// Owner is the panel account a subscription belongs to.
+type Owner struct {
+	ID    string `json:"id"`
+	Login string `json:"login"`
+	Type  string `json:"type"` // admin, reseller or customer
+}
+
+// Archive is a subscription's archive settings as the adapter resolved
+// them, with the domains whose archiving is on.
+type Archive struct {
+	Mode          string          `json:"mode"` // copy or copy-delete
+	AgeDays       int             `json:"age_days"`
+	KeepFlagged   bool            `json:"keep_flagged"`
+	IntervalHours int             `json:"interval_hours"`
+	Destination   string          `json:"destination"`
+	SingleCopyAck bool            `json:"single_copy_ack"`
+	Domains       []ArchiveDomain `json:"domains"`
+	// missing are the keys the adapter left out. A left-out bool would
+	// read as false, and keep_flagged false lets flagged mail be removed,
+	// so every key is required.
+	missing []string
+}
+
+// archiveKeys are the keys every archive object carries.
+var archiveKeys = []string{"mode", "age_days", "keep_flagged", "interval_hours", "destination", "single_copy_ack", "domains"}
+
+// UnmarshalJSON decodes strictly, as the rest of the inventory is, and
+// records the keys that are missing for validation to refuse: a missing
+// key fails only the archive part, an unknown one the whole inventory.
+func (a *Archive) UnmarshalJSON(b []byte) error {
+	type plain Archive
+	var p plain
+	if err := decodeStrict(b, &p); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(b, &keys); err != nil {
+		return err
+	}
+	*a = Archive(p)
+	a.missing = nil
+	for _, k := range archiveKeys {
+		if _, ok := keys[k]; !ok {
+			a.missing = append(a.missing, k)
+		}
+	}
+	return nil
+}
+
+// ArchiveDomain is one domain of a subscription whose archiving is on.
+// GUID is the panel's stable identity of the domain: an archive is bound
+// to it, never to the name.
+type ArchiveDomain struct {
+	ID        string   `json:"id"`
+	GUID      string   `json:"guid"`
+	Name      string   `json:"name"`
+	State     string   `json:"state"`      // active or frozen
+	EnabledBy []string `json:"enabled_by"` // plan, admin, api
+	FrozenBy  []string `json:"frozen_by"`  // panel, admin, api; non-empty exactly when frozen
+}
+
+// DomainOff is a live domain of the panel that is in no archive object,
+// with the sources that switched its archiving off explicitly (admin,
+// api, client; empty when none did).
+type DomainOff struct {
+	GUID  string   `json:"guid"`
+	OffBy []string `json:"off_by"`
+}
+
+// The values of the archive fields.
+var (
+	ArchiveModes     = []string{"copy", "copy-delete"}
+	ArchiveStates    = []string{"active", "frozen"}
+	EnabledSources   = []string{"plan", "admin", "api"}
+	FrozenSources    = []string{"panel", "admin", "api"}
+	OffSources       = []string{"admin", "api", "client"}
+	OwnerTypes       = []string{"admin", "reseller", "customer"}
+	ArchiveIntervals = []int{6, 12, 24}
+)
+
+// Limits of an archive object.
+const (
+	MinArchiveAgeDays  = 30
+	MaxArchiveAgeDays  = 36500
+	MaxArchiveDomains  = 1000
+	clientDestinations = "client:"
+)
 
 // Has reports whether feature is among the subscription's features.
 func (s Subscription) Has(feature string) bool {
@@ -95,15 +205,43 @@ type Rename struct {
 // every entry it refuses Invalid. An Invalid entry is a failure: the
 // subscription, or part of it, is not backed up, so an --all run gives it
 // a failed result and exits 1, and report shows a failed row.
+//
+// ID is the subscription's id and GUIDs the domain GUIDs the adapter knows
+// for a skipped subscription or a dropped domain. A domain an entry names
+// is live but its archiving state is unknown, so it is never held,
+// emptied or purged because of this inventory (see NamedBySkip and
+// LiveDomain); an invalid entry that names no GUID blocks every hold (see
+// HoldsBlocked).
 type Skip struct {
-	Name    string `json:"name"`
-	Reason  string `json:"reason"`
-	Invalid bool   `json:"invalid,omitempty"`
+	Name    string   `json:"name"`
+	Reason  string   `json:"reason"`
+	Invalid bool     `json:"invalid,omitempty"`
+	ID      string   `json:"id,omitempty"`
+	GUIDs   GUIDList `json:"guids,omitempty"`
+	// identity is set by validation on the entry of a subscription it
+	// refused (see refused); an adapter's entry is known by its GUIDs.
+	identity identity
 }
 
+type identity int8
+
+const (
+	identityByGUIDs identity = iota // known when GUIDs is not empty
+	identityNone                    // known: the entry names no archived domain
+	identityPartial                 // unknown: some of its GUIDs could not be read
+)
+
+// What an adapter's entry says when its id or guids cannot be read.
+const (
+	skipIDUnread    = "its id is not a subscription id, so the subscription it names is unknown"
+	skipGUIDsUnread = "its guids are not a list of domain GUIDs, so the domains it names are unknown"
+)
+
 // UnmarshalJSON accepts a bare string (the name), an object with name,
-// reason and invalid (only a JSON true counts), or anything else (kept as
-// its JSON text); it never fails.
+// reason, invalid (only a JSON true counts), id and guids, or anything
+// else (kept as its JSON text); it never fails. An id or guids that is
+// present but malformed is never dropped silently: the entry becomes a
+// failure (Invalid) that names no domain, so it blocks every hold.
 func (s *Skip) UnmarshalJSON(b []byte) error {
 	var name string
 	if json.Unmarshal(b, &name) == nil {
@@ -111,16 +249,86 @@ func (s *Skip) UnmarshalJSON(b []byte) error {
 		return nil
 	}
 	var o struct {
-		Name    any `json:"name"`
-		Reason  any `json:"reason"`
-		Invalid any `json:"invalid"`
+		Name    any             `json:"name"`
+		Reason  any             `json:"reason"`
+		Invalid any             `json:"invalid"`
+		ID      any             `json:"id"`
+		GUIDs   json.RawMessage `json:"guids"`
 	}
 	if json.Unmarshal(b, &o) == nil {
 		*s = Skip{Name: text(o.Name), Reason: text(o.Reason), Invalid: o.Invalid == true}
+		var unread []string
+		if o.ID != nil {
+			if id, ok := o.ID.(string); ok && idRE.MatchString(id) {
+				s.ID = id
+			} else {
+				unread = append(unread, skipIDUnread)
+			}
+		}
+		if isSet(o.GUIDs) {
+			var g []string
+			if json.Unmarshal(o.GUIDs, &g) != nil || !validGUIDs(g) {
+				unread = append(unread, skipGUIDsUnread)
+			} else {
+				s.GUIDs = NewGUIDList(g)
+			}
+		}
+		if len(unread) > 0 {
+			s.Reason = strings.Join(append([]string{s.Reason}, unread...), "; ")
+			s.Invalid, s.GUIDs = true, ""
+		}
 		return nil
 	}
 	*s = Skip{Name: string(b)}
 	return nil
+}
+
+// identityKnown reports whether the entry says which domains it is about.
+func (s Skip) identityKnown() bool {
+	switch s.identity {
+	case identityNone:
+		return true
+	case identityPartial:
+		return false
+	}
+	return s.GUIDs != ""
+}
+
+// GUIDList is a list of domain GUIDs. It is held as one string, the GUIDs
+// joined by commas (which a GUID never contains), so that a Skip stays
+// comparable with ==; it prints as a JSON list.
+type GUIDList string
+
+// NewGUIDList returns the list of guids without repeats, in their order.
+func NewGUIDList(guids []string) GUIDList { return GUIDList(strings.Join(dedupe(guids), ",")) }
+
+// List returns the GUIDs.
+func (l GUIDList) List() []string {
+	if l == "" {
+		return nil
+	}
+	return strings.Split(string(l), ",")
+}
+
+// Has reports whether guid is in the list.
+func (l GUIDList) Has(guid string) bool {
+	for _, g := range l.List() {
+		if g == guid {
+			return true
+		}
+	}
+	return false
+}
+
+func (l GUIDList) MarshalJSON() ([]byte, error) { return json.Marshal(orEmpty(l.List())) }
+
+func validGUIDs(g []string) bool {
+	for _, x := range g {
+		if !ValidGUID(x) {
+			return false
+		}
+	}
+	return true
 }
 
 func text(v any) string {
@@ -140,6 +348,15 @@ type Inventory struct {
 	Server        *Server        `json:"server"`
 	Renamed       []Rename       `json:"renamed"`
 	Skipped       []Skip         `json:"skipped"`
+	// DomainsOff is every live domain of the panel that is in no archive
+	// object. nil means the adapter did not give the list, and then
+	// nothing outside the archives is known (see LiveDomain).
+	DomainsOff []DomainOff `json:"domains_off"`
+	// DomainsOffInvalid, when not empty, is why DomainsOff cannot be used:
+	// an entry whose GUID breaks the rule cannot say which domain it
+	// means, so the list answers nothing. Only purge reads the list, so
+	// nothing else fails.
+	DomainsOffInvalid string `json:"-"`
 }
 
 // Find returns the subscription called name.
@@ -183,7 +400,10 @@ var (
 )
 
 var (
-	sysUserRE  = regexp.MustCompile(`^[a-z_][a-z0-9_.-]{0,31}$`)          // Plesk allows john.smith
+	sysUserRE  = regexp.MustCompile(`^[a-z_][a-z0-9_.-]{0,31}$`) // Plesk allows john.smith
+	guidRE     = regexp.MustCompile(`^[0-9a-f][0-9a-f-]{7,63}$`)
+	panelIDRE  = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+	loginRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+-]{0,99}$`)
 	dbNameRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_$-]{0,63}$`) // never a leading - (mysqldump would read an option)
 	dbTypeRE   = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
 	idRE       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -194,9 +414,10 @@ var (
 // output of its inventory_command.
 func Load(ctx context.Context, cfg *config.Config) (Inventory, error) {
 	var (
-		subs    []Subscription
-		server  *Server
-		skipped []Skip
+		subs       []Subscription
+		server     *Server
+		skipped    []Skip
+		domainsOff []DomainOff
 	)
 	if len(cfg.InventoryCommand) > 0 {
 		out, err := runCommand(ctx, cfg.InventoryCommand)
@@ -208,6 +429,7 @@ func Load(ctx context.Context, cfg *config.Config) (Inventory, error) {
 			Subscriptions json.RawMessage `json:"subscriptions"`
 			Server        json.RawMessage `json:"server"`
 			Skipped       json.RawMessage `json:"skipped"`
+			DomainsOff    json.RawMessage `json:"domains_off"`
 		}
 		if err := decodeStrict(out, &w); err != nil {
 			return Inventory{}, fmt.Errorf("inventory_command output: %w", err)
@@ -232,6 +454,12 @@ func Load(ctx context.Context, cfg *config.Config) (Inventory, error) {
 			return Inventory{}, err
 		}
 		skipped = decodeSkipped(w.Skipped)
+		if isSet(w.DomainsOff) {
+			if err := decodeStrict(w.DomainsOff, &domainsOff); err != nil {
+				return Inventory{}, fmt.Errorf("inventory_command output: domains_off: %w", err)
+			}
+			domainsOff = orEmpty(domainsOff)
+		}
 	} else {
 		if err := decodeStrict(cfg.Subscriptions, &subs); err != nil {
 			return Inventory{}, fmt.Errorf("subscriptions: %w", err)
@@ -248,6 +476,8 @@ func Load(ctx context.Context, cfg *config.Config) (Inventory, error) {
 		return inv, err
 	}
 	inv.Skipped = append(inv.Skipped, skipped...)
+	inv.DomainsOff = domainsOff
+	validateArchives(cfg, &inv, subs)
 	return inv, nil
 }
 
@@ -685,7 +915,7 @@ func validate(cfg *config.Config, subs []Subscription, server *Server, requireID
 			for k, err := range errs[i] {
 				reasons[k] = err.Error()
 			}
-			inv.Skipped = append(inv.Skipped, Skip{Name: s.Name, Reason: "invalid inventory entry: " + strings.Join(reasons, "; "), Invalid: true})
+			inv.Skipped = append(inv.Skipped, refused(s, "invalid inventory entry: "+strings.Join(reasons, "; ")))
 			continue
 		}
 		s.Features = orEmpty(s.Features)
@@ -754,3 +984,360 @@ func dedupe(v []string) []string {
 // ValidDatabaseName reports whether name passes the inventory's database
 // name rule and is not a server or panel database.
 func ValidDatabaseName(name string) bool { return dbNameRE.MatchString(name) && !reservedDB(name) }
+
+// ValidGUID reports whether g is a panel GUID as the inventory gives it
+// (lower case).
+func ValidGUID(g string) bool { return guidRE.MatchString(g) }
+
+// ValidPanelID reports whether id is a panel object id (an account or a
+// domain): 1-10 digits without a leading 0.
+func ValidPanelID(id string) bool { return panelIDRE.MatchString(id) }
+
+// ValidLogin reports whether login is a panel account login.
+func ValidLogin(login string) bool { return loginRE.MatchString(login) }
+
+func in[T comparable](v T, allowed []T) bool {
+	for _, a := range allowed {
+		if v == a {
+			return true
+		}
+	}
+	return false
+}
+
+// sources checks a list of on, off or freeze sources: each allowed, none
+// twice.
+func sources(have, allowed []string) error {
+	seen := map[string]bool{}
+	for _, f := range have {
+		if !in(f, allowed) {
+			return fmt.Errorf("unknown source %q (allowed: %s)", f, strings.Join(allowed, ", "))
+		}
+		if seen[f] {
+			return fmt.Errorf("source %q listed twice", f)
+		}
+		seen[f] = true
+	}
+	return nil
+}
+
+// refused is the invalid entry of a subscription validation left out. It
+// keeps the subscription's id and the GUIDs its archive object named, so
+// none of those domains is held, emptied or purged while the entry is
+// invalid. Without an archive object it names no archived domain; when
+// some of the archive's GUIDs cannot be read, the domains it is about are
+// unknown and every hold waits (HoldsBlocked).
+func refused(s Subscription, reason string) Skip {
+	k := Skip{Name: s.Name, Reason: reason, Invalid: true, identity: identityNone}
+	if idRE.MatchString(s.ID) {
+		k.ID = s.ID
+	}
+	if s.Archive == nil {
+		return k
+	}
+	var guids []string
+	for _, d := range s.Archive.Domains {
+		if ValidGUID(d.GUID) {
+			guids = append(guids, d.GUID)
+		} else {
+			k.identity = identityPartial
+		}
+	}
+	k.GUIDs = NewGUIDList(guids)
+	if k.identity == identityNone && k.GUIDs != "" {
+		k.identity = identityByGUIDs
+	}
+	return k
+}
+
+// archiveErrors checks the archive object of s and the fields it depends
+// on (4.2 of the contract).
+func archiveErrors(cfg *config.Config, s *Subscription) []string {
+	a := s.Archive
+	var errs []string
+	add := func(format string, args ...any) { errs = append(errs, fmt.Sprintf(format, args...)) }
+	if s.ID == "" {
+		add("id: is required for archiving (the archive records the subscription's id)")
+	}
+	statusOK := in(s.PanelStatus, []string{PanelActive, PanelSuspended})
+	if !statusOK {
+		add("panel_status: %q must be active or suspended", s.PanelStatus)
+	}
+	if o := s.Owner; o == nil {
+		add("owner: is required")
+	} else {
+		if !ValidPanelID(o.ID) {
+			add("owner.id: %q must be a panel id (1-10 digits, no leading 0)", o.ID)
+		}
+		if !ValidLogin(o.Login) {
+			add("owner.login: %q must be 1-100 of A-Z a-z 0-9 . _ @ + -, starting with a letter or digit", o.Login)
+		}
+		if !in(o.Type, OwnerTypes) {
+			add("owner.type: %q must be admin, reseller or customer", o.Type)
+		}
+	}
+	missing := map[string]bool{}
+	for _, k := range a.missing {
+		missing[k] = true
+		if k != "domains" {
+			add("%s: is required", k)
+		}
+	}
+	if !missing["mode"] && !in(a.Mode, ArchiveModes) {
+		add("mode: %q must be copy or copy-delete", a.Mode)
+	}
+	if !missing["age_days"] && (a.AgeDays < MinArchiveAgeDays || a.AgeDays > MaxArchiveAgeDays) {
+		add("age_days: %d must be %d-%d", a.AgeDays, MinArchiveAgeDays, MaxArchiveAgeDays)
+	}
+	if !missing["interval_hours"] && !in(a.IntervalHours, ArchiveIntervals) {
+		add("interval_hours: %d must be 6, 12 or 24", a.IntervalHours)
+	}
+	switch {
+	case strings.HasPrefix(a.Destination, clientDestinations):
+		add("destination: %q: a client's own destination is not available in this version", a.Destination)
+	case a.Destination != "":
+		if _, ok := cfg.Destinations[a.Destination]; !ok {
+			add("destination: %q is not in destinations", a.Destination)
+		}
+	}
+	if n := len(a.Domains); n < 1 || n > MaxArchiveDomains {
+		add("domains: must list 1-%d domains, got %d", MaxArchiveDomains, n)
+	}
+	mail := map[string]bool{}
+	for _, m := range s.MailDomains {
+		mail[m] = true
+	}
+	guids, ids, names := map[string]int{}, map[string]int{}, map[string]int{}
+	for i, d := range a.Domains {
+		f := fmt.Sprintf("domains[%d]", i)
+		if !ValidPanelID(d.ID) {
+			add("%s.id: %q must be a panel id (1-10 digits, no leading 0)", f, d.ID)
+		}
+		if !ValidGUID(d.GUID) {
+			add("%s.guid: %q must be a panel GUID (lower-case hex digits and -, 8-64 characters)", f, d.GUID)
+		}
+		if !mail[d.Name] {
+			add("%s.name: %s is not one of this subscription's mail_domains", f, d.Name)
+		}
+		if !in(d.State, ArchiveStates) {
+			add("%s.state: %q must be active or frozen", f, d.State)
+		}
+		if len(d.EnabledBy) == 0 {
+			add("%s.enabled_by: is empty (archiving is on only when a source switched it on)", f)
+		} else if err := sources(d.EnabledBy, EnabledSources); err != nil {
+			add("%s.enabled_by: %v", f, err)
+		}
+		if err := sources(d.FrozenBy, FrozenSources); err != nil {
+			add("%s.frozen_by: %v", f, err)
+		}
+		switch {
+		case d.State == "frozen" && len(d.FrozenBy) == 0:
+			add("%s.frozen_by: is empty but the state is frozen (a freeze needs its reason)", f)
+		case d.State == "active" && len(d.FrozenBy) > 0:
+			add("%s.frozen_by: is not empty but the state is active", f)
+		}
+		if statusOK {
+			byPanel := in("panel", d.FrozenBy)
+			if byPanel && s.PanelStatus != PanelSuspended {
+				add("%s.frozen_by: contains panel but panel_status is %s", f, s.PanelStatus)
+			}
+			if !byPanel && s.PanelStatus == PanelSuspended {
+				add("%s.frozen_by: lacks panel but panel_status is suspended", f)
+			}
+		}
+		guids[d.GUID]++
+		ids[d.ID]++
+		names[d.Name]++
+	}
+	for _, g := range sortedCounts(guids) {
+		add("domain GUID %s is listed twice", g)
+	}
+	for _, id := range sortedCounts(ids) {
+		add("domain id %q is listed twice", id)
+	}
+	for _, n := range sortedCounts(names) {
+		add("domain %s is listed twice", n)
+	}
+	return errs
+}
+
+// sortedCounts returns the keys of m counted more than once.
+func sortedCounts(m map[string]int) []string {
+	var out []string
+	for k, n := range m {
+		if n > 1 {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// validateArchives checks every listed subscription's archive object, and
+// the GUIDs and domain ids across the whole inventory, and domains_off.
+// A failure marks only the archive (ArchiveInvalid), never the backup
+// part. subs are all subscriptions the adapter gave, the refused ones
+// too: a GUID one of them also lists is a duplicate all the same.
+func validateArchives(cfg *config.Config, inv *Inventory, subs []Subscription) {
+	guidBy, idBy := map[string][]string{}, map[string][]string{}
+	for _, s := range subs {
+		if s.Archive == nil {
+			continue
+		}
+		for _, d := range s.Archive.Domains {
+			guidBy[d.GUID] = append(guidBy[d.GUID], s.Name)
+			idBy[d.ID] = append(idBy[d.ID], s.Name)
+		}
+	}
+	off := map[string]bool{}
+	var offErrs []string
+	for i, d := range inv.DomainsOff {
+		if !ValidGUID(d.GUID) {
+			offErrs = append(offErrs, fmt.Sprintf("domains_off[%d].guid: %q must be a panel GUID", i, d.GUID))
+			continue
+		}
+		off[d.GUID] = true
+	}
+	if len(offErrs) > 0 {
+		inv.DomainsOffInvalid = "domains_off cannot be used: " + strings.Join(offErrs, "; ")
+	}
+	others := func(names []string, self string) string {
+		var o []string
+		for _, n := range dedupe(names) {
+			if n != self {
+				o = append(o, n)
+			}
+		}
+		return strings.Join(o, ", ")
+	}
+	for i := range inv.Subscriptions {
+		s := &inv.Subscriptions[i]
+		s.ArchiveInvalid = ""
+		if s.Archive == nil {
+			continue
+		}
+		errs := archiveErrors(cfg, s)
+		seenG, seenI := map[string]bool{}, map[string]bool{}
+		for _, d := range s.Archive.Domains {
+			if o := others(guidBy[d.GUID], s.Name); o != "" && !seenG[d.GUID] {
+				errs = append(errs, fmt.Sprintf("domain GUID %s is also listed by %s", d.GUID, o))
+			}
+			if o := others(idBy[d.ID], s.Name); o != "" && !seenI[d.ID] {
+				errs = append(errs, fmt.Sprintf("domain id %q is also listed by %s", d.ID, o))
+			}
+			if off[d.GUID] && !seenG[d.GUID] {
+				errs = append(errs, fmt.Sprintf("domain GUID %s is also in domains_off", d.GUID))
+			}
+			seenG[d.GUID], seenI[d.ID] = true, true
+		}
+		if len(errs) > 0 {
+			s.ArchiveInvalid = "archive settings invalid: " + strings.Join(errs, "; ")
+		}
+	}
+}
+
+// ArchivedDomain returns the subscription whose archive object lists guid
+// and that domain, when the object passed validation: the domain's
+// archiving is on, and its state (active or frozen) is the one given.
+func (inv Inventory) ArchivedDomain(guid string) (Subscription, ArchiveDomain, bool) {
+	for _, s := range inv.Subscriptions {
+		if s.Archive == nil || s.ArchiveInvalid != "" {
+			continue
+		}
+		for _, d := range s.Archive.Domains {
+			if d.GUID == guid {
+				return s, d, true
+			}
+		}
+	}
+	return Subscription{}, ArchiveDomain{}, false
+}
+
+// NamedBySkip returns the first skipped entry whose guids hold guid: the
+// domain is live, but this inventory does not say whether its archiving
+// is on, so nothing may be concluded about it. A domain that a valid
+// archive object lists is known from that object even when an entry also
+// names it (an adapter can mark part of a listed subscription, such as
+// its website files), so callers ask ArchivedDomain first, as LiveDomain
+// does.
+func (inv Inventory) NamedBySkip(guid string) (Skip, bool) {
+	for _, s := range inv.Skipped {
+		if s.GUIDs.Has(guid) {
+			return s, true
+		}
+	}
+	return Skip{}, false
+}
+
+// HoldsBlocked returns the invalid entries that do not say which domains
+// they are about (no GUIDs, or GUIDs that could not be read), other than
+// an entry for part of a subscription the inventory still lists (by name
+// or id), whose domains its archive object gives. While there is one, the
+// panel was not read in full, so no archive may be declared missing from
+// this inventory: every "absent, so held" conclusion waits.
+func (inv Inventory) HoldsBlocked() []Skip {
+	var out []Skip
+	for _, s := range inv.Skipped {
+		if !s.Invalid || s.identityKnown() || inv.lists(s) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// lists reports whether the entry is about a subscription the inventory
+// lists: the same name, or the same id.
+func (inv Inventory) lists(k Skip) bool {
+	for _, s := range inv.Subscriptions {
+		if s.Name == k.Name || (k.ID != "" && s.ID == k.ID) {
+			return true
+		}
+	}
+	return false
+}
+
+// LiveDomain answers, for purge, what this inventory says about the
+// domain with GUID guid. listed: an archive object lists it. offBy: the
+// sources that switched its archiving off, when domains_off lists it (an
+// empty, non-nil list when none did). known is false when the inventory
+// cannot tell the domain's state: the archive object that lists it is
+// invalid; a skipped entry names it; domains_off is absent or cannot be
+// used; or domains_off lists it twice or with an off_by that breaks the
+// rule. A purge needs known, not listed, and either no offBy (not a live
+// domain) or a non-empty one.
+func (inv Inventory) LiveDomain(guid string) (listed bool, offBy []string, known bool) {
+	for _, s := range inv.Subscriptions {
+		if s.Archive == nil {
+			continue
+		}
+		for _, d := range s.Archive.Domains {
+			if d.GUID == guid {
+				_, _, ok := inv.ArchivedDomain(guid)
+				return true, nil, ok
+			}
+		}
+	}
+	if _, ok := inv.NamedBySkip(guid); ok {
+		return false, nil, false
+	}
+	if inv.DomainsOff == nil {
+		return false, nil, false
+	}
+	var found []DomainOff
+	for _, d := range inv.DomainsOff {
+		if !ValidGUID(d.GUID) {
+			return false, nil, false
+		}
+		if d.GUID == guid {
+			found = append(found, d)
+		}
+	}
+	switch {
+	case len(found) == 0:
+		return false, nil, true
+	case len(found) > 1, found[0].OffBy == nil, sources(found[0].OffBy, OffSources) != nil:
+		return false, nil, false
+	}
+	return false, append([]string{}, found[0].OffBy...), true
+}

@@ -24,11 +24,20 @@ type Retention struct {
 	Daily   int `json:"daily"`
 	Weekly  int `json:"weekly"`
 	Monthly int `json:"monthly"`
+	// Last keeps the newest Last snapshots whatever their age (0: none
+	// beyond the daily, weekly and monthly ones).
+	Last int `json:"last"`
 }
+
+// MaxRetentionLast bounds Retention.Last.
+const MaxRetentionLast = 10000
 
 // Validate refuses a policy that would keep nothing.
 func (r Retention) Validate() error {
-	if r.Daily < 0 || r.Weekly < 0 || r.Monthly < 0 || r.Daily+r.Weekly+r.Monthly == 0 {
+	if r.Last < 0 || r.Last > MaxRetentionLast {
+		return fmt.Errorf("retention.last %d must be 0-%d", r.Last, MaxRetentionLast)
+	}
+	if r.Daily < 0 || r.Weekly < 0 || r.Monthly < 0 || r.Daily+r.Weekly+r.Monthly+r.Last == 0 {
 		return errors.New("retention must keep at least one snapshot")
 	}
 	return nil
