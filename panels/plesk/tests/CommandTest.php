@@ -907,6 +907,12 @@ final class CommandTest extends TestCase
         yield 'restore-run check by an administrator' => ['restore-run.php', ['--check', self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12']];
         yield 'cache-clear all' => ['cache-clear.php', []];
         yield 'cache-clear one' => ['cache-clear.php', ['example.test']];
+        yield 'subscription-settings get' => ['subscription-settings.php', ['get', '17']];
+        yield 'subscription-settings set-admin' => ['subscription-settings.php', ['set-admin', '17', 'admin', self::ADMIN_PAYLOAD]];
+        yield 'subscription-settings set-client' => ['subscription-settings.php', ['set-client', '17', 'cust1', self::CLIENT_PAYLOAD]];
+        yield 'subscription-settings get-domain' => ['subscription-settings.php', ['get-domain', self::DOMAIN_GUID]];
+        yield 'subscription-settings set-admin-domain' => ['subscription-settings.php', ['set-admin-domain', self::DOMAIN_GUID, 'admin', '{"rev": 3, "admin": {"archive": "off"}}']];
+        yield 'subscription-settings set-client-domain' => ['subscription-settings.php', ['set-client-domain', self::DOMAIN_GUID, 'cust1', '{"rev": 0, "client": {"off": true}}']];
     }
 
     /**
@@ -978,6 +984,81 @@ final class CommandTest extends TestCase
         yield 'restore-read ls too much' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', 'a', 'b']];
         yield 'cache-clear the server' => ['cache-clear.php', ['_server']];
         yield 'cache-clear two' => ['cache-clear.php', ['example.test', 'other.example.test']];
+        yield 'subscription-settings nothing' => ['subscription-settings.php', []];
+        yield 'subscription-settings an unknown operation' => ['subscription-settings.php', ['delete', '17']];
+        yield 'subscription-settings get by name' => ['subscription-settings.php', ['get', 'example.test']];
+        yield 'subscription-settings get a path' => ['subscription-settings.php', ['get', '../17']];
+        yield 'subscription-settings get with a leading zero' => ['subscription-settings.php', ['get', '017']];
+        yield 'subscription-settings get twice' => ['subscription-settings.php', ['get', '17', '18']];
+        yield 'subscription-settings get-domain an upper-case GUID' => ['subscription-settings.php', ['get-domain', strtoupper(self::DOMAIN_GUID)]];
+        yield 'subscription-settings get-domain a path' => ['subscription-settings.php', ['get-domain', '../domains/x']];
+        yield 'subscription-settings get-domain by id' => ['subscription-settings.php', ['get-domain', '23']];
+        yield 'subscription-settings set-admin without an actor' => ['subscription-settings.php', ['set-admin', '17', self::ADMIN_PAYLOAD]];
+        yield 'subscription-settings set-admin with a client payload' => ['subscription-settings.php', ['set-admin', '17', 'admin', self::CLIENT_PAYLOAD]];
+        yield 'subscription-settings set-client with an administrator payload' => ['subscription-settings.php', ['set-client', '17', 'cust1', self::ADMIN_PAYLOAD]];
+        yield 'subscription-settings set-client an actor that is an option' => ['subscription-settings.php', ['set-client', '17', '-x', self::CLIENT_PAYLOAD]];
+        yield 'subscription-settings set-client a payload that is not JSON' => ['subscription-settings.php', ['set-client', '17', 'cust1', 'mode=copy']];
+        yield 'subscription-settings set-client-domain with an administrator payload' => ['subscription-settings.php', ['set-client-domain', self::DOMAIN_GUID, 'cust1', '{"rev": 0, "admin": {"archive": "on"}}']];
+        yield 'subscription-settings set-admin-domain by subscription id' => ['subscription-settings.php', ['set-admin-domain', '17', 'admin', '{"rev": 0, "admin": {"archive": "on"}}']];
+    }
+
+    private const DOMAIN_GUID = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+    private const ADMIN_PAYLOAD = '{"rev": 7, "admin": {"mode": null, "age_days": null, "keep_flagged": null, "interval_hours": null, "backup_retention": null, "locks": ["mode"], "frozen": false}}';
+    private const CLIENT_PAYLOAD = '{"rev": 7, "client": {"mode": "copy-delete", "age_days": 730, "interval_hours": 12, "backup_last": 40, "single_copy_ack": true}}';
+
+    /** @return iterable<string, array{list<string>}> */
+    public static function settingsArgumentsWithNonASCII(): iterable
+    {
+        yield 'the subscription id' => [['get', '1७']];
+        yield 'the GUID' => [['get-domain', '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4ď']];
+        yield 'the operation' => [['gét', '17']];
+        yield 'the actor' => [['set-client', '17', 'cüst1', self::CLIENT_PAYLOAD]];
+        yield 'the payload' => [['set-client', '17', 'cust1', str_replace('"copy-delete"', '"cöpy"', self::CLIENT_PAYLOAD)]];
+    }
+
+    /**
+     * The ASCII rule of the new root script: every argument is an
+     * identifier with an ASCII pattern or ASCII JSON, so a value that is not
+     * ASCII is refused raw, and refused encoded too: the script takes no
+     * free text and does not decode RootArgs, so the encoded value arrives
+     * as a word starting with "-".
+     *
+     * @dataProvider settingsArgumentsWithNonASCII
+     * @param list<string> $args
+     */
+    public function testTheSettingsScriptRefusesNonASCIIRawAndEncoded(array $args): void
+    {
+        foreach ([$args, RootArgs::encode($args)] as $sent) {
+            try {
+                Command::scriptArgs('subscription-settings.php', $sent);
+                self::fail('accepted: ' . implode(' ', $sent));
+            } catch (InvalidArgumentException $e) {
+                self::assertDoesNotMatchRegularExpression('/[^\x20-\x7e]/', $e->getMessage());
+            }
+        }
+        self::assertNotSame($args, RootArgs::encode($args), 'the encoded form differs');
+    }
+
+    public function testTheSettingsScriptTakesNoFreeText(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/subscription-settings.php');
+        self::assertStringNotContainsString('RootArgs::decode', $source);
+        self::assertStringContainsString("Command::scriptArgs('subscription-settings.php', array_slice(\$argv, 1))", $source);
+        self::assertStringContainsString("ScriptIO::requireRoot('subscription-settings.php')", $source);
+    }
+
+    public function testEveryScriptOfTheScreensHasItsOwnArgumentRule(): void
+    {
+        // The three allow-lists: relical-root's case (above), SCRIPTS, and
+        // scriptArgs(). A script missing from scriptArgs() would fall to
+        // "takes no arguments", so the ones that take arguments are named.
+        $source = (string) file_get_contents(__DIR__ . '/../plib/library/Relical/Command.php');
+        $noArguments = ['write-config.php', 'install-timers.php', 'overview.php', 'probe.php', 'log-tail.php', 'running.php', 'run-all.php'];
+        foreach (Command::SCRIPTS as $script) {
+            $hasCase = str_contains($source, "case '" . $script . "':");
+            self::assertSame(!in_array($script, $noArguments, true), $hasCase, $script);
+        }
+        self::assertContains('subscription-settings.php', Command::SCRIPTS);
     }
 
     /**

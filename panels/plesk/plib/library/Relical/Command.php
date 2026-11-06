@@ -36,6 +36,21 @@ final class Command
         'hostkey.php', 'probe.php', 'log-tail.php', 'running.php',
         'restore-run.php', 'restore-result.php', 'restore-running.php',
         'restore-read.php', 'cache-clear.php', 'run-all.php',
+        'subscription-settings.php',
+    ];
+
+    /**
+     * subscription-settings.php's operations and what each takes after the
+     * operation: a subscription id or a domain GUID, then, for a write, the
+     * login acting and the JSON payload of its section.
+     */
+    public const SETTINGS_OPERATIONS = [
+        'get' => 'id',
+        'set-admin' => 'id',
+        'set-client' => 'id',
+        'get-domain' => 'guid',
+        'set-admin-domain' => 'guid',
+        'set-client-domain' => 'guid',
     ];
 
     /** restore-run.php's marker for a restore an administrator started (not held to the daily limit). */
@@ -271,7 +286,8 @@ final class Command
      * restore-run.php `[--check] <id> [--admin] restore ...` (a customer
      * restore, see customerRestore(); `--admin` when an administrator
      * started it; `--check` to ask only whether it would start), restore-result.php `<id>`,
-     * restore-running.php `<subscription>`, every other script none.
+     * restore-running.php `<subscription>`, subscription-settings.php one
+     * of SETTINGS_OPERATIONS (see settingsArgs()), every other script none.
      *
      * @param list<string> $args the arguments after the script name
      * @return list<string> the arguments, unchanged
@@ -319,6 +335,9 @@ final class Command
                 return $args;
             case 'restore-read.php':
                 self::readCliArgs($args);
+                return $args;
+            case 'subscription-settings.php':
+                self::settingsArgs($args);
                 return $args;
             case 'cache-clear.php':
                 if (count($args) > 1) {
@@ -517,6 +536,54 @@ final class Command
         self::parse($cli);
 
         return $cli;
+    }
+
+    /**
+     * subscription-settings.php's arguments: `get <id>`,
+     * `get-domain <guid>`, `set-admin|set-client <id> <login> <json>` and
+     * `set-admin-domain|set-client-domain <guid> <login> <json>`. Every
+     * argument is ASCII by its pattern (the JSON as SubscriptionSettings::
+     * payloadText() takes it), the script takes no free text and so never
+     * decodes RootArgs: a value the screens had to encode arrives starting
+     * with "-" and is refused here. The payload is decoded as strictly as
+     * the script will decode it again as root.
+     *
+     * @param list<string> $args
+     * @return list<string> the arguments, unchanged
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function settingsArgs(array $args): array
+    {
+        $args = array_values(array_map('strval', $args));
+        $op = $args[0] ?? '';
+        if (!array_key_exists($op, self::SETTINGS_OPERATIONS)) {
+            throw new InvalidArgumentException('subscription-settings.php takes ' . implode(', ', array_keys(self::SETTINGS_OPERATIONS)));
+        }
+        $write = str_starts_with($op, 'set-');
+        if (count($args) !== ($write ? 4 : 2)) {
+            throw new InvalidArgumentException(sprintf(
+                'subscription-settings.php %s takes <%s>%s',
+                $op,
+                self::SETTINGS_OPERATIONS[$op],
+                $write ? ' <login> <json>' : ''
+            ));
+        }
+        if (self::SETTINGS_OPERATIONS[$op] === 'id') {
+            SubscriptionSettings::id($args[1]);
+        } else {
+            DomainSettings::guid($args[1]);
+        }
+        if ($write) {
+            self::actor($args[2]);
+            match ($op) {
+                'set-admin' => SubscriptionSettings::adminPayload($args[3]),
+                'set-client' => SubscriptionSettings::clientPayload($args[3]),
+                'set-admin-domain' => DomainSettings::adminPayload($args[3]),
+                default => DomainSettings::clientPayload($args[3]),
+            };
+        }
+
+        return $args;
     }
 
     /**
