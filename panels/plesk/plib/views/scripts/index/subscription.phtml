@@ -1,0 +1,121 @@
+<?php
+/** @var pm_View $this */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+echo $this->render('index/_archive-style.phtml');
+$p = $this->page;
+$h = $p['header'];
+$job = fn (array $query): string => $this->jobUrl . '?' . http_build_query(['id' => $h['id']] + $query, '', '&', PHP_QUERY_RFC3986);
+?>
+<table class="relical-table">
+    <tbody>
+        <tr><td>Subscription</td><td><strong><?php echo $e($h['name']); ?></strong> (id <?php echo $e($h['id']); ?>)</td></tr>
+        <tr><td>Owner account</td><td><?php echo $e($h['account']); ?></td></tr>
+        <tr><td>Plesk status</td><td class="<?php echo $h['panel'] === 'active' ? '' : 'relical-error'; ?>"><?php echo $e($h['panel']); ?></td></tr>
+    </tbody>
+</table>
+<?php foreach ($p['notes'] as $note): ?>
+<p class="relical-error"><?php echo $e($note); ?></p>
+<?php endforeach; ?>
+
+<h3 class="relical-section">Domains</h3>
+<?php if ($p['domains'] === []): ?>
+<p class="relical-muted">No domain of this subscription has mail service, so there is nothing to archive.</p>
+<?php else: ?>
+<table class="relical-table">
+    <thead><tr><th>Domain</th><th>Switch</th><th>Sources</th><th>Result</th></tr></thead>
+    <tbody>
+    <?php foreach ($p['domains'] as $row): ?>
+        <tr>
+            <td><strong><?php echo $e($row['name']); ?></strong><?php if ($row['main']): ?><br><span class="relical-muted">main domain</span><?php endif; ?></td>
+            <td><?php echo $e($row['switch'] === null ? '' : \Noiz\Relical\AdminSubscriptionView::SWITCHES[$row['switch']]); ?></td>
+            <td><?php foreach ($row['sources'] as $source): ?><?php echo $e($source); ?><br><?php endforeach; ?></td>
+            <td>
+                <?php echo $e($row['result']); ?>
+                <?php foreach ($row['conflicts'] as $conflict): ?><br><span class="relical-error"><?php echo $e($conflict); ?></span><?php endforeach; ?>
+                <?php foreach ($row['notes'] as $note): ?><br><span class="relical-error"><?php echo $e($note); ?></span><?php endforeach; ?>
+                <?php if ($row['record_error'] !== ''): ?><br><span class="relical-error"><?php echo $e($row['record_error']); ?></span><?php endif; ?>
+            </td>
+        </tr>
+    <?php endforeach; ?>
+    </tbody>
+</table>
+<?php if ($this->switchesForm !== null): ?>
+<p class="relical-muted">
+    Automatic follows the plan item (main domain only), the billing interface
+    and the client's switch-off. On and Off are the administrator's and
+    decide over every other source.
+</p>
+<?php echo $this->switchesForm; ?>
+<?php endif; ?>
+<?php endif; ?>
+
+<h3 class="relical-section">Settings</h3>
+<table class="relical-table">
+    <thead><tr><th>Setting</th><th>In force</th><th>From</th><th>Locked for the client</th></tr></thead>
+    <tbody>
+    <?php foreach ($p['settings'] as $s): ?>
+        <tr>
+            <td><?php echo $e($s['label']); ?></td>
+            <td><?php echo $e($s['value']); ?><?php if ($s['ignored'] !== null): ?><br><span class="relical-muted"><?php echo $e($s['ignored']); ?></span><?php endif; ?></td>
+            <td><?php echo $e($s['source']); ?></td>
+            <td><?php echo $s['lock'] === null ? '<span class="relical-muted">administrator only</span>' : ($s['locked'] ? 'yes' : 'no'); ?></td>
+        </tr>
+    <?php endforeach; ?>
+    </tbody>
+</table>
+<?php if ($p['frozen']): ?><p class="relical-error">Archiving of every domain of this subscription is frozen by the administrator.</p><?php endif; ?>
+<?php echo $this->settingsForm; ?>
+
+<h3 class="relical-section">Archives</h3>
+<?php if ($p['report_message'] !== ''): ?><p class="relical-muted"><?php echo $e($p['report_message']); ?></p><?php endif; ?>
+<?php foreach ($p['domains'] as $row): ?>
+<h4><?php echo $e($row['name']); ?></h4>
+<?php $a = $row['archive']; ?>
+<?php if ($a === null): ?>
+<p class="relical-muted"><?php echo $e($row['archive_error'] !== '' ? 'No archive facts: ' . $row['archive_error'] : 'No archive facts.'); ?></p>
+<?php else: ?>
+<?php if ($a['progress'] !== ''): ?><p class="relical-notice"><?php echo $e(ucfirst($a['progress'])); ?>.</p><?php endif; ?>
+<?php if ($a['grace'] !== null): ?>
+<p class="relical-notice"><?php echo $e($a['grace']); ?> <a href="<?php echo $e($this->graceUrl); ?>">Cancel (set the mode back to copy)</a></p>
+<?php endif; ?>
+<?php foreach ($a['alarms'] as $alarm): ?>
+<p class="relical-alarm">
+    <?php echo $e(ucfirst($alarm['kind'])); ?> alarm <code><?php echo $e($alarm['id']); ?></code>, raised <?php echo $e($alarm['raised']); ?>: <?php echo $e($alarm['detail']); ?>
+    <a href="<?php echo $e($job(['domain' => $row['name'], 'kind' => 'ack', 'alarm' => $alarm['id']])); ?>">Acknowledge</a>
+</p>
+<?php endforeach; ?>
+<table class="relical-table">
+    <tbody>
+        <tr><td>Archive</td><td><code><?php echo $e($a['id']); ?></code>, <?php echo $e($a['state']); ?></td></tr>
+        <tr><td>Messages</td><td><?php echo $e($a['messages']); ?></td></tr>
+        <tr><td>Archived / stored</td><td><?php echo $e($a['archived']); ?> / <?php echo $e($a['stored']); ?></td></tr>
+        <tr><td>Oldest / newest message</td><td><?php echo $e($a['oldest']); ?> / <?php echo $e($a['newest']); ?></td></tr>
+        <tr><td>Last run / next due</td><td><?php echo $e($a['last_run']); ?> / <?php echo $e($a['next_due']); ?></td></tr>
+        <tr><td>Confirmed</td><td><?php echo $e($a['confirmed']); ?></td></tr>
+        <tr><td>Removed from the mailboxes in the last 24 hours</td><td><?php echo $e($a['removed_24h']); ?></td></tr>
+    </tbody>
+</table>
+<?php if ($a['mailboxes'] !== []): ?>
+<table class="relical-table">
+    <thead><tr><th>Mailbox</th><th>In the panel</th><th>Messages</th><th>Size</th><th>Still in the mailbox</th><th>Removed</th><th>Folders</th><th>Oldest</th><th>Newest</th></tr></thead>
+    <tbody>
+    <?php foreach ($a['mailboxes'] as $m): ?>
+        <tr>
+            <td><?php echo $e($m['logins']); ?></td><td><?php echo $e($m['live']); ?></td><td><?php echo $e($m['messages']); ?></td><td><?php echo $e($m['size']); ?></td>
+            <td><?php echo $e($m['live_messages']); ?></td><td><?php echo $e($m['removed']); ?></td><td><?php echo $e($m['folders']); ?></td><td><?php echo $e($m['oldest']); ?></td><td><?php echo $e($m['newest']); ?></td>
+        </tr>
+    <?php endforeach; ?>
+    </tbody>
+</table>
+<?php endif; ?>
+<?php endif; ?>
+<?php if ($row['actions'] !== []): ?>
+<p>
+    <?php foreach ($row['actions'] as $kind => $label): ?>
+    <a class="relical-button" href="<?php echo $e($job(['domain' => $row['name'], 'kind' => $kind])); ?>"><?php echo $e($label); ?></a>
+    <?php endforeach; ?>
+</p>
+<?php endif; ?>
+<?php endforeach; ?>
+
+<p><a href="<?php echo $e($this->backUrl); ?>">Back to Relical Backup</a></p>

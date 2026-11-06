@@ -22,6 +22,13 @@ use Throwable;
  *     [--check] <job id> <kind> <subscription> <by> [<flags>]
  *     --result <job id>
  *
+ * An acknowledgement (`ack`) also takes `--reason <JSON string>`: the
+ * administrator's reason, which is written to the panel audit
+ * (PanelAudit) with the outcome and never reaches the core. It travels as
+ * one JSON string literal (reasonArg()), printable ASCII however the
+ * reason is written, so like every other argument it crosses mod_wrapper
+ * as it is and the script never decodes RootArgs.
+ *
  * Each kind runs exactly one core command, with only the flags KINDS lists
  * for it; the flags that make a kind what it is (`--dry-run` of a dry run)
  * and `--actor` (from <by>, for the kinds that write a ledger line) are
@@ -81,6 +88,12 @@ final class ArchiveJob
     public const INTERRUPTED = 'the job was interrupted';
     public const TIMED_OUT = 'the job did not finish in time';
 
+    /** The longest reason of an acknowledgement, in characters. */
+    public const REASON_MAX = 500;
+
+    /** The job-level flag of an acknowledgement's reason (not a core flag). */
+    public const REASON_FLAG = '--reason';
+
     /** What a customer may read of a failed job as it is; anything else reads as FAILED. */
     private const CUSTOMER_SAFE = [self::BUSY, self::STOPPED];
 
@@ -90,8 +103,9 @@ final class ArchiveJob
      * Checks archive-job.php's arguments (see the class comment).
      *
      * @param list<string> $args
-     * @return array{mode: string, id: string, kind: string, subscription: string, by: string, cli: list<string>}
-     *         mode: check, run or result (result has only the id; the rest is '' or [])
+     * @return array{mode: string, id: string, kind: string, subscription: string, by: string, cli: list<string>, reason: ?string}
+     *         mode: check, run or result (result has only the id; the rest is '', [] or null);
+     *         reason: the acknowledgement's reason, null for every other kind
      * @throws InvalidArgumentException naming what was refused
      */
     public static function parseArgs(array $args): array
@@ -102,7 +116,7 @@ final class ArchiveJob
                 throw new InvalidArgumentException('archive-job.php --result takes <job id>');
             }
 
-            return ['mode' => 'result', 'id' => Command::jobId($args[1]), 'kind' => '', 'subscription' => '', 'by' => '', 'cli' => []];
+            return ['mode' => 'result', 'id' => Command::jobId($args[1]), 'kind' => '', 'subscription' => '', 'by' => '', 'cli' => [], 'reason' => null];
         }
         $mode = 'run';
         if (($args[0] ?? '') === self::CHECK_FLAG) {
@@ -119,8 +133,95 @@ final class ArchiveJob
         }
         Command::domain($subscription);
         Command::actor($by);
+        [$flags, $reason] = self::takeReason($kind, array_slice($args, 4));
 
-        return ['mode' => $mode, 'id' => $id, 'kind' => $kind, 'subscription' => $subscription, 'by' => $by, 'cli' => self::coreArgs($kind, $by, array_slice($args, 4))];
+        return ['mode' => $mode, 'id' => $id, 'kind' => $kind, 'subscription' => $subscription, 'by' => $by, 'cli' => self::coreArgs($kind, $by, $flags), 'reason' => $reason];
+    }
+
+    /**
+     * An acknowledgement's reason as archive-job.php takes it: one JSON
+     * string literal, with every character outside printable ASCII
+     * written as a \u escape.
+     *
+     * @throws InvalidArgumentException for a reason reason() would refuse
+     */
+    public static function reasonArg(string $reason): string
+    {
+        $reason = trim($reason);
+        if (preg_match('//u', $reason) !== 1) {
+            throw new InvalidArgumentException('the reason must be text');
+        }
+        $arg = json_encode($reason, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        self::reason($arg);
+
+        return $arg;
+    }
+
+    /**
+     * Reads an acknowledgement's reason from its argument: a JSON string
+     * literal of printable ASCII that decodes to 1 to REASON_MAX
+     * characters of UTF-8 text, trimmed, with no control character, line
+     * or paragraph separator, or bidirectional embedding, override or
+     * isolate (the rule of Command::folder()).
+     *
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function reason(string $arg): string
+    {
+        if (strlen($arg) > 12 * self::REASON_MAX + 2 || preg_match('/^"[\x20-\x7e]*"$/D', $arg) !== 1) {
+            throw new InvalidArgumentException('--reason must be one JSON string of printable ASCII');
+        }
+        try {
+            $reason = json_decode($arg, false, 2, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw new InvalidArgumentException('--reason must be one JSON string of printable ASCII');
+        }
+        if (!is_string($reason) || preg_match('//u', $reason) !== 1) {
+            throw new InvalidArgumentException('--reason must be one JSON string of UTF-8 text');
+        }
+        $reason = trim($reason);
+        if ($reason === '' || mb_strlen($reason, 'UTF-8') > self::REASON_MAX) {
+            throw new InvalidArgumentException(sprintf('the reason must be 1 to %d characters', self::REASON_MAX));
+        }
+        if (preg_match('/^[^\p{Cc}\p{Zl}\p{Zp}\x{202A}-\x{202E}\x{2066}-\x{2069}]+$/uD', $reason) !== 1) {
+            throw new InvalidArgumentException('the reason must be one line of text without control or direction characters');
+        }
+
+        return $reason;
+    }
+
+    /**
+     * Splits the reason off an acknowledgement's flags: required there,
+     * refused for every other kind.
+     *
+     * @param list<string> $flags
+     * @return array{0: list<string>, 1: ?string} the core flags and the reason
+     */
+    private static function takeReason(string $kind, array $flags): array
+    {
+        $rest = [];
+        $reason = null;
+        for ($i = 0, $n = count($flags); $i < $n; $i++) {
+            if ($flags[$i] !== self::REASON_FLAG) {
+                $rest[] = $flags[$i];
+                continue;
+            }
+            if ($kind !== 'ack') {
+                throw new InvalidArgumentException(sprintf('%s is not allowed for a %s job', self::REASON_FLAG, $kind));
+            }
+            if ($reason !== null) {
+                throw new InvalidArgumentException(sprintf('%s given twice', self::REASON_FLAG));
+            }
+            if ($i + 1 >= $n) {
+                throw new InvalidArgumentException(sprintf('%s needs a value', self::REASON_FLAG));
+            }
+            $reason = self::reason($flags[++$i]);
+        }
+        if ($kind === 'ack' && $reason === null) {
+            throw new InvalidArgumentException(sprintf('an ack job needs %s', self::REASON_FLAG));
+        }
+
+        return [$rest, $reason];
     }
 
     /**
@@ -203,7 +304,7 @@ final class ArchiveJob
     /**
      * The record of a job that is starting.
      *
-     * @param array{id: string, kind: string, subscription: string, by: string, cli: list<string>} $job from parseArgs()
+     * @param array{id: string, kind: string, subscription: string, by: string, cli: list<string>, reason: ?string} $job from parseArgs()
      * @return array<string, mixed>
      */
     public static function running(array $job, int $now): array
@@ -301,13 +402,18 @@ final class ArchiveJob
      * held list (they may have changed). A job refused as busy leaves a
      * failed record and runs nothing.
      *
-     * @param array{id: string, kind: string, subscription: string, by: string, cli: list<string>} $job from parseArgs()
+     * @param array{id: string, kind: string, subscription: string, by: string, cli: list<string>, reason: ?string} $job from parseArgs()
      * @param callable(list<string>, float, ?callable(int): void): array{code: int, stdout: string, stderr: string, timed_out: bool} $core
      *        runs `relical -config <file> <cli>` (Command::parse, Process::capture)
+     * An acknowledgement opens the panel audit before its core command
+     * runs (it is not made when it cannot be audited) and writes one line
+     * with the reason and the outcome after it.
+     *
      * @param callable(): int $clock
+     * @param ?PanelAudit     $audit where an acknowledgement's reason goes (required for one)
      * @return array<string, mixed>
      */
-    public static function execute(JobStore $jobs, RestoreStore $cache, array $job, callable $core, callable $clock): array
+    public static function execute(JobStore $jobs, RestoreStore $cache, array $job, callable $core, callable $clock, ?PanelAudit $audit = null): array
     {
         $jobs->ensure();
         $jobs->prune($clock());
@@ -328,13 +434,37 @@ final class ArchiveJob
             }
             try {
                 $record = self::resolve($record, $core, $clock);
+                $handle = null;
+                if ($record['state'] === 'running' && $job['kind'] === 'ack') {
+                    try {
+                        if ($audit === null) {
+                            throw new RuntimeException('no audit was given');
+                        }
+                        $handle = $audit->open();
+                    } catch (Throwable $e) {
+                        $record = self::failed($record, 'the acknowledgement could not be audited, so it was not made: ' . $e->getMessage(), $clock());
+                    }
+                }
                 if ($record['state'] === 'running') {
                     $jobs->write($record);
-                    $result = $core($record['args'], self::JOB_TIMEOUT, static function (int $pid) use (&$record, $jobs): void {
-                        $record['pid'] = $pid;
-                        $jobs->write($record);
-                    });
-                    $record = self::finished($record, $result['code'], $result['stdout'], $result['stderr'], $result['timed_out'], $clock());
+                    try {
+                        $result = $core($record['args'], self::JOB_TIMEOUT, static function (int $pid) use (&$record, $jobs): void {
+                            $record['pid'] = $pid;
+                            $jobs->write($record);
+                        });
+                        $record = self::finished($record, $result['code'], $result['stdout'], $result['stderr'], $result['timed_out'], $clock());
+                    } catch (Throwable $e) {
+                        $record = self::failed($record, $e->getMessage(), $clock());
+                    }
+                }
+                if ($handle !== null && $audit !== null) {
+                    try {
+                        $audit->write($handle, self::ackLine($job, $record));
+                    } catch (Throwable $e) {
+                        $record['error'] = trim($record['error'] . '; the reason could not be written to the audit: ' . $e->getMessage(), '; ');
+                    } finally {
+                        fclose($handle);
+                    }
                 }
             } catch (Throwable $e) {
                 $record = self::failed($record, $e->getMessage(), $clock());
@@ -518,6 +648,29 @@ final class ArchiveJob
         $record['archive'] = $archive;
 
         return $record;
+    }
+
+    /**
+     * The panel audit line of an acknowledgement (the fields of a settings
+     * write, design 6.5).
+     *
+     * @param array{id: string, subscription: string, by: string, reason: ?string} $job
+     * @param array<string, mixed>                                                 $record
+     * @return array<string, mixed>
+     */
+    private static function ackLine(array $job, array $record): array
+    {
+        return [
+            'actor' => $job['by'],
+            'kind' => 'archive-ack',
+            'subscription' => ['id' => null, 'name' => $job['subscription']],
+            'domain' => null,
+            'before' => null,
+            'after' => ['archive' => $record['archive'], 'alarm' => self::flag($record['args'], 'alarm'), 'reason' => $job['reason']],
+            'request' => $job['id'],
+            'source_address' => null,
+            'result' => $record['state'] === 'done' ? 'ok' : 'failed: ' . $record['error'],
+        ];
     }
 
     /** @param list<string> $cli */

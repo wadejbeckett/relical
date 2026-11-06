@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use Noiz\Relical\ArchiveJob;
 use Noiz\Relical\Command;
 use Noiz\Relical\JobStore;
+use Noiz\Relical\PanelAudit;
 use Noiz\Relical\Paths;
 use Noiz\Relical\RestoreStore;
 use Noiz\Relical\RootArgs;
@@ -31,7 +32,7 @@ final class ArchiveJobTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (['jobs', 'restores'] as $sub) {
+        foreach (['jobs', 'restores', 'panel'] as $sub) {
             foreach (glob($this->dir . '/' . $sub . '/{,.}*', GLOB_BRACE) ?: [] as $file) {
                 if (is_file($file) || is_link($file)) {
                     unlink($file);
@@ -64,7 +65,8 @@ final class ArchiveJobTest extends TestCase
         yield 'purge dry run' => ['purge-dry-run', ['--archive', self::ARCHIVE], ['archive-purge', '--archive', self::ARCHIVE, '--dry-run']];
         yield 'purge' => ['purge', ['--archive', self::ARCHIVE, '--confirm', 'old.example.test'], ['archive-purge', '--archive', self::ARCHIVE, '--confirm', 'old.example.test', '--actor', 'admin']];
         yield 'purge with a live name' => ['purge', ['--archive', self::ARCHIVE, '--confirm', 'old.example.test', '--live-name-ok'], ['archive-purge', '--archive', self::ARCHIVE, '--confirm', 'old.example.test', '--actor', 'admin', '--live-name-ok']];
-        yield 'acknowledge' => ['ack', ['--archive', self::ARCHIVE, '--alarm', self::ALARM], ['archive-ack', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--actor', 'admin']];
+        yield 'acknowledge' => ['ack', ['--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"read back by hand"'], ['archive-ack', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--actor', 'admin']];
+        yield 'acknowledge with the reason first' => ['ack', ['--reason', '"gepr\\u00fcft"', '--archive', self::ARCHIVE, '--alarm', self::ALARM], ['archive-ack', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--actor', 'admin']];
     }
 
     /**
@@ -134,7 +136,20 @@ final class ArchiveJobTest extends TestCase
         yield 'a rebuild of nothing' => [[self::ID, 'rebuild', 'example.test', 'admin']];
         yield 'an adoption without its confirmation' => [[self::ID, 'adopt', 'example.test', 'admin', '--archive', self::ARCHIVE, '--domain', 'example.test']];
         yield 'an adoption from another account half confirmed' => [[self::ID, 'adopt', 'example.test', 'admin', '--archive', self::ARCHIVE, '--domain', 'example.test', '--confirm', 'example.test', '--other-account-ok']];
-        yield 'an acknowledgement without its alarm' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE]];
+        yield 'an acknowledgement without its alarm' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--reason', '"x"']];
+        yield 'an acknowledgement without its reason' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM]];
+        yield 'a reason for another kind' => [[self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test', '--reason', '"x"']];
+        yield 'a reason twice' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"x"', '--reason', '"y"']];
+        yield 'a reason without its value' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason']];
+        yield 'a reason that is not JSON' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', 'checked']];
+        yield 'a reason that is not a string' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '["x"]']];
+        yield 'a reason with trailing input' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"x" "y"']];
+        yield 'an empty reason' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '""']];
+        yield 'a reason of blanks' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"   "']];
+        yield 'a reason with a control character' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"a\\nb"']];
+        yield 'a reason with a bidi override' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"a\\u202eb"']];
+        yield 'a reason that is not UTF-8' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"\\ud800"']];
+        yield 'a reason too long' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"' . str_repeat('x', ArchiveJob::REASON_MAX + 1) . '"']];
         yield 'a bad job id' => [['20261106091200-0123456789abcdef01234567', 'archive', 'example.test', 'admin', '--domain', 'example.test']];
         yield 'a job id as a path' => [['../j20261106T091200Z-3fa8c2', 'archive', 'example.test', 'admin', '--domain', 'example.test']];
         yield 'the server as subscription' => [[self::ID, 'archive', '_server', 'admin', '--domain', 'example.test']];
@@ -174,6 +189,7 @@ final class ArchiveJobTest extends TestCase
         yield 'the domain' => [[self::ID, 'archive', 'example.test', 'admin', '--domain', 'bücher.example.test']];
         yield 'the confirmation' => [[self::ID, 'purge', 'example.test', 'admin', '--archive', self::ARCHIVE, '--confirm', 'öld.example.test']];
         yield 'a flag' => [[self::ID, 'archive', 'example.test', 'admin', '--dömain', 'example.test']];
+        yield 'the reason' => [[self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"geprüft"']];
     }
 
     /**
@@ -380,7 +396,7 @@ final class ArchiveJobTest extends TestCase
         self::assertSame([['archive-status', '--archive', self::ARCHIVE]], $calls, 'the purge never ran');
 
         $calls = [];
-        $other = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs(['j20261106T091200Z-000001', 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM]), self::core(['archive-status' => self::status('example.test', 'a0000000000000001')], $calls), self::clock());
+        $other = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs(['j20261106T091200Z-000001', 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"x"']), self::core(['archive-status' => self::status('example.test', 'a0000000000000001')], $calls), self::clock(), $this->audit());
         self::assertSame('failed', $other['state'], 'an answer about another archive');
         self::assertCount(1, $calls);
 
@@ -536,6 +552,86 @@ final class ArchiveJobTest extends TestCase
         self::assertSame(ArchiveJob::CANNOT_START, ArchiveJob::startError($slow, false));
     }
 
+    private function audit(): PanelAudit
+    {
+        return new PanelAudit($this->dir . '/panel/audit.jsonl', static fn (): string => '2026-11-06T09:12:00Z');
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function auditLines(): array
+    {
+        $path = $this->dir . '/panel/audit.jsonl';
+
+        return is_file($path) ? array_map(static fn (string $l): array => json_decode($l, true), array_values(array_filter(explode("\n", (string) file_get_contents($path)), 'strlen'))) : [];
+    }
+
+    /**
+     * The reason of an acknowledgement travels as one JSON string, which
+     * is printable ASCII however the reason is written, so the script
+     * still takes no raw free text and decodes no RootArgs.
+     */
+    public function testTheReasonOfAnAcknowledgementIsAnASCIIJSONString(): void
+    {
+        self::assertSame('"gepr\\u00fcft \\u2013 ok"', ArchiveJob::reasonArg("geprüft – ok"));
+        self::assertSame('"a \\"quoted\\" one"', ArchiveJob::reasonArg('a "quoted" one'));
+        $job = ArchiveJob::parseArgs([self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', ArchiveJob::reasonArg('  geprüft  ')]);
+        self::assertSame('geprüft', $job['reason'], 'trimmed');
+        self::assertNull(ArchiveJob::parseArgs([self::ID, 'archive', 'example.test', 'admin', '--domain', 'example.test'])['reason']);
+        foreach (['', '   ', "a\nb", str_repeat('x', ArchiveJob::REASON_MAX + 1), "\xff"] as $bad) {
+            try {
+                ArchiveJob::reasonArg($bad);
+                self::fail('accepted: ' . bin2hex($bad));
+            } catch (InvalidArgumentException $e) {
+                self::assertDoesNotMatchRegularExpression('/[^\x20-\x7e]/', $e->getMessage());
+            }
+        }
+        self::assertSame(ArchiveJob::REASON_MAX, mb_strlen(ArchiveJob::parseArgs([self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', ArchiveJob::reasonArg(str_repeat('ü', ArchiveJob::REASON_MAX))])['reason']));
+    }
+
+    public function testAnAcknowledgementWritesItsReasonToThePanelAudit(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        $calls = [];
+        $job = ArchiveJob::parseArgs([self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', ArchiveJob::reasonArg('checked by hand: the disk was replaced')]);
+        $record = ArchiveJob::execute($jobs, $cache, $job, self::core(['archive-status' => self::status(), 'archive-ack' => ['code' => 0, 'stdout' => '{"archive": "' . self::ARCHIVE . '", "alarm": "' . self::ALARM . '"}']], $calls), self::clock(), $this->audit());
+
+        self::assertSame('done', $record['state']);
+        self::assertSame(['archive-ack', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--actor', 'admin'], $calls[1], 'the reason is not the core\'s');
+        self::assertSame([[
+            'time' => '2026-11-06T09:12:00Z', 'actor' => 'admin', 'kind' => 'archive-ack',
+            'subscription' => ['id' => null, 'name' => 'example.test'], 'domain' => null,
+            'before' => null, 'after' => ['archive' => self::ARCHIVE, 'alarm' => self::ALARM, 'reason' => 'checked by hand: the disk was replaced'],
+            'request' => self::ID, 'source_address' => null, 'result' => 'ok',
+        ]], $this->auditLines());
+
+        $failed = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs(['j20261106T091200Z-000001', 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"again"']), self::core(['archive-status' => self::status(), 'archive-ack' => ['code' => 1, 'stdout' => '{"error": "no such alarm"}']], $calls), self::clock(), $this->audit());
+        self::assertSame('failed', $failed['state']);
+        self::assertSame('failed: no such alarm', $this->auditLines()[1]['result'], 'a refused acknowledgement is audited too');
+    }
+
+    public function testAnAcknowledgementThatCannotBeAuditedRunsNothing(): void
+    {
+        [$jobs, $cache] = $this->stores();
+        mkdir($this->dir . '/panel/audit.jsonl', 0700, true);
+        $calls = [];
+        $job = ArchiveJob::parseArgs([self::ID, 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"x"']);
+        try {
+            $record = ArchiveJob::execute($jobs, $cache, $job, self::core(['archive-status' => self::status(), 'archive-ack' => ['code' => 0, 'stdout' => '{}']], $calls), self::clock(), $this->audit());
+        } finally {
+            rmdir($this->dir . '/panel/audit.jsonl');
+            rmdir($this->dir . '/panel');
+        }
+
+        self::assertSame('failed', $record['state']);
+        self::assertStringStartsWith('the acknowledgement could not be audited, so it was not made: ', $record['error']);
+        self::assertSame([['archive-status', '--archive', self::ARCHIVE]], $calls, 'archive-ack never ran');
+
+        $calls = [];
+        $without = ArchiveJob::execute($jobs, $cache, ArchiveJob::parseArgs(['j20261106T091200Z-000001', 'ack', 'example.test', 'admin', '--archive', self::ARCHIVE, '--alarm', self::ALARM, '--reason', '"x"']), self::core(['archive-ack' => ['code' => 0, 'stdout' => '{}']], $calls), self::clock());
+        self::assertSame('failed', $without['state'], 'nor without an audit');
+        self::assertNotContains('archive-ack', array_column($calls, 0));
+    }
+
     public function testTheScriptTakesNoFreeTextAndChecksBeforeItBecomesRoot(): void
     {
         $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/archive-job.php');
@@ -547,5 +643,6 @@ final class ArchiveJobTest extends TestCase
             'the job id and the kind are checked before and again as root'
         );
         self::assertStringContainsString('Command::parse($cli)->argv()', $source, 'the core argv comes from the allow-list');
+        self::assertStringContainsString('PanelAudit::fromPlesk()', $source, 'an acknowledgement is audited');
     }
 }
