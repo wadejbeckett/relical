@@ -51,7 +51,7 @@ final class Credentials
         $host = strtolower($host);
         $isIp = filter_var($host, FILTER_VALIDATE_IP) !== false;
         if (!$isIp && (
-            preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/', $host) !== 1
+            preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/D', $host) !== 1
             || strlen($host) > 253
         )) {
             throw new InvalidRequestException('the Plesk host must be a host name or an IP address, without scheme, port or path');
@@ -62,13 +62,13 @@ final class Credentials
         if ($secretKey === '') {
             throw new InvalidRequestException('the Plesk secret key is empty');
         }
-        if (preg_match('/^[\x21-\x7e]+$/', $secretKey) !== 1) {
+        if (preg_match('/^[\x21-\x7e]+$/D', $secretKey) !== 1) {
             throw new InvalidRequestException('the Plesk secret key holds characters that an HTTP header cannot carry');
         }
         $normalised = null;
         if ($pin !== null && $pin !== '') {
             $normalised = strtolower(str_replace(':', '', $pin));
-            if (preg_match('/^[0-9a-f]{64}$/', $normalised) !== 1) {
+            if (preg_match('/^[0-9a-f]{64}$/D', $normalised) !== 1) {
                 throw new InvalidRequestException('a certificate pin must be a SHA-256 fingerprint: 64 hexadecimal digits');
             }
         }

@@ -467,6 +467,10 @@ final class ControlClientTest extends TestCase
         yield 'domain name too long' => [static fn (ControlClient $c): mixed => $c->archiveEnd($domain('17', null, null, str_repeat('a.', 127) . 'test'), 54)];
         yield 'addon id zero' => [static fn (ControlClient $c): mixed => $c->archiveEnable($domain('17', null, '17', null), 0)];
         yield 'addon id negative' => [static fn (ControlClient $c): mixed => $c->archiveUnfreeze($domain('17', null, '17', null), -54)];
+        yield 'subscription id with a trailing new line' => [static fn (ControlClient $c): mixed => $c->subscriptionGet(Target::subscription("17\n"))];
+        yield 'subscription name with a trailing new line' => [static fn (ControlClient $c): mixed => $c->subscriptionGet(Target::subscription(null, "example.test\n"))];
+        yield 'domain id with a trailing new line' => [static fn (ControlClient $c): mixed => $c->archiveGet($domain('17', null, "23\n", null))];
+        yield 'domain name with a trailing new line' => [static fn (ControlClient $c): mixed => $c->archiveEnd($domain('17', null, null, "shop.example.test\n"), 54)];
     }
 
     /** @param \Closure(ControlClient): mixed $call */
@@ -823,6 +827,10 @@ final class ControlClientTest extends TestCase
             $d['domains'][0]['archive']['stored_bytes_measured_at'] = 'yesterday';
             return $d;
         }];
+        yield 'a measured time with a trailing new line' => [static function (array $d): array {
+            $d['domains'][0]['archive']['stored_bytes_measured_at'] = "2026-11-06T04:00:00Z\n";
+            return $d;
+        }];
         yield 'another format' => [static function (array $d): array {
             $d['format'] = 'other';
             return $d;
@@ -872,6 +880,10 @@ final class ControlClientTest extends TestCase
             $archive['archive']['core_state'] = 'blocked';
             return $archive;
         }];
+        yield 'archive-get with a time with a trailing new line' => ['archive-get', static function () use ($archive): array {
+            $archive['archive']['core_state_at'] = "2026-11-05T09:00:00Z\n";
+            return $archive;
+        }];
         yield 'archive-get with a guid missing' => ['archive-get', static function () use ($archive): array {
             unset($archive['domain']['guid']);
             return $archive;
@@ -908,6 +920,32 @@ final class ControlClientTest extends TestCase
             'archive-get' => $client->archiveGet(Target::domain('17', null, '23', null)),
             default => throw new \LogicException('no case for ' . $operation),
         };
+    }
+
+    /** @return iterable<string, array{?string, bool, bool}> */
+    public static function heldOrNot(): iterable
+    {
+        yield 'held_archive names this domain while core_state is still null' => [null, true, true];
+        yield 'core_state held without a held_archive' => ['held', false, true];
+        yield 'core_state active without a held_archive' => ['active', false, false];
+        yield 'core_state null without a held_archive' => [null, false, false];
+    }
+
+    /** The recovery guard of plan D2 reads either sign of a held archive. */
+    #[DataProvider('heldOrNot')]
+    public function testAnArchiveIsHeldWhenTheCoreSaysSoOrAHeldArchiveNamesTheDomain(?string $coreState, bool $heldArchive, bool $held): void
+    {
+        $answer = self::fixture('archive-get-held')['response'];
+        $answer['archive']['core_state'] = $coreState;
+        if (!$heldArchive) {
+            $answer['held_archive'] = null;
+        }
+
+        $status = $this->client(self::answering('archive-get', $answer))->archiveGet(Target::domain('17', null, '23', null));
+
+        self::assertSame($coreState, $status->coreState);
+        self::assertSame($heldArchive, $status->heldArchive !== null);
+        self::assertSame($held, $status->isHeld());
     }
 
     public function testForServerUsesTheModulesTransport(): void

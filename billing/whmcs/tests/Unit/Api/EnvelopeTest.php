@@ -287,6 +287,9 @@ final class EnvelopeTest extends TestCase
         yield 'value with a new line' => ['archive-get', ['domain_name' => "a\nb"]];
         yield 'value with a nul' => ['archive-get', ['domain_name' => "a\x00b"]];
         yield 'value with a tab' => ['archive-get', ['domain_name' => "a\tb"]];
+        yield 'value with a trailing new line' => ['archive-get', ['domain_name' => "example.test\n"]];
+        yield 'operation with a trailing new line' => ["info\n", []];
+        yield 'field with a trailing new line' => ['archive-get', ["domain_id\n" => '1']];
     }
 
     /** @param array<mixed> $fields */
@@ -335,6 +338,7 @@ final class EnvelopeTest extends TestCase
         yield 'two results' => ['<packet><extension><call><result><status>ok</status><relical><info><json>{}</json></info></relical></result><result><status>ok</status></result></call></extension></packet>'];
         yield 'error without code' => ['<packet><extension><call><result><status>error</status><errtext>x</errtext></result></call></extension></packet>'];
         yield 'error code not a number' => ['<packet><extension><call><result><status>error</status><errcode>x</errcode><errtext>x</errtext></result></call></extension></packet>'];
+        yield 'error code with a trailing new line' => ["<packet><extension><call><result><status>error</status><errcode>1013\n</errcode><errtext>x</errtext></result></call></extension></packet>"];
         yield 'other root' => ['<answer><status>ok</status></answer>'];
         yield 'doctype' => ['<?xml version="1.0"?><!DOCTYPE packet [<!ENTITY a "{}">]><packet><extension><call><result><status>ok</status><relical><info><json>&a;</json></info></relical></result></call></extension></packet>'];
         yield 'external entity' => ['<?xml version="1.0"?><!DOCTYPE packet SYSTEM "file:///etc/passwd"><packet/>'];

@@ -60,11 +60,11 @@ final class ControlClient
         'usage' => ['optional', 'optional', true],
     ];
 
-    private const ID = '/^[1-9][0-9]{0,9}$/';
+    private const ID = '/^[1-9][0-9]{0,9}$/D';
 
-    private const NAME = '/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/';
+    private const NAME = '/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/D';
 
-    private const REQUEST_ID = '/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/';
+    private const REQUEST_ID = '/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/D';
 
     /** @var \Closure(int): void */
     private readonly \Closure $sleep;

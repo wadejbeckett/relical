@@ -17,7 +17,7 @@ use WHMCS\Module\Server\Relical\Api\Exception\MalformedResponseException;
  */
 final class Reader
 {
-    private const TIME = '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/';
+    private const TIME = '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D';
 
     /** @param array<array-key, mixed> $data */
     private function __construct(private readonly array $data, private readonly string $where)

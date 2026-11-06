@@ -62,6 +62,7 @@ final class CredentialsTest extends TestCase
         yield 'space' => ['panel example.test'];
         yield 'new line' => ["panel.example.test\r\nKEY: x"];
         yield 'underscore' => ['panel_1.example.test'];
+        yield 'trailing new line' => ["panel.example.test\n"];
     }
 
     #[DataProvider('badHosts')]
@@ -80,6 +81,7 @@ final class CredentialsTest extends TestCase
         yield 'tab' => ["abc\tdef"];
         yield 'non-ascii' => ["abc\xc3\xa9"];
         yield 'nul' => ["abc\x00"];
+        yield 'trailing new line' => ["abc\n"];
     }
 
     #[DataProvider('badKeys')]
@@ -104,6 +106,7 @@ final class CredentialsTest extends TestCase
         yield 'long' => [str_repeat('a', 66)];
         yield 'not hex' => [str_repeat('g', 64)];
         yield 'sha1' => [str_repeat('a', 40)];
+        yield 'trailing new line' => [str_repeat('a', 64) . "\n"];
         yield 'base64 key pin' => ['sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='];
     }
 
