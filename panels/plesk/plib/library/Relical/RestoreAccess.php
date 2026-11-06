@@ -25,6 +25,10 @@ use InvalidArgumentException;
  *    not include Relical is refused with NOT_COVERED, so the screen can say
  *    so plainly; an administrator may act on any subscription with every
  *    unit, since older backups can outlive the plan item.
+ * 7. a subscription without web hosting (a mail-only customer) has no
+ *    home directory to restore website files or databases into, so those
+ *    units are taken away from everyone, administrators included, and the
+ *    screens say so (withoutHosting()); mail stays.
  *
  * Pure: the Plesk session and domain lookups come in as callables.
  */
@@ -44,24 +48,49 @@ final class RestoreAccess
     private ?string $refusal;
     private bool $admin;
     private bool $covered;
+    /** @var list<string> */
+    private array $withoutHosting;
 
-    /** @param list<string> $features */
-    private function __construct(?string $subscription, array $features, ?string $refusal, bool $admin, bool $covered = false)
+    /**
+     * @param list<string> $features
+     * @param list<string> $withoutHosting
+     */
+    private function __construct(?string $subscription, array $features, ?string $refusal, bool $admin, bool $covered = false, array $withoutHosting = [])
     {
         $this->subscription = $subscription;
         $this->features = $features;
         $this->refusal = $refusal;
         $this->admin = $admin;
         $this->covered = $covered;
+        $this->withoutHosting = $withoutHosting;
+    }
+
+    /**
+     * Files and databases need the subscription's home directory: without
+     * web hosting they are taken out of $features and returned as the
+     * second element, so the screens can say why.
+     *
+     * @param list<string> $features
+     * @return array{0: list<string>, 1: list<string>}
+     */
+    private static function hostingOnly(array $features, bool $hosting): array
+    {
+        if ($hosting) {
+            return [$features, []];
+        }
+        $web = [Coverage::FEATURE_FILES, Coverage::FEATURE_DB];
+
+        return [array_values(array_diff($features, $web)), array_values(array_intersect($features, $web))];
     }
 
     /**
      * @param callable(int): bool $hasAccess pm_Client::hasAccessToDomain
      * @param callable(int): bool $hasPermission whether the viewer holds PERMISSION for the domain
      *        (pm_Client::hasPermission; false when that cannot be asked)
-     * @param callable(int): ?array{id: int, name: string, plan_items: list<string>} $webspaceOf
+     * @param callable(int): ?array{id: int, name: string, plan_items: list<string>, hosting?: bool} $webspaceOf
      *        the subscription a domain id belongs to (itself for a main
-     *        domain), or null when there is no such domain
+     *        domain), or null when there is no such domain; `hosting`
+     *        false for a subscription without web hosting (missing: hosted)
      * @param string $scope the Settings scope (Coverage::SCOPE_*)
      */
     public static function decide(bool $isAdmin, callable $hasAccess, callable $hasPermission, int $domainId, callable $webspaceOf, string $scope): self
@@ -93,14 +122,18 @@ final class RestoreAccess
         } catch (InvalidArgumentException $e) {
             $features = []; // an unknown scope covers nothing
         }
+        $hosting = ($webspace['hosting'] ?? true) !== false;
         if ($isAdmin) {
-            return new self($name, Coverage::ALL_FEATURES, null, true, $features !== []);
+            [$units, $withoutHosting] = self::hostingOnly(Coverage::ALL_FEATURES, $hosting);
+
+            return new self($name, $units, null, true, $features !== [], $withoutHosting);
         }
         if ($features === []) {
             return new self($name, [], self::NOT_COVERED, false);
         }
+        [$units, $withoutHosting] = self::hostingOnly($features, $hosting);
 
-        return new self($name, $features, null, false, true);
+        return new self($name, $units, null, false, true, $withoutHosting);
     }
 
     private static function refuse(string $reason, bool $isAdmin): self
@@ -132,6 +165,18 @@ final class RestoreAccess
     public function features(): array
     {
         return $this->features;
+    }
+
+    /**
+     * The units the viewer would have but for the subscription having no
+     * web hosting (files and db, as far as the plan or an administrator
+     * allows them); empty for a hosted subscription.
+     *
+     * @return list<string>
+     */
+    public function withoutHosting(): array
+    {
+        return $this->withoutHosting;
     }
 
     public function may(string $unit): bool

@@ -72,6 +72,7 @@ class RestoreController extends pm_Controller_Action
         $this->view->error = $points['error'];
         $this->view->points = $points['points'];
         $this->view->features = $this->access->features();
+        $this->view->withoutHosting = $this->access->withoutHosting();
         $this->view->running = $this->restoreRunning();
         $this->view->mailUrl = $this->url('mail');
         $this->view->databaseUrl = $this->url('database');
@@ -291,8 +292,8 @@ class RestoreController extends pm_Controller_Action
 
     /**
      * RestoreFlow's decision for this action, before anything else runs:
-     * "Permission denied", the "not included in your plan" page (false), or
-     * go on (true).
+     * "Permission denied", the "not included in your plan" or "no web
+     * hosting" page (false), or go on (true).
      */
     private function gate(string $action): bool
     {
@@ -303,6 +304,10 @@ class RestoreController extends pm_Controller_Action
         if ($decision === RestoreFlow::NOT_COVERED) {
             $this->view->pageTitle = 'Backups';
             $this->_helper->viewRenderer->setRender('not-covered');
+            return false;
+        }
+        if ($decision === RestoreFlow::NO_HOSTING) {
+            $this->_helper->viewRenderer->setRender('no-hosting');
             return false;
         }
 
