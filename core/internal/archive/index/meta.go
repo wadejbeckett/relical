@@ -41,6 +41,7 @@ type Meta struct {
 	FullListingNeeded  bool
 	ModeSeen           string // absent reads copy (Mode)
 	AgeSeen            int64  // days; absent reads unbounded (Age)
+	IntervalSeen       int64  // hours: the subscription's interval as the last lifecycle evaluation (archive --due) read it; absent until one has
 	WidenedAt          int64
 	ListingFailures    int64
 	CheckNextPart      int64
@@ -116,6 +117,7 @@ func (m *Meta) fields() []metaField {
 		b("full_listing_needed", &m.FullListingNeeded),
 		s("mode_seen", &m.ModeSeen),
 		i("age_seen", &m.AgeSeen),
+		i("interval_seen", &m.IntervalSeen),
 		i("widened_at", &m.WidenedAt),
 		i("listing_failures", &m.ListingFailures),
 		i("check_next_part", &m.CheckNextPart),

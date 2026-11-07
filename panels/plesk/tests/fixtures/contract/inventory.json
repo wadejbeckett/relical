@@ -128,7 +128,7 @@
      "invalid": true, "id": "33", "guids": ["8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1b"]}
   ],
   "domains_off": [
-    {"guid": "7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a", "off_by": ["admin"]},
-    {"guid": "8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1b", "off_by": []}
+    {"guid": "7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a", "name": "nohost.example.test", "off_by": ["admin"]},
+    {"guid": "8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1b", "name": "broken.example.test", "off_by": []}
   ]
 }

@@ -201,6 +201,35 @@ func (r *ReadTx) ForEachInstance(g GUID, uidv uint32, fn func(Instance) error) e
 	return nil
 }
 
+// ForEachFolderInstance walks every instance of one folder, of every
+// UIDVALIDITY it had, in key order.
+func (r *ReadTx) ForEachFolderInstance(g GUID, fn func(Instance) error) error {
+	p := g[:]
+	c := r.b(bInst).Cursor()
+	for k, v := c.Seek(p); k != nil && bytes.HasPrefix(k, p); k, v = c.Next() {
+		in, err := decodeInstance(k, v)
+		if err != nil {
+			return err
+		}
+		if err := fn(in); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CountFolderInstances counts the instances of one folder, of every
+// UIDVALIDITY it had, without decoding them.
+func (r *ReadTx) CountFolderInstances(g GUID) int {
+	p := g[:]
+	n := 0
+	c := r.b(bInst).Cursor()
+	for k, _ := c.Seek(p); k != nil && bytes.HasPrefix(k, p); k, _ = c.Next() {
+		n++
+	}
+	return n
+}
+
 // ForEachInstanceAll walks every instance in key order.
 func (r *ReadTx) ForEachInstanceAll(fn func(Instance) error) error {
 	return r.b(bInst).ForEach(func(k, v []byte) error {

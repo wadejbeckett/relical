@@ -245,7 +245,10 @@ func (d *ArchiveDomain) UnmarshalJSON(b []byte) error {
 // with the sources that switched its archiving off explicitly (admin,
 // api, client; empty when none did).
 type DomainOff struct {
-	GUID  string   `json:"guid"`
+	GUID string `json:"guid"`
+	// Name is the domain's name; restores read it to register their
+	// folders under the GUID of a target domain whose archiving is off.
+	Name  string   `json:"name"`
 	OffBy []string `json:"off_by"`
 	// problems are the keys whose value could not be read (see fields).
 	problems problems
@@ -256,8 +259,30 @@ type DomainOff struct {
 func (d *DomainOff) UnmarshalJSON(b []byte) error {
 	*d = DomainOff{}
 	var err error
-	d.problems, _, err = fields(b, map[string]any{"guid": &d.GUID, "off_by": &d.OffBy})
+	d.problems, _, err = fields(b, map[string]any{"guid": &d.GUID, "name": &d.Name, "off_by": &d.OffBy})
 	return err
+}
+
+// DomainOffGUID is the GUID of the live domain name whose archiving is
+// off, from domains_off: "" when the list cannot be used or its entries
+// with that name (a valid domain name and GUID) do not give exactly one
+// GUID. A name that is not a domain name only hides its own entry from
+// this lookup; purge reads the GUIDs alone.
+func (inv Inventory) DomainOffGUID(name string) string {
+	if inv.DomainsOffInvalid != "" {
+		return ""
+	}
+	guid := ""
+	for _, d := range inv.DomainsOff {
+		if !config.ValidDomain(d.Name) || !ValidGUID(d.GUID) || !strings.EqualFold(d.Name, name) {
+			continue
+		}
+		if guid != "" && guid != d.GUID {
+			return ""
+		}
+		guid = d.GUID
+	}
+	return guid
 }
 
 // The values of the archive fields.
@@ -1348,7 +1373,7 @@ func validateArchives(cfg *config.Config, inv *Inventory, subs []Subscription, o
 		offErrs = append(offErrs, offErr)
 	}
 	for i, d := range inv.DomainsOff {
-		if p := d.problems.list(fmt.Sprintf("domains_off[%d]", i), []string{"guid", "off_by"}); len(p) > 0 {
+		if p := d.problems.list(fmt.Sprintf("domains_off[%d]", i), []string{"guid", "name", "off_by"}); len(p) > 0 {
 			offErrs = append(offErrs, p...)
 			if d.problems.has("guid") {
 				continue
