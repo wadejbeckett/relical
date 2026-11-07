@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,9 +25,6 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/dovecot"
 	"github.com/wadejbeckett/relical/core/internal/locator"
 )
-
-// localRE is the core's local-part rule (5.1 step 4).
-var localRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,63}$`)
 
 // statusFields are the fields of the folder listing (5.1 step 5).
 var statusFields = []string{"guid", "uidvalidity", "uidnext", "messages", "highestmodseq", "vsize"}
@@ -940,8 +936,8 @@ func (q *queued) emitEvents(c *copier) error {
 	return sc.Err()
 }
 
-// item is one queued message.
-type item struct {
+// queueItem is one queued message.
+type queueItem struct {
 	kind  byte
 	uid   uint32
 	guid  string
@@ -951,19 +947,19 @@ type item struct {
 	sha   string // the content's SHA-256 for a repair
 }
 
-func parseItem(s string) (item, error) {
+func parseItem(s string) (queueItem, error) {
 	p := strings.Split(s, "\t")
 	if len(p) != 7 || len(p[0]) != 1 {
-		return item{}, fmt.Errorf("queue line %q", s)
+		return queueItem{}, fmt.Errorf("queue line %q", s)
 	}
 	uid, e1 := strconv.ParseUint(p[1], 10, 32)
 	fl, e2 := strconv.ParseUint(p[3], 10, 8)
 	size, e3 := strconv.ParseUint(p[4], 10, 64)
 	recv, e4 := strconv.ParseInt(p[5], 10, 64)
 	if err := errors.Join(e1, e2, e3, e4); err != nil {
-		return item{}, fmt.Errorf("queue line %q: %w", s, err)
+		return queueItem{}, fmt.Errorf("queue line %q: %w", s, err)
 	}
-	return item{kind: p[0][0], uid: uint32(uid), guid: p[2], flags: uint8(fl), size: size, recv: recv, sha: p[6]}, nil
+	return queueItem{kind: p[0][0], uid: uint32(uid), guid: p[2], flags: uint8(fl), size: size, recv: recv, sha: p[6]}, nil
 }
 
 // stageChunk is how many queued messages are found and staged per scan of
@@ -981,7 +977,7 @@ var stageChunk = 50000
 func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queued) (bool, error) {
 	left := false
 	var behind int64
-	leave := func(it item) {
+	leave := func(it queueItem) {
 		left = true
 		behind += int64(it.size)
 	}
@@ -1012,7 +1008,7 @@ func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queu
 	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
 	changedCount := 0
 	scanFailed := false
-	chunk := make([]item, 0, min(stageChunk, q.queued))
+	chunk := make([]queueItem, 0, min(stageChunk, q.queued))
 	for {
 		if err := ctx.Err(); err != nil {
 			return true, err
@@ -1094,7 +1090,7 @@ type chunkResult struct {
 
 // stageItems stages one chunk of the queue from the folder's scan ff,
 // closing the open batch whenever it is full.
-func (c *copier) stageItems(ctx context.Context, m *mbox, row dovecot.Folder, ff *folderFiles, chunk []item, leave func(item)) (chunkResult, error) {
+func (c *copier) stageItems(ctx context.Context, m *mbox, row dovecot.Folder, ff *folderFiles, chunk []queueItem, leave func(queueItem)) (chunkResult, error) {
 	var res chunkResult
 	i := 0
 	for i < len(chunk) {
@@ -1150,7 +1146,7 @@ func (c *copier) stageItems(ctx context.Context, m *mbox, row dovecot.Folder, ff
 // its content (linked into the stage) when the archive does not hold it
 // confirmed or pending, and its instance. It reports false when the
 // message was left out.
-func (c *copier) stageOne(r *index.ReadTx, m *mbox, row dovecot.Folder, ff *folderFiles, it item) (bool, error) {
+func (c *copier) stageOne(r *index.ReadTx, m *mbox, row dovecot.Folder, ff *folderFiles, it queueItem) (bool, error) {
 	h, err := openAndHash(ff, it.guid, it.size, c.buf, c.env.hooks)
 	if err != nil {
 		return false, err

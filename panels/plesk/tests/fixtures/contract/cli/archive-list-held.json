@@ -2,14 +2,14 @@
   "subscription": {"id": "9", "name": "old.example.test"}, "account": {"id": "3", "login": "cust0", "type": "customer"},
   "state": "held", "held_reason": "off", "held_since": "2025-10-20T02:00:00Z", "purge_due": "2026-10-20T02:00:00Z",
   "destination_owner": "provider", "stored_bytes": 1073741824, "messages": 10422, "removed_ever": 0,
-  "has_content": true, "duplicate_of": []},
+  "has_content": true, "duplicate_of": [], "read_error": null},
  {"archive": "a0c1d2e3f4a5b6c7d", "domain": {"id": "34", "name": "twin.example.test", "guid": "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a"},
   "subscription": {"id": "34", "name": "twin.example.test"}, "account": {"id": "6", "login": "cust2", "type": "customer"},
   "state": "active", "held_reason": null, "held_since": null, "purge_due": null,
   "destination_owner": "provider", "stored_bytes": 209715200, "messages": 1530, "removed_ever": 0,
-  "has_content": true, "duplicate_of": ["a0c2d3e4f5a6b7c8e"]},
+  "has_content": true, "duplicate_of": ["a0c2d3e4f5a6b7c8e"], "read_error": null},
  {"archive": "a0c2d3e4f5a6b7c8e", "domain": {"id": "34", "name": "twin.example.test", "guid": "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a"},
   "subscription": {"id": "34", "name": "twin.example.test"}, "account": {"id": "6", "login": "cust2", "type": "customer"},
   "state": "active", "held_reason": null, "held_since": null, "purge_due": null,
   "destination_owner": "provider", "stored_bytes": 0, "messages": 0, "removed_ever": 0,
-  "has_content": false, "duplicate_of": ["a0c1d2e3f4a5b6c7d"]}]
+  "has_content": false, "duplicate_of": ["a0c1d2e3f4a5b6c7d"], "read_error": null}]

@@ -264,6 +264,21 @@ final class Schema
                     'last_error' => static fn (Blueprint $t) => $t->text('last_error')->nullable(),
                     'created_at' => static fn (Blueprint $t) => $t->dateTime('created_at'),
                     'confirmed_at' => static fn (Blueprint $t) => $t->dateTime('confirmed_at')->nullable(),
+                    // When the administrator was last mailed that the intent
+                    // is still not applied (W12b: after one hour, then daily).
+                    'alerted_at' => static fn (Blueprint $t) => $t->dateTime('alerted_at')->nullable(),
+                    // When the addon's end was first recorded: kept while
+                    // the intent stays ended, so a repeated end does not
+                    // move the final charge's end (W12b).
+                    'ended_at' => static fn (Blueprint $t) => $t->dateTime('ended_at')->nullable(),
+                    // When the converger's status update to Active failed
+                    // after its create: it is tried again only while this
+                    // is set (W12b).
+                    'activation_failed_at' => static fn (Blueprint $t) => $t->dateTime('activation_failed_at')->nullable(),
+                    // The overdue invoice a suspension by the overdue
+                    // fallback was made for: only its payment lifts that
+                    // suspension (W12b).
+                    'overdue_invoice_id' => static fn (Blueprint $t) => $t->unsignedInteger('overdue_invoice_id')->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->primary(['addon_id']);

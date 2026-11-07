@@ -44,6 +44,7 @@ abstract class ModuleTestCase extends TestCase
         LocalApi::reset();
         Factory::$transportFactory = null;
         Factory::$clock = null;
+        Factory::$finalChargerFactory = null;
     }
 
     /**

@@ -383,8 +383,27 @@ final class CapsuleRepository implements Repository
 
     public function recoveriesForArchive(string $archiveId): array
     {
+        return self::recoveryRows($this->db->table('mod_relical_recoveries')->where('archive_id', $archiveId)->orderBy('id')->get());
+    }
+
+    public function paidRecoveriesAwaitingCreate(): array
+    {
+        return self::recoveryRows($this->db->table('mod_relical_recoveries')
+            ->whereNotNull('paid_at')
+            ->whereNull('used_at')
+            ->whereNotNull('pending_addon_id')
+            ->orderBy('id')
+            ->get());
+    }
+
+    /**
+     * @param iterable<mixed> $rows
+     * @return list<RecoveryRow>
+     */
+    private static function recoveryRows(iterable $rows): array
+    {
         $out = [];
-        foreach ($this->db->table('mod_relical_recoveries')->where('archive_id', $archiveId)->orderBy('id')->get() as $row) {
+        foreach ($rows as $row) {
             $r = (array) $row;
             $out[] = new RecoveryRow(
                 id: self::int($r['id']),

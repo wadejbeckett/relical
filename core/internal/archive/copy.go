@@ -655,19 +655,11 @@ func (s *spoolDir) close() {
 	unix.Close(s.fd)
 }
 
-// exemptFile is a restore folder registered by a restore (5.5 step 9).
-type exemptFile struct {
-	FGUID   string `json:"fguid"`
-	Mailbox string `json:"mailbox"`
-	Restore string `json:"restore"`
-	Created string `json:"created"`
-}
-
 // readExempt reads the exempt files of the domain: the restore folders
 // that removal never empties, which this run applies to the index.
 func (c *copier) readExempt() map[string]string {
 	out := map[string]string{}
-	dir := filepath.Join(c.env.Paths.State, "archive", "exempt", c.d.Domain.GUID)
+	dir := c.env.Paths.ExemptDir(c.d.Domain.GUID)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return out
