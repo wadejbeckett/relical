@@ -20,7 +20,9 @@ namespace WHMCS\Module\Server\Relical\Lifecycle;
  * for an ended intent, when the addon's end was first recorded: an end
  * recorded again while the intent is ended keeps it. $activationFailedAt is
  * set while the converger's status update to Active after its create has
- * failed and not yet been made.
+ * failed and not yet been made. $overdueInvoiceId is, for a suspension the
+ * overdue fallback made (frozen, reason "overdue"), the overdue invoice it
+ * was made for: only that invoice's payment lifts it.
  */
 final class IntentRow
 {
@@ -38,6 +40,7 @@ final class IntentRow
         public readonly ?\DateTimeImmutable $alertedAt = null,
         public readonly ?\DateTimeImmutable $endedAt = null,
         public readonly ?\DateTimeImmutable $activationFailedAt = null,
+        public readonly ?int $overdueInvoiceId = null,
     ) {
     }
 

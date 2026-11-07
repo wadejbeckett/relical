@@ -509,6 +509,116 @@ final class OverdueFallbackTest extends LifecycleSceneTestCase
         self::assertSame([[201, 'Suspended'], [201, 'Active']], $this->statusUpdates());
     }
 
+    public function testATerminationWhmcsRefusesKeepsTheSuspensionLiftableOnPayment(): void
+    {
+        $invoice = $this->overdue();
+        $this->dailyOn('2026-11-26');
+        $this->cron();
+        $this->updateFails[201] = 'temporary';
+
+        $this->dailyOn('2027-01-29');
+
+        self::assertSame('Suspended', $this->addonStatus(201));
+        self::assertContains('5:overdue-not-terminated', $this->differences(201));
+        self::assertSame([IntentStore::FROZEN, IntentStore::REASON_OVERDUE], array_slice($this->intentState(201) ?? [], 0, 2));
+        $this->cron();
+        $this->later('+3 hours');
+
+        $this->paid($invoice);
+
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([[201, 'Suspended'], [201, 'Terminated'], [201, 'Active']], $this->statusUpdates());
+        self::assertSame([IntentStore::ON, IntentStore::REASON_STATUS, true], $this->intentState(201));
+        $this->cron();
+        self::assertFalse($this->record(self::MAIN)['api_frozen']);
+    }
+
+    public function testATerminationWhmcsRefusesIsLiftedByTheDailyRunOncePaid(): void
+    {
+        $invoice = $this->overdue();
+        $this->dailyOn('2026-11-26');
+        $this->updateFails[201] = 'temporary';
+        $this->dailyOn('2027-01-29');
+        $this->setInvoiceStatus($invoice, 'Paid');
+
+        $this->dailyOn('2027-01-30');
+
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([IntentStore::ON, IntentStore::REASON_STATUS, true], $this->intentState(201));
+    }
+
+    public function testASuspensionWhmcsRefusesKeepsTheEarlierReason(): void
+    {
+        $this->overdue();
+        $this->db->table('mod_relical_intents')->where('addon_id', 201)->update(['reason' => IntentStore::REASON_CHOSEN]);
+        $this->updateFails[201] = 'temporary';
+
+        $this->dailyOn('2026-11-26');
+
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([IntentStore::ON, IntentStore::REASON_CHOSEN], array_slice($this->intentState(201) ?? [], 0, 2));
+    }
+
+    /**
+     * WHMCS's statuses for an invoice that is no longer due but was not
+     * paid either.
+     *
+     * @return iterable<string, array{string}>
+     */
+    public static function closedUnpaid(): iterable
+    {
+        yield 'Cancelled' => ['Cancelled'];
+        yield 'Refunded' => ['Refunded'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('closedUnpaid')]
+    public function testAnOverdueInvoiceClosedWithoutPaymentKeepsTheSuspensionUntilTermination(string $status): void
+    {
+        $invoice = $this->overdue();
+        $this->dailyOn('2026-11-26');
+        $this->cron();
+        $this->setInvoiceStatus($invoice, $status);
+
+        $this->dailyOn('2026-11-27');
+        $this->cron();
+
+        self::assertSame('Suspended', $this->addonStatus(201));
+        self::assertSame([IntentStore::FROZEN, IntentStore::REASON_OVERDUE, false], $this->intentState(201));
+        self::assertTrue($this->record(self::MAIN)['api_frozen']);
+        $this->dailyOn('2027-01-29');
+        $this->cron();
+        self::assertSame([[201, 'Suspended'], [201, 'Terminated']], $this->statusUpdates());
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+    }
+
+    public function testAnInvoiceCancelledBeforeTheSuspensionDoesNotHoldItOncePaid(): void
+    {
+        $this->created(201);
+        $this->invoice(201, 'Cancelled', '2026-10-01');
+        $invoice = $this->invoice(201, 'Unpaid', self::DUE);
+        $this->dailyOn('2026-11-26');
+        $this->later('+3 hours');
+
+        $this->paid($invoice);
+
+        self::assertSame('Active', $this->addonStatus(201));
+    }
+
+    public function testAnAddonMadeActiveByHandAfterItsInvoiceIsCancelledIsNotSuspendedAgain(): void
+    {
+        $invoice = $this->overdue();
+        $this->dailyOn('2026-11-26');
+        $this->setInvoiceStatus($invoice, 'Cancelled');
+        $this->setStatus(201, 'Active');
+        $this->addonHook('AddonUnsuspended', 201);
+
+        $this->dailyOn('2026-11-27');
+        $this->dailyOn('2027-01-29');
+
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([[201, 'Suspended']], $this->statusUpdates());
+    }
+
     public function testTheFallbackIsBuiltFromWhmcs(): void
     {
         self::assertInstanceOf(OverdueFallback::class, OverdueFallback::fromWhmcs());

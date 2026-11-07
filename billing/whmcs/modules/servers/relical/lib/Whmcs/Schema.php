@@ -275,6 +275,10 @@ final class Schema
                     // after its create: it is tried again only while this
                     // is set (W12b).
                     'activation_failed_at' => static fn (Blueprint $t) => $t->dateTime('activation_failed_at')->nullable(),
+                    // The overdue invoice a suspension by the overdue
+                    // fallback was made for: only its payment lifts that
+                    // suspension (W12b).
+                    'overdue_invoice_id' => static fn (Blueprint $t) => $t->unsignedInteger('overdue_invoice_id')->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->primary(['addon_id']);

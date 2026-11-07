@@ -636,4 +636,26 @@ final class IntentStoreTest extends TestCase
         self::assertNull($this->open(7)->activationFailedAt);
         self::assertFalse($this->store->activationFailed($created));
     }
+
+    public function testAnOverdueSuspensionKeepsItsInvoiceUntilAnotherIntentReplacesIt(): void
+    {
+        $this->store->follow(7, 'Suspended');
+        $this->store->record(7, IntentStore::FROZEN, IntentStore::REASON_OVERDUE, 7001);
+        self::assertSame(7001, $this->open(7)->overdueInvoiceId, 'a reason that says more names its invoice');
+        $this->store->record(7, IntentStore::FROZEN, IntentStore::REASON_STATUS);
+        self::assertSame([IntentStore::REASON_OVERDUE, 7001], [$this->open(7)->reason, $this->open(7)->overdueInvoiceId]);
+
+        $this->store->record(7, IntentStore::ENDED, IntentStore::REASON_OVERDUE);
+        self::assertNull($this->open(7)->overdueInvoiceId);
+        $this->store->record(7, IntentStore::FROZEN, IntentStore::REASON_OVERDUE, 7001);
+        self::assertSame(7001, $this->open(7)->overdueInvoiceId);
+        $this->store->follow(7, 'Active');
+        self::assertNull($this->open(7)->overdueInvoiceId);
+    }
+
+    public function testAnInvoiceIsRefusedForAnyIntentButAnOverdueSuspension(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->store->record(7, IntentStore::ENDED, IntentStore::REASON_OVERDUE, 7001);
+    }
 }

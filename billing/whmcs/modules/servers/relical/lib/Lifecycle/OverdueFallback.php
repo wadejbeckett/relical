@@ -17,6 +17,7 @@ use WHMCS\Module\Server\Relical\Support\Settings;
 use WHMCS\Module\Server\Relical\Whmcs\AddonApi;
 use WHMCS\Module\Server\Relical\Whmcs\AddonRow;
 use WHMCS\Module\Server\Relical\Whmcs\CapsuleRepository;
+use WHMCS\Module\Server\Relical\Whmcs\InvoiceRow;
 use WHMCS\Module\Server\Relical\Whmcs\Repository;
 
 /**
@@ -29,7 +30,7 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * - an Active archiving addon whose oldest unpaid invoice carrying its line
  *   is overdue by at least Suspend Days (AutoSuspensionDays, with
  *   AutoSuspension on) is set Suspended with UpdateClientAddon and its
- *   intent recorded frozen with the reason "overdue";
+ *   intent recorded frozen with the reason "overdue" and that invoice;
  * - an Active or Suspended one overdue by at least Termination Days
  *   (AutoTerminationDays, with AutoTermination on) is set Terminated, its
  *   intent recorded ended (reason "overdue") and handed to the final
@@ -40,6 +41,15 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   daily run does the same for every such addon, so a status update WHMCS
  *   refused, a payment made while the run was under way, or an InvoicePaid
  *   hook that failed leaves no paid addon suspended for good.
+ *
+ * As with WHMCS's own Enable Unsuspension, only payment lifts a suspension:
+ * the invoice the fallback suspended for stays owed until it is Paid, so
+ * cancelling or refunding it leaves the addon suspended and it is still
+ * terminated at Termination Days (an administrator who means to let the
+ * client go on sets the addon Active). When WHMCS refuses the fallback's
+ * status update, the intent goes back to the one it replaced, reason and
+ * invoice included, so a refused termination leaves the suspension
+ * liftable by payment.
  *
  * Where WHMCS has acted already, the fallback finds the status set and does
  * nothing; an addon WHMCS suspended is unsuspended by WHMCS. The converger
@@ -155,8 +165,9 @@ final class OverdueFallback
                 continue;
             }
             try {
-                $overdue = $this->daysOverdue($addon->id, $today);
-                if ($overdue === null) {
+                $oldest = $this->oldestOwed($addon->id, $this->heldInvoice($addon));
+                $overdue = $oldest === null ? null : $this->daysFrom($oldest['due'], $today);
+                if ($oldest === null || $overdue === null) {
                     continue;
                 }
                 if ($terminateDays !== null && $overdue >= $terminateDays) {
@@ -164,7 +175,7 @@ final class OverdueFallback
                         $done['terminated'][] = $addon->id;
                     }
                 } elseif ($suspendDays !== null && $addon->status === 'Active' && $overdue >= $suspendDays) {
-                    if ($this->suspend($addon, $overdue)) {
+                    if ($this->suspend($addon, $overdue, $oldest['invoice'])) {
                         $done['suspended'][] = $addon->id;
                     }
                 }
@@ -252,8 +263,9 @@ final class OverdueFallback
 
     /**
      * Sets Active a Relical addon the fallback suspended (Suspended, intent
-     * frozen for "overdue", client in scope) once no invoice carrying its
-     * line is overdue by Suspend Days. Returns whether it did.
+     * frozen for "overdue", client in scope) once the invoice it suspended
+     * for is Paid and no invoice carrying its line is overdue by Suspend
+     * Days. Returns whether it did.
      */
     private function unsuspend(AddonRow $addon, int $suspendDays, string $today, string $why): bool
     {
@@ -264,7 +276,7 @@ final class OverdueFallback
         if ($intent === null || $intent->desired !== IntentStore::FROZEN || $intent->reason !== IntentStore::REASON_OVERDUE) {
             return false;
         }
-        $left = $this->daysOverdue($addon->id, $today);
+        $left = $this->daysOverdue($addon->id, $today, $intent->overdueInvoiceId);
         if ($left !== null && $left >= $suspendDays) {
             return false;
         }
@@ -287,15 +299,16 @@ final class OverdueFallback
         return true;
     }
 
-    private function suspend(AddonRow $addon, int $overdue): bool
+    private function suspend(AddonRow $addon, int $overdue, int $invoiceId): bool
     {
-        $this->intents->record($addon->id, IntentStore::FROZEN, IntentStore::REASON_OVERDUE);
+        $before = $this->intents->get($addon->id);
+        $this->intents->record($addon->id, IntentStore::FROZEN, IntentStore::REASON_OVERDUE, $invoiceId);
         try {
             $this->addons->setStatus($addon->id, 'Suspended');
         } catch (\Throwable $e) {
             // WHMCS keeps it Active: so does the intent, and the next day
             // tries again.
-            $this->intents->follow($addon->id, $this->whmcs->addon($addon->id)?->status);
+            $this->restore($addon->id, $before);
             $this->record(self::GROUP_OVERDUE, self::KIND_NOT_SUSPENDED, sprintf(
                 'Add-on %d is %d days overdue, but the overdue fallback could not suspend it: %s',
                 $addon->id,
@@ -306,7 +319,7 @@ final class OverdueFallback
             return false;
         }
         // A module call or hook WHMCS ran for the change keeps the reason.
-        $this->intents->record($addon->id, IntentStore::FROZEN, IntentStore::REASON_OVERDUE);
+        $this->intents->record($addon->id, IntentStore::FROZEN, IntentStore::REASON_OVERDUE, $invoiceId);
         $this->log($addon->id, sprintf('%d days overdue: suspended by the overdue fallback', $overdue));
 
         return true;
@@ -314,11 +327,15 @@ final class OverdueFallback
 
     private function terminate(AddonRow $addon, int $overdue): bool
     {
+        $before = $this->intents->get($addon->id);
         $this->intents->record($addon->id, IntentStore::ENDED, IntentStore::REASON_OVERDUE);
         try {
             $this->addons->setStatus($addon->id, 'Terminated');
         } catch (\Throwable $e) {
-            $this->intents->follow($addon->id, $this->whmcs->addon($addon->id)?->status);
+            // WHMCS keeps the addon as it was: so does the intent, the
+            // reason and invoice of a suspension the fallback made
+            // included, so payment still lifts it.
+            $this->restore($addon->id, $before);
             $this->record(self::GROUP_OVERDUE, self::KIND_NOT_TERMINATED, sprintf(
                 'Add-on %d is %d days overdue, but the overdue fallback could not terminate it: %s',
                 $addon->id,
@@ -344,35 +361,99 @@ final class OverdueFallback
     }
 
     /**
+     * After a status update WHMCS refused: the intent the fallback's own
+     * record replaced, recorded again with its reason (and the invoice of a
+     * suspension the fallback made) when WHMCS's status still asks for its
+     * state; otherwise the state that status asks for, as any status change
+     * is followed.
+     */
+    private function restore(int $addonId, ?IntentRow $before): void
+    {
+        $status = $this->whmcs->addon($addonId)?->status;
+        if ($before !== null && IntentStore::desiredFor($status) === $before->desired) {
+            $this->intents->record($addonId, $before->desired, $before->reason, $before->overdueInvoiceId);
+
+            return;
+        }
+        $this->intents->follow($addonId, $status);
+    }
+
+    /**
+     * The invoice a suspension the fallback made is held by: that of a
+     * Suspended addon whose intent is frozen for "overdue", or null.
+     */
+    private function heldInvoice(AddonRow $addon): ?int
+    {
+        if ($addon->status !== 'Suspended') {
+            return null;
+        }
+        $intent = $this->intents->get($addon->id);
+        if ($intent === null || $intent->desired !== IntentStore::FROZEN || $intent->reason !== IntentStore::REASON_OVERDUE) {
+            return null;
+        }
+
+        return $intent->overdueInvoiceId;
+    }
+
+    /**
      * Days between the due date of the addon's oldest unpaid invoice that
      * carries its line and $today; null when it has none, or when that
-     * invoice is not yet due (WHMCS creates invoices days before their due
-     * date, and counts Suspend Days and Termination Days from it, so at 0
-     * days it acts on the due date itself, never before). An invoice in
-     * Collections or Payment Pending is still unpaid: moving it there
-     * neither lifts a suspension nor stops a termination.
+     * invoice is not yet due. $held is the invoice a suspension by the
+     * fallback was made for: it stays owed until it is Paid, whatever
+     * other status it is given.
      */
-    private function daysOverdue(int $addonId, string $today): ?int
+    private function daysOverdue(int $addonId, string $today, ?int $held = null): ?int
+    {
+        $oldest = $this->oldestOwed($addonId, $held);
+
+        return $oldest === null ? null : $this->daysFrom($oldest['due'], $today);
+    }
+
+    /**
+     * The addon's oldest unpaid invoice that carries its line (its due date
+     * and id), or null when it has none. An invoice in Collections or
+     * Payment Pending is still unpaid: moving it there neither lifts a
+     * suspension nor stops a termination. $held (see daysOverdue()) counts
+     * as unpaid unless it is Paid; one that no longer exists owes nothing.
+     *
+     * @return array{due: string, invoice: int}|null
+     */
+    private function oldestOwed(int $addonId, ?int $held): ?array
     {
         $oldest = null;
+        $consider = function (?InvoiceRow $invoice, bool $isHeld) use (&$oldest): void {
+            if ($invoice === null || $invoice->dueDate === null) {
+                return;
+            }
+            $owed = $isHeld ? $invoice->status !== 'Paid' : !in_array($invoice->status, self::NOT_OWED, true);
+            if ($owed && ($oldest === null || $invoice->dueDate < $oldest['due'])) {
+                $oldest = ['due' => $invoice->dueDate, 'invoice' => $invoice->id];
+            }
+        };
         $seen = [];
         foreach ($this->whmcs->addonInvoiceItems($addonId) as $item) {
-            if ($item->cancelled || isset($seen[$item->invoiceId])) {
+            if ($item->cancelled || isset($seen[$item->invoiceId]) || $item->invoiceId === $held) {
                 continue;
             }
             $seen[$item->invoiceId] = true;
-            $invoice = $this->whmcs->invoice($item->invoiceId);
-            if ($invoice === null || in_array($invoice->status, self::NOT_OWED, true) || $invoice->dueDate === null) {
-                continue;
-            }
-            if ($oldest === null || $invoice->dueDate < $oldest) {
-                $oldest = $invoice->dueDate;
-            }
+            $consider($this->whmcs->invoice($item->invoiceId), false);
         }
-        if ($oldest === null) {
-            return null;
+        if ($held !== null) {
+            $consider($this->whmcs->invoice($held), true);
         }
-        $from = new \DateTimeImmutable(Day::check($oldest), $this->zone);
+
+        return $oldest;
+    }
+
+    /**
+     * Whole days from $due to $today, or null when $due is still ahead
+     * (WHMCS creates invoices days before their due date, and counts
+     * Suspend Days and Termination Days from it, so at 0 days it acts on
+     * the due date itself, never before).
+     */
+    private function daysFrom(string $due, string $today): ?int
+    {
+        $from = new \DateTimeImmutable(Day::check($due), $this->zone);
         $to = new \DateTimeImmutable(Day::check($today), $this->zone);
 
         if ($from > $to) {

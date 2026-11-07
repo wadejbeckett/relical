@@ -147,27 +147,38 @@ final class IntentStore
 
     /**
      * Records a request for $desired and returns the addon's intent after it.
+     * $overdueInvoiceId names, for a suspension the overdue fallback makes
+     * (frozen, reason "overdue"), the overdue invoice it is made for; it is
+     * kept only with that state and reason.
      *
-     * @throws \InvalidArgumentException for an addon id below 1, an unknown state or reason
+     * @throws \InvalidArgumentException for an addon id below 1, an unknown state or reason, or an invoice id given for another intent
      * @throws QueryException when the write fails, a deadlock included after ATTEMPTS transactions
      */
-    public function record(int $addonId, string $desired, string $reason): IntentRow
+    public function record(int $addonId, string $desired, string $reason, ?int $overdueInvoiceId = null): IntentRow
     {
         self::check($addonId, $desired, $reason);
+        if ($overdueInvoiceId !== null && ($overdueInvoiceId < 1 || $desired !== self::FROZEN || $reason !== self::REASON_OVERDUE)) {
+            throw new \InvalidArgumentException("an overdue invoice ($overdueInvoiceId) belongs only to a frozen intent with reason overdue");
+        }
 
-        return $this->upsert($addonId, function (?IntentRow $current) use ($desired, $reason): ?array {
+        return $this->upsert($addonId, function (?IntentRow $current) use ($desired, $reason, $overdueInvoiceId): ?array {
             if ($current !== null && $current->desired === $desired && $current->isOpen()) {
                 // The same request again, or a module call for the state
                 // the fallback asked for, keeps the row; a reason that says
                 // more than "status" replaces it, nothing else changes.
-                if ($reason === self::REASON_STATUS || $current->reason === $reason) {
+                if ($reason === self::REASON_STATUS) {
                     return null;
                 }
+                if ($current->reason === $reason) {
+                    return $overdueInvoiceId === null || $current->overdueInvoiceId === $overdueInvoiceId
+                        ? null
+                        : ['overdue_invoice_id' => $overdueInvoiceId];
+                }
 
-                return ['reason' => $reason];
+                return ['reason' => $reason, 'overdue_invoice_id' => $overdueInvoiceId];
             }
 
-            return $this->fresh($current, $desired, $reason);
+            return ['overdue_invoice_id' => $overdueInvoiceId] + $this->fresh($current, $desired, $reason);
         });
     }
 
@@ -466,6 +477,7 @@ final class IntentStore
             'alerted_at' => null,
             'ended_at' => $endedAt,
             'activation_failed_at' => null,
+            'overdue_invoice_id' => null,
         ];
     }
 
@@ -553,6 +565,7 @@ final class IntentStore
             self::moment($r['alerted_at'] ?? null, 'alerted_at', $addonId),
             self::moment($r['ended_at'] ?? null, 'ended_at', $addonId),
             self::moment($r['activation_failed_at'] ?? null, 'activation_failed_at', $addonId),
+            ($r['overdue_invoice_id'] ?? null) === null ? null : self::int($r, 'overdue_invoice_id', 1),
         );
     }
 
