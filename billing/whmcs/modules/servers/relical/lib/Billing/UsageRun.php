@@ -33,4 +33,11 @@ final class UsageRun
 
     /** @var array<int, string> addon id => the fault that kept its reading from being recorded */
     public array $faults = [];
+
+    /**
+     * @var array<int, string> addon id => why the entry the server listed
+     *      gave no figure to record (blocked, an unknown destination owner,
+     *      never measured); its last figure is carried
+     */
+    public array $unrecorded = [];
 }

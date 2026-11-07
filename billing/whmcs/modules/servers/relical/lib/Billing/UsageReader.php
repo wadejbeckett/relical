@@ -302,6 +302,7 @@ final class UsageReader
 
     private function usage(int $serverId, Settings $settings, UsageRun $run): ?Usage
     {
+        $server = null;
         try {
             $server = $this->servers->forServer($serverId);
             $usage = ControlClient::forServer($server->credentials, $settings->verboseUsageLog())->usage();
@@ -309,11 +310,13 @@ final class UsageReader
 
             return $usage;
         } catch (ApiException | ServerResolutionException $failure) {
-            $this->failed($serverId, $failure->getMessage(), $run);
+            $why = $failure->getMessage();
         } catch (\Throwable $fault) {
             // Anything else keeps the other servers' readings going.
-            $this->failed($serverId, $fault::class . ': ' . $fault->getMessage(), $run);
+            $why = $fault::class . ': ' . $fault->getMessage();
         }
+        // The server key never reaches a log, a difference or a button.
+        $this->failed($serverId, $server !== null ? $server->credentials->mask($why) : $why, $run);
 
         return null;
     }
@@ -359,7 +362,7 @@ final class UsageReader
             }
             if ($usage !== null && $entry !== null) {
                 $this->archiveId($binding, $entry);
-                $reading = $this->billed($binding, $entry, $usage, $settings, $now);
+                $reading = $this->billed($binding, $entry, $usage, $settings, $now, $run);
                 if ($reading !== null && $this->readings->keep($addonId, $reading)) {
                     $run->measured[] = $addonId;
                 }
@@ -373,12 +376,19 @@ final class UsageReader
 
     /**
      * The figure Plesk measured for the entry, or null when there is none
-     * to record (the last figure is then carried).
+     * to record (the last figure is then carried, and the run says why).
      */
-    private function billed(BindingRow $binding, UsageArchive $entry, Usage $usage, Settings $settings, \DateTimeImmutable $now): ?Reading
+    private function billed(BindingRow $binding, UsageArchive $entry, Usage $usage, Settings $settings, \DateTimeImmutable $now, UsageRun $run): ?Reading
     {
         $size = $settings->billedSize();
-        if ($size === null || $entry->state === 'blocked') {
+        if ($size === null) {
+            $run->unrecorded[$binding->addonId] = 'the billed size setting cannot be read';
+
+            return null;
+        }
+        if ($entry->state === 'blocked') {
+            $run->unrecorded[$binding->addonId] = 'its archive is blocked';
+
             return null;
         }
         $owner = $entry->destinationOwner;
@@ -389,6 +399,7 @@ final class UsageReader
                 sprintf('%s: Plesk names an unknown destination owner "%s"; the last size is carried.', $binding->domainName, $owner),
                 $binding->addonId,
             );
+            $run->unrecorded[$binding->addonId] = sprintf('unknown destination owner "%s"', $owner);
 
             return null;
         }
@@ -417,6 +428,8 @@ final class UsageReader
             $bytes = 0;
             $measuredAt = $usage->generated;
         } elseif ($measuredAt === null) {
+            $run->unrecorded[$binding->addonId] = 'its size has not been measured yet';
+
             return null;
         } else {
             $bytes = $size === Settings::BILLED_ARCHIVED

@@ -13,6 +13,7 @@ use Relical\Whmcs\Tests\Support\SqliteCapsule;
 use Relical\Whmcs\Tests\Support\UsageEstate;
 use Relical\Whmcs\Tests\Support\WhmcsTables;
 use WHMCS\Module\Server\Relical\Admin\AddonFacts;
+use WHMCS\Module\Server\Relical\Admin\StateSnapshots;
 use WHMCS\Module\Server\Relical\Api\Credentials;
 use WHMCS\Module\Server\Relical\Api\Exception\TransportException;
 use WHMCS\Module\Server\Relical\Api\HttpTransportInterface;
@@ -59,6 +60,9 @@ final class AdminAddonViewTest extends ModuleTestCase
 
     private bool $unreachable = false;
 
+    /** The transport fails with a message that carries the server key. */
+    private bool $leakKey = false;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -97,6 +101,9 @@ final class AdminAddonViewTest extends ModuleTestCase
     {
         if ($this->unreachable) {
             throw new TransportException('Plesk at ' . $credentials->serverKey() . ' could not be reached: timed out');
+        }
+        if ($this->leakKey) {
+            throw new TransportException('Plesk refused the key ' . FakeRelicalPlesk::ADMIN_KEY . ' at ' . $credentials->serverKey());
         }
 
         return $this->fake->post($credentials, $packet);
@@ -187,6 +194,19 @@ final class AdminAddonViewTest extends ModuleTestCase
             'block_cents' => 1000, 'block_bytes' => 100_000_000_000, 'floor_blocks' => 1, 'charged_blocks' => $charged,
             'shortfall_since' => null, 'version' => 1,
         ]);
+    }
+
+    /** The addon bound to the sample server's shop domain (not a main domain), its binding ended. */
+    private function endedShopAddon(): int
+    {
+        $shop = $this->estate->addon($this->server, UsageEstate::GUID_SHOP, 'shop.example.test');
+        $repo = new CapsuleRepository($this->db);
+        $binding = $repo->binding($shop);
+        self::assertNotNull($binding);
+        // The sample server's shop.example.test is domain 23 of subscription 17.
+        $repo->saveBinding($binding->with(['domainId' => 23, 'state' => BindingRow::ENDED]));
+
+        return $shop;
     }
 
     // ---- the buttons -----------------------------------------------------
@@ -295,6 +315,65 @@ final class AdminAddonViewTest extends ModuleTestCase
         self::assertSame('ended', $this->fields()['Binding']);
     }
 
+    public function testCheckStateOfAnEndedArchiveRemovedInPleskIsAnErrorAndTheBindingStaysEnded(): void
+    {
+        $shop = $this->endedShopAddon();
+        $this->fake->removeDomain(UsageEstate::GUID_SHOP);
+
+        $result = $this->button('CheckState', $shop);
+
+        self::assertStringStartsWith('Relical for WHMCS could not check the state of add-on ' . $shop . ':', $result);
+        self::assertSame(['archive-get'], $this->operations());
+        self::assertSame(BindingRow::ENDED, (new CapsuleRepository($this->db))->binding($shop)?->state);
+    }
+
+    public function testCheckStateOfAnEndedArchiveMovedToAnotherAccountIsAnErrorAndTheBindingStaysEnded(): void
+    {
+        $shop = $this->endedShopAddon();
+        $this->fake->addAccount('90', 'bob');
+        $this->fake->addSubscription('90', 'other.example.test', '90', '1e2f3a4b-5c6d-4e7f-8a9b-0c1d2e3f4a5b');
+        $this->fake->moveDomain(UsageEstate::GUID_SHOP, '90');
+
+        $result = $this->button('CheckState', $shop);
+
+        self::assertStringStartsWith('Relical for WHMCS could not check the state of add-on ' . $shop . ':', $result);
+        self::assertSame(['archive-get'], $this->operations());
+        self::assertSame(BindingRow::ENDED, (new CapsuleRepository($this->db))->binding($shop)?->state);
+    }
+
+    public function testCheckStateMasksTheServerKeyInItsError(): void
+    {
+        $this->leakKey = true;
+
+        $result = $this->button('CheckState');
+
+        self::assertStringStartsWith('Relical for WHMCS could not check the state of add-on ' . $this->addon . ':', $result);
+        self::assertStringContainsString('Plesk refused the key *** at', $result);
+    }
+
+    public function testReadUsageNowMasksTheServerKeyInItsError(): void
+    {
+        $this->leakKey = true;
+
+        $result = $this->button('ReadUsageNow');
+
+        self::assertStringStartsWith('Relical for WHMCS could not read the usage of add-on ' . $this->addon . ':', $result);
+        self::assertStringContainsString('Plesk refused the key *** at', $result);
+    }
+
+    public function testTheCheckedStateIsShownForItsKeepingDaysAndThenNoMore(): void
+    {
+        self::assertSame('success', $this->button('CheckState'));
+        $checked = $this->now;
+
+        $this->now = $checked->modify('+' . StateSnapshots::KEEP_DAYS . ' days')->modify('-1 minute');
+        self::assertSame('active, checked 2026-11-06 13:00', $this->fields()['Archive state']);
+
+        $this->now = $checked->modify('+' . StateSnapshots::KEEP_DAYS . ' days')->modify('+1 minute');
+        self::assertSame('not checked yet: press Check state', $this->fields()['Archive state']);
+        self::assertSame('not checked yet', $this->fields()['Mode']);
+    }
+
     public function testACallForAProductIsRefused(): void
     {
         $params = $this->params();
@@ -385,6 +464,58 @@ final class AdminAddonViewTest extends ModuleTestCase
         self::assertSame([], $this->readings($this->addon));
     }
 
+    public function testReadUsageNowOfABlockedArchiveIsAnErrorThatCarriesTheLastFigure(): void
+    {
+        $twin = $this->estate->addon($this->server, UsageEstate::GUID_TWIN, 'twin.example.test');
+
+        self::assertSame(
+            'Relical for WHMCS could not read the usage of add-on ' . $twin . ': Plesk gives no measured size for twin.example.test (its archive is blocked); its last size is carried',
+            $this->button('ReadUsageNow', $twin)
+        );
+        self::assertSame([], $this->readings($twin));
+    }
+
+    public function testReadUsageNowOfAnUnknownDestinationOwnerIsAnErrorThatCarriesTheLastFigure(): void
+    {
+        self::assertSame('success', $this->button('ReadUsageNow'));
+        $this->estate->newProcess();
+        $this->now = $this->now->modify('+1 day');
+        $this->fake->setDestinationOwner(UsageEstate::GUID_EXAMPLE, 'partner');
+        $this->fake->coreRun('2026-11-07T11:00:00Z');
+
+        self::assertSame(
+            'Relical for WHMCS could not read the usage of add-on ' . $this->addon . ': Plesk gives no measured size for example.test (unknown destination owner "partner"); its last size is carried',
+            $this->button('ReadUsageNow')
+        );
+        self::assertSame([
+            '2026-11-06' => [141_733_920_768, 'read'],
+            '2026-11-07' => [141_733_920_768, 'carried'],
+        ], $this->readings($this->addon));
+    }
+
+    public function testReadUsageNowWithAnUnreadableBilledSizeSettingIsRefusedAndCallsNothing(): void
+    {
+        $this->setting('archive_billed_size', 'both');
+
+        $result = $this->button('ReadUsageNow');
+
+        self::assertStringStartsWith('Relical for WHMCS could not read the usage of add-on ' . $this->addon . ': no new size is recorded until the setting is corrected: ', $result);
+        self::assertStringContainsString('"both"', $result);
+        self::assertSame([], $this->fake->calls());
+        self::assertSame([], $this->readings($this->addon));
+    }
+
+    public function testReadUsageNowWithAScopeThatCannotBeReadIsRefusedAndCallsNothing(): void
+    {
+        $this->setting('scope_client_ids', '301,abc');
+
+        $result = $this->button('ReadUsageNow');
+
+        self::assertStringStartsWith('Relical for WHMCS could not read the usage of add-on ' . $this->addon . ': no usage is read until the setting is corrected: ', $result);
+        self::assertSame([], $this->fake->calls());
+        self::assertSame([], $this->readings($this->addon));
+    }
+
     public function testReadUsageNowFollowsTheScopeGuard(): void
     {
         $this->setting('scope_client_ids', '999');
@@ -416,11 +547,11 @@ final class AdminAddonViewTest extends ModuleTestCase
     public function testTheFieldsShowThisSlotsChargedAndPeakBlocks(): void
     {
         $this->slot('2026-10-03', '2026-11-02', 4);
-        $this->slot('2026-11-03', '2026-12-02', 1);
+        $this->slot('2026-11-03', '2026-12-02', 3);
 
         self::assertSame('success', $this->button('ReadUsageNow'));
 
-        self::assertSame('2026-11-03 to 2026-12-02: 1 block charged, peak 2 blocks', $this->fields()['This slot']);
+        self::assertSame('2026-11-03 to 2026-12-02: 3 blocks charged, peak 2 blocks', $this->fields()['This slot']);
     }
 
     public function testTheFieldsOfTheClientsOwnStorageShowNoSizeOnOurs(): void

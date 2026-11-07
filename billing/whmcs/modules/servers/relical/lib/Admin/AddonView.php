@@ -220,6 +220,13 @@ final class AddonView
         if (in_array($addonId, $run->missing, true)) {
             return self::usageFailed($addonId, sprintf('Plesk lists no archive for %s; its last size is carried', $domain));
         }
+        if (isset($run->unrecorded[$addonId])) {
+            return self::usageFailed($addonId, sprintf(
+                'Plesk gives no measured size for %s (%s); its last size is carried',
+                $domain,
+                $run->unrecorded[$addonId]
+            ));
+        }
         $this->log($addonId, $domain, 'usage read from Plesk');
 
         return Actions::SUCCESS;
