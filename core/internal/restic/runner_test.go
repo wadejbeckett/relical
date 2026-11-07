@@ -270,11 +270,19 @@ func TestCancelledRunSendsSIGTERMAndSaysCancelled(t *testing.T) {
 	}
 }
 
+// Every ssh argument list starts with -F /dev/null (contract 4.1), so
+// root's ~/.ssh/config can add no IdentityFile or ProxyCommand to a
+// backup connection either, whatever sftp_args say; the C18 e2e checks
+// the result with ssh -G.
 func TestSftpRepositoriesGetSSHDefaults(t *testing.T) {
 	for _, c := range []struct{ args, want string }{
-		{"", "-o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes"},
+		{"", "-F /dev/null -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes"},
 		{"-p 23 -o connecttimeout=5 -oServerAliveInterval=10 -o BatchMode=no",
-			"-p 23 -o connecttimeout=5 -oServerAliveInterval=10 -o BatchMode=no -o ServerAliveCountMax=4"},
+			"-F /dev/null -p 23 -o connecttimeout=5 -oServerAliveInterval=10 -o BatchMode=no -o ServerAliveCountMax=4"},
+		{"-p 23 -F /dev/null -i /etc/relical/ssh/id_ed25519 -F /dev/null",
+			"-F /dev/null -p 23 -i /etc/relical/ssh/id_ed25519 -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes"},
+		{"-F /dev/null -p 23 -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes",
+			"-F /dev/null -p 23 -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes"},
 	} {
 		if got := sshArgs(c.args); got != c.want {
 			t.Errorf("sshArgs(%q) = %q, want %q", c.args, got, c.want)
@@ -283,7 +291,7 @@ func TestSftpRepositoriesGetSSHDefaults(t *testing.T) {
 	r, _, log := fake(t)
 	r.Repository = "sftp:u000000-sub1@u000000-sub1.your-storagebox.example:relical/example.test"
 	r.Exists(context.Background())
-	if !strings.HasPrefix(log(), `-o "sftp.args=-o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes" cat config`) {
+	if !strings.HasPrefix(log(), `-o "sftp.args=-F /dev/null -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes" cat config`) {
 		t.Errorf("%s", log())
 	}
 	// Other repositories get no sftp.args.

@@ -139,11 +139,24 @@ const LockedMessage = "the backup is being checked or pruned, try again in a few
 // prompt. A variable so that tests can shorten the timeouts.
 var SSHDefaults = []string{"ConnectTimeout=30", "ServerAliveInterval=30", "ServerAliveCountMax=4", "BatchMode=yes"}
 
-// sshArgs returns args with each of SSHDefaults appended as -o Key=Value
-// when args do not set that option already (as -o Key=..., -oKey=... or
-// -o Key ...), compared without regard to case as ssh does.
+// sshArgs returns args with one -F /dev/null first (every other
+// "-F /dev/null" left out) and each of SSHDefaults appended as
+// -o Key=Value when args do not set that option already (as -o Key=...,
+// -oKey=... or -o Key ...), compared without regard to case as ssh does.
+// -F /dev/null keeps root's ~/.ssh/config and /etc/ssh/ssh_config out of
+// every connection (contract 4.1): OpenSSH reads them whatever $HOME says,
+// so an IdentityFile, ProxyCommand or ProxyJump there would otherwise be
+// used. config.ParseSftpArgs allows -F only as "-F /dev/null".
 func sshArgs(args string) string {
-	f := strings.Fields(args)
+	all := strings.Fields(args)
+	f := []string{"-F", "/dev/null"}
+	for i := 0; i < len(all); i++ {
+		if all[i] == "-F" && i+1 < len(all) && all[i+1] == "/dev/null" {
+			i++
+			continue
+		}
+		f = append(f, all[i])
+	}
 	set := map[string]bool{}
 	for i, a := range f {
 		var opt string
@@ -158,16 +171,13 @@ func sshArgs(args string) string {
 		k, _, _ := strings.Cut(opt, "=")
 		set[strings.ToLower(k)] = true
 	}
-	out := args
+	out := strings.Join(f, " ")
 	for _, d := range SSHDefaults {
 		k, _, _ := strings.Cut(d, "=")
 		if set[strings.ToLower(k)] {
 			continue
 		}
-		if out != "" {
-			out += " "
-		}
-		out += "-o " + d
+		out += " -o " + d
 	}
 	return out
 }

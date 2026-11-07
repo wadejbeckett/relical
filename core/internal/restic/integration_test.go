@@ -399,7 +399,8 @@ func TestFilesExcludesAndCaches(t *testing.T) {
 }
 
 // TestSftpArgsReachSshIntact runs the real restic against a fake ssh on
-// PATH: a comma in sftp_args must reach ssh, not cut the value off.
+// PATH: a comma in sftp_args must reach ssh, not cut the value off, and
+// -F /dev/null comes first although sftp_args leave it out.
 func TestSftpArgsReachSshIntact(t *testing.T) {
 	r := realRunner(t, "sftp:u000000-sub1@u000000-sub1.your-storagebox.example:relical/example.test")
 	dir := t.TempDir()
@@ -417,7 +418,7 @@ func TestSftpArgsReachSshIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.ReplaceAll(strings.TrimSpace(string(b)), "\n", " ")
-	if !strings.Contains(got, "[-p] [23] [-o] [Ciphers=aes128-ctr,aes256-ctr] [-i] [/etc/relical/ssh/id_ed25519]") {
+	if !strings.Contains(got, "[-F] [/dev/null] [-p] [23] [-o] [Ciphers=aes128-ctr,aes256-ctr] [-i] [/etc/relical/ssh/id_ed25519]") {
 		t.Errorf("ssh argv: %s", got)
 	}
 }

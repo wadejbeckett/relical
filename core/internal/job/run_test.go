@@ -86,7 +86,7 @@ func TestSftpArgsReachRestic(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	for _, l := range strings.Split(strings.TrimSpace(log()), "\n") {
-		if !strings.HasPrefix(l, `-o "sftp.args=-p 23 -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes" `) {
+		if !strings.HasPrefix(l, `-o "sftp.args=-F /dev/null -p 23 -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes" `) {
 			t.Errorf("restic call without sftp.args: %s", l)
 		}
 	}
