@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/wadejbeckett/relical/core/internal/archive"
 	"github.com/wadejbeckett/relical/core/internal/archive/index"
+	"github.com/wadejbeckett/relical/core/internal/job"
 	"github.com/wadejbeckett/relical/core/internal/keys"
 )
 
@@ -61,6 +63,13 @@ func TestArchiveCommandsUsageErrors(t *testing.T) {
 		{"archive-restore", "--domain", "example.test", "--from", "4", "--into", "bob@example.test", "--confirm-account", "cust1"},
 		{"archive-restore", "--domain", "example.test", "--from", "4", "--into", "bob@example.test", "--other-account-ok", "--confirm-account", "-cust1"},
 		{"archive-list", "--domain", "example.test"},
+		{"archive-ack", "--archive", cliAID, "--actor", "admin"},
+		{"archive-ack", "--alarm", "al3f9c2e17b4d5", "--actor", "admin"},
+		{"archive-ack", "--archive", cliAID, "--alarm", "al3f9c2e17b4d5"},
+		{"archive-ack", "--archive", cliAID, "--alarm", "al3f9c2e17b4d", "--actor", "admin"},
+		{"archive-ack", "--archive", cliAID, "--alarm", "al3f9c2e17b4d5", "--actor", "-admin"},
+		{"archive-ack", "--archive", "a123", "--alarm", "al3f9c2e17b4d5", "--actor", "admin"},
+		{"archive-ack", "--domain", "example.test", "--alarm", "al3f9c2e17b4d5", "--actor", "admin"},
 	} {
 		if code, out := runCLI(append([]string{"-config", cfg}, args...)...); code != 2 {
 			t.Errorf("%q: exit %d, want 2 (%s)", args, code, out)
@@ -101,5 +110,39 @@ func TestArchiveRestoreRefusal(t *testing.T) {
 	var v map[string]string
 	if code != 1 || json.Unmarshal([]byte(out), &v) != nil || !strings.Contains(v["error"], "is not an archived domain of the inventory") {
 		t.Errorf("%d %s", code, out)
+	}
+}
+
+// archive-ack acknowledges the alarm (exit 0, the alarm as it now
+// stands), runs no inventory, is logged, and refuses an alarm it was given
+// already (exit 1, nothing changed).
+func TestArchiveAck(t *testing.T) {
+	cfg := cliSetup(t)
+	placeArchive(t, cfg)
+	root := filepath.Dir(cfg)
+	p := archive.Paths{Keys: filepath.Join(root, "keys"), State: filepath.Join(root, "state")}
+	id, err := index.NewWriter(p.Index(cliAID)).Alarm(index.Alarm{Kind: index.AlarmIntegrity, Raised: 1794459600,
+		Detail: []byte(`{"detail":"3 contents failed read-back"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := runCLI("-config", cfg, "archive-ack", "--archive", cliAID, "--alarm", id, "--actor", "admin")
+	var res archive.AckResult
+	if code != 0 || json.Unmarshal([]byte(out), &res) != nil || res.Archive != cliAID || res.Alarm != id || res.By != "admin" ||
+		res.Kind != "integrity" || res.Detail != "3 contents failed read-back" || res.Snapshots == nil {
+		t.Fatalf("archive-ack: %d %s", code, out)
+	}
+	led, err := archive.ReadLedger(p)
+	if err != nil || len(led) != 1 || led[0].Event != archive.EventAck || led[0].By != "admin" {
+		t.Errorf("ledger %+v: %v", led, err)
+	}
+	code, out = runCLI("-config", cfg, "archive-ack", "--archive", cliAID, "--alarm", id, "--actor", "admin")
+	var v map[string]string
+	if code != 1 || json.Unmarshal([]byte(out), &v) != nil || !strings.Contains(v["error"], "acknowledged already") {
+		t.Errorf("a second archive-ack: %d %s", code, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "state", job.LogName))
+	if err != nil || strings.Count(string(raw), "archive-ack") < 2 {
+		t.Errorf("archive-ack is not in the run log: %v\n%s", err, raw)
 	}
 }

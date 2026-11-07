@@ -107,7 +107,7 @@ var commandFlags = map[string][]string{
 // command removes it here.
 var notImplemented = map[string]bool{
 	"archive": true, "archive-cleanup": true, "archive-rebuild": true, "archive-repair": true,
-	"archive-ack": true, "archive-adopt": true, "archive-purge": true,
+	"archive-adopt": true, "archive-purge": true,
 	"usage": true,
 }
 
@@ -403,7 +403,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		if *subName == "" && *unit != "mail" {
 			return usageError(stderr, fmt.Sprintf("restore --unit %s needs --subscription", *unit))
 		}
-	case "archive-status", "archive-list", "archive-points", "archive-restore":
+	case "archive-status", "archive-list", "archive-points", "archive-restore", "archive-ack":
 		if msg := checkArchiveFlags(cmd, o, set); msg != "" {
 			return usageError(stderr, msg)
 		}
@@ -470,6 +470,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return runArchiveRead(ctx, cmd, env, o, stdout)
 	case "archive-restore":
 		return runArchiveRestore(ctx, env, o, emit, stdout)
+	case "archive-ack":
+		return runArchiveAck(env, o, emit, stdout)
 	case "mailboxes":
 		sub, err := env.Subscription(*subName)
 		if err != nil {
