@@ -329,6 +329,30 @@ check "quota get's header names Quota name, Type, Value, Limit and %" \
 check "quota get's STORAGE row has the mailbox's limit of $QUOTA_KIB KiB and a value above 0" \
     eval 'out q | awk -F"\t" -v l="$QUOTA_KIB" "\$2 == \"STORAGE\" && \$4 == l && \$3 ~ /^[0-9]+\$/ && \$3 > 0 {f = 1} END {exit !f}"'
 
+# 9. A copy keeps the message's GUID, and fetch's storageid names the
+#    message's file (task C18): the archive copy finds a message's file by
+#    its storage id, since Dovecot 2.3 gives a copied, moved or imported
+#    message a new file name and keeps its GUID in the uidlist.
+COPYF=INBOX.FormsCopy
+doveadm mailbox create -u "$U" -- "$COPYF" || die "cannot create $COPYF"
+COPY_DIR=$(doveadm mailbox path -u "$U" -- "$COPYF")
+put "$MD" "$OLD" S; GK=$PUT
+run cp copy -u "$U" "$COPYF" mailbox-guid "$(guidof INBOX)" guid "$GK"
+check "copy of one message by its GUID exits 0 with no Error: line" clean cp
+# gsid <folder>: "guid<TAB>storageid" of each message, by the header.
+gsid() {
+    doveadm -f tab fetch -u "$U" 'uid guid storageid' -- mailbox-guid "$(guidof "$1")" all |
+        awk -F'\t' -v OFS='\t' 'NR==1 {for (i = 1; i <= NF; i++) c[$i] = i; next} {print $c["guid"], $c["storageid"]}'
+}
+CROW=$(gsid "$COPYF")
+obs "copy: guid, storageid" "$(printf '%s' "$CROW" | tr '\t' ' ')"
+CSID=${CROW#*$'\t'}
+check "the copy keeps the message's GUID" test "${CROW%%$'\t'*}" = "$GK"
+check "storageid names exactly one file of the copy's folder" \
+    eval 'test -n "$CSID" && test "$( { ls -1 "$COPY_DIR/cur"; ls -1 "$COPY_DIR/new"; } | grep -cxF -e "$CSID" -e "$CSID:2,S")" = 1'
+check "storageid of a delivered message is its file name" \
+    eval 'gsid INBOX | awk -F"\t" -v g="$GK" "\$1 == g && \$2 == g {f = 1} END {exit !f}"'
+
 printf '\n'
 if [ "$FAILS" = 0 ]; then
     printf 'DOVECOT FORMS PASS on %s (%d checks)\n' "$VERSION" "$PASSES"

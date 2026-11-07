@@ -175,6 +175,38 @@ func TestFetchReadsTheLabAnswers(t *testing.T) {
 	}
 }
 
+// Fetch reads storageid, the Maildir base name of the message's file.
+// The answer is Dovecot 2.3's after a move (C18 e2e): the moved message
+// keeps its GUID under a file name that is not that GUID.
+func TestFetchReadsTheStorageID(t *testing.T) {
+	f := newFake(t)
+	f.out("uid\tguid\tstorageid\n2\t1724964788.M10P1.e2e\t1724964788.M10P1.e2e\n" +
+		"3\t1759524788.M8P1.e2e\t1794084868.M338557P1142.host.example.test,S=98,W=103\n")
+	var got []Message
+	if err := f.c.Fetch(bg, alice, inboxG, []string{"uid", "guid", "storageid"}, func(m Message) error { got = append(got, m); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	sameArgv(t, f.argv(), "-f", "tab", "fetch", "-u", alice, "uid guid storageid", "--", "mailbox-guid", inboxG, "all")
+	want := []Message{{UID: 2, GUID: "1724964788.M10P1.e2e", StorageID: "1724964788.M10P1.e2e"},
+		{UID: 3, GUID: "1759524788.M8P1.e2e", StorageID: "1794084868.M338557P1142.host.example.test,S=98,W=103"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v", got)
+	}
+	for name, out := range map[string]string{
+		"storageid with slash": "uid\tguid\tstorageid\n1\ta\t../x\n",
+		"storageid empty":      "uid\tguid\tstorageid\n1\ta\t\n",
+		"storageid control":    "uid\tguid\tstorageid\n1\ta\tb\x01c\n",
+		"no storageid column":  "uid\tguid\n1\ta\n",
+	} {
+		f := newFake(t)
+		f.out(out)
+		err := f.c.Fetch(bg, alice, inboxG, []string{"uid", "guid", "storageid"}, func(Message) error { return nil })
+		if err == nil || !strings.Contains(err.Error(), "doveadm fetch for "+alice) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
 func TestFetchRefusesWhatItCannotTrust(t *testing.T) {
 	for name, out := range map[string]string{
 		"uid not ascending": "uid\tguid\n1\ta\n3\tb\n2\tc\n",

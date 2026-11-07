@@ -71,6 +71,7 @@ var commands = map[string]map[string]bool{
 	"fetch":          {"u": true},
 	"search":         {"u": true},
 	"expunge":        {"u": true},
+	"copy":           {"u": true},
 	"import":         {"u": true, "s": false, "p": true},
 	"quota get":      {"u": true},
 	"quota recalc":   {"u": true},
@@ -317,6 +318,8 @@ func (r *run) dispatch() error {
 		return r.search(false)
 	case "expunge":
 		return r.search(true)
+	case "copy":
+		return r.copyCmd()
 	case "import":
 		return r.importCmd()
 	case "quota get":
@@ -880,7 +883,9 @@ func fetchValue(f *Folder, m *Message, field string, kw []string) string {
 				return strconv.Itoa(i + 1)
 			}
 		}
-	case "guid", "storageid":
+	case "guid":
+		return m.MsgGUID()
+	case "storageid":
 		return m.Base
 	case "flags":
 		return flagString(m.Flags, kw)
@@ -986,6 +991,57 @@ func (r *run) search(remove bool) error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// copyCmd is "copy -u L DEST QUERY" as Dovecot 2.3 does it (D11): every
+// message the query matches is hard-linked into the existing folder DEST
+// under a new file name, under DEST's next uid, and keeps its GUID as the
+// G extension of its new uidlist line.
+func (r *run) copyCmd() error {
+	if err := r.needFormat(""); err != nil {
+		return err
+	}
+	if len(r.pos) < 2 {
+		return fail(exitUsage, "doveadm copy: Usage: doveadm copy [-u <user>] <destination> <search query>")
+	}
+	dest := r.pos[0]
+	q, err := r.query(r.pos[1:])
+	if err != nil {
+		return err
+	}
+	dir, ok := FolderDir(r.user.Maildir, dest, r.s.M.UTF8Store())
+	if !ok || !fileExists(filepath.Join(dir, "cur")) {
+		return fail(exitNoBox, r.errLine("Mailbox "+dest+": Mailbox doesn't exist"))
+	}
+	folders, _, err := r.candidates(q)
+	if err != nil {
+		return err
+	}
+	kw := r.keywords()
+	now := r.s.Now().Unix()
+	var added, count int64
+	for _, f := range folders {
+		ctx := &evalCtx{keywords: kw}
+		for i := range f.Msgs {
+			m := &f.Msgs[i]
+			if !q.match(f, m, ctx) {
+				continue
+			}
+			r.s.M.Seq++
+			r.s.Changed()
+			nb := fmt.Sprintf("%d.M%dP%d.fake.example.test,S=%d", now, r.s.M.Seq, os.Getpid(), m.Size)
+			file := File{Base: m.Base, Flags: m.Flags, Path: m.Path, MTime: m.Received, Size: m.Size}
+			if err := r.s.CopyRenamed(FolderRef{Name: dest, Dir: dir}, file, nb, m.MsgGUID(), true); err != nil {
+				return err
+			}
+			added += m.Size
+			count++
+		}
+	}
+	if count > 0 {
+		return r.s.QuotaAdd(r.user.Maildir, r.user.QuotaKiB, added, count)
 	}
 	return nil
 }
@@ -1138,10 +1194,15 @@ func (r *run) importCmd() error {
 			}
 		}
 		for _, file := range picked {
-			if err := copyMessage(file, filepath.Join(dir, "cur")); err != nil {
+			// Dovecot 2.3 keeps the message's GUID (the stage file's base)
+			// under a new file name (C18).
+			p, _ := sizes(file)
+			r.s.M.Seq++
+			r.s.Changed()
+			nb := fmt.Sprintf("%d.M%dP%d.fake.example.test,S=%d", now, r.s.M.Seq, os.Getpid(), p)
+			if err := r.s.CopyRenamed(FolderRef{Name: destName, Dir: dir}, file, nb, file.Base, false); err != nil {
 				return err
 			}
-			p, _ := sizes(file)
 			added += p
 			addedCount++
 		}
@@ -1162,24 +1223,4 @@ func (r *run) importCmd() error {
 		return fail(exitNoBox, r.errLine("Mailbox "+missing+": Mailbox sync failed: Mailbox doesn't exist"))
 	}
 	return nil
-}
-
-// copyMessage copies a message file into dir with the same base, flags
-// and mtime, under a name that does not exist there yet.
-func copyMessage(f File, dir string) error {
-	b, err := os.ReadFile(f.Path)
-	if err != nil {
-		return err
-	}
-	dst := filepath.Join(dir, FileName(f.Base, f.Flags))
-	if fileExists(dst) {
-		// The same base again in this folder (an import repeated): Dovecot
-		// gives it a new base when it syncs; keep both files.
-		dst = filepath.Join(dir, FileName(f.Base+".dup"+strconv.FormatInt(time.Now().UnixNano(), 36), f.Flags))
-	}
-	if err := os.WriteFile(dst, b, 0o600); err != nil {
-		return err
-	}
-	t := time.Unix(f.MTime, 0)
-	return os.Chtimes(dst, t, t)
 }

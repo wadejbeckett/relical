@@ -277,6 +277,9 @@ type Listed struct {
 	Flags    uint8
 	Size     uint32
 	Received int64
+	// StorageID is the base name of the message's file, which the GUID
+	// is not after a copy, move or import (C18); the join ignores it.
+	StorageID string
 }
 
 // ErrNotAscending: a listing given to JoinFolder did not come in strictly

@@ -92,7 +92,7 @@ func (k keyNode) match(f *Folder, m *Message, c *evalCtx) bool {
 		}
 		return false
 	case "guid":
-		return m.Base == k.arg
+		return m.MsgGUID() == k.arg
 	case "before":
 		return m.Received < k.date
 	case "since":

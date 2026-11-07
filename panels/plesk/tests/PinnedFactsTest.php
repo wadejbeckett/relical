@@ -16,6 +16,8 @@ use PHPUnit\Framework\TestCase;
  * with the task that settles it. A pinned file that gains a fact the
  * contract does not name fails this test.
  *
+ * D11 was observed later, by task C18's archive e2e.
+ *
  * The image's trial licence allows one domain, so I2b could not show F25
  * and F32 there. Both were observed afterwards on a Plesk whose licence
  * allows more, and both agree with the plan: no fact is left unobserved.
@@ -110,7 +112,7 @@ final class PinnedFactsTest extends TestCase
         self::assertCount(57, $plesk);
         self::assertSame('F01', array_key_first($plesk));
         self::assertSame('F57', array_key_last($plesk));
-        self::assertSame(['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D9', 'D10'], array_keys(self::dovecotFacts()));
+        self::assertSame(['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D9', 'D10', 'D11'], array_keys(self::dovecotFacts()));
     }
 
     public function testTheContractLinksBothPinnedFiles(): void
@@ -145,7 +147,7 @@ final class PinnedFactsTest extends TestCase
                 $differs[] = $id;
             }
         }
-        self::assertSame(['F04', 'F11', 'F17', 'F33', 'D2', 'D8', 'D9', 'D10'], $differs);
+        self::assertSame(['F04', 'F11', 'F17', 'F33', 'D2', 'D8', 'D9', 'D10', 'D11'], $differs);
         foreach ($differs as $id) {
             self::assertTrue(self::names($amendments, $id), $id . ' differs from the plan but is no amendment');
         }
@@ -197,7 +199,7 @@ final class PinnedFactsTest extends TestCase
 
         $open = self::section(self::OPEN);
         self::assertArrayNotHasKey('O1', self::entries($open, 'O'), 'O1 is settled and is no open fact');
-        self::assertSame(['O2', 'O3', 'O4', 'O5', 'O6', 'O7', 'O8'], array_keys(self::entries($open, 'O')), 'the other open facts keep their numbers');
+        self::assertSame(['O2', 'O3', 'O4', 'O5', 'O6', 'O7', 'O8', 'O9'], array_keys(self::entries($open, 'O')), 'the other open facts keep their numbers');
         self::assertSame(1, preg_match('/^O1 \(.*$/m', $open, $settled), 'the section says how O1 was settled');
         foreach (['F25', 'F32', 'C11', 'E4', 'E11', '`not_found`', 'never bound to the old record', 'never counted twice'] as $needle) {
             self::assertStringContainsString($needle, $settled[0], 'the settled O1');

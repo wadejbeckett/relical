@@ -248,25 +248,39 @@ func (d *Dovecot) Delete(login, folder, base string) {
 	}
 }
 
-// Copy copies the message into folder to: a hard link with the same base,
-// so the same GUID under a new uid (lab Q1).
-func (d *Dovecot) Copy(login, from, to, base string) {
+// Copy copies the message into folder to as Dovecot 2.3 does (task C18):
+// a hard link under a new base, with the message's GUID kept as the G
+// extension of its new uidlist line, so the same GUID under a new uid and
+// a file name that is not the GUID. It returns the new base.
+func (d *Dovecot) Copy(login, from, to, base string) string {
 	d.t.Helper()
 	f := d.mustFile(login, from, base)
+	guid, err := dovecotmodel.GUIDOf(d.Dir(login, from), base)
+	if err != nil {
+		d.t.Fatal(err)
+	}
 	dir := d.Dir(login, to)
 	if _, err := os.Stat(filepath.Join(dir, "cur")); err != nil {
 		d.CreateFolder(login, to)
 	}
-	if err := os.Link(f.Path, filepath.Join(dir, "cur", filepath.Base(f.Path))); err != nil {
-		d.t.Fatal(err)
-	}
+	var nb string
+	d.edit(func(s *dovecotmodel.Store) {
+		s.M.Seq++
+		nb = fmt.Sprintf("%d.M%dP1.copy.example.test,S=%d", f.MTime, s.M.Seq, f.Size)
+		if err := s.CopyRenamed(dovecotmodel.FolderRef{Name: to, Dir: dir}, f, nb, guid, true); err != nil {
+			d.t.Fatal(err)
+		}
+	})
+	return nb
 }
 
-// Move moves the message into folder to, keeping its GUID.
-func (d *Dovecot) Move(login, from, to, base string) {
+// Move moves the message into folder to, keeping its GUID under a new
+// file name (Copy), and returns the new base.
+func (d *Dovecot) Move(login, from, to, base string) string {
 	d.t.Helper()
-	d.Copy(login, from, to, base)
+	nb := d.Copy(login, from, to, base)
 	d.Delete(login, from, base)
+	return nb
 }
 
 // RenameFolder renames folder and the folders below it; the GUID and

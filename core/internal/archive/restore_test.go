@@ -109,7 +109,9 @@ func TestRestoreEverythingOnceInTheNewestFolder(t *testing.T) {
 }
 
 // File names are generated, unique in the stage, carry the size and the
-// last recorded flags, and the mtime is the received date.
+// last recorded flags, and the mtime is the received date. Dovecot keeps
+// a stage file's name as the imported message's GUID and gives the file
+// a name of its own (C18), so the GUID is checked.
 func TestRestoreGeneratesUniqueFileNames(t *testing.T) {
 	g := newRig(t, "2.3")
 	_, _, _ = g.base()
@@ -120,9 +122,13 @@ func TestRestoreGeneratesUniqueFileNames(t *testing.T) {
 	seen := map[string]bool{}
 	for _, folder := range []string{".INBOX", ".Sent", ".Work"} {
 		for _, f := range g.dv.Files("alice@example.test", sameTarget+folder) {
-			m := nameRE.FindStringSubmatch(f.Base)
+			guid, err := dovecotmodel.GUIDOf(g.dv.Dir("alice@example.test", sameTarget+folder), f.Base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := nameRE.FindStringSubmatch(guid)
 			if m == nil {
-				t.Fatalf("file name %q is not generated", f.Base)
+				t.Fatalf("message GUID %q (file %q) is not a generated stage name", guid, f.Base)
 			}
 			if seen[m[2]] {
 				t.Errorf("number %s used twice", m[2])

@@ -351,15 +351,18 @@ func openFolderDir(maildir, folder string) (int, error) {
 }
 
 // msgFile is where a message's file was found in a folder: in cur/ (0)
-// or new/ (1), its name, and how many names matched its GUID.
+// or new/ (1), its name, and how many names carry its storage id.
 type msgFile struct {
 	sub   uint8
 	name  string
 	count int
 }
 
-// baseOf is the message GUID a Maildir file name carries: the whole name,
-// or what comes before ":2," (plan 5.1 step 7; never a bare prefix).
+// baseOf is the base name of a Maildir file name: the whole name, or what
+// comes before ":2," (plan 5.1 step 7; never a bare prefix). It is the
+// storage id Dovecot's fetch answers for the message; the message GUID
+// equals it only until Dovecot copies, moves or imports the message
+// (C18).
 func baseOf(name string) string {
 	if i := strings.Index(name, ":2,"); i >= 0 {
 		return name[:i]
@@ -367,7 +370,7 @@ func baseOf(name string) string {
 	return name
 }
 
-// folderFiles are the message files of one folder, by message GUID.
+// folderFiles are the message files of one folder, by storage id.
 type folderFiles struct {
 	fds   [2]int // cur/, new/; -1 when missing
 	files map[string]msgFile
@@ -382,9 +385,9 @@ func (f *folderFiles) close() {
 }
 
 // scanFolder reads the names in cur/ and new/ of the folder directory fd
-// (streaming getdents) and keeps, for each message GUID in want (the
+// (streaming getdents) and keeps, for each storage id in want (the
 // folder's queue), the one name that carries it, counting matches so that
-// a GUID with two files is left out. Names of messages not queued are
+// a storage id with two files is left out. Names of messages not queued are
 // never held, so a folder of a million messages with one new one costs
 // one entry.
 func scanFolder(fd int, want map[string]bool) (*folderFiles, error) {
@@ -448,20 +451,21 @@ type hashed struct {
 	size uint64
 }
 
-// openAndHash finds the message with GUID guid in ff, opens it
+// openAndHash finds the file of the message with GUID guid by its storage
+// id sid (the file's base name) in ff, opens it
 // (O_NOFOLLOW, O_NOATIME, and O_NONBLOCK so that a FIFO never blocks the
 // open), checks it is a regular file of size (and of its ,S= value when
 // present), streams it through SHA-256 (with buf) and checks that its size
 // and mtime did not change meanwhile. The caller closes fd. The hooks of
 // h (tests; h may be nil) run before the read (beforeRead) and between the
 // hash and the return (afterHash).
-func openAndHash(ff *folderFiles, guid string, size uint64, buf []byte, h *copyHooks) (*hashed, error) {
-	e, ok := ff.files[guid]
+func openAndHash(ff *folderFiles, sid, guid string, size uint64, buf []byte, h *copyHooks) (*hashed, error) {
+	e, ok := ff.files[sid]
 	if !ok {
-		return nil, changed("no file of message %s in cur/ or new/", guid)
+		return nil, changed("no file %s of message %s in cur/ or new/", sid, guid)
 	}
 	if e.count != 1 {
-		return nil, changed("%d files carry message %s", e.count, guid)
+		return nil, changed("%d files carry message %s (%s)", e.count, guid, sid)
 	}
 	dir := ff.fds[e.sub]
 	flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
@@ -495,7 +499,7 @@ func openAndHash(ff *folderFiles, guid string, size uint64, buf []byte, h *copyH
 	if uint64(st.Size) != size {
 		return nil, changed("message %s is %d bytes, the listing said %d", guid, st.Size, size)
 	}
-	if s, has := sizeInName(guid); has && s != size {
+	if s, has := sizeInName(sid); has && s != size {
 		return nil, changed("message %s is %d bytes, its name says %d", guid, size, s)
 	}
 	if h != nil && h.beforeRead != nil {

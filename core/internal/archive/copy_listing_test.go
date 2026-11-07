@@ -106,7 +106,7 @@ func TestCopyUIDReusedOverAGoneInstanceRaisesAnAlarm(t *testing.T) {
 	}
 	before := f.folder(alice, "INBOX")
 	m2 := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
-	f.dc.Fault(dovecotmodel.Fault{Command: "fetch", Times: 1, Stdout: fetchHeader + "1\t" + m2 + "\t\t4\t1700000000\n"})
+	f.dc.Fault(dovecotmodel.Fault{Command: "fetch", Times: 1, Stdout: fetchHeader + "1\t" + m2 + "\t\t4\t1700000000\t" + m2 + "\n"})
 	r := f.ok()
 	a := f.alarmsOf(index.AlarmUIDReused)
 	if len(a) != 1 || len(r.Alarms) != 1 || !strings.Contains(string(a[0].Detail), m1) || !strings.Contains(string(a[0].Detail), m2) {
@@ -147,7 +147,7 @@ func TestCopyRemovedMessageListedAgainRaisesExpungeIneffective(t *testing.T) {
 	}
 	m3 := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "three\n"})
 	f.dc.Fault(dovecotmodel.Fault{Command: "fetch", Times: 1,
-		Stdout: fmt.Sprintf("%s%d\t%s\t\t4\t1700000000\n", fetchHeader, uid, m1) + fmt.Sprintf("3\t%s\t\t6\t1700000000\n", m3)})
+		Stdout: fmt.Sprintf("%s%d\t%s\t\t4\t1700000000\t%s\n", fetchHeader, uid, m1, m1) + fmt.Sprintf("3\t%s\t\t6\t1700000000\t%s\n", m3, m3)})
 	r := f.ok()
 	a := f.alarmsOf(index.AlarmExpungeIneffective)
 	if len(a) != 1 || !strings.Contains(string(a[0].Detail), m1) || !contains(r.Alarms, a[0].ID) {

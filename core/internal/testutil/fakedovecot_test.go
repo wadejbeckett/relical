@@ -98,9 +98,10 @@ func folderOf(t *testing.T, c *dovecot.Client, name string) dovecot.Folder {
 }
 
 // The pinned forms of task I2 (core/tests/e2e/dovecot-forms.sh, which
-// passes on Dovecot 2.3.19.1 and 2.4.5 with 38 checks) pass against the
-// fake of each version. A fake that accepted a query Dovecot refuses, or
-// removed what Dovecot keeps, fails a check of that script.
+// passed on Dovecot 2.3.19.1 and 2.4.5 with 38 checks; task C18 added
+// four, for D11) pass against the fake of each version. A fake that
+// accepted a query Dovecot refuses, or removed what Dovecot keeps, fails a
+// check of that script.
 func TestFakeDovecotPassesThePinnedForms(t *testing.T) {
 	script, err := filepath.Abs("../../tests/e2e/dovecot-forms.sh")
 	if err != nil {
@@ -113,7 +114,7 @@ func TestFakeDovecotPassesThePinnedForms(t *testing.T) {
 			cmd := exec.Command("bash", script, "forms@example.test")
 			cmd.Env = []string{"PATH=" + d.PathDir + ":" + os.Getenv("PATH"), "FAKEDOVECOT_ROOT=" + d.Root, "LC_ALL=C.UTF-8"}
 			out, err := cmd.CombinedOutput()
-			if err != nil || !strings.Contains(string(out), "DOVECOT FORMS PASS on "+v.name+" (38 checks)") {
+			if err != nil || !strings.Contains(string(out), "DOVECOT FORMS PASS on "+v.name+" (42 checks)") {
 				t.Fatalf("%v\n%s", err, out)
 			}
 		})
@@ -132,7 +133,7 @@ func TestGuardedExpungeRemovesExactlyTheMatchingPairs(t *testing.T) {
 			cc := d.Deliver(alice, "INBOX", testutil.Mail{Body: "c\n", Received: old, Flags: "S"})
 			dd := d.Deliver(alice, "INBOX", testutil.Mail{Body: "d\n", Received: young})
 			e := d.Deliver(alice, "INBOX", testutil.Mail{Body: "e\n", Received: old})
-			d.Copy(alice, "INBOX", "INBOX.Twin", a)
+			twin := d.Copy(alice, "INBOX", "INBOX.Twin", a)
 			g := folderOf(t, c, "INBOX").GUID
 			uid := map[string]uint32{}
 			for _, m := range listing(t, c, g) {
@@ -149,8 +150,11 @@ func TestGuardedExpungeRemovesExactlyTheMatchingPairs(t *testing.T) {
 			if got, want := d.Bases(alice, "INBOX"), sorted(b, cc, dd, e); !reflect.DeepEqual(got, want) {
 				t.Errorf("INBOX holds %v, want %v", got, want)
 			}
-			if got := d.Bases(alice, "INBOX.Twin"); !reflect.DeepEqual(got, []string{a}) {
+			if got := d.Bases(alice, "INBOX.Twin"); !reflect.DeepEqual(got, []string{twin}) {
 				t.Errorf("the twin folder holds %v", got)
+			}
+			if ms := listing(t, c, folderOf(t, c, "INBOX.Twin").GUID); len(ms) != 1 || ms[0].GUID != a {
+				t.Errorf("the twin folder lists %+v, want message %s", ms, a)
 			}
 			ul, _ := os.ReadFile(filepath.Join(d.Dir(alice, "INBOX"), "dovecot-uidlist"))
 			if strings.Contains(string(ul), a) || !strings.Contains(string(ul), b) {
@@ -179,7 +183,7 @@ func TestExpungeWithAWrongGUIDRemovesNothing(t *testing.T) {
 	d, c := newDovecot(t, "2.4")
 	a := d.Deliver(alice, "INBOX", testutil.Mail{Body: "a\n", Received: old})
 	b := d.Deliver(alice, "INBOX", testutil.Mail{Body: "b\n", Received: old})
-	d.Copy(alice, "INBOX", "INBOX.Other", a)
+	other := d.Copy(alice, "INBOX", "INBOX.Other", a)
 	g := folderOf(t, c, "INBOX").GUID
 	ms := listing(t, c, g)
 	if err := c.Expunge(bg, alice, g, []dovecot.Pair{{UID: ms[0].UID, GUID: ms[1].GUID}, {UID: ms[1].UID, GUID: ms[0].GUID}}, true, cut); err != nil {
@@ -191,7 +195,7 @@ func TestExpungeWithAWrongGUIDRemovesNothing(t *testing.T) {
 	if got := d.Bases(alice, "INBOX"); !reflect.DeepEqual(got, sorted(a, b)) {
 		t.Errorf("INBOX holds %v", got)
 	}
-	if got := d.Bases(alice, "INBOX.Other"); !reflect.DeepEqual(got, []string{a}) {
+	if got := d.Bases(alice, "INBOX.Other"); !reflect.DeepEqual(got, []string{other}) {
 		t.Errorf("INBOX.Other holds %v", got)
 	}
 }

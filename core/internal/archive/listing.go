@@ -30,8 +30,10 @@ import (
 var statusFields = []string{"guid", "uidvalidity", "uidnext", "messages", "highestmodseq", "vsize"}
 
 // fetchFields are the fields of a folder's fetch (5.1 step 6). date.saved
-// is never used (lab Q1, Q6).
-var fetchFields = []string{"uid", "guid", "flags", "size.physical", "date.received.unixtime"}
+// is never used (lab Q1, Q6). storageid names the message's file: Dovecot
+// keeps a message's GUID when it copies, moves or imports it under a new
+// file name (C18), so the GUID alone cannot find the file.
+var fetchFields = []string{"uid", "guid", "storageid", "flags", "size.physical", "date.received.unixtime"}
 
 // imapFlags are the system flags Relical keeps, by their Maildir letters
 // (keywords do not survive a file restore, lab Q6).
@@ -575,11 +577,14 @@ func (c *copier) fetchOnce(ctx context.Context, m *mbox, row dovecot.Folder, nam
 		if !utf8.ValidString(msg.GUID) || len(msg.GUID) > 255 {
 			return fmt.Errorf("the answer has message GUID %q", msg.GUID)
 		}
+		if !utf8.ValidString(msg.StorageID) || len(msg.StorageID) > 255 || strings.Contains(msg.StorageID, ":2,") {
+			return fmt.Errorf("the answer has storage id %q for message %s", msg.StorageID, msg.GUID)
+		}
 		if msg.Size > 1<<32-1 {
 			return fmt.Errorf("message %s is %d bytes", msg.GUID, msg.Size)
 		}
 		l.rows++
-		_, err := fmt.Fprintf(bw, "%d\t%s\t%d\t%d\t%d\n", msg.UID, msg.GUID, flagBits(msg.Flags), msg.Size, msg.Received)
+		_, err := fmt.Fprintf(bw, "%d\t%s\t%d\t%d\t%d\t%s\n", msg.UID, msg.GUID, flagBits(msg.Flags), msg.Size, msg.Received, msg.StorageID)
 		return err
 	})
 	if err != nil {
@@ -615,7 +620,7 @@ func (r *rowReader) next() (index.Listed, bool, error) {
 		return index.Listed{}, false, r.sc.Err()
 	}
 	p := strings.Split(r.sc.Text(), "\t")
-	if len(p) != 5 {
+	if len(p) != 6 {
 		return index.Listed{}, false, fmt.Errorf("listing spool line %q", r.sc.Text())
 	}
 	uid, e1 := strconv.ParseUint(p[0], 10, 32)
@@ -625,7 +630,7 @@ func (r *rowReader) next() (index.Listed, bool, error) {
 	if err := errors.Join(e1, e2, e3, e4); err != nil {
 		return index.Listed{}, false, fmt.Errorf("listing spool line %q: %w", r.sc.Text(), err)
 	}
-	return index.Listed{UID: uint32(uid), GUID: p[1], Flags: uint8(fl), Size: uint32(size), Received: recv}, true, nil
+	return index.Listed{UID: uint32(uid), GUID: p[1], Flags: uint8(fl), Size: uint32(size), Received: recv, StorageID: p[5]}, true, nil
 }
 
 // uidReused is one UID that holds another message than the index records
@@ -729,9 +734,9 @@ func (c *copier) join(m *mbox, row dovecot.Folder, g index.GUID, fresh bool, l *
 		return nil, err
 	}
 	defer ev.close()
-	enqueue := func(kind byte, uid uint32, guid string, flags uint8, size uint64, recv int64, sha string) error {
+	enqueue := func(kind byte, uid uint32, guid, sid string, flags uint8, size uint64, recv int64, sha string) error {
 		q.queued++
-		_, err := fmt.Fprintf(qw, "%c\t%d\t%s\t%d\t%d\t%d\t%s\n", kind, uid, guid, flags, size, recv, sha)
+		_, err := fmt.Fprintf(qw, "%c\t%d\t%s\t%d\t%d\t%d\t%s\t%s\n", kind, uid, guid, flags, size, recv, sha, sid)
 		return err
 	}
 	err = c.view(func(r *index.ReadTx) error {
@@ -747,7 +752,7 @@ func (c *copier) join(m *mbox, row dovecot.Folder, g index.GUID, fresh bool, l *
 				if err != nil || !ok {
 					return err
 				}
-				if err := enqueue(queueNew, li.UID, li.GUID, li.Flags, uint64(li.Size), li.Received, "-"); err != nil {
+				if err := enqueue(queueNew, li.UID, li.GUID, li.StorageID, li.Flags, uint64(li.Size), li.Received, "-"); err != nil {
 					return err
 				}
 			}
@@ -815,7 +820,7 @@ func (c *copier) join(m *mbox, row dovecot.Folder, g index.GUID, fresh bool, l *
 					return fmt.Errorf("instance %s/%d names content %d, which the index lacks", g, in.UID, in.Content)
 				}
 				if ct.State != index.ContentConfirmed && ct.State != index.ContentPending {
-					return enqueue(queueRepair, in.UID, in.GUID, in.Flags, ct.Size, in.Received, ct.SHA.String())
+					return enqueue(queueRepair, in.UID, in.GUID, l.StorageID, in.Flags, ct.Size, in.Received, ct.SHA.String())
 				}
 			case l != nil:
 				old, exists, err := r.Instance(g, l.UID)
@@ -843,9 +848,9 @@ func (c *copier) join(m *mbox, row dovecot.Folder, g index.GUID, fresh bool, l *
 					if !ok {
 						return fmt.Errorf("instance %s/%d names content %d, which the index lacks", g, old.UID, old.Content)
 					}
-					return enqueue(queueRevive, l.UID, l.GUID, l.Flags, uint64(l.Size), l.Received, ct.SHA.String())
+					return enqueue(queueRevive, l.UID, l.GUID, l.StorageID, l.Flags, uint64(l.Size), l.Received, ct.SHA.String())
 				}
-				return enqueue(queueNew, l.UID, l.GUID, l.Flags, uint64(l.Size), l.Received, "-")
+				return enqueue(queueNew, l.UID, l.GUID, l.StorageID, l.Flags, uint64(l.Size), l.Received, "-")
 			default:
 				why := manifest.WhyMailbox
 				if pairs[index.Pair{UID: in.UID, GUID: in.GUID}] {
@@ -941,6 +946,7 @@ type queueItem struct {
 	kind  byte
 	uid   uint32
 	guid  string
+	sid   string // the storage id: the base name of the message's file
 	flags uint8
 	size  uint64
 	recv  int64
@@ -949,7 +955,7 @@ type queueItem struct {
 
 func parseItem(s string) (queueItem, error) {
 	p := strings.Split(s, "\t")
-	if len(p) != 7 || len(p[0]) != 1 {
+	if len(p) != 8 || len(p[0]) != 1 {
 		return queueItem{}, fmt.Errorf("queue line %q", s)
 	}
 	uid, e1 := strconv.ParseUint(p[1], 10, 32)
@@ -959,7 +965,7 @@ func parseItem(s string) (queueItem, error) {
 	if err := errors.Join(e1, e2, e3, e4); err != nil {
 		return queueItem{}, fmt.Errorf("queue line %q: %w", s, err)
 	}
-	return queueItem{kind: p[0][0], uid: uint32(uid), guid: p[2], flags: uint8(fl), size: size, recv: recv, sha: p[6]}, nil
+	return queueItem{kind: p[0][0], uid: uint32(uid), guid: p[2], sid: p[7], flags: uint8(fl), size: size, recv: recv, sha: p[6]}, nil
 }
 
 // stageChunk is how many queued messages are found and staged per scan of
@@ -1035,7 +1041,7 @@ func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queu
 		}
 		want := make(map[string]bool, len(chunk))
 		for _, it := range chunk {
-			want[it.guid] = true
+			want[it.sid] = true
 		}
 		if h := c.env.hooks; h != nil && h.scan != nil {
 			h.scan(len(want))
@@ -1147,7 +1153,7 @@ func (c *copier) stageItems(ctx context.Context, m *mbox, row dovecot.Folder, ff
 // confirmed or pending, and its instance. It reports false when the
 // message was left out.
 func (c *copier) stageOne(r *index.ReadTx, m *mbox, row dovecot.Folder, ff *folderFiles, it queueItem) (bool, error) {
-	h, err := openAndHash(ff, it.guid, it.size, c.buf, c.env.hooks)
+	h, err := openAndHash(ff, it.sid, it.guid, it.size, c.buf, c.env.hooks)
 	if err != nil {
 		return false, err
 	}

@@ -11,12 +11,19 @@ import (
 // Message is one row of "doveadm -f tab fetch". Only the fields asked
 // for are set; UID always is.
 type Message struct {
-	UID      uint32
-	GUID     string   // the message GUID: the Maildir base name (lab Q1)
-	Flags    []string // e.g. \Seen \Flagged $Important
-	Size     uint64   // size.physical
-	VSize    uint64   // size.virtual
-	Received int64    // date.received.unixtime: the file's mtime (lab Q1)
+	UID uint32
+	// GUID is the message GUID. Dovecot gives a delivered message its
+	// Maildir base name, and keeps the GUID when it copies, moves or
+	// imports a message under a new file name (C18), so the GUID does
+	// not name the file.
+	GUID string
+	// StorageID is the base name of the message's Maildir file (fetch
+	// field storageid): the name before ":2,", whatever its GUID.
+	StorageID string
+	Flags     []string // e.g. \Seen \Flagged $Important
+	Size      uint64   // size.physical
+	VSize     uint64   // size.virtual
+	Received  int64    // date.received.unixtime: the file's mtime (lab Q1)
 }
 
 // Flagged reports whether the message carries \Flagged.
@@ -33,7 +40,7 @@ func (m Message) Flagged() bool {
 // not one: it is index time or ctime and changes on rebuild, copy and
 // restore (lab Q1, Q6).
 var fetchFields = map[string]bool{
-	"uid": true, "guid": true, "flags": true, "size.physical": true, "size.virtual": true, "date.received.unixtime": true,
+	"uid": true, "guid": true, "storageid": true, "flags": true, "size.physical": true, "size.virtual": true, "date.received.unixtime": true,
 }
 
 // Fetch lists every message of the folder with GUID folderGUID in
@@ -43,10 +50,10 @@ var fetchFields = map[string]bool{
 //
 // The query always names the folder by its GUID: "uid" alone matches that
 // UID in every folder (lab Q4). fields must include uid. Rows must come in
-// strictly ascending UID; a row that does not, a message GUID that is
-// empty or holds "/" or a control character, or a field that is not a
-// number where one is due stops doveadm and fails the call (fn may have
-// seen earlier rows). An error from fn stops doveadm and is returned as
+// strictly ascending UID; a row that does not, a message GUID or storage
+// id that is empty or holds "/" or a control character, or a field that
+// is not a number where one is due stops doveadm and fails the call (fn
+// may have seen earlier rows). An error from fn stops doveadm and is returned as
 // it is. A folder GUID that no folder has gives no rows and exit 0
 // (lab Q10), as does a folder that vanished on 2.4: the caller compares
 // with what status said. Exit 75 (ErrFatal) is also a fetch that met
@@ -113,6 +120,11 @@ func messageOf(rw row, fields []string) (Message, error) {
 				return m, fmt.Errorf("the answer has %q for a message guid", v)
 			}
 			m.GUID = v
+		case "storageid":
+			if v == "" || strings.ContainsRune(v, '/') || hasControl(v) {
+				return m, fmt.Errorf("the answer has %q for a message storage id", v)
+			}
+			m.StorageID = v
 		case "flags":
 			m.Flags = strings.Fields(v)
 		case "size.physical":

@@ -236,7 +236,7 @@ func contains(s []string, v string) bool {
 	return false
 }
 
-const fetchHeader = "uid\tguid\tflags\tsize.physical\tdate.received.unixtime\n"
+const fetchHeader = "uid\tguid\tflags\tsize.physical\tdate.received.unixtime\tstorageid\n"
 
 // A fetch whose rows do not come in ascending UID fails its folder:
 // nothing of it is recorded, the other folders are archived.
@@ -247,7 +247,7 @@ func TestCopyNonAscendingFetchFailsTheFolder(t *testing.T) {
 	f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "two\n"})
 	// INBOX is fetched first; the fault answers for Work.
 	f.dc.Fault(dovecotmodel.Fault{Command: "fetch", Times: 1, Stdout: fetchHeader})
-	f.dc.Fault(dovecotmodel.Fault{Command: "fetch", Times: 1, Stdout: fetchHeader + "2\tb\t\\Seen\t4\t1700000000\n1\ta\t\\Seen\t4\t1700000000\n"})
+	f.dc.Fault(dovecotmodel.Fault{Command: "fetch", Times: 1, Stdout: fetchHeader + "2\tb\t\\Seen\t4\t1700000000\tb\n1\ta\t\\Seen\t4\t1700000000\ta\n"})
 	r := f.copy()
 	// The first fault answered INBOX with no rows although status said 1
 	// message: skipped as vanished. The second answered Work out of order.
@@ -274,7 +274,7 @@ func TestCopyUIDReuseRaisesAnAlarm(t *testing.T) {
 	f.ok()
 	before := f.live(alice, "INBOX")
 	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
-	reused := fetchHeader + "1\tother-guid\t\t4\t1700000000\n2\tnew-guid\t\t4\t1700000000\n"
+	reused := fetchHeader + "1\tother-guid\t\t4\t1700000000\tother-guid\n2\tnew-guid\t\t4\t1700000000\tnew-guid\n"
 	f.dc.Fault(dovecotmodel.Fault{Command: "fetch", Times: 2, Stdout: reused})
 	r := f.ok()
 	if len(r.Alarms) != 1 {
@@ -448,7 +448,7 @@ func TestCopySizeInTheNameMustAgree(t *testing.T) {
 	g := newCopyFix(t)
 	base := "1700000000.M2P1.fake.example.test,S=999"
 	g.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "four\n", Base: base})
-	g.dc.Fault(dovecotmodel.Fault{Command: "fetch", Times: 1, Stdout: fetchHeader + "1\t" + base + "\t\t5\t1700000000\n"})
+	g.dc.Fault(dovecotmodel.Fault{Command: "fetch", Times: 1, Stdout: fetchHeader + "1\t" + base + "\t\t5\t1700000000\t" + base + "\n"})
 	r = g.ok()
 	if len(g.live(alice, "INBOX")) != 0 || !strings.Contains(strings.Join(r.Warnings, "\n"), "changed during the run") {
 		t.Errorf("a file whose ,S= disagrees with its size was archived: %v %q", g.live(alice, "INBOX"), r.Warnings)
@@ -502,6 +502,47 @@ func TestCopyContentAlreadyArchivedIsNotStaged(t *testing.T) {
 	r = f.ok()
 	if r.NewContents != 1 || len(f.contents()) != 2 {
 		t.Errorf("a moved message was not hashed again: %+v", r)
+	}
+}
+
+// Dovecot keeps a message's GUID when it copies or moves it, but gives
+// the new file another name (C18, observed on Dovecot 2.3). The copy finds
+// the file by its storage id: a message moved after it was archived is
+// recorded in its new folder, and one moved before its first run is
+// archived with its bytes, both without a warning.
+func TestCopyFindsAMovedMessageByItsStorageID(t *testing.T) {
+	f := newCopyFix(t)
+	a := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "archived, then moved\n"})
+	f.ok()
+	moved := f.dc.Move(alice, "INBOX", "INBOX.Work", a)
+	b := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "moved before its first run\n"})
+	early := f.dc.Move(alice, "INBOX", "INBOX.Sent", b)
+	if moved == a || early == b {
+		t.Fatal("the fake kept the file names; the test needs Dovecot's renaming copy")
+	}
+	r := f.ok()
+	if len(r.Warnings) != 0 || r.Added != 2 || r.NewContents != 1 || r.Gone != 1 {
+		t.Fatalf("result %+v", r)
+	}
+	if got := f.live(alice, "INBOX.Work"); !reflect.DeepEqual(got, []string{a}) {
+		t.Errorf("Work holds %v, want message %s", got, a)
+	}
+	if got := f.live(alice, "INBOX.Sent"); !reflect.DeepEqual(got, []string{b}) {
+		t.Errorf("Sent holds %v, want message %s", got, b)
+	}
+	if f.folder(alice, "INBOX.Work").Dirty || f.folder(alice, "INBOX.Sent").Dirty {
+		t.Error("a folder of a moved message stays dirty")
+	}
+	if c := f.content("moved before its first run\n"); c.Size != uint64(len("moved before its first run\n")) {
+		t.Errorf("content %+v", c)
+	}
+	sha := shaOf("moved before its first run\n")
+	snaps := f.snapshots()
+	if got := stagedContents(t, snaps[len(snaps)-1]); !reflect.DeepEqual(got, map[string]string{sha[:2] + "/" + sha: sha}) {
+		t.Errorf("the run staged %v", got)
+	}
+	if r := f.ok(); r.Added != 0 || r.NewContents != 0 || len(r.Warnings) != 0 {
+		t.Errorf("the next run %+v", r)
 	}
 }
 

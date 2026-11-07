@@ -23,7 +23,10 @@ const (
 
 // File is one message file on disk.
 type File struct {
-	Base  string // the message GUID: the name before ":2," (lab Q1)
+	// Base is the name before ":2,". It is the message GUID unless the
+	// folder's uidlist gives the file's uid a G extension: a copy, move or
+	// import keeps the GUID there under a new file name (C18).
+	Base  string
 	Flags string // the Maildir flag letters after ":2,", sorted
 	Path  string
 	New   bool // in new/
@@ -33,8 +36,11 @@ type File struct {
 
 // Message is one message as the model's index holds it.
 type Message struct {
-	UID      uint32 `json:"-"`
-	Base     string `json:"base"`
+	UID  uint32 `json:"-"`
+	Base string `json:"base"`
+	// GUID is the message GUID when it is not Base: the G extension of
+	// its uidlist line (a copy, move or import, C18).
+	GUID     string `json:"guid,omitempty"`
 	Flags    string `json:"flags"`
 	Received int64  `json:"received"` // the mtime when first indexed (lab Q1)
 	Saved    int64  `json:"saved"`
@@ -42,6 +48,14 @@ type Message struct {
 	Path     string `json:"-"`
 	Size     int64  `json:"-"`
 	VSize    int64  `json:"-"`
+}
+
+// MsgGUID is the message's GUID: its uidlist G extension, else its base.
+func (m Message) MsgGUID() string {
+	if m.GUID != "" {
+		return m.GUID
+	}
+	return m.Base
 }
 
 // Folder is a synced folder.
@@ -75,6 +89,9 @@ type uidlist struct {
 	V, N uint32
 	G    string
 	UIDs map[uint32]string // uid -> base
+	// GUIDs holds the G extension of a line: the message GUID of a file
+	// whose name is not its GUID (uid -> GUID).
+	GUIDs map[uint32]string
 }
 
 const (
@@ -257,7 +274,7 @@ func readUIDList(dir string) (*uidlist, error) {
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
-	ul := &uidlist{UIDs: map[uint32]string{}}
+	ul := &uidlist{UIDs: map[uint32]string{}, GUIDs: map[uint32]string{}}
 	if !sc.Scan() {
 		return nil, fmt.Errorf("%s: empty", filepath.Join(dir, uidlistName))
 	}
@@ -291,6 +308,11 @@ func readUIDList(dir string) (*uidlist, error) {
 			continue
 		}
 		ul.UIDs[uint32(uid)] = l[i+2:]
+		for _, ext := range fields[1:] {
+			if len(ext) > 1 && ext[0] == 'G' {
+				ul.GUIDs[uint32(uid)] = ext[1:]
+			}
+		}
 	}
 	return ul, sc.Err()
 }
@@ -304,6 +326,10 @@ func writeUIDList(dir string, ul *uidlist) error {
 	}
 	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
 	for _, u := range uids {
+		if g := ul.GUIDs[u]; g != "" {
+			fmt.Fprintf(&b, "%d G%s :%s\n", u, g, ul.UIDs[u])
+			continue
+		}
 		fmt.Fprintf(&b, "%d :%s\n", u, ul.UIDs[u])
 	}
 	return writeAtomic(filepath.Join(dir, uidlistName), []byte(b.String()))
@@ -356,6 +382,74 @@ func (s *Store) CreateFolderDir(dir string) error {
 	}
 	ul := &uidlist{V: s.NewValidity(), N: 1, G: s.NewGUID(), UIDs: map[uint32]string{}}
 	return writeUIDList(dir, ul)
+}
+
+// GUIDOf is the message GUID of the file with base in folder directory
+// dir: the G extension of its uidlist line, else the base itself.
+func GUIDOf(dir, base string) (string, error) {
+	ul, err := readUIDList(dir)
+	if err != nil || ul == nil {
+		return base, err
+	}
+	for uid, b := range ul.UIDs {
+		if b == base {
+			if g := ul.GUIDs[uid]; g != "" {
+				return g, nil
+			}
+		}
+	}
+	return base, nil
+}
+
+// CopyRenamed is what Dovecot 2.3 does when it copies, moves or imports
+// a message into a Maildir folder (observed by the e2e, task C18): the
+// file f is hard-linked (link) or copied with its mtime into folder ref
+// under the new base, with its flags, and its uidlist line, under the
+// folder's next uid, keeps the message GUID guid as its G extension. So
+// the message keeps its GUID while its file name is no longer that GUID.
+func (s *Store) CopyRenamed(ref FolderRef, f File, base, guid string, link bool) error {
+	if _, _, err := s.Sync(ref); err != nil {
+		return err
+	}
+	ul, err := readUIDList(ref.Dir)
+	if err != nil {
+		return err
+	}
+	if ul == nil {
+		return fmt.Errorf("%s has no uidlist after a sync", ref.Dir)
+	}
+	if ul.GUIDs == nil {
+		ul.GUIDs = map[uint32]string{}
+	}
+	uid := ul.N
+	ul.N++
+	ul.UIDs[uid] = base
+	if guid != base {
+		ul.GUIDs[uid] = guid
+	}
+	dst := filepath.Join(ref.Dir, "cur", FileName(base, f.Flags))
+	if link {
+		err = os.Link(f.Path, dst)
+	} else {
+		err = copyFileAs(f, dst)
+	}
+	if err != nil {
+		return err
+	}
+	return writeUIDList(ref.Dir, ul)
+}
+
+// copyFileAs copies the message file f to dst with f's mtime.
+func copyFileAs(f File, dst string) error {
+	b, err := os.ReadFile(f.Path)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, b, 0o600); err != nil {
+		return err
+	}
+	t := time.Unix(f.MTime, 0)
+	return os.Chtimes(dst, t, t)
 }
 
 // waitLock waits on a held dovecot-uidlist.lock and then carries on, as
@@ -454,6 +548,7 @@ func (s *Store) Sync(ref FolderRef) (*Folder, []string, error) {
 	for uid, base := range ul.UIDs {
 		if _, ok := files[base]; !ok {
 			delete(ul.UIDs, uid)
+			delete(ul.GUIDs, uid)
 			delete(ix.Msgs, key(uid))
 			ix.ModSeq++
 			changed = true
@@ -487,7 +582,7 @@ func (s *Store) Sync(ref FolderRef) (*Folder, []string, error) {
 		m := ix.Msgs[key(uid)]
 		if m == nil {
 			ix.ModSeq++
-			ix.Msgs[key(uid)] = &Message{Base: base, Flags: f.Flags, Received: f.MTime, Saved: now, ModSeq: ix.ModSeq}
+			ix.Msgs[key(uid)] = &Message{Base: base, GUID: ul.GUIDs[uid], Flags: f.Flags, Received: f.MTime, Saved: now, ModSeq: ix.ModSeq}
 			changed = true
 			continue
 		}

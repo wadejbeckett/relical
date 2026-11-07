@@ -183,18 +183,18 @@ func TestFolderScan(t *testing.T) {
 	}
 	buf := make([]byte, 64)
 	var ch *errChanged
-	if _, err := openAndHash(ff, "a", 5, buf, nil); !errors.As(err, &ch) {
+	if _, err := openAndHash(ff, "a", "a", 5, buf, nil); !errors.As(err, &ch) {
 		t.Errorf("a GUID with two files: %v", err)
 	}
-	h, err := openAndHash(ff, "b", 5, buf, nil)
+	h, err := openAndHash(ff, "b", "b", 5, buf, nil)
 	if err != nil || h.sha != shaOf("12345") {
 		t.Fatalf("b: %+v %v", h, err)
 	}
 	unix.Close(h.fd)
-	if _, err := openAndHash(ff, "b", 6, buf, nil); !errors.As(err, &ch) {
+	if _, err := openAndHash(ff, "b", "b", 6, buf, nil); !errors.As(err, &ch) {
 		t.Errorf("a size that disagrees with the listing: %v", err)
 	}
-	if _, err := openAndHash(ff, "missing", 5, buf, nil); !errors.As(err, &ch) {
+	if _, err := openAndHash(ff, "missing", "missing", 5, buf, nil); !errors.As(err, &ch) {
 		t.Errorf("a message with no file: %v", err)
 	}
 }
@@ -269,7 +269,7 @@ func TestOpenAndHashRefusesWhatIsNotARegularFile(t *testing.T) {
 		g := c.g
 		done := make(chan error, 1)
 		go func() {
-			h, err := openAndHash(ff, g, c.size, buf, nil)
+			h, err := openAndHash(ff, g, g, c.size, buf, nil)
 			if err == nil {
 				unix.Close(h.fd)
 			}
@@ -305,7 +305,7 @@ func TestOpenAndHashLeavesOutAFileChangedDuringTheRead(t *testing.T) {
 		os.WriteFile(path, []byte("12345"), 0o600)
 		ff := scanFolderOf(t, dir, "m")
 		hooks := &copyHooks{beforeRead: func(string) { change(path) }}
-		h, err := openAndHash(ff, "m", 5, make([]byte, 64), hooks)
+		h, err := openAndHash(ff, "m", "m", 5, make([]byte, 64), hooks)
 		var ch *errChanged
 		if !errors.As(err, &ch) {
 			t.Errorf("%s: %+v %v", name, h, err)
