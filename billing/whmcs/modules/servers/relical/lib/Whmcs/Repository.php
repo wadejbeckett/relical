@@ -217,9 +217,9 @@ interface Repository
     public function recoveriesForArchive(string $archiveId): array;
 
     /**
-     * Every recovery that is paid, not yet used, and raised for a Pending
-     * addon (pending_addon_id), by id: the converger runs the create of
-     * each such addon (plan D4, D2.2).
+     * Every recovery that is paid, not yet used, not credited, and raised
+     * for a Pending addon (pending_addon_id), by id: the converger runs the
+     * create of each such addon (plan D4, D2.2).
      *
      * @return list<RecoveryRow>
      */
@@ -228,7 +228,7 @@ interface Repository
     /**
      * Marks a paid recovery used by the addon whose create resumes the held
      * archive: sets used_at and pending_addon_id, only while the recovery is
-     * paid, not yet used, and raised for no addon, for this one, or for
+     * paid, not yet used, not credited, and raised for no addon, for this one, or for
      * $abandoned (an addon the caller found deleted, cancelled or released
      * under its row lock). Returns whether this call marked it, so of two
      * creates racing for one recovery only one is given it.
@@ -264,6 +264,8 @@ interface Repository
         string $currencyCode,
         string $raisedBy,
         string $raisedAt,
+        ?int $serverId = null,
+        ?string $purgeDue = null,
     ): ?int;
 
     /** Ties the recovery to the billable item WHMCS raised for it, once. */
@@ -289,8 +291,26 @@ interface Repository
     public function reopenRecovery(int $recoveryId): bool;
 
     /**
+     * Every recovery that is paid and neither used nor credited, by id:
+     * the fees that can still open the guard, or that the administrator
+     * credits to the client.
+     *
+     * @return list<RecoveryRow>
+     */
+    public function paidUnusedRecoveries(): array;
+
+    /**
+     * Marks a paid, unused recovery credited to the client by $by, only
+     * while it is paid, not used and not credited: it then opens no guard
+     * and stops no other recovery being raised. Returns whether this call
+     * marked it.
+     */
+    public function creditRecovery(int $recoveryId, string $by, string $at): bool;
+
+    /**
      * Names the Pending addon a paid, unused recovery is for, only while it
      * still names $from (null for none): the converger then creates it.
+     * $addonId null names none, so no add-on waits for it.
      */
-    public function attachRecoveryAddon(int $recoveryId, ?int $from, int $addonId): bool;
+    public function attachRecoveryAddon(int $recoveryId, ?int $from, ?int $addonId): bool;
 }

@@ -51,7 +51,8 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
  * - Differences: the reconciliation's open list, in the order of its mail.
  * - Held archives: Plesk's held archives, matched to WHMCS by GUID, with
  *   the recovery fees raised for them and "Raise recovery fee" for each
- *   client whose add-on archived the domain.
+ *   client whose add-on archived the domain; then every recovery fee paid
+ *   and not used, with "Mark credited" for one credited to the client.
  * - Charges: the ledger by addon and slot, with invoice, item and billable
  *   item links, void reasons and what bills a void charge again.
  * - Pending: Pending addons with their reason, and the states Plesk has not
@@ -70,7 +71,9 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
  * "Test Connection" reads info. None of them charges or voids anything;
  * "Raise recovery fee" alone raises a billable item, the recovery fee, by
  * Billing\Recovery's own rules (the archive read from Plesk, one open
- * recovery per archive).
+ * recovery per archive). "Mark credited" only records that the
+ * administrator credited a paid, unused fee to the client in WHMCS: the
+ * fee then resumes no archive and stops no other being raised.
  *
  * Every value is escaped (Html); a fault in a tab or an action is shown as
  * a notice and never stops WHMCS's page; the server key never reaches the
@@ -99,12 +102,14 @@ final class AdminPage
     public const ACTION_TEST = 'test-connection';
     public const ACTION_CHECK_STATE = 'check-state';
     public const ACTION_RAISE_RECOVERY = 'raise-recovery';
+    public const ACTION_CREDIT_RECOVERY = 'credit-recovery';
 
     public const RETRY = 'Retry now';
     public const SET_DOMAIN = 'Set domain';
     public const TEST = 'Test Connection';
     public const CHECK_STATE = AddonView::CHECK_STATE;
     public const RAISE_RECOVERY = 'Raise recovery fee';
+    public const CREDIT_RECOVERY = Recovery::CREDIT;
 
     /** The charges shown without an addon filter, newest first. */
     public const CHARGE_LIMIT = 500;
@@ -267,6 +272,7 @@ final class AdminPage
                 self::ACTION_TEST => $this->testConnection(self::id($post['server'] ?? null), $actor),
                 self::ACTION_CHECK_STATE => $this->checkState(self::id($post['addon'] ?? null), $actor),
                 self::ACTION_RAISE_RECOVERY => $this->raiseRecovery($post, $actor),
+                self::ACTION_CREDIT_RECOVERY => $this->creditRecovery(self::id($post['recovery'] ?? null), $actor),
                 default => Html::notice('warning', 'The page did not name an action it knows; nothing was changed.'),
             };
         } catch (\Throwable $e) {
@@ -409,6 +415,30 @@ final class AdminPage
             $recovery->pendingAddonId === null
                 ? '. Once it is paid, an Email archiving add-on ordered for the domain resumes the held archive'
                 : '. Once it is paid, the cron creates add-on ' . $recovery->pendingAddonId . ', which resumes the held archive'
+        ));
+    }
+
+    /**
+     * "Mark credited": records that the administrator credited a paid,
+     * unused recovery fee to the client, so it resumes no archive and stops
+     * no other fee. Nothing is billed, credited or sent in WHMCS.
+     */
+    private function creditRecovery(?int $recoveryId, string $actor): string
+    {
+        $recovery = $recoveryId === null ? null : $this->whmcs->recovery($recoveryId);
+        if ($recovery === null) {
+            return Html::notice('warning', 'No recovery fee was named; nothing was changed.');
+        }
+        if (!$this->whmcs->creditRecovery($recovery->id, $actor, ($this->clock)()->format('Y-m-d H:i:s'))) {
+            return Html::notice('warning', sprintf('Recovery fee #%d for %s is not paid and unused (used, credited already, or not paid); nothing was changed.', $recovery->id, $recovery->domainName));
+        }
+        $this->log(sprintf('%s: %s marked recovery fee #%d for %s (%s) credited to client #%d', Module::DISPLAY_NAME, $actor, $recovery->id, $recovery->domainName, AdminText::money($recovery->amountCents, $recovery->currencyCode), $recovery->clientId));
+
+        return Html::notice('success', sprintf(
+            'Recovery fee #%d for %s (%s) is marked credited: it resumes no archive and stops no other fee being raised.',
+            $recovery->id,
+            $recovery->domainName,
+            AdminText::money($recovery->amountCents, $recovery->currencyCode)
         ));
     }
 
@@ -581,7 +611,36 @@ final class AdminPage
             );
         }
 
-        return $html;
+        return $html . $this->paidFees($action, $token);
+    }
+
+    /**
+     * Every recovery fee paid and neither used nor credited, whether or not
+     * Plesk still holds its archive, with "Mark credited": a fee paid
+     * twice, or paid after Plesk let go of the archive, is credited to the
+     * client in WHMCS and then marked here.
+     */
+    private function paidFees(string $action, string $token): string
+    {
+        $fees = $this->whmcs->paidUnusedRecoveries();
+        $this->readClients(array_map(static fn (\WHMCS\Module\Server\Relical\Whmcs\RecoveryRow $r): int => $r->clientId, $fees));
+        $rows = [];
+        foreach ($fees as $fee) {
+            $rows[] = ['cells' => [
+                Html::text('#' . $fee->id),
+                Html::text($fee->domainName),
+                Html::text($fee->archiveId),
+                Html::cell(Html::link('clientssummary.php?userid=' . $fee->clientId, $this->clientName($fee->clientId))),
+                Html::text(AdminText::money($fee->amountCents, $fee->currencyCode)),
+                Html::cell(Html::e((string) $fee->paidAt) . ($fee->invoiceId === null ? '' : ' ' . Html::link('invoices.php?action=edit&id=' . $fee->invoiceId, 'invoice #' . $fee->invoiceId))),
+                Html::text($fee->pendingAddonId === null ? '' : 'add-on ' . $fee->pendingAddonId),
+                Html::cell(Html::form($action, $token, ['action' => self::ACTION_CREDIT_RECOVERY, 'recovery' => (string) $fee->id, 'tab' => self::TAB_HELD], self::CREDIT_RECOVERY)),
+            ], 'attributes' => ['data-recovery' => (string) $fee->id]];
+        }
+
+        return '<h4>' . Html::e('Recovery fees paid and not used') . '</h4>'
+            . '<p>' . Html::e('A paid fee resumes its archive when the add-on waiting for it is created. One paid twice, or paid after Plesk let go of the archive, is credited to the client in WHMCS and then marked credited here, so it resumes nothing later.') . '</p>'
+            . Html::table(['Fee', 'Domain', 'Archive', 'Client', 'Amount', 'Paid', 'Waiting', ''], $rows, 'No recovery fee is paid and waiting.');
     }
 
     /**

@@ -601,6 +601,22 @@ final class FakeRelicalPlesk implements HttpTransportInterface
         ];
     }
 
+    /**
+     * Purges a held archive, as Plesk's administrator does with the typed
+     * purge action (phase 3 6.4): it leaves held_archives[] and can no
+     * longer be resumed.
+     */
+    public function purgeArchive(string $archiveId): void
+    {
+        $held = self::listOf($this->usage['held_archives'] ?? []);
+        $kept = array_values(array_filter($held, static fn (mixed $entry): bool => !is_array($entry) || ($entry['archive'] ?? null) !== $archiveId));
+        if (count($kept) === count($held)) {
+            throw new \InvalidArgumentException('no held archive ' . $archiveId);
+        }
+        $this->usage['held_archives'] = $kept;
+        unset($this->heldEntries[$archiveId]);
+    }
+
     /** Sets when the domain's archive last ran and last succeeded, as the usage document gives them. */
     public function setLastSuccess(string $guid, string $at): void
     {

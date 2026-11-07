@@ -334,6 +334,13 @@ final class Schema
                     'open_key' => static fn (Blueprint $t) => $t->string('open_key', 128)->nullable(),
                     'voided_at' => static fn (Blueprint $t) => $t->dateTime('voided_at')->nullable(),
                     'void_reason' => static fn (Blueprint $t) => $t->string('void_reason', 255)->nullable(),
+                    // The server record whose Plesk held the archive, and
+                    // the purge date it gave, when the fee was raised.
+                    'server_id' => static fn (Blueprint $t) => $t->unsignedInteger('server_id')->nullable(),
+                    'purge_due' => static fn (Blueprint $t) => $t->dateTime('purge_due')->nullable(),
+                    // A paid fee the administrator credited to the client.
+                    'credited_at' => static fn (Blueprint $t) => $t->dateTime('credited_at')->nullable(),
+                    'credited_by' => static fn (Blueprint $t) => $t->string('credited_by', 64)->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->index(['archive_id']);

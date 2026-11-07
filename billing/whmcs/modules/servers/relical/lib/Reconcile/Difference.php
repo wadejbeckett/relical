@@ -102,6 +102,12 @@ final class Difference
     /** Group 11: billing_paused is on; the mail says so first (D8). */
     public const KIND_BILLING_PAUSED = 'billing-paused';
 
+    /**
+     * Group 6: a recovery fee still asked of the client for an archive past
+     * its purge date, or one Plesk no longer holds.
+     */
+    public const KIND_RECOVERY_ARCHIVE_GONE = 'recovery-archive-gone';
+
     /** Group 14: a part of the reconciliation stopped on an error; the rest went on. */
     public const KIND_STEP_FAILED = 'reconcile-step-failed';
 
@@ -115,7 +121,7 @@ final class Difference
         self::KIND_ACTIVE_NOT_ARCHIVING, self::KIND_ACTIVE_FROZEN, self::KIND_SUSPENDED_NOT_FROZEN,
         self::KIND_ENDED_STILL_ON, self::KIND_ADMIN_OVERRIDES, self::KIND_SERVER_DIFFERS, self::KIND_USAGE_UNREAD,
         self::KIND_INTENT_OPEN, self::KIND_SETTING, self::KIND_CURRENCY, self::KIND_ADDON_REFUSED,
-        self::KIND_BILLING_PAUSED, self::KIND_STEP_FAILED,
+        self::KIND_BILLING_PAUSED, self::KIND_STEP_FAILED, self::KIND_RECOVERY_ARCHIVE_GONE,
     ];
 
     /**

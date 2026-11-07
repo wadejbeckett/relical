@@ -18,6 +18,7 @@ use WHMCS\Module\Server\Relical\Support\Settings;
 use WHMCS\Module\Server\Relical\Text\AdminText;
 use WHMCS\Module\Server\Relical\Text\ClientText;
 use WHMCS\Module\Server\Relical\Whmcs\AddonRow;
+use WHMCS\Module\Server\Relical\Whmcs\BindingRow;
 use WHMCS\Module\Server\Relical\Whmcs\CapsuleRepository;
 use WHMCS\Module\Server\Relical\Whmcs\DateFormat;
 use WHMCS\Module\Server\Relical\Whmcs\InvoiceApi;
@@ -30,28 +31,36 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * example 10 of D3): what a returning client pays before Plesk resumes the
  * archive it holds for the client's domain.
  *
- * - Raise: "Raise recovery fee" on a held archive (for the client whose
- *   add-on archived its domain) or on a Pending add-on the held-archive
- *   guard stopped. The archive is read from Plesk's usage document of the
- *   server, matched by the domain's GUID, never taken from the form. The
- *   fee is the frozen terms' recovery fee in the client's currency (the
- *   setting, or the default fee at WHMCS's rate, rounded up to the cent),
- *   raised as one billable item of quantity 1, invoiced on WHMCS's next
- *   cron run, with the text "Email archive recovery for <domain>". It is
- *   recorded first, open, and only one recovery per archive is open at a
- *   time (a unique key): it is refused while another is open (raised and
- *   not paid, or paid and not yet used), for an archive past its purge
- *   date, without a fee set in the client's currency, for a client outside
- *   the scope guard, and while billing is paused. A Pending add-on of the
- *   client that holds the domain's GUID is named on it.
+ * - Raise: "Raise recovery fee" on a held archive or on a Pending add-on
+ *   the held-archive guard stopped, only for the client whose add-on
+ *   archived the domain (a binding of its GUID that was bound, not one
+ *   only chosen, such as a Pending add-on of a client the domain moved
+ *   to). The archive is read from Plesk's usage document of the server,
+ *   matched by the domain's GUID, never taken from the form. The fee is
+ *   the frozen terms' recovery fee in the client's currency (the setting,
+ *   or the default fee at WHMCS's rate, rounded up to the cent), raised
+ *   as one billable item of quantity 1, invoiced on WHMCS's next cron
+ *   run, with the text "Email archive recovery for <domain>". It is
+ *   recorded first, open, with the server record and Plesk's purge date,
+ *   and only one recovery per archive is open at a time (a unique key):
+ *   it is refused while another is open (raised and not paid, or paid,
+ *   even after it was void, and neither used nor credited), for an
+ *   archive past its purge date, for one of two archives Plesk holds for
+ *   the domain, without a fee set in the client's currency, for a client
+ *   outside the scope guard, and while billing is paused. A Pending
+ *   add-on of the client that holds the domain's GUID is named on it.
  * - Paid: InvoicePaid on an invoice carrying the billable item's line
- *   (type Item, relid the billable item) marks it paid, once; the cron
- *   finds a paid line the hook missed. A Pending add-on named on it, or
- *   one of the client that holds the GUID by then, is created by the
- *   converger, whose create resumes the archive and marks the recovery
- *   used (HeldGuard); otherwise the administrator is mailed to have the
- *   client order the add-on again or to restore the mail in Plesk. A second
- *   fee paid for one archive is mailed to the administrator to credit.
+ *   (type Item, relid the billable item), not cancelled and of at least
+ *   the fee, marks it paid, once; a line paid for less is mailed and pays
+ *   nothing. The cron finds a paid line the hook missed. A Pending add-on
+ *   named on it, or one of the client that holds the GUID by then, is
+ *   created by the converger, whose create resumes the archive and marks
+ *   the recovery used (HeldGuard); otherwise the administrator is mailed
+ *   to have the client order the add-on again or to restore the mail in
+ *   Plesk. A fee paid while another of the same hold is paid (used or not)
+ *   is mailed to the administrator to credit, and opens nothing; so is a
+ *   fee paid after Plesk let go of the archive. A credited fee (marked so
+ *   on the administrator page) opens no guard and stops no other fee.
  * - Void: a recovery WHMCS will never ask the client to pay (its billable
  *   item was never raised, was set not to be invoiced before it was, or
  *   went only on cancelled invoices) stops no other being raised. One
@@ -70,6 +79,9 @@ final class Recovery
     private const DONT_INVOICE = 0;
 
     private const FORMAT = 'Y-m-d H:i:s';
+
+    /** The administrator page's button that marks a paid fee credited (Admin\AdminPage::CREDIT_RECOVERY). */
+    public const CREDIT = 'Mark credited';
 
     /** @var \Closure(): \DateTimeImmutable */
     private readonly \Closure $clock;
@@ -146,19 +158,9 @@ final class Recovery
                 $archiveId
             ));
         }
-        $archived = false;
-        foreach ($this->whmcs->bindingsForGuid($archive->lastDomain->guid) as $binding) {
-            $archived = $archived || $binding->clientId === $clientId;
-        }
-        if (!$archived) {
-            throw new RecoveryRefusedException(sprintf(
-                'No add-on of client #%d archived %s; a recovery fee is raised only for the client whose add-on archived it. Nothing was raised.',
-                $clientId,
-                $archive->lastDomain->name
-            ));
-        }
+        $this->keptFor($archive, $clientId, null);
 
-        return $this->raise($archive, $clientId, $this->waitingAddon($clientId, $archive->lastDomain->guid), $actor);
+        return $this->raise($archive, $serverId, $clientId, $this->waitingAddon($clientId, $archive->lastDomain->guid), $actor);
     }
 
     /**
@@ -201,10 +203,52 @@ final class Recovery
             ));
         }
 
-        return $this->raise($held[0], $addon->clientId, $addonId, $actor);
+        $this->keptFor($held[0], $addon->clientId, $addonId);
+
+        return $this->raise($held[0], $binding->serverId, $addon->clientId, $addonId, $actor);
     }
 
-    private function raise(HeldArchive $archive, int $clientId, ?int $pendingAddonId, string $actor): RecoveryRow
+    /**
+     * Refuses unless an add-on of the client, other than $except (the
+     * Pending add-on the fee is raised on), archived the domain: its
+     * binding of the GUID was bound, not only chosen. A domain moved in
+     * Plesk to another client's subscription is chosen by that client's
+     * add-on, but the archive Plesk holds is the mail of the client whose
+     * add-on archived it.
+     *
+     * @throws RecoveryRefusedException
+     */
+    private function keptFor(HeldArchive $archive, int $clientId, ?int $except): void
+    {
+        $kept = [];
+        foreach ($this->whmcs->bindingsForGuid($archive->lastDomain->guid) as $binding) {
+            if ($binding->addonId === $except || !self::archived($binding)) {
+                continue;
+            }
+            if ($binding->clientId === $clientId) {
+                return;
+            }
+            $kept[$binding->clientId][] = $binding->addonId;
+        }
+        $whose = [];
+        foreach ($kept as $client => $addons) {
+            $whose[] = sprintf('client #%d (add-on %s)', $client, implode(', ', $addons));
+        }
+        throw new RecoveryRefusedException(sprintf(
+            'No add-on of client #%d archived %s%s; a recovery fee is raised only for the client whose add-on archived it. Nothing was raised.',
+            $clientId,
+            $archive->lastDomain->name,
+            $whose === [] ? '' : ': its archive was kept for ' . implode(' and ', $whose)
+        ));
+    }
+
+    /** Whether the binding archived its domain: bound once, not only chosen. */
+    private static function archived(BindingRow $binding): bool
+    {
+        return $binding->boundAt !== null || in_array($binding->state, [BindingRow::BOUND, BindingRow::ENDED], true);
+    }
+
+    private function raise(HeldArchive $archive, int $serverId, int $clientId, ?int $pendingAddonId, string $actor): RecoveryRow
     {
         $now = ($this->clock)();
         $domain = $archive->lastDomain->name;
@@ -245,6 +289,8 @@ final class Recovery
             $currency->code,
             $actor,
             $now->format(self::FORMAT),
+            $serverId,
+            (new \DateTimeImmutable($archive->purgeDue))->setTimezone($now->getTimezone())->format(self::FORMAT),
         );
         if ($id === null) {
             throw new RecoveryRefusedException(sprintf('Another recovery fee for the archive of %s was raised at the same time; this one was not.', $domain));
@@ -281,7 +327,8 @@ final class Recovery
 
     /**
      * InvoicePaid: every recovery whose billable item's line is on the
-     * invoice is marked paid, once, for an invoice of a client in scope.
+     * invoice, not cancelled and of at least the fee, is marked paid, once,
+     * for an invoice of a client in scope; a line of less is mailed.
      */
     public function onInvoicePaid(int $invoiceId): void
     {
@@ -289,14 +336,19 @@ final class Recovery
         if ($invoice === null || $invoice->status !== 'Paid' || !Settings::load($this->whmcs)->inScope($invoice->clientId)) {
             return;
         }
-        $lines = null;
-        foreach ($this->whmcs->invoiceLineRefs($invoiceId) as $ref) {
-            if ($ref->type !== 'Item' || $ref->relId < 1) {
+        $lines = $this->whmcs->invoiceItems($invoiceId);
+        foreach ($lines as $line) {
+            if ($line->type !== 'Item' || $line->relId < 1) {
                 continue;
             }
-            $recovery = $this->whmcs->recoveryForBillable($ref->relId);
-            if ($recovery !== null && $recovery->clientId === $invoice->clientId) {
+            $recovery = $this->whmcs->recoveryForBillable($line->relId);
+            if ($recovery === null) {
+                continue;
+            }
+            if (self::pays($recovery, $line)) {
                 $this->paid($recovery, $invoiceId);
+            } elseif (!$line->cancelled && $line->clientId === $recovery->clientId && $recovery->paidAt === null) {
+                $this->paidShort($recovery, $line);
             }
         }
         foreach ($this->whmcs->unpaidRecoveries() as $recovery) {
@@ -305,7 +357,6 @@ final class Recovery
             }
             // Raised without its billable item recorded (the process
             // stopped in between): found by its line's text and amount.
-            $lines ??= $this->whmcs->invoiceItems($invoiceId);
             foreach ($lines as $line) {
                 if ($this->isLineOf($recovery, $line) && $this->whmcs->recoveryForBillable($line->relId) === null
                     && $this->whmcs->setRecoveryBillable($recovery->id, $line->relId)) {
@@ -353,9 +404,21 @@ final class Recovery
             // it holds the archive's key again, so nothing more is raised.
             $this->whmcs->reopenRecovery($recovery->id);
         }
+        // Every other fee of the archive paid in the same hold (used or
+        // not: one used after this fee was raised resumed the archive this
+        // fee was raised to resume), and every one still open.
         $twice = [];
+        $paidTwice = false;
         foreach ($this->whmcs->recoveriesForArchive($recovery->archiveId) as $other) {
-            if ($other->id !== $recovery->id && $other->usedAt === null && ($other->paidAt !== null || $other->blocks())) {
+            if ($other->id === $recovery->id || $other->creditedAt !== null) {
+                continue;
+            }
+            if ($other->paidAt !== null) {
+                if ($other->usedAt === null || self::notBefore($other->usedAt, $recovery->raisedAt)) {
+                    $twice[] = $other;
+                    $paidTwice = true;
+                }
+            } elseif ($other->blocks()) {
                 $twice[] = $other;
             }
         }
@@ -363,7 +426,7 @@ final class Recovery
             $this->mail->send(
                 sprintf('Recovery fee paid twice for %s', $recovery->domainName),
                 sprintf(
-                    "Recovery fee #%d for %s (archive %s) was paid on invoice #%d while %s for the same archive. Credit the client one of them, or cancel the invoice of the one not paid.",
+                    "Recovery fee #%d for %s (archive %s) was paid on invoice #%d while %s for the same archive. Credit the client one of the fees paid and press \"%s\" on it under Addons > %s > Held archives, or cancel the invoice of the one not paid.",
                     $recovery->id,
                     $recovery->domainName,
                     $recovery->archiveId,
@@ -371,10 +434,24 @@ final class Recovery
                     implode(' and ', array_map(static fn (RecoveryRow $o): string => sprintf(
                         'recovery fee #%d is %s',
                         $o->id,
-                        $o->paidAt !== null ? 'paid' . ($o->invoiceId === null ? '' : ' on invoice #' . $o->invoiceId) : 'still open'
-                    ), $twice))
+                        $o->paidAt !== null
+                            ? 'paid' . ($o->invoiceId === null ? '' : ' on invoice #' . $o->invoiceId) . ($o->usedAt === null ? '' : ' and used')
+                            : 'still open'
+                    ), $twice)),
+                    self::CREDIT,
+                    Module::DISPLAY_NAME
                 )
             );
+        }
+        if ($paidTwice) {
+            // Another fee paid for this hold resumes (or resumed) the
+            // archive: this one opens nothing until it is credited.
+            $this->log(sprintf('recovery fee #%d for %s was paid while another for the same hold is paid: it waits to be credited', $recovery->id, $recovery->domainName));
+
+            return;
+        }
+        if ($this->archiveGone($recovery, $invoiceId)) {
+            return;
         }
 
         $named = $recovery->pendingAddonId === null ? null : $this->whmcs->addon($recovery->pendingAddonId);
@@ -441,11 +518,12 @@ final class Recovery
             if ($invoice === null || $line->cancelled || $invoice->status === 'Cancelled') {
                 continue;
             }
-            if ($invoice->status === 'Paid') {
+            if ($invoice->status === 'Paid' && self::pays($recovery, $line)) {
                 $this->paid($recovery, $invoice->id);
 
                 return $this->whmcs->recovery($recovery->id) ?? $recovery;
             }
+            // Unpaid, or paid for less than the fee: still asked for.
             $live[] = $line;
         }
         if ($live !== []) {
@@ -460,7 +538,11 @@ final class Recovery
             return $recovery;
         }
         if ($lines !== []) {
-            $this->void($recovery, sprintf('its invoice #%d was cancelled', $lines[count($lines) - 1]->invoiceId), $at);
+            $last = $lines[count($lines) - 1];
+            $this->void($recovery, sprintf(
+                ($invoices[$last->invoiceId] ?? null)?->status === 'Cancelled' || !$last->cancelled ? 'its invoice #%d was cancelled' : 'its line on invoice #%d was cancelled',
+                $last->invoiceId
+            ), $at);
         } elseif ($billable !== null && $billable->invoiceCount === 0) {
             $this->void($recovery, sprintf('its billable item #%d is set not to be invoiced', $billableId), $at);
         } else {
@@ -511,6 +593,83 @@ final class Recovery
         return null;
     }
 
+    /** Whether a line of the fee pays it: not cancelled, the fee's client, and at least the fee. */
+    private static function pays(RecoveryRow $recovery, InvoiceItemRow $line): bool
+    {
+        return !$line->cancelled && $line->clientId === $recovery->clientId && $line->amountCents >= $recovery->amountCents;
+    }
+
+    /** A paid line of the fee for less than the fee: it pays nothing, and the administrator is told. */
+    private function paidShort(RecoveryRow $recovery, InvoiceItemRow $line): void
+    {
+        $this->log(sprintf('recovery fee #%d for %s: its line on invoice #%d was paid for %s, less than the fee; it is not counted as paid', $recovery->id, $recovery->domainName, $line->invoiceId, AdminText::money($line->amountCents, $recovery->currencyCode)));
+        $this->mail->send(
+            sprintf('Recovery fee paid short for %s', $recovery->domainName),
+            sprintf(
+                "The line of recovery fee #%d for %s on invoice #%d was paid for %s, less than the fee of %s, so the fee is not counted as paid and the held archive is not resumed. The fee stays open until a line of the whole fee is paid: correct the line to the fee and have the client pay the rest, or credit the client what was paid.",
+                $recovery->id,
+                $recovery->domainName,
+                $line->invoiceId,
+                AdminText::money($line->amountCents, $recovery->currencyCode),
+                AdminText::money($recovery->amountCents, $recovery->currencyCode)
+            )
+        );
+    }
+
+    /**
+     * Whether Plesk no longer holds the archive of a fee just paid (purged,
+     * or restored by other means): the administrator is then mailed to
+     * credit it, and no add-on waits for it. False when Plesk cannot be
+     * read: the held-archive guard checks the archive again at the create.
+     */
+    private function archiveGone(RecoveryRow $recovery, int $invoiceId): bool
+    {
+        if ($recovery->serverId === null) {
+            return false;
+        }
+        try {
+            $held = $this->readUsage($recovery->serverId, Settings::load($this->whmcs))->heldArchives;
+        } catch (\Throwable $e) {
+            $this->log(sprintf('recovery fee #%d for %s: the held archives of server record #%d could not be read (%s); the create checks the archive again', $recovery->id, $recovery->domainName, $recovery->serverId, $e->getMessage()));
+
+            return false;
+        }
+        foreach ($held as $archive) {
+            if ($archive->archiveId === $recovery->archiveId) {
+                return false;
+            }
+        }
+        $waiting = $recovery->pendingAddonId;
+        if ($waiting !== null) {
+            $this->whmcs->attachRecoveryAddon($recovery->id, $waiting, null);
+        }
+        $this->log(sprintf('recovery fee #%d for %s was paid after Plesk let go of archive %s: it waits to be credited', $recovery->id, $recovery->domainName, $recovery->archiveId));
+        $this->mail->send(
+            sprintf('Recovery paid for %s, whose archive Plesk no longer holds', $recovery->domainName),
+            sprintf(
+                "Recovery fee #%d for %s, %s, was paid on invoice #%d by client #%d, but Plesk on server record #%d no longer holds archive %s (purged, or restored by other means, since the fee was raised): nothing can be resumed with it, so credit the client the fee and press \"%s\" on it under Addons > %s > Held archives.%s",
+                $recovery->id,
+                $recovery->domainName,
+                AdminText::money($recovery->amountCents, $recovery->currencyCode),
+                $invoiceId,
+                $recovery->clientId,
+                $recovery->serverId,
+                $recovery->archiveId,
+                self::CREDIT,
+                Module::DISPLAY_NAME,
+                $waiting === null ? '' : sprintf(' Add-on %d no longer waits for it: it is created with a new archive like any other order.', $waiting)
+            )
+        );
+
+        return true;
+    }
+
+    /** Whether time $at is not before time $since (both in WHMCS's time zone). */
+    private static function notBefore(string $at, string $since): bool
+    {
+        return (new \DateTimeImmutable($at))->getTimestamp() >= (new \DateTimeImmutable($since))->getTimestamp();
+    }
+
     private function isLineOf(RecoveryRow $recovery, InvoiceItemRow $line): bool
     {
         return $line->type === 'Item' && $line->relId > 0 && !$line->cancelled
@@ -537,17 +696,27 @@ final class Recovery
 
     private function usage(int $serverId, Settings $settings): Usage
     {
+        try {
+            return $this->readUsage($serverId, $settings);
+        } catch (\Throwable $e) {
+            throw new RecoveryRefusedException(sprintf(
+                'The held archives of server record #%d could not be read: %s Nothing was raised.',
+                $serverId,
+                self::sentence($e->getMessage())
+            ));
+        }
+    }
+
+    /** Plesk's usage document of the server record; a failure's message has the key masked. */
+    private function readUsage(int $serverId, Settings $settings): Usage
+    {
         $credentials = null;
         try {
             $credentials = $this->servers->forServer($serverId)->credentials;
 
             return ControlClient::forServer($credentials, $settings->verboseUsageLog())->usage();
         } catch (\Throwable $e) {
-            throw new RecoveryRefusedException(sprintf(
-                'The held archives of server record #%d could not be read: %s Nothing was raised.',
-                $serverId,
-                self::sentence($credentials === null ? $e->getMessage() : $credentials->mask($e->getMessage()))
-            ));
+            throw new \RuntimeException($credentials === null ? $e->getMessage() : $credentials->mask($e->getMessage()), 0, $e);
         }
     }
 
@@ -580,7 +749,7 @@ final class Recovery
             $open->raisedAt,
             $open->raisedBy,
             $open->paidAt !== null
-                ? 'paid and waits for the add-on whose create resumes the archive'
+                ? sprintf('paid and waits for the add-on whose create resumes the archive (credited to the client instead? press "%s" on it under the Held archives tab first)', self::CREDIT)
                 : ($open->billableId === null ? 'still being raised' : 'not paid yet (billable item #' . $open->billableId . ')')
         );
     }

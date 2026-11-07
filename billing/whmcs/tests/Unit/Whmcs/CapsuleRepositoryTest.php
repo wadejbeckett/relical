@@ -715,6 +715,30 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertSame([], array_map(static fn ($r): int => $r->id, array_filter($this->repo->unpaidRecoveries(), static fn ($r): bool => $r->archiveId === 'a5d07c3e9b1f24861')));
     }
 
+    public function testAPaidRecoveryCreditedToTheClientOpensNothingAndFreesTheKey(): void
+    {
+        $id = $this->repo->addRecovery('a5d07c3e9b1f24861', self::GUID_A, 'old.example.test', 301, 205, 132000, 'ZAR', 'admin:1', '2026-11-03 10:00:00', 12, '2027-11-01 09:00:00');
+        self::assertNotNull($id);
+        self::assertSame([12, '2027-11-01 09:00:00', null, null], [
+            $this->repo->recovery($id)?->serverId, $this->repo->recovery($id)?->purgeDue, $this->repo->recovery($id)?->creditedAt, $this->repo->recovery($id)?->creditedBy,
+        ]);
+        self::assertFalse($this->repo->creditRecovery($id, 'admin:2', '2026-11-03 11:00:00'), 'an unpaid fee was credited');
+        self::assertTrue($this->repo->markRecoveryPaid($id, 7001, '2026-11-04 10:00:00'));
+        self::assertSame([$id], array_map(static fn ($r): int => $r->id, $this->repo->paidUnusedRecoveries()));
+        self::assertTrue($this->repo->recovery($id)?->paidUnused());
+
+        self::assertTrue($this->repo->creditRecovery($id, 'admin:2', '2026-11-04 11:00:00'));
+        self::assertFalse($this->repo->creditRecovery($id, 'admin:3', '2026-11-04 12:00:00'));
+
+        $row = $this->repo->recovery($id);
+        self::assertSame(['2026-11-04 11:00:00', 'admin:2', false, false], [$row?->creditedAt, $row?->creditedBy, $row?->blocks(), $row?->paidUnused()]);
+        self::assertSame([], $this->repo->paidUnusedRecoveries());
+        self::assertSame([], $this->repo->paidRecoveriesAwaitingCreate());
+        self::assertFalse($this->repo->useRecovery($id, 205, '2026-11-04 13:00:00'), 'a credited fee was used');
+        self::assertFalse($this->repo->reopenRecovery($id));
+        self::assertNotNull($this->repo->addRecovery('a5d07c3e9b1f24861', self::GUID_A, 'old.example.test', 301, null, 132000, 'ZAR', 'admin:2', '2026-11-05 10:00:00'));
+    }
+
     private function recovery(string $archiveId, int $clientId, ?int $pendingAddon, ?string $paidAt, ?string $usedAt): int
     {
         return (int) $this->db->table('mod_relical_recoveries')->insertGetId([

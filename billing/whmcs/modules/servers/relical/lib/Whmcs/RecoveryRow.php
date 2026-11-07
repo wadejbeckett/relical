@@ -13,8 +13,11 @@ namespace WHMCS\Module\Server\Relical\Whmcs;
  * Pending addon only; it is used by the addon whose create resumes the
  * archive. A recovery WHMCS will never ask the client to pay (its billable
  * item was never raised, was set not to be invoiced, or went only on
- * cancelled invoices) is void, with the reason. Times are 'Y-m-d H:i:s' in
- * the WHMCS installation's time zone.
+ * cancelled invoices) is void, with the reason. A paid fee the
+ * administrator credited to the client (a fee paid twice, or paid after
+ * Plesk let go of the archive) is credited: it opens no guard and stops no
+ * other fee. The server record and the purge date are Plesk's when it was
+ * raised. Times are 'Y-m-d H:i:s' in the WHMCS installation's time zone.
  */
 final class RecoveryRow
 {
@@ -35,15 +38,27 @@ final class RecoveryRow
         public readonly ?string $usedAt,
         public readonly ?string $voidedAt = null,
         public readonly ?string $voidReason = null,
+        public readonly ?int $serverId = null,
+        public readonly ?string $purgeDue = null,
+        public readonly ?string $creditedAt = null,
+        public readonly ?string $creditedBy = null,
     ) {
     }
 
     /**
-     * Whether this recovery stops another being raised for its archive:
-     * neither used nor void, paid or not (Billing\Recovery).
+     * Whether this recovery stops another being raised for its archive
+     * (Billing\Recovery): neither used nor credited, and either not void or
+     * paid all the same (a void fee the client paid is a fee paid).
      */
     public function blocks(): bool
     {
-        return $this->usedAt === null && $this->voidedAt === null;
+        return $this->usedAt === null && $this->creditedAt === null
+            && ($this->voidedAt === null || $this->paidAt !== null);
+    }
+
+    /** Whether the fee is paid and neither used nor credited: one that can still open the guard. */
+    public function paidUnused(): bool
+    {
+        return $this->paidAt !== null && $this->usedAt === null && $this->creditedAt === null;
     }
 }

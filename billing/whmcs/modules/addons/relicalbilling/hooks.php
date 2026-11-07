@@ -253,10 +253,12 @@ unset($relicalHook);
  *   is made Active again when WHMCS's Enable Unsuspension is on and no
  *   other invoice of it is overdue by Suspend Days
  *   (Lifecycle\OverdueFallback, plan D4);
- * - a recovery fee whose billable item's line is on the invoice is marked
- *   paid, once; the Pending add-on waiting for it is left to the
- *   converger's create, which resumes the held archive, and otherwise the
- *   administrator is mailed (Billing\Recovery, plan D4).
+ * - a recovery fee whose billable item's line is on the invoice, not
+ *   cancelled and of the whole fee, is marked paid, once; the Pending
+ *   add-on waiting for it is left to the converger's create, which resumes
+ *   the held archive, and otherwise the administrator is mailed (to credit
+ *   it, when another fee of the hold is paid or Plesk no longer holds the
+ *   archive) (Billing\Recovery, plan D4).
  * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
  */
 add_hook('InvoicePaid', 10, static function (array $vars): void {

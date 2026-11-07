@@ -286,6 +286,54 @@ final class Reconciler
         $this->step('the discount lines', fn () => $this->discounts($addons, $today));
         $this->step('the storage rows still being added', fn () => $this->stillAdding($settings, $now));
         $this->step('the intents', fn () => $this->intents($settings, $now));
+        $this->step('the recovery fees', fn () => $this->recoveries($settings, $now));
+    }
+
+    /**
+     * Group 6: every recovery fee still asked of a client in scope (neither
+     * paid nor void) whose archive is past the purge date Plesk gave when
+     * it was raised, or that Plesk, read in this run, no longer holds: the
+     * client would pay for an archive that may be gone, so the
+     * administrator cancels the fee's line before it is paid.
+     */
+    private function recoveries(Settings $settings, \DateTimeImmutable $now): void
+    {
+        foreach ($this->whmcs->unpaidRecoveries() as $recovery) {
+            if (!$settings->inScope($recovery->clientId)) {
+                continue;
+            }
+            $why = null;
+            if ($recovery->purgeDue !== null && new \DateTimeImmutable($recovery->purgeDue, $this->zone) <= $now) {
+                $why = sprintf('its archive %s was due to be purged on %s, so Plesk may purge it at any time', $recovery->archiveId, $recovery->purgeDue);
+            } elseif ($recovery->serverId !== null && ($usage = $this->usage[$recovery->serverId] ?? null) !== null) {
+                $held = false;
+                foreach ($usage->heldArchives as $archive) {
+                    $held = $held || $archive->archiveId === $recovery->archiveId;
+                }
+                if (!$held) {
+                    $why = sprintf('Plesk on server record #%d no longer holds its archive %s', $recovery->serverId, $recovery->archiveId);
+                }
+            }
+            if ($why === null) {
+                continue;
+            }
+            $this->add(new Difference(
+                Difference::GROUP_CLIENT_WRONGED,
+                Difference::KIND_RECOVERY_ARCHIVE_GONE,
+                sprintf(
+                    'Recovery fee #%d for %s is still asked of client #%d%s, but %s: cancel its invoice line (or set its billable item not to be invoiced) unless the archive can still be resumed',
+                    $recovery->id,
+                    $recovery->domainName,
+                    $recovery->clientId,
+                    $recovery->billableId === null ? '' : ' (billable item #' . $recovery->billableId . ')',
+                    $why
+                ),
+                null,
+                $recovery->domainGuid,
+                $recovery->amountCents,
+                $recovery->currencyCode,
+            ));
+        }
     }
 
     private function readUsage(int $serverId, Settings $settings): ?Usage

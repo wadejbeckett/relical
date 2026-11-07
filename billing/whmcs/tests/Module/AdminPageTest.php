@@ -519,6 +519,34 @@ final class AdminPageTest extends LifecycleSceneTestCase
         self::assertSame('Pending', $this->addonStatus(202));
     }
 
+    public function testMarkCreditedRecordsAPaidFeeCreditedSoItResumesNothing(): void
+    {
+        $this->created(201);
+        $this->fake->coreRun('2026-11-06T13:05:00Z');
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+        $this->fake->coreRun('2026-11-06T14:00:00Z');
+        $archive = (string) $this->dom($this->page(['tab' => AdminPage::TAB_HELD]))->query('//tr[@data-archive]')?->item(0)?->attributes?->getNamedItem('data-archive')?->nodeValue;
+        self::assertNotSame('', $archive);
+        $id = (int) $this->db->table('mod_relical_recoveries')->insertGetId([
+            'archive_id' => $archive, 'domain_guid' => self::MAIN, 'domain_name' => 'example.test', 'client_id' => self::CLIENT,
+            'pending_addon_id' => null, 'billable_id' => 11, 'invoice_id' => 7100, 'amount_cents' => 132000, 'currency_code' => 'ZAR',
+            'raised_by' => 'admin:3', 'raised_at' => '2026-11-06 15:00:00', 'paid_at' => '2026-11-06 15:10:00',
+        ]);
+        $html = $this->page(['tab' => AdminPage::TAB_HELD]);
+        self::assertSame([AdminPage::CREDIT_RECOVERY], $this->texts($html, '//tr[@data-recovery="' . $id . '"]//button'));
+        self::assertSame([], $this->texts($html, '//tr[@data-archive]//button'), 'a fee is offered while a paid one is unused');
+
+        $after = $this->post(AdminPage::TAB_HELD, ['action' => AdminPage::ACTION_CREDIT_RECOVERY, 'recovery' => (string) $id]);
+
+        self::assertStringContainsString('Recovery fee #' . $id . ' for example.test (1,320 ZAR) is marked credited', $after);
+        self::assertSame('admin:' . self::ADMIN, $this->repo->recovery($id)?->creditedBy);
+        self::assertSame([], $this->texts($after, '//tr[@data-recovery]//button'));
+        self::assertSame([AdminPage::RAISE_RECOVERY], $this->texts($after, '//tr[@data-archive]//button'));
+        $again = $this->post(AdminPage::TAB_HELD, ['action' => AdminPage::ACTION_CREDIT_RECOVERY, 'recovery' => (string) $id]);
+        self::assertStringContainsString('is not paid and unused', $again);
+        self::assertSame([], LocalApi::callsOf('AddBillableItem'));
+    }
+
     public function testAGetNamingRaiseRecoveryFeeRaisesNothing(): void
     {
         $this->setting('recovery_fee', '1320.00');

@@ -226,6 +226,32 @@ final class HeldGuardTest extends BindingTestCase
         self::assertSame($this->held, $client->usage()->domainByGuid(self::SHOP)?->archiveId);
     }
 
+    public function testACreditedRecoveryKeepsTheGuardClosed(): void
+    {
+        $client = $this->client();
+        $binding = $this->heldScene();
+        $recovery = $this->recovery();
+        $this->db->table('mod_relical_recoveries')->where('id', $recovery)->update(['credited_at' => '2026-11-06 15:40:00', 'credited_by' => 'admin:3']);
+
+        self::assertSame([$this->held], $this->guard()->closedBy($client, $binding));
+        $this->closed($client, $binding);
+        self::assertNull($this->db->table('mod_relical_recoveries')->where('id', $recovery)->value('used_at'));
+    }
+
+    public function testAPaidRecoveryRaisedBeforeTheArchiveWasHeldKeepsTheGuardClosed(): void
+    {
+        $client = $this->client();
+        $binding = $this->heldScene();
+        // Raised (and paid) in an earlier hold of the archive and never
+        // used: it resumes nothing in this one.
+        $recovery = $this->recovery();
+        $this->db->table('mod_relical_recoveries')->where('id', $recovery)->update(['raised_at' => '2026-11-05 10:00:00']);
+
+        self::assertSame([$this->held], $this->guard()->closedBy($client, $binding));
+        $this->closed($client, $binding);
+        self::assertNull($this->db->table('mod_relical_recoveries')->where('id', $recovery)->value('used_at'));
+    }
+
     public function testARecoveryRaisedForThisPendingAddonOpensTheGuard(): void
     {
         $binding = $this->heldScene();
