@@ -11,6 +11,8 @@ use WHMCS\Module\Server\Relical\Billing\Blocks;
 use WHMCS\Module\Server\Relical\Billing\ChargeLedger;
 use WHMCS\Module\Server\Relical\Billing\Day;
 use WHMCS\Module\Server\Relical\Billing\ReadingStore;
+use WHMCS\Module\Server\Relical\Billing\Slot;
+use WHMCS\Module\Server\Relical\Billing\SlotGrid;
 use WHMCS\Module\Server\Relical\Billing\TermsStore;
 use WHMCS\Module\Server\Relical\Support\Factory;
 use WHMCS\Module\Server\Relical\Support\Settings;
@@ -133,7 +135,7 @@ final class ClientPanel
         } else {
             $status = $addon->status === 'Active' ? $this->text->statusActive() : $this->text->statusSuspended();
             if ($live && $binding->state !== BindingRow::CHOSEN) {
-                $lines[] = $this->space($addon->id, Day::of($now, $this->zone));
+                $lines[] = $this->space($addon, Day::of($now, $this->zone));
                 $last = $this->runs->last($addon->id, $now);
                 $lines[] = $last === null ? $this->text->notArchivedYet() : $this->text->lastArchived(Day::of($last, $this->zone));
             }
@@ -148,42 +150,96 @@ final class ClientPanel
         return $html . $button . '</div>';
     }
 
-    private function space(int $addonId, string $today): string
+    /**
+     * The space used today and what it is billed as: the storage period
+     * (slot) that holds today is billed at its highest billable blocks so
+     * far, or at what was already charged for it when that is more (plan
+     * D3), so the figure is what the client is invoiced for the period and
+     * never less, even after usage fell.
+     */
+    private function space(AddonRow $addon, string $today): string
     {
-        $reading = $this->readings->series($addonId)->through($today)->valueOn($today);
+        $series = $this->readings->series($addon->id)->through($today);
+        $reading = $series->valueOn($today);
         if ($reading === null) {
             return $this->text->notMeasured();
         }
         if ($reading->owner() === Blocks::OWNER_CLIENT) {
             return $this->text->ownStorage();
         }
-        [$blockBytes, $floor] = $this->blockTerms($addonId, $today);
-        if ($blockBytes === null) {
-            return $this->text->notMeasured();
+        $slots = $this->ledger->slots($addon->id);
+        $stored = $this->storedSlotHolding($slots, $today);
+        if ($stored !== null) {
+            $blockBytes = $stored->blockBytes();
+            $blocks = max(
+                $series->peakBlocks($stored->start(), $today, $blockBytes, $stored->floorBlocks()),
+                $this->ledger->slotCharged($addon->id, $stored->start()) ?? 0,
+            );
+        } else {
+            $latest = $this->terms->latest();
+            if ($latest === null) {
+                return $this->text->notMeasured();
+            }
+            $blockBytes = $latest->blockBytes;
+            $start = $this->gridSlotStart($addon, $slots, $today);
+            $blocks = $start === null
+                ? $reading->billableBlocks($blockBytes, $latest->floorBlocks)
+                : $series->peakBlocks($start, $today, $blockBytes, $latest->floorBlocks);
         }
 
         return $this->text->spaceUsed(
             Figures::usedGb($reading->billedBytes()),
-            Figures::exactGb($reading->billableBlocks($blockBytes, $floor) * $blockBytes),
+            Figures::exactGb($blocks * $blockBytes),
         );
     }
 
     /**
-     * The block size and floor today's space is billed in: the slot's that
-     * holds today, else the latest terms; [null, 0] when neither is known.
+     * The stored slot that holds today, or null when none does yet.
      *
-     * @return array{0: int|null, 1: int}
+     * @param list<Slot> $slots
      */
-    private function blockTerms(int $addonId, string $today): array
+    private function storedSlotHolding(array $slots, string $today): ?Slot
     {
-        foreach ($this->ledger->slots($addonId) as $slot) {
+        foreach ($slots as $slot) {
             if (strcmp($slot->start(), $today) <= 0 && strcmp($today, $slot->end()) <= 0) {
-                return [$slot->blockBytes(), $slot->floorBlocks()];
+                return $slot;
             }
         }
-        $latest = $this->terms->latest();
 
-        return $latest === null ? [null, 0] : [$latest->blockBytes, $latest->floorBlocks];
+        return null;
+    }
+
+    /**
+     * The start of the slot that holds today when it is not stored yet:
+     * the latest grid date of the addon's due day on or before today
+     * (SlotGrid), never before the addon's registration nor inside a
+     * stored slot that ended before today. Null when the addon has no due
+     * date to take the grid from.
+     *
+     * @param list<Slot> $slots
+     */
+    private function gridSlotStart(AddonRow $addon, array $slots, string $today): ?string
+    {
+        $due = $addon->nextDueDate ?? $addon->regDate;
+        if ($due === null || preg_match('/^\d{4}-\d{2}-\d{2}/', $due) !== 1 || str_starts_with($due, '0000')) {
+            return null;
+        }
+        $grid = SlotGrid::onDueDay(SlotGrid::dueDayOf(substr($due, 0, 10)), $today, $today, null, $this->zone);
+        [$year, $month] = Day::parts($today);
+        $start = $grid->gridDate($year, $month);
+        if (strcmp($start, $today) > 0) {
+            $start = $month === 1 ? $grid->gridDate($year - 1, 12) : $grid->gridDate($year, $month - 1);
+        }
+        if ($addon->regDate !== null && preg_match('/^\d{4}-\d{2}-\d{2}/', $addon->regDate) === 1 && !str_starts_with($addon->regDate, '0000')) {
+            $start = Day::later($start, substr($addon->regDate, 0, 10));
+        }
+        foreach ($slots as $slot) {
+            if (strcmp($slot->end(), $today) < 0) {
+                $start = Day::later($start, Day::addDays($slot->end(), 1));
+            }
+        }
+
+        return Day::earlier($start, $today);
     }
 
     private static function e(string $value): string

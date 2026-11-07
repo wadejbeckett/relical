@@ -72,16 +72,13 @@ final class SubscriptionCache
     public function put(int $serverId, int $serviceId, Subscription $subscription, \DateTimeImmutable $at): void
     {
         $body = json_encode($subscription->raw(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-        $key = self::key($serviceId);
-        $this->db->transaction(function () use ($serverId, $key, $body, $at): void {
-            $this->db->table(self::TABLE)->where('cache_key', $key)->delete();
-            $this->db->table(self::TABLE)->insert([
-                'server_id' => $serverId,
-                'cache_key' => $key,
-                'body' => $body,
-                'expires_at' => self::utc($at->modify('+' . self::MINUTES . ' minutes')),
-            ]);
-        });
+        CacheRow::write(
+            $this->db,
+            $serverId,
+            self::key($serviceId),
+            $body,
+            self::utc($at->modify('+' . self::MINUTES . ' minutes')),
+        );
     }
 
     public function forget(int $serviceId): void

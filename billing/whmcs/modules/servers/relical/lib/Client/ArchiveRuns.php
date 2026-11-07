@@ -35,16 +35,13 @@ final class ArchiveRuns
     public function keep(int $addonId, int $serverId, string $lastSuccess, \DateTimeImmutable $readAt): void
     {
         $at = new \DateTimeImmutable($lastSuccess);
-        $key = self::key($addonId);
-        $this->db->transaction(function () use ($key, $serverId, $at, $readAt): void {
-            $this->db->table(self::TABLE)->where('cache_key', $key)->delete();
-            $this->db->table(self::TABLE)->insert([
-                'server_id' => $serverId,
-                'cache_key' => $key,
-                'body' => json_encode(['last_success' => $at->format(DATE_ATOM)], JSON_THROW_ON_ERROR),
-                'expires_at' => self::utc($readAt->modify('+' . self::KEEP_DAYS . ' days')),
-            ]);
-        });
+        CacheRow::write(
+            $this->db,
+            $serverId,
+            self::key($addonId),
+            json_encode(['last_success' => $at->format(DATE_ATOM)], JSON_THROW_ON_ERROR),
+            self::utc($readAt->modify('+' . self::KEEP_DAYS . ' days')),
+        );
     }
 
     /** The addon's last successful run, or null when none is known. */

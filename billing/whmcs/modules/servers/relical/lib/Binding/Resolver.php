@@ -159,7 +159,7 @@ final class Resolver
             $binding = $this->verifyChosen($client, $existing, $service, $serverId);
         } elseif ($this->whmcs->orderUnderWay($service->id)) {
             throw new BindingRefusedException(BindingRefusedException::ORDER_UNDER_WAY, sprintf(
-                'An order for a domain of %s is being placed on the client page; the domain ordered is bound when it is placed, and the add-on is created then',
+                'An order for a domain of %s is being placed on the client page, so the domain this add-on archives is decided once the order is placed: the cron then creates the add-on when its invoice is paid',
                 $service->domain
             ));
         } else {

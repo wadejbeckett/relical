@@ -27,7 +27,9 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * 1. The creates the module owes: a Pending addon whose binding is chosen
  *    and whose order invoice is paid, or whose recovery fee is paid, gets
  *    an open "on" intent (reason chosen or recovery), so it is created on
- *    the intents' back-off. A Pending addon whose archiving the converger
+ *    the intents' back-off. A paid Pending addon whose create waited for
+ *    an order of the client page (reason deferred) is created the same
+ *    way, with the domain chosen for it or the service's domain. A Pending addon whose archiving the converger
  *    switched on, and whose status update to Active then failed, is set
  *    Active again while that failure stands (IntentRow::activationFailedAt);
  *    a Pending status set after a successful activation is WHMCS's and
@@ -322,7 +324,7 @@ final class Converger
             // create would be refused for as long as the scope stays.
             return $this->outsideScope($addon, $intent);
         }
-        if ($pending && !$this->owed($addon, $binding)) {
+        if ($pending && !$this->owed($addon, $binding, $intent)) {
             return $this->notOwed($addon, $intent);
         }
         $result = $this->actions->create(['addonId' => $addon->id], false);
@@ -392,12 +394,18 @@ final class Converger
         return true;
     }
 
-    private function owed(AddonRow $addon, ?BindingRow $binding): bool
+    private function owed(AddonRow $addon, ?BindingRow $binding, IntentRow $intent): bool
     {
         if ($binding !== null && $binding->live() && $binding->state !== BindingRow::CHOSEN) {
             return true;
         }
         if ($binding !== null && $binding->state === BindingRow::CHOSEN && $this->orderPaid($addon->id)) {
+            return true;
+        }
+        if ($intent->reason === IntentStore::REASON_DEFERRED && ($binding === null || !$binding->live()) && $this->orderPaid($addon->id)) {
+            // Its create waited for the client page's order on the
+            // service (Actions::deferForOrder): created as WHMCS's own
+            // create would have been once its invoice was paid.
             return true;
         }
 

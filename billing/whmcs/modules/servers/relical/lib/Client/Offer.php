@@ -24,10 +24,10 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
  */
 final class Offer
 {
-    /** The order in which WHMCS takes an addon's cycle when the parent's is not in its pricing: the shortest first. */
     /** The only status of a hosting service an addon is offered on, as in WHMCS's own client area. */
     private const ACTIVE = 'Active';
 
+    /** The order in which WHMCS takes an addon's cycle when the parent's is not in its pricing: the shortest first. */
     private const CYCLES = ['Monthly', 'Quarterly', 'Semi-Annually', 'Annually', 'Biennially', 'Triennially'];
 
     private function __construct(

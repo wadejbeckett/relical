@@ -259,12 +259,81 @@ final class ClientAreaTest extends LifecycleSceneTestCase
         self::assertNotNull($binding);
         self::assertSame([BindingRow::CHOSEN, self::BLOG], [$binding->state, $binding->domainGuid]);
         self::assertSame('Pending', $this->addonStatus(400));
+        self::assertSame([], $this->mails(), 'a create left for the cron is no failure to mail');
+        self::assertSame([], $this->differences(400), 'nor one to list');
 
         // The converger creates the paid addon with the domain ordered.
         $this->cron();
         self::assertSame('Active', $this->addonStatus(400));
         self::assertSame('on', $this->record(self::BLOG)['api']);
         self::assertNotSame('on', $this->record(self::MAIN)['api']);
+        self::assertSame([], $this->mails());
+        self::assertSame([], $this->differences(400));
+    }
+
+    public function testACartAddonPaidWhileAPageOrderIsUnderWayIsCreatedByTheCron(): void
+    {
+        // The client archives no domain yet, so the main domain example.test is free.
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+        $this->db->table('tblhosting')->where('id', self::SERVICE)->update(['server' => $this->serverId]);
+        self::assertNull($this->repo->guidHolder(self::MAIN));
+
+        // Another addon from the cart, paid, is set up by WHMCS while the
+        // page's order for blog.example.test is inside AddOrder.
+        $this->addon(210);
+        $this->invoice(210, 'Paid', '2026-11-06');
+        $created = null;
+        $this->insideAddOrder = function () use (&$created): void {
+            $created = $this->call('CreateAccount', 210);
+        };
+
+        $page = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'blog.example.test']);
+        self::assertSame($this->text()->ordered('blog.example.test'), $page['vars']['message']);
+        self::assertIsString($created);
+        self::assertNotSame('success', $created);
+        self::assertSame('Pending', $this->addonStatus(210));
+        self::assertNull($this->repo->binding(210));
+        self::assertSame([], $this->mails());
+        self::assertSame([], $this->differences(210));
+
+        // Once the page's order is placed, the cron creates the paid addon
+        // on the service's own domain.
+        $this->cron();
+        self::assertSame('Active', $this->addonStatus(210));
+        $binding = $this->repo->binding(210);
+        self::assertNotNull($binding);
+        self::assertSame([BindingRow::BOUND, self::MAIN], [$binding->state, $binding->domainGuid]);
+        self::assertSame('on', $this->record(self::MAIN)['api']);
+        self::assertSame('Pending', $this->addonStatus(400), 'the page\'s own addon waits for its invoice');
+        self::assertSame([], $this->mails());
+    }
+
+    public function testACartAddonDeferredByAPageOrderIsAskedForItsDomainWhenTheMainOneIsTaken(): void
+    {
+        // Addon 201 archives example.test, so a second addon needs a choice.
+        $this->db->table('tblhosting')->where('id', self::SERVICE)->update(['server' => $this->serverId]);
+        $this->addon(210);
+        $this->invoice(210, 'Paid', '2026-11-06');
+        $this->insideAddOrder = function (): void {
+            self::assertNotSame('success', $this->call('CreateAccount', 210));
+        };
+        $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'blog.example.test']);
+        self::assertSame([], $this->mails());
+
+        $this->cron();
+        self::assertSame('Pending', $this->addonStatus(210));
+        self::assertNull($this->repo->binding(210));
+        $intent = $this->intent(210);
+        self::assertNotNull($intent);
+        self::assertStringContainsString('Choose which domain', (string) $intent->lastError, 'the real reason, for the administrator');
+        self::assertStringContainsString('Choose the domain', $this->panel(self::SERVICE, self::CLIENT), 'and the client can choose');
+
+        // The client chooses; the next cron run creates it.
+        $this->page(self::CLIENT, ['service' => (string) self::SERVICE, 'addon' => '210'], ['domain' => 'shop.example.test']);
+        $this->later('+1 hour');
+        $this->cron();
+        self::assertSame('Active', $this->addonStatus(210));
+        self::assertSame('on', $this->record(self::SHOP)['api']);
     }
 
     public function testAnAddonOfTheClientsOtherServiceIsRefused(): void
@@ -590,6 +659,45 @@ final class ClientAreaTest extends LifecycleSceneTestCase
         $html = $this->panel(self::SERVICE, self::CLIENT);
         self::assertStringContainsString('<p>Space used: 250.0 GB, billed as 300 GB</p>', $html);
         self::assertStringContainsString('<p>Last archived: 06/11/2026</p>', $html);
+    }
+
+    public function testSpaceThatFallsWithinAPeriodIsShownBilledAtThePeriodsPeak(): void
+    {
+        $this->fake->coreRun('2026-11-06T13:30:00Z');
+        $this->fake->setSizes(self::MAIN, 150_000_000_000, 250_000_000_000, '2026-11-06T13:40:00Z');
+        $this->later('+1 hour');
+        $this->newProcess();
+        HookRegistry::fire('PreCronJob', []);
+        self::assertStringContainsString('<p>Space used: 250.0 GB, billed as 300 GB</p>', $this->panel(self::SERVICE, self::CLIENT));
+
+        // The next day of the same monthly period the archive is smaller:
+        // the period is still billed at its highest, 300 GB.
+        $this->later('+1 day');
+        (new ReadingStore($this->db, new \DateTimeZone(self::ZONE)))->keep(
+            201,
+            Reading::measured(141_734_000_000, 'provider', $this->now->modify('-1 hour'), $this->now, new \DateTimeZone(self::ZONE)),
+        );
+
+        self::assertStringContainsString('<p>Space used: 141.7 GB, billed as 300 GB</p>', $this->panel(self::SERVICE, self::CLIENT));
+    }
+
+    public function testAPeriodAlreadyChargedForMoreIsShownAtWhatWasCharged(): void
+    {
+        $terms = (int) $this->db->table('mod_relical_terms')->max('id');
+        $this->db->table('mod_relical_slots')->insert([
+            'addon_id' => 201, 'slot_start' => '2026-11-06', 'slot_end' => '2026-12-05', 'terms_id' => $terms,
+            'currency_code' => 'ZAR', 'block_cents' => 1000, 'block_bytes' => 100_000_000_000, 'floor_blocks' => 1,
+            'charged_blocks' => 4, 'version' => 1,
+        ]);
+        (new ReadingStore($this->db, new \DateTimeZone(self::ZONE)))->keep(
+            201,
+            Reading::measured(141_734_000_000, 'provider', $this->now->modify('-1 hour'), $this->now, new \DateTimeZone(self::ZONE)),
+        );
+
+        self::assertStringContainsString('<p>Space used: 141.7 GB, billed as 400 GB</p>', $this->panel(self::SERVICE, self::CLIENT));
+
+        $this->db->table('mod_relical_slots')->where('addon_id', 201)->update(['charged_blocks' => 1]);
+        self::assertStringContainsString('<p>Space used: 141.7 GB, billed as 200 GB</p>', $this->panel(self::SERVICE, self::CLIENT));
     }
 
     public function testAPendingAddonShowsOnlyWhatTheClientCanAct(): void
