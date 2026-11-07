@@ -47,6 +47,8 @@ final class ChargeLedger
     public const VOID_REINVOICED = 'invoiced-again-after-reversal';
     public const VOID_PAID_BEFORE_LINES = 'paid-before-lines';
     public const VOID_REBILL_WITHDRAWN = 'rebill-withdrawn';
+    /** A billable item WHMCS will not invoice (set to Don't Invoice). */
+    public const VOID_NOT_INVOICED = 'billable-not-invoiced';
 
     private const SLOTS = 'mod_relical_slots';
     private const CHARGES = 'mod_relical_charges';
@@ -406,6 +408,25 @@ final class ChargeLedger
             ->where('state', Charge::STATE_CONFIRMED)
             ->whereNotNull('billable_id')
             ->update(['invoice_item_id' => null]);
+    }
+
+    /**
+     * Points the void rows of a line group that were never followed to an
+     * invoice line (a billable item WHMCS would not invoice) at the line
+     * WHMCS has made of it after all, so they can be brought back to live.
+     * The number of rows pointed.
+     */
+    public function pointVoid(string $lineGroup, int $itemId): int
+    {
+        $this->inTransaction();
+
+        return $this->db->table(self::CHARGES)
+            ->where('line_group', $lineGroup)
+            ->where('state', Charge::STATE_VOID)
+            ->where('void_reason', self::VOID_NOT_INVOICED)
+            ->whereNotNull('billable_id')
+            ->whereNull('invoice_item_id')
+            ->update(['invoice_item_id' => $itemId]);
     }
 
     /**
