@@ -2,10 +2,11 @@ package archive
 
 // report.go is the archive part of `relical report` (4.4): one entry per
 // active, frozen or held archive and one per blocked binding, the
-// critical lines (unacknowledged alarms, duplicate bindings) and the
-// archive warnings. It reads stored facts: owner files, summaries, the
-// watch files, the escrow record, state.json and, for archives with an
-// open alarm only, the alarms of their index (read-only).
+// critical lines (the unacknowledged alarms of every archive that is not
+// purged, duplicate bindings) and the archive warnings. It reads stored
+// facts: owner files, summaries, the watch files, the escrow record,
+// state.json and, for archives with an open alarm or a summary that
+// cannot be read only, the alarms of their index (read-only).
 
 import (
 	"fmt"
@@ -65,6 +66,12 @@ func ArchiveReportOf(p Paths, cfg *config.Config, st job.State, inv *inventory.I
 	}
 	var entries []keyed
 	for _, o := range f.owners {
+		// Every open alarm is critical, whatever keeps its archive out of
+		// the entries below (a retired archive, a duplicate binding, a
+		// summary that cannot be read); only a purged archive has none.
+		rep.Critical = append(rep.Critical, openAlarms(p, o.AID, o.DomainName, f.sums)...)
+	}
+	for _, o := range f.owners {
 		s, ok := f.sums[o.AID]
 		if !ok {
 			if !o.IsRetired() {
@@ -117,9 +124,6 @@ func ArchiveReportOf(p Paths, cfg *config.Config, st job.State, inv *inventory.I
 			}
 		}
 		e.Warning = strings.Join(mine, "; ")
-		if s.Alarms > 0 {
-			rep.Critical = append(rep.Critical, alarmLines(p, aid, o.DomainName)...)
-		}
 		k.entry = e
 		entries = append(entries, k)
 	}
@@ -190,6 +194,44 @@ func ArchiveReportOf(p Paths, cfg *config.Config, st job.State, inv *inventory.I
 	return rep
 }
 
+// openAlarms are the critical lines of an archive's open alarms. With
+// its summary, the summary's alarm count says whether to read the index;
+// without one, the index is read (read-only) for its state and alarms,
+// and an index that cannot be read adds nothing (the summary's warning
+// already names the archive).
+func openAlarms(p Paths, aid, domain string, sums map[string]index.Summary) []string {
+	if s, ok := sums[aid]; ok {
+		if s.State == StatePurged || s.Alarms == 0 {
+			return nil
+		}
+		return alarmLines(p, aid, domain)
+	}
+	var out []string
+	err := index.Read(p.Index(aid), func(r *index.ReadTx) error {
+		m, err := r.Meta()
+		if err != nil {
+			return err
+		}
+		if m.State == StatePurged {
+			return nil
+		}
+		return r.ForEachAlarm(func(a index.Alarm) error {
+			if a.Acked == 0 {
+				out = append(out, alarmLine(domain, a))
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+func alarmLine(domain string, a index.Alarm) string {
+	return fmt.Sprintf("%s: %s alarm %s raised %s: %s", domain, a.Kind, a.ID, stamp(time.Unix(a.Raised, 0)), alarmDetail(a.Detail))
+}
+
 // alarmLines are the critical lines of an archive's unacknowledged
 // alarms: "<domain>: <kind> alarm <id> raised <time>: <detail>".
 func alarmLines(p Paths, aid, domain string) []string {
@@ -197,7 +239,7 @@ func alarmLines(p Paths, aid, domain string) []string {
 	err := index.Read(p.Index(aid), func(r *index.ReadTx) error {
 		return r.ForEachAlarm(func(a index.Alarm) error {
 			if a.Acked == 0 {
-				out = append(out, fmt.Sprintf("%s: %s alarm %s raised %s: %s", domain, a.Kind, a.ID, stamp(time.Unix(a.Raised, 0)), alarmDetail(a.Detail)))
+				out = append(out, alarmLine(domain, a))
 			}
 			return nil
 		})

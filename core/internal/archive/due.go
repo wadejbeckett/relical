@@ -279,17 +279,21 @@ func orderDue(ts []target) {
 // lifecycle is evaluated (and inventory-last.json written) from inv, the
 // validated inventory this process loaded; then every archive that is
 // due is copied, punctual ones first, each under its run.lock taken
-// without waiting, until the time limit. An archive whose measured runs
-// take longer than the time left is left for the next run. At most one
-// archive gets its weekly check, after its copy.
+// without waiting, until the time limit. A punctual archive whose
+// measured runs take longer than the time left is left for the next run
+// (leaveForNextRun). At most one archive gets its weekly check, after its
+// copy.
 func RunDue(ctx context.Context, due *DueLock, env SchedEnv, inv inventory.Inventory, noRemove bool) ArchiveRun {
 	var out ArchiveRun
 	start := env.Copy.now()
 	deadline := start.Add(time.Duration(env.Cfg.Archive.MaxRunHours) * time.Hour)
 	ev, err := Evaluate(ctx, due, env.Copy.Paths, func(context.Context) (inventory.Inventory, error) { return inv, nil }, env.clock())
 	if err != nil {
+		// The failure is in the output, the run log and the exit code,
+		// not in state.json: no result records a successful evaluation
+		// there, so a failed one would stay its last word for good.
 		out.Results = append(out.Results, lifecycleFailure(env.Copy.now(), err))
-		env.progress(out.Results[len(out.Results)-1])
+		out.Notes = append(out.Notes, "the lifecycle could not be evaluated: "+err.Error())
 	}
 	if ev.HoldsBlocked != "" {
 		out.Notes = append(out.Notes, ev.HoldsBlocked)
@@ -314,6 +318,7 @@ func RunDue(ctx context.Context, due *DueLock, env SchedEnv, inv inventory.Inven
 	}
 	orderDue(dueTs)
 	copied := map[string]bool{}
+	limit := time.Duration(env.Cfg.Archive.MaxRunHours) * time.Hour
 	s := &scheduler{env: &env, due: true, noRemove: noRemove}
 	for i, t := range dueTs {
 		if ctx.Err() != nil {
@@ -324,7 +329,7 @@ func RunDue(ctx context.Context, due *DueLock, env SchedEnv, inv inventory.Inven
 			out.Notes = append(out.Notes, fmt.Sprintf("the time limit of %d hours was reached: %d due archives wait for the next run", env.Cfg.Archive.MaxRunHours, len(dueTs)-i))
 			break
 		}
-		if t.estimate > left {
+		if leaveForNextRun(t, left, limit, i == 0) {
 			out.Notes = append(out.Notes, fmt.Sprintf("archive of %s left for the next run: its runs take at least %s, more than the %s left of the time limit",
 				t.d.Domain.Name, t.estimate.Round(time.Second), left.Round(time.Second)))
 			continue
@@ -351,6 +356,21 @@ func RunDue(ctx context.Context, due *DueLock, env SchedEnv, inv inventory.Inven
 		env.progress(r)
 	}
 	return out
+}
+
+// leaveForNextRun decides whether a due archive waits for the next
+// process because its measured runs take longer than the time left. Only
+// a punctual archive waits, and only behind another archive of this
+// process: a behind archive or one on its first pass copies what fits
+// and continues next run (Copy stops at the deadline), and an estimate of
+// the whole limit or more comes from a run that reached the limit, which
+// says nothing about what one more run needs. So no archive is starved
+// by its own long runs.
+func leaveForNextRun(t target, left, limit time.Duration, first bool) bool {
+	if first || t.behind || t.estimate >= limit {
+		return false
+	}
+	return t.estimate > left
 }
 
 // RunOne is `archive --domain D` or `archive --archive A`: one archive
@@ -545,6 +565,11 @@ func (s *scheduler) result(res CopyResult, t target, lc Outcome) job.Result {
 		notes = append(notes, lc.Note)
 	}
 	switch {
+	case res.Skipped != "" && s.due && !res.Busy && !res.Inactive:
+		// Under --due only a busy or inactive archive is no failure (4.3):
+		// a copy refused for another precondition (a full state file
+		// system) fails, so the unit's failure notice reaches someone.
+		r.OK, r.Error = false, res.Skipped+"; nothing was done"
 	case res.Skipped != "":
 		notes = append(notes, res.Skipped)
 	case res.Interrupted:

@@ -138,8 +138,9 @@ type UsageHeld struct {
 
 // WriteUsage writes u to <stateDir>/usage.json under state.lock (waiting
 // up to StateLockWait), atomically: a temporary file, fsync, rename and a
-// sync of the directory. The file is 0644: it holds no secret, and the
-// extension reads it.
+// sync of the directory. The file is 0600, like state.json: it names
+// every subscription, customer login and archived domain, and the
+// extension reads it only as root.
 func WriteUsage(stateDir string, u Usage) error {
 	b, err := json.MarshalIndent(u, "", "  ")
 	if err != nil {
@@ -161,7 +162,7 @@ func WriteUsage(stateDir string, u Usage) error {
 			os.Remove(tmp)
 		}
 	}()
-	if err := f.Chmod(0o644); err != nil {
+	if err := f.Chmod(0o600); err != nil {
 		f.Close()
 		return err
 	}

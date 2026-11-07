@@ -113,6 +113,19 @@ func TestMailUnitBacksUpWhatItCannotTellIsArchived(t *testing.T) {
 			b = []byte(strings.Replace(string(b), "a3f9c2e17b4d5a608", "a0c1d2e3f4a5b6c7d", 1))
 			os.WriteFile(filepath.Join(e.Cfg.StateDir, "archive", "a3f9c2e17b4d5a608", index.SummaryName), b, 0o600)
 		},
+		"an owner file that cannot be read": func(t *testing.T, e Env) {
+			// It may be a second carrier of the same binding, so no archive
+			// can be told to be the only one.
+			placeSummary(t, e, "a3f9c2e17b4d5a608", skipGUIDA, index.Summary{State: "active", FirstPassComplete: true})
+			if err := os.WriteFile(filepath.Join(keys.ArchiveDir(e.Cfg.KeysDir), "a0c1d2e3f4a5b6c7d.owner"), []byte("garbage"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"frozen in the inventory before the archive's summary says so": func(t *testing.T, e Env) {
+			placeSummary(t, e, "a3f9c2e17b4d5a608", skipGUIDA, index.Summary{State: "active", FirstPassComplete: true})
+			d := &e.Inv.Subscriptions[0].Archive.Domains[0]
+			d.State, d.FrozenBy = "frozen", []string{"panel"}
+		},
 		"invalid archive settings": func(t *testing.T, e Env) {
 			placeSummary(t, e, "a3f9c2e17b4d5a608", skipGUIDA, index.Summary{State: "active", FirstPassComplete: true})
 			e.Inv.Subscriptions[0].ArchiveInvalid = "archive.mode: \"x\" is not copy or copy-delete"

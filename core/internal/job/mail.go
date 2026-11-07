@@ -38,18 +38,21 @@ func (e Env) Mailboxes(sub inventory.Subscription) ([]locator.Mailbox, error) {
 // leaves to their email archive (plan 5.8): a domain is left out only
 // while exactly one archive that is not retired carries its GUID (the
 // subscription's valid archive settings list it) and that archive's
-// summary.json says it is active with its first pass complete. Anything
-// that cannot be read, a duplicate binding, a frozen, held or purged
-// archive, or a first pass still running keeps the domain in the mail
-// backup, so switching archiving on or off never opens a window without
-// one.
+// summary.json says it is active with its first pass complete, and the
+// inventory this run loaded lists the domain active. Anything that cannot
+// be read (an owner file included: it may be a second carrier of the same
+// binding, and the archive copy refuses while one cannot be read), a
+// duplicate binding, a frozen, held or purged archive, a domain the
+// inventory lists frozen before the next lifecycle evaluation records it,
+// or a first pass still running keeps the domain in the mail backup, so
+// switching archiving on or off never opens a window without one.
 func (e Env) ArchivedByArchive(sub inventory.Subscription) map[string]bool {
 	out := map[string]bool{}
 	if sub.Archive == nil || sub.ArchiveInvalid != "" || len(sub.Archive.Domains) == 0 {
 		return out
 	}
-	owners, _, err := keys.ArchiveOwners(e.Cfg.KeysDir)
-	if err != nil {
+	owners, problems, err := keys.ArchiveOwners(e.Cfg.KeysDir)
+	if err != nil || len(problems) > 0 {
 		return out
 	}
 	carriers := map[string][]string{}
@@ -60,7 +63,7 @@ func (e Env) ArchivedByArchive(sub inventory.Subscription) map[string]bool {
 	}
 	for _, d := range sub.Archive.Domains {
 		aids := carriers[d.GUID]
-		if len(aids) != 1 {
+		if len(aids) != 1 || d.State != "active" || len(d.FrozenBy) > 0 {
 			continue
 		}
 		s, err := index.ReadSummary(filepath.Join(e.Cfg.StateDir, "archive", aids[0], index.SummaryName))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -161,7 +162,7 @@ func (f *dueFix) copy(ctx context.Context, env CopyEnv, d CopyDomain) CopyResult
 		res.AID = o.AID
 		l, err := LockRun(env.Paths, o.AID, env.LockWait)
 		if err != nil {
-			res.Skipped = "busy: another relical process holds the archive's run.lock"
+			res.Skipped, res.Busy = "busy: another relical process holds the archive's run.lock", true
 			return res
 		}
 		defer l.Release()
@@ -196,6 +197,15 @@ func (f *dueFix) history(aid string, ago, took time.Duration) {
 	}
 }
 
+// behind gives archive aid behind bytes, as a run that stopped before
+// it copied everything leaves them.
+func (f *dueFix) behind(aid string) {
+	f.t.Helper()
+	if err := index.NewWriter(f.p.Index(aid)).UpdateMeta(func(m *index.Meta) error { m.BehindBytes = 5 << 30; return nil }); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func (f *dueFix) runDue() ArchiveRun {
 	f.t.Helper()
 	due, err := LockDue(f.p)
@@ -207,15 +217,17 @@ func (f *dueFix) runDue() ArchiveRun {
 }
 
 // Due archives are copied punctual first, most overdue first, then the
-// behind ones (a first run is the large one); an archive that is not due,
-// or frozen, is not copied.
+// behind ones (a first run is the large one), even a behind archive more
+// overdue than every punctual one; an archive that is not due, or
+// frozen, is not copied.
 func TestRunDueOrder(t *testing.T) {
 	f := newDueFix(t)
 	place(t, f.p, placed{aid: aid1, guid: guidA})
 	place(t, f.p, placed{aid: aid2, guid: guidB, domainID: "23", domain: "shop.example.test"})
 	place(t, f.p, placed{aid: aid3, guid: guidD, domainID: "31", domain: "quiet.example.test"})
-	f.history(aid1, 13*time.Hour, 5*time.Minute)
-	f.history(aid2, 20*time.Hour, 5*time.Minute)
+	f.history(aid1, 30*time.Hour, 5*time.Minute)
+	f.behind(aid1)
+	f.history(aid2, 13*time.Hour, 5*time.Minute)
 	f.history(aid3, time.Hour, 5*time.Minute)
 	out := f.runDue()
 	if want := []string{"shop.example.test", "example.test", "new.example.test"}; !reflect.DeepEqual(f.copied, want) {
@@ -249,6 +261,91 @@ func TestRunDueTimeLimitUsesMeasuredRuns(t *testing.T) {
 		t.Errorf("copied %q, want %q", f.copied, want)
 	}
 	if len(out.Notes) != 1 || !strings.Contains(out.Notes[0], "archive of shop.example.test left for the next run: its runs take at least 30m0s, more than the 20m0s left") {
+		t.Errorf("notes %q", out.Notes)
+	}
+}
+
+// A run that reached the time limit took the whole limit or more (the
+// batch in progress at the deadline finishes after it), so it says
+// nothing about what one more run needs: a behind archive, or the first
+// archive of the process, is copied whatever its measured runs took.
+func TestRunDueTimeLimitNeverStarvesALongArchive(t *testing.T) {
+	t.Run("behind", func(t *testing.T) {
+		f := newDueFix(t)
+		f.env.Cfg.Archive.MaxRunHours = 20
+		place(t, f.p, placed{aid: aid1, guid: guidA})
+		place(t, f.p, placed{aid: aid2, guid: guidB, domainID: "23", domain: "shop.example.test"})
+		f.history(aid1, 21*time.Hour, 20*time.Hour+10*time.Minute)
+		f.behind(aid1)
+		f.history(aid2, 13*time.Hour, time.Hour)
+		f.take["shop.example.test"] = time.Hour
+		out := f.runDue()
+		if len(f.copied) < 2 || f.copied[0] != "shop.example.test" || f.copied[1] != "example.test" {
+			t.Errorf("copied %q, notes %q", f.copied, out.Notes)
+		}
+	})
+	t.Run("the first of the process", func(t *testing.T) {
+		f := newDueFix(t)
+		f.env.Cfg.Archive.MaxRunHours = 20
+		place(t, f.p, placed{aid: aid1, guid: guidA})
+		f.history(aid1, 21*time.Hour, 20*time.Hour+10*time.Minute)
+		out := f.runDue()
+		if len(f.copied) == 0 || f.copied[0] != "example.test" {
+			t.Errorf("copied %q, notes %q", f.copied, out.Notes)
+		}
+	})
+}
+
+// Under --due only a busy archive, or one that is not active, is skipped
+// without failing; a copy refused for any other precondition (a full
+// state file system) is a failure, so the unit's failure notice fires.
+func TestRunDueFailsARefusedCopy(t *testing.T) {
+	f := newDueFix(t)
+	place(t, f.p, placed{aid: aid1, guid: guidA})
+	place(t, f.p, placed{aid: aid2, guid: guidB, domainID: "23", domain: "shop.example.test"})
+	f.res["example.test"] = func(r *CopyResult) {
+		r.Skipped = "the state file system has 1073741824 bytes free, the archive needs 2147483648"
+	}
+	f.res["shop.example.test"] = func(r *CopyResult) { r.Skipped, r.Inactive = "the archive is frozen", true }
+	out := f.runDue()
+	byDomain := map[string]job.Result{}
+	for _, r := range out.Results {
+		byDomain[r.Archive.Domain] = r
+	}
+	if r := byDomain["example.test"]; r.OK || r.Error != "the state file system has 1073741824 bytes free, the archive needs 2147483648; nothing was done" {
+		t.Errorf("refused copy: %+v", r)
+	}
+	if r := byDomain["shop.example.test"]; !r.OK || r.Error != "" || r.Note != "the archive is frozen" {
+		t.Errorf("inactive archive: %+v", r)
+	}
+}
+
+// A lifecycle evaluation that fails is in the output and the run log, and
+// the process fails, but it is not recorded in state.json, where nothing
+// would ever record its success.
+func TestRunDueLifecycleFailureStaysOutOfState(t *testing.T) {
+	f := newDueFix(t)
+	if err := os.MkdirAll(f.p.Ledger(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var recorded []job.Result
+	f.env.Progress = func(r job.Result) { recorded = append(recorded, r) }
+	out := f.runDue()
+	var failed []job.Result
+	for _, r := range out.Results {
+		if r.Action == "lifecycle" {
+			failed = append(failed, r)
+		}
+	}
+	if len(failed) != 1 || failed[0].OK || !strings.Contains(failed[0].Error, "no archive changed state") {
+		t.Fatalf("results %+v", out.Results)
+	}
+	for _, r := range recorded {
+		if r.Action == "lifecycle" {
+			t.Errorf("recorded %+v", r)
+		}
+	}
+	if len(out.Notes) == 0 || !strings.HasPrefix(out.Notes[0], "the lifecycle could not be evaluated: no archive changed state") {
 		t.Errorf("notes %q", out.Notes)
 	}
 }

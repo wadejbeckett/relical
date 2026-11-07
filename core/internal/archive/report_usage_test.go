@@ -177,6 +177,40 @@ func TestArchiveReportOfTheSampleServer(t *testing.T) {
 	}
 }
 
+// An open alarm reaches the critical lines whatever else keeps its
+// archive out of the entries: an archive whose binding another archive
+// also carries, and one whose summary cannot be read (its index is read
+// for the alarms, read-only).
+func TestArchiveReportCriticalHasEveryOpenAlarm(t *testing.T) {
+	p, cfg, inv := sample(t)
+	for _, aid := range []string{aidTwin1, aidShop} {
+		if _, err := index.NewWriter(p.Index(aid)).Alarm(index.Alarm{Kind: index.AlarmIntegrity, Raised: time.Date(2026, 11, 6, 4, 0, 0, 0, time.UTC).Unix(),
+			Detail: json.RawMessage(`{"detail":"1 content failed read-back"}`)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeSummary(p, aid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(p.Summary(aidShop), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := ArchiveReportOf(p, cfg, job.State{}, &inv, sampleNow)
+	joined := strings.Join(rep.Critical, "\n")
+	for _, want := range []string{"twin.example.test: integrity alarm al", "shop.example.test: integrity alarm al", "example.test: integrity alarm al",
+		"twin.example.test: archives " + aidTwin1 + " and " + aidTwin2 + " carry the same binding"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no critical line %q in\n%s", want, joined)
+		}
+	}
+	if len(rep.Critical) != 4 {
+		t.Errorf("critical %q", rep.Critical)
+	}
+	if !strings.Contains(strings.Join(rep.Warnings, "\n"), "archive "+aidShop+" (shop.example.test): its summary could not be read") {
+		t.Errorf("warnings %q", rep.Warnings)
+	}
+}
+
 func keysOf(m map[string]any) []string {
 	var out []string
 	for k := range m {

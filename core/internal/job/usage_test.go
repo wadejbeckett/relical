@@ -62,7 +62,7 @@ func TestWriteUsageTakesTheStateLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(filepath.Join(dir, UsageName))
-	if err != nil || fi.Mode().Perm() != 0o644 {
+	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("usage.json: %v %v", fi, err)
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, UsageName))

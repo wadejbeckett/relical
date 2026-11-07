@@ -220,8 +220,13 @@ type CopyResult struct {
 	// process stopped: the key escrow is due at the end of the process
 	// (plan 5.8).
 	KeyCreated bool
-	// Skipped says why nothing was done (a precondition); it is no failure.
-	Skipped string
+	// Skipped says why nothing was done (a precondition). Busy is set
+	// when the archive's run.lock was held, Inactive when the domain or
+	// the archive is not active: under `archive --due` only those two are
+	// no failure.
+	Skipped  string
+	Busy     bool
+	Inactive bool
 	// Failures say why the run failed; Interrupted is set when it was
 	// stopped (SIGTERM).
 	Failures    []string
@@ -313,7 +318,7 @@ func Copy(ctx context.Context, env CopyEnv, d CopyDomain) CopyResult {
 		return res
 	}
 	if d.Domain.State != "active" {
-		res.Skipped = "the domain is " + d.Domain.State + " in the inventory"
+		res.Skipped, res.Inactive = "the domain is "+d.Domain.State+" in the inventory", true
 		return res
 	}
 	now := env.now()
@@ -354,7 +359,7 @@ func Copy(ctx context.Context, env CopyEnv, d CopyDomain) CopyResult {
 		lock, err = LockRun(env.Paths, owner.AID, env.LockWait)
 		if errors.Is(err, ErrBusy) {
 			res.AID = owner.AID
-			res.Skipped = "busy: another relical process holds the archive's run.lock"
+			res.Skipped, res.Busy = "busy: another relical process holds the archive's run.lock", true
 			return res
 		}
 		if err != nil {
@@ -455,7 +460,7 @@ func (c *copier) run(ctx context.Context) {
 		return
 	}
 	if m.State != StateActive {
-		c.res.Skipped = "the archive is " + stateName(m)
+		c.res.Skipped, c.res.Inactive = "the archive is "+stateName(m), true
 		return
 	}
 	free := c.env.FreeSpace
