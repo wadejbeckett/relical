@@ -534,14 +534,23 @@ px 'printf "%s\n" "<?php" "pm_Context::init(\"relical\");" "pm_Settings::set(\$a
 setting() { px "/opt/psa/admin/bin/php -dauto_prepend_file=sdk.php /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php $1 $2"; }
 setting scope plan-items
 px "plesk bin service_plan --remove-custom-plan-item 'Default Domain' -custom-plan-item-name urn:ext:relical:plan-item-sdk:relical-web >/dev/null && plesk bin subscription --sync-subscription example.test >/dev/null"
-px "$RR inventory.php" | grep -q '"features":\["mail"\]' || fail "a plan with relical-mail only must give mail only"
+# Since 0.3.0 relical-mail gives no mail backup: it switches email
+# archiving on for the main domain, so example.test is archive-only. The
+# inventory reads Plesk in bulk and adds no line to panel.log (P1).
+LI=$(px 'wc -l < /var/log/plesk/panel.log')
+px "$RR inventory.php" > "$WORK/inv-mail-item.json" || fail "plan-items inventory: $(cat "$WORK/inv-mail-item.json")"
+[ "$(px 'wc -l < /var/log/plesk/panel.log')" = "$LI" ] || fail "an inventory run wrote to panel.log: $(px "tail -n +$((LI + 1)) /var/log/plesk/panel.log")"
+grep -q '"name":"example.test","renamed_from":"[^"]*","sys_user":"[^"]*","uid":[0-9]*,"gid":[0-9]*,"home":"[^"]*","features":\[\]' "$WORK/inv-mail-item.json" || fail "a plan with relical-mail only must give no backup feature: $(cat "$WORK/inv-mail-item.json")"
+grep -q '"domains":\[{"id":"'"$DOM"'","guid":"[0-9a-f-]*","name":"example.test","state":"active","enabled_by":\["plan"\],"frozen_by":\[\]}\]' "$WORK/inv-mail-item.json" || fail "a plan with relical-mail must archive the main domain: $(cat "$WORK/inv-mail-item.json")"
+px '/usr/local/lib/relical/relical -config /etc/relical/config.json inventory' > "$WORK/core-mail-item.json" || fail "the core cannot read the archive-only inventory"
+grep -q '"name": "example.test"' "$WORK/core-mail-item.json" || fail "the core left out the archive-only example.test: $(cat "$WORK/core-mail-item.json")"
 [ "$(get cust "/modules/relical/index.php/restore/database?dom_id=$DOM" "$WORK/c-db.html")" = 302 ] || fail "database screen without relical-web"
 px "plesk bin service_plan --remove-custom-plan-item 'Default Domain' -custom-plan-item-name urn:ext:relical:plan-item-sdk:relical-mail >/dev/null && plesk bin subscription --sync-subscription example.test >/dev/null"
 get cust "/modules/relical/index.php/restore/index?dom_id=$DOM" "$WORK/c-nc.html" >/dev/null
 grep -q 'not included in the plan' "$WORK/c-nc.html" || fail "uncovered subscription page"
 setting scope all
 px 'rm /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
-ok "plan-items scope: relical-mail gives mail only, no item gives the not-included page"
+ok "plan-items scope: relical-mail archives the main domain and gives no backup feature, the inventory writes nothing to panel.log, no item gives the not-included page"
 
 # Admin run buttons.
 get admin "/modules/relical/index.php/index/backup?all=1" "$WORK/run.html" >/dev/null
@@ -677,10 +686,15 @@ grep -q '"name": "example.test"' "$WORK/core-nohost.json" && ! grep -q '"invalid
 px 'printf "%s\n" "<?php" "pm_Context::init(\"relical\");" "pm_Settings::set(\$argv[1], \$argv[2]);" > /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
 setting scope plan-items
 px "$RR inventory.php" > "$WORK/inv-nohost-plan.json" || fail "plan-items inventory without web hosting: $(cat "$WORK/inv-nohost-plan.json")"
-grep -q "$NOHOST" "$WORK/inv-nohost-plan.json" || fail "scope plan-items with relical-mail and relical-web: example.test is not listed for mail and its database: $(cat "$WORK/inv-nohost-plan.json")"
+# In scope plan-items relical-web gives the database, and relical-mail
+# archives the mail instead of backing it up.
+NOHOST_PLAN=${NOHOST/'"features":\["mail","db"\]'/'"features":\["db"\]'}
+[ "$NOHOST_PLAN" != "$NOHOST" ] || fail "the plan-items pattern was not derived"
+grep -q "$NOHOST_PLAN" "$WORK/inv-nohost-plan.json" || fail "scope plan-items with relical-mail and relical-web: example.test is not listed for its database: $(cat "$WORK/inv-nohost-plan.json")"
+grep -q '"enabled_by":\["plan"\]' "$WORK/inv-nohost-plan.json" || fail "scope plan-items without web hosting: example.test is not archived: $(cat "$WORK/inv-nohost-plan.json")"
 setting scope all
 px 'rm /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
-ok "inventory, scope all and plan-items (relical-mail and relical-web): example.test with mail and example_wp, no home, system user or files, and no note; the core accepts it"
+ok "inventory, scope all (mail and example_wp) and plan-items (relical-mail and relical-web: example_wp, and the mail archived): example.test without home, system user or files, and no note; the core accepts it"
 
 # The earlier files snapshot is the newest one the repository holds: the
 # backups since step 6 (step 7's "Run everything now" among them) applied

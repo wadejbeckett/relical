@@ -25,7 +25,7 @@ final class StatusSweepTest extends LifecycleSceneTestCase
             self::assertCount(1, HookRegistry::for($hook), $hook);
         }
         self::assertCount(1, HookRegistry::for('AfterCronJob'));
-        self::assertSame([1, 20], array_column(HookRegistry::for('DailyCronJob'), 'priority'));
+        self::assertSame([1, 20, 20], array_column(HookRegistry::for('DailyCronJob'), 'priority'));
     }
 
     public function testCancelledByHandEndsTheArchiveAndPlansTheFinal(): void

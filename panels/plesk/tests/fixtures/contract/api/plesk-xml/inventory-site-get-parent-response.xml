@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<packet version="1.6.9.1"><site><get><result><status>ok</status><filter-id>1</filter-id><id>2</id><data><gen_info><cr_date>2026-11-06</cr_date><name>sub.example.test</name><ascii-name>sub.example.test</ascii-name><status>0</status><real_size>0</real_size><dns_ip_address>172.20.0.2</dns_ip_address><htype>vrt_hst</htype><guid>669dbe3f-73d7-4fe6-8db0-2b8b9b40b030</guid><webspace-guid>c92832c0-a9f7-490d-927a-7e69c32a7406</webspace-guid><sb-site-uuid/><webspace-id>1</webspace-id><description/></gen_info></data></result></get></site></packet>

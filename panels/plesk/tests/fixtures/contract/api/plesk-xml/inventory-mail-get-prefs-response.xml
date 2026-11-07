@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<packet version="1.6.9.1"><mail><get_prefs><result><status>ok</status><site-id>1</site-id><prefs><nonexistent-user><reject/></nonexistent-user><webmail>roundcube</webmail><spam-protect-sign>true</spam-protect-sign><mailservice>true</mailservice><webmail-certificate>Default Certificate</webmail-certificate></prefs></result><result><status>error</status><errcode>1002</errcode><errtext>There is no DSMail service for domain with id = 2</errtext></result></get_prefs></mail></packet>

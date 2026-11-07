@@ -50,6 +50,23 @@ final class ClientTextTest extends TestCase
         );
     }
 
+    /**
+     * A final charge over several months: each run of months charged the
+     * same space says it a month, from the first month's start to the last
+     * month's end or the end day, so the amount follows from the text.
+     */
+    public function testAFinalOverSeveralMonthsSaysTheSpaceOfEachMonth(): void
+    {
+        self::assertSame(
+            'Email archiving storage for example.test: additional 200 GB a month used from 03/02/2027 to 28/03/2027',
+            $this->text->finalMonths('example.test', [[200, '2027-02-03', '2027-03-28', 2]]),
+        );
+        self::assertSame(
+            'Email archiving storage for example.test: additional 100 GB used from 03/12/2026 to 02/01/2027; additional 200 GB a month used from 03/01/2027 to 20/02/2027',
+            $this->text->finalMonths('example.test', [[100, '2026-12-03', '2027-01-02', 1], [200, '2027-01-03', '2027-02-20', 2]]),
+        );
+    }
+
     public function testGigabytesOfBlocks(): void
     {
         self::assertSame(200, ClientText::gb(2, Blocks::bytesForGb(100)));
@@ -63,6 +80,7 @@ final class ClientTextTest extends TestCase
             $this->text->advance('example.test', 200, '2026-12-03', '2027-01-02'),
             $this->text->additional('example.test', 100, '2026-11-03', '2026-12-02'),
             $this->text->final('example.test', 100, '2027-07-26'),
+            $this->text->finalMonths('example.test', [[200, '2027-02-03', '2027-03-28', 2], [100, '2027-04-03', '2027-04-20', 1]]),
             $this->text->recovery('example.test'),
         ];
         foreach ($all as $line) {

@@ -31,6 +31,11 @@ use Illuminate\Database\Connection;
  *   the slot covers it again. rebill_of keeps the first void charge
  *   covered. Charges voided as duplicates (rebill-withdrawn) or replaced
  *   by billable copies (paid-before-lines) are never billed again.
+ * - A final, catch-up or credit-paid charge raised as a billable item is
+ *   followed, once WHMCS invoices it, through the invoice item WHMCS made
+ *   of it (linkBillable), and is then judged like any line.
+ * - The day an addon ended is kept (mod_relical_ends) as its final charge
+ *   first settled it, so a later settle never charges past it.
  * - Times are 'Y-m-d H:i:s' in the installation's time zone.
  */
 final class ChargeLedger
@@ -42,13 +47,16 @@ final class ChargeLedger
     public const VOID_REINVOICED = 'invoiced-again-after-reversal';
     public const VOID_PAID_BEFORE_LINES = 'paid-before-lines';
     public const VOID_REBILL_WITHDRAWN = 'rebill-withdrawn';
+    /** A billable item WHMCS will not invoice (set to Don't Invoice). */
+    public const VOID_NOT_INVOICED = 'billable-not-invoiced';
 
     private const SLOTS = 'mod_relical_slots';
     private const CHARGES = 'mod_relical_charges';
     private const REBILLS = 'mod_relical_rebills';
+    private const ENDS = 'mod_relical_ends';
 
     /** Void charges whose blocks are never billed again. */
-    private const NOT_BILLED_AGAIN = [self::VOID_REBILL_WITHDRAWN, self::VOID_PAID_BEFORE_LINES];
+    public const NOT_BILLED_AGAIN = [self::VOID_REBILL_WITHDRAWN, self::VOID_PAID_BEFORE_LINES];
     private const TIME = 'Y-m-d H:i:s';
 
     /** @var \Closure(): \DateTimeImmutable */
@@ -263,7 +271,196 @@ final class ChargeLedger
         return $rows;
     }
 
+    /** The local day the addon ended, as kept by keepEnd(); null when none is kept. */
+    public function endDay(int $addonId): ?string
+    {
+        $value = $this->db->table(self::ENDS)->where('addon_id', $addonId)->value('end_day');
+
+        return $value === null ? null : substr(self::text($value), 0, 10);
+    }
+
+    /**
+     * The local day the addon was last seen live again after an end
+     * (liveAgain()); null when it never was.
+     */
+    public function liveSince(int $addonId): ?string
+    {
+        $value = $this->db->table(self::ENDS)->where('addon_id', $addonId)->value('live_since');
+
+        return $value === null ? null : substr(self::text($value), 0, 10);
+    }
+
+    /** @return list<int> the addons whose end is kept, in id order */
+    public function endedAddons(): array
+    {
+        return array_map(
+            static fn (mixed $id): int => self::whole($id),
+            $this->db->table(self::ENDS)->whereNotNull('end_day')->orderBy('addon_id')->pluck('addon_id')->all(),
+        );
+    }
+
+    /**
+     * Whether the end of an addon still needs its final charger: no end is
+     * kept, or no settle of it completed; the end is within the $months the
+     * daily reconciliation re-checks charges for (a charge WHMCS undid
+     * without a hook is found only by checking it); or a charge of the
+     * addon is still `adding`, or was voided after the last settle began.
+     */
+    public function finalDue(int $addonId, \DateTimeImmutable $now, int $months): bool
+    {
+        $end = $this->db->table(self::ENDS)->where('addon_id', $addonId)->first();
+        $e = $end === null ? [] : (array) $end;
+        if (($e['end_day'] ?? null) === null || ($e['settled_at'] ?? null) === null) {
+            return true;
+        }
+        $since = Day::of($now->setTimezone($this->zone)->modify(sprintf('-%d months', $months)), $this->zone);
+        if (strcmp(substr(self::text($e['end_day']), 0, 10), $since) >= 0) {
+            return true;
+        }
+        $settled = self::text($e['settled_at']);
+
+        return $this->db->table(self::CHARGES)
+            ->where('addon_id', $addonId)
+            ->where(static function ($q) use ($settled): void {
+                $q->where('state', Charge::STATE_ADDING)->orWhere('voided_at', '>=', $settled);
+            })
+            ->exists();
+    }
+
     // ---- writes, under the binding row lock ----
+
+    /**
+     * Keeps the local day the addon ended, replacing the one kept before;
+     * the end is to be settled again.
+     */
+    public function keepEnd(int $addonId, string $day): void
+    {
+        $this->inTransaction();
+        Day::check($day);
+        $values = ['end_day' => $day, 'recorded_at' => $this->time(($this->clock)()), 'settled_at' => null];
+        if ($this->db->table(self::ENDS)->where('addon_id', $addonId)->exists()) {
+            $this->db->table(self::ENDS)->where('addon_id', $addonId)->update($values);
+
+            return;
+        }
+        $this->db->table(self::ENDS)->insert(['addon_id' => $addonId] + $values);
+    }
+
+    /**
+     * The addon is live again on $day: the end kept for it no longer
+     * stands, so a later end is settled to its own day, and a termination
+     * date older than $day no longer counts. Nothing is written when no end
+     * is kept.
+     */
+    public function liveAgain(int $addonId, string $day): void
+    {
+        $this->inTransaction();
+        Day::check($day);
+        $this->db->table(self::ENDS)
+            ->where('addon_id', $addonId)
+            ->whereNotNull('end_day')
+            ->update(['end_day' => null, 'live_since' => $day, 'settled_at' => null, 'recorded_at' => $this->time(($this->clock)())]);
+    }
+
+    /**
+     * A settle of the kept end that began at $began completed: until a
+     * charge of the addon is voided or left `adding` after it, the end
+     * needs no settle once it is older than the re-check window.
+     */
+    public function endSettled(int $addonId, string $day, \DateTimeImmutable $began): void
+    {
+        $this->inTransaction();
+        $this->db->table(self::ENDS)
+            ->where('addon_id', $addonId)
+            ->where('end_day', Day::check($day))
+            ->update(['settled_at' => $this->time($began)]);
+    }
+
+    /**
+     * Points the confirmed rows raised as the billable item, and not yet
+     * followed to an invoice item, at the invoice item WHMCS made of it.
+     * The number of rows pointed.
+     */
+    public function linkBillable(int $addonId, int $billableId, int $itemId): int
+    {
+        $this->inTransaction();
+
+        return $this->db->table(self::CHARGES)
+            ->where('addon_id', $addonId)
+            ->where('billable_id', $billableId)
+            ->where('state', Charge::STATE_CONFIRMED)
+            ->whereNull('invoice_item_id')
+            ->update(['invoice_item_id' => $itemId]);
+    }
+
+    /**
+     * The invoice line a line group raised as a billable item was followed
+     * to is gone, and WHMCS will invoice the billable item again: its
+     * confirmed rows are followed afresh to the next line WHMCS makes of
+     * it. The number of rows unlinked.
+     */
+    public function unlinkBillable(string $lineGroup): int
+    {
+        $this->inTransaction();
+
+        return $this->db->table(self::CHARGES)
+            ->where('line_group', $lineGroup)
+            ->where('state', Charge::STATE_CONFIRMED)
+            ->whereNotNull('billable_id')
+            ->update(['invoice_item_id' => null]);
+    }
+
+    /**
+     * Points the void rows of a line group that were never followed to an
+     * invoice line (a billable item WHMCS would not invoice) at the line
+     * WHMCS has made of it after all, so they can be brought back to live.
+     * The number of rows pointed.
+     */
+    public function pointVoid(string $lineGroup, int $itemId): int
+    {
+        $this->inTransaction();
+
+        return $this->db->table(self::CHARGES)
+            ->where('line_group', $lineGroup)
+            ->where('state', Charge::STATE_VOID)
+            ->where('void_reason', self::VOID_NOT_INVOICED)
+            ->whereNotNull('billable_id')
+            ->whereNull('invoice_item_id')
+            ->update(['invoice_item_id' => $itemId]);
+    }
+
+    /**
+     * Keeps the day a slot's shortfall began (null: it has none), storing
+     * the slot with its terms when it has no row yet; a stored slot is
+     * changed with a compare-and-set on its version. Nothing is written
+     * when the slot already holds that day.
+     */
+    public function keepShortfall(int $addonId, Slot $slot, ?string $since): void
+    {
+        $this->inTransaction();
+        if ($since !== null) {
+            Day::check($since);
+        }
+        if (!$slot->isStored()) {
+            $this->storeSlot($addonId, $slot->withShortfallSince($since));
+
+            return;
+        }
+        if ($slot->shortfallSince() === $since) {
+            return;
+        }
+        $changed = $this->db->table(self::SLOTS)
+            ->where('addon_id', $addonId)
+            ->where('slot_start', $slot->start())
+            ->where('version', (int) $slot->version())
+            ->update([
+                'shortfall_since' => $since === null ? null : $since . ' 00:00:00',
+                'version' => (int) $slot->version() + 1,
+            ]);
+        if ($changed !== 1) {
+            throw new \RuntimeException('Slot ' . $slot->start() . ' of addon #' . $addonId . ' changed meanwhile; nothing was written');
+        }
+    }
 
     /**
      * Stores the planned charges as `adding` rows of one line group (with

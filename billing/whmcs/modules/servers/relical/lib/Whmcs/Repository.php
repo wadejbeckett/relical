@@ -57,6 +57,14 @@ interface Repository
 
     public function invoice(int $invoiceId): ?InvoiceRow;
 
+    /**
+     * The invoices of these ids that exist, read in one query, by id.
+     *
+     * @param list<int> $invoiceIds
+     * @return array<int, InvoiceRow>
+     */
+    public function invoices(array $invoiceIds): array;
+
     /** @return list<InvoiceItemRow> the invoice's lines in id order */
     public function invoiceItems(int $invoiceId): array;
 
@@ -77,6 +85,16 @@ interface Repository
 
     /** @return list<BillableItemRow> every billable item of the client, in id order */
     public function billableItemsForClient(int $clientId): array;
+
+    /**
+     * Every invoice line WHMCS made of the billable item (type "Item",
+     * relid the billable item's id), on any invoice, in id order: where a
+     * final, catch-up or credit-paid storage charge is followed once its
+     * billable item is invoiced (plan D3.3, "The end").
+     *
+     * @return list<InvoiceItemRow>
+     */
+    public function billableInvoiceItems(int $billableId): array;
 
     /**
      * Every line of the client's invoices with exactly this description, in

@@ -160,6 +160,8 @@ func mainLocked(s *Store, argv []string, out *bufio.Writer, stderr io.Writer) in
 		code := 0
 		if fault.Run {
 			code = r.report(r.dispatch())
+		} else if fault.Stdout != "" {
+			out.WriteString(fault.Stdout)
 		}
 		if fault.Stderr != "" {
 			fmt.Fprintln(stderr, fault.Stderr)
@@ -278,6 +280,9 @@ func (r *run) fault() *Fault {
 		}
 		f.Used++
 		r.s.Changed()
+		if err := r.s.Save(); err != nil {
+			fmt.Fprintf(r.errw, "fake doveadm: %v\n", err)
+		}
 		return f
 	}
 	return nil

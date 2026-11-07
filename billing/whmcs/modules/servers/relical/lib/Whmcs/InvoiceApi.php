@@ -105,8 +105,9 @@ final class InvoiceApi
     }
 
     /**
-     * A billable item for the client, invoiced on the next cron run, in the
-     * client's own currency (AddBillableItem takes no currency,
+     * A billable item for the client, one of quantity at the whole amount,
+     * invoiced on the next cron run, in the client's own currency
+     * (AddBillableItem takes no currency,
      * https://developers.whmcs.com/api-reference/addbillableitem/); its id.
      */
     public function addBillableItem(int $clientId, string $description, int $amountCents): int
@@ -118,6 +119,8 @@ final class InvoiceApi
             'clientid' => $clientId,
             'description' => $description,
             'amount' => Money::format($amountCents),
+            'unit' => 'quantity',
+            'quantity' => 1,
             'invoiceaction' => 'nextcron',
         ]);
 

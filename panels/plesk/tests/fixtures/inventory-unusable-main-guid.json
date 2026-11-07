@@ -1,0 +1,75 @@
+{
+    "version": 2,
+    "subscriptions": [
+        {
+            "id": "17",
+            "name": "example.test",
+            "renamed_from": "",
+            "sys_user": "u17",
+            "uid": 10017,
+            "gid": 1004,
+            "home": "/var/www/vhosts/example.test",
+            "features": [
+                "files",
+                "db"
+            ],
+            "mail_domains": [
+                "example.test",
+                "shop.example.test"
+            ],
+            "files": [
+                "/var/www/vhosts/example.test"
+            ],
+            "file_excludes": [
+                "logs/**",
+                "statistics/logs/**",
+                "tmp/**",
+                ".cagefs/**",
+                "restored-*"
+            ],
+            "databases": [],
+            "destination": "",
+            "retention": null,
+            "panel_status": "active",
+            "owner": {
+                "id": "5",
+                "login": "cust1",
+                "type": "customer"
+            },
+            "archive": null
+        }
+    ],
+    "server": {
+        "features": [
+            "panel-config"
+        ],
+        "config_command": [
+            "/usr/sbin/plesk",
+            "bin",
+            "pleskbackup",
+            "--server",
+            "-exclude-mail",
+            "-exclude-files",
+            "-exclude-databases",
+            "-exclude-logs",
+            "-include-server-settings",
+            "-output-file",
+            "{output}"
+        ],
+        "config_ext": "tar"
+    },
+    "skipped": [
+        {
+            "name": "",
+            "reason": "email archiving: the state of the domain example.test of example.test is unknown: Plesk reported no usable GUID for it",
+            "invalid": true
+        }
+    ],
+    "domains_off": [
+        {
+            "guid": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "name": "shop.example.test",
+            "off_by": []
+        }
+    ]
+}

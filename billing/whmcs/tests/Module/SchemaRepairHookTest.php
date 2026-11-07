@@ -65,8 +65,12 @@ final class SchemaRepairHookTest extends ModuleTestCase
             $table->integer('other');
         });
         HookRegistry::fire('DailyCronJob');
-        self::assertCount(1, ActivityLog::messages());
+        // The catch-up after it lists what it could not read in the
+        // tables not completed; no hook stops on an error.
         self::assertStringContainsString('the daily cron could not complete its tables', ActivityLog::messages()[0]);
+        foreach (ActivityLog::messages() as $message) {
+            self::assertStringNotContainsString('stopped on an error', $message);
+        }
         self::assertStringContainsString('mod_relical_cache', ActivityLog::messages()[0]);
         self::assertSame(['other'], $this->db->getSchemaBuilder()->getColumnListing('mod_relical_cache'));
     }

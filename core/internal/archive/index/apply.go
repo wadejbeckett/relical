@@ -407,10 +407,9 @@ func (a *applier) add(l *manifest.Add) error {
 	if !f.Alive {
 		return a.fail(conflict("folder %s is gone", f.FGUID))
 	}
-	if _, exists, err := t.instance(f.FGUID, f.UIDValidity, l.UID); err != nil {
+	old, exists, err := t.instance(f.FGUID, f.UIDValidity, l.UID)
+	if err != nil {
 		return err
-	} else if exists {
-		return a.fail(conflict("UID %d of folder %s is recorded already", l.UID, f.FGUID))
 	}
 	c, cok, err := a.lookup(mustSHA(l.SHA))
 	if err != nil {
@@ -425,6 +424,17 @@ func (a *applier) add(l *manifest.Add) error {
 	in := Instance{
 		FGUID: f.FGUID, UIDValidity: f.UIDValidity, UID: l.UID, GUID: l.GUID, Content: c.N,
 		Size: uint32(l.Size), Received: l.Recv, Flags: FlagBits(l.Flags), AddedRseq: a.snap.Rseq,
+	}
+	if exists {
+		// An add for a UID recorded gone with its mailbox or folder (or as
+		// gone from the mailbox), for the same message and content, brings
+		// the instance back: a listing left it out, and Dovecot never
+		// gives its UID to another message. It keeps the run that first
+		// added it. Anything else under a recorded UID is refused.
+		if old.Live() || old.GUID != l.GUID || old.Content != c.N || (old.GoneWhy != GoneMailbox && old.GoneWhy != GoneFolder) {
+			return a.fail(conflict("UID %d of folder %s is recorded already", l.UID, f.FGUID))
+		}
+		in.AddedRseq = old.AddedRseq
 	}
 	if err := t.putInst(&in); err != nil {
 		return err

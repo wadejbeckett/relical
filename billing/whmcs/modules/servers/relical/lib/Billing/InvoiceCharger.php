@@ -84,10 +84,10 @@ final class InvoiceCharger
 
     public const MODULE = 'relical';
 
-    private const ENDED = ['Terminated', 'Cancelled', 'Fraud', 'Completed'];
-
     /** @var \Closure(): \DateTimeImmutable */
     private readonly \Closure $clock;
+
+    private readonly PlannerSource $plans;
 
     /**
      * @param (\Closure(): \DateTimeImmutable)|null $clock Factory::now() when null
@@ -104,6 +104,7 @@ final class InvoiceCharger
         ?\Closure $clock = null,
     ) {
         $this->clock = $clock ?? static fn (): \DateTimeImmutable => Factory::now();
+        $this->plans = new PlannerSource($whmcs, $ledger, $readings, $terms, $zone, $this->clock);
     }
 
     /** The charger on WHMCS's own database, API, time zone and clock. */
@@ -131,9 +132,13 @@ final class InvoiceCharger
     }
 
     /**
+     * The parts every storage charge is made of, on WHMCS's own database,
+     * API, time zone and clock: the final charge and the catch-up are built
+     * from the same ones.
+     *
      * @return array{0: CapsuleRepository, 1: ChargeLedger, 2: ItemTracker, 3: InvoiceApi, 4: DifferenceTable, 5: \DateTimeZone, 6: \Closure(): \DateTimeImmutable, 7: Connection}
      */
-    private static function parts(): array
+    public static function parts(): array
     {
         $db = \WHMCS\Database\Capsule::connection();
         if (!$db instanceof Connection) {
@@ -150,8 +155,9 @@ final class InvoiceCharger
     }
 
     /**
-     * Adds the storage lines of every Relical addon line of the invoice.
-     * The number of lines and billable items added.
+     * Adds the storage lines of every Relical addon line of the invoice,
+     * and follows every billable item it carries that a storage charge was
+     * raised as. The number of lines and billable items added.
      */
     public function onInvoiceCreation(int $invoiceId): int
     {
@@ -162,14 +168,34 @@ final class InvoiceCharger
         // Only the line types, relids and clients are read before the scope
         // guard has passed a line (plan D8).
         $candidates = [];
+        $billables = [];
         foreach ($this->whmcs->invoiceLineRefs($invoiceId) as $ref) {
-            if ($ref->type === 'Addon' && $ref->relId > 0 && $settings->inScope($ref->clientId)) {
+            if ($ref->relId <= 0 || !$settings->inScope($ref->clientId)) {
+                continue;
+            }
+            if ($ref->type === 'Addon') {
                 $candidates[] = $ref->id;
+            } elseif ($ref->type === 'Item') {
+                $billables[] = $ref->relId;
             }
         }
-        if ($candidates === []) {
-            return 0;
+        $added = $candidates === [] ? 0 : $this->chargeLines($invoiceId, $candidates, $settings);
+        if ($billables !== []) {
+            // The invoice WHMCS made of billable items: a final, catch-up or
+            // credit-paid charge raised as one is followed to its line.
+            $this->tracker->checkBillables($billables);
         }
+
+        return $added;
+    }
+
+    /**
+     * Adds the storage lines for the addon lines of the invoice.
+     *
+     * @param list<int> $candidates the invoice's Addon lines of clients in scope
+     */
+    private function chargeLines(int $invoiceId, array $candidates, Settings $settings): int
+    {
         $invoice = $this->whmcs->invoice($invoiceId);
         if ($invoice === null || !$settings->inScope($invoice->clientId)) {
             return 0;
@@ -255,7 +281,7 @@ final class InvoiceCharger
             if ($binding === null) {
                 return [];
             }
-            $plan = $this->planner($addon, $item, $currency->code)->forInvoiceLine($from, $to, $now);
+            $plan = $this->plans->planner($addon, $currency->code, $item)->forInvoiceLine($from, $to, $now);
             if ($plan->unpricedSlots() !== []) {
                 $this->record(self::GROUP_SETTINGS, self::KIND_UNPRICED, sprintf(
                     '%s: no block price is set in %s for the month slots from %s; their storage is charged once one is.',
@@ -471,62 +497,6 @@ final class InvoiceCharger
         }
 
         return true;
-    }
-
-    /**
-     * The planner of the addon, from its readings, every terms row, its
-     * stored slots and its ledger rows.
-     */
-    private function planner(AddonRow $addon, InvoiceItemRow $line, string $currency): ChargePlanner
-    {
-        $terms = array_map(
-            static fn (TermsRow $t): Terms => new Terms($t->id, $t->effectiveFrom, $t->blockBytes, $t->floorBlocks, $t->prices()),
-            $this->terms->all(),
-        );
-
-        return new ChargePlanner(
-            $this->grid($addon, $line),
-            $this->readings->series($addon->id),
-            $terms,
-            $currency,
-            $this->ledger->slots($addon->id),
-            $this->ledger->charges($addon->id),
-        );
-    }
-
-    /**
-     * The addon's grid (its next due date's day of month) and span: from
-     * the start of its first invoiced period, the earliest due date of its
-     * own lines on invoices that are not cancelled (else its registration
-     * date), to the day before its next due date; the line being planned
-     * is added to the span by the planner.
-     */
-    private function grid(AddonRow $addon, InvoiceItemRow $line): SlotGrid
-    {
-        $first = $line->dueDate === null ? null : substr($line->dueDate, 0, 10);
-        foreach ($this->whmcs->addonInvoiceItems($addon->id) as $own) {
-            if ($own->dueDate === null) {
-                continue;
-            }
-            $invoice = $this->whmcs->invoice($own->invoiceId);
-            if ($invoice === null || $invoice->status === 'Cancelled') {
-                continue;
-            }
-            $day = substr($own->dueDate, 0, 10);
-            $first = $first === null ? $day : Day::earlier($first, $day);
-        }
-        $first ??= $addon->regDate === null ? null : substr($addon->regDate, 0, 10);
-        $next = $addon->nextDueDate === null ? null : substr($addon->nextDueDate, 0, 10);
-        $next ??= $first;
-        if ($first === null || $next === null) {
-            throw new \UnexpectedValueException('Addon #' . $addon->id . ' has neither a due date nor a registration date');
-        }
-        $end = null;
-        if (in_array($addon->status, self::ENDED, true)) {
-            $end = $addon->terminationDate === null ? Day::of(($this->clock)(), $this->zone) : substr($addon->terminationDate, 0, 10);
-        }
-
-        return SlotGrid::forAddon($next, $first, null, $end, $this->zone);
     }
 
     /**

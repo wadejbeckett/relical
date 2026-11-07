@@ -282,6 +282,10 @@ type Folder struct {
 	Dirty         bool
 	Exempt        string
 	ListedAt      int64
+	// DirtySeq is the folder bucket's sequence when a content of the
+	// folder was last marked bad or lost (dirtyHolders); a listing that
+	// began before it never clears Dirty (applyFolderStates).
+	DirtySeq uint64
 }
 
 // Name is the folder's current name.
@@ -304,6 +308,7 @@ func (f *Folder) encode() []byte {
 	e.bool(f.Dirty)
 	e.str(f.Exempt)
 	e.i64(f.ListedAt)
+	e.u64(f.DirtySeq)
 	return e.b
 }
 
@@ -321,6 +326,7 @@ func decodeFolder(k, v []byte) (Folder, error) {
 	f.Dirty = d.bool()
 	f.Exempt = d.str()
 	f.ListedAt = d.i64()
+	f.DirtySeq = d.u64()
 	return f, d.done("folder")
 }
 
@@ -617,6 +623,17 @@ type Journal struct {
 	FGUID       GUID
 	UIDValidity uint32
 	Pairs       []Pair
+	// Cleanup is set for a clean-up job's removal: a pair a later listing
+	// finds gone is then gone with why `cleanup`, else `removed`.
+	Cleanup bool
+}
+
+// Why is how a pair of the journal that a listing finds gone is recorded.
+func (j *Journal) Why() GoneWhy {
+	if j.Cleanup {
+		return GoneCleanup
+	}
+	return GoneRemoved
 }
 
 func (j *Journal) encode() []byte {
@@ -629,6 +646,11 @@ func (j *Journal) encode() []byte {
 	for _, p := range j.Pairs {
 		e.u32(p.UID)
 		e.str(p.GUID)
+	}
+	if j.Cleanup {
+		e.u8(1)
+	} else {
+		e.u8(0)
 	}
 	return e.b
 }
@@ -646,6 +668,15 @@ func decodeJournal(v []byte) (Journal, error) {
 	}
 	for i := uint32(0); i < n && d.err == nil; i++ {
 		j.Pairs = append(j.Pairs, Pair{UID: d.u32(), GUID: d.str()})
+	}
+	switch d.u8() {
+	case 0:
+	case 1:
+		j.Cleanup = true
+	default:
+		if d.err == nil {
+			d.err = errCorrupt
+		}
 	}
 	return j, d.done("journal")
 }
