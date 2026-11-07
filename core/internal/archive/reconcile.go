@@ -14,6 +14,14 @@ package archive
 // restic's exit and the batch's commit), and otherwise raise an alarm
 // that freezes removal. A host name only chooses between the two alarm
 // texts: a snapshot the index knows is accepted whatever host wrote it.
+//
+// A snapshot that a run of this index may have left and that cannot be
+// read this run (its manifest's dump failed, or it is a snapshot file
+// the index does not know that a failed listing could not load) stops
+// the copy before anything is staged: copying on would archive its
+// messages again in a new snapshot, after which the orphan no longer fits
+// the index and could only raise index-behind. The next run reads it
+// again.
 
 import (
 	"context"
@@ -58,7 +66,7 @@ type reconciler struct {
 // else is a result: warnings, failures (a rollback fails the run, while
 // copying goes on) and the alarms raised.
 func (RepositoryReconciler) Reconcile(ctx context.Context, r *Run) (Reconciled, error) {
-	out := Reconciled{Warnings: []string{}, Failures: []string{}, Alarms: []string{}}
+	out := Reconciled{Warnings: []string{}, Failures: []string{}, Stops: []string{}, Alarms: []string{}}
 	if r.Created {
 		// The repository was initialised by this run: it holds nothing.
 		out.CleanListing = true
@@ -84,6 +92,9 @@ func (RepositoryReconciler) Reconcile(ctx context.Context, r *Run) (Reconciled, 
 		return out, err
 	}
 	if err := rc.listingState(files, listing); err != nil {
+		return out, err
+	}
+	if err := rc.unloadedUnknown(files); err != nil {
 		return out, err
 	}
 	importsDone, err := rc.unknown(ctx, listing.Snapshots)
@@ -180,6 +191,45 @@ func (rc *reconciler) listingState(files []string, listing restic.SnapshotListin
 		return err
 	}
 	rc.out.Alarms = append(rc.out.Alarms, id)
+	return nil
+}
+
+// unloadedUnknown stops the copy when a failed listing could not load a
+// snapshot file the index does not know (and no acknowledged
+// foreign-snapshot alarm named): it may be a snapshot a stopped run of
+// this index left, which must be imported before its messages are staged
+// again.
+func (rc *reconciler) unloadedUnknown(files []string) error {
+	if rc.clean {
+		return nil
+	}
+	var unknown []string
+	if err := rc.r.Index.View(func(t *index.ReadTx) error {
+		for _, f := range files {
+			if _, ok := rc.snaps[f]; ok {
+				continue
+			}
+			id, err := index.ParseSnapID(f)
+			if err == nil {
+				if _, ok := rc.known[id]; ok {
+					continue
+				}
+				if _, ok := t.AckedSnapshot(id); ok {
+					continue
+				}
+			}
+			unknown = append(unknown, f)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	sort.Strings(unknown)
+	rc.out.Stops = append(rc.out.Stops, fmt.Sprintf("%s unknown to the index could not be loaded (%s); a stopped run of this archive may have written it, so nothing is copied until it can be read",
+		plural(len(unknown), "snapshot file", "snapshot files"), strings.Join(unknown, ", ")))
 	return nil
 }
 
@@ -300,7 +350,7 @@ func (rc *reconciler) unknown(ctx context.Context, listed []restic.Snapshot) (bo
 		return orphans[i].batch < orphans[j].batch
 	})
 	complete := true
-	for _, c := range orphans {
+	for i, c := range orphans {
 		res, why, err := rc.importSnapshot(ctx, c)
 		if err != nil {
 			return false, err
@@ -309,8 +359,14 @@ func (rc *reconciler) unknown(ctx context.Context, listed []restic.Snapshot) (bo
 		case imported:
 			rc.warn("snapshot %s, batch %d of run %s, was written before that run stopped and is now recorded from its manifest", c.s.ID, c.batch, c.rid)
 		case unread:
+			// The orphans after it may continue it (their prev): they are
+			// left for the run that reads it, with no alarm.
 			complete = false
-			rc.warn("snapshot %s of run %s could not be read this run (%s); removal is skipped until it is", c.s.ID, c.rid, why)
+			rc.out.Stops = append(rc.out.Stops, fmt.Sprintf("snapshot %s of run %s could not be read (%s); it holds messages this archive has not recorded yet, so nothing is copied until it is read and recorded",
+				c.s.ID, c.rid, why))
+			if left := len(orphans) - i - 1; left > 0 {
+				rc.warn("%s of this archive's stopped runs %s left for the run that reads snapshot %s", plural(left, "snapshot", "snapshots"), verbOf(left), c.s.ID)
+			}
 		case notOurs:
 			rc.warn("snapshot %s carries run %s of this archive, but %s", c.s.ID, c.rid, why)
 			if rc.ourHost(c.s.Hostname) {
@@ -318,6 +374,9 @@ func (rc *reconciler) unknown(ctx context.Context, listed []restic.Snapshot) (bo
 			} else {
 				foreign = append(foreign, c.s)
 			}
+		}
+		if res == unread {
+			break
 		}
 	}
 	if err := rc.alarmUnknown(index.AlarmForeignSnapshot, foreign, alarmed,
@@ -355,11 +414,7 @@ func (rc *reconciler) alarmUnknown(kind string, snaps []restic.Snapshot, alarmed
 		hl = append(hl, h)
 	}
 	sort.Strings(hl)
-	verb := "are"
-	if len(ids) == 1 {
-		verb = "is"
-	}
-	id, err := raiseAlarm(rc.r.Index, kind, rc.r.Now(), fmt.Sprintf(text, plural(len(ids), "snapshot", "snapshots"), verb),
+	id, err := raiseAlarm(rc.r.Index, kind, rc.r.Now(), fmt.Sprintf(text, plural(len(ids), "snapshot", "snapshots"), verbOf(len(ids))),
 		map[string]any{"snapshots": names, "hosts": hl}, ids)
 	if err != nil {
 		return err
@@ -367,6 +422,14 @@ func (rc *reconciler) alarmUnknown(kind string, snaps []restic.Snapshot, alarmed
 	rc.out.Alarms = append(rc.out.Alarms, id)
 	rc.warn("%s: %s; removal stops until alarm %s is acknowledged, copying goes on", kind, strings.Join(names, ", "), id)
 	return nil
+}
+
+// verbOf is "is" for one, "are" otherwise.
+func verbOf(n int) string {
+	if n == 1 {
+		return "is"
+	}
+	return "are"
 }
 
 type importResult int
@@ -679,8 +742,10 @@ func (rc *reconciler) recoverOne(ctx context.Context, id index.SnapID) error {
 		if err != nil {
 			return err
 		}
+		// A member absent without a restic error is damage, as at
+		// confirmation (5.2 step 3): it stays lost and is named.
 		var good []index.SHA
-		var mismatch []string
+		var mismatch, missing []string
 		for sha := range lostOnes {
 			m, present := res.members[sha]
 			switch {
@@ -688,6 +753,8 @@ func (rc *reconciler) recoverOne(ctx context.Context, id index.SnapID) error {
 				good = append(good, sha)
 			case present:
 				mismatch = append(mismatch, sha.String())
+			default:
+				missing = append(missing, sha.String())
 			}
 		}
 		skipped, err := rc.r.Index.Unlose(id, good, at.Unix())
@@ -696,11 +763,11 @@ func (rc *reconciler) recoverOne(ctx context.Context, id index.SnapID) error {
 		}
 		confirmed = len(good) - len(skipped)
 		rc.out.Confirmed += confirmed
-		if len(mismatch) > 0 {
-			sort.Strings(mismatch)
+		if n := len(mismatch) + len(missing); n > 0 {
+			sortStrings(mismatch, missing)
 			aid, err := raiseAlarm(rc.r.Index, index.AlarmIntegrity, at,
-				fmt.Sprintf("%s failed read-back (snapshot %s, in the repository again)", plural(len(mismatch), "content", "contents"), id),
-				map[string]any{"snapshot": id.String(), "mismatch": mismatch, "missing": []string{}}, nil)
+				fmt.Sprintf("%s failed read-back (snapshot %s, in the repository again)", plural(n, "content", "contents"), id),
+				map[string]any{"snapshot": id.String(), "mismatch": nonNil(mismatch), "missing": nonNil(missing)}, nil)
 			if err != nil {
 				return err
 			}

@@ -84,19 +84,21 @@ func (f *copyFix) uidOf(login, folder, guid string) uint32 {
 	return uid
 }
 
-// removeArchived records message guid of the folder as removed by Relical
-// (as the removal pipeline does, 5.3 R6d and R6g) and deletes it from the
-// mailbox.
-func (f *copyFix) removeArchived(login, folder, guid string) {
+// removeArchived records messages guids of the folder as removed by
+// Relical (as the removal pipeline does, 5.3 R6d and R6g) and deletes
+// them from the mailbox.
+func (f *copyFix) removeArchived(login, folder string, guids ...string) {
 	f.t.Helper()
 	fo := f.folder(login, folder)
-	uid := f.uidOf(login, folder, guid)
+	var pairs []index.Pair
+	for _, guid := range guids {
+		pairs = append(pairs, index.Pair{UID: f.uidOf(login, folder, guid), GUID: guid})
+	}
 	w := index.NewWriter(f.p.Index(f.aid()))
 	rseq, err := w.StartRun("r20261106T120000Z-0a0b0c", f.clock.Unix())
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	pairs := []index.Pair{{UID: uid, GUID: guid}}
 	if err := w.JournalRemoval(index.Journal{Job: "j1", Mailbox: "alice", FGUID: fo.FGUID, UIDValidity: fo.UIDValidity, Pairs: pairs}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -106,7 +108,9 @@ func (f *copyFix) removeArchived(login, folder, guid string) {
 	if err := w.EndRun(rseq, f.clock.Unix(), index.RunOK, false); err != nil {
 		f.t.Fatal(err)
 	}
-	f.dc.Delete(login, folder, guid)
+	for _, guid := range guids {
+		f.dc.Delete(login, folder, guid)
+	}
 }
 
 // killed is the panic a hook raises to stop a run where a kill would.
@@ -424,8 +428,9 @@ func TestReconcileUnknownSnapshots(t *testing.T) {
 }
 
 // An acknowledged foreign-snapshot alarm is not raised again for the
-// snapshots it named, which are never imported; a new foreign snapshot
-// raises a new alarm naming only it.
+// snapshots it named, which are never imported (nor stop the copy when a
+// failed listing cannot load them); a new foreign snapshot raises a new
+// alarm naming only it.
 func TestReconcileAcknowledgedForeignSnapshotsStayQuiet(t *testing.T) {
 	f := newCheckedFix(t)
 	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
@@ -441,6 +446,14 @@ func TestReconcileAcknowledgedForeignSnapshotsStayQuiet(t *testing.T) {
 	if r := f.ok(); len(r.Alarms) != 0 || f.unacknowledged() {
 		t.Fatalf("after the acknowledgement %+v", r)
 	}
+	// Unloadable in a failed listing, it does not stop the copy: it is
+	// known not to be this archive's.
+	f.rs.MakeUnreadable(f.repo(), s1)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "during a failed listing\n"})
+	if r := f.ok(); r.NewContents != 1 || len(r.Alarms) != 0 {
+		t.Fatalf("a failed listing with the acknowledged snapshot unloaded %+v", r)
+	}
+	f.rs.MakeReadable(f.repo(), s1)
 	s2 := f.writeSnapshot("cloned.example.test", "aid:"+f.aid(), "rid:r20261102T000000Z-aaaaaa.1", "kind:content")
 	r = f.ok()
 	if len(r.Alarms) != 1 {
@@ -542,5 +555,271 @@ func TestReconcileListingCommandFailureStopsTheRun(t *testing.T) {
 	r := f.copy()
 	if r.OK() || f.rs.CallsTo(f.repo(), "backup") != backups || !strings.Contains(strings.Join(r.Failures, "\n"), "restic list snapshots") {
 		t.Errorf("result %+v", r)
+	}
+}
+
+// dumpsOf counts the restic dump calls that read snapshot id.
+func (f *copyFix) dumpsOf(id string) int {
+	f.t.Helper()
+	n := 0
+	for _, c := range f.rs.Calls() {
+		if c.Repo != f.repo() || testutil.ResticCommand(c.Argv) != "dump" {
+			continue
+		}
+		for _, a := range c.Argv {
+			if strings.HasPrefix(a, id) {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// An own run's snapshot that a kill left and that cannot be read this
+// run (the dump of its manifest fails, or its file is the one a failed
+// listing could not load) stops the archive's run before anything is
+// staged: copying on would archive its messages a second time, and the
+// orphan could then never be imported. The next run imports it with no
+// alarm, and nothing stays frozen.
+func TestReconcileUnreadOwnOrphanStopsTheCopy(t *testing.T) {
+	for _, how := range []string{"dump", "listing"} {
+		t.Run(how, func(t *testing.T) {
+			f := newCheckedFix(t)
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "earlier\n"})
+			f.ok()
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+			f.env.hooks.afterBackup = func() { panic(killed{}) }
+			f.copyKilled()
+			f.env.hooks.afterBackup = nil
+			snaps := f.snapshots()
+			orphan := snaps[len(snaps)-1].ID
+			if how == "dump" {
+				f.rs.Fault(resticFault("dump", 1))
+			} else {
+				f.rs.MakeUnreadable(f.repo(), orphan)
+			}
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+			backups := f.rs.CallsTo(f.repo(), "backup")
+			r := f.copy()
+			if r.OK() || len(r.Alarms) != 0 || r.NewContents != 0 || f.rs.CallsTo(f.repo(), "backup") != backups ||
+				!strings.Contains(strings.Join(r.Failures, "\n"), orphan) {
+				t.Fatalf("the run that could not read the orphan: %+v", r)
+			}
+			if how == "listing" {
+				f.rs.MakeReadable(f.repo(), orphan)
+			}
+			r = f.ok()
+			if len(r.Alarms) != 0 || r.NewContents != 1 || !strings.Contains(strings.Join(r.Warnings, "\n"), "now recorded from its manifest") {
+				t.Fatalf("the run after: %+v", r)
+			}
+			if r := f.ok(); len(r.Alarms) != 0 || len(f.alarms()) != 0 || f.unacknowledged() {
+				t.Fatalf("the run after that: %+v, alarms %+v", r, f.alarms())
+			}
+			if c := f.content("one\n"); c.State != index.ContentConfirmed || c.Snap != f.snapshotRow(orphan).N {
+				t.Errorf("the orphan's content %+v", c)
+			}
+			if c := f.content("two\n"); c.State != index.ContentConfirmed {
+				t.Errorf("the new content %+v", c)
+			}
+		})
+	}
+}
+
+// A lost snapshot that is in the repository again returns to confirmed
+// only the contents whose bytes read back: a member changed at the
+// destination and a member gone from it stay lost, and one integrity
+// alarm names both; nothing else changes state.
+func TestReconcileRecoveryConfirmsOnlyWhatReadsBack(t *testing.T) {
+	f := newCheckedFix(t)
+	intact := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "intact\n"})
+	damaged := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "damaged\n"})
+	absent := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "absent\n"})
+	f.ok()
+	f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "second batch\n"})
+	f.ok()
+	f.removeArchived(alice, "INBOX", intact, damaged, absent)
+	first := f.snapshots()[0].ID
+	saved, err := os.ReadFile(filepath.Join(f.repo(), "snapshots", first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rs.DropSnapshot(f.repo(), first)
+	if r := f.copy(); r.OK() || len(r.Alarms) != 1 {
+		t.Fatalf("the rollback run %+v", r)
+	}
+	if err := os.WriteFile(filepath.Join(f.repo(), "snapshots", first), saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.rs.ReplaceFile(f.repo(), first, f.staged("damaged\n"), []byte("damaged at the destination\n"))
+	f.rs.RemoveFile(f.repo(), first, f.staged("absent\n"))
+	r := f.ok()
+	if r.Confirmed != 1 || len(r.Alarms) != 1 {
+		t.Fatalf("the recovery %+v", r)
+	}
+	n := f.snapshotRow(first).N
+	if c := f.content("intact\n"); c.State != index.ContentConfirmed || c.Snap != n {
+		t.Errorf("intact %+v", c)
+	}
+	for _, body := range []string{"damaged\n", "absent\n"} {
+		if c := f.content(body); c.State != index.ContentLost {
+			t.Errorf("%q %+v", body, c)
+		}
+	}
+	if c := f.content("second batch\n"); c.State != index.ContentConfirmed || c.Snap == n {
+		t.Errorf("the second batch %+v", c)
+	}
+	var al *index.Alarm
+	for _, a := range f.alarms() {
+		if a.ID == r.Alarms[0] {
+			a := a
+			al = &a
+		}
+	}
+	if al == nil || al.Kind != index.AlarmIntegrity {
+		t.Fatalf("alarms %+v", f.alarms())
+	}
+	d := detailOf(t, *al)
+	if !reflect.DeepEqual(strs(d["mismatch"]), []string{shaOf("damaged\n")}) || !reflect.DeepEqual(strs(d["missing"]), []string{shaOf("absent\n")}) ||
+		d["snapshot"] != first {
+		t.Errorf("detail %v", d)
+	}
+}
+
+// A snapshot lost while it was still pending is confirmed by its
+// read-back when it is in the repository again.
+func TestReconcileRecoversALostPendingSnapshot(t *testing.T) {
+	f := newCheckedFix(t)
+	guid := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.rs.Fault(resticFault("dump", 1))
+	f.ok()
+	first := f.snapshots()[0].ID
+	if f.pendingCount() != 1 || f.content("one\n").State != index.ContentPending {
+		t.Fatalf("not pending: %+v", f.content("one\n"))
+	}
+	f.dc.Delete(alice, "INBOX", guid)
+	saved, err := os.ReadFile(filepath.Join(f.repo(), "snapshots", first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rs.DropSnapshot(f.repo(), first)
+	if r := f.copy(); r.OK() || f.snapshotRow(first).State != index.SnapLost || f.content("one\n").State != index.ContentLost {
+		t.Fatalf("the rollback run %+v, content %+v", r, f.content("one\n"))
+	}
+	if err := os.WriteFile(filepath.Join(f.repo(), "snapshots", first), saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := f.ok()
+	if r.Confirmed != 1 || len(r.Alarms) != 0 || !strings.Contains(strings.Join(r.Warnings, "\n"), "in the repository again: 1 content read back") {
+		t.Fatalf("the recovery %+v", r)
+	}
+	s := f.snapshotRow(first)
+	if c := f.content("one\n"); s.State != index.SnapOK || s.ConfirmedAt == 0 || c.State != index.ContentConfirmed || c.Snap != s.N || f.pendingCount() != 0 {
+		t.Errorf("snapshot %+v, content %+v, pending %d", s, c, f.pendingCount())
+	}
+}
+
+// A lost snapshot whose messages are all in a folder that has not
+// changed since has them archived again by the rollback run itself.
+func TestReconcileRollbackRestagesAnUnchangedFolder(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "work\n"})
+	f.ok()
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "inbox\n"})
+	f.ok()
+	first := f.snapshots()[0].ID
+	n := f.snapshotRow(first).N
+	f.rs.DropSnapshot(f.repo(), first)
+	r := f.copy()
+	if r.OK() || r.NewContents != 1 {
+		t.Fatalf("the rollback run %+v", r)
+	}
+	if c := f.content("work\n"); c.State != index.ContentConfirmed || c.Snap == n {
+		t.Errorf("the lost snapshot's content %+v", c)
+	}
+	if c := f.content("inbox\n"); c.State != index.ContentConfirmed {
+		t.Errorf("the other content %+v", c)
+	}
+}
+
+// A pending snapshot whose file a failed listing could not load is not
+// read back: no dump of it, and its failed read-backs are not counted.
+func TestReconcileFailedListingLeavesAnUnloadedPendingSnapshotAlone(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.rs.Fault(resticFault("dump", 1))
+	f.ok()
+	first := f.snapshots()[0].ID
+	if s := f.snapshotRow(first); s.DumpFailures != 1 || f.pendingCount() != 1 {
+		t.Fatalf("snapshot %+v", s)
+	}
+	f.rs.MakeUnreadable(f.repo(), first)
+	dumps := f.dumpsOf(first)
+	for i := 1; i <= 2; i++ {
+		f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: fmt.Sprintf("more %d\n", i)})
+		r := f.ok()
+		if r.NewContents != 1 || f.dumpsOf(first) != dumps || f.snapshotRow(first).DumpFailures != 1 ||
+			f.content("one\n").State != index.ContentPending {
+			t.Fatalf("run %d: %+v, dumps %d, snapshot %+v", i, r, f.dumpsOf(first)-dumps, f.snapshotRow(first))
+		}
+	}
+	f.rs.MakeReadable(f.repo(), first)
+	if r := f.ok(); f.content("one\n").State != index.ContentConfirmed || f.pendingCount() != 0 {
+		t.Errorf("the clean listing %+v", r)
+	}
+}
+
+// Orphans of stopped runs are imported in prev order: when one cannot be
+// read, the ones after it (which may continue it) wait for the run that
+// reads it, and none of them raises an alarm.
+func TestReconcileOrphansAfterAnUnreadOneWait(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "earlier\n"})
+	f.ok()
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.env.hooks.afterBackup = func() { panic(killed{}) }
+	f.copyKilled()
+	f.env.hooks.afterBackup = nil
+	before, err := os.ReadFile(f.p.Index(f.aid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ok() // imports the first orphan
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+	f.env.hooks.afterBackup = func() { panic(killed{}) }
+	f.copyKilled()
+	f.env.hooks.afterBackup = nil
+	snaps := f.snapshots()
+	first, second := snaps[len(snaps)-2].ID, snaps[len(snaps)-1].ID
+	// An index that knows the three runs but neither orphan (as one
+	// copied back from before the import would): the second orphan's prev
+	// is the first.
+	runs := f.runs()
+	if err := os.WriteFile(f.p.Index(f.aid()), before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := index.NewWriter(f.p.Index(f.aid()))
+	for _, run := range runs[len(runs)-2:] {
+		if rseq, err := w.StartRun(run.RID, run.Start); err != nil || rseq != run.Rseq {
+			t.Fatalf("rseq %d: %v", rseq, err)
+		}
+	}
+	if h, _ := f.manifestOf(snaps[len(snaps)-1]); h.Prev != first {
+		t.Fatalf("the second orphan's prev is %s, not %s", h.Prev, first)
+	}
+	f.rs.Fault(resticFault("dump", 1))
+	r := f.copy()
+	if r.OK() || len(r.Alarms) != 0 || len(f.alarms()) != 0 || !strings.Contains(strings.Join(r.Failures, "\n"), first) {
+		t.Fatalf("the run that could not read the first orphan: %+v, alarms %+v", r, f.alarms())
+	}
+	r = f.ok()
+	if len(r.Alarms) != 0 || len(f.alarms()) != 0 || f.unacknowledged() {
+		t.Fatalf("the run that read them: %+v, alarms %+v", r, f.alarms())
+	}
+	if c := f.content("one\n"); c.State != index.ContentConfirmed || c.Snap != f.snapshotRow(first).N {
+		t.Errorf("one %+v", c)
+	}
+	if c := f.content("two\n"); c.State != index.ContentConfirmed || c.Snap != f.snapshotRow(second).N {
+		t.Errorf("two %+v", c)
 	}
 }

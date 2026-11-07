@@ -90,10 +90,13 @@ func (r *Run) closeReadBack() error {
 // repository's snapshot list was read completely (5.6 step 2): removal
 // runs after a clean listing only. Confirmed counts the contents that
 // reconcile read back and confirmed (step 4, pending batches of earlier
-// runs).
+// runs). Stops end the run before anything is staged: a snapshot a
+// stopped run of this index left could not be read, and copying on would
+// archive its messages a second time.
 type Reconciled struct {
 	Warnings     []string
 	Failures     []string
+	Stops        []string
 	Alarms       []string
 	CleanListing bool
 	Confirmed    int
@@ -499,6 +502,10 @@ func (c *copier) run(ctx context.Context) {
 	c.res.Failures = append(c.res.Failures, rec.Failures...)
 	c.res.Alarms = append(c.res.Alarms, rec.Alarms...)
 	c.res.Confirmed += rec.Confirmed
+	if len(rec.Stops) > 0 {
+		c.endEarly(ctx, fmt.Errorf("reconcile: %s", strings.Join(rec.Stops, "; ")))
+		return
+	}
 	if c.meta, err = readMeta(c.w); err != nil {
 		c.res.fail(err)
 		return
