@@ -167,7 +167,7 @@ func (s *scenario) steps() []step {
 			return err
 		}},
 		{"unlose b3", func(w *Writer) error {
-			_, err := w.Unlose(snapID("b3"), []SHA{shaOf("c3"), shaOf("c4")}, at(12))
+			_, _, err := w.Unlose(snapID("b3"), []SHA{shaOf("c3"), shaOf("c4")}, at(12), nil)
 			return err
 		}},
 		{"confirm b3", func(w *Writer) error {

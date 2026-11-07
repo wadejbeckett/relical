@@ -6,8 +6,8 @@ package archive
 // each changed folder's listing with the index, hash and stage what is new
 // (stage.go, listing.go), and write the batches: manifest, restic backup,
 // one index transaction per batch. Nothing is recorded as archived before
-// restic returned a snapshot for it. Confirmation (5.2) and reconcile
-// (5.6) are task C13's and come in through Confirmer and Reconciler.
+// restic returned a snapshot for it. Confirmation (5.2, confirm.go) and
+// reconcile (5.6, reconcile.go) come in through Confirmer and Reconciler.
 
 import (
 	"context"
@@ -53,20 +53,60 @@ type Run struct {
 	Now   func() time.Time
 	// Created is set when this run created the archive.
 	Created bool
+
+	// readBack is the run's read-back of the repository through a fresh
+	// cache (contract A10), opened by the first read that needs it and
+	// closed when the run ends.
+	readBack *restic.ReadBack
+	hooks    *copyHooks
+}
+
+// ReadBack returns the run's read-back of the archive repository, opening
+// it on first use: one per run, so the run downloads the repository's
+// index once for every confirmation and recovery it makes.
+func (r *Run) ReadBack() (*restic.ReadBack, error) {
+	if r.readBack == nil {
+		rb, err := r.Repo.ReadBack()
+		if err != nil {
+			return nil, err
+		}
+		r.readBack = rb
+	}
+	return r.readBack, nil
+}
+
+// closeReadBack closes the run's read-back, removing its cache.
+func (r *Run) closeReadBack() error {
+	if r.readBack == nil {
+		return nil
+	}
+	err := r.readBack.Close()
+	r.readBack = nil
+	return err
 }
 
 // Reconciled is what reconcile found. Failures fail the run while copying
 // goes on (a rollback, plan 5.6 step 5); Warnings and Alarms (the ids it
-// raised) go into the result.
+// raised) go into the result. CleanListing is set only when the
+// repository's snapshot list was read completely (5.6 step 2): removal
+// runs after a clean listing only. Confirmed counts the contents that
+// reconcile read back and confirmed (step 4, pending batches of earlier
+// runs). Stops end the run before anything is staged: a snapshot a
+// stopped run of this index left could not be read, and copying on would
+// archive its messages a second time.
 type Reconciled struct {
-	Warnings []string
-	Failures []string
-	Alarms   []string
+	Warnings     []string
+	Failures     []string
+	Stops        []string
+	Alarms       []string
+	CleanListing bool
+	Confirmed    int
 }
 
-// Reconciler is plan 5.6 steps 2-7 (task C13): it runs before anything is
-// written, after the repository's identity was checked (step 1). An error
-// stops the archive's run.
+// Reconciler is plan 5.6 steps 2-6 (RepositoryReconciler; step 7, the
+// stage's clean-up, is the copy's own, right after it): it runs before
+// anything is written, after the repository's identity was checked (step
+// 1). An error stops the archive's run.
 type Reconciler interface {
 	Reconcile(ctx context.Context, r *Run) (Reconciled, error)
 }
@@ -96,10 +136,10 @@ type Confirmed struct {
 	Warnings []string
 }
 
-// Confirmer is plan 5.2 (task C13), called after each batch's commit and
-// before its stage entries are unlinked. A read-back that fails is its
-// own business (pend stays, the next run confirms); an error stops the
-// run.
+// Confirmer is plan 5.2 (ReadBackConfirmer), called after each batch's
+// commit and before its stage entries are unlinked. A read-back that
+// fails is its own business (pend stays, the next run confirms); an error
+// stops the run.
 type Confirmer interface {
 	Confirm(ctx context.Context, r *Run, b Committed) (Confirmed, error)
 }
@@ -141,6 +181,12 @@ type copyHooks struct {
 	retryDelay   time.Duration
 	// scan is told how many GUIDs each scan of a folder looks for.
 	scan func(guids int)
+	// recoveryWrite is called after each durable write of the recovery
+	// of a lost snapshot (5.6 step 6).
+	recoveryWrite func()
+	// importCommit, when set, records an imported orphan in place of the
+	// index's CommitBatch (5.6 step 3).
+	importCommit func(index.Batch) (uint32, error)
 }
 
 // CopyDomain is the archived domain to copy, from a validated inventory
@@ -448,7 +494,12 @@ func (c *copier) run(ctx context.Context) {
 	}
 	defer c.st.close()
 	c.r = &Run{AID: c.aid, Binding: c.d.Domain.GUID, Paths: c.env.Paths, Index: c.w, Repo: c.repo, Owner: c.owner,
-		Stage: c.st.path, Now: c.env.now, Created: c.res.Created}
+		Stage: c.st.path, Now: c.env.now, Created: c.res.Created, hooks: c.env.hooks}
+	defer func() {
+		if err := c.r.closeReadBack(); err != nil {
+			c.res.warn("the read-back's cache could not be removed: %v", err)
+		}
+	}()
 	rec, err := c.env.Reconciler.Reconcile(ctx, c.r)
 	if err != nil {
 		c.endEarly(ctx, fmt.Errorf("reconcile: %w", err))
@@ -457,6 +508,11 @@ func (c *copier) run(ctx context.Context) {
 	c.res.Warnings = append(c.res.Warnings, rec.Warnings...)
 	c.res.Failures = append(c.res.Failures, rec.Failures...)
 	c.res.Alarms = append(c.res.Alarms, rec.Alarms...)
+	c.res.Confirmed += rec.Confirmed
+	if len(rec.Stops) > 0 {
+		c.endEarly(ctx, fmt.Errorf("reconcile: %s", strings.Join(rec.Stops, "; ")))
+		return
+	}
 	if c.meta, err = readMeta(c.w); err != nil {
 		c.res.fail(err)
 		return

@@ -714,11 +714,13 @@ func (t *wtx) loseContent(ct *Content) error {
 // Unlose returns a lost snapshot to ok, and those of its contents that its
 // read-back matched to confirmed (5.6 step 6). A content staged again in
 // another snapshot since is that snapshot's now: it is left as it is and
-// returned.
-func (w *Writer) Unlose(id SnapID, confirmed []SHA, at int64) ([]SHA, error) {
+// returned. An alarm, when set, is raised in the same transaction (the
+// damage the read-back found), and its id returned.
+func (w *Writer) Unlose(id SnapID, confirmed []SHA, at int64, alarm *Alarm) ([]SHA, string, error) {
 	var skipped []SHA
+	var aid string
 	err := w.update(func(t *wtx) error {
-		skipped = nil
+		skipped, aid = nil, ""
 		s, ok, err := t.Snapshot(id)
 		if err != nil {
 			return err
@@ -744,12 +746,15 @@ func (w *Writer) Unlose(id SnapID, confirmed []SHA, at int64) ([]SHA, error) {
 				return err
 			}
 		}
-		return nil
+		if alarm != nil {
+			aid, err = t.alarm(w, *alarm)
+		}
+		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return skipped, nil
+	return skipped, aid, nil
 }
 
 // JournalRemoval writes the removal journal before an expunge (5.3 R6d):
@@ -930,7 +935,12 @@ func (w *Writer) Alarm(a Alarm) (string, error) {
 
 // Ack acknowledges an alarm. Acknowledging a foreign-snapshot alarm records
 // the snapshots it names in `ackedsnap`, so they are never imported and
-// never raise it again.
+// never raise it again. Acknowledging an integrity alarm records there the
+// snapshots it names that the index does not know (snapshot files a failed
+// listing could not load, or snapshots of stopped runs whose manifest
+// could not be read): reconcile then leaves them alone, so a snapshot
+// that never becomes readable stops the copy only until the administrator
+// acknowledges the alarm naming it.
 func (w *Writer) Ack(id, by string, at int64) error {
 	if by == "" || at <= 0 {
 		return fmt.Errorf("archive index: an acknowledgement names who and when")
@@ -950,11 +960,20 @@ func (w *Writer) Ack(id, by string, at int64) error {
 		if err := t.put(bAlarms, []byte(id), a.encode()); err != nil {
 			return err
 		}
-		if a.Kind == AlarmForeignSnapshot {
-			for _, s := range a.Snapshots {
-				if err := t.put(bAckedSnap, s[:], []byte(id)); err != nil {
+		for _, s := range a.Snapshots {
+			switch a.Kind {
+			case AlarmForeignSnapshot:
+			case AlarmIntegrity:
+				if _, known, err := t.Snapshot(s); err != nil {
 					return err
+				} else if known {
+					continue
 				}
+			default:
+				continue
+			}
+			if err := t.put(bAckedSnap, s[:], []byte(id)); err != nil {
+				return err
 			}
 		}
 		return nil

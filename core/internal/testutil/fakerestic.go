@@ -1,7 +1,9 @@
 package testutil
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/url"
 	"os"
@@ -192,6 +194,71 @@ func (r *Restic) CorruptBlob(repo, blob string) {
 		r.t.Fatal(err)
 	}
 	if err := os.WriteFile(p, out, 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// ReplaceFile makes the file at path of a snapshot hold content instead
+// of what was backed up: restic still reads it without an error, so only
+// a read-back that hashes the bytes sees the change.
+func (r *Restic) ReplaceFile(repo, snapshot, path string, content []byte) {
+	r.t.Helper()
+	rp := r.Repo(repo)
+	s, err := rp.LoadSnapshot(snapshot)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	h := sha256.Sum256(content)
+	blob := hex.EncodeToString(h[:])
+	if _, err := rp.WritePack(map[string][]byte{blob: content}); err != nil {
+		r.t.Fatal(err)
+	}
+	found := false
+	for i := range s.Nodes {
+		if s.Nodes[i].Path == path && s.Nodes[i].Type == "file" {
+			s.Nodes[i].Blob, s.Nodes[i].Size, found = blob, uint64(len(content)), true
+		}
+	}
+	if !found {
+		r.t.Fatalf("snapshot %s has no file %s", snapshot, path)
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rp.Dir, "snapshots", snapshot), b, 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// RemoveFile takes the file at path out of a snapshot, as a destination
+// that lost it would: restic lists and dumps the snapshot without it and
+// names no error.
+func (r *Restic) RemoveFile(repo, snapshot, path string) {
+	r.t.Helper()
+	rp := r.Repo(repo)
+	s, err := rp.LoadSnapshot(snapshot)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	kept := s.Nodes[:0]
+	found := false
+	for _, n := range s.Nodes {
+		if n.Path == path && n.Type == "file" {
+			found = true
+			continue
+		}
+		kept = append(kept, n)
+	}
+	if !found {
+		r.t.Fatalf("snapshot %s has no file %s", snapshot, path)
+	}
+	s.Nodes = kept
+	b, err := json.Marshal(s)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rp.Dir, "snapshots", snapshot), b, 0o600); err != nil {
 		r.t.Fatal(err)
 	}
 }

@@ -446,8 +446,9 @@ func (r *ReadTx) Unacknowledged() (bool, error) {
 	return found, err
 }
 
-// AckedSnapshot returns the acknowledged foreign-snapshot alarm that names
-// the snapshot, if any.
+// AckedSnapshot returns the acknowledged alarm (foreign-snapshot, or
+// integrity for a snapshot the index does not know) that put the snapshot
+// into ackedsnap, if any.
 func (r *ReadTx) AckedSnapshot(id SnapID) (string, bool) {
 	v := r.b(bAckedSnap).Get(id[:])
 	return string(v), v != nil

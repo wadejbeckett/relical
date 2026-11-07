@@ -180,7 +180,7 @@ func (a *applier) apply(l manifest.Line) error {
 	case *manifest.Removal:
 		return a.removal(v)
 	}
-	return fmt.Errorf("archive index: a %T line in a batch", l)
+	return fmt.Errorf("archive index: %w: a %T line in a batch", manifest.ErrInvalid, l)
 }
 
 func mustGUID(s string) GUID { g, _ := ParseGUID(s); return g }

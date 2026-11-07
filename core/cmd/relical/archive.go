@@ -29,7 +29,7 @@ var (
 )
 
 // checkArchiveFlags is the usage check of archive-status, archive-list,
-// archive-points and archive-restore: "" when the flags are well formed,
+// archive-points, archive-restore and archive-ack: "" when the flags are well formed,
 // else what is wrong.
 func checkArchiveFlags(cmd string, o options, set map[string]bool) string {
 	one := func() string {
@@ -47,6 +47,16 @@ func checkArchiveFlags(cmd string, o options, set map[string]bool) string {
 	switch cmd {
 	case "archive-status":
 		return one()
+	case "archive-ack":
+		switch {
+		case !config.ValidArchiveID(*o.archive):
+			return "archive-ack needs --archive, an archive id"
+		case !archive.ValidAlarmID(*o.alarm):
+			return "archive-ack needs --alarm, an alarm id"
+		case !accountRE.MatchString(*o.actor):
+			return "archive-ack needs --actor, the panel login that acknowledges"
+		}
+		return ""
 	case "archive-points", "archive-restore":
 		if msg := one(); msg != "" {
 			return msg
@@ -180,4 +190,14 @@ func runArchiveRestore(ctx context.Context, env job.Env, o options, emit func(io
 		code = 1
 	}
 	return code
+}
+
+// runArchiveAck runs archive-ack: the alarm as it now stands, or {"error"}
+// when nothing was acknowledged.
+func runArchiveAck(env job.Env, o options, emit func(io.Writer, any, error) int, stdout io.Writer) int {
+	res, err := archive.Acknowledge(archive.PathsOf(env.Cfg), *o.archive, *o.alarm, *o.actor, env.Now())
+	if err != nil {
+		return emit(stdout, nil, err)
+	}
+	return emit(stdout, res, nil)
 }
