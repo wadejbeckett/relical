@@ -80,6 +80,8 @@ final class PleskSource
 
     /** @var array<int, true> the parent ids the last site read by parent-id answered with "not found" (1013) */
     private array $answered = [];
+    /** @var array<string, string> GUID => name, of the domains the notes name by GUID */
+    private array $guidNames = [];
 
     /** @var callable(): iterable<object> */
     private $domains;
@@ -203,9 +205,12 @@ final class PleskSource
         }
         foreach ($brokenInfo as $id => $i) {
             if (!isset($failed[$id])) {
-                $guids = self::allGuids([['guid' => $i['guid']], ...array_values($children[$id] ?? [])]);
+                $mainName = (string) $this->notes[$broken[$id]]['name'];
+                $domains = [['guid' => $i['guid'], 'name' => $mainName !== '' ? $mainName : $i['name']], ...array_values($children[$id] ?? [])];
+                $guids = self::allGuids($domains);
                 if ($guids !== []) {
                     $this->notes[$broken[$id]]['guids'] = $guids;
+                    $this->nameGuids($domains);
                 }
             }
             unset($children[$id], $failed[$id]);
@@ -241,6 +246,9 @@ final class PleskSource
                     $missing ??= isset($plansUnread[$guid]) ? sprintf('the plan %s: %s', $guid, $plansUnread[$guid]) : null;
                 }
                 if ($missing !== null) {
+                    if ($guids !== []) {
+                        $this->nameGuids($domains);
+                    }
                     $unreadable[] = $this->leaveOut($webspace, 'its plan items', $missing, $guids);
                     unset($webspaces[$id]);
                     continue;
@@ -399,6 +407,20 @@ final class PleskSource
     }
 
     /**
+     * Records the name of each domain a note names by GUID.
+     *
+     * @param array<int|string, array{guid: string, name: string}> $domains
+     */
+    private function nameGuids(array $domains): void
+    {
+        foreach ($domains as $domain) {
+            if ($domain['name'] !== '') {
+                $this->guidNames[$domain['guid']] = $domain['name'];
+            }
+        }
+    }
+
+    /**
      * The GUIDs of a webspace's domains when every one is usable; none
      * otherwise, since an entry that names some of them tells the core the
      * others are not about it.
@@ -421,7 +443,7 @@ final class PleskSource
     /**
      * One webspace's answer to the bulk read.
      *
-     * @return array{status: ?int, guid: string, owner_key: string, plan_guids: list<string>, customised: bool, own_items: ?list<string>}
+     * @return array{status: ?int, guid: string, name: string, owner_key: string, plan_guids: list<string>, customised: bool, own_items: ?list<string>}
      *         own_items null when the answer has no plan-items (only asked for in scope plan-items)
      */
     private static function webspaceInfo(SimpleXMLElement $data, bool $planItems): array
@@ -443,6 +465,7 @@ final class PleskSource
         return [
             'status' => self::status($gen->status),
             'guid' => (string) $gen->guid,
+            'name' => trim((string) $gen->{'ascii-name'}),
             'owner_key' => $ownerId !== '' ? 'id:' . $ownerId : ($ownerLogin !== '' ? 'login:' . $ownerLogin : ''),
             'plan_guids' => $planGuids,
             // A2: Plesk marks a subscription changed by hand as locked and
@@ -686,6 +709,18 @@ final class PleskSource
     public function notes(): array
     {
         return $this->notes;
+    }
+
+    /**
+     * The name of each domain the notes name in their `guids`, by GUID,
+     * for the entries Inventory::withNotes() adds to `domains_off`. A
+     * domain whose name Plesk did not give is not in it.
+     *
+     * @return array<string, string>
+     */
+    public function domainNames(): array
+    {
+        return $this->guidNames;
     }
 
     /**

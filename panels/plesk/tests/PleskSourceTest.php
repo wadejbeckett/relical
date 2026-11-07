@@ -248,6 +248,7 @@ final class PleskSourceTest extends TestCase
             'id' => '1',
             'guids' => ['00000001-0000-4000-8000-000000000001'],
         ]], $source->notes());
+        self::assertSame(['00000001-0000-4000-8000-000000000001' => 'w1.example.test'], $source->domainNames());
     }
 
     /**
@@ -772,6 +773,7 @@ final class PleskSourceTest extends TestCase
 
         self::assertSame(['example.test', 'mailonly.example.test', 'mailweb.example.test', 'webonly.example.test'], array_column($webspaces, 'name'));
         self::assertSame([$note], $source->notes());
+        self::assertSame(isset($note['guids']) ? [self::G5 => 'broken.example.test', self::G51 => 'sub.broken.example.test'] : [], $source->domainNames(), 'the names of the domains its GUIDs name; without its own name, the one of the webspace read');
         foreach ($plesk->requests as $request) {
             if (str_starts_with($request, '<mail>') || str_starts_with($request, '<database>')) {
                 self::assertStringNotContainsString('>5<', $request, 'no mail or database read names a webspace that was left out');

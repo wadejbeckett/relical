@@ -112,7 +112,7 @@ func TestContractInventoryFixtureLoads(t *testing.T) {
 	if len(inv.HoldsBlocked()) != 0 {
 		t.Errorf("holds blocked by %+v", inv.HoldsBlocked())
 	}
-	if len(inv.DomainsOff) != 2 || inv.DomainsOffInvalid != "" {
+	if len(inv.DomainsOff) != 2 || inv.DomainsOffInvalid != "" || inv.DomainOffGUID("nohost.example.test") != guidNohost {
 		t.Errorf("domains_off %+v %q", inv.DomainsOff, inv.DomainsOffInvalid)
 	}
 	for _, c := range []struct {
@@ -624,6 +624,33 @@ func TestDomainsOff(t *testing.T) {
 		if s, _ := inv.Find("example.test"); s.ArchiveInvalid != "" || len(inv.Invalid()) != 0 {
 			t.Errorf("%s: %q %+v", name, s.ArchiveInvalid, inv.Skipped)
 		}
+	}
+
+	// The name of an entry gives a restore the GUID of a domain whose
+	// archiving is off: one entry of that name, never an entry whose name
+	// is not a domain name (which leaves the GUIDs to purge), never a
+	// name two GUIDs carry.
+	n := func(guid, name string) string { return `{"guid": "` + guid + `", "name": ` + name + `, "off_by": []}` }
+	inv = mustLoadOutput(t, off(n(guidNohost, `"nohost.example.test"`)+","+n(guidMailonly, `"bad name!"`)))
+	if g := inv.DomainOffGUID("NoHost.example.test"); g != guidNohost {
+		t.Errorf("by name: %q", g)
+	}
+	if g := inv.DomainOffGUID("bad name!"); g != "" || inv.DomainsOffInvalid != "" {
+		t.Errorf("a name that is not a domain name: %q %q", g, inv.DomainsOffInvalid)
+	}
+	if _, _, known := inv.LiveDomain(guidMailonly); !known {
+		t.Error("an entry with a bad name no longer answers purge")
+	}
+	if g := inv.DomainOffGUID("other.example.test"); g != "" {
+		t.Errorf("an unlisted name: %q", g)
+	}
+	inv = mustLoadOutput(t, off(n(guidNohost, `"nohost.example.test"`)+","+n(guidMailonly, `"nohost.example.test"`)))
+	if g := inv.DomainOffGUID("nohost.example.test"); g != "" {
+		t.Errorf("a name of two GUIDs: %q", g)
+	}
+	inv = mustLoadOutput(t, off(n(guidNohost, `7`)+","+e(guidMailonly, `[]`)))
+	if g := inv.DomainOffGUID("nohost.example.test"); g != "" || !strings.Contains(inv.DomainsOffInvalid, "domains_off[0].name") {
+		t.Errorf("a name of the wrong type: %q %q", g, inv.DomainsOffInvalid)
 	}
 
 	// A GUID both off and archived makes that archive invalid.

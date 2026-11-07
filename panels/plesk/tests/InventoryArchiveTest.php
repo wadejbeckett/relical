@@ -141,7 +141,8 @@ final class InventoryArchiveTest extends TestCase
             '30' => $mailonly,
         ];
         // What PleskSource reports for a webspace it read but whose plan
-        // items it could not, with the GUIDs of its domains.
+        // items it could not, with the GUIDs of its domains and their
+        // names (PleskSource::domainNames()).
         $notes = [[
             'name' => 'broken.example.test',
             'reason' => 'left out of the backup: Plesk could not report its plan items (the panel did not answer)',
@@ -153,7 +154,7 @@ final class InventoryArchiveTest extends TestCase
         $effective = self::effective();
         $inventory = Inventory::build($webspaces, 'plan-items', ['/var/www/vhosts'], new ArchiveSettings($effective, $docs, [], null, $records));
         $inventory = Inventory::withSettings($inventory, $docs, [], null, $effective);
-        $inventory = Inventory::withNotes($inventory, $notes);
+        $inventory = Inventory::withNotes($inventory, $notes, [self::G_BROKEN => 'broken.example.test']);
 
         $want = self::fixture('inventory.json');
         $want['subscriptions'][2]['features'] = ['db'];
@@ -193,7 +194,7 @@ final class InventoryArchiveTest extends TestCase
         $inventory = Inventory::build([$w], 'plan-items', ['/var/www/vhosts'], self::settings());
 
         self::assertSame([self::G_MAIN], array_column($inventory['subscriptions'][0]['archive']['domains'], 'guid'));
-        self::assertSame([['guid' => self::G_SHOP, 'off_by' => []]], $inventory['domains_off']);
+        self::assertSame([['guid' => self::G_SHOP, 'name' => 'shop.example.test', 'off_by' => []]], $inventory['domains_off']);
     }
 
     /** Scope all never switches archiving on: the plan item is not read as row 6. */
@@ -203,7 +204,7 @@ final class InventoryArchiveTest extends TestCase
 
         self::assertSame(['mail'], $inventory['subscriptions'][0]['features']);
         self::assertNull($inventory['subscriptions'][0]['archive']);
-        self::assertSame([['guid' => self::G_MAILONLY, 'off_by' => []]], $inventory['domains_off']);
+        self::assertSame([['guid' => self::G_MAILONLY, 'name' => 'mailonly.example.test', 'off_by' => []]], $inventory['domains_off']);
     }
 
     /** @return iterable<string, array{0: string}> */
@@ -236,7 +237,7 @@ final class InventoryArchiveTest extends TestCase
 
         self::assertSame([], $inventory['subscriptions']);
         self::assertSame([], $inventory['skipped']);
-        self::assertSame([['guid' => self::G_MAILONLY, 'off_by' => []]], $inventory['domains_off'], 'its live domain is still listed');
+        self::assertSame([['guid' => self::G_MAILONLY, 'name' => 'mailonly.example.test', 'off_by' => []]], $inventory['domains_off'], 'its live domain is still listed');
     }
 
     /**
@@ -331,10 +332,10 @@ final class InventoryArchiveTest extends TestCase
 
         self::assertSame([self::G_OLD], array_column($inventory['subscriptions'][0]['archive']['domains'], 'guid'));
         self::assertSame([
-            ['guid' => self::G_MAIN, 'off_by' => []],
-            ['guid' => self::G_SHOP, 'off_by' => ['admin']],
-            ['guid' => self::G_OTHER, 'off_by' => ['api']],
-            ['guid' => self::G_TWIN, 'off_by' => ['client']],
+            ['guid' => self::G_MAIN, 'name' => 'example.test', 'off_by' => []],
+            ['guid' => self::G_SHOP, 'name' => 'd0.example.test', 'off_by' => ['admin']],
+            ['guid' => self::G_OTHER, 'name' => 'd1.example.test', 'off_by' => ['api']],
+            ['guid' => self::G_TWIN, 'name' => 'd2.example.test', 'off_by' => ['client']],
         ], $inventory['domains_off']);
     }
 
@@ -365,7 +366,7 @@ final class InventoryArchiveTest extends TestCase
         $renewed['domains'][1]['guid'] = self::G_TWIN;
         $inventory = Inventory::build([$renewed], 'plan-items', ['/var/www/vhosts'], self::settings([self::G_SHOP => $record]));
         self::assertSame([], $inventory['subscriptions']);
-        self::assertSame([['guid' => self::G_OTHER, 'off_by' => []], ['guid' => self::G_TWIN, 'off_by' => []]], $inventory['domains_off']);
+        self::assertSame([['guid' => self::G_OTHER, 'name' => 'second.example.test', 'off_by' => []], ['guid' => self::G_TWIN, 'name' => 'shop.example.test', 'off_by' => []]], $inventory['domains_off']);
 
         // Moved to another account, the record stops applying.
         $other = $moved;
@@ -460,7 +461,7 @@ final class InventoryArchiveTest extends TestCase
             'id' => '17',
             'guids' => [self::G_MAIN],
         ]], $inventory['skipped']);
-        self::assertSame([['guid' => self::G_MAIN, 'off_by' => []]], $inventory['domains_off']);
+        self::assertSame([['guid' => self::G_MAIN, 'name' => 'example.test', 'off_by' => []]], $inventory['domains_off']);
 
         // Scope all and no record: no domain can be on, so no failure.
         $inventory = Inventory::build([$w], 'all', ['/var/www/vhosts'], self::settings());
@@ -588,7 +589,7 @@ final class InventoryArchiveTest extends TestCase
         self::assertSame(['example.test'], array_column($inventory['subscriptions'], 'name'));
         self::assertNull($inventory['subscriptions'][0]['archive']);
         self::assertSame([['name' => '', 'reason' => 'email archiving: the state of the domain example.test of example.test is unknown: Plesk reported no usable GUID for it', 'invalid' => true]], $inventory['skipped']);
-        self::assertSame([['guid' => self::G_SHOP, 'off_by' => []]], $inventory['domains_off']);
+        self::assertSame([['guid' => self::G_SHOP, 'name' => 'shop.example.test', 'off_by' => []]], $inventory['domains_off']);
         if ($guid === '') {
             self::assertSame(self::fixture('../inventory-unusable-main-guid.json'), $inventory);
         }
@@ -671,7 +672,7 @@ final class InventoryArchiveTest extends TestCase
         $inventory = Inventory::build([self::ws(17, 'Example.test', self::G_MAIN)], 'plan-items', ['/var/www/vhosts'], self::settings());
 
         self::assertSame([['name' => 'Example.test', 'reason' => 'the subscription name is not a lower-case (punycode) domain name', 'id' => '17', 'guids' => [self::G_MAIN]]], $inventory['skipped']);
-        self::assertSame([['guid' => self::G_MAIN, 'off_by' => []]], $inventory['domains_off']);
+        self::assertSame([['guid' => self::G_MAIN, 'name' => 'Example.test', 'off_by' => []]], $inventory['domains_off']);
     }
 
     public function testWithoutArchiveSettingsTheInventoryHasNoArchivingKeys(): void
@@ -696,6 +697,9 @@ final class InventoryArchiveTest extends TestCase
 
         self::assertSame($notes, $inventory['skipped']);
         self::assertSame([['guid' => self::G_BROKEN, 'off_by' => []]], $inventory['domains_off'], 'an archived GUID is not added, a GUID only once');
+
+        $named = Inventory::withNotes(Inventory::build([self::ws(30, 'mailonly.example.test', self::G_MAILONLY)], 'plan-items', ['/var/www/vhosts'], self::settings()), $notes, [self::G_BROKEN => 'broken.example.test']);
+        self::assertSame([['guid' => self::G_BROKEN, 'name' => 'broken.example.test', 'off_by' => []]], $named['domains_off'], 'with the name PleskSource gives');
     }
 
     public function testTheInventoryTimesItself(): void
@@ -716,7 +720,7 @@ final class InventoryArchiveTest extends TestCase
         self::assertStringContainsString('$started = microtime(true);', $source);
         self::assertStringContainsString('Inventory::timed($inventory, microtime(true) - $started)', $source);
         self::assertStringContainsString('SettingsFiles::domains(Paths::DOMAIN_SETTINGS_DIR)', $source);
-        self::assertStringContainsString('Inventory::withNotes($inventory, $source->notes())', $source);
+        self::assertStringContainsString('Inventory::withNotes($inventory, $source->notes(), $source->domainNames())', $source);
         self::assertLessThan(strpos($source, 'echo json_encode($inventory'), strpos($source, 'Inventory::timed('));
         self::assertLessThan(strpos($source, 'Inventory::withSettings('), strpos($source, 'Inventory::build('));
     }

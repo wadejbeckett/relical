@@ -587,6 +587,18 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertSame([['2026-11-03 10:00:00', 202], [null, 207]], [[$rows[0]->usedAt, $rows[0]->pendingAddonId], [$rows[1]->usedAt, $rows[1]->pendingAddonId]]);
     }
 
+    public function testPaidRecoveriesAwaitingTheCreateOfTheirPendingAddon(): void
+    {
+        $this->recovery('a5d07c3e9b1f24861', 301, 205, null, null);
+        $this->recovery('a5d07c3e9b1f24861', 301, null, '2026-11-02 10:00:00', null);
+        $this->recovery('a5d07c3e9b1f24861', 301, 206, '2026-11-02 10:00:00', '2026-11-02 11:00:00');
+        $waiting = $this->recovery('a1b2c3d4e5f607189', 302, 207, '2026-11-02 10:00:00', null);
+
+        $rows = $this->repo->paidRecoveriesAwaitingCreate();
+
+        self::assertSame([[$waiting, 207, 302]], array_map(static fn ($r): array => [$r->id, $r->pendingAddonId, $r->clientId], $rows));
+    }
+
     private function recovery(string $archiveId, int $clientId, ?int $pendingAddon, ?string $paidAt, ?string $usedAt): int
     {
         return (int) $this->db->table('mod_relical_recoveries')->insertGetId([

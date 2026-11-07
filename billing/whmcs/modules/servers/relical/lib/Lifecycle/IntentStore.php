@@ -25,7 +25,8 @@ use WHMCS\Module\Server\Relical\Whmcs\DuplicateKey;
  * - record() is a request for a state (a module function, the overdue
  *   fallback, a recovery, a chosen domain): a different state replaces the
  *   intent, due at once; the same state already confirmed is opened again,
- *   so that it is sent again; the same state still open keeps its age and
+ *   so that it is sent again (an end opened again keeps the moment the end
+ *   was first recorded); the same state still open keeps its age and
  *   its back-off, and takes the request's reason unless that reason is
  *   "status" (a module call never hides why the fallback, a recovery or a
  *   chosen domain asked for the state, whichever wrote first).
@@ -146,27 +147,38 @@ final class IntentStore
 
     /**
      * Records a request for $desired and returns the addon's intent after it.
+     * $overdueInvoiceId names, for a suspension the overdue fallback makes
+     * (frozen, reason "overdue"), the overdue invoice it is made for; it is
+     * kept only with that state and reason.
      *
-     * @throws \InvalidArgumentException for an addon id below 1, an unknown state or reason
+     * @throws \InvalidArgumentException for an addon id below 1, an unknown state or reason, or an invoice id given for another intent
      * @throws QueryException when the write fails, a deadlock included after ATTEMPTS transactions
      */
-    public function record(int $addonId, string $desired, string $reason): IntentRow
+    public function record(int $addonId, string $desired, string $reason, ?int $overdueInvoiceId = null): IntentRow
     {
         self::check($addonId, $desired, $reason);
+        if ($overdueInvoiceId !== null && ($overdueInvoiceId < 1 || $desired !== self::FROZEN || $reason !== self::REASON_OVERDUE)) {
+            throw new \InvalidArgumentException("an overdue invoice ($overdueInvoiceId) belongs only to a frozen intent with reason overdue");
+        }
 
-        return $this->upsert($addonId, function (?IntentRow $current) use ($desired, $reason): ?array {
+        return $this->upsert($addonId, function (?IntentRow $current) use ($desired, $reason, $overdueInvoiceId): ?array {
             if ($current !== null && $current->desired === $desired && $current->isOpen()) {
                 // The same request again, or a module call for the state
                 // the fallback asked for, keeps the row; a reason that says
                 // more than "status" replaces it, nothing else changes.
-                if ($reason === self::REASON_STATUS || $current->reason === $reason) {
+                if ($reason === self::REASON_STATUS) {
                     return null;
                 }
+                if ($current->reason === $reason) {
+                    return $overdueInvoiceId === null || $current->overdueInvoiceId === $overdueInvoiceId
+                        ? null
+                        : ['overdue_invoice_id' => $overdueInvoiceId];
+                }
 
-                return ['reason' => $reason];
+                return ['reason' => $reason, 'overdue_invoice_id' => $overdueInvoiceId];
             }
 
-            return $this->fresh($current, $desired, $reason);
+            return ['overdue_invoice_id' => $overdueInvoiceId] + $this->fresh($current, $desired, $reason);
         });
     }
 
@@ -248,6 +260,45 @@ final class IntentStore
     }
 
     /**
+     * Marks that the administrator was mailed, at $at (now by default), that
+     * $sent is still not applied, when it is still the addon's open intent;
+     * false when it is not. The converger mails an intent an hour after it
+     * was recorded and then once a day (D4), from this mark.
+     */
+    public function alerted(IntentRow $sent, ?\DateTimeImmutable $at = null): bool
+    {
+        $at = ($at ?? ($this->clock)())->format(self::FORMAT);
+
+        return $this->sameOpen($sent)->update(['alerted_at' => $at]) > 0;
+    }
+
+    /**
+     * Marks that the converger's status update to Active failed after the
+     * create of $sent (now confirmed): the converger tries it again while
+     * the mark stands. False when $sent is no longer the addon's intent.
+     */
+    public function activationFailed(IntentRow $sent): bool
+    {
+        return $this->sameIntent($sent)
+            ->update(['activation_failed_at' => ($this->clock)()->format(self::FORMAT)]) > 0;
+    }
+
+    /** Clears the mark activationFailed() set: the addon is no longer Pending. */
+    public function activationSettled(IntentRow $sent): bool
+    {
+        return $this->sameIntent($sent)->update(['activation_failed_at' => null]) > 0;
+    }
+
+    /** The addon's row while it is still the intent $sent, open or confirmed. */
+    private function sameIntent(IntentRow $sent): Builder
+    {
+        return $this->db->table(self::TABLE)
+            ->where('addon_id', $sent->addonId)
+            ->where('desired', $sent->desired)
+            ->where('generation', $sent->generation);
+    }
+
+    /**
      * The addon's row while it is still the open intent $sent: same state,
      * same generation, not yet confirmed (the compare of a compare-and-set).
      */
@@ -296,6 +347,31 @@ final class IntentStore
         }
 
         return self::rows($query->orderBy('created_at')->orderBy('addon_id')->get());
+    }
+
+    /**
+     * Every intent, open or confirmed, whose state is $desired, by addon id:
+     * the daily status sweep hands every ended addon to the final charger.
+     *
+     * @return list<IntentRow>
+     */
+    public function inState(string $desired): array
+    {
+        if (!in_array($desired, self::DESIRED, true)) {
+            throw new \InvalidArgumentException('not a desired state: ' . json_encode($desired));
+        }
+
+        return self::rows($this->db->table(self::TABLE)->where('desired', $desired)->orderBy('addon_id')->get());
+    }
+
+    /**
+     * Every addon's intent, open or confirmed, by addon id.
+     *
+     * @return list<IntentRow>
+     */
+    public function all(): array
+    {
+        return self::rows($this->db->table(self::TABLE)->orderBy('addon_id')->get());
     }
 
     /**
@@ -379,6 +455,15 @@ final class IntentStore
     {
         $now = ($this->clock)()->format(self::FORMAT);
 
+        // An end recorded again while the intent is ended keeps the moment
+        // the end was first recorded: the final charge bills up to it.
+        $endedAt = null;
+        if ($desired === self::ENDED) {
+            $endedAt = $current !== null && $current->desired === self::ENDED
+                ? $current->end()->format(self::FORMAT)
+                : $now;
+        }
+
         return [
             'desired' => $desired,
             'reason' => $reason,
@@ -389,6 +474,10 @@ final class IntentStore
             'last_error' => null,
             'created_at' => $now,
             'confirmed_at' => null,
+            'alerted_at' => null,
+            'ended_at' => $endedAt,
+            'activation_failed_at' => null,
+            'overdue_invoice_id' => null,
         ];
     }
 
@@ -473,6 +562,10 @@ final class IntentStore
             $lastError,
             $createdAt,
             self::moment($r['confirmed_at'] ?? null, 'confirmed_at', $addonId),
+            self::moment($r['alerted_at'] ?? null, 'alerted_at', $addonId),
+            self::moment($r['ended_at'] ?? null, 'ended_at', $addonId),
+            self::moment($r['activation_failed_at'] ?? null, 'activation_failed_at', $addonId),
+            ($r['overdue_invoice_id'] ?? null) === null ? null : self::int($r, 'overdue_invoice_id', 1),
         );
     }
 

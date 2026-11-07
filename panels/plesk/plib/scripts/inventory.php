@@ -113,7 +113,7 @@ try {
         $recordsError
     ));
     $inventory = Inventory::withSettings($inventory, $settingsFiles['files'], $settingsFiles['unreadable'], $settingsError, $effective);
-    $inventory = Inventory::withNotes($inventory, $source->notes());
+    $inventory = Inventory::withNotes($inventory, $source->notes(), $source->domainNames());
 
     // Plesk's MySQL admin password can change (a repair, --set-mysql-password);
     // the option file follows it here, every run, not only on a settings save.

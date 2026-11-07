@@ -91,7 +91,7 @@ final class Inventory
         $dbOwner = [];
         /** @var array<int, array<string, mixed>> $states subscription index => resolve() */
         $states = [];
-        /** @var array<string, list<string>> $live GUID => off_by, every live domain in the order met */
+        /** @var array<string, array{name: string, off_by: list<string>}> $live GUID => its name and off_by, every live domain in the order met */
         $live = [];
 
         if ($archive !== null && $archive->domainsError !== null) {
@@ -337,9 +337,10 @@ final class Inventory
      *
      * @param array<string, mixed>        $inventory from build()
      * @param list<array<string, mixed>> $notes
+     * @param array<string, string>       $names GUID => domain name, for the entries added to `domains_off` (an entry without one has no `name`)
      * @return array<string, mixed>
      */
-    public static function withNotes(array $inventory, array $notes): array
+    public static function withNotes(array $inventory, array $notes, array $names = []): array
     {
         $inventory['skipped'] = array_merge($inventory['skipped'], $notes);
         if (!isset($inventory['domains_off'])) {
@@ -357,7 +358,9 @@ final class Inventory
         foreach ($notes as $note) {
             foreach ($note['guids'] ?? [] as $guid) {
                 if (is_string($guid) && CoreRules::validGuid($guid) && !isset($known[$guid])) {
-                    $inventory['domains_off'][] = ['guid' => $guid, 'off_by' => []];
+                    $inventory['domains_off'][] = isset($names[$guid]) && is_string($names[$guid]) && $names[$guid] !== ''
+                        ? ['guid' => $guid, 'name' => $names[$guid], 'off_by' => []]
+                        : ['guid' => $guid, 'off_by' => []];
                     $known[$guid] = true;
                 }
             }
@@ -604,7 +607,7 @@ final class Inventory
      *
      * @param array<string, mixed>        $entry
      * @param array<string, mixed>        $webspace
-     * @param array<string, list<string>> $live GUID => off_by, extended with its domains
+     * @param array<string, array{name: string, off_by: list<string>}> $live GUID => name and off_by, extended with its domains
      * @return list<array<string, mixed>> the entry, then the lines of the domains without a usable GUID
      */
     private static function about(array $entry, array $webspace, ?ArchiveSettings $archive, array &$live): array
@@ -621,7 +624,7 @@ final class Inventory
             $guid = (string) ($domain['guid'] ?? '');
             if (CoreRules::validGuid($guid)) {
                 $guids[] = $guid;
-                $live[$guid] ??= [];
+                $live[$guid] ??= ['name' => (string) ($domain['name'] ?? ''), 'off_by' => []];
             } else {
                 $lines[] = self::unusable($domain, (string) ($webspace['name'] ?? ''));
             }
@@ -660,21 +663,28 @@ final class Inventory
         }
         foreach ($state['domains'] as $d) {
             $guid = (string) $d['domain']['guid'];
-            $live[$guid] ??= ($state['problem'] === null && $d['res'] !== null && !$d['res']['on']) ? $d['res']['off_by'] : [];
+            $live[$guid] ??= [
+                'name' => (string) ($d['domain']['name'] ?? ''),
+                'off_by' => ($state['problem'] === null && $d['res'] !== null && !$d['res']['on']) ? $d['res']['off_by'] : [],
+            ];
         }
     }
 
     /**
-     * @param array<string, list<string>> $live
+     * The entries of domains_off: each names its domain, so a restore
+     * into a domain whose archiving is off can find its GUID (design 5.5
+     * step 9).
+     *
+     * @param array<string, array{name: string, off_by: list<string>}> $live
      * @param array<string, true>         $archived
-     * @return list<array{guid: string, off_by: list<string>}>
+     * @return list<array{guid: string, name: string, off_by: list<string>}>
      */
     private static function domainsOff(array $live, array $archived): array
     {
         $out = [];
-        foreach ($live as $guid => $offBy) {
+        foreach ($live as $guid => $domain) {
             if (!isset($archived[$guid])) {
-                $out[] = ['guid' => (string) $guid, 'off_by' => $offBy];
+                $out[] = ['guid' => (string) $guid, 'name' => $domain['name'], 'off_by' => $domain['off_by']];
             }
         }
 

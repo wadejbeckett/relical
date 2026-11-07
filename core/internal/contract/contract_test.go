@@ -26,12 +26,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wadejbeckett/relical/core/internal/archive"
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/escrow"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
@@ -61,13 +63,13 @@ var coreFixtures = map[string]coreFixture{
 	"cli/archive-dry-run.json":         {waiting: "C19"},
 	"cli/archive-stopped.json":         {waiting: "C19"},
 	"cli/archive-grace.json":           {waiting: "C19"},
-	"cli/archive-status.json":          {waiting: "C15"},
-	"cli/archive-status-grace.json":    {waiting: "C15"},
-	"cli/archive-points.json":          {waiting: "C15"},
-	"cli/archive-restore.json":         {waiting: "C15"},
-	"cli/archive-restore-partial.json": {waiting: "C15"},
-	"cli/archive-restore-inbox.json":   {waiting: "C15"},
-	"cli/archive-list-held.json":       {waiting: "C15"},
+	"cli/archive-status.json":          {decode: decodeInto[archive.Status]},
+	"cli/archive-status-grace.json":    {decode: decodeInto[archive.Status]},
+	"cli/archive-points.json":          {decode: decodeInto[archive.Points]},
+	"cli/archive-restore.json":         {decode: decodeInto[archive.RestoreResult]},
+	"cli/archive-restore-partial.json": {decode: decodeInto[archive.RestoreResult]},
+	"cli/archive-restore-inbox.json":   {decode: decodeInto[archive.RestoreResult]},
+	"cli/archive-list-held.json":       {decode: decodeInto[[]archive.ListEntry]},
 	"cli/archive-cleanup-dry-run.json": {waiting: "C20"},
 	"cli/archive-cleanup.json":         {waiting: "C20"},
 	"cli/archive-purge-dry-run.json":   {waiting: "C21"},
@@ -472,4 +474,45 @@ func TestEscrowKeygenFixtureMatchesItsPattern(t *testing.T) {
 			t.Errorf("line %d %q does not match %s", i+1, lines[i], re)
 		}
 	}
+}
+
+// The documents of archive-status, archive-points, archive-restore and
+// archive-list print exactly the fixture's keys: each fixture decoded into
+// the core's struct and encoded again is the fixture, so the core prints
+// no key the contract lacks.
+func TestArchiveReadAndRestoreDocumentsRoundTrip(t *testing.T) {
+	for name, enc := range map[string]func([]byte) ([]byte, error){
+		"cli/archive-status.json":          roundTrip[archive.Status],
+		"cli/archive-status-grace.json":    roundTrip[archive.Status],
+		"cli/archive-points.json":          roundTrip[archive.Points],
+		"cli/archive-restore.json":         roundTrip[archive.RestoreResult],
+		"cli/archive-restore-partial.json": roundTrip[archive.RestoreResult],
+		"cli/archive-restore-inbox.json":   roundTrip[archive.RestoreResult],
+		"cli/archive-list-held.json":       roundTrip[[]archive.ListEntry],
+	} {
+		b := read(t, name)
+		out, err := enc(b)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		var want, got any
+		if err := json.Unmarshal(b, &want); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: the core prints\n%s\nthe fixture is\n%s", name, out, b)
+		}
+	}
+}
+
+func roundTrip[T any](b []byte) ([]byte, error) {
+	var v T
+	if err := strict(b, &v); err != nil {
+		return nil, err
+	}
+	return json.Marshal(v)
 }
