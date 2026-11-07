@@ -29,6 +29,15 @@ final class CapsuleRepository implements Repository
         'Triennially' => 'triennially',
     ];
 
+    private const SETUP_COLUMNS = [
+        'Monthly' => 'msetupfee',
+        'Quarterly' => 'qsetupfee',
+        'Semi-Annually' => 'ssetupfee',
+        'Annually' => 'asetupfee',
+        'Biennially' => 'bsetupfee',
+        'Triennially' => 'tsetupfee',
+    ];
+
     /** @var \Closure(): \DateTimeImmutable */
     private \Closure $now;
 
@@ -249,6 +258,23 @@ final class CapsuleRepository implements Repository
         }
         $cents = self::cents($value, "tblpricing.$column");
         // WHMCS marks a cycle that is not offered with -1.00.
+        return $cents < 0 ? null : $cents;
+    }
+
+    public function addonSetupFeeCents(int $addonProductId, int $currencyId, string $cycle): ?int
+    {
+        $column = self::SETUP_COLUMNS[$cycle] ?? throw new \InvalidArgumentException("no setup fee column for the cycle $cycle");
+        $value = $this->db->table('tblpricing')
+            ->where('type', 'addon')
+            ->where('relid', $addonProductId)
+            ->where('currency', $currencyId)
+            ->orderBy('id')
+            ->value($column);
+        if ($value === null) {
+            return null;
+        }
+        $cents = self::cents($value, "tblpricing.$column");
+
         return $cents < 0 ? null : $cents;
     }
 
@@ -563,6 +589,9 @@ final class CapsuleRepository implements Repository
             code: self::str($r['code']),
             rate: self::decimal($r['rate'], 'tblcurrencies.rate'),
             isDefault: self::flag($r['default']),
+            prefix: self::str($r['prefix'] ?? ''),
+            suffix: self::str($r['suffix'] ?? ''),
+            format: isset($r['format']) ? self::int($r['format']) : 1,
         );
     }
 

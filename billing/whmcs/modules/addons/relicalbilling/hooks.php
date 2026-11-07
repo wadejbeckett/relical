@@ -254,3 +254,25 @@ add_hook('InvoicePaid', 10, static function (array $vars): void {
         \WHMCS\Module\Server\Relical\Lifecycle\OverdueFallback::fromWhmcs()->onInvoicePaid($invoiceId);
     });
 });
+
+/*
+ * ClientAreaProductDetailsOutput ("Allows returning of output for display
+ * in the client area product details page", parameter service): one panel
+ * per archiving addon of the service, for the client who owns it, with
+ * "Choose the domain" and "Archive another domain" (Client\ClientPanel,
+ * plan D6). It reads the module's tables only and never calls Plesk. The
+ * logged-in client is WHMCS's session uid.
+ * https://developers.whmcs.com/hooks-reference/output/
+ */
+add_hook('ClientAreaProductDetailsOutput', 10, static function (array $vars): string {
+    $service = $vars['service'] ?? null;
+    $serviceId = is_object($service) && isset($service->id) ? (int) $service->id : (is_numeric($service) ? (int) $service : 0);
+    $clientId = isset($_SESSION['uid']) && is_numeric($_SESSION['uid']) ? (int) $_SESSION['uid'] : 0;
+    if ($serviceId <= 0 || $clientId <= 0) {
+        return '';
+    }
+
+    return \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('ClientAreaProductDetailsOutput', static function () use ($serviceId, $clientId): string {
+        return \WHMCS\Module\Server\Relical\Client\ClientPanel::fromWhmcs()->render($serviceId, $clientId);
+    }, '');
+});

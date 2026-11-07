@@ -173,16 +173,33 @@ final class Resolver
     public function choose(ControlClient $client, AddonRow $addon, ServiceRow $service, int $serverId, string $domainName, string $chosenBy): BindingRow
     {
         $this->checkAddonOfService($addon, $service);
-        $existing = $this->whmcs->binding($addon->id);
-        if ($existing !== null && $existing->live() && $existing->state !== BindingRow::CHOSEN) {
-            throw new BindingRefusedException(BindingRefusedException::ALREADY_BOUND, sprintf(
-                'Add-on %d already archives %s',
-                $addon->id,
-                $existing->domainName
-            ));
-        }
+        $existing = $this->checkNotBound($addon);
         $name = $this->asciiName($domainName);
-        $subscription = $this->subscriptionOf($client, $service, $addon->id, null);
+
+        return $this->chooseOn($this->subscriptionOf($client, $service, $addon->id, null), $addon, $service, $serverId, $name, $chosenBy, $existing);
+    }
+
+    /**
+     * choose() on a subscription-get answer of the service's subscription
+     * the caller has just read live: the client page's order, which read it
+     * before WHMCS created the addon (D2.3).
+     *
+     * @throws BindingRefusedException
+     */
+    public function chooseFrom(Subscription $subscription, AddonRow $addon, ServiceRow $service, int $serverId, string $domainName, string $chosenBy): BindingRow
+    {
+        $this->checkAddonOfService($addon, $service);
+
+        return $this->chooseOn($subscription, $addon, $service, $serverId, $domainName, $chosenBy, $this->checkNotBound($addon));
+    }
+
+    /**
+     * The choice saved as a compare-and-set against $existing, the binding
+     * as it was read before Plesk was asked.
+     */
+    private function chooseOn(Subscription $subscription, AddonRow $addon, ServiceRow $service, int $serverId, string $domainName, string $chosenBy, ?BindingRow $existing): BindingRow
+    {
+        $name = $this->asciiName($domainName);
         $domain = $subscription->domainByName($name);
         if ($domain === null) {
             throw new BindingRefusedException(BindingRefusedException::NOT_IN_SUBSCRIPTION, sprintf(
@@ -258,6 +275,21 @@ final class Resolver
         }
 
         return $released;
+    }
+
+    /** The addon's binding, refused when it already archives a domain. */
+    private function checkNotBound(AddonRow $addon): ?BindingRow
+    {
+        $existing = $this->whmcs->binding($addon->id);
+        if ($existing !== null && $existing->live() && $existing->state !== BindingRow::CHOSEN) {
+            throw new BindingRefusedException(BindingRefusedException::ALREADY_BOUND, sprintf(
+                'Add-on %d already archives %s',
+                $addon->id,
+                $existing->domainName
+            ));
+        }
+
+        return $existing;
     }
 
     private function verifyChosen(ControlClient $client, BindingRow $chosen, ServiceRow $service, int $serverId): BindingRow

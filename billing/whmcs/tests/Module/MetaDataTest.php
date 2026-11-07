@@ -47,7 +47,7 @@ final class MetaDataTest extends ModuleTestCase
         ], Settings::KEYS);
     }
 
-    public function testHooksFileRegistersTheSchemaRepairTheTermsFreezeTheUsageReadsTheInvoiceAndTheStatusHooks(): void
+    public function testHooksFileRegistersTheSchemaRepairTheTermsFreezeTheUsageReadsTheInvoiceTheStatusHooksAndTheClientPanel(): void
     {
         $this->loadHooks();
 
@@ -56,7 +56,7 @@ final class MetaDataTest extends ModuleTestCase
                 'DailyCronJob', 'AdminAreaPage', 'PreCronJob', 'PreInvoicingGenerateInvoiceItems',
                 'InvoiceCreation', 'InvoiceCancelled', 'InvoiceRefunded', 'InvoiceSplit', 'InvoiceUnpaid', 'AfterCronJob',
                 'AddonActivated', 'AddonSuspended', 'AddonUnsuspended', 'AddonTerminated', 'AddonCancelled', 'AddonDeleted',
-                'InvoicePaid',
+                'InvoicePaid', 'ClientAreaProductDetailsOutput',
             ],
             array_keys(HookRegistry::all())
         );
@@ -127,7 +127,7 @@ final class MetaDataTest extends ModuleTestCase
             "HOOK DailyCronJob\nHOOK AdminAreaPage\nHOOK PreCronJob\nHOOK PreInvoicingGenerateInvoiceItems\n"
             . "HOOK InvoiceCreation\nHOOK InvoiceCancelled\nHOOK InvoiceRefunded\nHOOK InvoiceSplit\nHOOK InvoiceUnpaid\nHOOK AfterCronJob\n"
             . "HOOK DailyCronJob\nHOOK AddonActivated\nHOOK AddonSuspended\nHOOK AddonUnsuspended\nHOOK AddonTerminated\n"
-            . "HOOK AddonCancelled\nHOOK AddonDeleted\nHOOK InvoicePaid\n"
+            . "HOOK AddonCancelled\nHOOK AddonDeleted\nHOOK InvoicePaid\nHOOK ClientAreaProductDetailsOutput\n"
             . '[{"DisplayName":"Relical for WHMCS","APIVersion":"1.1","RequiresServer":true},[],"0.1.0",false]',
             $out
         );
@@ -180,7 +180,7 @@ final class MetaDataTest extends ModuleTestCase
             "HOOK DailyCronJob\nHOOK AdminAreaPage\nHOOK PreCronJob\nHOOK PreInvoicingGenerateInvoiceItems\n"
             . "HOOK InvoiceCreation\nHOOK InvoiceCancelled\nHOOK InvoiceRefunded\nHOOK InvoiceSplit\nHOOK InvoiceUnpaid\nHOOK AfterCronJob\n"
             . "HOOK DailyCronJob\nHOOK AddonActivated\nHOOK AddonSuspended\nHOOK AddonUnsuspended\nHOOK AddonTerminated\n"
-            . "HOOK AddonCancelled\nHOOK AddonDeleted\nHOOK InvoicePaid\n"
+            . "HOOK AddonCancelled\nHOOK AddonDeleted\nHOOK InvoicePaid\nHOOK ClientAreaProductDetailsOutput\n"
             . '[false,true,true,false]',
             $out
         );

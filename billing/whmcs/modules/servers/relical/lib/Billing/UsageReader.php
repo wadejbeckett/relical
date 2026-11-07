@@ -11,6 +11,7 @@ use WHMCS\Module\Server\Relical\Api\ControlClient;
 use WHMCS\Module\Server\Relical\Api\Exception\ApiException;
 use WHMCS\Module\Server\Relical\Api\Result\Usage;
 use WHMCS\Module\Server\Relical\Api\Result\UsageArchive;
+use WHMCS\Module\Server\Relical\Client\ArchiveRuns;
 use WHMCS\Module\Server\Relical\Support\DifferenceRecorder;
 use WHMCS\Module\Server\Relical\Support\DifferenceTable;
 use WHMCS\Module\Server\Relical\Support\Factory;
@@ -109,6 +110,7 @@ final class UsageReader
         private readonly \DateTimeZone $zone,
         ?\Closure $clock = null,
         ?\Closure $log = null,
+        private readonly ?ArchiveRuns $runs = null,
     ) {
         $this->clock = $clock ?? static fn (): \DateTimeImmutable => Factory::now();
         $this->log = $log ?? static function (string $message): void {
@@ -132,6 +134,9 @@ final class UsageReader
             new DifferenceTable(static fn (): Connection => $db, $zone),
             new ServerResolver($whmcs, Settings::load($whmcs)->tlsPins()),
             $zone,
+            null,
+            null,
+            new ArchiveRuns($db),
         );
     }
 
@@ -350,7 +355,8 @@ final class UsageReader
         string $today,
         UsageRun $run,
     ): void {
-        $this->whmcs->transaction(function () use ($addonId, $serverId, $usage, $settings, $now, $today, $run): void {
+        $lastSuccess = null;
+        $this->whmcs->transaction(function () use ($addonId, $serverId, $usage, $settings, $now, $today, $run, &$lastSuccess): void {
             $binding = $this->whmcs->lockBinding($addonId);
             if ($binding === null || !$binding->live() || $binding->serverId !== $serverId) {
                 // Changed since the run listed it; the next run reads it where it is now.
@@ -362,6 +368,7 @@ final class UsageReader
             }
             if ($usage !== null && $entry !== null) {
                 $this->archiveId($binding, $entry);
+                $lastSuccess = $entry->lastSuccess;
                 $reading = $this->billed($binding, $entry, $usage, $settings, $now, $run);
                 if ($reading !== null && $this->readings->keep($addonId, $reading)) {
                     $run->measured[] = $addonId;
@@ -372,6 +379,15 @@ final class UsageReader
             }
             $this->stale($binding, $today, $settings->staleAlertDays());
         });
+        if ($this->runs !== null && is_string($lastSuccess)) {
+            // For the client panel's "Last archived" (plan D6), after the
+            // reading is kept: nothing here may stop a reading.
+            try {
+                $this->runs->keep($addonId, $serverId, $lastSuccess, $now);
+            } catch (\Throwable $e) {
+                $this->logLine(sprintf('%s: could not keep the last archive run of add-on %d: %s', Module::DISPLAY_NAME, $addonId, $e->getMessage()));
+            }
+        }
     }
 
     /**

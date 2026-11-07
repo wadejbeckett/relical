@@ -76,4 +76,28 @@ final class ClientTextTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $this->text->recovery(" \t ");
     }
+
+    public function testThePriceBeforeOrdering(): void
+    {
+        self::assertSame(
+            'R60.00 a month for each domain, plus R10.00 a month for every 100 GB the archive uses on our storage, '
+            . 'at least 100 GB; nothing extra on your own storage.',
+            $this->text->price('R60.00', 'Monthly', null, 'R10.00', '100', '100'),
+        );
+        self::assertSame(
+            'R900.00 a year for each domain and a one-time setup fee of R50.00, plus R10.00 a month for every 0.5 GB '
+            . 'the archive uses on our storage; nothing extra on your own storage.',
+            $this->text->price('R900.00', 'Annually', 'R50.00', 'R10.00', '0.5', null),
+        );
+        $this->expectException(\InvalidArgumentException::class);
+        $this->text->price('R1.00', 'One Time', null, 'R1.00', '100', null);
+    }
+
+    public function testThePanelTexts(): void
+    {
+        self::assertSame('Space used: 141.7 GB, billed as 200 GB', $this->text->spaceUsed('141.7', '200'));
+        self::assertSame('Last archived: 06/11/2026', $this->text->lastArchived('2026-11-06'));
+        self::assertSame('Choose a domain of example.test to archive.', $this->text->orderIntro('example.test'));
+        self::assertSame('Your order for shop.example.test is placed. Archiving starts once its invoice is paid.', $this->text->ordered('shop.example.test'));
+    }
 }

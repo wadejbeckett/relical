@@ -227,6 +227,27 @@ final class ServerResolverTest extends TestCase
         );
     }
 
+    public function testAServiceWithoutAnAddonUsesTheRelicalRecordOfItsHost(): void
+    {
+        $plesk = $this->pleskServer('Panel.Example.Test');
+        $relical = $this->server([]);
+        $repo = new CapsuleRepository($this->db);
+        $service = $repo->service((int) $repo->addon($this->addon(0, $plesk))?->serviceId);
+        self::assertNotNull($service);
+
+        $server = $this->resolver()->forService($service);
+
+        self::assertSame($relical, $server->serverId);
+        self::assertSame(ResolvedServer::FROM_HOST, $server->source);
+
+        $bare = $repo->service((int) $repo->addon($this->addon(0, 0))?->serviceId);
+        self::assertNotNull($bare);
+        self::assertSame(
+            sprintf('The hosting service #%d has no server with a host name, so its Relical for WHMCS server record cannot be found.', $bare->id),
+            self::refusal(fn () => $this->resolver()->forService($bare)),
+        );
+    }
+
     public function testAServiceWithoutAServerIsRefused(): void
     {
         $this->server([]);

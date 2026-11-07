@@ -6,6 +6,7 @@ namespace Relical\Whmcs\Tests\Module;
 
 use PHPUnit\Framework\TestCase;
 use Relical\Whmcs\Tests\Stubs\ActivityLog;
+use Relical\Whmcs\Tests\Stubs\Csrf;
 use Relical\Whmcs\Tests\Stubs\HookRegistry;
 use Relical\Whmcs\Tests\Stubs\LocalApi;
 use Relical\Whmcs\Tests\Stubs\ModuleCallLog;
@@ -42,6 +43,7 @@ abstract class ModuleTestCase extends TestCase
         HookRegistry::reset();
         ActivityLog::reset();
         LocalApi::reset();
+        Csrf::reset();
         Factory::$transportFactory = null;
         Factory::$clock = null;
         Factory::$finalChargerFactory = null;

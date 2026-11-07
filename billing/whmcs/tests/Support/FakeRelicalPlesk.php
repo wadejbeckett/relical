@@ -582,6 +582,21 @@ final class FakeRelicalPlesk implements HttpTransportInterface
         throw new \InvalidArgumentException('no archive in the usage document for ' . $guid);
     }
 
+    /** Sets when the domain's archive last ran and last succeeded, as the usage document gives them. */
+    public function setLastSuccess(string $guid, string $at): void
+    {
+        $at = self::time($at);
+        foreach ($this->usageDomains() as $i => $entry) {
+            if ($entry['domain']['guid'] === $guid) {
+                $this->usage['domains'][$i]['archive']['last_run'] = $at;
+                $this->usage['domains'][$i]['archive']['last_success'] = $at;
+
+                return;
+            }
+        }
+        throw new \InvalidArgumentException('no archive in the usage document for ' . $guid);
+    }
+
     /**
      * The core's next run at $at, as far as the contract states it: an
      * archive whose domain no longer resolves on (or no longer exists) is

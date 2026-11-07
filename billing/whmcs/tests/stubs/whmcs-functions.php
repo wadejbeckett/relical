@@ -13,6 +13,7 @@ require_once __DIR__ . '/ModuleCallLog.php';
 require_once __DIR__ . '/HookRegistry.php';
 require_once __DIR__ . '/ActivityLog.php';
 require_once __DIR__ . '/LocalApi.php';
+require_once __DIR__ . '/Csrf.php';
 
 if (!function_exists('logModuleCall')) {
     /**
@@ -82,5 +83,26 @@ if (!function_exists('localAPI')) {
     function localAPI(string $command, array $postData = [], string $adminUsername = ''): array
     {
         return \Relical\Whmcs\Tests\Stubs\LocalApi::call($command, $postData, $adminUsername);
+    }
+}
+
+if (!function_exists('check_token')) {
+    /**
+     * WHMCS's CSRF check for a POST in the client area: stops the request
+     * when its token is wrong. The double throws instead (Csrf).
+     */
+    function check_token(string $type = 'WHMCS.default'): void
+    {
+        \Relical\Whmcs\Tests\Stubs\Csrf::check($type);
+    }
+}
+
+if (!function_exists('generate_token')) {
+    /** WHMCS's CSRF token of the session; 'plain' gives the token alone. */
+    function generate_token(string $type = 'form'): string
+    {
+        return $type === 'plain'
+            ? \Relical\Whmcs\Tests\Stubs\Csrf::TOKEN
+            : '<input type="hidden" name="token" value="' . \Relical\Whmcs\Tests\Stubs\Csrf::TOKEN . '" />';
     }
 }
