@@ -284,6 +284,21 @@ func TestRunDueTimeLimitNeverStarvesALongArchive(t *testing.T) {
 			t.Errorf("copied %q, notes %q", f.copied, out.Notes)
 		}
 	})
+	t.Run("punctual after a run of the whole limit", func(t *testing.T) {
+		// The run that finished catching up took the whole limit; the
+		// archive is punctual now and not the first of the process.
+		f := newDueFix(t)
+		f.env.Cfg.Archive.MaxRunHours = 20
+		place(t, f.p, placed{aid: aid1, guid: guidA})
+		place(t, f.p, placed{aid: aid2, guid: guidB, domainID: "23", domain: "shop.example.test"})
+		f.history(aid1, 21*time.Hour, 20*time.Hour+10*time.Minute)
+		f.history(aid2, 40*time.Hour, time.Hour)
+		f.take["shop.example.test"] = time.Hour
+		out := f.runDue()
+		if len(f.copied) < 2 || f.copied[0] != "shop.example.test" || f.copied[1] != "example.test" {
+			t.Errorf("copied %q, notes %q", f.copied, out.Notes)
+		}
+	})
 	t.Run("the first of the process", func(t *testing.T) {
 		f := newDueFix(t)
 		f.env.Cfg.Archive.MaxRunHours = 20

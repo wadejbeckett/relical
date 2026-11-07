@@ -3,12 +3,14 @@ package archive
 // report.go is the archive part of `relical report` (4.4): one entry per
 // active, frozen or held archive and one per blocked binding, the
 // critical lines (the unacknowledged alarms of every archive that is not
-// purged, duplicate bindings) and the archive warnings. It reads stored
-// facts: owner files, summaries, the watch files, the escrow record,
-// state.json and, for archives with an open alarm or a summary that
-// cannot be read only, the alarms of their index (read-only).
+// purged, duplicate bindings, owner files that cannot be read) and the
+// archive warnings. It reads stored facts: owner files, summaries, the
+// watch files, the escrow record, state.json and, only for archives with
+// an open alarm, a summary that cannot be read or an owner file that
+// cannot be read, their index (read-only).
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/escrow"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
 	"github.com/wadejbeckett/relical/core/internal/job"
+	"github.com/wadejbeckett/relical/core/internal/keys"
 )
 
 // Report thresholds (4.4).
@@ -70,6 +73,9 @@ func ArchiveReportOf(p Paths, cfg *config.Config, st job.State, inv *inventory.I
 		// the entries below (a retired archive, a duplicate binding, a
 		// summary that cannot be read); only a purged archive has none.
 		rep.Critical = append(rep.Critical, openAlarms(p, o.AID, o.DomainName, f.sums)...)
+	}
+	for _, pr := range f.problems {
+		rep.Critical = append(rep.Critical, unreadableOwner(p, pr)...)
 	}
 	for _, o := range f.owners {
 		s, ok := f.sums[o.AID]
@@ -224,6 +230,45 @@ func openAlarms(p Paths, aid, domain string, sums map[string]index.Summary) []st
 	})
 	if err != nil {
 		return nil
+	}
+	return out
+}
+
+// unreadableOwner are the critical lines of an owner file that cannot be
+// read: one saying that no archive on the server is copied until it is
+// repaired (Locate refuses while any owner file cannot be read), and the
+// open alarms of its archive, whose id the file's name gives. The domain
+// and the alarms come from the archive's index, read-only; without it the
+// line names the archive.
+func unreadableOwner(p Paths, problem error) []string {
+	const stopped = "no archive on this server is copied until it is repaired"
+	var ofe *keys.OwnerFileError
+	if !errors.As(problem, &ofe) {
+		return []string{fmt.Sprintf("an archive owner file cannot be read (%v); %s", problem, stopped)}
+	}
+	name := "archive " + ofe.AID
+	var open []index.Alarm
+	_ = index.Read(p.Index(ofe.AID), func(r *index.ReadTx) error {
+		m, err := r.Meta()
+		if err != nil {
+			return err
+		}
+		if m.DomainName != "" {
+			name = m.DomainName
+		}
+		if m.State == StatePurged {
+			return nil
+		}
+		return r.ForEachAlarm(func(a index.Alarm) error {
+			if a.Acked == 0 {
+				open = append(open, a)
+			}
+			return nil
+		})
+	})
+	out := []string{fmt.Sprintf("%s: the owner file of archive %s cannot be read (%v); %s", name, ofe.AID, ofe.Err, stopped)}
+	for _, a := range open {
+		out = append(out, alarmLine(name, a))
 	}
 	return out
 }

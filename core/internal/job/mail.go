@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/archive/index"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
@@ -44,8 +45,11 @@ func (e Env) Mailboxes(sub inventory.Subscription) ([]locator.Mailbox, error) {
 // binding, and the archive copy refuses while one cannot be read), a
 // duplicate binding, a frozen, held or purged archive, a domain the
 // inventory lists frozen before the next lifecycle evaluation records it,
-// or a first pass still running keeps the domain in the mail backup, so
-// switching archiving on or off never opens a window without one.
+// a first pass still running, an open alarm of the archive (a replaced or
+// rolled-back repository, damage found by the check: an administrator
+// must resolve it) or no successful run for twice the interval keeps the
+// domain in the mail backup, so neither switching archiving on or off
+// nor an archive that has stopped copying opens a window without one.
 func (e Env) ArchivedByArchive(sub inventory.Subscription) map[string]bool {
 	out := map[string]bool{}
 	if sub.Archive == nil || sub.ArchiveInvalid != "" || len(sub.Archive.Domains) == 0 {
@@ -67,11 +71,32 @@ func (e Env) ArchivedByArchive(sub inventory.Subscription) map[string]bool {
 			continue
 		}
 		s, err := index.ReadSummary(filepath.Join(e.Cfg.StateDir, "archive", aids[0], index.SummaryName))
-		if err == nil && s.AID == aids[0] && s.State == "active" && s.FirstPassComplete {
+		if err == nil && s.AID == aids[0] && s.State == "active" && s.FirstPassComplete && s.Alarms == 0 &&
+			copiedRecently(s.LastSuccess, sub.Archive.IntervalHours, e.Now()) {
 			out[d.Name] = true
 		}
 	}
 	return out
+}
+
+// copiedRecently reports whether an archive's last successful run (its
+// summary's last_success) is within twice its interval of now: an archive
+// that has not copied for longer (its destination full or unreachable,
+// a run of failures) keeps no new mail, so the mail unit keeps the
+// domain. An interval the inventory does not give is 24 hours, the
+// archive's default.
+func copiedRecently(lastSuccess *string, intervalHours int, now time.Time) bool {
+	if lastSuccess == nil {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, *lastSuccess)
+	if err != nil {
+		return false
+	}
+	if intervalHours <= 0 {
+		intervalHours = 24
+	}
+	return now.Sub(t) <= 2*time.Duration(intervalHours)*time.Hour
 }
 
 // backupMailboxes lists the mailboxes the mail unit backs up: those of

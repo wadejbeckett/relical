@@ -319,7 +319,7 @@ func RunDue(ctx context.Context, due *DueLock, env SchedEnv, inv inventory.Inven
 	orderDue(dueTs)
 	copied := map[string]bool{}
 	limit := time.Duration(env.Cfg.Archive.MaxRunHours) * time.Hour
-	s := &scheduler{env: &env, due: true, noRemove: noRemove}
+	s := &scheduler{env: &env, due: true, noRemove: noRemove, deadline: deadline}
 	for i, t := range dueTs {
 		if ctx.Err() != nil {
 			break
@@ -463,6 +463,10 @@ type scheduler struct {
 	noRemove bool
 	// checked is set once the process made its one archive check.
 	checked bool
+	// deadline is the time limit of a --due process: no check starts
+	// at or after it (the check reads a part of every pack, and the
+	// unit's timeout follows the limit closely).
+	deadline time.Time
 	// removal is what removal decided for the archive whose run.lock the
 	// after hook holds; result reads it.
 	removal job.Removal
@@ -506,7 +510,8 @@ func RemovalSpaced(last, now time.Time) bool { return !now.Before(last.Add(Remov
 
 // after returns the hook Copy runs while it still holds the archive's
 // run.lock: removal's decision, the watch file, and (under --due) the
-// weekly check of one archive per process.
+// weekly check of one archive per process, started only before the time
+// limit; past it, a later process makes it.
 func (s *scheduler) after(t target) func(ctx context.Context, lock *RunLock, res *CopyResult) {
 	return func(ctx context.Context, lock *RunLock, res *CopyResult) {
 		if res.AID == "" || lock.held(res.AID) != nil {
@@ -521,7 +526,7 @@ func (s *scheduler) after(t target) func(ctx context.Context, lock *RunLock, res
 			w = newWatch()
 		}
 		s.removal = s.removalFor(t, res, w, now)
-		if s.due && !s.checked && res.OK() && res.Skipped == "" && ctx.Err() == nil {
+		if s.due && !s.checked && res.OK() && res.Skipped == "" && ctx.Err() == nil && s.env.Copy.now().Before(s.deadline) {
 			if s.check(ctx, lock, res) {
 				s.checked = true
 			}

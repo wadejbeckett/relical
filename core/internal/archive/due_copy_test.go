@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/wadejbeckett/relical/core/internal/archive/index"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
 )
@@ -92,5 +94,54 @@ func TestRunDueResticCallsPerArchive(t *testing.T) {
 	t.Logf("a run with one new message in one folder: %v", calls)
 	if want := map[string]int{"cat config": 1, "unlock": 1, "snapshots": 1, "list snapshots": 1, "backup": 1, "dump": 1}; !reflect.DeepEqual(calls, want) {
 		t.Errorf("a run with one new message made restic calls %v, want %v", calls, want)
+	}
+}
+
+// The real copy marks why it skipped an archive, and under --due only a
+// busy archive (its run.lock held by archive --domain, a clean-up or a
+// purge) or an inactive one is no failure (4.3); a copy refused for
+// another precondition (a full state file system) fails the unit.
+func TestRunDueSkipsOfTheRealCopy(t *testing.T) {
+	d := newDueWithCopy(t)
+	d.f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	d.f.ok()
+	aid := d.f.aid()
+	s := &scheduler{env: &d.env, due: true}
+	target := target{d: d.f.cd, mode: "copy"}
+
+	l, err := LockRun(d.f.p, aid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := d.f.copy()
+	l.Release()
+	if !res.Busy || res.Inactive || res.Skipped == "" {
+		t.Errorf("busy archive: %+v", res)
+	}
+	if r := s.result(res, target, Outcome{}); !r.OK || r.Error != "" || !strings.HasPrefix(r.Note, "busy") {
+		t.Errorf("busy archive under --due: %+v", r)
+	}
+
+	if err := index.NewWriter(d.f.p.Index(aid)).UpdateMeta(func(m *index.Meta) error { m.State = StateFrozen; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	res = d.f.copy()
+	if !res.Inactive || res.Busy || !strings.Contains(res.Skipped, "frozen") {
+		t.Errorf("frozen archive: %+v", res)
+	}
+	if r := s.result(res, target, Outcome{}); !r.OK || r.Error != "" || !strings.Contains(r.Note, "frozen") {
+		t.Errorf("frozen archive under --due: %+v", r)
+	}
+
+	if err := index.NewWriter(d.f.p.Index(aid)).UpdateMeta(func(m *index.Meta) error { m.State = StateActive; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	d.f.env.FreeSpace = func(string) (uint64, error) { return 1 << 20, nil }
+	res = d.f.copy()
+	if res.Busy || res.Inactive || !strings.Contains(res.Skipped, "bytes free") {
+		t.Errorf("full state file system: %+v", res)
+	}
+	if r := s.result(res, target, Outcome{}); r.OK || !strings.HasSuffix(r.Error, "; nothing was done") {
+		t.Errorf("full state file system under --due: %+v", r)
 	}
 }

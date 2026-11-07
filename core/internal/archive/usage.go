@@ -1,7 +1,8 @@
 package archive
 
 // usage.go builds the usage document (4.5) from stored facts only: the
-// owner files, each archive's summary.json, the ledger's state lines,
+// owner files (and the names of those that cannot be read), each
+// archive's summary.json, the ledger's state lines,
 // state.json and inventory-last.json. It opens no index and runs neither
 // restic nor doveadm, and it never evaluates or commits a lifecycle
 // transition.
@@ -20,24 +21,34 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/keys"
 )
 
+// The blocked_reason of a usage entry (4.5): two archives carry the
+// domain's binding, or an owner file that cannot be read may.
+const (
+	BlockedDuplicate = "duplicate-binding"
+	BlockedOwnerFile = "owner-file-unreadable"
+)
+
 // facts are the stored facts of every archive.
 type facts struct {
 	owners   []keys.Owner
 	sums     map[string]index.Summary // by aid; missing when unreadable
 	carriers map[string][]string      // binding -> non-retired aids
 	last     *lastInventory
+	// problems are the owner files that could not be read: while there
+	// is one, no archive on the server is found or created (Locate).
+	problems []error
 }
 
 func readFacts(p Paths) (facts, error) {
 	f := facts{sums: map[string]index.Summary{}, carriers: map[string][]string{}, last: readLast(p)}
-	owners, _, err := keys.ArchiveOwners(p.Keys)
+	owners, problems, err := keys.ArchiveOwners(p.Keys)
 	if errors.Is(err, fs.ErrNotExist) {
 		return f, nil
 	}
 	if err != nil {
 		return f, err
 	}
-	f.owners = owners
+	f.owners, f.problems = owners, problems
 	for _, o := range owners {
 		if s, err := index.ReadSummary(p.Summary(o.AID)); err == nil && s.AID == o.AID {
 			f.sums[o.AID] = s
@@ -198,14 +209,23 @@ func BuildUsage(p Paths, cfg *config.Config, dests Destinations, st job.State, v
 			Subscription: job.UsageRef{ID: o.SubscriptionID, Name: subName}, Account: usageAccount(o.Account), Archive: ua}})
 	}
 	// A listed domain whose binding several archives carry stays in the
-	// document, blocked, until an administrator resolves it.
+	// document, blocked, until an administrator resolves it. So does one
+	// that no readable archive carries while an owner file cannot be
+	// read: that file may be its archive's, and no archive is copied or
+	// created until it is repaired.
 	if f.last != nil {
 		for _, ls := range f.last.Subscriptions {
 			if ls.Archive == nil {
 				continue
 			}
 			for _, ld := range ls.Archive.Domains {
-				if len(f.carriers[ld.GUID]) < 2 {
+				reason := ""
+				switch n := len(f.carriers[ld.GUID]); {
+				case n > 1:
+					reason = BlockedDuplicate
+				case n == 0 && len(f.problems) > 0:
+					reason = BlockedOwnerFile
+				default:
 					continue
 				}
 				_, owner := dests(ls.Archive.Destination)
@@ -216,7 +236,7 @@ func BuildUsage(p Paths, cfg *config.Config, dests Destinations, st job.State, v
 				domains = append(domains, keyed{ls.ID, ld.ID, job.UsageDomain{
 					Domain:       job.UsageDomainRef{ID: ld.ID, Name: ld.Name, GUID: ld.GUID},
 					Subscription: job.UsageRef{ID: ls.ID, Name: ls.Name}, Account: acct,
-					Archive: job.UsageArchive{State: "blocked", BlockedReason: "duplicate-binding", EnabledBy: orEmpty(ld.EnabledBy),
+					Archive: job.UsageArchive{State: "blocked", BlockedReason: reason, EnabledBy: orEmpty(ld.EnabledBy),
 						FrozenBy: orEmpty(ld.FrozenBy), Mode: ls.Archive.Mode, DestinationOwner: owner}}})
 			}
 		}

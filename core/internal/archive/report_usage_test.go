@@ -352,3 +352,45 @@ func TestUsageActiveSinceIsTheLastResume(t *testing.T) {
 		t.Errorf("active_since %v", a)
 	}
 }
+
+// An owner file that cannot be read stops every copy on the server
+// (Locate refuses while any owner file is unreadable), so the report says
+// so as a critical line and keeps the archive's open alarms, read from
+// its index read-only; the usage document keeps every listed domain that
+// no readable archive carries, blocked, instead of dropping it.
+func TestAnUnreadableOwnerFileIsNeverSilent(t *testing.T) {
+	p, cfg, inv := sample(t)
+	if err := os.WriteFile(filepath.Join(keysArchiveDir(p), aidExample+".owner"), []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := ArchiveReportOf(p, cfg, job.State{}, &inv, sampleNow)
+	joined := strings.Join(rep.Critical, "\n")
+	for _, want := range []string{
+		"example.test: the owner file of archive " + aidExample + " cannot be read (",
+		"; no archive on this server is copied until it is repaired",
+		"example.test: integrity alarm al",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no critical line with %q in\n%s", want, joined)
+		}
+	}
+
+	u, err := BuildUsage(p, cfg, testDestinations, job.State{}, "0.3.0", sampleNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, d := range u.Domains {
+		names = append(names, d.Domain.Name+" "+d.Archive.State+" "+d.Archive.BlockedReason)
+	}
+	if want := []string{"example.test blocked owner-file-unreadable", "shop.example.test frozen ", "twin.example.test blocked duplicate-binding"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("domains %q, want %q", names, want)
+	}
+	ex := u.Domains[0]
+	if ex.Domain.GUID != guidA || ex.Subscription.Name != "example.test" || ex.Account.Login != "cust1" || ex.Archive.ID != nil ||
+		!reflect.DeepEqual(ex.Archive.EnabledBy, []string{"plan"}) || ex.Archive.DestinationOwner != "provider" {
+		t.Errorf("blocked example.test %+v", ex)
+	}
+}
+
+func keysArchiveDir(p Paths) string { return filepath.Join(p.Keys, "archive") }

@@ -119,3 +119,32 @@ func TestRunOneMakesNoCheck(t *testing.T) {
 		t.Errorf("checks %q", f.checks.calls)
 	}
 }
+
+// A copy that ends at or past the time limit is followed by no check: the
+// check reads a part of every pack, and started that late it would run
+// into the unit's own timeout. A later process with time left makes it.
+func TestNoCheckAfterTheTimeLimit(t *testing.T) {
+	f := newDueFix(t)
+	f.env.Cfg.Archive.MaxRunHours = 20
+	f.inv.Subscriptions[0].Archive.Domains = f.inv.Subscriptions[0].Archive.Domains[:1]
+	place(t, f.p, placed{aid: aid1, guid: guidA})
+	f.history(aid1, 21*time.Hour, 20*time.Hour+10*time.Minute)
+	f.behind(aid1)
+	f.take["example.test"] = 20*time.Hour + 10*time.Minute
+	out := f.runDue()
+	if len(f.checks.calls) != 0 {
+		t.Errorf("a check after the time limit: %q", f.checks.calls)
+	}
+	if len(out.Results) != 1 || !out.Results[0].OK {
+		t.Errorf("results %+v", out.Results)
+	}
+	if m := meta(t, f.p, aid1); m.CheckLast != 0 {
+		t.Errorf("a check was recorded: %+v", m)
+	}
+	f.take["example.test"] = time.Hour
+	f.clock = f.clock.Add(time.Hour)
+	f.runDue()
+	if len(f.checks.calls) != 3 || !strings.HasPrefix(f.checks.calls[0], aid1) {
+		t.Errorf("the next process checked %q", f.checks.calls)
+	}
+}
