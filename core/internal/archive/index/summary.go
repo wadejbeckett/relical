@@ -33,6 +33,7 @@ type Summary struct {
 	State             string        `json:"state"`
 	Mailboxes         int           `json:"mailboxes"`
 	Messages          uint64        `json:"messages"`
+	RemovedEver       uint64        `json:"removed_ever"`
 	Contents          uint64        `json:"contents"`
 	ArchivedBytes     uint64        `json:"archived_bytes"`
 	StoredBytes       uint64        `json:"stored_bytes"`
@@ -105,6 +106,9 @@ func (r *ReadTx) Summarize() (Summary, error) {
 	var oldest, newest int64
 	if err := r.ForEachInstanceAll(func(in Instance) error {
 		s.Messages++
+		if in.GoneWhy == GoneRemoved || in.GoneWhy == GoneCleanup {
+			s.RemovedEver++
+		}
 		if oldest == 0 || in.Received < oldest {
 			oldest = in.Received
 		}

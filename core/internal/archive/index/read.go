@@ -218,6 +218,18 @@ func (r *ReadTx) ForEachFolderInstance(g GUID, fn func(Instance) error) error {
 	return nil
 }
 
+// CountFolderInstances counts the instances of one folder, of every
+// UIDVALIDITY it had, without decoding them.
+func (r *ReadTx) CountFolderInstances(g GUID) int {
+	p := g[:]
+	n := 0
+	c := r.b(bInst).Cursor()
+	for k, _ := c.Seek(p); k != nil && bytes.HasPrefix(k, p); k, _ = c.Next() {
+		n++
+	}
+	return n
+}
+
 // ForEachInstanceAll walks every instance in key order.
 func (r *ReadTx) ForEachInstanceAll(fn func(Instance) error) error {
 	return r.b(bInst).ForEach(func(k, v []byte) error {

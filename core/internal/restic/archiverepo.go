@@ -472,7 +472,8 @@ func contentPath(sha string) string { return "c/" + sha[:2] + "/" + sha }
 // destination holds now (the removal's R5 reads back only this way).
 //
 // restic restores what it can read and exits 1 ("There were N errors")
-// when some files could not be read (a damaged blob): then the counts
+// when some files could not be read (a damaged blob): then, and only
+// then (restic's fatal errors exit 1 too), the counts
 // are filled all the same and the error is returned beside them, so a
 // caller can keep what did arrive (an archive restore, plan 5.5 step 4)
 // or, as every read-back that proves something must, take the error
@@ -572,11 +573,19 @@ func (b *ReadBack) RestoreInclude(ctx context.Context, snapshot, dir, target str
 }
 
 // partialRestore reports whether err is a restore that ran to its end
-// and could not read some files: exit 1, not cancelled.
+// and could not read some files: exit 1, not cancelled, ending with
+// restic's "Fatal: There were N errors". Restic exits 1 for fatal errors
+// too (a snapshot it cannot find or load, a subfolder the snapshot lacks:
+// checked with restic 0.19.1); those read no file, so they are no partial
+// restore.
 func partialRestore(err error) bool {
 	var ee *ExitError
-	return errors.As(err, &ee) && ee.Code == 1 && ee.Cancelled == nil
+	return errors.As(err, &ee) && ee.Code == 1 && ee.Cancelled == nil && restoreErrorsRE.MatchString(ee.Stderr)
 }
+
+// restoreErrorsRE is the last line of a restore that skipped files it
+// could not read.
+var restoreErrorsRE = regexp.MustCompile(`(?m)^Fatal: There were [0-9]+ errors\s*$`)
 
 // ListSnapshotFiles returns the names of the snapshot files at the
 // backend (restic list snapshots), none of them loaded, so a file restic

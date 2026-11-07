@@ -307,7 +307,9 @@ func classify(inv inventory.Inventory, o keys.Owner, blocked []inventory.Skip) l
 // another owner account (by account id) holds for `owner-changed`, which
 // only archive-adopt ends; a move to another subscription of the same
 // account updates the owner file's subscription_id and continues; a new
-// name is added to the name history; absent from two consecutive
+// name is added to the name history; a listed archive of the same
+// account records its subscription's interval (meta interval_seen, which
+// archive-status shows); absent from two consecutive
 // validated inventories at least AbsenceGap apart holds for `off`. An
 // archive whose domain state is unknown (classify) never moves.
 func Evaluate(ctx context.Context, due *DueLock, p Paths, load func(context.Context) (inventory.Inventory, error), now time.Time) (Evaluation, error) {
@@ -554,6 +556,11 @@ func (e *evaluator) listed(w *index.Writer, o keys.Owner, m index.Meta, lk look,
 		}
 		if ownerOK {
 			n.SubscriptionID, n.SubscriptionName, n.Account = nu.SubscriptionID, sub.Name, accountJSON(nu.Account)
+		}
+		// The interval the subscription archives at now, which
+		// archive-status shows with the next due time.
+		if sub.Archive != nil && sub.Archive.IntervalHours > 0 {
+			n.IntervalSeen = int64(sub.Archive.IntervalHours)
 		}
 		switch m.State {
 		case StateActive, StateFrozen:

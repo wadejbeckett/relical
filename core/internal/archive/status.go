@@ -354,6 +354,7 @@ type ListEntry struct {
 	RemovedEver      uint64          `json:"removed_ever"`
 	HasContent       bool            `json:"has_content"`
 	DuplicateOf      []string        `json:"duplicate_of"`
+	ReadError        *string         `json:"read_error"`
 }
 
 // ListRepo is what archive-list needs of an archive repository whose
@@ -368,7 +369,12 @@ type ListRepo interface {
 // held only those that are held and those whose binding another archive
 // that is not retired carries too. holdDays is archive.hold_days; repo
 // opens an archive's repository, which is asked only when the index shows
-// no content.
+// no content. The counts come from the archive's summary.json (rewritten
+// after every commit); only when it cannot be read are the index's
+// instances walked. What cannot be read of one archive (its index, its
+// repository) is named on that archive's entry (read_error), never fails
+// the list; an archive whose repository cannot be read is taken to hold
+// mail, so it is never shown as empty.
 func ArchiveList(ctx context.Context, p Paths, held bool, holdDays int, repo func(o keys.Owner) (ListRepo, error)) ([]ListEntry, error) {
 	owners, problems, err := keys.ArchiveOwners(p.Keys)
 	if err != nil {
@@ -386,6 +392,9 @@ func ArchiveList(ctx context.Context, p Paths, held bool, holdDays int, repo fun
 	out := []ListEntry{}
 	sort.Slice(owners, func(i, j int) bool { return owners[i].AID < owners[j].AID })
 	for _, o := range owners {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		dups := []string{}
 		if !o.IsRetired() {
 			for _, a := range byBinding[o.Binding] {
@@ -403,8 +412,10 @@ func ArchiveList(ctx context.Context, p Paths, held bool, holdDays int, repo fun
 		if o.IsRetired() {
 			e.State, e.HeldReason = StateHeld, strPtr(HeldRetired)
 		}
+		sum, serr := index.ReadSummary(p.Summary(o.AID))
+		haveSum := serr == nil && sum.AID == o.AID
 		// The meta decides whether --held lists the archive, before any
-		// walk; the instances are then walked once, for both counts.
+		// count is read.
 		skip := false
 		err := index.Read(p.Index(o.AID), func(r *index.ReadTx) error {
 			m, err := r.Meta()
@@ -426,7 +437,9 @@ func ArchiveList(ctx context.Context, p Paths, held bool, holdDays int, repo fun
 			if e.StoredBytes, _, _, err = r.StoredBytes(); err != nil {
 				return err
 			}
-			if err := r.ForEachInstanceAll(func(in index.Instance) error {
+			if haveSum {
+				e.Messages, e.RemovedEver = sum.Messages, sum.RemovedEver
+			} else if err := r.ForEachInstanceAll(func(in index.Instance) error {
 				e.Messages++
 				if in.GoneWhy == index.GoneRemoved || in.GoneWhy == index.GoneCleanup {
 					e.RemovedEver++
@@ -445,31 +458,40 @@ func ArchiveList(ctx context.Context, p Paths, held bool, holdDays int, repo fun
 				return nil
 			})
 		})
-		if errors.Is(err, index.ErrMissing) {
-			// No index (the state directory was lost, a rebuild is due):
-			// the last summary.json, when there is one, gives the state and
-			// the counts; the repository says whether it holds mail.
-			if sum, serr := index.ReadSummary(p.Summary(o.AID)); serr == nil {
+		if err != nil && !errors.Is(err, index.ErrMissing) {
+			e.ReadError = strPtr(fmt.Sprintf("its index cannot be read: %v", err))
+			e.HasContent, e.Messages, e.RemovedEver, e.StoredBytes = false, 0, 0, 0
+		}
+		if err != nil {
+			// No index (the state directory was lost, a rebuild is due) or
+			// one that cannot be read: the last summary.json, when there is
+			// one, gives the state and the counts; the repository says
+			// whether it holds mail.
+			skip = false
+			if haveSum {
 				if sum.State != "" {
 					e.State = sum.State
 				}
-				e.StoredBytes, e.Messages = sum.StoredBytes, sum.Messages
+				e.StoredBytes, e.Messages, e.RemovedEver = sum.StoredBytes, sum.Messages, sum.RemovedEver
 			}
-			err = nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("archive %s: %w", o.AID, err)
 		}
 		if skip || held && e.State != StateHeld && len(dups) == 0 {
 			continue
 		}
 		if !e.HasContent {
 			rp, err := repo(o)
-			if err != nil {
-				return nil, fmt.Errorf("archive %s: %w", o.AID, err)
+			if err == nil {
+				e.HasContent, err = repositoryHasContent(ctx, rp)
 			}
-			if e.HasContent, err = repositoryHasContent(ctx, rp); err != nil {
-				return nil, fmt.Errorf("archive %s: whether its repository holds mail: %w", o.AID, err)
+			if err != nil {
+				if cerr := ctx.Err(); cerr != nil {
+					return nil, cerr
+				}
+				msg := fmt.Sprintf("whether its repository holds mail cannot be read, so it is taken to hold mail: %v", err)
+				if e.ReadError != nil {
+					msg = *e.ReadError + "; " + msg
+				}
+				e.HasContent, e.ReadError = true, &msg
 			}
 		}
 		out = append(out, e)

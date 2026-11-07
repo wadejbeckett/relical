@@ -3,6 +3,7 @@ package archive
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -129,6 +130,38 @@ func TestArchiveStatus(t *testing.T) {
 	}
 	if st.State != StateHeld || *st.HeldReason != HeldOff || *st.HeldSince != "2026-11-06T03:05:00Z" || *st.PurgeDue != "2026-12-06T03:05:00Z" || st.NextDue != nil {
 		t.Errorf("held %+v", st)
+	}
+}
+
+// The interval is the one the lifecycle evaluation of the last archive
+// --due recorded from the inventory (meta interval_seen): unknown before
+// any evaluation, then filled with next_due from the last successful
+// run, and following a changed interval.
+func TestArchiveStatusIntervalFromTheDueEvaluation(t *testing.T) {
+	g := newRig(t, "2.3")
+	_, _, _ = g.base()
+	st, err := ArchiveStatus(g.p, aid1, 365)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.IntervalHours != nil || st.NextDue != nil {
+		t.Fatalf("before any evaluation: interval %v next due %v", st.IntervalHours, st.NextDue)
+	}
+	evaluate(t, g.p, listedA(StateActive), t0.Add(2*time.Hour))
+	if st, err = ArchiveStatus(g.p, aid1, 365); err != nil {
+		t.Fatal(err)
+	}
+	if st.IntervalHours == nil || *st.IntervalHours != 24 || st.NextDue == nil || *st.NextDue != "2026-11-07T02:37:00Z" {
+		t.Errorf("after an evaluation: interval %v next due %v", st.IntervalHours, st.NextDue)
+	}
+	s := sub("17", "example.test", "5", "cust1", dom("17", guidA, "example.test"))
+	s["archive"].(map[string]any)["interval_hours"] = 6
+	evaluate(t, g.p, invJSON([]map[string]any{s}), t0.Add(3*time.Hour))
+	if st, err = ArchiveStatus(g.p, aid1, 365); err != nil {
+		t.Fatal(err)
+	}
+	if st.IntervalHours == nil || *st.IntervalHours != 6 || st.NextDue == nil || *st.NextDue != "2026-11-06T08:37:00Z" {
+		t.Errorf("after the interval changed: interval %v next due %v", st.IntervalHours, st.NextDue)
 	}
 }
 
@@ -286,7 +319,7 @@ func (g *rig) backupOnly(repo restic.ArchiveRepo, aid, kind string, lines ...man
 
 // archive-list --held reads only the meta of an archive it does not list:
 // an active archive whose instances cannot be decoded is skipped by the
-// held listing, and fails the full one.
+// held listing, and named on its own entry by the full one.
 func TestArchiveListHeldReadsOnlyTheMetaOfOthers(t *testing.T) {
 	g := newRig(t, "2.3")
 	_, _, _ = g.base()
@@ -308,8 +341,87 @@ func TestArchiveListHeldReadsOnlyTheMetaOfOthers(t *testing.T) {
 	if err != nil || len(held) != 1 || held[0].Archive != aid3 {
 		t.Errorf("--held: %v %+v", err, held)
 	}
-	if _, err := ArchiveList(context.Background(), g.p, false, 30, repoFor); err == nil || !strings.Contains(err.Error(), "archive "+aid1) {
-		t.Errorf("the full listing: %v", err)
+	// The full listing names the archive whose index cannot be read, and
+	// still lists the others.
+	all, err := ArchiveList(context.Background(), g.p, false, 30, repoFor)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("the full listing: %v %+v", err, all)
+	}
+	if e := all[0]; e.Archive != aid1 || e.ReadError == nil || !strings.Contains(*e.ReadError, "its index cannot be read") {
+		t.Errorf("the archive whose index cannot be read: %+v", e)
+	}
+	if e := all[1]; e.Archive != aid3 || e.ReadError != nil {
+		t.Errorf("the other archive: %+v", e)
+	}
+}
+
+// failingRepo is a repository that cannot be listed.
+type failingRepo struct{}
+
+func (failingRepo) SnapshotsJSON(context.Context) (restic.SnapshotListing, error) {
+	return restic.SnapshotListing{}, errors.New("restic snapshots: exit 1: Fatal: unable to open config file: no such file")
+}
+func (failingRepo) ReadBack() (*restic.ReadBack, error) { return nil, errors.New("not reached") }
+
+// A repository that cannot be opened or listed is named on its own entry,
+// which is taken to hold mail (never shown as empty); the other archives
+// are listed as usual.
+func TestArchiveListNamesAnUnreadableRepositoryOnItsEntry(t *testing.T) {
+	g := newRig(t, "2.3")
+	_, _, _ = g.base()
+	const aid3, aid4 = "a3333333333333333", "a4444444444444444"
+	place(t, g.p, placed{aid: aid3, guid: guidB, domain: "shop.example.test", domainID: "23"})
+	place(t, g.p, placed{aid: aid4, guid: guidC, domain: "other.example.test", domainID: "29"})
+	repoFor := func(o keys.Owner) (ListRepo, error) {
+		switch o.AID {
+		case aid3:
+			return failingRepo{}, nil
+		case aid4:
+			return nil, errors.New("archive a4444444444444444 is on destination \"gone\", which the configuration does not define")
+		}
+		return g.repo, nil
+	}
+	all, err := ArchiveList(context.Background(), g.p, false, 30, repoFor)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("%v %+v", err, all)
+	}
+	if e := all[0]; e.Archive != aid1 || e.ReadError != nil || !e.HasContent || e.Messages != 5 {
+		t.Errorf("aid1 %+v", e)
+	}
+	for _, e := range all[1:] {
+		if !e.HasContent || e.ReadError == nil || !strings.Contains(*e.ReadError, "whether its repository holds mail cannot be read") {
+			t.Errorf("%s: %+v", e.Archive, e)
+		}
+	}
+	b, _ := json.Marshal(all[0])
+	if !strings.Contains(string(b), `"read_error":null`) {
+		t.Errorf("%s", b)
+	}
+}
+
+// archive-list takes the counts from summary.json, rewritten after every
+// commit, and walks no instance: an instance that cannot be decoded does
+// not stop it.
+func TestArchiveListTakesTheCountsFromTheSummary(t *testing.T) {
+	g := newRig(t, "2.3")
+	_, _, _ = g.base()
+	g.run(rid(3), &manifest.Gone{FGUID: workA, UID: 2, Why: manifest.WhyRemoved})
+	if err := writeSummary(g.p, aid1); err != nil {
+		t.Fatal(err)
+	}
+	db, err := bolt.Open(g.p.Index(aid1), 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("inst")).Put([]byte("x"), []byte("not an instance")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	all, err := ArchiveList(context.Background(), g.p, false, 30, func(keys.Owner) (ListRepo, error) { return g.repo, nil })
+	if err != nil || len(all) != 1 || all[0].Messages != 5 || all[0].RemovedEver != 1 || !all[0].HasContent || all[0].ReadError != nil {
+		t.Errorf("%v %+v", err, all)
 	}
 }
 

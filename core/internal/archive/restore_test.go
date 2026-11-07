@@ -17,9 +17,12 @@ import (
 
 	"github.com/wadejbeckett/relical/core/internal/archive/index"
 	"github.com/wadejbeckett/relical/core/internal/archive/manifest"
+	"github.com/wadejbeckett/relical/core/internal/inventory"
 	"github.com/wadejbeckett/relical/core/internal/job"
+	"github.com/wadejbeckett/relical/core/internal/keys"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
 	"github.com/wadejbeckett/relical/core/internal/testutil/dovecotmodel"
+	"github.com/wadejbeckett/relical/core/internal/testutil/resticmodel"
 )
 
 const (
@@ -365,6 +368,18 @@ func TestRestoreRefusesBeforeAnyDownload(t *testing.T) {
 		"not archived": {nil, RestoreRequest{Domain: "other.example.test", Into: "dave@other.example.test"}, "is not an archived domain"},
 		"existing target": {func(g *rig) { g.dv.CreateFolder("alice@example.test", sameTarget+".Work") },
 			RestoreRequest{Into: "alice@example.test"}, "already exists"},
+		"retired into another archive, by archive id": {func(g *rig) {
+			o, err := keys.ReadOwner(g.p.Keys, aid1)
+			if err != nil {
+				g.t.Fatal(err)
+			}
+			if err := o.Retire(t0, "admin", aid2); err != nil {
+				g.t.Fatal(err)
+			}
+			if err := keys.RewriteOwner(g.p.Keys, o); err != nil {
+				g.t.Fatal(err)
+			}
+		}, RestoreRequest{AID: aid1, Into: "alice@example.test"}, "archive " + aid1 + " was retired into " + aid2 + ": restore from that archive"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -589,6 +604,53 @@ func TestRestoreLostAndMissingSnapshots(t *testing.T) {
 	}
 }
 
+// A snapshot that "list snapshots" names but "snapshots --json" leaves
+// out (its file cannot be read) is restored from the archive's stage
+// directory; restic cannot load it and exits 1 with a fatal error, so its
+// contents were never read: "snapshot could not be read", never "missing
+// from snapshot". The other snapshots' mail arrives.
+func TestRestoreOfASnapshotTheListingLeavesOutIsUnreadable(t *testing.T) {
+	g := newRig(t, "2.3")
+	_, _, _ = g.base()
+	m4 := g.body("message four\n")
+	g.run(rid(3), g.content(m4), g.add(sentA, 3, m4, recv4, ""))
+	g.rs.MakeUnreadable(g.repoPath, g.snaps[2])
+	res, err := g.restore(RestoreRequest{Into: "alice@example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []NotRestored{{SHA: m4, Reason: NotRestoredUnreadable}}; !reflect.DeepEqual(res.NotRestored, want) {
+		t.Errorf("not restored %+v, want %+v", res.NotRestored, want)
+	}
+	if res.Messages != 3 || !strings.Contains(res.Error, "1 of 4 messages were not restored: their snapshots could not be read") {
+		t.Errorf("%+v", res)
+	}
+}
+
+// A snapshot that goes between the listing and its restore: restic exits
+// 1 with a fatal error, and every content of that snapshot is "snapshot
+// could not be read".
+func TestRestoreFatalExit1IsUnreadableNotMissing(t *testing.T) {
+	g := newRig(t, "2.3")
+	_, _, _ = g.base()
+	g.rs.Fault(resticmodel.Fault{Command: "restore", Exit: 1, Stderr: "Fatal: failed to find snapshot: no matching ID found for prefix \"" + g.snaps[0][:8] + "\"", Times: 1})
+	res, err := g.restore(RestoreRequest{Into: "alice@example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.NotRestored) != 3 || res.Messages != 0 {
+		t.Fatalf("%+v", res)
+	}
+	for _, n := range res.NotRestored {
+		if n.Reason != NotRestoredUnreadable {
+			t.Errorf("%+v, want %q", n, NotRestoredUnreadable)
+		}
+	}
+	if !strings.HasSuffix(res.Error, "their snapshots could not be read; nothing was imported") {
+		t.Errorf("error %q", res.Error)
+	}
+}
+
 // The created folders are registered as exempt files under the target
 // domain's GUID, whichever archive the mail came from.
 func TestRestoreRegistersExemptFoldersOfTheTargetDomain(t *testing.T) {
@@ -693,10 +755,53 @@ func TestValidMailLogin(t *testing.T) {
 	}
 }
 
-// A failed import removes the partial folder and restores nothing.
+// A restore into a mailbox of a domain whose archiving is off registers
+// its folders as exempt under that domain's GUID, which the inventory's
+// domains_off gives by name (plan 5.5 step 9: the directory exists
+// whether or not the target domain is archived), so the folders stay
+// protected when archiving is switched on later, whatever they are
+// renamed to.
+func TestRestoreIntoADomainWithArchivingOffRegistersExempt(t *testing.T) {
+	g := newRig(t, "2.3")
+	_, _, _ = g.base()
+	setState(g, StateHeld, HeldOff)
+	g.inv.DomainsOff = []inventory.DomainOff{{GUID: guidC, Name: "other.example.test", OffBy: []string{}},
+		{GUID: "6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d", Name: "unrelated.example.test", OffBy: []string{"admin"}}}
+	res, err := g.restore(RestoreRequest{AID: aid1, Into: "dave@other.example.test", OtherAccountOK: true, ConfirmAccount: "cust1"})
+	if err != nil || res.Error != "" || res.Messages != 3 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	entries, err := os.ReadDir(g.p.ExemptDir(guidC))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("exempt files %v %v, want one per created folder", entries, err)
+	}
+	var e exemptFile
+	b, err := os.ReadFile(filepath.Join(g.p.ExemptDir(guidC), entries[0].Name()))
+	if err != nil || json.Unmarshal(b, &e) != nil || e.Mailbox != "dave" || e.Restore != reqID {
+		t.Errorf("%s %v", b, err)
+	}
+	// A domains_off that cannot be used names no GUID: nothing is
+	// registered, and the folders keep their generated names' protection.
+	g.dv.DeleteFolder("dave@other.example.test", otherTarget)
+	if err := os.RemoveAll(g.p.ExemptDir(guidC)); err != nil {
+		t.Fatal(err)
+	}
+	g.inv.DomainsOffInvalid = "domains_off cannot be used: domains_off[0].off_by: not a list"
+	if res, err := g.restore(RestoreRequest{AID: aid1, Into: "dave@other.example.test", OtherAccountOK: true, ConfirmAccount: "cust1"}); err != nil || res.Messages != 3 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if _, err := os.Stat(g.p.ExemptDir(guidC)); !os.IsNotExist(err) {
+		t.Errorf("registered from an unusable domains_off: %v", err)
+	}
+}
+
+// A failed import removes the partial folder and restores nothing; the
+// folders below the target are deleted deepest first.
 func TestRestoreFailedImportRemovesThePartialFolder(t *testing.T) {
 	g := newRig(t, "2.3")
 	_, _, _ = g.base()
+	m5 := g.body("message five\n")
+	g.run(rid(3), folderLine(1, subA, "INBOX.Work.Sub", 1), g.content(m5), g.add(subA, 1, m5, recv4, ""))
 	g.dv.Fault(dovecotmodel.Fault{Command: "import", Exit: 75, Run: true, Stderr: "doveadm(alice@example.test): Error: temporary failure"})
 	res, err := g.restore(RestoreRequest{Into: "alice@example.test"})
 	if err == nil || res != nil || !strings.Contains(err.Error(), "the partial folder \""+sameTarget+"\" was removed, so nothing was restored") {
@@ -704,10 +809,16 @@ func TestRestoreFailedImportRemovesThePartialFolder(t *testing.T) {
 	}
 	// doveadm import creates only the folders below the target: each is
 	// removed.
-	if n := g.dv.CallsTo("mailbox delete"); n != 2 {
-		t.Errorf("%d mailbox deletes, want one per created folder", n)
+	var deleted []string
+	for _, argv := range g.dv.Calls() {
+		if testutil.CommandOf(argv) == "mailbox delete" {
+			deleted = append(deleted, argv[len(argv)-1])
+		}
 	}
-	for _, f := range []string{sameTarget, sameTarget + ".Sent", sameTarget + ".Work"} {
+	if len(deleted) != 3 || deleted[0] != sameTarget+".Work.Sub" {
+		t.Errorf("mailbox deletes %q, want one per created folder, %q first", deleted, sameTarget+".Work.Sub")
+	}
+	for _, f := range []string{sameTarget, sameTarget + ".Sent", sameTarget + ".Work", sameTarget + ".Work.Sub"} {
 		if _, err := os.Stat(g.dv.Dir("alice@example.test", f)); !os.IsNotExist(err) {
 			t.Errorf("%s is left behind: %v", f, err)
 		}

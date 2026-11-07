@@ -49,6 +49,7 @@ const (
 	inboxA  = "c1a2b3c4d5e6f708192a3b4c5d6e7f80"
 	sentA   = "d588773410aced6ade0d0000d23dd890"
 	workA   = "e3b1c5d7f9a20416b8d0e2f4a6c8e0b2"
+	subA    = "b4c6d8e0f2a41638b0d2e4f6a8c0e2d4"
 	tragerA = "70ec6d1c11aced6a721000006811dde9"
 	inboxB  = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
 	reqID   = "20261106091200-4f2a9c1e0b3d5a7c9e1f2a4b"

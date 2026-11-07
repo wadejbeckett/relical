@@ -41,7 +41,7 @@ type Meta struct {
 	FullListingNeeded  bool
 	ModeSeen           string // absent reads copy (Mode)
 	AgeSeen            int64  // days; absent reads unbounded (Age)
-	IntervalSeen       int64  // hours: the interval of the last run; absent until a run records it
+	IntervalSeen       int64  // hours: the subscription's interval as the last lifecycle evaluation (archive --due) read it; absent until one has
 	WidenedAt          int64
 	ListingFailures    int64
 	CheckNextPart      int64

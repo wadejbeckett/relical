@@ -292,12 +292,18 @@ func Restore(ctx context.Context, env RestoreEnv, req RestoreRequest) (*RestoreR
 	}
 	defer unlock()
 
-	// 2. Select, from the index read-only, closed before anything else.
-	sel, err := selectItems(env.Paths.Index(aid), req.Scope)
+	// 2. Select, from the index read-only, closed before anything else,
+	// into a file in the restore's stage (plan 3.4).
+	stage, done, err := restore.NewStage(env.RestoreDir, restore.ArchiveStagePrefix+req.Request+"-")
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	sel, err := selectItems(env.Paths.Index(aid), req.Scope, filepath.Join(stage, "selection"))
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
-	if len(sel.items) == 0 {
+	if sel.count == 0 {
 		return nil, fmt.Errorf("%w: the selection of mailbox %d of archive %s holds no message", errNothingSelected, req.Mbx, aid)
 	}
 	plan, err := planFolders(sel, env.Prefix)
@@ -319,9 +325,7 @@ func Restore(ctx context.Context, env RestoreEnv, req RestoreRequest) (*RestoreR
 		res.RestoredTo = env.Prefix + fmt.Sprintf("Restored archive of %s %s %s", strings.ReplaceAll(srcLocal, ".", "-"), day.Format("2006-01-02"), rm[2][:8])
 	}
 	target := res.RestoredTo
-	for _, it := range sel.items {
-		res.Bytes += it.size
-	}
+	res.Bytes = sel.bytes
 
 	dv := env.Dovecot
 	yes, err := dv.ListUTF8(ctx)
@@ -345,7 +349,7 @@ func Restore(ctx context.Context, env RestoreEnv, req RestoreRequest) (*RestoreR
 	if err := checkQuota(ctx, dv, box.Login, res.Bytes, req.IgnoreQuota); err != nil {
 		return nil, err
 	}
-	if err := checkSpace(res.Bytes, uint64(len(sel.items)+2*len(plan)+8), env.RestoreDir, box.Path); err != nil {
+	if err := checkSpace(res.Bytes, uint64(sel.count+2*len(plan)+8), env.RestoreDir, box.Path); err != nil {
 		return nil, refuse("%v", err)
 	}
 
@@ -374,11 +378,6 @@ func Restore(ctx context.Context, env RestoreEnv, req RestoreRequest) (*RestoreR
 		}
 	}
 
-	stage, done, err := restore.NewStage(env.RestoreDir, restore.ArchiveStagePrefix+req.Request+"-")
-	if err != nil {
-		return nil, err
-	}
-	defer done()
 	if other {
 		if err := AppendLedger(env.Paths, Entry{Event: EventRestoreOtherAccount, AID: aid, Binding: m.Binding,
 			From: o.Account.Login, To: ownerLogin(sub), Detail: map[string]string{"request": req.Request, "into": req.Into}}, now); err != nil {
@@ -390,7 +389,10 @@ func Restore(ctx context.Context, env RestoreEnv, req RestoreRequest) (*RestoreR
 		return nil, err
 	}
 	defer rb.Close()
-	fetched, failed, groups, err := fetch(ctx, rb, sel.items, stage, func(id string) (string, string) {
+	// 4 and 5. Fetch, one snapshot group of the selection file at a time,
+	// and build the Maildir from what arrived.
+	maildir := filepath.Join(stage, "Maildir")
+	fr, err := fetchAndBuild(ctx, rb, sel, stage, maildir, plan, func(id string) (string, string) {
 		if !listed[id] {
 			return "", NotRestoredNoSnapshot
 		}
@@ -403,34 +405,13 @@ func Restore(ctx context.Context, env RestoreEnv, req RestoreRequest) (*RestoreR
 	if err != nil {
 		return nil, err
 	}
-	res.Snapshots = groups
-
-	// 5. Build the Maildir.
-	maildir := filepath.Join(stage, "Maildir")
-	staged, err := build(maildir, sel.items, plan, fetched)
-	if err != nil {
-		return nil, err
-	}
-	notRestored := map[string]int{}
-	var lostMsgs int
-	for _, it := range sel.items {
-		if why, ok := failed[it.sha]; ok {
-			lostMsgs++
-			notRestored[why]++
-		}
-	}
-	shas := make([]string, 0, len(failed))
-	for sha := range failed {
-		shas = append(shas, sha.String())
-	}
-	sort.Strings(shas)
-	for _, s := range shas {
-		sha, _ := index.ParseSHA(s)
-		res.NotRestored = append(res.NotRestored, NotRestored{SHA: s, Reason: failed[sha]})
-	}
+	res.Snapshots = fr.groups
+	staged, failed := fr.staged, fr.failed
+	sort.Slice(failed, func(i, j int) bool { return failed[i].SHA < failed[j].SHA })
+	res.NotRestored = append(res.NotRestored, failed...)
 	var notes []string
-	if lostMsgs > 0 {
-		notes = append(notes, fmt.Sprintf("%d of %d messages were not restored: %s", lostMsgs, len(sel.items), reasons(notRestored)))
+	if fr.lost > 0 {
+		notes = append(notes, fmt.Sprintf("%d of %d messages were not restored: %s", fr.lost, sel.count, reasons(fr.lostBy)))
 	}
 	total := 0
 	for _, n := range staged {
@@ -524,7 +505,7 @@ func Restore(ctx context.Context, env RestoreEnv, req RestoreRequest) (*RestoreR
 	}
 	switch {
 	case len(notes) == 0:
-	case lostMsgs > 0:
+	case fr.lost > 0:
 		res.Error = strings.Join(notes, "; ") + fmt.Sprintf("; the other %d are in %s", res.Messages, target)
 	default:
 		res.Error = strings.Join(notes, "; ") + fmt.Sprintf("; %d messages are in %s", res.Messages, target)
@@ -644,19 +625,20 @@ func ownerLogin(s inventory.Subscription) string {
 
 // domainGUID is the GUID of the target's mail domain when the inventory
 // gives one: the archive object of its subscription names it, archived
-// or frozen. The inventory names no GUID for a domain whose archiving is
-// off; its restore folders are then protected by their generated names
-// only (plan 5.3 R2).
+// or frozen; for a domain whose archiving is off, domains_off names it
+// (plan 5.5 step 9: the exempt directory exists whether or not the
+// domain is archived). When neither does (an adapter that gives no names
+// in domains_off, or a list that cannot be used), its restore folders are
+// protected by their generated names only (plan 5.3 R2).
 func domainGUID(inv inventory.Inventory, sub inventory.Subscription, tdom string) string {
-	if sub.Archive == nil || sub.ArchiveInvalid != "" {
-		return ""
-	}
-	for _, d := range sub.Archive.Domains {
-		if d.Name == tdom {
-			return d.GUID
+	if sub.Archive != nil && sub.ArchiveInvalid == "" {
+		for _, d := range sub.Archive.Domains {
+			if d.Name == tdom {
+				return d.GUID
+			}
 		}
 	}
-	return ""
+	return inv.DomainOffGUID(tdom)
 }
 
 // checkQuota refuses a restore larger than the room left under the
@@ -802,90 +784,114 @@ func stageDir(comps []string, utf8Store bool) string {
 	return "." + strings.Join(enc, ".")
 }
 
-// fetch restores the selected contents, one restic restore per snapshot
+// fetched is what fetchAndBuild brought back: the messages staged per
+// folder key, each content that was not restored with its reason, how
+// many messages were not restored (lost) and why (lostBy), and how many
+// snapshots were read.
+type fetched struct {
+	staged map[string]int
+	failed []NotRestored
+	lost   int
+	lostBy map[string]int
+	groups int
+}
+
+// fetchAndBuild reads the selection file back one snapshot group at a
+// time. Each group's contents are restored with one restic restore
 // (include lines /c/<h2>/<sha>, relative to the stage, through the
-// read-back's fresh cache), into <stage>/raw/<n>, and hashes every file
-// that arrived. where gives a snapshot's stage directory, or the reason it
-// is not read. A lost content is attempted only when the listing is
-// clean. It returns each fetched content's file, each content that was
-// not restored with its reason, and how many snapshots were read.
-func fetch(ctx context.Context, rb *restic.ReadBack, items []item, stage string, where func(id string) (string, string), clean bool) (map[index.SHA]string, map[index.SHA]string, int, error) {
-	bySnap := map[index.SnapID][]index.SHA{}
-	seen := map[index.SHA]bool{}
-	lost := map[index.SHA]bool{}
-	for _, it := range items {
-		if it.lost {
-			lost[it.sha] = true
-		}
-		if !seen[it.sha] {
-			seen[it.sha] = true
-			bySnap[it.snap] = append(bySnap[it.snap], it.sha)
-		}
-	}
-	snaps := make([]index.SnapID, 0, len(bySnap))
-	for s := range bySnap {
-		snaps = append(snaps, s)
-	}
-	sort.Slice(snaps, func(i, j int) bool { return snaps[i].String() < snaps[j].String() })
-	fetched := map[index.SHA]string{}
-	failed := map[index.SHA]string{}
-	groups := 0
-	for n, sid := range snaps {
-		id := sid.String()
-		dir, why := where(id)
+// read-back's fresh cache) into <stage>/raw/<n>, every file that arrived
+// is hashed, and the group's items are built into the staged Maildir
+// before the next group is read, so only one group is held in memory.
+// where gives a snapshot's stage directory, or the reason it is not read.
+// A lost content is attempted only when the listing is clean.
+func fetchAndBuild(ctx context.Context, rb *restic.ReadBack, sel *selection, stage, maildir string, plan map[index.GUID]stagedFolder, where func(id string) (string, string), clean bool) (fetched, error) {
+	out := fetched{staged: map[string]int{}, lostBy: map[string]int{}}
+	made := map[string]bool{}
+	err := sel.eachGroup(func(snap uint32, first int, items []item) error {
+		failed := map[index.SHA]string{}
 		var ask []string
-		for _, sha := range bySnap[sid] {
-			switch {
-			case why != "":
-				failed[sha] = why
-			case lost[sha] && !clean:
-				failed[sha] = NotRestoredUnreadable
-			default:
-				ask = append(ask, sha.String())
-			}
-		}
-		if len(ask) == 0 {
-			continue
-		}
-		groups++
-		if err := os.MkdirAll(filepath.Join(stage, "raw"), 0o700); err != nil {
-			return nil, nil, 0, err
-		}
-		raw := filepath.Join(stage, "raw", strconv.Itoa(n))
-		got, err := rb.RestoreInclude(ctx, id, dir, raw, ask)
-		if ctx.Err() != nil {
-			return nil, nil, 0, ctx.Err()
-		}
-		var ee *restic.ExitError
-		if err != nil && !errors.As(err, &ee) {
-			return nil, nil, 0, err
-		}
-		if err != nil && got.Requested == 0 {
-			for _, s := range ask {
-				sha, _ := index.ParseSHA(s)
-				failed[sha] = NotRestoredUnreadable
-			}
-			continue
-		}
-		for _, s := range got.Missing {
-			sha, _ := index.ParseSHA(s)
-			failed[sha] = NotRestoredMissing
-		}
-		for _, s := range got.Found {
-			sha, _ := index.ParseSHA(s)
-			p := filepath.Join(raw, "c", s[:2], s)
-			ok, err := hashes(p, s)
-			if err != nil {
-				return nil, nil, 0, err
-			}
-			if !ok {
-				failed[sha] = NotRestoredMismatch
+		seen := map[index.SHA]bool{}
+		dir, why := where(sel.snaps[snap].id.String())
+		for _, it := range items {
+			if seen[it.sha] {
 				continue
 			}
-			fetched[sha] = p
+			seen[it.sha] = true
+			switch {
+			case why != "":
+				failed[it.sha] = why
+			case it.lost && !clean:
+				failed[it.sha] = NotRestoredUnreadable
+			default:
+				ask = append(ask, it.sha.String())
+			}
 		}
+		got := map[index.SHA]string{}
+		if len(ask) > 0 {
+			out.groups++
+			if err := os.MkdirAll(filepath.Join(stage, "raw"), 0o700); err != nil {
+				return err
+			}
+			raw := filepath.Join(stage, "raw", strconv.FormatUint(uint64(snap), 10))
+			if err := fetchGroup(ctx, rb, sel.snaps[snap].id.String(), dir, raw, ask, got, failed); err != nil {
+				return err
+			}
+		}
+		for sha, why := range failed {
+			out.failed = append(out.failed, NotRestored{SHA: sha.String(), Reason: why})
+		}
+		for _, it := range items {
+			if why, ok := failed[it.sha]; ok {
+				out.lost++
+				out.lostBy[why]++
+			}
+		}
+		return build(maildir, items, first, plan, got, made, out.staged)
+	})
+	return out, err
+}
+
+// fetchGroup restores the contents ask of snapshot id (its stage
+// directory dir) into raw: each content whose file arrived and hashes to
+// its name goes into got, each other one into failed with its reason. A
+// restore that failed as a whole (restic's fatal errors: nothing was
+// read) fails every content as "snapshot could not be read"; one that
+// ran past files it could not read fails those as "missing from
+// snapshot".
+func fetchGroup(ctx context.Context, rb *restic.ReadBack, id, dir, raw string, ask []string, got, failed map[index.SHA]string) error {
+	res, err := rb.RestoreInclude(ctx, id, dir, raw, ask)
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	return fetched, failed, groups, nil
+	var ee *restic.ExitError
+	if err != nil && !errors.As(err, &ee) {
+		return err
+	}
+	if err != nil && res.Requested == 0 {
+		for _, s := range ask {
+			sha, _ := index.ParseSHA(s)
+			failed[sha] = NotRestoredUnreadable
+		}
+		return nil
+	}
+	for _, s := range res.Missing {
+		sha, _ := index.ParseSHA(s)
+		failed[sha] = NotRestoredMissing
+	}
+	for _, s := range res.Found {
+		sha, _ := index.ParseSHA(s)
+		p := filepath.Join(raw, "c", s[:2], s)
+		ok, err := hashes(p, s)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			failed[sha] = NotRestoredMismatch
+			continue
+		}
+		got[sha] = p
+	}
+	return nil
 }
 
 // hashes reports whether the regular file p (never followed through a
@@ -913,17 +919,19 @@ func hashes(p, sha string) (bool, error) {
 	return hex.EncodeToString(h.Sum(nil)) == sha, nil
 }
 
-// build makes the staged Maildir++ at maildir: each fetched item a file
-// <received>.R<n>.relical,S=<size>:2,<flags> in cur/ of its folder (unique
-// in the stage, so no file is renamed by Dovecot and left out), a hard
-// link of its fetched file, or a copy when that file is used already (two
-// instances of one content keep their own received dates), with its mtime
-// the received date. It returns the count staged per folder key.
-func build(maildir string, items []item, plan map[index.GUID]stagedFolder, fetched map[index.SHA]string) (map[string]int, error) {
-	staged := map[string]int{}
-	made := map[string]bool{}
+// build adds the items of one snapshot group (first is the position of
+// its first item in the selection) to the staged Maildir++ at maildir:
+// each fetched item a file <received>.R<n>.relical,S=<size>:2,<flags> in
+// cur/ of its folder (n its position in the selection, so the name is
+// unique in the stage and no file is renamed by Dovecot and left out), a
+// hard link of its fetched file, or a copy when that file is used already
+// (two instances of one content keep their own received dates; a content
+// is held by one snapshot, so by one group), with its mtime the received
+// date. made records the folders created, staged counts the items staged
+// per folder key.
+func build(maildir string, items []item, first int, plan map[index.GUID]stagedFolder, fetched map[index.SHA]string, made map[string]bool, staged map[string]int) error {
 	used := map[index.SHA]bool{}
-	for n, it := range items {
+	for i, it := range items {
 		src, ok := fetched[it.sha]
 		if !ok {
 			continue
@@ -933,12 +941,12 @@ func build(maildir string, items []item, plan map[index.GUID]stagedFolder, fetch
 		if !made[dir] {
 			for _, sub := range []string{"cur", "new", "tmp"} {
 				if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
-					return nil, err
+					return err
 				}
 			}
 			if f.dir != "" {
 				if err := os.WriteFile(filepath.Join(dir, "maildirfolder"), nil, 0o600); err != nil {
-					return nil, err
+					return err
 				}
 			}
 			made[dir] = true
@@ -947,23 +955,23 @@ func build(maildir string, items []item, plan map[index.GUID]stagedFolder, fetch
 		if recv < 0 {
 			recv = 0
 		}
-		name := fmt.Sprintf("%d.R%d.relical,S=%d:2,%s", recv, n+1, it.size, index.FlagString(it.flags))
+		name := fmt.Sprintf("%d.R%d.relical,S=%d:2,%s", recv, first+i+1, it.size, index.FlagString(it.flags))
 		dst := filepath.Join(dir, "cur", name)
 		if used[it.sha] {
 			if err := copyFile(src, dst); err != nil {
-				return nil, err
+				return err
 			}
 		} else if err := os.Link(src, dst); err != nil {
-			return nil, err
+			return err
 		}
 		used[it.sha] = true
 		t := time.Unix(recv, 0)
 		if err := os.Chtimes(dst, t, t); err != nil {
-			return nil, err
+			return err
 		}
 		staged[f.key]++
 	}
-	return staged, nil
+	return nil
 }
 
 func copyFile(src, dst string) error {

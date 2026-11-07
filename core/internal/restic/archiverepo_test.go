@@ -728,6 +728,25 @@ func TestRestoreIncludePartial(t *testing.T) {
 	}
 }
 
+// Restic exits 1 for fatal errors too (a snapshot it cannot find or
+// load, a subfolder the snapshot lacks; checked with restic 0.19.1): no
+// file was read, so no counts come back, only the error.
+func TestRestoreIncludeFatalExit1ReturnsNoCounts(t *testing.T) {
+	for name, stderr := range map[string]string{
+		"no such snapshot": "Fatal: failed to find snapshot: no matching ID found for prefix \"" + snapA[:8] + "\"\n",
+		"no such path":     "path stage: not found\n",
+		"unloadable":       "Fatal: failed to load snapshot " + snapA[:8] + ": permission denied\n",
+	} {
+		a, f := fakeArchive(t)
+		rb := readBack(t, a)
+		f.set("restore", "", stderr, 1)
+		res, err := rb.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "v"), []string{shaA, shaB})
+		if ExitCode(err) != 1 || res.Requested != 0 || res.Found != nil || res.Missing != nil {
+			t.Errorf("%s: %v %+v", name, err, res)
+		}
+	}
+}
+
 func TestGlobEscape(t *testing.T) {
 	if got := GlobEscape(`a\b*c?d[e]`); got != `a\\b\*c\?d\[e]` {
 		t.Errorf("%s", got)
