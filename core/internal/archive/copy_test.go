@@ -1360,3 +1360,101 @@ func TestCopyReturningFolderBringsItsMessagesBack(t *testing.T) {
 		})
 	})
 }
+
+// A bad content whose only live instance was moved (so its file name is
+// no longer its GUID) is staged again from the moved file: the repair
+// finds the file by its storage id and clears the folder's dirty mark.
+func TestCopyRepairReStagesAMovedMessage(t *testing.T) {
+	f := newCopyFix(t)
+	f.conf.all = true
+	b := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "bad after the move\n"})
+	f.ok()
+	if nb := f.dc.Move(alice, "INBOX", "INBOX.Work", b); nb == b {
+		t.Fatal("the fake kept the file name; the test needs Dovecot's renaming move")
+	}
+	f.ok()
+	sha, _ := index.ParseSHA(shaOf("bad after the move\n"))
+	if _, err := index.NewWriter(f.p.Index(f.aid())).MarkBad([]index.SHA{sha}, index.BadMismatch, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !f.folder(alice, "INBOX.Work").Dirty {
+		t.Fatal("marking the content bad left the moved message's folder clean")
+	}
+	r := f.ok()
+	if r.NewContents != 1 || len(r.Warnings) != 0 {
+		t.Errorf("the repair of a moved message: %+v", r)
+	}
+	snaps := f.snapshots()
+	if got := stagedContents(t, snaps[len(snaps)-1]); got[sha.String()[:2]+"/"+sha.String()] != sha.String() {
+		t.Errorf("the repair staged %v", got)
+	}
+	if c := f.contents(); len(c) != 1 || c[0].State != index.ContentConfirmed {
+		t.Errorf("contents %+v", c)
+	}
+	if f.folder(alice, "INBOX.Work").Dirty {
+		t.Error("the folder stayed dirty after its repair")
+	}
+	if got := f.live(alice, "INBOX.Work"); !reflect.DeepEqual(got, []string{b}) {
+		t.Errorf("Work holds %v, want message %s", got, b)
+	}
+}
+
+// A moved message (file name not its GUID) recorded gone with its folder
+// is live again when the folder returns: the revive reads the file by its
+// storage id.
+func TestCopyReviveOfAMovedMessage(t *testing.T) {
+	f := newCopyFix(t)
+	f.conf.all = true
+	a := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "moved, gone, back\n"})
+	if nb := f.dc.Move(alice, "INBOX", "INBOX.Work", a); nb == a {
+		t.Fatal("the fake kept the file name; the test needs Dovecot's renaming move")
+	}
+	f.ok()
+	dir, away := f.dc.Dir(alice, "INBOX.Work"), filepath.Join(f.mailRoot, "away")
+	if err := os.Rename(dir, away); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.ok(); r.Gone != 1 {
+		t.Fatalf("the left-out folder: %+v", r)
+	}
+	if err := os.Rename(away, dir); err != nil {
+		t.Fatal(err)
+	}
+	r := f.ok()
+	if got := f.live(alice, "INBOX.Work"); !reflect.DeepEqual(got, []string{a}) || r.Added != 1 || r.NewContents != 0 || len(r.Warnings) != 0 {
+		t.Fatalf("the returning folder: live %v, %+v", got, r)
+	}
+	if f.folder(alice, "INBOX.Work").Dirty {
+		t.Error("the returning folder stayed dirty")
+	}
+}
+
+// After a copy or move the new file name carries Dovecot's ,S=; that
+// name, not the GUID, is checked against the file's size.
+func TestCopySizeInTheMovedNameMustAgree(t *testing.T) {
+	f := newCopyFix(t)
+	guid := "1700000000.M3P1.fake.example.test"
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "four\n", Base: guid})
+	f.dc.CreateFolder(alice, "INBOX.Work")
+	f.ok()
+	nb := f.dc.Copy(alice, "INBOX", "INBOX.Work", guid)
+	if !strings.HasSuffix(nb, ",S=5") {
+		t.Fatalf("the copy is named %s; the test needs Dovecot's ,S= in the new name", nb)
+	}
+	fl := f.dc.Files(alice, "INBOX.Work")[0]
+	os.Chmod(fl.Path, 0o600)
+	body := "four and more\n"
+	if err := os.WriteFile(fl.Path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The listing agrees with the file; only the new name does not.
+	f.dc.Fault(dovecotmodel.Fault{Command: "fetch", Times: 1, Stdout: fmt.Sprintf("%s1\t%s\t\t%d\t1700000000\t%s\n", fetchHeader, guid, len(body), nb)})
+	n := f.dc.CallsTo("fetch")
+	r := f.ok()
+	if f.dc.CallsTo("fetch") != n+1 {
+		t.Fatalf("the run fetched %d folders, want only the copy's", f.dc.CallsTo("fetch")-n)
+	}
+	if len(f.live(alice, "INBOX.Work")) != 0 || !strings.Contains(strings.Join(r.Warnings, "\n"), "changed during the run") {
+		t.Errorf("a moved file whose ,S= disagrees with its size was archived: %v %q", f.live(alice, "INBOX.Work"), r.Warnings)
+	}
+}

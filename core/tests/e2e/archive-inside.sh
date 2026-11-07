@@ -462,7 +462,9 @@ restore_check /tmp/restore-range.json $A "$(printf '%s\t%s\n' INBOX 3 Sent 1 Wor
 step "A6 mail restore of Träger and R&D"
 # From the mail backup taken before archiving began; Dovecot 2.3 stores
 # modified UTF-7 names, so the import runs without -p.
-grep -c '^import ' /var/log/relical-doveadm.log > /tmp/imports-before.txt || true
+# The log holds A5's archive-restore imports already; only the lines these
+# two restores add are theirs.
+before=$(wc -l < /var/log/relical-doveadm.log)
 for f in 'INBOX.Träger 3' 'INBOX.R&D 2'; do
   name=${f% *}; n=${f##* }
   $R restore --domain $DOM --mailbox bob --folder "$name" > /tmp/restore-mail.json || { cat /tmp/restore-mail.json; fail "mail restore of $name"; }
@@ -474,8 +476,8 @@ for f in 'INBOX.Träger 3' 'INBOX.R&D 2'; do
   # same snapshot needs it gone.
   doveadm mailbox delete -u $B -s -- "$T.${name#INBOX.}"
 done
-grep '^import ' /var/log/relical-doveadm.log | tail -n 2 > /tmp/mail-imports.txt
-[ "$(wc -l < /tmp/mail-imports.txt)" = 2 ] || fail "the mail restores ran no import"
+tail -n +$((before + 1)) /var/log/relical-doveadm.log | { grep '^import ' || true; } > /tmp/mail-imports.txt
+[ "$(wc -l < /tmp/mail-imports.txt)" = 2 ] || { cat /tmp/mail-imports.txt; fail "the mail restores did not run one import each"; }
 if grep -e ' -p ' /tmp/mail-imports.txt; then fail "an import on Dovecot 2.3 passed -p"; fi
 
 # ------------- A5 (end): into another mailbox after bob's is deleted
