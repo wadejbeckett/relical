@@ -73,9 +73,11 @@ func snapStrings(ids []index.SnapID) []string {
 }
 
 // AckResult is what archive-ack prints: the alarm as it now stands.
-// Snapshots are the snapshot ids a foreign-snapshot alarm named, which
-// reconcile never imports and never alarms on again; for another kind
-// they are the ids it named for information.
+// Snapshots are the snapshot ids the alarm named. Those of a
+// foreign-snapshot alarm, and those of an integrity alarm that the index
+// does not know (unloadable or unreadable snapshots a stopped run may
+// have left), reconcile never imports and never alarms on or stops for
+// again; for another kind they are named for information.
 type AckResult struct {
 	Archive      string   `json:"archive"`
 	Domain       string   `json:"domain"`
@@ -98,8 +100,9 @@ var AckLockWait = 2 * time.Minute
 // snapshots it named) is written and synced before the index records the
 // acknowledgement, so no acknowledgement takes effect unrecorded. An
 // acknowledged foreign-snapshot alarm puts the snapshots it named into
-// `ackedsnap`. An alarm that does not exist, or was acknowledged already,
-// is an error and changes nothing.
+// `ackedsnap`, and an acknowledged integrity alarm those it named that
+// the index does not know. An alarm that does not exist, or was
+// acknowledged already, is an error and changes nothing.
 func Acknowledge(p Paths, aid, alarmID, actor string, now time.Time) (AckResult, error) {
 	if !ValidAlarmID(alarmID) {
 		return AckResult{}, fmt.Errorf("%q is not an alarm id", alarmID)

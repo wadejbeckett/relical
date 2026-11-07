@@ -21,10 +21,17 @@ package archive
 // the copy before anything is staged: copying on would archive its
 // messages again in a new snapshot, after which the orphan no longer fits
 // the index and could only raise index-behind. The next run reads it
-// again.
+// again. Such stops are counted (meta unread_stops); the third in a row
+// raises an integrity alarm naming the snapshots, and acknowledging it
+// records them in ackedsnap, so the copy goes on without them and their
+// messages are archived again (a change from plan 5.6 step 2, where
+// copying always continues).
 
 import (
+	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -32,6 +39,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -44,6 +52,11 @@ import (
 // listingFailureAlarmAt is the count of failed listings in a row that
 // raises an integrity alarm (5.6 step 2).
 const listingFailureAlarmAt = 3
+
+// unreadStopAlarmAt is the count of runs in a row stopped by an unread
+// snapshot of this archive's runs that raises an integrity alarm naming
+// it, as a third failed read-back does (5.2 step 4).
+const unreadStopAlarmAt = 3
 
 // RepositoryReconciler is plan 5.6 steps 2-6: the Reconciler of the
 // archive copy. Step 1 (the repository's config id) is the copy's
@@ -59,6 +72,9 @@ type reconciler struct {
 	snaps map[string]restic.Snapshot // S: the snapshots restic loaded
 	known map[index.SnapID]index.Snapshot
 	clean bool
+	// unread are the snapshots that stopped the copy this run: unknown to
+	// the index, possibly left by a run of it, and not read.
+	unread []string
 }
 
 // Reconcile compares the archive's index with its repository (5.6 steps
@@ -99,6 +115,9 @@ func (RepositoryReconciler) Reconcile(ctx context.Context, r *Run) (Reconciled, 
 	}
 	importsDone, err := rc.unknown(ctx, listing.Snapshots)
 	if err != nil {
+		return out, err
+	}
+	if err := rc.unreadState(); err != nil {
 		return out, err
 	}
 	if err := rc.endStaleRuns(); err != nil {
@@ -228,9 +247,76 @@ func (rc *reconciler) unloadedUnknown(files []string) error {
 		return nil
 	}
 	sort.Strings(unknown)
+	rc.unread = append(rc.unread, unknown...)
 	rc.out.Stops = append(rc.out.Stops, fmt.Sprintf("%s unknown to the index could not be loaded (%s); a stopped run of this archive may have written it, so nothing is copied until it can be read",
 		plural(len(unknown), "snapshot file", "snapshot files"), strings.Join(unknown, ", ")))
 	return nil
+}
+
+// unreadState counts the runs in a row that an unread snapshot of this
+// archive's runs stopped, or resets the count. From the third, an
+// integrity alarm names the snapshots that stopped this run, unless an
+// unacknowledged integrity alarm names each of them already (the failed
+// listing's, say). Acknowledging it records them in ackedsnap: reconcile
+// then leaves them alone and the copy goes on, archiving their messages
+// again.
+func (rc *reconciler) unreadState() error {
+	var n int64
+	if err := rc.r.Index.UpdateMeta(func(m *index.Meta) error {
+		if len(rc.unread) == 0 {
+			m.UnreadStops = 0
+		} else {
+			m.UnreadStops++
+		}
+		n = m.UnreadStops
+		return nil
+	}); err != nil || n < unreadStopAlarmAt {
+		return err
+	}
+	named := map[string]bool{}
+	if err := rc.r.Index.View(func(t *index.ReadTx) error {
+		return t.ForEachAlarm(func(a index.Alarm) error {
+			if a.Acked == 0 && a.Kind == index.AlarmIntegrity {
+				for _, s := range a.Snapshots {
+					named[s.String()] = true
+				}
+			}
+			return nil
+		})
+	}); err != nil {
+		return err
+	}
+	var ids []index.SnapID
+	var names []string
+	covered := true
+	for _, f := range rc.unread {
+		if id, err := index.ParseSnapID(f); err == nil {
+			ids = append(ids, id)
+		}
+		names = append(names, f)
+		covered = covered && named[f]
+	}
+	if covered {
+		return nil
+	}
+	sort.Strings(names)
+	id, err := raiseAlarm(rc.r.Index, index.AlarmIntegrity, rc.r.Now(),
+		fmt.Sprintf("%s that a stopped run of this archive may have written could not be read %d runs in a row, and nothing has been copied since; archive-repair can examine the repository, and acknowledging this alarm lets copying go on without %s (%s messages are then archived again)",
+			plural(len(names), "snapshot", "snapshots"), n, pronoun(len(names), "it", "them"), pronoun(len(names), "its", "their")),
+		map[string]any{"snapshots": names}, ids)
+	if err != nil {
+		return err
+	}
+	rc.out.Alarms = append(rc.out.Alarms, id)
+	return nil
+}
+
+// pronoun is one for a single thing, many otherwise.
+func pronoun(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // orphan is a snapshot unknown to the index that carries this
@@ -364,6 +450,9 @@ func (rc *reconciler) unknown(ctx context.Context, listed []restic.Snapshot) (bo
 			complete = false
 			rc.out.Stops = append(rc.out.Stops, fmt.Sprintf("snapshot %s of run %s could not be read (%s); it holds messages this archive has not recorded yet, so nothing is copied until it is read and recorded",
 				c.s.ID, c.rid, why))
+			for _, o := range orphans[i:] {
+				rc.unread = append(rc.unread, o.s.ID)
+			}
 			if left := len(orphans) - i - 1; left > 0 {
 				rc.warn("%s of this archive's stopped runs %s left for the run that reads snapshot %s", plural(left, "snapshot", "snapshots"), verbOf(left), c.s.ID)
 			}
@@ -473,6 +562,9 @@ func (rc *reconciler) importSnapshot(ctx context.Context, c orphan) (importResul
 	}
 	h, err := manifest.ReadHeader(f)
 	if err != nil {
+		if !misfit(err) {
+			return unread, "", err
+		}
 		return notOurs, "its manifest cannot be read: " + err.Error(), nil
 	}
 	kinds := tagValues(c.s.Tags, "kind:")
@@ -493,10 +585,14 @@ func (rc *reconciler) importSnapshot(ctx context.Context, c orphan) (importResul
 	} else if _, ok := rc.known[prev]; !ok {
 		return notOurs, "its manifest's previous snapshot " + h.Prev + " is unknown to the index", nil
 	}
-	_, err = rc.r.Index.CommitBatch(index.Batch{Snapshot: c.id, Time: c.s.Time.Unix(), Manifest: tmp,
+	commit := rc.r.Index.CommitBatch
+	if h := rc.r.hooks; h != nil && h.importCommit != nil {
+		commit = h.importCommit
+	}
+	_, err = commit(index.Batch{Snapshot: c.id, Time: c.s.Time.Unix(), Manifest: tmp,
 		Pending: &index.Pending{Stage: stage}})
 	if err != nil {
-		if errors.Is(err, index.ErrBusy) || errors.Is(err, index.ErrMissing) || errors.Is(err, index.ErrNotIndex) || errors.Is(err, os.ErrNotExist) {
+		if !misfit(err) {
 			return unread, "", err
 		}
 		return notOurs, "its manifest does not fit the index: " + err.Error(), nil
@@ -505,6 +601,15 @@ func (rc *reconciler) importSnapshot(ctx context.Context, c orphan) (importResul
 		return imported, "", err
 	}
 	return imported, "", nil
+}
+
+// misfit reports whether err says that a manifest does not fit the index
+// (a conflict with what it records, a record it names that the index
+// lacks, a manifest of the wrong form), as opposed to a failure to read
+// or write it here, which stops the run instead.
+func misfit(err error) bool {
+	return errors.Is(err, index.ErrConflict) || errors.Is(err, index.ErrNotFound) ||
+		errors.Is(err, manifest.ErrInvalid) || errors.Is(err, manifest.ErrTruncated)
 }
 
 // endStaleRuns ends as interrupted every run still recorded as running:
@@ -579,13 +684,133 @@ type removedMessage struct {
 	Content  string `json:"content"`
 }
 
+// rollbackSample is how many removed messages a repository-rollback alarm
+// names itself; the alarm counts them all per mailbox, and the whole list
+// is in a file beside the index that it names.
+var rollbackSample = 1000
+
+// removedList collects the removed messages of a rollback: each one is
+// written as a JSON line to a file in dir as it comes, so neither memory
+// nor the alarm grows with their number.
+type removedList struct {
+	dir     string
+	now     time.Time
+	f       *os.File
+	w       *bufio.Writer
+	counts  map[string]int
+	sample  map[string][]removedMessage
+	sampled int
+	path    string
+}
+
+type removedLine struct {
+	Mailbox string `json:"mailbox"`
+	removedMessage
+}
+
+func (l *removedList) add(mailbox string, m removedMessage) error {
+	if l.f == nil {
+		var b [3]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return err
+		}
+		l.path = filepath.Join(l.dir, fmt.Sprintf("rollback-%s-%x.jsonl", l.now.UTC().Format("20060102T150405Z"), b))
+		f, err := os.OpenFile(l.path+".tmp", os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		if err != nil {
+			return err
+		}
+		l.f, l.w = f, bufio.NewWriterSize(f, 64<<10)
+		l.counts, l.sample = map[string]int{}, map[string][]removedMessage{}
+	}
+	b, err := json.Marshal(removedLine{Mailbox: mailbox, removedMessage: m})
+	if err != nil {
+		return err
+	}
+	if _, err := l.w.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	l.counts[mailbox]++
+	if l.sampled < rollbackSample {
+		l.sample[mailbox] = append(l.sample[mailbox], m)
+		l.sampled++
+	}
+	return nil
+}
+
+// total is how many messages were added.
+func (l *removedList) total() int {
+	n := 0
+	for _, c := range l.counts {
+		n += c
+	}
+	return n
+}
+
+// finish makes the list durable under its name (fsync, rename, directory
+// fsync) and returns the alarm's fields: the sample per mailbox, the
+// count per mailbox, and the list's path when there is one.
+func (l *removedList) finish() (map[string]any, error) {
+	fields := map[string]any{"removed": map[string][]removedMessage{}, "removed_counts": map[string]int{}}
+	if l.f == nil {
+		return fields, nil
+	}
+	err := l.w.Flush()
+	if err == nil {
+		err = l.f.Sync()
+	}
+	if cerr := l.f.Close(); err == nil {
+		err = cerr
+	}
+	l.f = nil
+	if err == nil {
+		err = os.Rename(l.path+".tmp", l.path)
+	}
+	if err == nil {
+		err = syncDir(l.dir)
+	}
+	if err != nil {
+		l.removeTmp()
+		return nil, err
+	}
+	fields["removed"], fields["removed_counts"], fields["removed_list"] = l.sample, l.counts, l.path
+	return fields, nil
+}
+
+// abandon removes a list not yet finished, after a failure. A finished
+// list stays: it is a record, and the next rollback writes its own.
+func (l *removedList) abandon() {
+	if l.f != nil {
+		l.f.Close()
+		l.f = nil
+		l.removeTmp()
+	}
+}
+
+// removeTmp removes the list's temporary file.
+func (l *removedList) removeTmp() {
+	tmp := l.path + ".tmp"
+	os.Remove(tmp)
+}
+
+// syncDir fsyncs a directory, so a rename in it is durable.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
 // lost marks lost every snapshot the index records as ok that a clean
 // listing does not name, with every content it holds; the folders holding
 // their live instances become dirty, so this run archives them again
 // (5.6 step 5). One repository-rollback alarm names, per mailbox, the
-// messages Relical removed whose copy was in those snapshots, and the
-// run fails. Nothing else is changed: no repository is initialised and no
-// record is dropped.
+// messages Relical removed whose copy was in those snapshots (a count per
+// mailbox and a sample of rollbackSample; the whole list is written to a
+// file beside the index, which the alarm names), and the run fails.
+// Nothing else is changed: no repository is initialised and no record is
+// dropped.
 func (rc *reconciler) lost() error {
 	var ids []index.SnapID
 	nums := map[uint32]bool{}
@@ -599,13 +824,13 @@ func (rc *reconciler) lost() error {
 		return nil
 	}
 	sort.Slice(ids, func(i, j int) bool { return rc.known[ids[i]].N < rc.known[ids[j]].N })
-	removed := map[string][]removedMessage{}
-	count, contents := 0, 0
+	list := &removedList{dir: rc.r.Paths.Dir(rc.r.AID), now: rc.r.Now()}
+	contents := 0
 	if err := rc.r.Index.View(func(t *index.ReadTx) error {
-		held := map[uint32]string{}
+		held := map[uint32]index.SHA{}
 		if err := t.ForEachContent(func(c index.Content) error {
 			if nums[c.Snap] {
-				held[c.N] = c.SHA.String()
+				held[c.N] = c.SHA
 			}
 			return nil
 		}); err != nil {
@@ -644,25 +869,33 @@ func (rc *reconciler) lost() error {
 			if n := len(f.Names); n > 0 {
 				name = f.Names[n-1]
 			}
-			removed[local] = append(removed[local], removedMessage{Folder: name, GUID: in.GUID, UID: in.UID,
-				Received: *orEmptyTime(in.Received), Content: sha})
-			count++
-			return nil
+			return list.add(local, removedMessage{Folder: name, GUID: in.GUID, UID: in.UID,
+				Received: *orEmptyTime(in.Received), Content: sha.String()})
 		})
 	}); err != nil {
+		list.abandon()
+		return err
+	}
+	count := list.total()
+	fields, err := list.finish()
+	if err != nil {
+		list.abandon()
 		return err
 	}
 	text := fmt.Sprintf("the repository no longer holds %s the index records (the destination was rolled back or lost files): %s lost",
 		plural(len(ids), "snapshot", "snapshots"), plural(contents, "content is", "contents are"))
 	if count > 0 {
-		text += fmt.Sprintf("; %s that Relical removed may no longer exist anywhere", plural(count, "message", "messages"))
+		text += fmt.Sprintf("; %s that Relical removed may no longer exist anywhere (listed in %s)", plural(count, "message", "messages"), list.path)
 	}
-	a, err := newAlarm(index.AlarmRollback, rc.r.Now(), text, map[string]any{"snapshots": snapStrings(ids), "removed": removed}, nil)
+	fields["snapshots"] = snapStrings(ids)
+	a, err := newAlarm(index.AlarmRollback, rc.r.Now(), text, fields, nil)
 	if err != nil {
+		list.abandon()
 		return err
 	}
 	aid, err := rc.r.Index.MarkLost(ids, nil, &a)
 	if err != nil {
+		list.abandon()
 		return err
 	}
 	for _, id := range ids {
@@ -705,8 +938,16 @@ func (rc *reconciler) recoverOne(ctx context.Context, id index.SnapID) error {
 	if err != nil || !found {
 		return err
 	}
+	// Every write below leaves the recovery restartable: the snapshot
+	// stays lost, so the next run reads it again, until the one
+	// transaction that returns it to ok with its confirmed contents and
+	// raises the alarm for the damage found. The ledger line comes before
+	// that transaction (a kill between them repeats the line, never loses
+	// it).
 	at := rc.r.Now()
-	confirmed := 0
+	var good []index.SHA
+	var alarm *index.Alarm
+	contents := 0
 	if ps.pending {
 		c, done, err := confirmSnapshot(ctx, rc.r, id, s.Paths[0], nil)
 		if err != nil {
@@ -717,11 +958,9 @@ func (rc *reconciler) recoverOne(ctx context.Context, id index.SnapID) error {
 		if !done {
 			return nil
 		}
-		confirmed = c.Contents
+		rc.afterWrite()
+		contents = c.Contents
 		rc.out.Confirmed += c.Contents
-		if _, err := rc.r.Index.Unlose(id, nil, at.Unix()); err != nil {
-			return err
-		}
 	} else {
 		rb, err := rc.r.ReadBack()
 		if err != nil {
@@ -744,7 +983,6 @@ func (rc *reconciler) recoverOne(ctx context.Context, id index.SnapID) error {
 		}
 		// A member absent without a restic error is damage, as at
 		// confirmation (5.2 step 3): it stays lost and is named.
-		var good []index.SHA
 		var mismatch, missing []string
 		for sha := range lostOnes {
 			m, present := res.members[sha]
@@ -757,30 +995,48 @@ func (rc *reconciler) recoverOne(ctx context.Context, id index.SnapID) error {
 				missing = append(missing, sha.String())
 			}
 		}
-		skipped, err := rc.r.Index.Unlose(id, good, at.Unix())
-		if err != nil {
-			return err
-		}
-		confirmed = len(good) - len(skipped)
-		rc.out.Confirmed += confirmed
 		if n := len(mismatch) + len(missing); n > 0 {
 			sortStrings(mismatch, missing)
-			aid, err := raiseAlarm(rc.r.Index, index.AlarmIntegrity, at,
+			a, err := newAlarm(index.AlarmIntegrity, at,
 				fmt.Sprintf("%s failed read-back (snapshot %s, in the repository again)", plural(n, "content", "contents"), id),
 				map[string]any{"snapshot": id.String(), "mismatch": nonNil(mismatch), "missing": nonNil(missing)}, nil)
 			if err != nil {
 				return err
 			}
-			rc.out.Alarms = append(rc.out.Alarms, aid)
+			alarm = &a
 		}
+		// Every content in lostOnes is still this snapshot's (loadSnapshot
+		// reads only those, under run.lock), so each good one is confirmed.
+		contents = len(good)
 	}
 	if err := AppendLedger(rc.r.Paths, Entry{Event: EventLostRecovered, AID: rc.r.AID, Binding: rc.r.Binding,
-		Detail: map[string]string{"snapshot": id.String(), "contents": strconv.Itoa(confirmed)}}, at); err != nil {
+		Detail: map[string]string{"snapshot": id.String(), "contents": strconv.Itoa(contents)}}, at); err != nil {
 		return err
+	}
+	rc.afterWrite()
+	skipped, aid, err := rc.r.Index.Unlose(id, good, at.Unix(), alarm)
+	if err != nil {
+		return err
+	}
+	rc.afterWrite()
+	if !ps.pending {
+		contents -= len(skipped)
+		rc.out.Confirmed += contents
+	}
+	if aid != "" {
+		rc.out.Alarms = append(rc.out.Alarms, aid)
 	}
 	k := rc.known[id]
 	k.State = index.SnapOK
 	rc.known[id] = k
-	rc.warn("snapshot %s is in the repository again: %s read back and confirmed", id, plural(confirmed, "content", "contents"))
+	rc.warn("snapshot %s is in the repository again: %s read back and confirmed", id, plural(contents, "content", "contents"))
 	return nil
+}
+
+// afterWrite is a test's stopping point after a durable write of a
+// recovery.
+func (rc *reconciler) afterWrite() {
+	if h := rc.r.hooks; h != nil && h.recoveryWrite != nil {
+		h.recoveryWrite()
+	}
 }

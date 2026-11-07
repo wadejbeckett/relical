@@ -13,37 +13,41 @@ import (
 // Meta is the `meta` bucket. A zero field is an absent key: strings are
 // stored as their bytes, integers as u64, booleans as one byte 1.
 type Meta struct {
-	Schema             int64
-	AID                string
-	Binding            string // the domain GUID
-	DomainID           string
-	DomainName         string
-	SubscriptionID     string
-	SubscriptionName   string
-	Account            string // JSON {"id","login","type"}
-	RepoID             string // restic config.id
-	Destination        string
-	DestinationOwner   string
-	State              string // active, frozen, held, purged
-	StateSince         int64
-	HeldSince          int64
-	HeldReason         string // off, owner-changed, retired
-	AbsentFirst        int64
-	AbsentCount        int64
-	LastRseq           int64
-	LastRunStart       int64
-	LastRunEnd         int64
-	LastRunOK          bool
-	LastFullListing    int64
-	FirstPassComplete  bool
-	BehindBytes        int64
-	RebuiltAt          int64
-	FullListingNeeded  bool
-	ModeSeen           string // absent reads copy (Mode)
-	AgeSeen            int64  // days; absent reads unbounded (Age)
-	IntervalSeen       int64  // hours: the subscription's interval as the last lifecycle evaluation (archive --due) read it; absent until one has
-	WidenedAt          int64
-	ListingFailures    int64
+	Schema            int64
+	AID               string
+	Binding           string // the domain GUID
+	DomainID          string
+	DomainName        string
+	SubscriptionID    string
+	SubscriptionName  string
+	Account           string // JSON {"id","login","type"}
+	RepoID            string // restic config.id
+	Destination       string
+	DestinationOwner  string
+	State             string // active, frozen, held, purged
+	StateSince        int64
+	HeldSince         int64
+	HeldReason        string // off, owner-changed, retired
+	AbsentFirst       int64
+	AbsentCount       int64
+	LastRseq          int64
+	LastRunStart      int64
+	LastRunEnd        int64
+	LastRunOK         bool
+	LastFullListing   int64
+	FirstPassComplete bool
+	BehindBytes       int64
+	RebuiltAt         int64
+	FullListingNeeded bool
+	ModeSeen          string // absent reads copy (Mode)
+	AgeSeen           int64  // days; absent reads unbounded (Age)
+	IntervalSeen      int64  // hours: the subscription's interval as the last lifecycle evaluation (archive --due) read it; absent until one has
+	WidenedAt         int64
+	ListingFailures   int64
+	// UnreadStops counts the runs in a row whose copy reconcile stopped
+	// because a snapshot a stopped run of this index may have left could
+	// not be read (reset by a run that is not stopped so).
+	UnreadStops        int64
 	CheckNextPart      int64
 	CheckLast          int64
 	StoredPacked       int64
@@ -120,6 +124,7 @@ func (m *Meta) fields() []metaField {
 		i("interval_seen", &m.IntervalSeen),
 		i("widened_at", &m.WidenedAt),
 		i("listing_failures", &m.ListingFailures),
+		i("unread_stops", &m.UnreadStops),
 		i("check_next_part", &m.CheckNextPart),
 		i("check_last", &m.CheckLast),
 		i("stored_packed", &m.StoredPacked),

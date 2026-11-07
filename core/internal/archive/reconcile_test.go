@@ -2,12 +2,15 @@ package archive
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/archive/index"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
@@ -821,5 +824,329 @@ func TestReconcileOrphansAfterAnUnreadOneWait(t *testing.T) {
 	}
 	if c := f.content("two\n"); c.State != index.ContentConfirmed || c.Snap != f.snapshotRow(second).N {
 		t.Errorf("two %+v", c)
+	}
+}
+
+// An own run's snapshot that stays unreadable stops the copy run after
+// run, but not silently and not for good: the third stop in a row raises
+// one integrity alarm naming it (or the listing failure's alarm names
+// it), a fourth stop raises nothing new, and acknowledging that alarm
+// lets the copy go on without it: its messages are archived again, the
+// snapshot is never imported, and nothing stays frozen.
+func TestReconcileUnreadOwnOrphanAlarmsAndItsAcknowledgementResumesTheCopy(t *testing.T) {
+	for _, how := range []string{"dump", "listing"} {
+		t.Run(how, func(t *testing.T) {
+			f := newCheckedFix(t)
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "earlier\n"})
+			f.ok()
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+			f.env.hooks.afterBackup = func() { panic(killed{}) }
+			f.copyKilled()
+			f.env.hooks.afterBackup = nil
+			snaps := f.snapshots()
+			orphan := snaps[len(snaps)-1].ID
+			if how == "dump" {
+				f.rs.Fault(resticFault("dump", 4))
+			} else {
+				f.rs.MakeUnreadable(f.repo(), orphan)
+			}
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+			backups := f.rs.CallsTo(f.repo(), "backup")
+			var alarm string
+			for i := 1; i <= 4; i++ {
+				r := f.copy()
+				if r.OK() || r.NewContents != 0 || f.rs.CallsTo(f.repo(), "backup") != backups ||
+					!strings.Contains(strings.Join(r.Failures, "\n"), orphan) {
+					t.Fatalf("stop %d: %+v", i, r)
+				}
+				if m := meta(t, f.p, f.aid()); m.UnreadStops != int64(i) {
+					t.Errorf("stop %d: unread stops %d", i, m.UnreadStops)
+				}
+				want := 0
+				if i == 3 {
+					want = 1
+				}
+				if len(r.Alarms) != want || (i < 3 && len(f.alarms()) != 0) {
+					t.Fatalf("stop %d: alarms %v, %+v", i, r.Alarms, f.alarms())
+				}
+				if i == 3 {
+					alarm = r.Alarms[0]
+				}
+			}
+			al := f.alarms()
+			if len(al) != 1 || al[0].ID != alarm || al[0].Kind != index.AlarmIntegrity || !contains(snapStrings(al[0].Snapshots), orphan) || !f.unacknowledged() {
+				t.Fatalf("alarms %+v", al)
+			}
+			ack, err := Acknowledge(f.p, f.aid(), alarm, "admin", f.clock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !contains(ack.Snapshots, orphan) {
+				t.Errorf("the acknowledgement %+v", ack)
+			}
+			r := f.ok()
+			if len(r.Alarms) != 0 || r.NewContents != 2 || f.unacknowledged() || meta(t, f.p, f.aid()).UnreadStops != 0 {
+				t.Fatalf("after the acknowledgement: %+v, alarms %+v", r, f.alarms())
+			}
+			for _, body := range []string{"one\n", "two\n"} {
+				if c := f.content(body); c.State != index.ContentConfirmed {
+					t.Errorf("%q %+v", body, c)
+				}
+			}
+			sid, _ := index.ParseSnapID(orphan)
+			f.read(func(rt *index.ReadTx) error {
+				if _, ok, _ := rt.Snapshot(sid); ok {
+					t.Error("the acknowledged orphan was imported")
+				}
+				return nil
+			})
+			if how == "listing" {
+				f.rs.MakeReadable(f.repo(), orphan)
+			}
+			if r := f.ok(); len(r.Alarms) != 0 || len(f.alarms()) != 1 || f.unacknowledged() {
+				t.Fatalf("the run after: %+v, alarms %+v", r, f.alarms())
+			}
+		})
+	}
+}
+
+// Only an import that does not fit the index (a conflict, a manifest of
+// the wrong form) makes an own run's snapshot index-behind. Any other
+// error recording it (a local write that failed) stops the run with no
+// alarm, nothing copied, and the next run imports it.
+func TestReconcileImportErrorThatIsNoConflictStopsTheRun(t *testing.T) {
+	for _, conflicting := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conflict=%v", conflicting), func(t *testing.T) {
+			f := newCheckedFix(t)
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "earlier\n"})
+			f.ok()
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+			f.env.hooks.afterBackup = func() { panic(killed{}) }
+			f.copyKilled()
+			f.env.hooks.afterBackup = nil
+			snaps := f.snapshots()
+			orphan := snaps[len(snaps)-1].ID
+			f.env.hooks.importCommit = func(index.Batch) (uint32, error) {
+				if conflicting {
+					return 0, fmt.Errorf("%w: content is archived and confirmed already", index.ErrConflict)
+				}
+				return 0, fmt.Errorf("manifest x: %w", errors.New("input/output error"))
+			}
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+			backups := f.rs.CallsTo(f.repo(), "backup")
+			r := f.copy()
+			f.env.hooks.importCommit = nil
+			if conflicting {
+				al := f.alarmsOf(index.AlarmIndexBehind)
+				if len(al) != 1 || !reflect.DeepEqual(snapStrings(al[0].Snapshots), []string{orphan}) {
+					t.Fatalf("a conflicting import: %+v, alarms %+v", r, f.alarms())
+				}
+				return
+			}
+			if r.OK() || len(r.Alarms) != 0 || len(f.alarms()) != 0 || r.NewContents != 0 || f.rs.CallsTo(f.repo(), "backup") != backups ||
+				!strings.Contains(strings.Join(r.Failures, "\n"), "input/output error") {
+				t.Fatalf("the run whose import failed: %+v, alarms %+v", r, f.alarms())
+			}
+			r = f.ok()
+			if len(r.Alarms) != 0 || len(f.alarms()) != 0 || !strings.Contains(strings.Join(r.Warnings, "\n"), "now recorded from its manifest") {
+				t.Fatalf("the run after: %+v", r)
+			}
+			if c := f.content("one\n"); c.State != index.ContentConfirmed || c.Snap != f.snapshotRow(orphan).N {
+				t.Errorf("the orphan's content %+v", c)
+			}
+		})
+	}
+}
+
+// copyStoppedAt runs the copy with the recovery stopped, as a kill would
+// stop it, after its k-th durable write; it reports whether the run got
+// that far.
+func (f *copyFix) copyStoppedAt(k int) (stopped bool) {
+	f.t.Helper()
+	n := 0
+	f.env.hooks.recoveryWrite = func() {
+		if n++; n == k {
+			panic(killed{})
+		}
+	}
+	defer func() {
+		f.env.hooks.recoveryWrite = nil
+		if v := recover(); v != nil {
+			if _, ok := v.(killed); !ok {
+				panic(v)
+			}
+			stopped = true
+		}
+	}()
+	f.copy()
+	return false
+}
+
+// The recovery of a lost snapshot is restartable: a kill after any of
+// its writes leaves it for the next run, which completes it. The
+// snapshot ends ok, the damaged content lost with its integrity alarm,
+// and the ledger records the recovery. Both for a snapshot that was
+// confirmed and one still pending when it was lost.
+func TestReconcileRecoveryIsRestartableAfterEveryWrite(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		for k := 1; ; k++ {
+			stopped := false
+			t.Run(fmt.Sprintf("pending=%v/kill=%d", pending, k), func(t *testing.T) {
+				f := newCheckedFix(t)
+				intact := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "intact\n"})
+				damaged := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "damaged\n"})
+				if pending {
+					// The first batch's read-back fails at its run and at
+					// the next run's reconcile: it is still pending when
+					// it is lost.
+					f.rs.Fault(resticFault("dump", 2))
+				}
+				f.ok()
+				f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "second batch\n"})
+				f.ok()
+				f.removeArchived(alice, "INBOX", intact, damaged)
+				first := f.snapshots()[0].ID
+				saved, err := os.ReadFile(filepath.Join(f.repo(), "snapshots", first))
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.rs.DropSnapshot(f.repo(), first)
+				if r := f.copy(); r.OK() {
+					t.Fatalf("the rollback run %+v", r)
+				}
+				if err := os.WriteFile(filepath.Join(f.repo(), "snapshots", first), saved, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				f.rs.ReplaceFile(f.repo(), first, f.staged("damaged\n"), []byte("damaged at the destination\n"))
+				stopped = f.copyStoppedAt(k)
+				f.ok()
+				f.ok()
+				n := f.snapshotRow(first)
+				if n.State != index.SnapOK {
+					t.Errorf("snapshot %+v", n)
+				}
+				if c := f.content("intact\n"); c.State != index.ContentConfirmed || c.Snap != n.N {
+					t.Errorf("intact %+v", c)
+				}
+				if c := f.content("damaged\n"); c.State == index.ContentConfirmed {
+					t.Errorf("damaged %+v", c)
+				}
+				named := 0
+				for _, a := range f.alarmsOf(index.AlarmIntegrity) {
+					d := detailOf(t, a)
+					if contains(append(strs(d["mismatch"]), strs(d["missing"])...), shaOf("damaged\n")) {
+						named++
+					}
+				}
+				if named != 1 {
+					t.Errorf("%d integrity alarms name the damaged content: %+v", named, f.alarms())
+				}
+				led, err := ReadLedger(f.p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, e := range led {
+					if e.Event == EventLostRecovered && e.Detail["snapshot"] == first {
+						found = true
+					}
+				}
+				if !found {
+					t.Errorf("no ledger line for the recovery: %+v", led)
+				}
+			})
+			if !stopped {
+				break
+			}
+		}
+	}
+}
+
+// The repository-rollback alarm's size does not grow with the messages
+// it concerns: it keeps a count per mailbox and a bounded sample of
+// them, and the whole list is written to a file beside the index that
+// the alarm names.
+func TestReconcileRollbackAlarmIsBounded(t *testing.T) {
+	saved := rollbackSample
+	rollbackSample = 2
+	defer func() { rollbackSample = saved }()
+	f := newCheckedFix(t)
+	var removed []string
+	for i := 0; i < 5; i++ {
+		removed = append(removed, f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: fmt.Sprintf("removed %d\n", i)}))
+	}
+	f.ok()
+	f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "second batch\n"})
+	f.ok()
+	f.removeArchived(alice, "INBOX", removed...)
+	first := f.snapshots()[0].ID
+	f.rs.DropSnapshot(f.repo(), first)
+	if r := f.copy(); r.OK() || len(r.Alarms) != 1 {
+		t.Fatalf("the rollback run %+v", r)
+	}
+	al := f.alarmsOf(index.AlarmRollback)
+	if len(al) != 1 {
+		t.Fatalf("alarms %+v", f.alarms())
+	}
+	d := detailOf(t, al[0])
+	sample, _ := d["removed"].(map[string]any)
+	msgs, _ := sample["alice"].([]any)
+	counts, _ := d["removed_counts"].(map[string]any)
+	if len(msgs) != 2 || counts["alice"] != float64(5) || !strings.Contains(d["detail"].(string), "5 messages that Relical removed") {
+		t.Fatalf("detail %v", d)
+	}
+	path, _ := d["removed_list"].(string)
+	if filepath.Dir(path) != f.p.Dir(f.aid()) {
+		t.Fatalf("the list %q is not beside the index", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var e struct {
+			Mailbox string `json:"mailbox"`
+			GUID    string `json:"message_guid"`
+		}
+		if err := json.Unmarshal([]byte(line), &e); err != nil || e.Mailbox != "alice" {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		got = append(got, e.GUID)
+	}
+	if !reflect.DeepEqual(sortedOf(got...), sortedOf(removed...)) {
+		t.Errorf("the list names %v, want %v", got, removed)
+	}
+}
+
+// A very large set of removed messages leaves the alarm's detail small
+// and the full list on disk.
+func TestRemovedListStaysBounded(t *testing.T) {
+	dir := t.TempDir()
+	l := &removedList{dir: dir, now: time.Date(2026, 11, 6, 3, 0, 0, 0, time.UTC)}
+	const n = 200000
+	for i := 0; i < n; i++ {
+		m := removedMessage{Folder: "INBOX", GUID: fmt.Sprintf("%032x", i), UID: uint32(i + 1), Received: "2026-01-01T00:00:00Z", Content: strings.Repeat("a", 64)}
+		if err := l.add(fmt.Sprintf("user%d", i%7), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fields, err := l.finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > 256<<10 {
+		t.Errorf("the alarm's fields are %d bytes", len(b))
+	}
+	data, err := os.ReadFile(fields["removed_list"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(data), "\n"); got != n {
+		t.Errorf("the list has %d lines", got)
 	}
 }

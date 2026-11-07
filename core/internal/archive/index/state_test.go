@@ -342,12 +342,13 @@ func TestUnloseSkipsAContentStagedAgainElsewhere(t *testing.T) {
 	}
 	s.start(2)
 	s.batch("m2", 2, 1, manifest.KindContent, contentLine("c1"))
-	skipped, err := w.Unlose(snapID("m1"), []SHA{shaOf("c1"), shaOf("c2")}, 7)
+	skipped, aid, err := w.Unlose(snapID("m1"), []SHA{shaOf("c1"), shaOf("c2")}, 7,
+		&Alarm{Kind: AlarmIntegrity, Raised: 7, Detail: []byte(`{"detail":"1 content failed read-back"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(skipped) != 1 || skipped[0] != shaOf("c1") {
-		t.Errorf("skipped %v", skipped)
+	if len(skipped) != 1 || skipped[0] != shaOf("c1") || aid == "" {
+		t.Errorf("skipped %v, alarm %q", skipped, aid)
 	}
 	if err := Read(s.path, func(r *ReadTx) error {
 		m1, _, _ := r.Snapshot(snapID("m1"))
@@ -359,6 +360,9 @@ func TestUnloseSkipsAContentStagedAgainElsewhere(t *testing.T) {
 		}
 		if c1.State != ContentPending || c1.Snap != m2.N {
 			t.Errorf("c1 %+v", c1)
+		}
+		if a, ok, _ := r.Alarm(aid); !ok || a.Kind != AlarmIntegrity {
+			t.Errorf("alarm %s %+v", aid, a)
 		}
 		return nil
 	}); err != nil {
@@ -598,5 +602,41 @@ func TestAnAddBringsBackAnInstanceGoneWithItsFolder(t *testing.T) {
 		[]manifest.Line{addLine("FA", 1, "another", "c1")})
 	if _, err := testWriter(s.path, 1).CommitBatch(s.batches["m5"]); err == nil {
 		t.Error("an add of another message under a recorded UID was accepted")
+	}
+}
+
+// TestAckOfAnIntegrityAlarmRecordsItsUnknownSnapshots: acknowledging an
+// integrity alarm puts the snapshots it names that the index does not
+// know into ackedsnap, and leaves out the ones it knows; another kind
+// (index-behind) records none.
+func TestAckOfAnIntegrityAlarmRecordsItsUnknownSnapshots(t *testing.T) {
+	s := newSmall(t)
+	s.start(1)
+	s.batch("m1", 1, 1, manifest.KindContent, mailboxAlice(), folderLine("F", 1), contentLine("c1"), addLine("F", 1, "g1", "c1"))
+	w := testWriter(s.path, 1)
+	integrity, err := w.Alarm(Alarm{Kind: AlarmIntegrity, Raised: 5, Detail: []byte(`{"detail":"unread"}`),
+		Snapshots: []SnapID{snapID("m1"), snapID("orphan")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	behind, err := w.Alarm(Alarm{Kind: AlarmIndexBehind, Raised: 5, Detail: []byte(`{"detail":"behind"}`),
+		Snapshots: []SnapID{snapID("behind")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{integrity, behind} {
+		if err := w.Ack(id, "admin", 6); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Read(s.path, func(r *ReadTx) error {
+		for name, want := range map[string]bool{"orphan": true, "m1": false, "behind": false} {
+			if _, ok := r.AckedSnapshot(snapID(name)); ok != want {
+				t.Errorf("%s in ackedsnap: %v", name, ok)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

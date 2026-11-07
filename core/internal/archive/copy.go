@@ -58,6 +58,7 @@ type Run struct {
 	// cache (contract A10), opened by the first read that needs it and
 	// closed when the run ends.
 	readBack *restic.ReadBack
+	hooks    *copyHooks
 }
 
 // ReadBack returns the run's read-back of the archive repository, opening
@@ -180,6 +181,12 @@ type copyHooks struct {
 	retryDelay   time.Duration
 	// scan is told how many GUIDs each scan of a folder looks for.
 	scan func(guids int)
+	// recoveryWrite is called after each durable write of the recovery
+	// of a lost snapshot (5.6 step 6).
+	recoveryWrite func()
+	// importCommit, when set, records an imported orphan in place of the
+	// index's CommitBatch (5.6 step 3).
+	importCommit func(index.Batch) (uint32, error)
 }
 
 // CopyDomain is the archived domain to copy, from a validated inventory
@@ -487,7 +494,7 @@ func (c *copier) run(ctx context.Context) {
 	}
 	defer c.st.close()
 	c.r = &Run{AID: c.aid, Binding: c.d.Domain.GUID, Paths: c.env.Paths, Index: c.w, Repo: c.repo, Owner: c.owner,
-		Stage: c.st.path, Now: c.env.now, Created: c.res.Created}
+		Stage: c.st.path, Now: c.env.now, Created: c.res.Created, hooks: c.env.hooks}
 	defer func() {
 		if err := c.r.closeReadBack(); err != nil {
 			c.res.warn("the read-back's cache could not be removed: %v", err)
