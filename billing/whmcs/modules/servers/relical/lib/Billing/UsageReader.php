@@ -205,22 +205,85 @@ final class UsageReader
             }
             $usage = $this->usage($serverId, $settings, $run);
             foreach ($addonIds as $addonId) {
-                try {
-                    $this->recordAddon($addonId, $serverId, $usage, $settings, $now, $today, $run);
-                } catch (\Throwable $fault) {
-                    $message = $fault::class . ': ' . $fault->getMessage();
-                    $run->faults[$addonId] = $message;
-                    $this->record(
-                        self::GROUP_READINGS,
-                        self::KIND_NOT_RECORDED,
-                        sprintf('The reading of addon #%d could not be recorded: %s', $addonId, $message),
-                        $addonId,
-                    );
-                }
+                $this->recordOne($addonId, $serverId, $usage, $settings, $now, $today, $run);
             }
         }
 
         return $run;
+    }
+
+    /**
+     * Reads one addon now, for the administrator's "Read usage now" (plan
+     * D6), by the rules of readAll(): the usage document of its binding's
+     * server, the entry found by GUID, the day keeping its highest figure,
+     * the last figure carried and the failure recorded when the server
+     * cannot be read. Only this addon's rows are written, and no charge is
+     * raised: invoices bill from the readings as they do after the cron.
+     *
+     * @throws \DomainException naming why the addon is not read (scope guard, no live binding, a setting
+     *                           that cannot be read); nothing is called or written then
+     */
+    public function readAddon(int $addonId): UsageRun
+    {
+        $now = ($this->clock)();
+        $today = Day::of($now, $this->zone);
+        $settings = Settings::load($this->whmcs);
+        if (!$settings->scopeValid()) {
+            throw new \DomainException(sprintf(
+                'no usage is read until the setting is corrected: %s',
+                $settings->problems()['scope_client_ids'] ?? 'Only these clients cannot be read.'
+            ));
+        }
+        $addon = $this->whmcs->addon($addonId);
+        if ($addon === null) {
+            throw new \DomainException('it does not exist in WHMCS');
+        }
+        if (!$settings->inScope($addon->clientId)) {
+            throw new \DomainException(Module::DISPLAY_NAME . ' is limited to test clients');
+        }
+        $binding = $this->whmcs->binding($addonId);
+        if ($binding === null) {
+            throw new \DomainException('it archives no domain yet');
+        }
+        if (!$binding->live()) {
+            throw new \DomainException('it archives no domain any more');
+        }
+        if ($settings->billedSize() === null) {
+            throw new \DomainException(sprintf(
+                'no new size is recorded until the setting is corrected: %s',
+                $settings->problems()['archive_billed_size'] ?? 'Billed size cannot be read.'
+            ));
+        }
+
+        $run = new UsageRun();
+        $usage = $this->usage($binding->serverId, $settings, $run);
+        $this->recordOne($addonId, $binding->serverId, $usage, $settings, $now, $today, $run);
+
+        return $run;
+    }
+
+    /** Records one addon's reading; a fault is kept in the run and recorded, never thrown. */
+    private function recordOne(
+        int $addonId,
+        int $serverId,
+        ?Usage $usage,
+        Settings $settings,
+        \DateTimeImmutable $now,
+        string $today,
+        UsageRun $run,
+    ): void {
+        try {
+            $this->recordAddon($addonId, $serverId, $usage, $settings, $now, $today, $run);
+        } catch (\Throwable $fault) {
+            $message = $fault::class . ': ' . $fault->getMessage();
+            $run->faults[$addonId] = $message;
+            $this->record(
+                self::GROUP_READINGS,
+                self::KIND_NOT_RECORDED,
+                sprintf('The reading of addon #%d could not be recorded: %s', $addonId, $message),
+                $addonId,
+            );
+        }
     }
 
     /** @param list<int> $addonIds */
@@ -239,6 +302,7 @@ final class UsageReader
 
     private function usage(int $serverId, Settings $settings, UsageRun $run): ?Usage
     {
+        $server = null;
         try {
             $server = $this->servers->forServer($serverId);
             $usage = ControlClient::forServer($server->credentials, $settings->verboseUsageLog())->usage();
@@ -246,11 +310,13 @@ final class UsageReader
 
             return $usage;
         } catch (ApiException | ServerResolutionException $failure) {
-            $this->failed($serverId, $failure->getMessage(), $run);
+            $why = $failure->getMessage();
         } catch (\Throwable $fault) {
             // Anything else keeps the other servers' readings going.
-            $this->failed($serverId, $fault::class . ': ' . $fault->getMessage(), $run);
+            $why = $fault::class . ': ' . $fault->getMessage();
         }
+        // The server key never reaches a log, a difference or a button.
+        $this->failed($serverId, $server !== null ? $server->credentials->mask($why) : $why, $run);
 
         return null;
     }
@@ -291,9 +357,12 @@ final class UsageReader
                 return;
             }
             $entry = $usage?->domainByGuid($binding->domainGuid);
+            if ($usage !== null && $entry === null) {
+                $run->missing[] = $addonId;
+            }
             if ($usage !== null && $entry !== null) {
                 $this->archiveId($binding, $entry);
-                $reading = $this->billed($binding, $entry, $usage, $settings, $now);
+                $reading = $this->billed($binding, $entry, $usage, $settings, $now, $run);
                 if ($reading !== null && $this->readings->keep($addonId, $reading)) {
                     $run->measured[] = $addonId;
                 }
@@ -307,12 +376,19 @@ final class UsageReader
 
     /**
      * The figure Plesk measured for the entry, or null when there is none
-     * to record (the last figure is then carried).
+     * to record (the last figure is then carried, and the run says why).
      */
-    private function billed(BindingRow $binding, UsageArchive $entry, Usage $usage, Settings $settings, \DateTimeImmutable $now): ?Reading
+    private function billed(BindingRow $binding, UsageArchive $entry, Usage $usage, Settings $settings, \DateTimeImmutable $now, UsageRun $run): ?Reading
     {
         $size = $settings->billedSize();
-        if ($size === null || $entry->state === 'blocked') {
+        if ($size === null) {
+            $run->unrecorded[$binding->addonId] = 'the billed size setting cannot be read';
+
+            return null;
+        }
+        if ($entry->state === 'blocked') {
+            $run->unrecorded[$binding->addonId] = 'its archive is blocked';
+
             return null;
         }
         $owner = $entry->destinationOwner;
@@ -323,6 +399,7 @@ final class UsageReader
                 sprintf('%s: Plesk names an unknown destination owner "%s"; the last size is carried.', $binding->domainName, $owner),
                 $binding->addonId,
             );
+            $run->unrecorded[$binding->addonId] = sprintf('unknown destination owner "%s"', $owner);
 
             return null;
         }
@@ -351,6 +428,8 @@ final class UsageReader
             $bytes = 0;
             $measuredAt = $usage->generated;
         } elseif ($measuredAt === null) {
+            $run->unrecorded[$binding->addonId] = 'its size has not been measured yet';
+
             return null;
         } else {
             $bytes = $size === Settings::BILLED_ARCHIVED
