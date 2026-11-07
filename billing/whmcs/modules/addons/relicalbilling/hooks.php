@@ -136,12 +136,16 @@ add_hook('InvoiceCreation', 10, static function (array $vars): void {
  * whose items sit on the invoice (on both invoices of a split) are judged
  * again (Billing\ItemTracker, plan D3.4): void on a cancelled invoice, on a
  * reversed one whose period was invoiced again, or when the item is gone,
- * so they are charged again; a line WHMCS moved is followed.
+ * so they are charged again; a line WHMCS moved is followed. On
+ * InvoiceRefunded, in a second guarded step, a recovery fee paid on an
+ * invoice no longer Paid is no longer paid, and one already used to resume
+ * the archive is mailed with its amount (Billing\Recovery).
  * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
  */
 foreach (['InvoiceCancelled' => ['invoiceid'], 'InvoiceRefunded' => ['invoiceid'], 'InvoiceSplit' => ['originalinvoiceid', 'newinvoiceid']] as $relicalHook => $relicalKeys) {
     add_hook($relicalHook, 10, static function (array $vars) use ($relicalHook, $relicalKeys): void {
-        \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run($relicalHook, static function () use ($vars, $relicalKeys): void {
+        $guard = \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs();
+        $guard->run($relicalHook, static function () use ($vars, $relicalKeys): void {
             $tracker = \WHMCS\Module\Server\Relical\Billing\InvoiceCharger::trackerFromWhmcs();
             foreach ($relicalKeys as $key) {
                 $invoiceId = (int) ($vars[$key] ?? 0);
@@ -150,15 +154,26 @@ foreach (['InvoiceCancelled' => ['invoiceid'], 'InvoiceRefunded' => ['invoiceid'
                 }
             }
         });
+        $refunded = (int) ($vars['invoiceid'] ?? 0);
+        if ($relicalHook === 'InvoiceRefunded' && $refunded > 0) {
+            $guard->run($relicalHook, static function () use ($refunded): void {
+                \WHMCS\Module\Server\Relical\Billing\Recovery::fromWhmcs()->onInvoiceRefunded($refunded);
+            });
+        }
     });
 }
 unset($relicalHook, $relicalKeys);
 
 /*
- * InvoiceUnpaid ("Executes when an invoice is being marked as Unpaid"): the
- * charges voided with the invoice when it was cancelled are live again,
- * and a re-bill of them on an invoice still Unpaid is removed, so the
- * client is asked once (Billing\ItemTracker, plan D3.4).
+ * InvoiceUnpaid ("Executes when an invoice is being marked as Unpaid"), two
+ * guarded steps:
+ * - the charges voided with the invoice when it was cancelled are live
+ *   again, and a re-bill of them on an invoice still Unpaid is removed, so
+ *   the client is asked once (Billing\ItemTracker, plan D3.4);
+ * - a recovery fee paid on the invoice is no longer paid (one already used
+ *   to resume the archive is mailed with its amount), and a void fee whose
+ *   line it asks for again holds the archive's key again, or is mailed at
+ *   once when another fee of the archive holds it (Billing\Recovery).
  * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
  */
 add_hook('InvoiceUnpaid', 10, static function (array $vars): void {
@@ -166,20 +181,28 @@ add_hook('InvoiceUnpaid', 10, static function (array $vars): void {
     if ($invoiceId <= 0) {
         return;
     }
-    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('InvoiceUnpaid', static function () use ($invoiceId): void {
+    $guard = \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs();
+    $guard->run('InvoiceUnpaid', static function () use ($invoiceId): void {
         $tracker = \WHMCS\Module\Server\Relical\Billing\InvoiceCharger::trackerFromWhmcs();
         if ($tracker->invoiceInScope($invoiceId)) {
             $tracker->restoreInvoice($invoiceId);
         }
     });
+    $guard->run('InvoiceUnpaid', static function () use ($invoiceId): void {
+        \WHMCS\Module\Server\Relical\Billing\Recovery::fromWhmcs()->onInvoiceUnpaid($invoiceId);
+    });
 });
 
 /*
- * AfterCronJob ("after all scheduled tasks finish", each cron call), two
- * guarded steps in one hook, so a fault in either leaves the other to run:
+ * AfterCronJob ("after all scheduled tasks finish", each cron call), three
+ * guarded steps in one hook, so a fault in one leaves the others to run:
  * - the storage rows left `adding` for more than 30 minutes (a crash
  *   between the ledger and the invoice) are confirmed with the line found
  *   on the invoice, or released when it is not there (plan D3.3);
+ * - the recovery fees not yet paid are judged again (Billing\Recovery):
+ *   one whose line is on a Paid invoice the InvoicePaid hook missed is
+ *   marked paid, before the converger runs the create it opens, and one
+ *   WHMCS will never ask for is void;
  * - the converger (Lifecycle\Converger, plan D4): every open intent that
  *   is due is sent to Plesk after the addon's status is read again, the
  *   creates the module owes run, and an intent open for an hour is mailed,
@@ -190,6 +213,9 @@ add_hook('AfterCronJob', 10, static function (array $vars): void {
     $guard = \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs();
     $guard->run('AfterCronJob', static function (): void {
         \WHMCS\Module\Server\Relical\Billing\InvoiceCharger::trackerFromWhmcs()->resolveAdding();
+    });
+    $guard->run('AfterCronJob', static function (): void {
+        \WHMCS\Module\Server\Relical\Billing\Recovery::fromWhmcs()->settleOpen();
     });
     $guard->run('AfterCronJob', static function (): void {
         \WHMCS\Module\Server\Relical\Lifecycle\Converger::fromWhmcs()->run();
@@ -241,10 +267,17 @@ foreach (['AddonActivated', 'AddonSuspended', 'AddonUnsuspended', 'AddonTerminat
 unset($relicalHook);
 
 /*
- * InvoicePaid ("Executes when an invoice is Paid"): an archiving addon on
- * the invoice that the overdue fallback suspended is made Active again when
- * WHMCS's Enable Unsuspension is on and no other invoice of it is overdue
- * by Suspend Days (Lifecycle\OverdueFallback, plan D4).
+ * InvoicePaid ("Executes when an invoice is Paid"), two guarded steps:
+ * - an archiving addon on the invoice that the overdue fallback suspended
+ *   is made Active again when WHMCS's Enable Unsuspension is on and no
+ *   other invoice of it is overdue by Suspend Days
+ *   (Lifecycle\OverdueFallback, plan D4);
+ * - a recovery fee whose billable item's line is on the invoice, not
+ *   cancelled and of the whole fee, is marked paid, once; the Pending
+ *   add-on waiting for it is left to the converger's create, which resumes
+ *   the held archive, and otherwise the administrator is mailed (to credit
+ *   it, when another fee of the hold is paid or Plesk no longer holds the
+ *   archive) (Billing\Recovery, plan D4).
  * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
  */
 add_hook('InvoicePaid', 10, static function (array $vars): void {
@@ -252,8 +285,12 @@ add_hook('InvoicePaid', 10, static function (array $vars): void {
     if ($invoiceId <= 0) {
         return;
     }
-    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('InvoicePaid', static function () use ($invoiceId): void {
+    $guard = \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs();
+    $guard->run('InvoicePaid', static function () use ($invoiceId): void {
         \WHMCS\Module\Server\Relical\Lifecycle\OverdueFallback::fromWhmcs()->onInvoicePaid($invoiceId);
+    });
+    $guard->run('InvoicePaid', static function () use ($invoiceId): void {
+        \WHMCS\Module\Server\Relical\Billing\Recovery::fromWhmcs()->onInvoicePaid($invoiceId);
     });
 });
 

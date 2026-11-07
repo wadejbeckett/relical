@@ -203,6 +203,17 @@ abstract class LifecycleSceneTestCase extends ModuleTestCase
         return $id;
     }
 
+    /** A Paid invoice of the client: the invoice a recovery fee recorded as paid was paid on. */
+    protected function paidInvoice(string $paidAt): int
+    {
+        $day = substr($paidAt, 0, 10);
+
+        return WhmcsTables::insert($this->db, 'tblinvoices', [
+            'userid' => self::CLIENT, 'date' => $day, 'duedate' => $day, 'datepaid' => $paidAt, 'status' => 'Paid',
+            'subtotal' => '1320.00', 'total' => '1320.00', 'paymentmethod' => 'banktransfer',
+        ]);
+    }
+
     protected function setInvoiceStatus(int $invoiceId, string $status): void
     {
         $this->db->table('tblinvoices')->where('id', $invoiceId)->update(['status' => $status]);

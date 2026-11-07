@@ -96,10 +96,29 @@ func privateDir(dir string) error {
 	return nil
 }
 
+// stateDir checks the state directory itself, where archive.lock and
+// inventory-last.json live: a directory nobody but its owner can write.
+// It is 0711 on a server (job.Env.Prepare), so that doveadm reaches its
+// restore stage below it; files in it are 0600.
+func stateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || st.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s must be a directory only its owner can write", dir)
+	}
+	return nil
+}
+
 // takeLock takes the exclusive flock of path, trying once when wait is 0
-// and otherwise until wait has passed; then it fails with ErrBusy.
-func takeLock(path string, wait time.Duration, what string) (*flock, error) {
-	if err := privateDir(filepath.Dir(path)); err != nil {
+// and otherwise until wait has passed; then it fails with ErrBusy. Its
+// directory must pass checkDir.
+func takeLock(path string, wait time.Duration, what string, checkDir func(string) error) (*flock, error) {
+	if err := checkDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
@@ -154,7 +173,7 @@ func LockRun(p Paths, aid string, wait time.Duration) (*RunLock, error) {
 	if !config.ValidArchiveID(aid) {
 		return nil, fmt.Errorf("invalid archive id %q", aid)
 	}
-	l, err := takeLock(p.RunLockPath(aid), wait, "the run.lock of archive "+aid)
+	l, err := takeLock(p.RunLockPath(aid), wait, "the run.lock of archive "+aid, privateDir)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +193,7 @@ func (d *DueLock) Release() {
 
 // LockDue takes archive.lock without waiting.
 func LockDue(p Paths) (*DueLock, error) {
-	l, err := takeLock(p.DueLockPath(), 0, "archive.lock")
+	l, err := takeLock(p.DueLockPath(), 0, "archive.lock", stateDir)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +394,7 @@ func Create(ctx context.Context, p Paths, s Spec, repoFor RepoFor, now time.Time
 	if err := s.validate(); err != nil {
 		return nil, err
 	}
-	cl, err := takeLock(p.createLockPath(), CreateLockWait, "the archive create.lock")
+	cl, err := takeLock(p.createLockPath(), CreateLockWait, "the archive create.lock", privateDir)
 	if err != nil {
 		return nil, err
 	}

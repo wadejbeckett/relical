@@ -28,6 +28,47 @@ type Report struct {
 	// adapter, or by validation (those also have a failed row).
 	Skipped  []ReportSkipped `json:"skipped"`
 	Warnings []string        `json:"warnings"`
+	// Archives has one entry per archive that is active, frozen or held,
+	// and one with no archive and state blocked per domain whose binding
+	// several archives carry (4.4). Critical lists what an administrator
+	// must look at now: alarms, lost mail, a replaced repository,
+	// duplicate bindings.
+	Archives []ReportArchive `json:"archives"`
+	Critical []string        `json:"critical"`
+}
+
+// ReportArchive is one archive in the report.
+type ReportArchive struct {
+	Domain       string  `json:"domain"`
+	Subscription string  `json:"subscription"`
+	Archive      *string `json:"archive"`
+	State        string  `json:"state"`
+	OK           bool    `json:"ok"`
+	LastRun      *string `json:"last_run"`
+	LastSuccess  *string `json:"last_success"`
+	Messages     uint64  `json:"messages"`
+	StoredBytes  uint64  `json:"stored_bytes"`
+	BehindBytes  int64   `json:"behind_bytes"`
+	Removed24h   int     `json:"removed_24h"`
+	Warning      string  `json:"warning"`
+	Error        string  `json:"error"`
+}
+
+// ArchiveReport is the archive part of the report, which the archive
+// package reads from stored facts (owner files, summaries, alarms, the
+// state file).
+type ArchiveReport struct {
+	Archives []ReportArchive
+	Critical []string
+	Warnings []string
+}
+
+// AddArchives puts the archive part into the report: its archives, its
+// critical lines and its warnings after the backup warnings.
+func (r *Report) AddArchives(a ArchiveReport) {
+	r.Archives = append(r.Archives, a.Archives...)
+	r.Critical = append(r.Critical, a.Critical...)
+	r.Warnings = append(r.Warnings, a.Warnings...)
 }
 
 // ReportSkipped is a subscription the inventory left out, with the reason.
@@ -107,7 +148,8 @@ func expectedUnits(inv *inventory.Inventory) map[string]map[string]bool {
 // reported once as "no longer backed up", in the reports made within
 // BackupStale of its last backup, and then left alone.
 func BuildReport(st State, inv *inventory.Inventory, invErr error, now time.Time) Report {
-	rep := Report{Generated: now.UTC().Format(time.RFC3339), Rows: []ReportRow{}, Renamed: []ReportRenamed{}, Skipped: []ReportSkipped{}, Warnings: []string{}}
+	rep := Report{Generated: now.UTC().Format(time.RFC3339), Rows: []ReportRow{}, Renamed: []ReportRenamed{}, Skipped: []ReportSkipped{}, Warnings: []string{},
+		Archives: []ReportArchive{}, Critical: []string{}}
 	var exp map[string]map[string]bool
 	if inv != nil {
 		exp = expectedUnits(inv)

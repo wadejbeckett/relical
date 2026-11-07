@@ -11,7 +11,8 @@ use PHPUnit\Framework\TestCase;
 /**
  * Plan W21 and D8: tools/release.sh builds relical-for-whmcs-VERSION.zip
  * from `git archive` of tag whmcs-vVERSION, holding exactly the two module
- * folders and LICENSE, README.md and CHANGELOG.md, with a .sha256 beside it,
+ * folders, LICENSE, README.md, CHANGELOG.md and the administrator's guides
+ * docs/INSTALL.md and docs/BILLING.md (W22), with a .sha256 beside it,
  * and refuses an untagged version, a dirty tree and a version mismatch.
  *
  * Each test runs the real script inside a throwaway Git repository that holds
@@ -167,7 +168,7 @@ final class ReleaseScriptTest extends TestCase
         self::assertNothingWritten();
     }
 
-    public function testPackageHoldsExactlyTheTwoModuleFoldersAndTheThreeDocuments(): void
+    public function testPackageHoldsExactlyTheTwoModuleFoldersAndTheAdministratorDocuments(): void
     {
         $this->git(['tag', 'whmcs-v0.1.0']);
 
@@ -178,7 +179,13 @@ final class ReleaseScriptTest extends TestCase
         self::assertFileExists($zip);
 
         $tracked = $this->git(['ls-files', '--', 'billing/whmcs/modules/servers/relical', 'billing/whmcs/modules/addons/relicalbilling']);
-        $expected = [self::PREFIX . 'LICENSE', self::PREFIX . 'README.md', self::PREFIX . 'CHANGELOG.md'];
+        $expected = [
+            self::PREFIX . 'LICENSE',
+            self::PREFIX . 'README.md',
+            self::PREFIX . 'CHANGELOG.md',
+            self::PREFIX . 'docs/INSTALL.md',
+            self::PREFIX . 'docs/BILLING.md',
+        ];
         foreach (array_filter(explode("\n", $tracked)) as $file) {
             $expected[] = self::PREFIX . substr($file, strlen('billing/whmcs/'));
         }
@@ -197,6 +204,8 @@ final class ReleaseScriptTest extends TestCase
         ] as $required) {
             self::assertContains(self::PREFIX . $required, $entries);
         }
+        // The developers' documents stay in the repository.
+        self::assertNotContains(self::PREFIX . 'docs/TESTING.md', $entries);
         foreach ($entries as $entry) {
             self::assertDoesNotMatchRegularExpression(
                 '#(^|/)(tests|vendor|tools|\.phpunit\.cache)/|(^|/)(composer\.(json|lock)|phpunit\.xml(\.dist)?|phpstan\.neon(\.dist)?|\.gitignore|\.gitattributes)$#',
@@ -225,6 +234,12 @@ final class ReleaseScriptTest extends TestCase
             file_get_contents($this->fixture . '/LICENSE'),
             $this->unzipFile($zip, self::PREFIX . 'LICENSE')
         );
+        foreach (['docs/INSTALL.md', 'docs/BILLING.md'] as $guide) {
+            self::assertSame(
+                file_get_contents($this->fixture . '/billing/whmcs/' . $guide),
+                $this->unzipFile($zip, self::PREFIX . $guide)
+            );
+        }
     }
 
     public function testChecksumFileMatchesTheArchive(): void

@@ -33,7 +33,7 @@ type Log struct {
 // LogLine is one line of the run log.
 type LogLine struct {
 	Time    string   `json:"time"`
-	Event   string   `json:"event"` // start, skipped, result or end
+	Event   string   `json:"event"` // start, skipped, note, result or end
 	Command string   `json:"command"`
 	Args    []string `json:"args,omitempty"`
 	PID     int      `json:"pid,omitempty"`
@@ -78,6 +78,10 @@ func (l *Log) Skipped(skipped any) { l.write(LogLine{Event: "skipped", Result: s
 
 // Error logs an error that stopped the command before it had results.
 func (l *Log) Error(err error) { l.write(LogLine{Event: "result", Error: err.Error()}) }
+
+// Note logs something the command did not print as a result, such as an
+// archive run that found archive.lock held.
+func (l *Log) Note(note string) { l.write(LogLine{Event: "note", Result: note}) }
 
 // End writes the end line with the exit code.
 func (l *Log) End(code int) { l.write(LogLine{Event: "end", Code: &code}) }

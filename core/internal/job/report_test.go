@@ -1,8 +1,10 @@
 package job
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -20,7 +22,15 @@ func TestReportShape(t *testing.T) {
 	inv := &inventory.Inventory{Subscriptions: []inventory.Subscription{{Name: "example.test", Features: []string{"mail"}}},
 		Renamed: []inventory.Rename{{Subscription: "new.test", RenamedFrom: "old.test", Note: "n"}},
 		Skipped: []inventory.Skip{{Name: "nohosting.test", Reason: "no hosting"}, {Name: "bad.test", Reason: "invalid inventory entry: sys_user: is empty", Invalid: true}}}
-	b, err := json.Marshal(BuildReport(st, inv, nil, now))
+	rep := BuildReport(st, inv, nil, now)
+	aid := "a3f9c2e17b4d5a608"
+	last := "2026-11-06T03:41:12Z"
+	rep.AddArchives(ArchiveReport{
+		Archives: []ReportArchive{{Domain: "example.test", Subscription: "example.test", Archive: &aid, State: "active", OK: true, LastRun: &last, LastSuccess: &last}},
+		Critical: []string{"example.test: integrity alarm al3f9c2e17b4d5 raised 2026-11-06T04:00:00Z: 3 contents failed read-back"},
+		Warnings: []string{"archive a3f9c2e17b4d5a608 (example.test): behind for more than 3 days"},
+	})
+	b, err := json.Marshal(rep)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,9 +46,24 @@ func TestReportShape(t *testing.T) {
 		sort.Strings(ks)
 		return ks
 	}
-	want := []string{"failed", "generated", "ok", "renamed", "rows", "skipped", "skipped_rows", "stored_bytes", "subscriptions", "warnings"}
+	want := []string{"archives", "critical", "failed", "generated", "ok", "renamed", "rows", "skipped", "skipped_rows", "stored_bytes", "subscriptions", "warnings"}
 	if got := keySet(top); !reflect.DeepEqual(got, want) {
 		t.Errorf("report keys %v, want %v", got, want)
+	}
+	// The archive part: the keys of 4.4, in the contract's report.json too
+	// (TestReportFixtureArchivesHaveTheCoresKeys).
+	var archives []map[string]json.RawMessage
+	json.Unmarshal(top["archives"], &archives)
+	if len(archives) != 1 || !reflect.DeepEqual(keySet(archives[0]), ReportArchiveKeys) {
+		t.Errorf("archive keys: %s", top["archives"])
+	}
+	if string(top["critical"]) != `["example.test: integrity alarm al3f9c2e17b4d5 raised 2026-11-06T04:00:00Z: 3 contents failed read-back"]` {
+		t.Errorf("critical: %s", top["critical"])
+	}
+	var warnings []string
+	json.Unmarshal(top["warnings"], &warnings)
+	if len(warnings) == 0 || warnings[len(warnings)-1] != "archive a3f9c2e17b4d5a608 (example.test): behind for more than 3 days" {
+		t.Errorf("the archive warnings do not follow the backup warnings: %q", warnings)
 	}
 	var rows, renamed, skipped []map[string]json.RawMessage
 	json.Unmarshal(top["rows"], &rows)
@@ -61,12 +86,48 @@ func TestReportShape(t *testing.T) {
 	}
 	// Empty lists are [], never null, so an adapter can iterate them.
 	b, _ = json.Marshal(BuildReport(State{}, nil, nil, now))
-	for _, k := range []string{`"rows":[]`, `"renamed":[]`, `"skipped":[]`, `"warnings":[]`} {
+	for _, k := range []string{`"rows":[]`, `"renamed":[]`, `"skipped":[]`, `"warnings":[]`, `"archives":[]`, `"critical":[]`} {
 		if !strings.Contains(string(b), k) {
 			t.Errorf("empty report lacks %s: %s", k, b)
 		}
 	}
 }
+
+// ReportArchiveKeys are the keys of one entry of the report's archives
+// (contract 4.4).
+var ReportArchiveKeys = []string{"archive", "behind_bytes", "domain", "error", "last_run", "last_success", "messages", "ok",
+	"removed_24h", "state", "stored_bytes", "subscription", "warning"}
+
+// The contract's report.json decodes strictly into Report and encodes back
+// to the same document, so the core prints exactly its keys.
+func TestReportFixtureRoundTrips(t *testing.T) {
+	b, err := os.ReadFile(contractReportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var rep Report
+	if err := dec.Decode(&rep); err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got any
+	json.Unmarshal(b, &want)
+	json.Unmarshal(out, &got)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the core prints\n%s\nthe contract's report.json is\n%s", out, b)
+	}
+	if len(rep.Archives) == 0 || len(rep.Critical) == 0 {
+		t.Fatal("the contract's report.json has no archives or no critical lines")
+	}
+}
+
+// contractReportPath is the contract's report fixture (4.4).
+const contractReportPath = "../../../panels/plesk/tests/fixtures/contract/report.json"
 
 func TestReportCountsAndWarnings(t *testing.T) {
 	now := time.Date(2026, 10, 29, 6, 0, 0, 0, time.UTC)

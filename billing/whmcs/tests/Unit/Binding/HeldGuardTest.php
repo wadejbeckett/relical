@@ -64,6 +64,10 @@ final class HeldGuardTest extends BindingTestCase
             'archive_id' => $this->held, 'domain_guid' => self::SHOP, 'domain_name' => 'shop.example.test', 'client_id' => $clientId,
             'pending_addon_id' => $pendingAddon, 'amount_cents' => 132000, 'currency_code' => 'ZAR', 'raised_by' => 'admin',
             'raised_at' => '2026-11-06 15:20:00', 'paid_at' => $paidAt, 'used_at' => $usedAt,
+            'invoice_id' => $paidAt === null ? null : WhmcsTables::insert($this->db, 'tblinvoices', [
+                'userid' => $clientId, 'date' => '2026-11-06', 'duedate' => '2026-11-06', 'datepaid' => $paidAt, 'status' => 'Paid',
+                'subtotal' => '1320.00', 'total' => '1320.00', 'paymentmethod' => 'banktransfer',
+            ]),
         ]);
     }
 
@@ -224,6 +228,32 @@ final class HeldGuardTest extends BindingTestCase
         $this->fake->coreRun('2026-11-06T17:00:00Z');
         self::assertSame([], $client->usage()->heldForGuid(self::SHOP));
         self::assertSame($this->held, $client->usage()->domainByGuid(self::SHOP)?->archiveId);
+    }
+
+    public function testACreditedRecoveryKeepsTheGuardClosed(): void
+    {
+        $client = $this->client();
+        $binding = $this->heldScene();
+        $recovery = $this->recovery();
+        $this->db->table('mod_relical_recoveries')->where('id', $recovery)->update(['credited_at' => '2026-11-06 15:40:00', 'credited_by' => 'admin:3']);
+
+        self::assertSame([$this->held], $this->guard()->closedBy($client, $binding));
+        $this->closed($client, $binding);
+        self::assertNull($this->db->table('mod_relical_recoveries')->where('id', $recovery)->value('used_at'));
+    }
+
+    public function testAPaidRecoveryRaisedBeforeTheArchiveWasHeldKeepsTheGuardClosed(): void
+    {
+        $client = $this->client();
+        $binding = $this->heldScene();
+        // Raised (and paid) in an earlier hold of the archive and never
+        // used: it resumes nothing in this one.
+        $recovery = $this->recovery();
+        $this->db->table('mod_relical_recoveries')->where('id', $recovery)->update(['raised_at' => '2026-11-05 10:00:00']);
+
+        self::assertSame([$this->held], $this->guard()->closedBy($client, $binding));
+        $this->closed($client, $binding);
+        self::assertNull($this->db->table('mod_relical_recoveries')->where('id', $recovery)->value('used_at'));
     }
 
     public function testARecoveryRaisedForThisPendingAddonOpensTheGuard(): void

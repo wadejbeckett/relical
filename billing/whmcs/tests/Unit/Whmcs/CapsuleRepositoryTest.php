@@ -667,6 +667,78 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertSame([[$waiting, 207, 302]], array_map(static fn ($r): array => [$r->id, $r->pendingAddonId, $r->clientId], $rows));
     }
 
+    public function testOneRecoveryPerArchiveIsOpenUntilItIsUsedOrVoid(): void
+    {
+        $first = $this->repo->addRecovery('a5d07c3e9b1f24861', self::GUID_A, 'old.example.test', 301, null, 132000, 'ZAR', 'admin:1', '2026-11-03 10:00:00');
+        self::assertNotNull($first);
+        self::assertNull($this->repo->addRecovery('a5d07c3e9b1f24861', self::GUID_A, 'old.example.test', 301, null, 132000, 'ZAR', 'admin:2', '2026-11-03 10:00:00'));
+        self::assertNotNull($this->repo->addRecovery('a1b2c3d4e5f607189', self::GUID_B, 'other.example.test', 301, null, 132000, 'ZAR', 'admin:2', '2026-11-03 10:00:00'));
+        self::assertTrue($this->repo->recovery($first)?->blocks());
+        self::assertSame(2, count($this->repo->unpaidRecoveries()));
+
+        // Billable item recorded once; paid once.
+        self::assertTrue($this->repo->setRecoveryBillable($first, 41));
+        self::assertFalse($this->repo->setRecoveryBillable($first, 42));
+        self::assertSame($first, $this->repo->recoveryForBillable(41)?->id);
+        self::assertTrue($this->repo->markRecoveryPaid($first, 7001, '2026-11-04 10:00:00'));
+        self::assertFalse($this->repo->markRecoveryPaid($first, 7002, '2026-11-04 11:00:00'));
+        self::assertSame(['2026-11-04 10:00:00', 7001], [$this->repo->recovery($first)?->paidAt, $this->repo->recovery($first)?->invoiceId]);
+        self::assertFalse($this->repo->voidRecovery($first, 'a paid recovery is never void', '2026-11-04 12:00:00'));
+        self::assertTrue($this->repo->recovery($first)?->blocks(), 'paid and unused, it still stops a second fee');
+        self::assertNull($this->repo->addRecovery('a5d07c3e9b1f24861', self::GUID_A, 'old.example.test', 301, null, 132000, 'ZAR', 'admin:2', '2026-11-04 12:00:00'));
+
+        // Named for a Pending addon only while it names the one expected.
+        self::assertFalse($this->repo->attachRecoveryAddon($first, 205, 202));
+        self::assertTrue($this->repo->attachRecoveryAddon($first, null, 202));
+        self::assertSame(202, $this->repo->recovery($first)?->pendingAddonId);
+
+        // Used: the archive's key is free for a later hold.
+        self::assertTrue($this->repo->useRecovery($first, 202, '2026-11-04 13:00:00'));
+        self::assertFalse($this->repo->recovery($first)?->blocks());
+        $later = $this->repo->addRecovery('a5d07c3e9b1f24861', self::GUID_A, 'old.example.test', 301, null, 132000, 'ZAR', 'admin:2', '2026-11-05 10:00:00');
+        self::assertNotNull($later);
+
+        // Void: the key is free; paid all the same, it takes the key back
+        // only when no other recovery holds it.
+        self::assertTrue($this->repo->voidRecovery($later, 'its invoice #7003 was cancelled', '2026-11-05 11:00:00'));
+        self::assertFalse($this->repo->voidRecovery($later, 'again', '2026-11-05 12:00:00'));
+        self::assertSame(['2026-11-05 11:00:00', 'its invoice #7003 was cancelled', false], [
+            $this->repo->recovery($later)?->voidedAt, $this->repo->recovery($later)?->voidReason, $this->repo->recovery($later)?->blocks(),
+        ]);
+        $third = $this->repo->addRecovery('a5d07c3e9b1f24861', self::GUID_A, 'old.example.test', 301, null, 132000, 'ZAR', 'admin:2', '2026-11-05 12:00:00');
+        self::assertNotNull($third);
+        self::assertTrue($this->repo->markRecoveryPaid($later, 7003, '2026-11-05 13:00:00'));
+        self::assertFalse($this->repo->reopenRecovery($later));
+        self::assertTrue($this->repo->voidRecovery($third, 'its invoice #7004 was cancelled', '2026-11-05 14:00:00'));
+        self::assertTrue($this->repo->reopenRecovery($later));
+        self::assertNull($this->repo->addRecovery('a5d07c3e9b1f24861', self::GUID_A, 'old.example.test', 301, null, 132000, 'ZAR', 'admin:2', '2026-11-05 15:00:00'));
+        self::assertSame([], array_map(static fn ($r): int => $r->id, array_filter($this->repo->unpaidRecoveries(), static fn ($r): bool => $r->archiveId === 'a5d07c3e9b1f24861')));
+    }
+
+    public function testAPaidRecoveryCreditedToTheClientOpensNothingAndFreesTheKey(): void
+    {
+        $id = $this->repo->addRecovery('a5d07c3e9b1f24861', self::GUID_A, 'old.example.test', 301, 205, 132000, 'ZAR', 'admin:1', '2026-11-03 10:00:00', 12, '2027-11-01 09:00:00');
+        self::assertNotNull($id);
+        self::assertSame([12, '2027-11-01 09:00:00', null, null], [
+            $this->repo->recovery($id)?->serverId, $this->repo->recovery($id)?->purgeDue, $this->repo->recovery($id)?->creditedAt, $this->repo->recovery($id)?->creditedBy,
+        ]);
+        self::assertFalse($this->repo->creditRecovery($id, 'admin:2', '2026-11-03 11:00:00'), 'an unpaid fee was credited');
+        self::assertTrue($this->repo->markRecoveryPaid($id, 7001, '2026-11-04 10:00:00'));
+        self::assertSame([$id], array_map(static fn ($r): int => $r->id, $this->repo->paidUnusedRecoveries()));
+        self::assertTrue($this->repo->recovery($id)?->paidUnused());
+
+        self::assertTrue($this->repo->creditRecovery($id, 'admin:2', '2026-11-04 11:00:00'));
+        self::assertFalse($this->repo->creditRecovery($id, 'admin:3', '2026-11-04 12:00:00'));
+
+        $row = $this->repo->recovery($id);
+        self::assertSame(['2026-11-04 11:00:00', 'admin:2', false, false], [$row?->creditedAt, $row?->creditedBy, $row?->blocks(), $row?->paidUnused()]);
+        self::assertSame([], $this->repo->paidUnusedRecoveries());
+        self::assertSame([], $this->repo->paidRecoveriesAwaitingCreate());
+        self::assertFalse($this->repo->useRecovery($id, 205, '2026-11-04 13:00:00'), 'a credited fee was used');
+        self::assertFalse($this->repo->reopenRecovery($id));
+        self::assertNotNull($this->repo->addRecovery('a5d07c3e9b1f24861', self::GUID_A, 'old.example.test', 301, null, 132000, 'ZAR', 'admin:2', '2026-11-05 10:00:00'));
+    }
+
     private function recovery(string $archiveId, int $clientId, ?int $pendingAddon, ?string $paidAt, ?string $usedAt): int
     {
         return (int) $this->db->table('mod_relical_recoveries')->insertGetId([

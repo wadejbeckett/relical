@@ -582,6 +582,41 @@ final class FakeRelicalPlesk implements HttpTransportInterface
         throw new \InvalidArgumentException('no archive in the usage document for ' . $guid);
     }
 
+    /**
+     * Adds a held archive to the usage document as Plesk would list it,
+     * with the names given (tests of how the module shows values that
+     * come straight from Plesk). It is listed only; no domain is changed.
+     */
+    public function addHeldArchive(string $archiveId, string $guid, string $domain, string $subscription, string $login, string $reason): void
+    {
+        $at = $this->now;
+        $this->usage['held_archives'][] = [
+            'archive' => $archiveId,
+            'last_domain' => ['id' => '901', 'name' => $domain, 'guid' => $guid],
+            'last_subscription' => ['id' => '902', 'name' => $subscription],
+            'last_account' => ['id' => '903', 'login' => $login, 'type' => 'customer'],
+            'state' => 'held', 'held_reason' => $reason, 'held_since' => $at,
+            'purge_due' => (new \DateTimeImmutable($at))->modify('+' . $this->holdDays . ' days')->format('Y-m-d\TH:i:s\Z'),
+            'destination_owner' => 'provider', 'archived_bytes' => 2048, 'stored_bytes' => 1024, 'bytes_at_provider' => 1024,
+        ];
+    }
+
+    /**
+     * Purges a held archive, as Plesk's administrator does with the typed
+     * purge action (phase 3 6.4): it leaves held_archives[] and can no
+     * longer be resumed.
+     */
+    public function purgeArchive(string $archiveId): void
+    {
+        $held = self::listOf($this->usage['held_archives'] ?? []);
+        $kept = array_values(array_filter($held, static fn (mixed $entry): bool => !is_array($entry) || ($entry['archive'] ?? null) !== $archiveId));
+        if (count($kept) === count($held)) {
+            throw new \InvalidArgumentException('no held archive ' . $archiveId);
+        }
+        $this->usage['held_archives'] = $kept;
+        unset($this->heldEntries[$archiveId]);
+    }
+
     /** Sets when the domain's archive last ran and last succeeded, as the usage document gives them. */
     public function setLastSuccess(string $guid, string $at): void
     {

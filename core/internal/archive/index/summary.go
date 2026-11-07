@@ -47,6 +47,15 @@ type Summary struct {
 	Alarms            int           `json:"alarms"`
 	Grace             *SummaryGrace `json:"grace"`
 	FirstPassComplete bool          `json:"first_pass_complete"`
+	// What the report and the usage document read beside the counts,
+	// so that neither opens an index: when the state began, a hold's
+	// time and reason, the subscription's name and who owns the
+	// destination.
+	StateSince       *string `json:"state_since"`
+	HeldSince        *string `json:"held_since"`
+	HeldReason       string  `json:"held_reason"`
+	SubscriptionName string  `json:"subscription_name"`
+	DestinationOwner string  `json:"destination_owner"`
 }
 
 func unixTime(v int64) *string {
@@ -99,7 +108,11 @@ func (r *ReadTx) Summarize() (Summary, error) {
 	if err != nil {
 		return Summary{}, err
 	}
-	s := Summary{AID: m.AID, State: m.State, BehindBytes: m.BehindBytes, FirstPassComplete: m.FirstPassComplete}
+	s := Summary{AID: m.AID, State: m.State, BehindBytes: m.BehindBytes, FirstPassComplete: m.FirstPassComplete,
+		StateSince: unixTime(m.StateSince), SubscriptionName: m.SubscriptionName, DestinationOwner: m.DestinationOwner}
+	if m.State == "held" {
+		s.HeldSince, s.HeldReason = unixTime(m.HeldSince), m.HeldReason
+	}
 	if err := r.ForEachMailbox(func(Mailbox) error { s.Mailboxes++; return nil }); err != nil {
 		return Summary{}, err
 	}

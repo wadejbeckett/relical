@@ -2,14 +2,21 @@
 
 The WHMCS module pair that sells and bills Relical's Email Archiving and drives Relical for Plesk through its control interface. It lives in the Relical repository beside the core (`core/`) and the Plesk extension (`panels/plesk/`), so the contract between them and both sides' tests change in one commit. It is released under the GNU General Public License, version 3 or later, with its own version (`CHANGELOG.md`).
 
-Version 0.1.0 is in development: the two modules install and load, and do nothing yet.
+It sells Email Archiving as a product add-on on hosting services whose subscriptions live on a Plesk server running Relical for Plesk 0.3.0 or later. Each add-on archives one mail domain. WHMCS bills the add-on's own price; the module adds the storage the archive uses (every started block of space, with a minimum) to the client's invoices, in every currency the installation bills. Suspending, unsuspending and terminating the add-on freeze, resume and end archiving in Plesk, and a daily reconciliation mails the administrators every difference between WHMCS and Plesk with the monthly amount at stake.
+
+## Documents
+
+- [docs/INSTALL.md](docs/INSTALL.md): installing and running it, for the WHMCS administrator: requirements, the Plesk secret key (what it can do, and rotating it), the server record, the settings, the product add-on and the effect of its options on income, the hooks, the module page and the daily mail, the recovery fee, trying it on one client, upgrading and uninstalling.
+- [docs/BILLING.md](docs/BILLING.md): how the storage charge is worked out and reaches invoices, with worked examples.
+- [CHANGELOG.md](CHANGELOG.md): what each version changed.
+- [docs/TESTING.md](docs/TESTING.md): for developers, what the tests prove and what only a licensed WHMCS can settle.
 
 ## What it is
 
 - `modules/servers/relical/`: the provisioning module, attached to a product addon of type Independent Product. WHMCS calls it when the addon is created, suspended, unsuspended and terminated. Its library is under `lib/` (namespace `WHMCS\Module\Server\Relical\`), with its own autoloader.
 - `modules/addons/relicalbilling/`: the addon module, which holds the settings, the module's tables, every hook (`hooks.php`), the administrator page and the client page. It loads the server module's library.
 
-Both folders are copied into the WHMCS installation's `modules/` folder as they are. They need PHP 8.2 or later and nothing from composer.
+Both folders are copied into the WHMCS installation's `modules/` folder as they are (docs/INSTALL.md, section 3). They need PHP 8.2 or later and nothing from composer.
 
 ## Development
 
@@ -41,4 +48,4 @@ A release is built from its tag, never from the working tree. Set the version in
 
     make whmcs-module
 
-runs `tools/release.sh` for the version in `Module.php` (or `make whmcs-module WHMCS_VERSION=X.Y.Z`). It writes `dist/relical-for-whmcs-X.Y.Z.zip` and `dist/relical-for-whmcs-X.Y.Z.zip.sha256` at the repository root. The archive holds `modules/servers/relical/`, `modules/addons/relicalbilling/`, `LICENSE`, `README.md` and `CHANGELOG.md` under one folder named after the release, and nothing else: no tests, no composer files. The script refuses when the tag is missing, the working tree has uncommitted changes, or the three versions at the tag differ from the one asked for.
+runs `tools/release.sh` for the version in `Module.php` (or `make whmcs-module WHMCS_VERSION=X.Y.Z`). It writes `dist/relical-for-whmcs-X.Y.Z.zip` and `dist/relical-for-whmcs-X.Y.Z.zip.sha256` at the repository root. The archive holds `modules/servers/relical/`, `modules/addons/relicalbilling/`, `LICENSE`, `README.md`, `CHANGELOG.md`, `docs/INSTALL.md` and `docs/BILLING.md` under one folder named after the release, and nothing else: no tests, no composer files, no developers' documents. The script refuses when the tag is missing, the working tree has uncommitted changes, or the three versions at the tag differ from the one asked for.
