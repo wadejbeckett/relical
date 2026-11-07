@@ -53,7 +53,15 @@ func newFakeRepo(t *testing.T) *fakeRepo {
 // run calls the fake restic directly with the runner's environment.
 func (fr *fakeRepo) run(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
+	// repair packs saves its copies of the packs in the working directory.
+	return fr.runIn(t, t.TempDir(), args...)
+}
+
+// runIn runs the fake restic in the working directory dir.
+func (fr *fakeRepo) runIn(t *testing.T, dir string, args ...string) (string, string, int) {
+	t.Helper()
 	cmd := exec.Command(fr.f.Bin, args...)
+	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "RESTIC_REPOSITORY=" + fr.r.Repository, "RESTIC_PASSWORD_FILE=" + fr.r.PasswordFile, "FAKERESTIC_ROOT=" + fr.f.Root}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -458,6 +466,52 @@ func TestFindAndRepair(t *testing.T) {
 		t.Errorf("backup after repair index: %v", err)
 	}
 
+}
+
+// repair packs saves a copy of each pack in its working directory first,
+// and, as restic 0.19.1 does, stops at a copy already there and at a pack
+// no longer in the repository, changing nothing.
+func TestRepairPacksSavesCopiesAndStopsAsResticDoes(t *testing.T) {
+	fr := newFakeRepo(t)
+	snap := fr.backup(t)
+	pack := fr.f.PackOf(archiveRepo, snap, fr.stage+"/c/ab/ab11")
+	fr.f.CorruptBlob(archiveRepo, fr.f.BlobOf(archiveRepo, snap, fr.stage+"/c/ab/ab11"))
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "pack-"+pack), []byte("left over"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := fr.runIn(t, dir, "repair", "packs", pack); code != 1 || !strings.Contains(stderr, "open pack-"+pack+": file exists") {
+		t.Fatalf("repair packs over a copy: exit %d, %s", code, stderr)
+	}
+	if fr.f.PackOf(archiveRepo, snap, fr.stage+"/c/ab/ab11") != pack {
+		t.Fatal("repair packs that stopped changed the repository")
+	}
+	if err := os.Remove(filepath.Join(dir, "pack-"+pack)); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := fr.runIn(t, dir, "repair", "packs", pack); code != 0 {
+		t.Fatalf("repair packs: exit %d, %s", code, stderr)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "pack-"+pack))
+	if err != nil || len(b) == 0 {
+		t.Errorf("the copy of the pack: %d bytes, %v", len(b), err)
+	}
+	if _, stderr, code := fr.run(t, "repair", "packs", pack); code != 1 || !strings.Contains(stderr, "Load(<data/"+pack[:10]+">, 0, 0) failed") || !strings.Contains(stderr, "no such file or directory") {
+		t.Errorf("repair packs of a removed pack: exit %d, %s", code, stderr)
+	}
+}
+
+// A fault limited to a subcommand leaves the others alone.
+func TestAFaultLimitedToASubcommand(t *testing.T) {
+	fr := newFakeRepo(t)
+	fr.backup(t)
+	fr.f.Fault(resticmodel.Fault{Command: "repair", Sub: "packs", Exit: 1, Stderr: "Fatal: x"})
+	if _, stderr, code := fr.run(t, "repair", "index"); code != 0 {
+		t.Errorf("repair index: exit %d, %s", code, stderr)
+	}
+	if _, stderr, code := fr.run(t, "repair", "packs", strings.Repeat("ab", 32)); code != 1 || !strings.Contains(stderr, "Fatal: x") {
+		t.Errorf("repair packs: exit %d, %s", code, stderr)
+	}
 }
 
 // Plan C7: while check holds its exclusive lock, a backup and a dump

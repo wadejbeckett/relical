@@ -547,3 +547,191 @@ func TestRebuildWaitsForTheRunLock(t *testing.T) {
 		t.Errorf("rebuild of a busy archive: %v", err)
 	}
 }
+
+// A manifest cut short gives no event, and its contents are taken from
+// what its snapshot lists, never from its own lines.
+func TestRebuildTakesTheContentsOfACutShortManifestFromTheListing(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+	f.tick()
+	first := f.snapshots()[0]
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "three\n"})
+	f.tick()
+	// Only the header is left: no content line, no trailer.
+	body := f.fileOf(first, manifest.ManifestName)
+	cut := body[:strings.Index(string(body), "\n")+1]
+	f.rs.ReplaceFile(f.repo(), first.ID, first.Paths[0]+"/"+manifest.ManifestName, cut)
+
+	res := f.rebuild(false)
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "the manifest of snapshot "+first.ID+" is cut short") {
+		t.Fatalf("warnings %q", res.Warnings)
+	}
+	n := f.snapshotRow(first.ID).N
+	for _, body := range []string{"one\n", "two\n"} {
+		if c := f.content(body); c.State != index.ContentPending || c.Snap != n || c.Size != uint64(len(body)) {
+			t.Errorf("%q: %+v, want pending in snapshot %d", body, c, n)
+		}
+	}
+}
+
+// A content listing that fails for a reason other than damaged data (a
+// lost connection) is tried again, and the rebuild is then as if it had
+// not failed.
+func TestRebuildListsAgainAfterAFailedListing(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.tick()
+	want := indexDump(t, f.p.Index(f.aid()))
+	f.rs.Fault(resticmodel.Fault{Command: "ls", Times: 1, Exit: 1, Stderr: "Fatal: unable to open repository at sftp:box:archive: unable to start the sftp session, error: unexpected EOF"})
+	res := f.rebuild(false)
+	if len(res.Warnings) != 0 {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	if got := indexDump(t, f.p.Index(f.aid())); got != want {
+		t.Errorf("the rebuilt index differs:\nwant\n%s\ngot\n%s", want, got)
+	}
+	if c := f.content("one\n"); c.State != index.ContentPending {
+		t.Errorf("one is %v", c.State)
+	}
+}
+
+// A content listing that fails twice for a reason other than damaged data
+// stops the rebuild, with nothing changed.
+func TestRebuildStopsWhenTheListingKeepsFailing(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.tick()
+	want := indexDump(t, f.p.Index(f.aid()))
+	f.rs.Fault(resticmodel.Fault{Command: "ls", Exit: 1, Stderr: "Fatal: unable to open repository at sftp:box:archive: unable to start the sftp session, error: unexpected EOF"})
+	for _, dry := range []bool{true, false} {
+		_, err := Rebuild(context.Background(), f.rebuildEnv(), f.aid(), "", dry)
+		if err == nil || !strings.Contains(err.Error(), "nothing was rebuilt") || !strings.Contains(err.Error(), "sftp session") {
+			t.Errorf("dry run %v: %v", dry, err)
+		}
+	}
+	if got := indexDump(t, f.p.Index(f.aid())); got != want {
+		t.Errorf("the index changed")
+	}
+	if c := f.content("one\n"); c.State != index.ContentConfirmed {
+		t.Errorf("one is %v", c.State)
+	}
+	left, _ := filepath.Glob(filepath.Join(f.p.Dir(f.aid()), "*rebuild*"))
+	baks, _ := filepath.Glob(filepath.Join(f.p.Dir(f.aid()), "*.bak"))
+	if len(left)+len(baks) != 0 {
+		t.Errorf("files left: %v %v", left, baks)
+	}
+}
+
+// A snapshot whose tree restic cannot decrypt is taken as holding
+// nothing, even the files restic listed before it stopped: its contents
+// are lost, and the warning names it.
+func TestRebuildTakesADamagedTreeAsHoldingNothing(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.tick()
+	snap := f.snapshots()[0]
+	// restic 0.19.1's message; the fake lists every file before it.
+	f.rs.Fault(resticmodel.Fault{Command: "ls", Times: 1, Run: true, Exit: 1,
+		Stderr: `{"message_type":"exit_error","code":1,"message":"decrypting blob <tree/fceb599e> from pack ` + strings.Repeat("b6", 32) + ` failed: ciphertext verification failed"}`})
+	res := f.rebuild(false)
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "the contents of snapshot "+snap.ID+" could not be listed") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	if c := f.content("one\n"); c.State != index.ContentLost {
+		t.Errorf("one is %v", c.State)
+	}
+	if n := f.rs.CallsTo(f.repo(), "ls"); n != 1 {
+		t.Errorf("restic ls ran %d times; damaged data is not listed again", n)
+	}
+}
+
+// A snapshot with this archive's id written by a cloned server is a
+// foreign snapshot; once its alarm is acknowledged it is never imported
+// (5.6 step 3), by a rebuild neither.
+func TestRebuildNeverImportsAnAcknowledgedSnapshot(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.tick()
+	// The clone: a copy of this server's archive state and owner file,
+	// writing under its own host name, then this server's state as it
+	// was.
+	dir := f.p.Dir(f.aid())
+	saved := filepath.Join(t.TempDir(), "state")
+	copyTree(t, dir, saved)
+	owner, err := keys.ReadOwner(f.p.Keys, f.aid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.snapshots())
+	server := f.env.ServerID
+	f.env.ServerID = "clone.example.test"
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+	f.tick()
+	f.env.ServerID = server
+	snaps := f.snapshots()
+	if len(snaps) != before+1 {
+		t.Fatalf("the clone wrote %d snapshots, the test needs one", len(snaps)-before)
+	}
+	clone := snaps[len(snaps)-1].ID
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	copyTree(t, saved, dir)
+	if err := keys.RewriteOwner(f.p.Keys, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	f.tick()
+	foreign := f.alarmsOf(index.AlarmForeignSnapshot)
+	if len(foreign) != 1 || len(foreign[0].Snapshots) != 1 || foreign[0].Snapshots[0].String() != clone {
+		t.Fatalf("alarms %+v", f.alarms())
+	}
+	if _, err := Acknowledge(f.p, f.aid(), foreign[0].ID, "admin", f.clock); err != nil {
+		t.Fatal(err)
+	}
+	want := indexDump(t, f.p.Index(f.aid()))
+	if strings.Contains(want, clone[:12]) {
+		t.Fatal("the index knows the clone's snapshot before the rebuild")
+	}
+
+	res := f.rebuild(false)
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "acknowledged") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	if got := indexDump(t, f.p.Index(f.aid())); got != want {
+		t.Errorf("the rebuild imported the acknowledged snapshot:\nwant\n%s\ngot\n%s", want, got)
+	}
+	if r := f.tick(); len(r.Alarms) != 0 {
+		t.Errorf("the run after the rebuild %+v", r)
+	}
+}
+
+// A rebuild that has put the rebuilt index in place is reported as done
+// even when summary.json cannot be written after that: a warning says
+// what failed.
+func TestARebuildDoneBeforeAFailureAfterItIsReportedDone(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.tick()
+	want := indexDump(t, f.p.Index(f.aid()))
+	if err := os.Remove(f.p.Summary(f.aid())); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.p.Summary(f.aid()), "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Rebuild(context.Background(), f.rebuildEnv(), f.aid(), "", false)
+	if err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+	if res.Kept == nil || !strings.Contains(strings.Join(res.Warnings, "\n"), "summary.json could not be written") {
+		t.Errorf("result %+v", res)
+	}
+	if c := f.content("one\n"); c.State != index.ContentPending {
+		t.Errorf("the index was not replaced: one is %v", c.State)
+	}
+	if got := indexDump(t, f.p.Index(f.aid())); got != want {
+		t.Errorf("the rebuilt index differs")
+	}
+}

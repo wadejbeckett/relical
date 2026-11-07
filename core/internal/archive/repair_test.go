@@ -383,7 +383,8 @@ func TestRebuildAndRepairPrintTheContractsKeys(t *testing.T) {
 func TestRepairRestoresOneByOneWhenTheGroupRestoreFails(t *testing.T) {
 	f := newCheckedFix(t)
 	f.damaged()
-	f.rs.Fault(resticmodel.Fault{Command: "restore", Times: 1, Exit: 1, Stderr: "Fatal: blob not found in index"})
+	// What restic 0.19.1 prints there (its stack trace left out).
+	f.rs.Fault(resticmodel.Fault{Command: "restore", Times: 1, Exit: 1, Stderr: "Unknown blob " + shaOf("one\n")})
 	res, err := Repair(context.Background(), f.repairEnv(), f.aid(), false, "admin")
 	if err != nil || res.Repaired.Lost != 2 || res.Repaired.Salvaged != 1 {
 		t.Fatalf("repair %+v: %v", res, err)
@@ -393,5 +394,173 @@ func TestRepairRestoresOneByOneWhenTheGroupRestoreFails(t *testing.T) {
 	}
 	if c := f.content("three\n"); c.State != index.ContentConfirmed {
 		t.Errorf("the salvaged content is %v", c.State)
+	}
+}
+
+// finishes checks a repair finished by a later archive-repair: the two
+// damaged contents lost, the salvaged one confirmed, the record gone, and
+// one repair-start and one repair ledger line.
+func (f *copyFix) finishes() RepairResult {
+	f.t.Helper()
+	res, err := Repair(context.Background(), f.repairEnv(), f.aid(), false, "admin")
+	if err != nil || res.Repaired == nil || res.Repaired.Lost != 2 || res.Repaired.Salvaged != 1 || res.Contents != 3 {
+		f.t.Fatalf("the repair that finishes %+v: %v", res, err)
+	}
+	for body, want := range map[string]index.ContentState{"one\n": index.ContentLost, "two\n": index.ContentLost, "three\n": index.ContentConfirmed} {
+		if c := f.content(body); c.State != want {
+			f.t.Errorf("%q is %v, want %v", body, c.State, want)
+		}
+	}
+	if !f.folder(alice, "INBOX").Dirty {
+		f.t.Error("the folder of the lost live message is not dirty")
+	}
+	if _, err := os.Stat(pendingPath(f.p, f.aid())); !os.IsNotExist(err) {
+		f.t.Errorf("repair-pending.json is left: %v", err)
+	}
+	if ev := f.ledgerEvents(); !reflect.DeepEqual(ev, []string{EventRepairStart, EventRepair}) {
+		f.t.Errorf("ledger %v", ev)
+	}
+	return res
+}
+
+// pending reads repair-pending.json, which must be there.
+func (f *copyFix) pending() *pendingRepair {
+	f.t.Helper()
+	pr, err := readPending(f.p, f.aid())
+	if err != nil || pr == nil {
+		f.t.Fatalf("repair-pending.json: %+v %v", pr, err)
+	}
+	return pr
+}
+
+// restic repair packs killed after it saved its copy of the damaged pack
+// (the first thing it does, before the long salvage) leaves that copy;
+// restic never overwrites one, so the next archive-repair removes it (the
+// pack is still at the destination, and restic copies it again) and
+// finishes the repair.
+func TestARepairKilledAfterResticSavedItsCopyIsFinished(t *testing.T) {
+	f := newCheckedFix(t)
+	pack, _ := f.damaged()
+	f.rs.Fault(resticmodel.Fault{Command: "repair", Sub: "packs", Times: 1, Exit: 130, Stderr: "signal terminated"})
+	if _, err := Repair(context.Background(), f.repairEnv(), f.aid(), false, "admin"); err == nil || !strings.Contains(err.Error(), "run archive-repair again") {
+		t.Fatalf("the killed repair: %v", err)
+	}
+	pr := f.pending()
+	if pr.PacksRepaired || len(pr.Contents) != 3 {
+		t.Fatalf("record %+v", pr)
+	}
+	copyPath := filepath.Join(pr.Work, "packs", "pack-"+pack)
+	if err := os.WriteFile(copyPath, []byte("the start of a copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := f.finishes()
+	if res.Repaired.PackCopies != filepath.Join(pr.Work, "packs") {
+		t.Errorf("pack copies in %s, want %s", res.Repaired.PackCopies, filepath.Join(pr.Work, "packs"))
+	}
+	if b, err := os.ReadFile(copyPath); err != nil || string(b) == "the start of a copy" {
+		t.Errorf("the copy of the pack is not restic's new one: %q %v", b, err)
+	}
+	if n := f.rs.CallsTo(f.repo(), "repair packs"); n != 2 {
+		t.Errorf("restic repair packs ran %d times, want the killed run and the one that finished", n)
+	}
+}
+
+// restic repair packs killed after it removed the damaged pack, before
+// the record says so (or the record could not be written): the next
+// archive-repair finds the pack gone, so restic is not run on it again,
+// and the read-back decides what it held.
+func TestARepairKilledAfterResticRemovedThePackIsFinished(t *testing.T) {
+	f := newCheckedFix(t)
+	pack, _ := f.damaged()
+	f.rs.Fault(resticmodel.Fault{Command: "repair", Sub: "packs", Times: 1, Run: true, Exit: 130, Stderr: "signal terminated"})
+	if _, err := Repair(context.Background(), f.repairEnv(), f.aid(), false, "admin"); err == nil || !strings.Contains(err.Error(), "run archive-repair again") {
+		t.Fatalf("the killed repair: %v", err)
+	}
+	if pr := f.pending(); pr.PacksRepaired {
+		t.Fatalf("record %+v", pr)
+	}
+	if c := f.content("one\n"); c.State != index.ContentConfirmed {
+		t.Errorf("one is %v before the repair finished", c.State)
+	}
+	repo, err := f.env.RepoFor(f.aid(), mustKey(t, f.p, f.aid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	packs, err := repo.ListPacks(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range packs {
+		if p == pack {
+			t.Fatal("the killed restic did not remove the damaged pack; the test needs it removed")
+		}
+	}
+	f.finishes()
+	if n := f.rs.CallsTo(f.repo(), "repair packs"); n != 1 {
+		t.Errorf("restic repair packs ran %d times; the pack was gone, so only the killed run", n)
+	}
+}
+
+// A restore that fails for a reason other than missing or damaged data (a
+// lost connection) proves nothing: the read-back stops, nothing is marked
+// lost, the record stays, and the next archive-repair reads back again.
+func TestARepairReadBackStoppedByAConnectionLossLosesNothing(t *testing.T) {
+	f := newCheckedFix(t)
+	f.damaged()
+	f.rs.Fault(resticmodel.Fault{Command: "restore", Exit: 1, Stderr: "Fatal: unable to open repository at sftp:box:archive: unable to start the sftp session, error: unexpected EOF"})
+	_, err := Repair(context.Background(), f.repairEnv(), f.aid(), false, "admin")
+	if err == nil || !strings.Contains(err.Error(), "run archive-repair again") || !strings.Contains(err.Error(), "nothing was marked lost") {
+		t.Fatalf("the repair: %v", err)
+	}
+	if pr := f.pending(); !pr.PacksRepaired {
+		t.Errorf("record %+v", pr)
+	}
+	for _, body := range []string{"one\n", "two\n", "three\n"} {
+		if c := f.content(body); c.State != index.ContentConfirmed {
+			t.Errorf("%q is %v", body, c.State)
+		}
+	}
+	if ev := f.ledgerEvents(); !reflect.DeepEqual(ev, []string{EventRepairStart}) {
+		t.Errorf("ledger %v", ev)
+	}
+	f.rs.ClearFaults()
+	f.finishes()
+}
+
+// The read-back needs a clean listing too: one that is not clean stops it
+// with nothing marked lost, and the next archive-repair finishes.
+func TestARepairReadBackNeedsACleanListing(t *testing.T) {
+	f := newCheckedFix(t)
+	f.damaged()
+	id := f.snapshots()[0].ID
+	f.rs.Fault(resticmodel.Fault{Command: "snapshots", Times: 1, Run: true, Stderr: "Ignoring \"" + id + "\": failed to load snapshot " + id[:8] + ": unexpected EOF"})
+	if _, err := Repair(context.Background(), f.repairEnv(), f.aid(), false, "admin"); err == nil || !strings.Contains(err.Error(), "could not be read completely") {
+		t.Fatalf("the repair: %v", err)
+	}
+	if pr := f.pending(); !pr.PacksRepaired {
+		t.Errorf("record %+v", pr)
+	}
+	if c := f.content("one\n"); c.State != index.ContentConfirmed {
+		t.Errorf("one is %v", c.State)
+	}
+	f.finishes()
+}
+
+// A repair whose contents are recorded lost is reported as done even when
+// summary.json cannot be written after that: a warning says what failed.
+func TestARepairDoneBeforeAFailureAfterItIsReportedDone(t *testing.T) {
+	f := newCheckedFix(t)
+	f.damaged()
+	// summary.json cannot be replaced by a file while a directory with a
+	// file in it holds its name.
+	if err := os.Remove(f.p.Summary(f.aid())); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.p.Summary(f.aid()), "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res := f.finishes()
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "summary.json could not be written") {
+		t.Errorf("warnings %q", res.Warnings)
 	}
 }

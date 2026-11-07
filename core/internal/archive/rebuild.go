@@ -145,15 +145,9 @@ type rebuildSnap struct {
 	kind  string
 	rid   string
 	batch int
-}
-
-// packed is what the snapshot's backup added to the repository, from the
-// summary restic stores in it (0 when it has none).
-func (s rebuildSnap) packed() uint64 {
-	if s.s.Summary == nil {
-		return 0
-	}
-	return s.s.Summary.DataAddedPacked
+	// packed is what the snapshot's backup added to the repository, from
+	// the summary restic stores in it (0 when it has none).
+	packed uint64
 }
 
 // rebuilder is one rebuild of one archive.
@@ -192,7 +186,11 @@ func rebuildLocked(ctx context.Context, p Paths, o keys.Owner, l *RunLock, repo 
 	if cur.meta != nil && cur.meta.RepoID != "" && cur.meta.RepoID != repoID {
 		return res, fmt.Errorf("archive %s: the repository at the destination (%s) is not the one its index records (%s); nothing was rebuilt", o.AID, repoID, cur.meta.RepoID)
 	}
-	snaps, err := b.listing()
+	var acked map[index.SnapID]string
+	if cur.carried != nil {
+		acked = cur.carried.Acked
+	}
+	snaps, err := b.listing(acked)
 	if err != nil {
 		return res, err
 	}
@@ -272,10 +270,15 @@ func rebuildLocked(ctx context.Context, p Paths, o keys.Owner, l *RunLock, repo 
 		return res, fmt.Errorf("archive %s: putting the rebuilt index in place: %w", o.AID, err)
 	}
 	keep = true
+	// The rebuilt index is in place: what fails after this is said, and
+	// the rebuild is reported as done.
 	if err := syncDir(p.Dir(o.AID)); err != nil {
-		return res, err
+		b.warn("the rebuilt index is in place, but its directory could not be synced (%v)", err)
 	}
-	return res, writeSummary(p, o.AID)
+	if err := writeSummary(p, o.AID); err != nil {
+		b.warn("the rebuilt index is in place, but summary.json could not be written (%v); the next run writes it", err)
+	}
+	return res, nil
 }
 
 // currentIndex is what the index being replaced holds; meta is nil when
@@ -374,8 +377,9 @@ func (b *rebuilder) meta(cur *index.Meta, repoID string) index.Meta {
 
 // listing reads the repository's snapshot list and refuses one that is not
 // clean (5.6 step 2). It returns this archive's snapshots: tagged with its
-// id, backing up one stage directory.
-func (b *rebuilder) listing() ([]rebuildSnap, error) {
+// id, backing up one stage directory, and not in acked (the snapshots an
+// acknowledged alarm named, which are never imported, 5.6 step 3).
+func (b *rebuilder) listing(acked map[index.SnapID]string) ([]rebuildSnap, error) {
 	files, err := b.repo.ListSnapshotFiles(b.ctx)
 	if err != nil {
 		return nil, fmt.Errorf("archive %s: restic list snapshots: %w; nothing was rebuilt", b.o.AID, err)
@@ -388,9 +392,13 @@ func (b *rebuilder) listing() ([]rebuildSnap, error) {
 		return nil, fmt.Errorf("archive %s: the repository's snapshot list could not be read completely (%d snapshot files, %d loaded); nothing was rebuilt, and a rebuild needs a clean listing", b.o.AID, len(files), len(l.Snapshots))
 	}
 	var out []rebuildSnap
-	others := 0
+	others, skipped := 0, 0
 	for _, s := range l.Snapshots {
 		id, err := index.ParseSnapID(s.ID)
+		if _, ok := acked[id]; ok && err == nil {
+			skipped++
+			continue
+		}
 		aids := tagValues(s.Tags, "aid:")
 		kinds := tagValues(s.Tags, "kind:")
 		if err != nil || len(aids) != 1 || aids[0] != b.o.AID || len(kinds) != 1 || len(s.Paths) != 1 || !config.CleanAbs(s.Paths[0]) {
@@ -402,10 +410,13 @@ func (b *rebuilder) listing() ([]rebuildSnap, error) {
 			others++
 			continue
 		}
-		out = append(out, rebuildSnap{id: id, s: s, stage: s.Paths[0], kind: kinds[0], rid: rid, batch: batch})
+		out = append(out, rebuildSnap{id: id, s: s, stage: s.Paths[0], kind: kinds[0], rid: rid, batch: batch, packed: l.DataAddedPacked(s.ID)})
 	}
 	if others > 0 {
 		b.warn("%s in the repository %s not this archive's (another archive's id, no id or run tag, or not one stage directory); %s not read, and reconcile names %s", plural(others, "snapshot", "snapshots"), verbOf(others), pronoun(others, "it was", "they were"), pronoun(others, "it", "them"))
+	}
+	if skipped > 0 {
+		b.warn("%s in the repository %s named by an acknowledged alarm; %s never imported", plural(skipped, "snapshot", "snapshots"), verbOf(skipped), pronoun(skipped, "it is", "they are"))
 	}
 	// In the order they were written: by time, and within a time by run
 	// id (which begins with the run's start) and batch.
@@ -485,7 +496,7 @@ func (b *rebuilder) fetchCheckpoint(s rebuildSnap) (*index.ReplaySource, map[str
 	for _, id := range end.Snapshots {
 		through[id] = true
 	}
-	return &index.ReplaySource{Snapshot: s.id, Time: s.s.Time.Unix(), DataAddedPacked: s.packed(), Manifest: man, Checkpoint: ck}, through, nil
+	return &index.ReplaySource{Snapshot: s.id, Time: s.s.Time.Unix(), DataAddedPacked: s.packed, Manifest: man, Checkpoint: ck}, through, nil
 }
 
 // extractFiles writes the regular members of a tar stream named in want
@@ -549,7 +560,7 @@ func (b *rebuilder) later(snaps []rebuildSnap, cp *index.ReplaySource, through m
 				return nil, err
 			}
 		}
-		out = append(out, index.ReplaySource{Snapshot: s.id, Time: s.s.Time.Unix(), DataAddedPacked: s.packed(), Manifest: path})
+		out = append(out, index.ReplaySource{Snapshot: s.id, Time: s.s.Time.Unix(), DataAddedPacked: s.packed, Manifest: path})
 	}
 	return out, nil
 }
@@ -603,9 +614,12 @@ func (h *heldSet) list(snap index.SnapID, fn func(index.SHA, uint64) error) erro
 }
 
 // listContents lists the content files of every content snapshot of the
-// archive through the fresh cache. A snapshot restic cannot list is taken
-// to hold nothing: its contents are recorded lost, so their live
-// instances are archived again, and the warning names it.
+// archive through the fresh cache. A snapshot whose listing restic stops
+// at missing or damaged data is taken to hold nothing: its contents are
+// recorded lost, so their live instances are archived again, and the
+// warning names it. Any other failure (a lost connection, say) proves
+// nothing about the snapshot: the listing is tried once more, and a
+// second such failure stops the rebuild with nothing changed.
 func (b *rebuilder) listContents(snaps []rebuildSnap) error {
 	b.held = heldSet{snaps: map[index.SnapID]uint32{}}
 	for _, s := range snaps {
@@ -616,20 +630,30 @@ func (b *rebuilder) listContents(snaps []rebuildSnap) error {
 		b.held.snaps[s.id] = n
 		prefix := s.stage + "/c/"
 		start := len(b.held.files)
-		err := b.rb.LsFiles(b.ctx, s.s.ID, s.stage+"/c", func(nd restic.Node) error {
-			rel, ok := strings.CutPrefix(nd.Path, prefix)
-			if !ok || nd.Type != "file" {
+		var err error
+		for try := 0; try < 2; try++ {
+			b.held.files = b.held.files[:start]
+			err = b.rb.LsFiles(b.ctx, s.s.ID, s.stage+"/c", func(nd restic.Node) error {
+				rel, ok := strings.CutPrefix(nd.Path, prefix)
+				if !ok || nd.Type != "file" {
+					return nil
+				}
+				sha, ok := contentMember("c/" + rel)
+				if !ok {
+					return nil
+				}
+				b.held.files = append(b.held.files, heldFile{snap: n, sha: sha, size: nd.Size})
 				return nil
+			})
+			if b.ctx.Err() != nil {
+				return b.ctx.Err()
 			}
-			sha, ok := contentMember("c/" + rel)
-			if !ok {
-				return nil
+			if err == nil || restic.DataDamage(err) {
+				break
 			}
-			b.held.files = append(b.held.files, heldFile{snap: n, sha: sha, size: nd.Size})
-			return nil
-		})
-		if b.ctx.Err() != nil {
-			return b.ctx.Err()
+		}
+		if err != nil && !restic.DataDamage(err) {
+			return fmt.Errorf("archive %s: listing the contents of snapshot %s: %w; nothing was rebuilt, run archive-rebuild again", b.o.AID, s.id, err)
 		}
 		if err != nil {
 			b.held.files = b.held.files[:start]

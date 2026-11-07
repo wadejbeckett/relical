@@ -58,6 +58,9 @@ type Fault struct {
 	// "check", "find", "repair", "cat", "init", "stats", "unlock", or "*"
 	// for every command.
 	Command string `json:"command"`
+	// Sub limits the fault to one subcommand, the command's first
+	// argument ("packs" of "repair packs").
+	Sub string `json:"sub,omitempty"`
 	// Repo limits the fault to one repository (its RESTIC_REPOSITORY).
 	Repo   string `json:"repo,omitempty"`
 	Exit   int    `json:"exit"`
@@ -188,15 +191,16 @@ func ReadCalls(root string) ([]Call, error) {
 	return out, nil
 }
 
-// takeFault takes the first fault for command on repo, and the clock and
-// counters the call needs, in one locked step.
-func takeFault(root, command, repo string) (*Fault, *Model, error) {
+// takeFault takes the first fault for command (with its first argument
+// sub) on repo, and the clock and counters the call needs, in one locked
+// step.
+func takeFault(root, command, sub, repo string) (*Fault, *Model, error) {
 	var hit *Fault
 	var snap Model
 	err := Edit(root, func(m *Model) {
 		for i := range m.Faults {
 			f := &m.Faults[i]
-			if (f.Command != command && f.Command != "*") || (f.Repo != "" && f.Repo != repo) || (f.Times > 0 && f.Used >= f.Times) {
+			if (f.Command != command && f.Command != "*") || (f.Sub != "" && f.Sub != sub) || (f.Repo != "" && f.Repo != repo) || (f.Times > 0 && f.Used >= f.Times) {
 				continue
 			}
 			f.Used++

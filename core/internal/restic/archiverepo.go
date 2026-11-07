@@ -615,7 +615,17 @@ func (a ArchiveRepo) ListSnapshotFiles(ctx context.Context) ([]string, error) {
 type SnapshotListing struct {
 	Snapshots  []Snapshot
 	LoadErrors []string
+	// packed is, by snapshot id, the data_added_packed of the summary
+	// restic stores in a snapshot (restic 0.17 and later). It is kept
+	// here, not in Snapshot, so that `relical snapshots` prints its
+	// snapshots as release 0.2.1 did.
+	packed map[string]uint64
 }
+
+// DataAddedPacked is what the backup of snapshot id added to the
+// repository after compression, from the summary restic stores in the
+// snapshot; 0 when it has none.
+func (l SnapshotListing) DataAddedPacked(id string) uint64 { return l.packed[id] }
 
 // loadErrorMarks are what restic 0.19 prints for a snapshot file it
 // cannot load (plan 3.2).
@@ -654,12 +664,21 @@ func (a ArchiveRepo) SnapshotsJSON(ctx context.Context) (SnapshotListing, error)
 	if err != nil {
 		return SnapshotListing{}, err
 	}
-	l := SnapshotListing{Snapshots: []Snapshot{}}
-	if err := json.Unmarshal(out, &l.Snapshots); err != nil {
+	var listed []struct {
+		Snapshot
+		Summary *struct {
+			DataAddedPacked uint64 `json:"data_added_packed"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(out, &listed); err != nil {
 		return SnapshotListing{}, fmt.Errorf("restic snapshots: %w", err)
 	}
-	if l.Snapshots == nil {
-		l.Snapshots = []Snapshot{}
+	l := SnapshotListing{Snapshots: make([]Snapshot, 0, len(listed)), packed: map[string]uint64{}}
+	for _, s := range listed {
+		l.Snapshots = append(l.Snapshots, s.Snapshot)
+		if s.Summary != nil {
+			l.packed[s.ID] = s.Summary.DataAddedPacked
+		}
 	}
 	for _, line := range strings.Split(string(stderr), "\n") {
 		for _, m := range loadErrorMarks {
@@ -819,6 +838,65 @@ func (a ArchiveRepo) FindPacks(ctx context.Context, packs []string) ([]PackBlob,
 		return nil, fmt.Errorf("restic find: %w", err)
 	}
 	return blobs, nil
+}
+
+// ListPacks returns the ids of the pack files at the backend (restic list
+// packs).
+func (a ArchiveRepo) ListPacks(ctx context.Context) ([]string, error) {
+	out, err := a.r.run(ctx, "list", "packs")
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	for _, l := range strings.Split(string(out), "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		if err := checkID("restic list packs: the line", l); err != nil {
+			return nil, err
+		}
+		ids = append(ids, l)
+	}
+	return ids, nil
+}
+
+// dataDamageMarks are what restic 0.19.1 prints for repository data it
+// cannot find or decrypt: a blob its index no longer has (after repair
+// packs) and a blob that fails decryption. packGoneMarks, on a line that
+// names a pack file (below data/), say that the pack file is gone (the
+// local and REST backends, then SFTP).
+var (
+	dataDamageMarks = []string{"Unknown blob", "not found in index", "ciphertext verification failed"}
+	packGoneMarks   = []string{"no such file or directory", "file does not exist"}
+)
+
+// DataDamage reports whether err is restic (exit 1, not cancelled)
+// reporting repository data it cannot find or decrypt, and not a failure
+// to reach the destination: only such an error shows that the data is
+// missing or damaged. Anything else (a lost connection, a lock, a
+// cancelled run) may pass, and proves nothing about the data.
+func DataDamage(err error) bool {
+	var ee *ExitError
+	if !errors.As(err, &ee) || ee.Code != 1 || ee.Cancelled != nil || IsConnectionFailure(ee.Stderr) {
+		return false
+	}
+	for _, line := range strings.Split(ee.Stderr, "\n") {
+		for _, m := range dataDamageMarks {
+			if strings.Contains(line, m) {
+				return true
+			}
+		}
+		if !strings.Contains(line, "data/") {
+			continue
+		}
+		for _, m := range packGoneMarks {
+			if strings.Contains(line, m) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // RepairIndex rebuilds the repository's index from its packs (restic

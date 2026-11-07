@@ -21,7 +21,14 @@ package archive
 // say which contents they held. So the real run writes what it found
 // (repair-pending.json, beside the index) before restic changes the
 // repository, with a repair-start ledger line, and a repair killed after
-// that is finished from the file by the next archive-repair.
+// that is finished from the file by the next archive-repair. restic's
+// own step is made to resume: `repair packs` runs only on the damaged
+// packs still at the destination (restic fails on a pack it already
+// removed), and a copy an interrupted `repair packs` left of one of
+// those is removed first (restic never overwrites one, and copies the
+// pack again). A read-back that restic stops for a reason other than
+// missing or damaged data proves nothing: the run stops, nothing is
+// marked lost, and the record stays for the next archive-repair.
 
 import (
 	"context"
@@ -112,6 +119,7 @@ type RepairRepo interface {
 	FindPacks(ctx context.Context, packs []string) ([]restic.PackBlob, error)
 	RepairIndex(ctx context.Context) error
 	RepairPacks(ctx context.Context, packs []string, saveDir string) error
+	ListPacks(ctx context.Context) ([]string, error)
 }
 
 // RepairEnv is what archive-repair runs with: Repo opens the archive's
@@ -513,8 +521,21 @@ func (r *repairer) repair(pending *pendingRepair) error {
 		return fmt.Errorf("archive %s: restic repair index: %w; run archive-repair again", r.o.AID, err)
 	}
 	if !pending.PacksRepaired {
-		if err := r.repo.RepairPacks(r.ctx, pending.Packs, packsDir); err != nil {
-			return fmt.Errorf("archive %s: restic repair packs: %w; run archive-repair again", r.o.AID, err)
+		left, err := r.packsLeft(pending.Packs)
+		if err != nil {
+			return err
+		}
+		for _, p := range left {
+			// A copy an interrupted repair packs left: the pack is still
+			// at the destination, and restic copies it again.
+			if err := removeInState(r.p, r.o.AID, filepath.Join(packsDir, "pack-"+p)); err != nil {
+				return err
+			}
+		}
+		if len(left) > 0 {
+			if err := r.repo.RepairPacks(r.ctx, left, packsDir); err != nil {
+				return fmt.Errorf("archive %s: restic repair packs: %w; run archive-repair again", r.o.AID, err)
+			}
 		}
 		pending.PacksRepaired = true
 		if err := writePending(r.p, r.o.AID, pending); err != nil {
@@ -544,14 +565,39 @@ func (r *repairer) repair(pending *pendingRepair) error {
 			return err
 		}
 	}
+	// The repair is done: what fails after this is said, and the repair
+	// is reported as done.
 	if err := removeInState(r.p, r.o.AID, pendingPath(r.p, r.o.AID)); err != nil {
-		return err
+		r.warn("the repair is done and its contents are recorded, but repair-pending.json could not be removed (%v); until it is, archive-repair reads the contents back again", err)
 	}
 	if err := writeSummary(r.p, r.o.AID); err != nil {
-		return err
+		r.warn("the repair is done, but summary.json could not be written (%v); the next run writes it", err)
 	}
 	r.res.Repaired = &Repaired{Salvaged: salvaged, Lost: len(lost), PackCopies: packsDir}
 	return r.classify(lostSet)
+}
+
+// packsLeft are the packs of packs still at the destination (restic list
+// packs), in their order.
+func (r *repairer) packsLeft(packs []string) ([]string, error) {
+	ids, err := r.repo.ListPacks(r.ctx)
+	if err != nil {
+		return nil, fmt.Errorf("archive %s: restic list packs: %w; run archive-repair again", r.o.AID, err)
+	}
+	at := map[string]bool{}
+	for _, id := range ids {
+		at[id] = true
+	}
+	var left []string
+	for _, p := range packs {
+		if at[p] {
+			left = append(left, p)
+		}
+	}
+	if n := len(packs) - len(left); n > 0 {
+		r.warn("%s of the alarm %s no longer in the repository (an earlier restic repair packs removed %s); the read-back decides what %s held", plural(n, "damaged pack", "damaged packs"), verbOf(n), pronoun(n, "it", "them"), pronoun(n, "it", "they"))
+	}
+	return left, nil
 }
 
 // readBack restores every affected content from its snapshot, grouped by
@@ -624,9 +670,11 @@ func (r *repairer) readBack(work string) ([]index.SHA, error) {
 
 // restoreGroup restores the contents of one snapshot into target and
 // returns those that did not arrive or do not hash to their names. When
-// restic cannot run the restore of the group at all, each content is
-// restored on its own, and one restic cannot restore fails, named in a
-// warning.
+// restic stops the restore of the group at missing or damaged data, each
+// content is restored on its own, and one restic cannot restore for that
+// reason fails, named in a warning. A restore restic stops or cuts short
+// for any other reason (a lost connection) proves nothing about the
+// data: it is an error, and nothing is marked lost.
 func (r *repairer) restoreGroup(rb *restic.ReadBack, snap, stage, target string, shas []index.SHA) ([]index.SHA, error) {
 	defer removeInState(r.p, r.o.AID, target)
 	ask := make([]string, len(shas))
@@ -636,6 +684,9 @@ func (r *repairer) restoreGroup(rb *restic.ReadBack, snap, stage, target string,
 	got, err := rb.RestoreInclude(r.ctx, snap, stage, target, ask)
 	if r.ctx.Err() != nil {
 		return nil, r.ctx.Err()
+	}
+	if err != nil && !restic.DataDamage(err) {
+		return nil, fmt.Errorf("archive %s: restic restore from snapshot %s: %w; nothing was marked lost, run archive-repair again", r.o.AID, snap, err)
 	}
 	if err != nil && got.Requested == 0 {
 		if len(shas) > 1 {

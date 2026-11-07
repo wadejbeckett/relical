@@ -3,6 +3,8 @@ package restic
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -135,7 +137,7 @@ func TestArchiveRepoHasNoForgetOrPrune(t *testing.T) {
 		want  []string
 	}{
 		{[]reflect.Type{reflect.TypeOf(ArchiveRepo{}), reflect.TypeOf(&ArchiveRepo{})}, []string{"BackupDir", "CheckSubset",
-			"ConfigID", "Exists", "FindPacks", "Init", "ListSnapshotFiles", "ReadBack", "RepairIndex", "RepairPacks",
+			"ConfigID", "Exists", "FindPacks", "Init", "ListPacks", "ListSnapshotFiles", "ReadBack", "RepairIndex", "RepairPacks",
 			"SnapshotsJSON", "StatsRaw", "Unlock"}},
 		{[]reflect.Type{reflect.TypeOf(&ReadBack{})}, []string{"Close", "DumpFile", "DumpTar", "LsFiles", "LsPath", "RestoreInclude"}},
 	} {
@@ -988,5 +990,103 @@ func TestCheckSubsetRefusesBadParts(t *testing.T) {
 	f.set("check", "", "Fatal: repository contains errors\n", 1)
 	if err := a.CheckSubset(context.Background(), 1, 12); ExitCode(err) != 1 {
 		t.Errorf("%v", err)
+	}
+}
+
+// ListPacks names the pack files at the backend (restic list packs).
+func TestListPacks(t *testing.T) {
+	a, f := fakeArchive(t)
+	ctx := context.Background()
+	f.set("list", snapA+"\n"+snapB+"\n", "", 0)
+	got, err := a.ListPacks(ctx)
+	if err != nil || !reflect.DeepEqual(got, []string{snapA, snapB}) {
+		t.Errorf("%v %v", got, err)
+	}
+	if !strings.Contains(f.log(), "list packs") {
+		t.Errorf("log %s", f.log())
+	}
+	f.set("list", "", "", 0)
+	if got, err := a.ListPacks(ctx); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("empty: %#v %v", got, err)
+	}
+	f.set("list", "nope\n", "", 0)
+	if _, err := a.ListPacks(ctx); err == nil {
+		t.Error("a line that is no pack id was accepted")
+	}
+	f.set("list", "", "Fatal: x\n", 1)
+	if _, err := a.ListPacks(ctx); ExitCode(err) != 1 {
+		t.Errorf("%v", err)
+	}
+}
+
+// DataDamage tells restic reporting data it cannot find or decrypt (the
+// messages restic 0.19.1 prints) from a failure to reach or use the
+// repository.
+func TestDataDamage(t *testing.T) {
+	ee := func(code int, stderr string) error { return &ExitError{Command: "x", Code: code, Stderr: stderr} }
+	for name, c := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"unknown blob":       {ee(1, "Unknown blob "+shaA+"\ngithub.com/restic/restic/internal/restorer.(*fileRestorer).forEachBlob\n"), true},
+		"decryption":         {ee(1, `{"message_type":"exit_error","code":1,"message":"decrypting blob <tree/fceb599e> from pack `+snapA+` failed: ciphertext verification failed"}`), true},
+		"pack gone":          {ee(1, "Load(<data/0123456789>, 255, 0) failed: open /srv/repo/data/01/"+snapA+": no such file or directory\n"), true},
+		"pack gone, sftp":    {ee(1, "Load(<data/0123456789>, 0, 0) failed: file does not exist\n"), true},
+		"not in the index":   {ee(1, "ignoring error for /c/ab/x: blob "+shaA+" not found in index\nFatal: There were 2 errors\n"), true},
+		"connection lost":    {ee(1, "Load(<data/0123456789>, 0, 0) failed: connection reset by peer\nciphertext verification failed\n"), false},
+		"sftp session":       {ee(1, "Fatal: unable to open repository at sftp:x: unable to start the sftp session, error: EOF\n"), false},
+		"locked":             {ee(11, "unable to create lock in backend: repository is already locked\n"), false},
+		"other exit":         {ee(3, "Unknown blob "+shaA+"\n"), false},
+		"cancelled":          {&ExitError{Command: "x", Code: 1, Stderr: "Unknown blob " + shaA, Cancelled: context.Canceled}, false},
+		"no restic exit":     {errors.New("Unknown blob"), false},
+		"no error":           {nil, false},
+		"a fatal of another": {ee(1, "Fatal: wrong password or no key found\n"), false},
+		"no password file":   {ee(1, "Fatal: Resolving password failed: open /keys/archive/x.key: no such file or directory\n"), false},
+	} {
+		if got := DataDamage(c.err); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// The summary restic stores in a snapshot reaches the archive listing,
+// never the snapshots of `relical snapshots`, which print as in 0.2.1.
+func TestSnapshotSummaryOnlyInTheArchiveListing(t *testing.T) {
+	a, f := fakeArchive(t)
+	ctx := context.Background()
+	list := `[{"id":"` + snapA + `","time":"2026-11-07T08:00:00Z","paths":["/stage"],"hostname":"h","tags":["archive"],"summary":{"data_added":200,"data_added_packed":123}},` +
+		`{"id":"` + snapB + `","time":"2026-11-07T09:00:00Z","paths":["/stage"],"hostname":"h","tags":["archive"]}]`
+	f.set("snapshots", list, "", 0)
+	l, err := a.SnapshotsJSON(ctx)
+	if err != nil || len(l.Snapshots) != 2 {
+		t.Fatalf("%+v %v", l, err)
+	}
+	if got := l.DataAddedPacked(snapA); got != 123 {
+		t.Errorf("data_added_packed of A: %d", got)
+	}
+	if got := l.DataAddedPacked(snapB); got != 0 {
+		t.Errorf("data_added_packed of B, which has no summary: %d", got)
+	}
+	snaps, err := a.r.Snapshots(ctx, "")
+	if err != nil || len(snaps) != 2 {
+		t.Fatalf("%+v %v", snaps, err)
+	}
+	b, err := json.Marshal(snaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var objs []map[string]json.RawMessage
+	if err := json.Unmarshal(b, &objs); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range objs {
+		keys := make([]string, 0, len(o))
+		for k := range o {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		if want := []string{"hostname", "id", "paths", "tags", "time"}; !reflect.DeepEqual(keys, want) {
+			t.Errorf("relical snapshots prints the keys %v, want those of 0.2.1 %v", keys, want)
+		}
 	}
 }

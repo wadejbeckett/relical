@@ -299,6 +299,12 @@ func (r *Restic) Fault(f resticmodel.Fault) {
 	r.edit(func(m *resticmodel.Model) { m.Faults = append(m.Faults, f) })
 }
 
+// ClearFaults removes every fault, used or not.
+func (r *Restic) ClearFaults() {
+	r.t.Helper()
+	r.edit(func(m *resticmodel.Model) { m.Faults = nil })
+}
+
 // SetCheckDelay keeps "check" running, holding its exclusive lock, for d.
 func (r *Restic) SetCheckDelay(d time.Duration) {
 	r.t.Helper()

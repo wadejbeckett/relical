@@ -264,7 +264,11 @@ func (c *call) run(args []string, getenv func(string) string) error {
 		dir = filepath.Join(c.root, "repos", url.PathEscape(c.repoName))
 	}
 	c.repo = &Repo{Dir: dir, Name: c.repoName}
-	fault, m, err := takeFault(c.root, c.cmd, c.repoName)
+	sub := ""
+	if len(c.pos) > 0 {
+		sub = c.pos[0]
+	}
+	fault, m, err := takeFault(c.root, c.cmd, sub, c.repoName)
 	if err != nil {
 		return err
 	}
@@ -1149,15 +1153,41 @@ func (c *call) repair() error {
 		if len(ids) == 0 {
 			return quit(exitFatal, "Fatal: no ids specified")
 		}
-		fmt.Fprintln(c.out, "saving backup copies of pack files to current folder\nsalvaging intact data from specified pack files")
+		// restic 0.19 first saves a copy of every pack, as pack-<id> in
+		// its working directory, and never overwrites one: a copy left by
+		// an earlier run stops it, as a pack no longer in the repository
+		// does.
+		fmt.Fprintln(c.out, "saving backup copies of pack files to current folder")
+		packs := map[string]*pack{}
 		for _, id := range ids {
-			pk, _, err := c.repo.readPack(id)
+			pk, raw, err := c.repo.readPack(id)
 			if errors.Is(err, os.ErrNotExist) {
-				return notModelled("restic repair packs of a pack that does not exist (" + id + ")")
+				short := "<data/" + id[:10] + ">"
+				line := fmt.Sprintf("Load(%s, 0, 0) failed: open %s: no such file or directory", short, c.repo.p("data", id))
+				return quit(exitFatal, line, line, "open "+c.repo.p("data", id)+": no such file or directory")
 			}
 			if err != nil {
 				return err
 			}
+			f, err := os.OpenFile("pack-"+id, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+			if errors.Is(err, os.ErrExist) {
+				return quit(exitFatal, "open pack-"+id+": file exists")
+			}
+			if err != nil {
+				return err
+			}
+			_, err = f.Write(raw)
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				return err
+			}
+			packs[id] = pk
+		}
+		fmt.Fprintln(c.out, "salvaging intact data from specified pack files")
+		for _, id := range ids {
+			pk := packs[id]
 			good := map[string][]byte{}
 			for blob := range pk.Blobs {
 				b, err := c.repo.ReadBlob(blob)
