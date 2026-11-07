@@ -561,6 +561,57 @@ archiving section, after "Run everything now".
       **Result (2026-11-06):** Confirmed on `8a88e56`; `run.sh` exited 0
       with `PASS` (39 ok lines).
 
+## 0.3.0: email archiving end to end on Dovecot 2.3, part A (task C18, 7 November 2026)
+
+`make e2e-archive` (`core/tests/e2e/archive-dovecot.sh` and
+`archive-inside.sh`; what each step checks is in
+`core/tests/e2e/README.md`) runs the archive's copy, restores, rebuild,
+escrow and retention safety against a real Dovecot 2.3 in Debian 12,
+before any removal code (plan 9.3, part A). It is not a step of `run.sh`:
+the Docker Plesk steps for archiving (Dovecot 2.4.5) are task I4.
+
+- [x] Copy mode archives every message once per content; every content
+      dumped straight from restic hashes to its name, and the names are
+      exactly the live messages; the live files and `search ALL` are
+      unchanged; a second run uploads nothing.
+      **Result (2026-11-07):** Confirmed after two fixes (below).
+- [x] A flag change and a move give one events snapshot and no upload; a
+      lost `dovecot-uidlist` re-records the folder under its new GUID
+      with no upload.
+      **Result (2026-11-07):** Refuted first: Dovecot 2.3 kept the moved
+      message's GUID under a new file name (contract D11), and the copy,
+      which found files by GUID, left the message out of every run as
+      "changed during the run". Every message a restore imported was left
+      out the same way. Fixed (contract A11): the listing fetches
+      `storageid` and finds the file by it. Then confirmed.
+- [x] Restores (everything, by folder GUID, as after a run, a date range,
+      into another mailbox after its owner's Maildir was deleted) arrive
+      with the exact folders and counts; a repeat is refused; the 0.2.x
+      mail restore of `Träger` and `R&D` passes no `-p` on 2.3.
+      **Result (2026-11-07):** Confirmed.
+- [x] `rm -rf /var/lib/relical` then `archive-rebuild` gives the lost
+      index's counts, mailboxes and points; three rounds of
+      `backup --all` and `forget --all` leave the archive repository's
+      snapshots and packs alone.
+      **Result (2026-11-07):** Confirmed. The rebuilt index has no
+      subscription name until the next `archive --due` records it, and a
+      run's time in `archive-points` is its snapshot's time, seconds
+      before the commit time the lost index had.
+- [x] With a hostile `/root/.ssh/config`, every ssh argument list (backup
+      repository, archive repository, escrow batch through the real
+      `sftp`) starts with `-F /dev/null`, and `ssh -G` shows only the
+      destination's key and no proxy.
+      **Result (2026-11-07):** Refuted first: the backup repository's
+      restic got the hand-written `sftp_args` without `-F /dev/null`
+      (contract 4.1 requires it there too). Fixed in `restic.Runner`.
+      Then confirmed.
+- [x] A change of `server_id` raises no alarm and copying goes on; the
+      escrow bundle decrypts to exactly the keys directory.
+      **Result (2026-11-07):** Confirmed; `make e2e-archive` printed
+      `E2E ARCHIVE A PASS`, and `make e2e` (with the forms script's new
+      section 9) `DOVECOT FORMS PASS on 2.3.19.1 (42 checks)` and
+      `E2E PASS`.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls

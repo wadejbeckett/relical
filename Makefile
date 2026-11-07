@@ -1,7 +1,7 @@
 VERSION ?= 0.3.0
 RELICAL_RESTIC ?= $(CURDIR)/.tools/restic
 RELICAL_REST_SERVER ?= $(CURDIR)/.tools/rest-server
-.PHONY: tools test contract integration e2e build plesk-ext whmcs-test whmcs-module
+.PHONY: tools test contract integration e2e e2e-archive build plesk-ext whmcs-test whmcs-module
 
 # The core's dependencies are vendored (core/vendor/): every go command
 # below passes -mod=vendor, so it reads them from the tree and needs neither
@@ -29,6 +29,11 @@ $(CURDIR)/.tools/restic:
 
 e2e: $(filter $(CURDIR)/.tools/restic,$(RELICAL_RESTIC))
 	RELICAL_RESTIC=$(RELICAL_RESTIC) core/tests/e2e/restore-dovecot.sh
+
+# Email archiving end to end on Dovecot 2.3, part A: no removal (plan 9.3,
+# core/tests/e2e/README.md). Prints E2E ARCHIVE A PASS.
+e2e-archive: $(filter $(CURDIR)/.tools/restic,$(RELICAL_RESTIC))
+	RELICAL_RESTIC=$(RELICAL_RESTIC) core/tests/e2e/archive-dovecot.sh
 
 build:
 	cd core && CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags "-s -w -X main.version=$(VERSION)" \
