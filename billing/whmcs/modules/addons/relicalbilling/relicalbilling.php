@@ -106,7 +106,8 @@ function relicalbilling_upgrade(array $vars): void
 /**
  * The client page, index.php?m=relicalbilling (plan D2.3, D2.4, D6):
  * Client\ClientPage checks that the logged-in client (WHMCS's session uid)
- * owns the service and addon named, then lists the service's domains that
+ * owns the service and addon named and that the logged-in user may order
+ * or manage products on the account (Client\UserRights), then lists the service's domains that
  * can be archived with their price, orders the archiving addon for one, or
  * chooses the domain of a Pending addon. A POST is acted on only with
  * WHMCS's CSRF token (check_token). The templates escape every value.
@@ -126,7 +127,8 @@ function relicalbilling_clientarea(array $vars): array
         $tokenValid = true;
     }
     $page = \WHMCS\Module\Server\Relical\Client\ClientPage::fromWhmcs();
-    $result = $page->handle($clientId, $_GET, $isPost ? $_POST : null, $tokenValid);
+    $rights = \WHMCS\Module\Server\Relical\Client\UserRights::fromWhmcs($clientId);
+    $result = $page->handle($clientId, $_GET, $isPost ? $_POST : null, $tokenValid, $rights);
     $title = is_string($result['vars']['title'] ?? null) ? $result['vars']['title'] : '';
     $result['vars']['token'] = function_exists('generate_token') ? (string) generate_token('plain') : '';
 

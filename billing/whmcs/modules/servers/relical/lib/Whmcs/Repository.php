@@ -142,6 +142,13 @@ interface Repository
     public function guidHolder(string $guid): ?int;
 
     /**
+     * Whether the client page holds a domain for an order on the service
+     * now (Client\OrderReservations): its addon may be created by WHMCS
+     * before the page binds the domain ordered.
+     */
+    public function orderUnderWay(int $serviceId): bool;
+
+    /**
      * Writes the binding and, in the same transaction, its GUID lock: a live
      * binding takes (or keeps) the lock on its GUID and gives up any other it
      * held; a binding that is not live gives its lock up. Throws

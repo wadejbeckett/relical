@@ -16,8 +16,8 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
 
 /**
  * What the client page offers on a hosting service (plan D2.3): the addon
- * of the setting archive_addon_id and nothing else, only where it applies
- * to the service's product, at its WHMCS price in the client's currency
+ * of the setting archive_addon_id and nothing else, only on an Active
+ * service and where it applies to the service's product, at its WHMCS price in the client's currency
  * and the storage price of the latest terms in that currency. When any of
  * these is missing nothing is offered, so no client orders at a price the
  * page could not show.
@@ -25,6 +25,9 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
 final class Offer
 {
     /** The order in which WHMCS takes an addon's cycle when the parent's is not in its pricing: the shortest first. */
+    /** The only status of a hosting service an addon is offered on, as in WHMCS's own client area. */
+    private const ACTIVE = 'Active';
+
     private const CYCLES = ['Monthly', 'Quarterly', 'Semi-Annually', 'Annually', 'Biennially', 'Triennially'];
 
     private function __construct(
@@ -42,6 +45,9 @@ final class Offer
     /** The offer on the service, or null when there is none. */
     public static function for(Repository $whmcs, Settings $settings, TermsStore $terms, ServiceRow $service): ?self
     {
+        if ($service->status !== self::ACTIVE) {
+            return null;
+        }
         $productId = $settings->archiveAddonId();
         $product = $productId === null ? null : $whmcs->addonProduct($productId);
         if ($product === null || $product->module !== Settings::ADDON_MODULE || $product->retired) {

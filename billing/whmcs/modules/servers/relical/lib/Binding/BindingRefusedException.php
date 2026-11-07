@@ -52,6 +52,13 @@ final class BindingRefusedException extends \RuntimeException
      */
     public const CHANGED = 'changed';
 
+    /**
+     * The client page is placing an order for a domain of the service: the
+     * addon being created may be that order's, whose domain the page binds
+     * once AddOrder answers, so the service's domain is not taken for it.
+     */
+    public const ORDER_UNDER_WAY = 'order-under-way';
+
     public function __construct(public readonly string $reason, string $message)
     {
         parent::__construct($message);

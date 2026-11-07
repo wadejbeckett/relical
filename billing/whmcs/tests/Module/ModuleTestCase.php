@@ -10,6 +10,7 @@ use Relical\Whmcs\Tests\Stubs\Csrf;
 use Relical\Whmcs\Tests\Stubs\HookRegistry;
 use Relical\Whmcs\Tests\Stubs\LocalApi;
 use Relical\Whmcs\Tests\Stubs\ModuleCallLog;
+use Relical\Whmcs\Tests\Stubs\Users;
 use WHMCS\Module\Server\Relical\Support\Factory;
 
 require_once __DIR__ . '/../../modules/servers/relical/relical.php';
@@ -44,6 +45,7 @@ abstract class ModuleTestCase extends TestCase
         ActivityLog::reset();
         LocalApi::reset();
         Csrf::reset();
+        Users::reset();
         Factory::$transportFactory = null;
         Factory::$clock = null;
         Factory::$finalChargerFactory = null;

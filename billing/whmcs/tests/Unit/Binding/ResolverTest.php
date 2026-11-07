@@ -11,6 +11,7 @@ use Relical\Whmcs\Tests\Support\WhmcsTables;
 use WHMCS\Module\Server\Relical\Binding\BindingRefusedException;
 use WHMCS\Module\Server\Relical\Binding\HeldGuard;
 use WHMCS\Module\Server\Relical\Binding\Resolver;
+use WHMCS\Module\Server\Relical\Client\OrderReservations;
 use WHMCS\Module\Server\Relical\Support\ServiceProperties;
 use WHMCS\Module\Server\Relical\Whmcs\BindingRow;
 
@@ -36,6 +37,34 @@ final class ResolverTest extends BindingTestCase
             return $refused;
         }
         self::fail('nothing was refused');
+    }
+
+    public function testAnOrderUnderWayOnTheServiceKeepsTheMainDomainFree(): void
+    {
+        // The client page holds shop.example.test while AddOrder runs; WHMCS's
+        // auto-setup creates the new addon before the page can bind it.
+        $holds = new OrderReservations($this->db, $this->repo, $this->clock());
+        self::assertTrue($holds->take(self::SHOP, 301, 101));
+
+        $refused = $this->refusal(fn () => $this->resolver()->resolve($this->client(), $this->addon(205), $this->service(), 1));
+        self::assertSame(BindingRefusedException::ORDER_UNDER_WAY, $refused->reason);
+        self::assertStringContainsString('client page', $refused->getMessage());
+        self::assertNull($this->repo->guidHolder(self::MAIN));
+        self::assertNull($this->repo->binding(205));
+        self::assertSame([], $this->operations(), 'Plesk is not called');
+
+        // An order on another service does not hold this one back.
+        $other = $this->resolver()->resolve($this->client(), $this->addon(206, 102), $this->service('example.test', 102), 1);
+        self::assertSame(self::MAIN, $other->domainGuid);
+    }
+
+    public function testOnceTheOrderIsDoneTheMainDomainIsTakenAgain(): void
+    {
+        $holds = new OrderReservations($this->db, $this->repo, $this->clock());
+        self::assertTrue($holds->take(self::SHOP, 301, 101));
+        $holds->release(self::SHOP);
+
+        self::assertSame(self::MAIN, $this->resolver()->resolve($this->client(), $this->addon(205), $this->service(), 1)->domainGuid);
     }
 
     public function testTheFirstAddonGetsTheMainDomain(): void

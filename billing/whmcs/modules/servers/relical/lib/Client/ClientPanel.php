@@ -27,7 +27,7 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * of the service that is Pending, Active or Suspended, with its domain, its
  * state, the space used and billed, and when it last archived; "Choose the
  * domain" for a Pending addon that waits for one, and "Archive another
- * domain" where the client page offers the addon.
+ * domain" where the client page offers the addon to the logged-in user.
  *
  * It reads only WHMCS's tables and the module's own: it never calls Plesk.
  * It shows nothing for a service the logged-in client does not own, or a
@@ -82,7 +82,7 @@ final class ClientPanel
     }
 
     /** The panel's HTML for the service, or '' when there is nothing to show this client. */
-    public function render(int $serviceId, int $clientId): string
+    public function render(int $serviceId, int $clientId, UserRights $rights): string
     {
         if ($serviceId <= 0 || $clientId <= 0) {
             return '';
@@ -107,7 +107,7 @@ final class ClientPanel
         foreach ($addons as $addon) {
             $html .= $this->addon($addon, $now);
         }
-        if (Offer::for($this->whmcs, $this->settings, $this->terms, $service) !== null) {
+        if ($rights->may(UserRights::ORDERS) && Offer::for($this->whmcs, $this->settings, $this->terms, $service) !== null) {
             $html .= '<p><a class="btn btn-default btn-secondary" href="' . self::e(ClientPage::url($service->id)) . '">'
                 . self::e($this->text->archiveAnother()) . '</a></p>';
         }

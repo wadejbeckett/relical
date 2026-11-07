@@ -19,7 +19,9 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * with the check that no live binding holds the GUID. A second click or a
  * second tab finds the key taken and orders nothing. The hold is given up
  * once the binding holds the GUID or the order failed, and lapses after
- * MINUTES minutes should the request die between the two.
+ * MINUTES minutes should the request die between the two. While it is
+ * held the service's main domain is not taken for an addon WHMCS creates
+ * (Resolver, D2.1b): it may be this order's addon, created inside AddOrder.
  */
 final class OrderReservations
 {
@@ -79,6 +81,24 @@ final class OrderReservations
             ->where('cache_key', self::key($guid))
             ->where('expires_at', '>', self::utc(($this->clock)()))
             ->exists();
+    }
+
+    /** Whether an order holds a GUID for the service now. */
+    public function heldForService(int $serviceId): bool
+    {
+        $bodies = $this->db->table(self::TABLE)
+            ->where('server_id', 0)
+            ->where('cache_key', 'like', self::key('') . '%')
+            ->where('expires_at', '>', self::utc(($this->clock)()))
+            ->pluck('body');
+        foreach ($bodies as $body) {
+            $hold = json_decode((string) $body, true);
+            if (is_array($hold) && ($hold['service_id'] ?? null) === $serviceId) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function release(string $guid): void

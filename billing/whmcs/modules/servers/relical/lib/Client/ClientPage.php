@@ -42,8 +42,11 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
  *   which the converger then switches on once the addon is paid for.
  *
  * Every request first checks that the logged-in client owns the service
- * (and the addon), and that the client is within the scope guard; nothing
- * else is read and Plesk is not called before. Showing the list reads a
+ * (and the addon), that the client is within the scope guard, and that the
+ * logged-in user may place orders (ordering) or manage the products and
+ * services (choosing) on the account (UserRights); nothing else is read and
+ * Plesk is not called before. Nothing is offered on a service that is not
+ * Active (Offer). Showing the list reads a
  * subscription-get answer kept for five minutes; ordering and choosing
  * read it live. Every call to Plesk from the page is taken from the
  * client's CallBudget (10 a minute). A POST is acted on only with WHMCS's
@@ -148,9 +151,10 @@ final class ClientPage
      * @param array<string, mixed> $query the request's GET values
      * @param array<string, mixed>|null $post its POST values, null for a GET
      * @param bool $tokenValid whether a POST carried WHMCS's CSRF token
+     * @param UserRights $rights what the logged-in user may do on the client's account
      * @return array{view: string, vars: array<string, mixed>}
      */
-    public function handle(int $clientId, array $query, ?array $post, bool $tokenValid): array
+    public function handle(int $clientId, array $query, ?array $post, bool $tokenValid, UserRights $rights): array
     {
         $serviceId = self::id($query['service'] ?? null);
         $service = $serviceId === null || $clientId <= 0 ? null : $this->whmcs->service($serviceId);
@@ -165,8 +169,14 @@ final class ClientPage
             if ($addon === null) {
                 return $this->message($this->text->notFound(), $service->id);
             }
+            if (!$rights->may(UserRights::PRODUCTS)) {
+                return $this->message($this->text->notAvailable(), $service->id);
+            }
 
             return $this->chooseFor($addon, $service, $post, $tokenValid);
+        }
+        if (!$rights->may(UserRights::ORDERS)) {
+            return $this->message($this->text->notAvailable(), $service->id);
         }
 
         return $this->orderOn($service, $post, $tokenValid);

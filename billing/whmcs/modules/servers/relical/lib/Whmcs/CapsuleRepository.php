@@ -8,6 +8,7 @@ namespace WHMCS\Module\Server\Relical\Whmcs;
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\QueryException;
+use WHMCS\Module\Server\Relical\Client\OrderReservations;
 
 /**
  * The Repository on WHMCS's Capsule (https://developers.whmcs.com/advanced/db-interaction/),
@@ -318,6 +319,11 @@ final class CapsuleRepository implements Repository
             $out[] = self::bindingRow((array) $row);
         }
         return $out;
+    }
+
+    public function orderUnderWay(int $serviceId): bool
+    {
+        return (new OrderReservations($this->db, $this, $this->now))->heldForService($serviceId);
     }
 
     public function guidHolder(string $guid): ?int

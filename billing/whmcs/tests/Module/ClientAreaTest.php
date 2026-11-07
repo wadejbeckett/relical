@@ -8,6 +8,7 @@ use Relical\Whmcs\Tests\Stubs\ActivityLog;
 use Relical\Whmcs\Tests\Stubs\Csrf;
 use Relical\Whmcs\Tests\Stubs\HookRegistry;
 use Relical\Whmcs\Tests\Stubs\LocalApi;
+use Relical\Whmcs\Tests\Stubs\Users;
 use Relical\Whmcs\Tests\Support\FakeRelicalPlesk;
 use Relical\Whmcs\Tests\Support\WhmcsTables;
 use WHMCS\Module\Server\Relical\Billing\Reading;
@@ -51,6 +52,15 @@ final class ClientAreaTest extends LifecycleSceneTestCase
 
     private int $nextAddon = 400;
 
+    /**
+     * Runs once inside the next AddOrder, after WHMCS created the addon and
+     * its invoice and before AddOrder answers: what WHMCS or the client does
+     * meanwhile (a second click, auto-setup on a paid invoice).
+     *
+     * @var (\Closure(int): void)|null
+     */
+    private ?\Closure $insideAddOrder = null;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -81,6 +91,11 @@ final class ClientAreaTest extends LifecycleSceneTestCase
             ]);
             $invoice = $this->invoice($id, 'Unpaid', '2026-11-06');
             $this->ordered[] = $id;
+            $inside = $this->insideAddOrder;
+            $this->insideAddOrder = null;
+            if ($inside !== null) {
+                $inside($id);
+            }
 
             return ['result' => 'success', 'orderid' => 900 + $id, 'addonids' => (string) $id, 'invoiceid' => $invoice];
         });
@@ -191,6 +206,182 @@ final class ClientAreaTest extends LifecycleSceneTestCase
         self::assertSame($this->text()->domainUnavailable(), $third['vars']['error']);
         self::assertCount(1, LocalApi::callsOf('AddOrder'));
         self::assertSame([], $third['vars']['domains'], 'a domain on order is not offered either');
+    }
+
+    public function testASecondClickWhileTheOrderIsUnderWayOrdersNothing(): void
+    {
+        $second = [];
+        $this->insideAddOrder = function () use (&$second): void {
+            // The same domain clicked again, and written differently in a second tab.
+            $second[] = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'shop.example.test']);
+            $second[] = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'SHOP.Example.Test.']);
+        };
+
+        $first = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'shop.example.test']);
+
+        self::assertSame($this->text()->ordered('shop.example.test'), $first['vars']['message']);
+        self::assertCount(2, $second);
+        foreach ($second as $page) {
+            self::assertSame('templates/client/domains', $page['templatefile']);
+            self::assertSame($this->text()->domainUnavailable(), $page['vars']['error']);
+            self::assertSame(['blog.example.test'], $page['vars']['domains'], 'the domain on order is not offered');
+        }
+        self::assertCount(1, LocalApi::callsOf('AddOrder'));
+        self::assertSame([400], $this->ordered, 'one addon');
+        self::assertSame(1, $this->db->table('tblinvoiceitems')->where('type', 'Addon')->whereIn('relid', [400, 401])->count(), 'one invoice');
+        self::assertSame(400, $this->repo->guidHolder(self::SHOP));
+    }
+
+    public function testAnAddonPaidAndCreatedInsideAddOrderArchivesTheDomainOrdered(): void
+    {
+        // The client archives no domain yet, so the main domain example.test is free;
+        // the service names its own Plesk server.
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+        $this->db->table('tblhosting')->where('id', self::SERVICE)->update(['server' => $this->serverId]);
+        self::assertNull($this->repo->guidHolder(self::MAIN));
+
+        // WHMCS applies the client's credit to the new invoice and runs auto-setup inside AddOrder.
+        $created = null;
+        $this->insideAddOrder = function (int $id) use (&$created): void {
+            $invoice = (int) $this->db->table('tblinvoiceitems')->where('relid', $id)->value('invoiceid');
+            $this->setInvoiceStatus($invoice, 'Paid');
+            $created = $this->call('CreateAccount', $id);
+        };
+
+        $page = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'blog.example.test']);
+        self::assertSame($this->text()->ordered('blog.example.test'), $page['vars']['message']);
+        self::assertIsString($created);
+        self::assertNotSame('success', $created);
+        self::assertStringNotContainsString('Choose which domain', $created, 'no false request to the administrator');
+        self::assertStringContainsString('client page', $created);
+        self::assertNull($this->repo->guidHolder(self::MAIN), 'the main domain was not taken');
+        $binding = $this->repo->binding(400);
+        self::assertNotNull($binding);
+        self::assertSame([BindingRow::CHOSEN, self::BLOG], [$binding->state, $binding->domainGuid]);
+        self::assertSame('Pending', $this->addonStatus(400));
+
+        // The converger creates the paid addon with the domain ordered.
+        $this->cron();
+        self::assertSame('Active', $this->addonStatus(400));
+        self::assertSame('on', $this->record(self::BLOG)['api']);
+        self::assertNotSame('on', $this->record(self::MAIN)['api']);
+    }
+
+    public function testAnAddonOfTheClientsOtherServiceIsRefused(): void
+    {
+        WhmcsTables::insert($this->db, 'tblhosting', [
+            'id' => 103, 'userid' => self::CLIENT, 'packageid' => 3, 'server' => 0, 'domain' => 'second.example.test',
+            'paymentmethod' => 'banktransfer', 'billingcycle' => 'Monthly', 'nextduedate' => '2026-12-01', 'domainstatus' => 'Active',
+        ]);
+        $this->addon(209, ['hostingid' => 103]);
+        $before = count($this->operations());
+
+        $get = $this->page(self::CLIENT, ['service' => (string) self::SERVICE, 'addon' => '209']);
+        self::assertSame($this->text()->notFound(), $get['vars']['message']);
+        $post = $this->page(self::CLIENT, ['service' => (string) self::SERVICE, 'addon' => '209'], ['domain' => 'shop.example.test']);
+        self::assertSame($this->text()->notFound(), $post['vars']['message']);
+
+        self::assertNull($this->repo->binding(209));
+        self::assertSame([], $this->operationsSince($before), 'Plesk is not called');
+        self::assertSame([], LocalApi::callsOf('AddOrder'));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function serviceStatusesNotActive(): iterable
+    {
+        foreach (['Pending', 'Suspended', 'Terminated', 'Cancelled', 'Fraud'] as $status) {
+            yield $status => [$status];
+        }
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('serviceStatusesNotActive')]
+    public function testNothingIsOfferedOnAServiceThatIsNotActive(string $status): void
+    {
+        $this->db->table('tblhosting')->where('id', self::SERVICE)->update(['domainstatus' => $status]);
+        $before = count($this->operations());
+
+        $page = $this->page(self::CLIENT, ['service' => (string) self::SERVICE]);
+        self::assertSame($this->text()->notAvailable(), $page['vars']['message']);
+        $post = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'shop.example.test']);
+        self::assertSame($this->text()->notAvailable(), $post['vars']['message']);
+
+        self::assertSame([], LocalApi::callsOf('AddOrder'));
+        self::assertSame([], $this->operationsSince($before), 'Plesk is not called');
+        self::assertNull($this->repo->guidHolder(self::SHOP));
+        self::assertStringNotContainsString($this->text()->archiveAnother(), $this->panel(self::SERVICE, self::CLIENT));
+    }
+
+    // ---- the users of a client account (WHMCS 8) ------------------------
+
+    public function testAUserWithoutTheOrdersPermissionCannotOrder(): void
+    {
+        Users::$userId = 7;
+        LocalApi::answer('GetUserPermissions', ['result' => 'success', 'permissions' => ['profile', 'products', 'invoices']]);
+
+        $page = $this->page(self::CLIENT, ['service' => (string) self::SERVICE]);
+        self::assertSame($this->text()->notAvailable(), $page['vars']['message']);
+        $post = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'shop.example.test']);
+        self::assertSame($this->text()->notAvailable(), $post['vars']['message']);
+
+        self::assertSame([], LocalApi::callsOf('AddOrder'));
+        self::assertNull($this->repo->guidHolder(self::SHOP));
+        self::assertSame(['user_id' => 7, 'client_id' => self::CLIENT], LocalApi::callsOf('GetUserPermissions')[0]['values']);
+        self::assertStringNotContainsString($this->text()->archiveAnother(), $this->panel(self::SERVICE, self::CLIENT));
+    }
+
+    public function testAUserWithTheOrdersPermissionOrders(): void
+    {
+        Users::$userId = 7;
+        LocalApi::answer('GetUserPermissions', ['result' => 'success', 'permissions' => 'products,orders']);
+
+        $page = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'shop.example.test']);
+        self::assertSame($this->text()->ordered('shop.example.test'), $page['vars']['message']);
+        self::assertCount(1, LocalApi::callsOf('AddOrder'));
+        self::assertStringContainsString($this->text()->archiveAnother(), $this->panel(self::SERVICE, self::CLIENT));
+    }
+
+    public function testAUserWithoutTheProductsPermissionCannotChoose(): void
+    {
+        $this->addon(210);
+        Users::$userId = 7;
+        LocalApi::answer('GetUserPermissions', ['result' => 'success', 'permissions' => ['orders', 'invoices']]);
+
+        $get = $this->page(self::CLIENT, ['service' => (string) self::SERVICE, 'addon' => '210']);
+        self::assertSame($this->text()->notAvailable(), $get['vars']['message']);
+        $post = $this->page(self::CLIENT, ['service' => (string) self::SERVICE, 'addon' => '210'], ['domain' => 'shop.example.test']);
+        self::assertSame($this->text()->notAvailable(), $post['vars']['message']);
+        self::assertNull($this->repo->binding(210));
+    }
+
+    public function testPermissionsThatCannotBeReadRefuseTheUser(): void
+    {
+        Users::$userId = 7;
+        LocalApi::answer('GetUserPermissions', ['result' => 'error', 'message' => 'User is not associated with client']);
+        $post = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'shop.example.test']);
+        self::assertSame($this->text()->notAvailable(), $post['vars']['message']);
+
+        LocalApi::answer('GetUserPermissions', ['result' => 'success']);
+        $post = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'shop.example.test']);
+        self::assertSame($this->text()->notAvailable(), $post['vars']['message']);
+
+        // No user logged in at all.
+        Users::$userId = null;
+        $post = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'shop.example.test']);
+        self::assertSame($this->text()->notAvailable(), $post['vars']['message']);
+        self::assertSame([], LocalApi::callsOf('AddOrder'));
+    }
+
+    public function testTheOwnerAndAnAdministratorLoggedInAsTheClientMayOrder(): void
+    {
+        // The owner: no permission list is read.
+        $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'shop.example.test']);
+        self::assertSame([], LocalApi::callsOf('GetUserPermissions'));
+
+        Users::$userId = null;
+        Users::$masquerading = true;
+        $page = $this->page(self::CLIENT, ['service' => (string) self::SERVICE], ['domain' => 'blog.example.test']);
+        self::assertSame($this->text()->ordered('blog.example.test'), $page['vars']['message']);
+        self::assertCount(2, LocalApi::callsOf('AddOrder'));
     }
 
     public function testTheOrderNamesTheServiceTheAddonAndThePaymentMethod(): void

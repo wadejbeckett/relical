@@ -273,6 +273,10 @@ add_hook('ClientAreaProductDetailsOutput', 10, static function (array $vars): st
     }
 
     return \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('ClientAreaProductDetailsOutput', static function () use ($serviceId, $clientId): string {
-        return \WHMCS\Module\Server\Relical\Client\ClientPanel::fromWhmcs()->render($serviceId, $clientId);
+        return \WHMCS\Module\Server\Relical\Client\ClientPanel::fromWhmcs()->render(
+            $serviceId,
+            $clientId,
+            \WHMCS\Module\Server\Relical\Client\UserRights::fromWhmcs($clientId),
+        );
     }, '');
 });

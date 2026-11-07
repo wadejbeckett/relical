@@ -24,8 +24,11 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
  * At creation the domain is, in this order: (a) the one chosen for the
  * addon (a binding in state chosen, from the client page or the
  * administrator); (b) the parent service's domain, which is the Plesk
- * subscription's name, when no other live binding holds its GUID; (c)
- * none: the addon stays Pending until a domain is chosen. Every domain is
+ * subscription's name, when no other live binding holds its GUID and no
+ * order of the client page is under way on the service (the addon may be
+ * that order's, created by WHMCS inside AddOrder before the page binds the
+ * domain ordered); (c) none: the addon stays Pending until a domain is
+ * chosen. Every domain is
  * checked against subscription-get of the service's own subscription (it
  * belongs to it and has mail) and bound by its GUID, never by its name; a
  * GUID is held by one live binding only (the repository's lock). The service
@@ -154,6 +157,11 @@ final class Resolver
             $binding = $existing;
         } elseif ($existing !== null && $existing->state === BindingRow::CHOSEN) {
             $binding = $this->verifyChosen($client, $existing, $service, $serverId);
+        } elseif ($this->whmcs->orderUnderWay($service->id)) {
+            throw new BindingRefusedException(BindingRefusedException::ORDER_UNDER_WAY, sprintf(
+                'An order for a domain of %s is being placed on the client page; the domain ordered is bound when it is placed, and the add-on is created then',
+                $service->domain
+            ));
         } else {
             $binding = $this->mainDomain($client, $addon, $service, $serverId, $existing);
         }
