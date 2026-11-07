@@ -136,12 +136,16 @@ add_hook('InvoiceCreation', 10, static function (array $vars): void {
  * whose items sit on the invoice (on both invoices of a split) are judged
  * again (Billing\ItemTracker, plan D3.4): void on a cancelled invoice, on a
  * reversed one whose period was invoiced again, or when the item is gone,
- * so they are charged again; a line WHMCS moved is followed.
+ * so they are charged again; a line WHMCS moved is followed. On
+ * InvoiceRefunded, in a second guarded step, a recovery fee paid on an
+ * invoice no longer Paid is no longer paid, and one already used to resume
+ * the archive is mailed with its amount (Billing\Recovery).
  * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
  */
 foreach (['InvoiceCancelled' => ['invoiceid'], 'InvoiceRefunded' => ['invoiceid'], 'InvoiceSplit' => ['originalinvoiceid', 'newinvoiceid']] as $relicalHook => $relicalKeys) {
     add_hook($relicalHook, 10, static function (array $vars) use ($relicalHook, $relicalKeys): void {
-        \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run($relicalHook, static function () use ($vars, $relicalKeys): void {
+        $guard = \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs();
+        $guard->run($relicalHook, static function () use ($vars, $relicalKeys): void {
             $tracker = \WHMCS\Module\Server\Relical\Billing\InvoiceCharger::trackerFromWhmcs();
             foreach ($relicalKeys as $key) {
                 $invoiceId = (int) ($vars[$key] ?? 0);
@@ -150,15 +154,26 @@ foreach (['InvoiceCancelled' => ['invoiceid'], 'InvoiceRefunded' => ['invoiceid'
                 }
             }
         });
+        $refunded = (int) ($vars['invoiceid'] ?? 0);
+        if ($relicalHook === 'InvoiceRefunded' && $refunded > 0) {
+            $guard->run($relicalHook, static function () use ($refunded): void {
+                \WHMCS\Module\Server\Relical\Billing\Recovery::fromWhmcs()->onInvoiceRefunded($refunded);
+            });
+        }
     });
 }
 unset($relicalHook, $relicalKeys);
 
 /*
- * InvoiceUnpaid ("Executes when an invoice is being marked as Unpaid"): the
- * charges voided with the invoice when it was cancelled are live again,
- * and a re-bill of them on an invoice still Unpaid is removed, so the
- * client is asked once (Billing\ItemTracker, plan D3.4).
+ * InvoiceUnpaid ("Executes when an invoice is being marked as Unpaid"), two
+ * guarded steps:
+ * - the charges voided with the invoice when it was cancelled are live
+ *   again, and a re-bill of them on an invoice still Unpaid is removed, so
+ *   the client is asked once (Billing\ItemTracker, plan D3.4);
+ * - a recovery fee paid on the invoice is no longer paid (one already used
+ *   to resume the archive is mailed with its amount), and a void fee whose
+ *   line it asks for again holds the archive's key again, or is mailed at
+ *   once when another fee of the archive holds it (Billing\Recovery).
  * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
  */
 add_hook('InvoiceUnpaid', 10, static function (array $vars): void {
@@ -166,11 +181,15 @@ add_hook('InvoiceUnpaid', 10, static function (array $vars): void {
     if ($invoiceId <= 0) {
         return;
     }
-    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('InvoiceUnpaid', static function () use ($invoiceId): void {
+    $guard = \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs();
+    $guard->run('InvoiceUnpaid', static function () use ($invoiceId): void {
         $tracker = \WHMCS\Module\Server\Relical\Billing\InvoiceCharger::trackerFromWhmcs();
         if ($tracker->invoiceInScope($invoiceId)) {
             $tracker->restoreInvoice($invoiceId);
         }
+    });
+    $guard->run('InvoiceUnpaid', static function () use ($invoiceId): void {
+        \WHMCS\Module\Server\Relical\Billing\Recovery::fromWhmcs()->onInvoiceUnpaid($invoiceId);
     });
 });
 

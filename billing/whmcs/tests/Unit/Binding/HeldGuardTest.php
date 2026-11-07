@@ -64,6 +64,10 @@ final class HeldGuardTest extends BindingTestCase
             'archive_id' => $this->held, 'domain_guid' => self::SHOP, 'domain_name' => 'shop.example.test', 'client_id' => $clientId,
             'pending_addon_id' => $pendingAddon, 'amount_cents' => 132000, 'currency_code' => 'ZAR', 'raised_by' => 'admin',
             'raised_at' => '2026-11-06 15:20:00', 'paid_at' => $paidAt, 'used_at' => $usedAt,
+            'invoice_id' => $paidAt === null ? null : WhmcsTables::insert($this->db, 'tblinvoices', [
+                'userid' => $clientId, 'date' => '2026-11-06', 'duedate' => '2026-11-06', 'datepaid' => $paidAt, 'status' => 'Paid',
+                'subtotal' => '1320.00', 'total' => '1320.00', 'paymentmethod' => 'banktransfer',
+            ]),
         ]);
     }
 

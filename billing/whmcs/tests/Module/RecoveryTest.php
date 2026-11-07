@@ -12,6 +12,7 @@ use WHMCS\Module\Server\Relical\Api\ControlClient;
 use WHMCS\Module\Server\Relical\Api\Credentials;
 use WHMCS\Module\Server\Relical\Billing\Recovery;
 use WHMCS\Module\Server\Relical\Billing\RecoveryRefusedException;
+use WHMCS\Module\Server\Relical\Lifecycle\IntentStore;
 use WHMCS\Module\Server\Relical\Whmcs\BindingRow;
 use WHMCS\Module\Server\Relical\Whmcs\RecoveryRow;
 
@@ -879,5 +880,489 @@ final class RecoveryTest extends LifecycleSceneTestCase
         $detail = (string) $this->db->table('mod_relical_differences')->where('kind', 'recovery-archive-gone')->whereNull('resolved_at')->value('detail');
         self::assertStringContainsString('Recovery fee #' . $row->id . ' for example.test is still asked of client #301', $detail);
         self::assertStringContainsString('no longer holds its archive ' . $this->held, $detail);
+    }
+
+    // ---- second review of W18 -------------------------------------------------
+
+    /**
+     * Fee A was used in the first hold; the archive is held again and fee
+     * B's billable item is deleted before WHMCS invoiced it. Fee A's line
+     * on invoice #1 has the same text and amount, but it is fee A's: fee B
+     * stays unpaid and is void, and add-on 203 stays Pending.
+     */
+    public function testALaterFeeWhoseItemWasDeletedIsNotPaidByAnEarlierFeesLine(): void
+    {
+        [$first, $second] = $this->secondHold();
+        $this->db->table('tblbillableitems')->where('id', $second->billableId)->delete();
+
+        $this->later('+5 minutes');
+        $this->cron();
+
+        self::assertNull($this->row($second->id)->paidAt, 'fee B was paid by fee A\'s line');
+        self::assertNotNull($this->row($second->id)->voidedAt);
+        self::assertSame('Pending', $this->addonStatus(203));
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+        self::assertNotNull($this->row($first->id)->usedAt);
+    }
+
+    public function testAFeeIsNotFollowedToALineOnAnInvoiceDatedBeforeItWasRaised(): void
+    {
+        $this->heldArchive();
+        $this->reorder();
+        // A line with the fee's text and amount, on an invoice of the day
+        // before, that no recovery recorded.
+        $day = '2026-11-05';
+        $old = WhmcsTables::insert($this->db, 'tblinvoices', [
+            'userid' => self::CLIENT, 'date' => $day, 'duedate' => $day, 'datepaid' => $day . ' 10:00:00', 'status' => 'Paid',
+            'subtotal' => '1320.00', 'total' => '1320.00', 'paymentmethod' => 'banktransfer',
+        ]);
+        WhmcsTables::insert($this->db, 'tblinvoiceitems', [
+            'invoiceid' => $old, 'userid' => self::CLIENT, 'type' => 'Item', 'relid' => 0,
+            'description' => self::TEXT, 'amount' => '1320.00', 'taxed' => 0, 'duedate' => $day, 'paymentmethod' => 'banktransfer',
+        ]);
+        $row = $this->recovery()->raiseForAddon(202, self::ACTOR);
+        $this->db->table('tblbillableitems')->where('id', $row->billableId)->delete();
+
+        $this->later('+5 minutes');
+        $this->cron();
+
+        self::assertNull($this->row($row->id)->paidAt, 'the fee was paid by a line invoiced before it was raised');
+        self::assertNotNull($this->row($row->id)->voidedAt);
+        self::assertSame('Pending', $this->addonStatus(202));
+    }
+
+    public function testAFeeIsNotFollowedToAnInvoiceThatPaidAnotherFee(): void
+    {
+        [$first, $second] = $this->secondHold();
+        // Fee A's line no longer names its item, and fee B's item is gone.
+        $this->changeLine((int) $first->invoiceId, $first, ['relid' => 0]);
+        $this->db->table('tblbillableitems')->where('id', $second->billableId)->delete();
+
+        $this->later('+5 minutes');
+        $this->cron();
+
+        self::assertNull($this->row($second->id)->paidAt, 'fee B was paid on fee A\'s invoice');
+        self::assertNotNull($this->row($second->id)->voidedAt);
+        self::assertSame('Pending', $this->addonStatus(203));
+    }
+
+    public function testAFeeInALaterHoldIsPaidAndResumesTheArchiveWithNoPaidTwiceMail(): void
+    {
+        [$first, $second] = $this->secondHold();
+        $mails = count($this->mails());
+
+        $this->pay($this->invoiceBillables());
+
+        self::assertNotNull($this->row($second->id)->paidAt);
+        self::assertSame([], $this->mailsSince($mails), 'a fee of a later hold was mailed as paid twice');
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertSame('Active', $this->addonStatus(203));
+        self::assertNotNull($this->row($second->id)->usedAt);
+        self::assertSame('on', $this->record(self::MAIN)['api']);
+        self::assertSame(202, $this->row($first->id)->pendingAddonId);
+    }
+
+    public function testAPaymentReversedBeforeTheFeeIsUsedOpensNothing(): void
+    {
+        $this->heldArchive();
+        $row = $this->recovery()->raiseForArchive($this->serverId, $this->held, self::CLIENT, self::ACTOR);
+        $invoice = $this->invoiceBillables();
+        $this->pay($invoice);
+        self::assertNotNull($this->row($row->id)->paidAt);
+
+        // The payment bounces: WHMCS marks the invoice Unpaid again.
+        $this->setInvoiceStatus($invoice, 'Unpaid');
+        $this->newProcess();
+        HookRegistry::fire('InvoiceUnpaid', ['invoiceid' => $invoice]);
+
+        self::assertSame([null, null], [$this->row($row->id)->paidAt, $this->row($row->id)->invoiceId]);
+        self::assertTrue($this->row($row->id)->blocks());
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertNull($this->row($row->id)->paidAt);
+        $this->assertRefused('is not paid yet', fn () => $this->recovery()->raiseForArchive($this->serverId, $this->held, self::CLIENT, 'admin:4'));
+
+        // The client re-orders: the guard stays closed until the fee is paid.
+        $this->reorder();
+        self::assertNull($this->row($row->id)->usedAt);
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+
+        $this->pay($invoice);
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertSame('Active', $this->addonStatus(202));
+        self::assertNotNull($this->row($row->id)->usedAt);
+    }
+
+    public function testAPaymentReversedWithoutTheHookIsFoundByTheGuardAndTheCron(): void
+    {
+        $this->heldArchive();
+        $row = $this->recovery()->raiseForArchive($this->serverId, $this->held, self::CLIENT, self::ACTOR);
+        $invoice = $this->invoiceBillables();
+        $this->pay($invoice);
+        $this->setInvoiceStatus($invoice, 'Unpaid');
+
+        $this->addon(202);
+        self::assertSame('A held archive exists for example.test: raise the recovery fee (Addons > Relical for WHMCS > Pending)', $this->call('CreateAccount', 202));
+        self::assertNull($this->row($row->id)->usedAt);
+
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertNull($this->row($row->id)->paidAt, 'the cron kept a fee paid whose invoice is Unpaid');
+        self::assertSame('Pending', $this->addonStatus(202));
+    }
+
+    public function testARefundedFeeIsNoLongerPaidAndIsVoid(): void
+    {
+        $this->heldArchive();
+        $row = $this->recovery()->raiseForArchive($this->serverId, $this->held, self::CLIENT, self::ACTOR);
+        $invoice = $this->invoiceBillables();
+        $this->pay($invoice);
+
+        $this->setInvoiceStatus($invoice, 'Refunded');
+        $this->newProcess();
+        HookRegistry::fire('InvoiceRefunded', ['invoiceid' => $invoice]);
+        $this->later('+5 minutes');
+        $this->cron();
+
+        self::assertNull($this->row($row->id)->paidAt);
+        self::assertSame('its invoice #' . $invoice . ' was refunded', $this->row($row->id)->voidReason);
+        $this->addon(202);
+        self::assertSame('A held archive exists for example.test: raise the recovery fee (Addons > Relical for WHMCS > Pending)', $this->call('CreateAccount', 202));
+    }
+
+    public function testAPaymentReversedAfterTheFeeResumedTheArchiveIsMailedWithTheAmount(): void
+    {
+        $this->heldArchive();
+        $this->reorder();
+        $row = $this->recovery()->raiseForAddon(202, self::ACTOR);
+        $invoice = $this->invoiceBillables();
+        $this->pay($invoice);
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertNotNull($this->row($row->id)->usedAt);
+        $mails = count($this->mails());
+
+        $this->setInvoiceStatus($invoice, 'Unpaid');
+        $this->newProcess();
+        HookRegistry::fire('InvoiceUnpaid', ['invoiceid' => $invoice]);
+
+        self::assertSame(['Recovery fee payment reversed for example.test'], $this->mailsSince($mails));
+        $message = html_entity_decode((string) LocalApi::callsOf('SendAdminEmail')[$mails]['values']['custommessage']);
+        self::assertStringContainsString('1,320', $message);
+        self::assertStringContainsString('invoice #' . $invoice, $message);
+        self::assertStringContainsString('add-on 202', $message);
+        self::assertNotNull($this->row($row->id)->paidAt, 'a fee already used keeps its record');
+    }
+
+    public function testARaiseOnOneOfTwoArchivesHeldForTheDomainIsRefused(): void
+    {
+        $this->heldArchive();
+        $this->reorder();
+        $this->fake->addHeldArchive('a9999999999999999', self::MAIN, 'example.test', 'example.test', 'cust1', 'off');
+
+        $this->assertRefused('Plesk holds 2 archives of example.test', fn () => $this->recovery()->raiseForArchive($this->serverId, $this->held, self::CLIENT, self::ACTOR));
+        $this->assertRefused('Plesk holds 2 archives of example.test', fn () => $this->recovery()->raiseForArchive($this->serverId, 'a9999999999999999', self::CLIENT, self::ACTOR));
+        try {
+            $this->recovery()->raiseForAddon(202, self::ACTOR);
+            self::fail('the recovery fee was raised');
+        } catch (RecoveryRefusedException $e) {
+            self::assertStringNotContainsString('raise the fee of the one to resume', $e->getMessage());
+            self::assertStringContainsString('only the archive to resume', $e->getMessage());
+        }
+
+        self::assertSame([], $this->raised());
+        self::assertSame(0, $this->db->table('mod_relical_recoveries')->count());
+    }
+
+    public function testACancelledInvoiceReopenedWithTheKeyFreeAsksForTheVoidFeeAgain(): void
+    {
+        $this->heldArchive();
+        $first = $this->recovery()->raiseForArchive($this->serverId, $this->held, self::CLIENT, self::ACTOR);
+        $invoice = $this->invoiceBillables();
+        $this->setInvoiceStatus($invoice, 'Cancelled');
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertNotNull($this->row($first->id)->voidedAt);
+
+        $this->setInvoiceStatus($invoice, 'Unpaid');
+        $this->newProcess();
+        HookRegistry::fire('InvoiceUnpaid', ['invoiceid' => $invoice]);
+
+        self::assertNull($this->row($first->id)->voidedAt);
+        self::assertTrue($this->row($first->id)->blocks());
+        $this->assertRefused('is not paid yet', fn () => $this->recovery()->raiseForArchive($this->serverId, $this->held, self::CLIENT, 'admin:4'));
+        self::assertCount(1, $this->raised());
+    }
+
+    public function testACancelledInvoiceReopenedAfterAnotherFeeWasRaisedIsMailedAtOnceAndListed(): void
+    {
+        $this->heldArchive();
+        $first = $this->recovery()->raiseForArchive($this->serverId, $this->held, self::CLIENT, self::ACTOR);
+        $one = $this->invoiceBillables();
+        $this->setInvoiceStatus($one, 'Cancelled');
+        $this->later('+5 minutes');
+        $this->cron();
+        $second = $this->recovery()->raiseForArchive($this->serverId, $this->held, self::CLIENT, self::ACTOR);
+        $two = $this->invoiceBillables();
+        $mails = count($this->mails());
+
+        $this->setInvoiceStatus($one, 'Unpaid');
+        $this->newProcess();
+        HookRegistry::fire('InvoiceUnpaid', ['invoiceid' => $one]);
+
+        self::assertSame(['Recovery fee asked twice for example.test'], $this->mailsSince($mails));
+        $message = html_entity_decode((string) LocalApi::callsOf('SendAdminEmail')[$mails]['values']['custommessage']);
+        self::assertStringContainsString('invoice #' . $one, $message);
+        self::assertStringContainsString('invoice #' . $two, $message);
+        self::assertStringContainsString('1,320', $message);
+        self::assertNotNull($this->row($first->id)->voidedAt);
+        self::assertTrue($this->row($second->id)->blocks());
+
+        $this->later('+1 hour');
+        $this->dailyCron();
+        $listed = $this->db->table('mod_relical_differences')->where('kind', 'recovery-asked-twice')->whereNull('resolved_at')->get();
+        self::assertCount(1, $listed);
+        $difference = (array) $listed[0];
+        self::assertSame([6, 132000, 'ZAR'], [(int) $difference['group'], (int) $difference['amount_cents'], $difference['currency_code']]);
+        self::assertStringContainsString('Recovery fee #' . $first->id . ' for example.test', (string) $difference['detail']);
+        self::assertStringContainsString('recovery fee #' . $second->id, (string) $difference['detail']);
+    }
+
+    public function testAPaidFeeWaitsForTheOrderInvoiceOfTheAddonItWouldOpen(): void
+    {
+        $this->heldArchive();
+        $row = $this->recovery()->raiseForArchive($this->serverId, $this->held, self::CLIENT, self::ACTOR);
+        $fee = $this->invoiceBillables();
+        // The client orders the add-on from the client page; its order
+        // invoice is not paid.
+        $this->addon(203);
+        $this->chosen(203, self::MAIN, 17, 'example.test');
+        $order = $this->invoice(203, 'Unpaid', '2026-11-06');
+        $mails = count($this->mails());
+
+        $this->pay($fee);
+
+        self::assertNull($this->row($row->id)->pendingAddonId, 'the fee was handed to an add-on whose order is not paid');
+        self::assertSame(['Recovery paid for example.test, its add-on waits for its order invoice'], $this->mailsSince($mails));
+        $message = html_entity_decode((string) LocalApi::callsOf('SendAdminEmail')[$mails]['values']['custommessage']);
+        self::assertStringContainsString('order invoice #' . $order, $message);
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertSame('Pending', $this->addonStatus(203));
+        self::assertNull($this->row($row->id)->usedAt);
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+
+        $this->pay($order);
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertSame('Active', $this->addonStatus(203));
+        self::assertNotNull($this->row($row->id)->usedAt);
+    }
+
+    public function testAFeeRaisedOnAnAddonWhoseOrderIsUnpaidCreatesItOnlyOnceTheOrderIsPaid(): void
+    {
+        $this->heldArchive();
+        $this->reorder();
+        $order = $this->invoice(202, 'Unpaid', '2026-11-06');
+        $row = $this->recovery()->raiseForAddon(202, self::ACTOR);
+        $mails = count($this->mails());
+
+        $this->pay($this->invoiceBillables());
+
+        self::assertSame(['Recovery paid for example.test, its add-on waits for its order invoice'], $this->mailsSince($mails));
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertSame('Pending', $this->addonStatus(202), 'the add-on was created while its order invoice is unpaid');
+        self::assertNull($this->row($row->id)->usedAt);
+        self::assertNotContains('2:create-not-owed', $this->differences(202), 'a create was opened for an add-on whose order is unpaid');
+        self::assertNull($this->intent(202)?->isOpen() ? $this->intent(202) : null);
+
+        $this->pay($order);
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertSame('Active', $this->addonStatus(202));
+        self::assertNotNull($this->row($row->id)->usedAt);
+    }
+
+    public function testAnOpenCreateOfAnAddonWhoseOrderIsNoLongerPaidIsNotRunForItsFee(): void
+    {
+        $this->heldArchive();
+        $this->reorder();
+        $order = $this->invoice(202, 'Paid', '2026-11-06');
+        $row = $this->recovery()->raiseForAddon(202, self::ACTOR);
+        $this->pay($this->invoiceBillables());
+        // The create was opened while the order invoice was paid; the
+        // order's payment is then taken back before it runs.
+        (new IntentStore($this->db, fn (): \DateTimeImmutable => $this->now))->record(202, IntentStore::ON, IntentStore::REASON_RECOVERY);
+        $this->setInvoiceStatus($order, 'Unpaid');
+
+        $this->later('+5 minutes');
+        $this->cron();
+
+        self::assertSame('Pending', $this->addonStatus(202));
+        self::assertNull($this->row($row->id)->usedAt);
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
+    }
+
+    public function testALineOfAVoidFeeAskedAgainIsNotFollowedForTheNextFee(): void
+    {
+        $this->heldArchive();
+        $this->reorder();
+        $first = $this->recovery()->raiseForAddon(202, self::ACTOR);
+        $one = $this->invoiceBillables();
+        $this->setInvoiceStatus($one, 'Cancelled');
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertNotNull($this->row($first->id)->voidedAt);
+        $second = $this->recovery()->raiseForAddon(202, self::ACTOR);
+        // The cancelled invoice is set Unpaid again with the hook missed,
+        // and the second fee's item is deleted before WHMCS invoices it.
+        $this->setInvoiceStatus($one, 'Unpaid');
+        $this->db->table('tblbillableitems')->where('id', $second->billableId)->delete();
+
+        $this->later('+5 minutes');
+        $this->cron();
+
+        self::assertNotNull($this->row($second->id)->voidedAt, 'the second fee followed the first fee\'s line');
+        $this->pay($one);
+        self::assertNull($this->row($second->id)->paidAt);
+        self::assertNotNull($this->row($first->id)->paidAt);
+    }
+
+    public function testAPaidFeeThatResumedNothingIsListedDaily(): void
+    {
+        $this->heldArchive();
+        $this->reorder();
+        $row = $this->recovery()->raiseForAddon(202, self::ACTOR);
+        $invoice = $this->invoiceBillables();
+        // Plesk's administrator purges the archive, and Plesk cannot be
+        // read when the invoice is paid.
+        $this->fake->purgeArchive($this->held);
+        $this->fake->setUsageReadable(false);
+        $mails = count($this->mails());
+        $this->pay($invoice);
+        self::assertSame([], $this->mailsSince($mails));
+        $this->fake->setUsageReadable(true);
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertSame('Active', $this->addonStatus(202));
+        self::assertNull($this->row($row->id)->usedAt);
+
+        $this->later('+1 hour');
+        $this->dailyCron();
+
+        $listed = $this->db->table('mod_relical_differences')->where('kind', 'recovery-paid-unused')->whereNull('resolved_at')->get();
+        self::assertCount(1, $listed, 'a fee paid for nothing is not listed');
+        $difference = (array) $listed[0];
+        self::assertSame([6, 132000, 'ZAR', self::MAIN], [(int) $difference['group'], (int) $difference['amount_cents'], $difference['currency_code'], $difference['domain_guid']]);
+        $detail = (string) $difference['detail'];
+        self::assertStringContainsString('Recovery fee #' . $row->id . ' for example.test', $detail);
+        self::assertStringContainsString('add-on 202 is Active', $detail);
+        self::assertStringContainsString('no longer holds its archive ' . $this->held, $detail);
+    }
+
+    public function testAPaidFeeWaitingForTheClientsOrderIsNotListed(): void
+    {
+        $this->heldArchive();
+        $row = $this->recovery()->raiseForArchive($this->serverId, $this->held, self::CLIENT, self::ACTOR);
+        $this->pay($this->invoiceBillables());
+        self::assertNotNull($this->row($row->id)->paidAt);
+
+        $this->later('+1 hour');
+        $this->dailyCron();
+
+        self::assertSame(0, $this->db->table('mod_relical_differences')->where('kind', 'recovery-paid-unused')->count());
+    }
+
+    public function testAPaidFeeWhoseNamedAddonIsNoLongerPendingIsHandedOnlyToTheSameClient(): void
+    {
+        $this->heldArchive();
+        $this->reorder();
+        $row = $this->recovery()->raiseForAddon(202, self::ACTOR);
+        $invoice = $this->invoiceBillables();
+        // The order of add-on 202 is cancelled, and the domain moves in
+        // Plesk to client 302's subscription, whose add-on 210 chose it.
+        $this->setStatus(202, 'Cancelled');
+        $this->repo->saveBinding(($this->repo->binding(202) ?? self::fail('no binding of add-on 202'))->with(['state' => BindingRow::RELEASED]));
+        WhmcsTables::insert($this->db, 'tblclients', ['id' => 302, 'currency' => 1]);
+        $this->addon(210, ['userid' => 302, 'hostingid' => 102]);
+        $this->repo->saveBinding(new BindingRow(
+            210, 102, 302, $this->serverId, 17, 'example.test', 17, 'example.test', self::MAIN, null,
+            BindingRow::CHOSEN, 'client', '2026-11-06 17:00:00',
+        ));
+        $mails = count($this->mails());
+
+        $this->pay($invoice);
+
+        self::assertSame(202, $this->row($row->id)->pendingAddonId, 'the fee was handed to another client\'s add-on');
+        self::assertSame(['Recovery paid for example.test'], $this->mailsSince($mails));
+    }
+
+    public function testTheCronDoesNotJudgeAFeeOfAClientOutsideTheScope(): void
+    {
+        $this->heldArchive();
+        $this->reorder();
+        $row = $this->recovery()->raiseForAddon(202, self::ACTOR);
+        $invoice = $this->invoiceBillables();
+        $this->setInvoiceStatus($invoice, 'Paid');
+        $this->setting('scope_client_ids', '999');
+
+        $this->later('+5 minutes');
+        $this->cron();
+
+        self::assertNull($this->row($row->id)->paidAt);
+    }
+
+    public function testALineOfTheItemOnAnotherClientsInvoiceKeepsNoFeeAlive(): void
+    {
+        $this->heldArchive();
+        $this->reorder();
+        $row = $this->recovery()->raiseForAddon(202, self::ACTOR);
+        $own = $this->invoiceBillables();
+        WhmcsTables::insert($this->db, 'tblclients', ['id' => 302, 'currency' => 1]);
+        $day = $this->now->format('Y-m-d');
+        $other = WhmcsTables::insert($this->db, 'tblinvoices', [
+            'userid' => 302, 'date' => $day, 'duedate' => $day, 'datepaid' => '0000-00-00 00:00:00', 'status' => 'Unpaid',
+            'subtotal' => '1320.00', 'total' => '1320.00', 'paymentmethod' => 'banktransfer',
+        ]);
+        WhmcsTables::insert($this->db, 'tblinvoiceitems', [
+            'invoiceid' => $other, 'userid' => 302, 'type' => 'Item', 'relid' => (int) $row->billableId,
+            'description' => self::TEXT, 'amount' => '1320.00', 'taxed' => 0, 'duedate' => $day, 'paymentmethod' => 'banktransfer',
+        ]);
+        $this->setInvoiceStatus($own, 'Cancelled');
+
+        $this->later('+5 minutes');
+        $this->cron();
+
+        self::assertSame('its invoice #' . $own . ' was cancelled', $this->row($row->id)->voidReason);
+    }
+
+    /**
+     * Fee A raised for add-on 202, paid and used; 202 terminated and the
+     * archive held again; add-on 203 re-ordered and fee B raised for it.
+     *
+     * @return array{RecoveryRow, RecoveryRow}
+     */
+    private function secondHold(): array
+    {
+        $this->heldArchive();
+        $this->reorder();
+        $first = $this->recovery()->raiseForAddon(202, self::ACTOR);
+        $this->later('+10 minutes');
+        $this->pay($this->invoiceBillables());
+        $this->later('+5 minutes');
+        $this->cron();
+        self::assertSame('Active', $this->addonStatus(202));
+        self::assertNotNull($this->row($first->id)->usedAt);
+        self::assertSame('success', $this->call('TerminateAccount', 202));
+        $this->fake->coreRun('2026-11-06T17:00:00Z');
+        $this->later('+2 hours');
+        $this->reorder(203);
+        self::assertSame([$this->held], array_map(static fn ($h): string => $h->archiveId, $this->heldNow()));
+        $second = $this->recovery()->raiseForAddon(203, self::ACTOR);
+
+        return [$this->row($first->id), $second];
     }
 }

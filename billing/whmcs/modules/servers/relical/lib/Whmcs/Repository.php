@@ -313,4 +313,37 @@ interface Repository
      * $addonId null names none, so no add-on waits for it.
      */
     public function attachRecoveryAddon(int $recoveryId, ?int $from, ?int $addonId): bool;
+
+    /**
+     * Every recovery recorded as paid on the invoice, by id.
+     *
+     * @return list<RecoveryRow>
+     */
+    public function recoveriesForInvoice(int $invoiceId): array;
+
+    /**
+     * A payment reversed (its invoice Unpaid or refunded again): the
+     * recovery paid on the invoice is unpaid again, only while it is paid
+     * on that invoice and neither used nor credited. A void fee paid all
+     * the same is void again and lets go of the archive's key. Returns
+     * whether this call changed it.
+     */
+    public function unpayRecovery(int $recoveryId, int $invoiceId): bool;
+
+    /**
+     * A void recovery asked of the client again (its cancelled invoice set
+     * Unpaid): no longer void, holding the archive's key again, only while
+     * it is void, unpaid, unused and not credited; false when another
+     * recovery for the archive holds the key.
+     */
+    public function unvoidRecovery(int $recoveryId): bool;
+
+    /**
+     * Every void recovery that is not paid and was raised in WHMCS (its
+     * billable item recorded), by id: the fees a reopened invoice can ask
+     * of the client again.
+     *
+     * @return list<RecoveryRow>
+     */
+    public function voidBilledRecoveries(): array;
 }

@@ -21,6 +21,7 @@ use WHMCS\Module\Server\Relical\Billing\Day;
 use WHMCS\Module\Server\Relical\Billing\ItemTracker;
 use WHMCS\Module\Server\Relical\Billing\Money;
 use WHMCS\Module\Server\Relical\Billing\ReadingStore;
+use WHMCS\Module\Server\Relical\Billing\Recovery;
 use WHMCS\Module\Server\Relical\Billing\TermsRow;
 use WHMCS\Module\Server\Relical\Billing\TermsStore;
 use WHMCS\Module\Server\Relical\Binding\Binding;
@@ -290,14 +291,23 @@ final class Reconciler
     }
 
     /**
-     * Group 6: every recovery fee still asked of a client in scope (neither
-     * paid nor void) whose archive is past the purge date Plesk gave when
-     * it was raised, or that Plesk, read in this run, no longer holds: the
-     * client would pay for an archive that may be gone, so the
-     * administrator cancels the fee's line before it is paid.
+     * Group 6, the recovery fees of clients in scope:
+     * - one still asked (neither paid nor void) whose archive is past the
+     *   purge date Plesk gave when it was raised, or that Plesk, read in
+     *   this run, no longer holds: the client would pay for an archive that
+     *   may be gone, so the administrator cancels the fee's line before it
+     *   is paid;
+     * - one paid, neither used nor credited, whose named add-on is no
+     *   longer Pending (created without it, or ended) or whose archive
+     *   Plesk no longer holds: the client paid for nothing yet, so the
+     *   administrator credits it or has it used;
+     * - one void whose line an Unpaid invoice asks for again: the client
+     *   may pay it beside another fee of the archive.
      */
     private function recoveries(Settings $settings, \DateTimeImmutable $now): void
     {
+        $this->paidUnusedRecoveries($settings);
+        $this->voidRecoveriesAskedAgain($settings);
         foreach ($this->whmcs->unpaidRecoveries() as $recovery) {
             if (!$settings->inScope($recovery->clientId)) {
                 continue;
@@ -328,6 +338,75 @@ final class Reconciler
                     $recovery->billableId === null ? '' : ' (billable item #' . $recovery->billableId . ')',
                     $why
                 ),
+                null,
+                $recovery->domainGuid,
+                $recovery->amountCents,
+                $recovery->currencyCode,
+            ));
+        }
+    }
+
+    private function paidUnusedRecoveries(Settings $settings): void
+    {
+        foreach ($this->whmcs->paidUnusedRecoveries() as $recovery) {
+            if (!$settings->inScope($recovery->clientId)) {
+                continue;
+            }
+            $why = [];
+            if ($recovery->pendingAddonId !== null) {
+                $addon = $this->whmcs->addon($recovery->pendingAddonId);
+                if ($addon === null) {
+                    $why[] = sprintf('add-on %d no longer exists', $recovery->pendingAddonId);
+                } elseif ($addon->status !== 'Pending') {
+                    $why[] = sprintf('add-on %d is %s, no longer Pending', $addon->id, $addon->status);
+                }
+            }
+            if ($recovery->serverId !== null && ($usage = $this->usage[$recovery->serverId] ?? null) !== null) {
+                $held = false;
+                foreach ($usage->heldArchives as $archive) {
+                    $held = $held || $archive->archiveId === $recovery->archiveId;
+                }
+                if (!$held) {
+                    $why[] = sprintf('Plesk on server record #%d no longer holds its archive %s', $recovery->serverId, $recovery->archiveId);
+                }
+            }
+            if ($why === []) {
+                continue;
+            }
+            $this->add(new Difference(
+                Difference::GROUP_CLIENT_WRONGED,
+                Difference::KIND_RECOVERY_PAID_UNUSED,
+                sprintf(
+                    'Recovery fee #%d for %s was paid by client #%d%s and has resumed nothing: %s. Credit the client the fee and press "%s" on it under the Held archives tab, unless the archive can still be resumed with it',
+                    $recovery->id,
+                    $recovery->domainName,
+                    $recovery->clientId,
+                    $recovery->invoiceId === null ? '' : ' on invoice #' . $recovery->invoiceId,
+                    implode(', and ', $why),
+                    Recovery::CREDIT
+                ),
+                $recovery->pendingAddonId,
+                $recovery->domainGuid,
+                $recovery->amountCents,
+                $recovery->currencyCode,
+            ));
+        }
+    }
+
+    private function voidRecoveriesAskedAgain(Settings $settings): void
+    {
+        foreach ($this->whmcs->voidBilledRecoveries() as $recovery) {
+            if (!$settings->inScope($recovery->clientId)) {
+                continue;
+            }
+            $invoiceId = Recovery::askedOn($this->whmcs, $recovery);
+            if ($invoiceId === null) {
+                continue;
+            }
+            $this->add(new Difference(
+                Difference::GROUP_CLIENT_WRONGED,
+                Difference::KIND_RECOVERY_ASKED_TWICE,
+                Recovery::askedTwice($this->whmcs, $recovery, $invoiceId),
                 null,
                 $recovery->domainGuid,
                 $recovery->amountCents,

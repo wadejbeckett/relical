@@ -23,6 +23,7 @@ use WHMCS\Module\Server\Relical\Whmcs\CapsuleRepository;
 use WHMCS\Module\Server\Relical\Whmcs\DateFormat;
 use WHMCS\Module\Server\Relical\Whmcs\InvoiceApi;
 use WHMCS\Module\Server\Relical\Whmcs\InvoiceItemRow;
+use WHMCS\Module\Server\Relical\Whmcs\InvoiceRow;
 use WHMCS\Module\Server\Relical\Whmcs\RecoveryRow;
 use WHMCS\Module\Server\Relical\Whmcs\Repository;
 
@@ -45,27 +46,40 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   and only one recovery per archive is open at a time (a unique key):
  *   it is refused while another is open (raised and not paid, or paid,
  *   even after it was void, and neither used nor credited), for an
- *   archive past its purge date, for one of two archives Plesk holds for
- *   the domain, without a fee set in the client's currency, for a client
- *   outside the scope guard, and while billing is paused. A Pending
- *   add-on of the client that holds the domain's GUID is named on it.
+ *   archive past its purge date, while Plesk holds more than one archive
+ *   for the domain's GUID (one fee could open none of them), without a
+ *   fee set in the client's currency, for a client outside the scope
+ *   guard, and while billing is paused. A Pending add-on of the client
+ *   that holds the domain's GUID, and whose order invoice is paid, is
+ *   named on it.
  * - Paid: InvoicePaid on an invoice carrying the billable item's line
  *   (type Item, relid the billable item), not cancelled and of at least
  *   the fee, marks it paid, once; a line paid for less is mailed and pays
  *   nothing. The cron finds a paid line the hook missed. A Pending add-on
  *   named on it, or one of the client that holds the GUID by then, is
- *   created by the converger, whose create resumes the archive and marks
- *   the recovery used (HeldGuard); otherwise the administrator is mailed
+ *   created by the converger once its own order invoice is paid too (a
+ *   fee paid before that is mailed), whose create resumes the archive and
+ *   marks the recovery used (HeldGuard); otherwise the administrator is mailed
  *   to have the client order the add-on again or to restore the mail in
  *   Plesk. A fee paid while another of the same hold is paid (used or not)
  *   is mailed to the administrator to credit, and opens nothing; so is a
  *   fee paid after Plesk let go of the archive. A credited fee (marked so
  *   on the administrator page) opens no guard and stops no other fee.
+ * - Reversed: a payment taken back (its invoice Unpaid, refunded or
+ *   deleted again, on InvoiceUnpaid, InvoiceRefunded or in the cron) makes
+ *   a fee not yet used unpaid again, and the guard counts a fee only while
+ *   its invoice is Paid; a fee already used is mailed with its amount.
  * - Void: a recovery WHMCS will never ask the client to pay (its billable
  *   item was never raised, was set not to be invoiced before it was, or
- *   went only on cancelled invoices) stops no other being raised. One
- *   whose billable item is gone and of which no line is found is void
- *   only when no line with its text is on the client's invoices.
+ *   went only on cancelled or refunded invoices) stops no other being
+ *   raised. One whose billable item is gone and of which no line is found
+ *   is void unless a line with its text, which carries no other fee's
+ *   item, is on no invoice another fee was paid on and is dated no earlier
+ *   than the fee, is on the client's invoices. A cancelled invoice set
+ *   Unpaid again asks for its void fee again: the fee holds the archive's
+ *   key again, or, while another fee holds it, the administrator is mailed
+ *   at once and the daily reconciliation lists it (group 6), as does a
+ *   paid fee that resumed nothing.
  *
  * The client is never mailed by the module (WHMCS sends its own invoice);
  * nothing here deletes or purges an archive, a billable item or an
@@ -77,6 +91,9 @@ final class Recovery
     public const RESOLVE_AFTER_MINUTES = 30;
 
     private const DONT_INVOICE = 0;
+
+    /** Invoice statuses that no longer ask the client to pay. */
+    private const NOT_ASKED = ['Cancelled', 'Refunded'];
 
     private const FORMAT = 'Y-m-d H:i:s';
 
@@ -144,8 +161,9 @@ final class Recovery
     public function raiseForArchive(int $serverId, string $archiveId, int $clientId, string $actor): RecoveryRow
     {
         $settings = $this->allowed($clientId);
+        $usage = $this->usage($serverId, $settings);
         $archive = null;
-        foreach ($this->usage($serverId, $settings)->heldArchives as $held) {
+        foreach ($usage->heldArchives as $held) {
             if ($held->archiveId === $archiveId) {
                 $archive = $held;
                 break;
@@ -158,9 +176,12 @@ final class Recovery
                 $archiveId
             ));
         }
+        self::onlyHold($usage->heldForGuid($archive->lastDomain->guid), $archive->lastDomain->name);
         $this->keptFor($archive, $clientId, null);
+        $waiting = $this->waitingAddon($clientId, $archive->lastDomain->guid);
+        $named = $waiting !== null && self::orderSettled($this->whmcs, $waiting->id) ? $waiting->id : null;
 
-        return $this->raise($archive, $serverId, $clientId, $this->waitingAddon($clientId, $archive->lastDomain->guid), $actor);
+        return $this->raise($archive, $serverId, $clientId, $named, $actor);
     }
 
     /**
@@ -194,14 +215,7 @@ final class Recovery
                 $binding->domainName
             ));
         }
-        if (count($held) > 1) {
-            throw new RecoveryRefusedException(sprintf(
-                'Plesk holds %d archives of %s (%s): raise the fee of the one to resume on the Held archives tab. Nothing was raised.',
-                count($held),
-                $binding->domainName,
-                implode(', ', array_map(static fn (HeldArchive $h): string => $h->archiveId, $held))
-            ));
-        }
+        self::onlyHold($held, $binding->domainName);
 
         $this->keptFor($held[0], $addon->clientId, $addonId);
 
@@ -239,6 +253,28 @@ final class Recovery
             $clientId,
             $archive->lastDomain->name,
             $whose === [] ? '' : ': its archive was kept for ' . implode(' and ', $whose)
+        ));
+    }
+
+    /**
+     * Refuses while Plesk holds more than one archive for the domain's
+     * GUID: the held-archive guard opens only when every archive held for
+     * the GUID has a paid fee, so one fee would resume nothing and a second
+     * would bill the domain twice.
+     *
+     * @param list<HeldArchive> $held
+     * @throws RecoveryRefusedException
+     */
+    private static function onlyHold(array $held, string $domain): void
+    {
+        if (count($held) < 2) {
+            return;
+        }
+        throw new RecoveryRefusedException(sprintf(
+            'Plesk holds %d archives of %s (%s), and a recovery fee resumes the domain only while Plesk holds one: have Plesk keep only the archive to resume (restore or purge the others in Relical for Plesk), then raise the fee. Nothing was raised.',
+            count($held),
+            $domain,
+            implode(', ', array_map(static fn (HeldArchive $h): string => $h->archiveId, $held))
         ));
     }
 
@@ -375,6 +411,21 @@ final class Recovery
     public function settleOpen(): void
     {
         $settings = Settings::load($this->whmcs);
+        foreach ($this->whmcs->paidUnusedRecoveries() as $recovery) {
+            // A payment taken back while the hooks missed it: the fee is
+            // unpaid again, and judged below with the others.
+            if ($recovery->invoiceId === null || !$settings->inScope($recovery->clientId)) {
+                continue;
+            }
+            try {
+                $invoice = $this->whmcs->invoice($recovery->invoiceId);
+                if ($invoice === null || $invoice->status !== 'Paid') {
+                    $this->unpay($recovery, $recovery->invoiceId, $invoice === null ? 'deleted' : $invoice->status);
+                }
+            } catch (\Throwable $e) {
+                $this->log(sprintf('recovery fee #%d for %s could not be checked: %s', $recovery->id, $recovery->domainName, $e->getMessage()));
+            }
+        }
         foreach ($this->whmcs->unpaidRecoveries() as $recovery) {
             if (!$settings->inScope($recovery->clientId)) {
                 continue;
@@ -385,6 +436,175 @@ final class Recovery
                 $this->log(sprintf('recovery fee #%d for %s could not be checked: %s', $recovery->id, $recovery->domainName, $e->getMessage()));
             }
         }
+    }
+
+    /**
+     * InvoiceUnpaid: a payment taken back (a bounced or deleted payment) and
+     * a cancelled invoice set Unpaid again, for an invoice of a client in
+     * scope. A fee paid on it and not yet used is unpaid again, so it opens
+     * nothing until it is paid again; one already used is mailed with its
+     * amount, as the archive was resumed on a reversed payment. A void fee
+     * whose line it carries is asked of the client again: it holds the
+     * archive's key again, or, when another fee of the archive holds it,
+     * the administrator is mailed at once, as the client is asked twice.
+     */
+    public function onInvoiceUnpaid(int $invoiceId): void
+    {
+        $invoice = $this->reversedInvoice($invoiceId);
+        if ($invoice === null) {
+            return;
+        }
+        $this->reversed($invoice);
+        $this->askedAgain($invoice);
+    }
+
+    /** InvoiceRefunded: a fee paid on the invoice is no longer paid once the invoice is no longer Paid, as on InvoiceUnpaid. */
+    public function onInvoiceRefunded(int $invoiceId): void
+    {
+        $invoice = $this->reversedInvoice($invoiceId);
+        if ($invoice !== null) {
+            $this->reversed($invoice);
+        }
+    }
+
+    /** The invoice, when it is of a client in scope and no longer Paid (a refund of part of it leaves it Paid). */
+    private function reversedInvoice(int $invoiceId): ?InvoiceRow
+    {
+        $invoice = $this->whmcs->invoice($invoiceId);
+        if ($invoice === null || $invoice->status === 'Paid' || !Settings::load($this->whmcs)->inScope($invoice->clientId)) {
+            return null;
+        }
+
+        return $invoice;
+    }
+
+    private function reversed(InvoiceRow $invoice): void
+    {
+        foreach ($this->whmcs->recoveriesForInvoice($invoice->id) as $recovery) {
+            if ($recovery->paidAt === null || $recovery->creditedAt !== null) {
+                continue;
+            }
+            if ($recovery->usedAt === null) {
+                $this->unpay($recovery, $invoice->id, $invoice->status);
+                continue;
+            }
+            $this->log(sprintf('recovery fee #%d for %s was used to resume archive %s, and its invoice #%d is now %s', $recovery->id, $recovery->domainName, $recovery->archiveId, $invoice->id, $invoice->status));
+            $this->mail->send(
+                sprintf('Recovery fee payment reversed for %s', $recovery->domainName),
+                sprintf(
+                    "Recovery fee #%d for %s, %s, was paid on invoice #%d, and %s used it on %s to resume archive %s in Plesk. Invoice #%d is now %s: the archive was resumed on a payment that was taken back. Collect the fee of %s on invoice #%d again from client #%d.",
+                    $recovery->id,
+                    $recovery->domainName,
+                    AdminText::money($recovery->amountCents, $recovery->currencyCode),
+                    $invoice->id,
+                    $recovery->pendingAddonId === null ? 'an add-on' : 'add-on ' . $recovery->pendingAddonId,
+                    $recovery->usedAt,
+                    $recovery->archiveId,
+                    $invoice->id,
+                    $invoice->status,
+                    AdminText::money($recovery->amountCents, $recovery->currencyCode),
+                    $invoice->id,
+                    $recovery->clientId
+                )
+            );
+        }
+    }
+
+    private function unpay(RecoveryRow $recovery, int $invoiceId, string $status): void
+    {
+        if ($this->whmcs->unpayRecovery($recovery->id, $invoiceId)) {
+            $this->log(sprintf('recovery fee #%d for %s is no longer paid: its invoice #%d is %s, so it opens nothing until it is paid again', $recovery->id, $recovery->domainName, $invoiceId, $status));
+        }
+    }
+
+    /** The void fees whose line the invoice set Unpaid again asks of the client. */
+    private function askedAgain(InvoiceRow $invoice): void
+    {
+        foreach ($this->whmcs->invoiceItems($invoice->id) as $line) {
+            if ($line->type !== 'Item' || $line->relId < 1 || $line->cancelled) {
+                continue;
+            }
+            $recovery = $this->whmcs->recoveryForBillable($line->relId);
+            if ($recovery === null || $recovery->voidedAt === null || $recovery->paidAt !== null || $recovery->usedAt !== null
+                || $recovery->creditedAt !== null || $line->clientId !== $recovery->clientId) {
+                continue;
+            }
+            if ($this->whmcs->unvoidRecovery($recovery->id)) {
+                $this->log(sprintf('recovery fee #%d for %s is asked again on invoice #%d, set Unpaid: it is no longer void', $recovery->id, $recovery->domainName, $invoice->id));
+                continue;
+            }
+            $this->mail->send(
+                sprintf('Recovery fee asked twice for %s', $recovery->domainName),
+                self::askedTwice($this->whmcs, $recovery, $invoice->id) . '.'
+            );
+        }
+    }
+
+    /**
+     * The administrator's sentence for a void fee whose line invoice
+     * $invoiceId asks of the client again while another fee of the archive
+     * is open or paid (Reconcile\Reconciler lists it too, in group 6).
+     */
+    public static function askedTwice(Repository $whmcs, RecoveryRow $void, int $invoiceId): string
+    {
+        $others = [];
+        foreach ($whmcs->recoveriesForArchive($void->archiveId) as $other) {
+            if ($other->id === $void->id || !$other->blocks()) {
+                continue;
+            }
+            $on = $other->paidAt !== null ? $other->invoiceId : self::askedOn($whmcs, $other);
+            $others[] = sprintf(
+                'recovery fee #%d is %s',
+                $other->id,
+                ($other->paidAt !== null ? 'paid' : 'asked') . ($on === null ? '' : ' on invoice #' . $on)
+            );
+        }
+
+        return sprintf(
+            'Recovery fee #%d for %s (%s) was void, but invoice #%d asks client #%d for it again%s: cancel the line of one fee before the client pays it twice',
+            $void->id,
+            $void->domainName,
+            AdminText::money($void->amountCents, $void->currencyCode),
+            $invoiceId,
+            $void->clientId,
+            $others === [] ? '' : ' while ' . implode(' and ', $others) . ' for the same archive'
+        );
+    }
+
+    /** The invoice that asks the client for the fee now: a line of its billable item, not cancelled, on an Unpaid invoice of its client. */
+    public static function askedOn(Repository $whmcs, RecoveryRow $recovery): ?int
+    {
+        if ($recovery->billableId === null) {
+            return null;
+        }
+        $lines = array_values(array_filter(
+            $whmcs->billableInvoiceItems($recovery->billableId),
+            static fn (InvoiceItemRow $l): bool => !$l->cancelled && $l->clientId === $recovery->clientId
+        ));
+        $invoices = $whmcs->invoices(array_values(array_unique(array_map(static fn (InvoiceItemRow $l): int => $l->invoiceId, $lines))));
+        foreach ($lines as $line) {
+            if (($invoices[$line->invoiceId] ?? null)?->status === 'Unpaid') {
+                return $line->invoiceId;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether the add-on's order is paid, so a recovery may create it: the
+     * invoice of its first line is Paid, or it has no invoice line (added
+     * by the administrator without one). An add-on whose order invoice is
+     * unpaid waits for it, as WHMCS's own create would.
+     */
+    public static function orderSettled(Repository $whmcs, int $addonId): bool
+    {
+        $items = $whmcs->addonInvoiceItems($addonId);
+        if ($items === []) {
+            return true;
+        }
+
+        return $whmcs->invoice($items[0]->invoiceId)?->status === 'Paid';
     }
 
     /**
@@ -456,13 +676,23 @@ final class Recovery
 
         $named = $recovery->pendingAddonId === null ? null : $this->whmcs->addon($recovery->pendingAddonId);
         if ($named !== null && $named->status === 'Pending') {
+            if (!self::orderSettled($this->whmcs, $named->id)) {
+                $this->orderUnpaid($recovery, $named, $invoiceId);
+
+                return;
+            }
             $this->log(sprintf('add-on %d waits for recovery fee #%d: the cron creates it and resumes the archive of %s', $named->id, $recovery->id, $recovery->domainName));
 
             return;
         }
         $waiting = $this->waitingAddon($recovery->clientId, $recovery->domainGuid);
-        if ($waiting !== null && $this->whmcs->attachRecoveryAddon($recovery->id, $recovery->pendingAddonId, $waiting)) {
-            $this->log(sprintf('add-on %d waits for recovery fee #%d: the cron creates it and resumes the archive of %s', $waiting, $recovery->id, $recovery->domainName));
+        if ($waiting !== null && !self::orderSettled($this->whmcs, $waiting->id)) {
+            $this->orderUnpaid($recovery, $waiting, $invoiceId);
+
+            return;
+        }
+        if ($waiting !== null && $this->whmcs->attachRecoveryAddon($recovery->id, $recovery->pendingAddonId, $waiting->id)) {
+            $this->log(sprintf('add-on %d waits for recovery fee #%d: the cron creates it and resumes the archive of %s', $waiting->id, $recovery->id, $recovery->domainName));
 
             return;
         }
@@ -477,6 +707,32 @@ final class Recovery
                 $invoiceId,
                 $recovery->clientId,
                 $recovery->archiveId
+            )
+        );
+    }
+
+    /**
+     * A fee paid while the add-on it would open waits for its own order
+     * invoice: nothing is created until that invoice is paid (the
+     * converger then creates it and the create uses the fee), and the
+     * administrator is told.
+     */
+    private function orderUnpaid(RecoveryRow $recovery, AddonRow $addon, int $invoiceId): void
+    {
+        $order = $this->whmcs->addonInvoiceItems($addon->id)[0]->invoiceId ?? 0;
+        $this->log(sprintf('add-on %d waits for its order invoice #%d before recovery fee #%d resumes the archive of %s', $addon->id, $order, $recovery->id, $recovery->domainName));
+        $this->mail->send(
+            sprintf('Recovery paid for %s, its add-on waits for its order invoice', $recovery->domainName),
+            sprintf(
+                "Recovery fee #%d for %s, %s, was paid on invoice #%d by client #%d. Add-on %d would resume archive %s with it, but its order invoice #%d is not paid: the add-on is created, and the archive resumed, only once that invoice is paid. If the client does not pay it, cancel the add-on; the fee then waits for the client's next order of the add-on.",
+                $recovery->id,
+                $recovery->domainName,
+                AdminText::money($recovery->amountCents, $recovery->currencyCode),
+                $invoiceId,
+                $recovery->clientId,
+                $addon->id,
+                $recovery->archiveId,
+                $order
             )
         );
     }
@@ -507,15 +763,16 @@ final class Recovery
             $recovery = $this->whmcs->recovery($recovery->id) ?? $recovery;
         }
         $billableId = (int) $recovery->billableId;
-        $lines = $this->whmcs->billableInvoiceItems($billableId);
+        // Only the lines of the fee's own client ask for it.
+        $lines = array_values(array_filter(
+            $this->whmcs->billableInvoiceItems($billableId),
+            static fn (InvoiceItemRow $l): bool => $l->clientId === $recovery->clientId
+        ));
         $invoices = $this->whmcs->invoices(array_values(array_unique(array_map(static fn (InvoiceItemRow $l): int => $l->invoiceId, $lines))));
         $live = [];
         foreach ($lines as $line) {
-            if ($line->clientId !== $recovery->clientId) {
-                continue;
-            }
             $invoice = $invoices[$line->invoiceId] ?? null;
-            if ($invoice === null || $line->cancelled || $invoice->status === 'Cancelled') {
+            if ($invoice === null || $line->cancelled || in_array($invoice->status, self::NOT_ASKED, true)) {
                 continue;
             }
             if ($invoice->status === 'Paid' && self::pays($recovery, $line)) {
@@ -539,8 +796,9 @@ final class Recovery
         }
         if ($lines !== []) {
             $last = $lines[count($lines) - 1];
+            $status = ($invoices[$last->invoiceId] ?? null)?->status;
             $this->void($recovery, sprintf(
-                ($invoices[$last->invoiceId] ?? null)?->status === 'Cancelled' || !$last->cancelled ? 'its invoice #%d was cancelled' : 'its line on invoice #%d was cancelled',
+                $status === 'Refunded' ? 'its invoice #%d was refunded' : ($status === 'Cancelled' || !$last->cancelled ? 'its invoice #%d was cancelled' : 'its line on invoice #%d was cancelled'),
                 $last->invoiceId
             ), $at);
         } elseif ($billable !== null && $billable->invoiceCount === 0) {
@@ -548,10 +806,12 @@ final class Recovery
         } else {
             // Deleted, or counted as invoiced, with no line of it found by
             // its id: a line with its text that is still asked for (or
-            // paid) is followed; without one it is void.
+            // paid), and that can be this fee's, is followed; without one
+            // it is void.
             foreach ($this->whmcs->clientItemsByDescription($recovery->clientId, $this->text->recovery($recovery->domainName)) as $line) {
                 $invoice = $this->whmcs->invoice($line->invoiceId);
-                if ($invoice === null || $line->cancelled || $invoice->status === 'Cancelled' || $line->amountCents !== $recovery->amountCents) {
+                if ($invoice === null || $line->cancelled || in_array($invoice->status, self::NOT_ASKED, true) || $line->amountCents !== $recovery->amountCents
+                    || !$this->mayBeLineOf($recovery, $line, $invoice)) {
                     continue;
                 }
                 if ($invoice->status === 'Paid') {
@@ -566,6 +826,33 @@ final class Recovery
         }
 
         return $this->whmcs->recovery($recovery->id) ?? $recovery;
+    }
+
+    /**
+     * Whether a line found only by its text and amount can be the fee's
+     * own: it carries no other recovery's billable item, it is on no
+     * invoice another recovery was paid on, and its invoice is dated no
+     * earlier than the day the fee was raised. A line of an earlier fee of
+     * the same domain (used in an earlier hold, say) never pays this one.
+     */
+    private function mayBeLineOf(RecoveryRow $recovery, InvoiceItemRow $line, InvoiceRow $invoice): bool
+    {
+        if ($line->type === 'Item' && $line->relId > 0) {
+            $holder = $this->whmcs->recoveryForBillable($line->relId);
+            if ($holder !== null && $holder->id !== $recovery->id) {
+                return false;
+            }
+        }
+        foreach ($this->whmcs->recoveriesForInvoice($invoice->id) as $other) {
+            if ($other->id !== $recovery->id) {
+                return false;
+            }
+        }
+        if ($invoice->date === null) {
+            return false;
+        }
+
+        return substr($invoice->date, 0, 10) >= substr($recovery->raisedAt, 0, 10);
     }
 
     private function void(RecoveryRow $recovery, string $reason, string $at): void
@@ -721,18 +1008,19 @@ final class Recovery
     }
 
     /**
-     * The Pending add-on of the client whose live binding holds the GUID
-     * (the GUID lock allows one): the add-on the held-archive guard stopped.
+     * The Pending add-on of the client (WHMCS's own owner of the add-on)
+     * whose live binding holds the GUID (the GUID lock allows one): the
+     * add-on the held-archive guard stopped.
      */
-    private function waitingAddon(int $clientId, string $guid): ?int
+    private function waitingAddon(int $clientId, string $guid): ?AddonRow
     {
         foreach ($this->whmcs->bindingsForGuid($guid) as $binding) {
-            if (!$binding->live() || $binding->clientId !== $clientId) {
+            if (!$binding->live()) {
                 continue;
             }
             $addon = $this->whmcs->addon($binding->addonId);
             if ($addon instanceof AddonRow && $addon->status === 'Pending' && $addon->clientId === $clientId) {
-                return $addon->id;
+                return $addon;
             }
         }
 
