@@ -235,7 +235,7 @@ func TestArchiveReportWarnings(t *testing.T) {
 	}
 	w := newWatch()
 	w.BehindSince = stamp(sampleNow.Add(-73 * time.Hour))
-	w.RemovalSkippedSince, w.RemovalSkippedReason = stamp(sampleNow.Add(-80*time.Hour)), RemovalNotBuilt
+	w.RemovalSkippedSince, w.RemovalSkippedReason = stamp(sampleNow.Add(-80*time.Hour)), removalReasonAlarm
 	w.MailboxProblems = map[string]int{"alice@example.test": 3, "bob@example.test": 2}
 	w.Removals = []watchRemoval{{At: stamp(sampleNow.Add(-25 * time.Hour)), Removed: 7}, {At: stamp(sampleNow.Add(-2 * time.Hour)), Removed: 412}}
 	l, err := LockRun(p, aidExample, 0)
@@ -256,7 +256,7 @@ func TestArchiveReportWarnings(t *testing.T) {
 	if e.OK || e.Error != "destination unreachable" || e.Removed24h != 412 || e.BehindBytes != 5<<30 {
 		t.Errorf("%+v", e)
 	}
-	wantWarning := "behind since 2026-11-03T05:00:00Z (5.0 GiB left); removal skipped since 2026-11-02T22:00:00Z: " + RemovalNotBuilt +
+	wantWarning := "behind since 2026-11-03T05:00:00Z (5.0 GiB left); removal skipped since 2026-11-02T22:00:00Z: " + removalReasonAlarm +
 		"; mailbox alice@example.test had a problem on 3 runs in a row"
 	if e.Warning != wantWarning {
 		t.Errorf("warning %q\nwant %q", e.Warning, wantWarning)

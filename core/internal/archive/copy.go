@@ -30,6 +30,7 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/dovecot"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
+	"github.com/wadejbeckett/relical/core/internal/job"
 	"github.com/wadejbeckett/relical/core/internal/keys"
 	"github.com/wadejbeckett/relical/core/internal/locator"
 	"github.com/wadejbeckett/relical/core/internal/restic"
@@ -173,8 +174,13 @@ type CopyEnv struct {
 	LockWait time.Duration
 	// After, when set, runs at the end of the archive's run while Copy
 	// still holds its run.lock (the weekly check, the run's watch file;
-	// removal from task C19), with the run's result to add to.
+	// removal's decision in the result), with the run's result to add
+	// to.
 	After func(ctx context.Context, lock *RunLock, res *CopyResult)
+	// Remove, when set, is removal (plan 5.3): Copy calls it at the end of
+	// a run that copied without a failure, before the run's end is
+	// recorded, and keeps what it returns in CopyResult.Removal.
+	Remove func(ctx context.Context, x *Removing) job.Removal
 
 	hooks *copyHooks
 }
@@ -245,6 +251,10 @@ type CopyResult struct {
 	// Behind is set when the budget, the time limit or a full mail file
 	// system left listed mail for the next run.
 	Behind string
+	// Removal is what removal did, when Copy ran it (CopyEnv.Remove);
+	// ClockSkewSeconds is the skew its clock check measured.
+	Removal          *job.Removal
+	ClockSkewSeconds *int64
 }
 
 // OK reports whether the run did what it set out to.
@@ -371,7 +381,7 @@ func Copy(ctx context.Context, env CopyEnv, d CopyDomain) CopyResult {
 	defer lock.Release()
 	res.AID = owner.AID
 	c := &copier{env: &env, d: d, res: &res, aid: owner.AID, owner: owner, lock: lock, createdID: createdID,
-		w: index.NewWriter(env.Paths.Index(owner.AID)), buf: make([]byte, 1<<20)}
+		w: index.NewWriter(env.Paths.Index(owner.AID)), buf: make([]byte, 1<<20), listedMbx: map[uint32]locator.Mailbox{}}
 	c.run(ctx)
 	if env.After != nil {
 		env.After(ctx, lock, &res)
@@ -424,6 +434,15 @@ type copier struct {
 	// run, so that a folder copied into another mailbox with Dovecot's
 	// files is never declared twice.
 	runFolders map[index.GUID]uint32
+	// listedMbx are the mailboxes this run listed whole (every folder
+	// fetched or validly skipped), by archive mailbox number, with the
+	// login and Maildir the listing checked; curMbx is the mailbox being
+	// listed. Removal acts on these only (plan 5.3 R0.5).
+	listedMbx map[uint32]locator.Mailbox
+	curMbx    uint32
+	// removed counts the instances removal recorded gone this run, which
+	// the run's gone count leaves out.
+	removed int
 }
 
 // batch is the open batch: its manifest is spooled beside the stage, its
@@ -440,6 +459,9 @@ type batch struct {
 	// clearJournal is the job of the removal journal this batch's lines
 	// resolve.
 	clearJournal string
+	// dropSpool is set when the batch carries the spooled removal lines:
+	// the spool is removed once the batch is recorded.
+	dropSpool bool
 }
 
 func (c *copier) failed() bool { return len(c.res.Failures) > 0 }
@@ -578,6 +600,11 @@ func (c *copier) run(ctx context.Context) {
 		err = c.staleJournal()
 	}
 	if err == nil {
+		// Removal lines a stopped removal left in its spool go into this
+		// run's first batch.
+		err = c.carrySpool()
+	}
+	if err == nil {
 		c.exempt = c.readExempt()
 		err = c.mailboxes(ctx)
 	}
@@ -586,6 +613,10 @@ func (c *copier) run(ctx context.Context) {
 	}
 	if err == nil {
 		err = c.checkpoint(ctx)
+	}
+	if err == nil && c.env.Remove != nil && ctx.Err() == nil && !c.failed() {
+		removal := c.env.Remove(ctx, &Removing{c: c})
+		c.res.Removal = &removal
 	}
 	if err != nil {
 		c.complete = false
@@ -761,14 +792,21 @@ func (s *spoolDir) close() {
 // readExempt reads the exempt files of the domain: the restore folders
 // that removal never empties, which this run applies to the index.
 func (c *copier) readExempt() map[string]string {
+	return readExemptDir(c.env.Paths, c.d.Domain.GUID, c.d.Domain.Name, c.res.warn)
+}
+
+// readExemptDir reads the exempt files under the domain GUID (plan 5.5
+// step 9): folder GUID -> restore id. A file that cannot be read or is
+// not valid is named in a warning and left out.
+func readExemptDir(p Paths, domainGUID, domain string, warn func(string, ...any)) map[string]string {
 	out := map[string]string{}
-	dir := c.env.Paths.ExemptDir(c.d.Domain.GUID)
+	dir := p.ExemptDir(domainGUID)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return out
 	}
 	if err != nil {
-		c.res.warn("the restore folders of %s could not be read: %v", c.d.Domain.Name, err)
+		warn("the restore folders of %s could not be read: %v", domain, err)
 		return out
 	}
 	for _, e := range entries {
@@ -779,7 +817,7 @@ func (c *copier) readExempt() map[string]string {
 		}
 		f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|unix.O_NOFOLLOW, 0)
 		if err != nil {
-			c.res.warn("restore folder file %s: %v", name, err)
+			warn("restore folder file %s: %v", name, err)
 			continue
 		}
 		var x exemptFile
@@ -794,7 +832,7 @@ func (c *copier) readExempt() map[string]string {
 			err = manifest.Validate(&manifest.Exempt{FGUID: x.FGUID, Restore: x.Restore})
 		}
 		if err != nil {
-			c.res.warn("restore folder file %s is not valid: %v", name, err)
+			warn("restore folder file %s is not valid: %v", name, err)
 			continue
 		}
 		out[fguid] = x.Restore
@@ -883,7 +921,15 @@ func (c *copier) closeBatch(ctx context.Context) error {
 			return err
 		}
 	}
-	return c.write(ctx, b.n, kind, sum, nil, b.states, b.clearJournal, b.contents, b.bytes)
+	if err := c.write(ctx, b.n, kind, sum, nil, b.states, b.clearJournal, b.contents, b.bytes); err != nil {
+		return err
+	}
+	if b.dropSpool {
+		if err := removeInState(c.env.Paths, c.aid, removalSpoolPath(c.env.Paths, c.aid)); err != nil {
+			c.res.warn("the spool of removal lines could not be removed: %v", err)
+		}
+	}
+	return nil
 }
 
 // rewriteAs writes the spooled manifest into the stage with another kind
@@ -1091,7 +1137,8 @@ func (c *copier) end(rseq uint32) {
 		if err != nil || !ok {
 			return err
 		}
-		c.res.Added, c.res.Gone = int(run.Adds), int(run.Gones)
+		// What removal took is its own count, not the listing's.
+		c.res.Added, c.res.Gone = int(run.Adds), max(int(run.Gones)-c.removed, 0)
 		return nil
 	}); err != nil {
 		c.res.fail(err)

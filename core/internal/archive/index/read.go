@@ -179,6 +179,12 @@ func (r *ReadTx) Instance(g GUID, uid uint32) (Instance, bool, error) {
 	return r.instance(g, f.UIDValidity, uid)
 }
 
+// InstanceAt returns the instance with the given UID under the
+// UIDVALIDITY uidv, current or not.
+func (r *ReadTx) InstanceAt(g GUID, uidv, uid uint32) (Instance, bool, error) {
+	return r.instance(g, uidv, uid)
+}
+
 func (r *ReadTx) instance(g GUID, uidv, uid uint32) (Instance, bool, error) {
 	k := instKey(g, uidv, uid)
 	v := r.b(bInst).Get(k)

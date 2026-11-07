@@ -411,9 +411,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 			return usageError(stderr, msg)
 		}
 	}
-	// The removal dry run is removal's (task C19), which this build does
-	// not have yet.
-	if notImplemented[cmd] || (cmd == "archive" && *o.dryRun) {
+	if notImplemented[cmd] {
 		return emit(stdout, nil, errors.New(errNotImplemented))
 	}
 	if noConfig[cmd] {
@@ -474,7 +472,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		}
 		defer due.Release()
 	}
+	var invAt time.Time
 	if !noInventory[cmd] {
+		// Its age counts from when it was asked for.
+		invAt = env.Now()
 		if env.Inv, err = inventory.Load(ctx, cfg); err != nil {
 			return emit(stdout, nil, err)
 		}
@@ -491,7 +492,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 
 	switch cmd {
 	case "archive":
-		return runArchive(ctx, env, o, due, lg, emit, stdout, stderr)
+		return runArchive(ctx, env, invAt, o, due, lg, emit, stdout, stderr)
 	case "usage":
 		return runUsage(env, *o.write, emit, stdout)
 	case "archive-status", "archive-list", "archive-points":

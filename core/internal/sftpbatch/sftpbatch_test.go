@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/destination"
@@ -412,5 +413,59 @@ func TestLongListingFails(t *testing.T) {
 	r.MaxOutput = 0
 	if got, err := r.Lists(context.Background(), b); err != nil || len(got[tr.Dir]) != 20 {
 		t.Errorf("%d names %v", len(got[tr.Dir]), err)
+	}
+}
+
+// GetTimes downloads a file with its modification time (sftp's get -p),
+// which the clock check of removal reads (plan 5.3 R0.4): over sftp and
+// on a local transport alike.
+func TestGetTimesKeepsTheModificationTime(t *testing.T) {
+	when := time.Date(2026, 11, 6, 3, 41, 12, 0, time.UTC)
+
+	fake := testutil.NewFakeSftp(t)
+	tr := escrowTransport(t)
+	remote := filepath.Join(fake.Root, tr.Dir)
+	if err := os.MkdirAll(remote, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(remote, "snap"), []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(remote, "snap"), when, when); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(testutil.PlainTempDir(t), "snap")
+	b := New(tr)
+	b.GetTimes(tr.Dir+"/snap", local)
+	if _, err := (Runner{Bin: fake.Bin, Env: fake.Env}).Run(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.Batches(); len(got) != 1 || got[0] != "get -p "+tr.Dir+"/snap "+local+"\n" {
+		t.Errorf("batch %q", got)
+	}
+	if fi, err := os.Stat(local); err != nil || !fi.ModTime().Equal(when) {
+		t.Errorf("sftp: local copy %v %v, want the time %s", fi, err, when)
+	}
+
+	root := testutil.PlainTempDir(t)
+	base := filepath.Join(root, "relical")
+	tg, err := destination.Build(config.Destination{Repository: base + "/{subscription}", ArchiveRepository: base + "/_archive/{archive}"}, destination.RoleEscrow, "host.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(tg.Transport.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src := tg.Transport.Dir + "/snap"
+	os.WriteFile(src, []byte("s"), 0o600)
+	os.Chtimes(src, when, when)
+	back := filepath.Join(root, "back")
+	lb := New(tg.Transport)
+	lb.GetTimes(src, back)
+	if _, err := (Runner{}).Run(context.Background(), lb); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(back); err != nil || !fi.ModTime().Equal(when) {
+		t.Errorf("local: copy %v %v, want the time %s", fi, err, when)
 	}
 }

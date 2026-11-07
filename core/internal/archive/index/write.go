@@ -565,6 +565,26 @@ func (w *Writer) DumpFailed(id SnapID, alarmAt uint8, alarm *Alarm) (uint8, stri
 	return count, aid, err
 }
 
+// ReadBackOK resets the failed read-backs of snapshot id after a removal
+// read-back (5.3 R5) that brought back every file asked for, matching:
+// DumpFailed counts failures in a row.
+func (w *Writer) ReadBackOK(id SnapID) error {
+	return w.update(func(t *wtx) error {
+		s, ok, err := t.Snapshot(id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return notFound("snapshot %s", id)
+		}
+		if s.DumpFailures == 0 {
+			return nil
+		}
+		s.DumpFailures = 0
+		return t.putSnap(&s)
+	})
+}
+
 func (t *wtx) contentOf(sha SHA) (Content, error) {
 	c, ok, err := t.Content(sha)
 	if err != nil {

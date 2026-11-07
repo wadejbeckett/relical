@@ -10,9 +10,11 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/clock"
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/dovecot"
+	"github.com/wadejbeckett/relical/core/internal/inventory"
 	"github.com/wadejbeckett/relical/core/internal/job"
 	"github.com/wadejbeckett/relical/core/internal/keys"
 	"github.com/wadejbeckett/relical/core/internal/restic"
+	"github.com/wadejbeckett/relical/core/internal/sftpbatch"
 )
 
 // checkArchiveRunFlags is the usage check of `archive` (4.3): exactly one
@@ -76,14 +78,38 @@ func copyEnv(env job.Env) archive.CopyEnv {
 	}
 }
 
-// runArchive runs `archive --due`, `--domain` or `--archive`. due is
-// archive.lock, taken before the inventory was loaded (--due only). Each
+// runArchive runs `archive --due`, `--domain` or `--archive`, or the
+// removal dry run. due is archive.lock, taken before the inventory was
+// loaded (--due only), at invAt: removal loads it again when it is more
+// than 10 minutes old. Each
 // result reaches state.json and the run log as soon as it is known; a
 // process that made an archive key runs the key escrow at its end; the
 // usage document is written last.
-func runArchive(ctx context.Context, env job.Env, o options, due *archive.DueLock, lg *job.Log, emit func(io.Writer, any, error) int, stdout, stderr io.Writer) int {
+func runArchive(ctx context.Context, env job.Env, invAt time.Time, o options, due *archive.DueLock, lg *job.Log, emit func(io.Writer, any, error) int, stdout, stderr io.Writer) int {
+	if *o.dryRun {
+		// The removal dry run (plan 5.3 R4): the index read-only, no
+		// copy, no command.
+		d, err := archive.RemovalDryRun(archive.DryRunEnv{Paths: archive.PathsOf(env.Cfg), Archive: env.Cfg.Archive,
+			MailFolderPrefix: env.Cfg.MailFolderPrefix, Destinations: destinationsOf(env.Cfg), Clock: clock.Arithmetic()},
+			env.Inv, *o.domain, *o.archive)
+		return emit(stdout, d, err)
+	}
 	saveWarned := false
+	paths := archive.PathsOf(env.Cfg)
 	sched := archive.SchedEnv{Copy: copyEnv(env), Cfg: env.Cfg, Destinations: destinationsOf(env.Cfg), Clock: clock.Arithmetic(),
+		LoadInventory: func(ctx context.Context) (inventory.Inventory, error) { return inventory.Load(ctx, env.Cfg) },
+		InventoryAt:   invAt,
+		DestTime: func(ctx context.Context, aid, snapshot string) (time.Time, error) {
+			o, err := keys.ReadOwner(env.Cfg.KeysDir, aid)
+			if err != nil {
+				return time.Time{}, err
+			}
+			t, err := archiveTarget(env.Cfg, o)
+			if err != nil {
+				return time.Time{}, err
+			}
+			return archive.SnapshotFileTime(ctx, sftpbatch.Runner{Env: fakeEnvFromProcess(), Timeout: 5 * time.Minute}, t.Transport, paths, aid, snapshot)
+		},
 		Progress: func(r job.Result) {
 			if err := env.Record([]job.Result{r}); err != nil && !saveWarned {
 				saveWarned = true

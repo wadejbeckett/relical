@@ -27,7 +27,7 @@ func TestMailboxOfAWarning(t *testing.T) {
 // that did not list everything leaves the mailbox counts alone.
 func TestWatchUpdate(t *testing.T) {
 	w := newWatch()
-	skipped := job.Removal{State: job.RemovalSkipped, Reason: RemovalNotBuilt}
+	skipped := job.Removal{State: job.RemovalSkipped, Reason: removalReasonAlarm}
 	at := t0
 	run := func(res CopyResult, r job.Removal, mode string) {
 		w.update(&res, r, mode, at)
@@ -36,7 +36,7 @@ func TestWatchUpdate(t *testing.T) {
 	problem := CopyResult{BehindBytes: 10, Warnings: []string{"mailbox alice@example.test: x", `mailbox bob@example.test, folder "A": y`, "other"}}
 	run(problem, skipped, "copy-delete")
 	run(problem, skipped, "copy-delete")
-	if w.BehindSince != stamp(t0) || w.RemovalSkippedSince != stamp(t0) || w.RemovalSkippedReason != RemovalNotBuilt ||
+	if w.BehindSince != stamp(t0) || w.RemovalSkippedSince != stamp(t0) || w.RemovalSkippedReason != removalReasonAlarm ||
 		!reflect.DeepEqual(w.MailboxProblems, map[string]int{"alice@example.test": 2, "bob@example.test": 2}) {
 		t.Fatalf("%+v", w)
 	}
@@ -63,3 +63,7 @@ func TestWatchUpdate(t *testing.T) {
 		t.Errorf("a copy-mode archive's removal counts as skipped: %+v", w)
 	}
 }
+
+// removalReasonAlarm is a reason removal is skipped for, in the tests of
+// the watch file and the report.
+const removalReasonAlarm = "an alarm of the archive is not acknowledged"

@@ -50,12 +50,23 @@ type SchedEnv struct {
 	// Progress, when set, gets each archive's result as soon as it is
 	// known, so a run that is killed still leaves its evidence.
 	Progress func(job.Result)
+	// LoadInventory loads the inventory again for removal, which acts on
+	// one no older than 10 minutes (plan 5.3 R0.1); InventoryAt is when
+	// the process loaded the one it was given (zero: when it started).
+	// Without LoadInventory, removal stops once that one is too old.
+	LoadInventory func(context.Context) (inventory.Inventory, error)
+	InventoryAt   time.Time
+	// DestTime reads the destination's time for removal's clock check
+	// (R0.4).
+	DestTime DestTime
 
 	// copy is Copy; tests replace it.
 	copy func(ctx context.Context, env CopyEnv, d CopyDomain) CopyResult
 	// checkRepo, when set, is the repository the weekly check uses;
 	// tests replace it.
 	checkRepo func(aid string) checkRepo
+	// removalHooks are removal's test hooks.
+	removalHooks *removalHooks
 }
 
 func (e *SchedEnv) clock() time.Time {
@@ -319,7 +330,7 @@ func RunDue(ctx context.Context, due *DueLock, env SchedEnv, inv inventory.Inven
 	orderDue(dueTs)
 	copied := map[string]bool{}
 	limit := time.Duration(env.Cfg.Archive.MaxRunHours) * time.Hour
-	s := &scheduler{env: &env, due: true, noRemove: noRemove, deadline: deadline}
+	s := &scheduler{env: &env, due: true, noRemove: noRemove, deadline: deadline, fresh: env.fresh(inv, start)}
 	for i, t := range dueTs {
 		if ctx.Err() != nil {
 			break
@@ -335,7 +346,7 @@ func RunDue(ctx context.Context, due *DueLock, env SchedEnv, inv inventory.Inven
 			continue
 		}
 		cenv := env.Copy
-		cenv.Deadline, cenv.LockWait, cenv.After = deadline, 0, s.after(t)
+		cenv.Deadline, cenv.LockWait, cenv.After, cenv.Remove = deadline, 0, s.after(t), s.remover()
 		res := env.run(ctx, cenv, t.d)
 		if res.KeyCreated {
 			out.KeyCreated = true
@@ -382,10 +393,11 @@ func RunOne(ctx context.Context, env SchedEnv, inv inventory.Inventory, domain, 
 	if err != nil {
 		return out, err
 	}
-	s := &scheduler{env: &env, noRemove: noRemove}
+	start := env.Copy.now()
+	s := &scheduler{env: &env, noRemove: noRemove, fresh: env.fresh(inv, start)}
 	cenv := env.Copy
-	cenv.Deadline = env.Copy.now().Add(time.Duration(env.Cfg.Archive.MaxRunHours) * time.Hour)
-	cenv.LockWait, cenv.After = OneLockWait, s.after(t)
+	cenv.Deadline = start.Add(time.Duration(env.Cfg.Archive.MaxRunHours) * time.Hour)
+	cenv.LockWait, cenv.After, cenv.Remove = OneLockWait, s.after(t), s.remover()
 	res := env.run(ctx, cenv, t.d)
 	out.KeyCreated = res.KeyCreated
 	r := s.result(res, t, Outcome{})
@@ -470,35 +482,59 @@ type scheduler struct {
 	// removal is what removal decided for the archive whose run.lock the
 	// after hook holds; result reads it.
 	removal job.Removal
+	// fresh is the inventory removal checks against (R0.1).
+	fresh *FreshInventory
 }
 
-// removalFor decides what removal does with an archive after its copy.
-// Removal itself is task C19's; until it lands, a copy-and-delete archive
-// reports that removal is not part of this build. The 20-hour spacing
-// applies to `--due` only (4.3).
-func (s *scheduler) removalFor(t target, res *CopyResult, w *watch, now time.Time) job.Removal {
+// fresh keeps inv, which the process loaded (at InventoryAt, else at
+// start), no older than 10 minutes for removal.
+func (e *SchedEnv) fresh(inv inventory.Inventory, start time.Time) *FreshInventory {
+	at := e.InventoryAt
+	if at.IsZero() {
+		at = start
+	}
+	load := e.LoadInventory
+	if load == nil {
+		load = func(context.Context) (inventory.Inventory, error) {
+			return inventory.Inventory{}, errors.New("this process cannot load the inventory again")
+		}
+	}
+	return NewFreshInventory(inv, at, load, e.Copy.now)
+}
+
+// remover is the removal hook of each copy (CopyEnv.Remove): --no-remove,
+// and under --due the 20-hour spacing from the archive's last attempt
+// (4.3), go to removal, which decides the rest.
+func (s *scheduler) remover() func(ctx context.Context, x *Removing) job.Removal {
+	return func(ctx context.Context, x *Removing) job.Removal {
+		o := RemovalOptions{Inventory: s.fresh, Clock: s.env.clock, DestTime: s.env.DestTime, NoRemove: s.noRemove, hooks: s.env.removalHooks}
+		if s.due {
+			if w, err := readWatch(s.env.Copy.Paths, x.AID()); err == nil {
+				if last, ok := w.removalAttempted(); ok {
+					o.NotBefore = last.Add(RemovalSpacing)
+				}
+			}
+		}
+		return x.Remove(ctx, o)
+	}
+}
+
+// removalFor is what removal did with target t's archive after its
+// copy: what the removal hook returned, else why it did not run.
+func (s *scheduler) removalFor(t target, res *CopyResult) job.Removal {
 	skip := func(why string) job.Removal { return job.Removal{State: job.RemovalSkipped, Reason: why} }
 	switch {
+	case res.Removal != nil:
+		return *res.Removal
 	case res.Skipped != "":
 		return skip(res.Skipped)
 	case !res.OK():
 		return skip("the copy did not complete")
-	case s.noRemove:
-		return skip("--no-remove was given")
-	case t.mode != "copy-delete":
+	case t.mode != ModeCopyDelete:
 		return skip("mode is copy")
 	}
-	if s.due {
-		if last, ok := w.removalAttempted(); ok && !RemovalSpaced(last, now) {
-			return skip("removal ran less than 20 hours ago; it runs again after " + stamp(last.Add(RemovalSpacing)))
-		}
-	}
-	return skip(RemovalNotBuilt)
+	return skip("removal did not run")
 }
-
-// RemovalNotBuilt is the reason a copy-and-delete archive's removal is
-// skipped in a build without the removal pipeline (task C19).
-const RemovalNotBuilt = "removal of archived mail is not part of this build"
 
 // RemovalSpacing is the least time between two removal attempts on one
 // archive under `archive --due` (5.3, 4.3).
@@ -519,13 +555,12 @@ func (s *scheduler) after(t target) func(ctx context.Context, lock *RunLock, res
 			return
 		}
 		p := s.env.Copy.Paths
-		now := s.env.clock()
 		w, err := readWatch(p, res.AID)
 		if err != nil {
 			res.warn("the archive's watch file could not be read, so it starts again: %v", err)
 			w = newWatch()
 		}
-		s.removal = s.removalFor(t, res, w, now)
+		s.removal = s.removalFor(t, res)
 		if s.due && !s.checked && res.OK() && res.Skipped == "" && ctx.Err() == nil && s.env.Copy.now().Before(s.deadline) {
 			if s.check(ctx, lock, res) {
 				s.checked = true
@@ -561,7 +596,8 @@ func (s *scheduler) result(res CopyResult, t target, lc Outcome) job.Result {
 	}
 	r.Archive = &job.ArchiveFacts{ID: aid, Domain: res.Domain, RID: res.RID, Batches: res.Batches, Added: res.Added,
 		NewContents: res.NewContents, NewBytes: res.NewBytes, Confirmed: res.Confirmed, Gone: res.Gone,
-		BehindBytes: res.BehindBytes, Warnings: orEmpty(res.Warnings), Removal: removal, Alarms: orEmpty(res.Alarms)}
+		BehindBytes: res.BehindBytes, Warnings: orEmpty(res.Warnings), Removal: removal, Alarms: orEmpty(res.Alarms),
+		ClockSkewSeconds: res.ClockSkewSeconds}
 	if r.Archive.Domain == "" {
 		r.Archive.Domain = t.d.Domain.Name
 	}
@@ -582,6 +618,14 @@ func (s *scheduler) result(res CopyResult, t target, lc Outcome) job.Result {
 		r.Error = "stopped by a signal; what was confirmed stays archived and the rest is copied by the next run"
 	case len(res.Failures) > 0:
 		r.Error = strings.Join(res.Failures, "; ")
+	}
+	switch {
+	case removal.State == job.RemovalGrace:
+		notes = append(notes, "removal waits for its grace period until "+removal.Due)
+	case removal.State == job.RemovalStopped:
+		notes = append(notes, fmt.Sprintf("removal stopped after %d of %d messages; the rest waits for the next run", removal.Removed, removal.Candidates))
+	case removal.State == job.RemovalDone && removal.Capped > 0:
+		notes = append(notes, fmt.Sprintf("removal capped: %s wait for the next run", plural(removal.Capped, "message", "messages")))
 	}
 	if r.OK && (res.BehindBytes > 0 || res.Behind != "") {
 		if res.BehindBytes > 0 {
@@ -606,7 +650,7 @@ func orEmpty(s []string) []string {
 const InventoryMaxAge = 10 * time.Minute
 
 // FreshInventory keeps the inventory of a long run no older than
-// InventoryMaxAge, for removal (task C19): Get reloads it when it is
+// InventoryMaxAge, for removal (plan 5.3 R0.1): Get reloads it when it is
 // older, so a freeze or an end stops removal within minutes. A reload
 // that fails returns the error and forgets the old inventory, so removal
 // never acts on one that is too old.

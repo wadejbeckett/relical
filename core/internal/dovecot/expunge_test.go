@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand"
 	"os"
 	"strings"
 	"testing"
@@ -252,5 +253,61 @@ func TestExpungeBatchesRefusals(t *testing.T) {
 	}
 	if f.ran() {
 		t.Errorf("doveadm ran: %q", f.argv())
+	}
+}
+
+// Property: whatever the GUID lengths and the batch size, every batch
+// ExpungeBatches makes builds an argument vector under 64 KiB, and the
+// batches hold every pair once, in order (plan 9.1).
+func TestExpungeBatchesArgvProperty(t *testing.T) {
+	rnd := rand.New(rand.NewSource(20261106))
+	for i := 0; i < 200; i++ {
+		n := 1 + rnd.Intn(3000)
+		batch := rnd.Intn(MaxExpungeBatch + 1)
+		pairs := make([]Pair, n)
+		for j := range pairs {
+			l := 1 + rnd.Intn(240)
+			b := make([]byte, l)
+			for k := range b {
+				b[k] = "abcdefghijklmnopqrstuvwxyz0123456789.,=MPS"[rnd.Intn(42)]
+			}
+			pairs[j] = Pair{UID: uint32(1 + j + rnd.Intn(1000)*n), GUID: string(b)}
+		}
+		seen := map[uint32]bool{}
+		uniq := pairs[:0]
+		for _, p := range pairs {
+			if !seen[p.UID] {
+				seen[p.UID] = true
+				uniq = append(uniq, p)
+			}
+		}
+		c := &Client{ExpungeBatch: batch}
+		batches, err := c.ExpungeBatches(alice, inboxG, uniq)
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		k := 0
+		for _, b := range batches {
+			args, err := expungeArgs(alice, inboxG, b, rnd.Intn(2) == 0, 1<<40+int64(rnd.Intn(1<<30)), c.expungeBatch())
+			if err != nil {
+				t.Fatalf("case %d: a batch of %d pairs: %v", i, len(b), err)
+			}
+			size := 0
+			for _, a := range args {
+				size += len(a) + 1
+			}
+			if size >= 64*1024 {
+				t.Fatalf("case %d: a batch of %d pairs needs %d bytes", i, len(b), size)
+			}
+			for _, p := range b {
+				if uniq[k] != p {
+					t.Fatalf("case %d: pair %d out of order", i, k)
+				}
+				k++
+			}
+		}
+		if k != len(uniq) {
+			t.Fatalf("case %d: %d of %d pairs batched", i, k, len(uniq))
+		}
 	}
 }

@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/wadejbeckett/relical/core/internal/archive"
+	"github.com/wadejbeckett/relical/core/internal/archive/index"
 	"github.com/wadejbeckett/relical/core/internal/job"
+	"github.com/wadejbeckett/relical/core/internal/testutil"
 )
 
 func stateDirOf(t *testing.T, cfgPath string) string {
@@ -160,5 +162,51 @@ func TestReportHasTheArchivePart(t *testing.T) {
 	code, out := runCLI("-config", cfg, "report")
 	if code != 0 || !strings.Contains(out, `"archives": []`) || !strings.Contains(out, `"critical": []`) {
 		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
+// archivedSub is testSub with archiving on in copy-delete for
+// example.test, whose archive placeArchive puts in place.
+func archivedSub() map[string]any {
+	s := map[string]any{}
+	for k, v := range testSub {
+		s[k] = v
+	}
+	s["panel_status"] = "active"
+	s["owner"] = map[string]any{"id": "5", "login": "cust1", "type": "customer"}
+	s["archive"] = map[string]any{"mode": "copy-delete", "age_days": 30, "keep_flagged": true, "interval_hours": 12,
+		"destination": "", "single_copy_ack": false, "domains": []any{map[string]any{"id": "17", "guid": "6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f",
+			"name": "example.test", "state": "active", "enabled_by": []string{"plan"}, "frozen_by": []string{}}}}
+	return s
+}
+
+// archive --domain D --dry-run prints the removal dry run of 4.3 and
+// exits 0; it copies nothing (no run is recorded in the index).
+func TestArchiveRemovalDryRun(t *testing.T) {
+	b, _ := json.Marshal(map[string]any{"version": 2, "subscriptions": []any{archivedSub()}})
+	cfg := cliSetupWith(t, map[string]any{"inventory_command": []string{testutil.FakeInventory(t, string(b))}})
+	placeArchive(t, cfg)
+	t.Setenv("RELICAL_TEST_NOW", "1762398300")
+	for _, args := range [][]string{{"--domain", "example.test"}, {"--archive", cliAID}} {
+		code, out := runCLI(append([]string{"-config", cfg, "archive"}, append(args, "--dry-run")...)...)
+		var d archive.DryRun
+		dec := json.NewDecoder(strings.NewReader(out))
+		dec.DisallowUnknownFields()
+		if code != 0 || dec.Decode(&d) != nil {
+			t.Fatalf("%q: exit %d: %s", args, code, out)
+		}
+		if d.Domain != "example.test" || d.Archive != cliAID || d.Cutoff != 1762398300-30*86400 || d.Mailboxes == nil || d.Total.RemoveMessages != 0 {
+			t.Errorf("%q: %+v", args, d)
+		}
+	}
+	root := filepath.Dir(cfg)
+	var runs int
+	if err := index.Read(archive.Paths{Keys: filepath.Join(root, "keys"), State: filepath.Join(root, "state")}.Index(cliAID), func(r *index.ReadTx) error {
+		return r.ForEachRun(func(index.Run) error { runs++; return nil })
+	}); err != nil || runs != 0 {
+		t.Errorf("the dry run ran a copy: %d runs, %v", runs, err)
+	}
+	if code, out := runCLI("-config", cfg, "archive", "--domain", "other.example.test", "--dry-run"); code != 1 || !strings.Contains(out, "not listed with archiving on") {
+		t.Errorf("unknown domain: %d %s", code, out)
 	}
 }

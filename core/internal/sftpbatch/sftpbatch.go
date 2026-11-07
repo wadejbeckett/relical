@@ -39,9 +39,12 @@ const (
 	opPut    opKind = "put"
 	opRename opKind = "rename"
 	opGet    opKind = "get"
-	opRemove opKind = "rm"
-	opRmdir  opKind = "rmdir"
-	opList   opKind = "ls"
+	// opGetTimes is a download that keeps the remote file's times
+	// ("get -p").
+	opGetTimes opKind = "get -p"
+	opRemove   opKind = "rm"
+	opRmdir    opKind = "rmdir"
+	opList     opKind = "ls"
 	// opListEach is one listing of a batch of listings: "-ls", whose
 	// failure (a directory that does not exist) does not stop the batch.
 	opListEach opKind = "-ls"
@@ -145,6 +148,17 @@ func (b *Batch) Rename(from, to string) {
 func (b *Batch) Get(remote, local string) {
 	if b.remote(remote) && b.local(local) {
 		b.add(op{kind: opGet, a: remote, b: local})
+	}
+}
+
+// GetTimes downloads the remote file to the local path, which must not
+// exist, keeping the remote file's modification time ("get -p"): the
+// clock check of removal reads the destination's time from it (plan 5.3
+// R0.4) in seconds and in no time zone, where `ls -l` prints minutes in
+// the local zone.
+func (b *Batch) GetTimes(remote, local string) {
+	if b.remote(remote) && b.local(local) {
+		b.add(op{kind: opGetTimes, a: remote, b: local})
 	}
 }
 
@@ -440,6 +454,13 @@ func runLocal(b *Batch) ([]string, error) {
 			}
 		case opPut, opGet:
 			err = copyFile(o.a, o.b)
+		case opGetTimes:
+			if err = copyFile(o.a, o.b); err == nil {
+				var fi os.FileInfo
+				if fi, err = os.Stat(o.a); err == nil {
+					err = os.Chtimes(o.b, fi.ModTime(), fi.ModTime())
+				}
+			}
 		case opRename:
 			if err = os.Rename(o.a, o.b); err == nil {
 				err = syncDir(filepath.Dir(o.b))

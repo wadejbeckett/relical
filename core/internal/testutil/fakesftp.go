@@ -15,7 +15,7 @@ import (
 // sftp it echoes each command as "sftp> ...", stops at the first failing
 // command not prefixed with "-", lists with "ls -1a DIR" as DIR/NAME,
 // removes only regular files with rm and only empty directories with
-// rmdir.
+// rmdir, and keeps the remote file's times with "get -p".
 //
 // Before the batch runs it records, for every file in $FAKE_SFTP_WATCH
 // (a local directory), the name and first line in $FAKE_SFTP_LOG.watch,
@@ -45,13 +45,15 @@ after="$FAKE_SFTP_FAIL_AFTER"
 if [ -n "$FAKE_SFTP_FAIL_AFTER_BATCH" ] && [ "$this" != "$FAKE_SFTP_FAIL_AFTER_BATCH" ]; then after=; fi
 r() { case "$1" in /*) echo "$root$1" ;; *) echo "$root/$1" ;; esac; }
 n=0
-printf '%s\n' "$batch" | while read -r cmd a b; do
+printf '%s\n' "$batch" | while read -r cmd a b c; do
   [ -z "$cmd" ] && continue
+  keep=
+  if [ "$cmd" = get ] && [ "$a" = -p ]; then keep=1; a=$b; b=$c; fi
   n=$((n+1))
   if [ -n "$after" ] && [ "$n" -gt "$after" ]; then
     echo "Connection closed" >&2; exit 1
   fi
-  if [ -n "$b" ]; then echo "sftp> $cmd $a $b"; else echo "sftp> $cmd $a"; fi
+  if [ -n "$keep" ]; then echo "sftp> get -p $a $b"; elif [ -n "$b" ]; then echo "sftp> $cmd $a $b"; else echo "sftp> $cmd $a"; fi
   ign=
   case "$cmd" in -*) ign=1; cmd=${cmd#-} ;; esac
   ok=0
@@ -63,7 +65,7 @@ printf '%s\n' "$batch" | while read -r cmd a b; do
       put) cp "$a" "$(r "$b")" || ok=1 ;;
       rename) [ -e "$(r "$a")" ] && mv "$(r "$a")" "$(r "$b")" || ok=1 ;;
       get)
-        cp "$(r "$a")" "$b" || ok=1
+        if [ -n "$keep" ]; then cp -p "$(r "$a")" "$b" || ok=1; else cp "$(r "$a")" "$b" || ok=1; fi
         if [ "$ok" = 0 ] && [ -n "$FAKE_SFTP_CORRUPT_GET" ]; then printf 'x' >> "$b"; fi ;;
       rm) [ -f "$(r "$a")" ] && rm "$(r "$a")" || ok=1 ;;
       rmdir) rmdir "$(r "$a")" 2>/dev/null || ok=1 ;;

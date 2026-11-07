@@ -490,30 +490,25 @@ func TestRunOne(t *testing.T) {
 	}
 }
 
+// What the result says about removal: what the removal hook returned,
+// else why it did not run.
 func TestRemovalDecision(t *testing.T) {
-	now := t0
-	w := newWatch()
-	ok := &CopyResult{}
-	del := target{mode: "copy-delete"}
+	done := job.Removal{State: job.RemovalDone, Candidates: 3, Removed: 3, RemovedBytes: 30}
+	skip := func(why string) job.Removal { return job.Removal{State: job.RemovalSkipped, Reason: why} }
+	del := target{mode: ModeCopyDelete}
 	for _, c := range []struct {
 		name string
-		s    scheduler
 		t    target
 		res  *CopyResult
-		at   string
-		want string
+		want job.Removal
 	}{
-		{"copy mode", scheduler{due: true}, target{mode: "copy"}, ok, "", "mode is copy"},
-		{"no remove", scheduler{noRemove: true}, del, ok, "", "--no-remove was given"},
-		{"failed copy", scheduler{}, del, &CopyResult{Failures: []string{"x"}}, "", "the copy did not complete"},
-		{"busy", scheduler{due: true}, del, &CopyResult{Skipped: "busy: x"}, "", "busy: x"},
-		{"due within 20 hours", scheduler{due: true}, del, ok, stamp(now.Add(-19 * time.Hour)), "removal ran less than 20 hours ago; it runs again after 2026-11-06T04:05:00Z"},
-		{"due after 20 hours", scheduler{due: true}, del, ok, stamp(now.Add(-20 * time.Hour)), RemovalNotBuilt},
-		{"--domain within 20 hours", scheduler{}, del, ok, stamp(now.Add(-time.Hour)), RemovalNotBuilt},
+		{"removal ran", del, &CopyResult{Removal: &done}, done},
+		{"failed copy", del, &CopyResult{Failures: []string{"x"}}, skip("the copy did not complete")},
+		{"busy", del, &CopyResult{Skipped: "busy: x"}, skip("busy: x")},
+		{"copy mode, no hook", target{mode: "copy"}, &CopyResult{}, skip("mode is copy")},
+		{"copy-delete, no hook", del, &CopyResult{}, skip("removal did not run")},
 	} {
-		w.RemovalAttempted = c.at
-		got := c.s.removalFor(c.t, c.res, w, now)
-		if got.State != job.RemovalSkipped || got.Reason != c.want {
+		if got := (&scheduler{}).removalFor(c.t, c.res); got != c.want {
 			t.Errorf("%s: %+v", c.name, got)
 		}
 	}

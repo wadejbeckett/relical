@@ -312,10 +312,6 @@ func TestNotImplementedCommandsSaySo(t *testing.T) {
 			t.Errorf("%s: %d %s", name, code, out)
 		}
 	}
-	code, out := runCLI("-config", cfg, "archive", "--domain", "example.test", "--dry-run")
-	if code != 1 || !strings.Contains(out, `"not implemented in this build"`) {
-		t.Errorf("archive --domain --dry-run: %d %s", code, out)
-	}
 	// A flag the command does not take is still a usage error.
 	if code, _ := runCLI("-config", cfg, "archive", "--subscription", "example.test"); code != 2 {
 		t.Errorf("archive --subscription: exit %d, want 2", code)

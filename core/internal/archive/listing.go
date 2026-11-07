@@ -227,6 +227,16 @@ func matchLocal(known []*mailboxRow, local string) *mailboxRow {
 
 // mailbox lists one mailbox and archives its changed folders.
 func (c *copier) mailbox(ctx context.Context, mb locator.Mailbox, knownp *[]*mailboxRow, maxMbx *uint32) error {
+	// Removal acts only on a mailbox this run listed whole (plan 5.3
+	// R0.5): one whose every folder was fetched or validly skipped.
+	was := c.complete
+	c.complete, c.curMbx = true, 0
+	defer func() {
+		if c.complete && c.curMbx != 0 {
+			c.listedMbx[c.curMbx] = mb
+		}
+		c.complete = c.complete && was
+	}()
 	known := *knownp
 	skip := func(format string, a ...any) error {
 		if k := matchLocal(known, mb.Name); k != nil {
@@ -301,6 +311,7 @@ func (c *copier) mailbox(ctx context.Context, mb locator.Mailbox, knownp *[]*mai
 		declare = true
 	}
 	row.used = true
+	c.curMbx = row.Mbx
 	if declare {
 		if err := c.emit(&manifest.Mailbox{Mbx: row.Mbx, Local: mb.Name, InboxGUID: inbox.GUID}); err != nil {
 			return err
