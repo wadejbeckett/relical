@@ -40,12 +40,18 @@ type diskRepo struct {
 	// answers makes it answer with its id whatever is on disk, as a
 	// repository restic opens somewhere else would.
 	answers bool
+	// answer, when set, is restic's answer whatever is on disk (a wrong
+	// answer of the server, or of a destination changed meanwhile).
+	answer error
 }
 
 func (d *diskRepo) ConfigID(context.Context) (string, error) {
 	d.calls = append(d.calls, "cat config")
 	if d.answers {
 		return d.id, nil
+	}
+	if d.answer != nil {
+		return "", d.answer
 	}
 	if _, err := os.Stat(filepath.Join(d.dir, "config")); err != nil {
 		return "", exit(restic.ExitNoRepository)
@@ -642,7 +648,7 @@ func TestPurgeInterruptedIsResumed(t *testing.T) {
 func TestPurgeStoppedAfterTheKeysMovedIsCompleted(t *testing.T) {
 	g := newPurgeRig(t)
 	if err := AppendLedger(g.p, Entry{Event: EventPurgeStart, AID: aid1, Binding: guidA, By: "admin", Detail: map[string]string{
-		"last_name": "example.test", "repo_id": strings.Repeat("c", 64), "path": g.dir, GuardRepoID: "ok", GuardNoSnapshot: "ok", "snapshots": "2"}}, purgeNow); err != nil {
+		"last_name": "example.test", "repo_id": strings.Repeat("c", 64), "path": g.dir, "endpoint": "local", GuardRepoID: "ok", GuardNoSnapshot: "ok", "snapshots": "2"}}, purgeNow); err != nil {
 		t.Fatal(err)
 	}
 	if err := AppendLedger(g.p, Entry{Event: EventPurgeDelete, AID: aid1, Binding: guidA, By: "admin"}, purgeNow); err != nil {
@@ -756,12 +762,20 @@ func TestPurgeDue(t *testing.T) {
 }
 
 // stopPurge writes the ledger of a purge of aid1 that stopped after its
-// purge-delete line, its repository at path.
-func stopPurge(g *purgeRig, path string) {
+// purge-delete line, its repository at path on the rig's (local)
+// destination.
+func stopPurge(g *purgeRig, path string) { stopPurgeWith(g, path, nil) }
+
+// stopPurgeWith is stopPurge with its purge-start's detail changed by
+// edit.
+func stopPurgeWith(g *purgeRig, path string, edit func(map[string]string)) {
 	g.t.Helper()
-	if err := AppendLedger(g.p, Entry{Event: EventPurgeStart, AID: aid1, Binding: guidA, By: "admin", Detail: map[string]string{
-		"last_name": "example.test", "repo_id": strings.Repeat("c", 64), "path": path, GuardRepoID: "ok", GuardNoSnapshot: "ok",
-		"snapshots": "2", "stored_bytes": "0", "live_name_ok": "false"}}, purgeNow); err != nil {
+	d := map[string]string{"last_name": "example.test", "repo_id": strings.Repeat("c", 64), "path": path, "endpoint": "local",
+		GuardRepoID: "ok", GuardNoSnapshot: "ok", "snapshots": "2", "stored_bytes": "0", "live_name_ok": "false"}
+	if edit != nil {
+		edit(d)
+	}
+	if err := AppendLedger(g.p, Entry{Event: EventPurgeStart, AID: aid1, Binding: guidA, By: "admin", Detail: d}, purgeNow); err != nil {
 		g.t.Fatal(err)
 	}
 	if err := AppendLedger(g.p, Entry{Event: EventPurgeDelete, AID: aid1, Binding: guidA, By: "admin"}, purgeNow); err != nil {
@@ -1016,5 +1030,293 @@ func TestPurgeRecheckReadsTheIndexAgain(t *testing.T) {
 	g.intact()
 	if got := eventNames(t, g.p); got != "purge-start purge-aborted" {
 		t.Errorf("ledger %q", got)
+	}
+}
+
+// blindFiles runs listings with r but every listing comes back empty, as
+// a failing -ls leaves it; every other batch runs with r.
+type blindFiles struct{ r sftpbatch.Runner }
+
+func (f blindFiles) Run(ctx context.Context, b *sftpbatch.Batch) ([]string, error) {
+	return f.r.Run(ctx, b)
+}
+
+func (f blindFiles) Lists(ctx context.Context, b *sftpbatch.Batch) (map[string][]string, error) {
+	return refusedFiles{r: f.r, blind: true}.Lists(ctx, b)
+}
+
+// firstBatchRan deletes, below the rig's archive directory, what the
+// first delete batch deletes: keys/ and config.
+func firstBatchRan(g *purgeRig) {
+	g.t.Helper()
+	if err := os.RemoveAll(filepath.Join(g.disk+g.dir, "keys")); err != nil {
+		g.t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(g.disk+g.dir, "config")); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// notCompleted fails the test when the stopped purge of aid1 was
+// completed or more of its repository deleted.
+func notCompleted(g *purgeRig) {
+	g.t.Helper()
+	if _, err := os.Stat(filepath.Join(g.disk+g.dir, "data", "00", hex64('b', 2))); err != nil {
+		g.t.Errorf("a pack is gone: %v", err)
+	}
+	if _, err := keys.ReadOwner(g.p.Keys, aid1); err != nil || len(events(g.t, g.p, EventPurgeDone)) != 0 || meta(g.t, g.p, aid1).State != StateHeld {
+		g.t.Errorf("the purge was completed: %v %+v", err, ledger(g.t, g.p))
+	}
+}
+
+// restic's "no repository" (exit 10) shows the first delete batch took
+// effect only when the listing agrees: a listing that shows the config
+// in place makes the answer wrong, and the stopped purge is not
+// completed. When the listing shows the config gone, it is.
+func TestPurgeResumedTrustsNoRepositoryOnlyWithTheListing(t *testing.T) {
+	g := newPurgeRig(t)
+	stopPurge(g, g.dir)
+	g.repos[aid1].answer = exit(restic.ExitNoRepository)
+	_, err := Purge(context.Background(), g.env(), purgeReq(aid1))
+	var refused *PurgeRefused
+	if err == nil || errors.As(err, &refused) || !strings.Contains(err.Error(), "is not known") {
+		t.Fatalf("err = %v", err)
+	}
+	g.intact()
+	if got := eventNames(t, g.p); got != "purge-start purge-delete" {
+		t.Errorf("ledger %q", got)
+	}
+	notCompleted(g)
+	// The config gone (the keys still listed): restic's answer agrees.
+	g.repos[aid1].answer = nil
+	if err := os.Remove(filepath.Join(g.dir, "config")); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := Purge(context.Background(), g.env(), purgeReq(aid1)); err != nil || !res.Resumed {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// restic's "no key opens it" (exit 12) shows the first delete batch
+// took effect only when the listing shows keys/ without a key.
+func TestPurgeResumedTrustsNoKeyOnlyWithTheListing(t *testing.T) {
+	g := newPurgeRig(t)
+	stopPurge(g, g.dir)
+	g.repos[aid1].answer = exit(restic.ExitWrongPassword)
+	_, err := Purge(context.Background(), g.env(), purgeReq(aid1))
+	if err == nil || !strings.Contains(err.Error(), "is not known") {
+		t.Fatalf("err = %v", err)
+	}
+	g.intact()
+	notCompleted(g)
+	if got := eventNames(t, g.p); got != "purge-start purge-delete" {
+		t.Errorf("ledger %q", got)
+	}
+}
+
+// A stopped purge is completed only on the server where it started: the
+// purge-start line records the transport's user, host and port, and a
+// destination changed meanwhile is refused, its files left alone.
+func TestPurgeResumedOnAnotherServerIsRefused(t *testing.T) {
+	g := newPurgeRig(t)
+	fake := testutil.NewFakeSftp(t)
+	g.disk = fake.Root + "/"
+	dest := func(login, port string) config.Destination {
+		return config.Destination{
+			Repository:        "sftp:" + login + ":relical/{subscription}",
+			ArchiveRepository: "sftp:" + login + ":relical/_archive/{archive}",
+			SftpArgs:          "-p " + port + " -i /etc/relical/ssh/id_ed25519 -o UserKnownHostsFile=/etc/relical/ssh/known_hosts",
+			Owner:             config.OwnerProvider,
+		}
+	}
+	g.dest = dest("u000000-sub1@u000000-sub1.your-storagebox.example", "23")
+	g.base = "relical"
+	g.r = sftpbatch.Runner{Bin: fake.Bin, Env: fake.Env}
+	const aid = "a3333333333333333"
+	g.dir = g.add(placed{aid: aid, guid: guidB, domain: "shop.example.test"})
+	if err := index.NewWriter(g.p.Index(aid)).UpdateMeta(func(m *index.Meta) error {
+		m.State, m.HeldReason, m.HeldSince = StateHeld, HeldOff, t0.Add(-12*time.Hour).Unix()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env := g.env()
+	failing := sftpbatch.Runner{Bin: fake.Bin, Env: map[string]string{"FAKE_SFTP_FAIL_AFTER_BATCH": "2", "FAKE_SFTP_FAIL_AFTER": "1"}}
+	for k, v := range fake.Env {
+		failing.Env[k] = v
+	}
+	env.Files = failing
+	if _, err := Purge(context.Background(), env, PurgeRequest{AID: aid, Confirm: "shop.example.test", Actor: "admin"}); err == nil {
+		t.Fatal("the interrupted purge completed")
+	}
+	st := purgeOf(ledger(t, g.p), aid)
+	if st.start == nil || !st.deleting || st.start.Detail["endpoint"] != "sftp u000000-sub1@u000000-sub1.your-storagebox.example port 23" {
+		t.Fatalf("ledger %+v", ledger(t, g.p))
+	}
+	pack := fake.Root + "/" + g.dir + "/data/00/" + hex64('b', 2)
+	for name, d := range map[string]config.Destination{
+		"another host": dest("u000000-sub1@u000000-sub2.your-storagebox.example", "23"),
+		"another user": dest("u000000-sub2@u000000-sub1.your-storagebox.example", "23"),
+		"another port": dest("u000000-sub1@u000000-sub1.your-storagebox.example", "22"),
+	} {
+		g.dest = d
+		_, err := Purge(context.Background(), g.env(), PurgeRequest{AID: aid, Actor: "admin"})
+		if err == nil || !strings.Contains(err.Error(), "but its purge started on") {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+		if _, err := os.Stat(pack); err != nil {
+			t.Fatalf("%s: a pack is gone: %v", name, err)
+		}
+		if len(events(t, g.p, EventPurgeDone)) != 0 {
+			t.Fatalf("%s: ledger %+v", name, ledger(t, g.p))
+		}
+	}
+	g.dest = dest("u000000-sub1@u000000-sub1.your-storagebox.example", "23")
+	if res, err := Purge(context.Background(), g.env(), PurgeRequest{AID: aid, Actor: "admin"}); err != nil || !res.Resumed {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// A stopped purge is completed only from a purge-start line that records
+// guards 4 and 5 passed and the destination it started on, and only of
+// an archive whose owner file names the provider's destination.
+func TestPurgeResumedRefusals(t *testing.T) {
+	for name, c := range map[string]struct {
+		edit   func(map[string]string)
+		client bool
+		want   string
+	}{
+		"guard 4 not recorded":    {edit: func(d map[string]string) { delete(d, GuardRepoID) }, want: "does not record guards 4 and 5"},
+		"guard 5 not passed":      {edit: func(d map[string]string) { d[GuardNoSnapshot] = "failed" }, want: "does not record guards 4 and 5"},
+		"no destination recorded": {edit: func(d map[string]string) { delete(d, "endpoint") }, want: "but its purge started on"},
+		"a client's destination":  {client: true, want: "which Relical never deletes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newPurgeRig(t)
+			stopPurgeWith(g, g.dir, c.edit)
+			firstBatchRan(g)
+			if c.client {
+				o := owner(t, g.p, aid1)
+				o.DestinationOwner = config.OwnerClient
+				if err := keys.RewriteOwner(g.p.Keys, o); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := Purge(context.Background(), g.env(), purgeReq(aid1))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v", err)
+			}
+			notCompleted(g)
+		})
+	}
+}
+
+// The archive's repository id, last name or server changing during the
+// listing stops the purge before its first delete batch.
+func TestPurgeIdentityChangedDuringTheListingStops(t *testing.T) {
+	for name, change := range map[string]func(g *purgeRig){
+		"server": func(g *purgeRig) {
+			g.tweak = func(t *destination.Target) {
+				t.Transport.Kind = destination.TransportSFTP
+				t.Transport.Args = []string{"-F", "/dev/null", "-b", "-", "-P", "23", "u000000-sub1@u000000-sub1.your-storagebox.example"}
+			}
+		},
+		"repository id": func(g *purgeRig) { setMeta(g, func(m *index.Meta) { m.RepoID = strings.Repeat("e", 64) }) },
+		"last name": func(g *purgeRig) {
+			o := owner(g.t, g.p, aid1)
+			o.DomainName = "other.example.test"
+			if err := keys.RewriteOwner(g.p.Keys, o); err != nil {
+				g.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newPurgeRig(t)
+			env := g.env()
+			load := env.Load
+			env.Load = func(ctx context.Context) (inventory.Inventory, error) {
+				change(g)
+				return load(ctx)
+			}
+			_, err := Purge(context.Background(), env, purgeReq(aid1))
+			var refused *PurgeRefused
+			if !errors.As(err, &refused) || !strings.Contains(err.Error(), "changed during the listing") {
+				t.Fatalf("err = %v", err)
+			}
+			g.intact()
+			if got := eventNames(t, g.p); got != "purge-start purge-aborted" {
+				t.Errorf("ledger %q", got)
+			}
+		})
+	}
+}
+
+// A resumed purge whose own listing does not show the archive's
+// directory, while the listing of its parent does, is not completed.
+func TestPurgeResumedRefusesADirectoryItsParentShows(t *testing.T) {
+	g := newPurgeRig(t)
+	stopPurge(g, g.dir)
+	firstBatchRan(g)
+	env := g.env()
+	env.Files = blindFiles{r: g.r}
+	_, err := Purge(context.Background(), env, purgeReq(aid1))
+	if err == nil || !strings.Contains(err.Error(), "which the first listing did not show") {
+		t.Fatalf("err = %v", err)
+	}
+	notCompleted(g)
+}
+
+// A purge that stopped inside the move of its key and owner file to
+// .purged (the verification made before the move) is completed by the
+// next call, which needs neither the key nor the repository: the key
+// may be gone from its old name already.
+func TestPurgeStoppedInsideTheKeysMoveIsCompleted(t *testing.T) {
+	for name, gone := range map[string][]string{
+		"key moved, owner file linked": {".key"},
+		"both linked, neither removed": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newPurgeRig(t)
+			stopPurge(g, g.dir)
+			if err := os.RemoveAll(g.dir); err != nil {
+				t.Fatal(err)
+			}
+			ad := keys.ArchiveDir(g.p.Keys)
+			pd := filepath.Join(ad, ".purged")
+			if err := os.Mkdir(pd, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			date := purgeNow.UTC().Format("20060102")
+			for _, ext := range []string{".key", ".owner"} {
+				if err := os.Link(filepath.Join(ad, aid1+ext), filepath.Join(pd, aid1+"."+date+ext)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, ext := range gone {
+				if err := os.Remove(filepath.Join(ad, aid1+ext)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := g.env()
+			repo := env.Repo
+			env.Repo = func(o keys.Owner) (PurgeRepo, error) {
+				if _, err := keys.ArchiveKeyPath(g.p.Keys, o.AID); err != nil {
+					return nil, err
+				}
+				return repo(o)
+			}
+			res, err := Purge(context.Background(), env, PurgeRequest{AID: aid1, Actor: "admin"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.Resumed || len(res.Kept) != 2 || meta(t, g.p, aid1).State != StatePurged || len(events(t, g.p, EventPurgeDone)) != 1 {
+				t.Errorf("result %+v, ledger %+v", res, ledger(t, g.p))
+			}
+			for _, ext := range []string{".key", ".owner"} {
+				if _, err := os.Lstat(filepath.Join(ad, aid1+ext)); !os.IsNotExist(err) {
+					t.Errorf("%s still in place: %v", ext, err)
+				}
+			}
+		})
 	}
 }

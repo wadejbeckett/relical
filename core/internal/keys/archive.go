@@ -589,6 +589,39 @@ func MovePurged(dir, aid string, day time.Time) error {
 	return syncDir(ad)
 }
 
+// PurgeStarted reports whether a MovePurged of archive aid started and
+// has not finished: a file of it is kept under .purged while its owner
+// file, or its key, is still under its old name (or both are, linked
+// under both names). A finished move reads false, its old names gone.
+func PurgeStarted(dir, aid string) (bool, error) {
+	ad, err := archiveDir(dir, false)
+	if err != nil {
+		return false, err
+	}
+	if !config.ValidArchiveID(aid) {
+		return false, fmt.Errorf("invalid archive id %q", aid)
+	}
+	pd := filepath.Join(ad, purgedSub)
+	if _, err := os.Lstat(pd); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err := checkDir(pd); err != nil {
+		return false, err
+	}
+	date, err := startedPurge(ad, pd, aid)
+	if err != nil || date == "" {
+		return false, err
+	}
+	for _, ext := range []string{".key", ".owner"} {
+		if _, err := os.Lstat(filepath.Join(ad, aid+ext)); err == nil {
+			return true, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 // startedPurge returns the date of a move of archive aid into .purged that
 // an earlier MovePurged started, or "" when none did: the date of a kept
 // file whose old name is gone, or that is the same file as the one still

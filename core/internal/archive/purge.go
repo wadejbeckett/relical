@@ -371,6 +371,27 @@ func purgeDir(t destination.Target, aid string) (string, error) {
 	return tr.Dir, nil
 }
 
+// purgeEndpoint names the server a transport reaches: for SFTP its user,
+// host and port (the -P and the [user@]host its batches are run with),
+// "local" for a local directory. A purge-start line records it, so a
+// stopped purge is completed only on the server it started on.
+func purgeEndpoint(tr destination.Transport) string {
+	if tr.Kind != destination.TransportSFTP {
+		return tr.Kind
+	}
+	port := ""
+	for i := 0; i+1 < len(tr.Args); i++ {
+		if tr.Args[i] == "-P" {
+			port = tr.Args[i+1]
+		}
+	}
+	login := ""
+	if n := len(tr.Args); n > 0 {
+		login = tr.Args[n-1]
+	}
+	return "sftp " + login + " port " + port
+}
+
 // guardRepoID is guard 4: the path rule, and `restic cat config` names
 // the repository the index records.
 func (e *PurgeEnv) guardRepoID(ctx context.Context, f *purgeFacts) Guard {
@@ -542,7 +563,7 @@ func Purge(ctx context.Context, env PurgeEnv, req PurgeRequest) (*PurgeResult, e
 	}
 	dir, _ := purgeDir(f.t, req.AID)
 	start := Entry{Event: EventPurgeStart, AID: req.AID, Binding: f.m.Binding, By: req.Actor, Detail: map[string]string{
-		"last_name": f.o.DomainName, "repo_id": f.m.RepoID, "path": dir, "held_since": *unixPtr(f.m.HeldSince),
+		"last_name": f.o.DomainName, "repo_id": f.m.RepoID, "path": dir, "endpoint": purgeEndpoint(f.t.Transport), "held_since": *unixPtr(f.m.HeldSince),
 		GuardRepoID: "ok", GuardNoSnapshot: "ok", "snapshots": strconv.Itoa(f.snapshots),
 		"stored_bytes": strconv.FormatUint(f.stored, 10), "live_name_ok": strconv.FormatBool(req.LiveNameOK)}}
 	if err := AppendLedger(p, start, now); err != nil {
@@ -576,7 +597,7 @@ func Purge(ctx context.Context, env PurgeEnv, req PurgeRequest) (*PurgeResult, e
 	if err != nil {
 		return nil, abort(fmt.Sprintf("the archive could not be read again before the first delete: %v", err))
 	}
-	if dir2, err := purgeDir(f2.t, req.AID); f2.tErr != nil || err != nil || dir2 != dir || f2.m.RepoID != f.m.RepoID || f2.o.DomainName != f.o.DomainName {
+	if dir2, err := purgeDir(f2.t, req.AID); f2.tErr != nil || err != nil || dir2 != dir || purgeEndpoint(f2.t.Transport) != purgeEndpoint(f.t.Transport) || f2.m.RepoID != f.m.RepoID || f2.o.DomainName != f.o.DomainName {
 		return nil, &PurgeRefused{abort("checked again before the first delete: its destination, repository or name changed during the listing").Error()}
 	}
 	readContent(ctx, f2)
@@ -643,6 +664,20 @@ func (e *PurgeEnv) resume(ctx context.Context, req PurgeRequest, start *Entry) (
 	if o.DestinationOwner != config.OwnerProvider {
 		return nil, fmt.Errorf("archive %s is on a %s destination, which Relical never deletes", req.AID, o.DestinationOwner)
 	}
+	moving, err := keys.PurgeStarted(p.Keys, req.AID)
+	if err != nil {
+		return nil, err
+	}
+	if moving {
+		// The move of its key and owner file to .purged started, which
+		// the purge does only once the repository is verified gone: the
+		// key may be gone from its old name, so neither it nor the
+		// repository is read again, and the move is completed.
+		if err := keys.MovePurged(p.Keys, req.AID, e.Now()); err != nil {
+			return nil, fmt.Errorf("archive %s: its repository is deleted, but its key and owner file could not be moved to .purged: %w; repeat archive-purge", req.AID, err)
+		}
+		return e.finish(ctx, req.AID, keys.Owner{}, d["repo_id"], start.Binding, res)
+	}
 	t, err := e.Target(o)
 	if err != nil {
 		return nil, err
@@ -653,6 +688,9 @@ func (e *PurgeEnv) resume(ctx context.Context, req PurgeRequest, start *Entry) (
 	}
 	if dir != d["path"] {
 		return nil, fmt.Errorf("archive %s is now at %s, but its purge started at %s; nothing was deleted", req.AID, dir, d["path"])
+	}
+	if ep := purgeEndpoint(t.Transport); ep != d["endpoint"] {
+		return nil, fmt.Errorf("archive %s is now reached at %s, but its purge started on %q; nothing was deleted", req.AID, ep, d["endpoint"])
 	}
 	ls, err := e.list(ctx, t.Transport, dir)
 	if err != nil {
@@ -693,9 +731,13 @@ func (e *PurgeEnv) resume(ctx context.Context, req PurgeRequest, start *Entry) (
 // firstDeleteTaken reads whether the first delete batch of a purge took
 // effect: false when restic opens the repository as repoID and the
 // listing ls shows its config and its keys (nothing was deleted); true
-// when restic finds no repository (its config is gone), or no key opens
-// it and the listing shows keys/ without a key. Anything else is an
-// error: the state is not known.
+// when restic finds no repository and the listing agrees (it shows no
+// directory, or the directory without its config), or no key opens it
+// and the listing shows keys/ without a key. Anything else is an error:
+// the state is not known. One answer is never enough on its own: restic
+// says "no repository" of any path that holds no config, so a transient
+// error of the server, or a destination changed meanwhile, would
+// otherwise complete a purge that deleted nothing.
 func firstDeleteTaken(ctx context.Context, repo PurgeRepo, repoID string, ls *purgeListing) (bool, error) {
 	id, err := repo.ConfigID(ctx)
 	switch code := restic.ExitCode(err); {
@@ -705,8 +747,10 @@ func firstDeleteTaken(ctx context.Context, repo PurgeRepo, repoID string, ls *pu
 		return false, nil
 	case err == nil:
 		return false, fmt.Errorf("restic still opens repository %s, but the listing of %s does not show its config and keys", id, ls.dir)
-	case code == restic.ExitNoRepository:
+	case code == restic.ExitNoRepository && (!ls.exists || !ls.config):
 		return true, nil
+	case code == restic.ExitNoRepository:
+		return false, fmt.Errorf("restic finds no repository at %s, but the listing shows its config", ls.dir)
 	case code == restic.ExitWrongPassword && ls.exists && len(ls.files["keys"]) == 0:
 		return true, nil
 	}

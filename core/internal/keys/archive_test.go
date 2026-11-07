@@ -407,3 +407,44 @@ func TestMovePurgedRefusesTwoStartedMoves(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// PurgeStarted reads a move cut short, and neither an archive never
+// moved nor one whose move finished.
+func TestPurgeStarted(t *testing.T) {
+	d := keyDir(t)
+	if _, _, err := EnsureArchiveKey(d, aidOne); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteNewOwner(d, sampleOwner(aidOne, guidOne)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := PurgeStarted(d, aidOne); err != nil || got {
+		t.Fatalf("never moved: %v %v", got, err)
+	}
+	ad := filepath.Join(d, "archive")
+	purged := filepath.Join(ad, ".purged")
+	if err := os.Mkdir(purged, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := PurgeStarted(d, aidOne); err != nil || got {
+		t.Fatalf("nothing kept: %v %v", got, err)
+	}
+	if err := os.Link(filepath.Join(ad, aidOne+".key"), filepath.Join(purged, aidOne+".20271106.key")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := PurgeStarted(d, aidOne); err != nil || !got {
+		t.Fatalf("key linked: %v %v", got, err)
+	}
+	if err := os.Remove(filepath.Join(ad, aidOne+".key")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := PurgeStarted(d, aidOne); err != nil || !got {
+		t.Fatalf("key moved, owner file in place: %v %v", got, err)
+	}
+	if err := MovePurged(d, aidOne, time.Date(2027, 11, 7, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := PurgeStarted(d, aidOne); err != nil || got {
+		t.Fatalf("moved: %v %v", got, err)
+	}
+}
