@@ -271,3 +271,21 @@ add_hook('DailyCronJob', 20, static function (array $vars): void {
         \WHMCS\Module\Server\Relical\Billing\CatchUp::fromWhmcs()->run();
     });
 });
+
+/*
+ * DailyCronJob, priority 90, after every other daily hook of the module
+ * (the overdue fallback, the status sweep and the catch-up, so what they
+ * did today is seen): the daily reconciliation (Reconcile\Reconciler, plan
+ * D4). It syncs the terms first, reads every Relical server's usage once,
+ * compares every addon in scope with Plesk and every archived domain with
+ * WHMCS, keeps the differences in the fourteen groups with the amount at
+ * stake, and mails them to the administrators once a day when there are
+ * any. It repairs nothing but the API flags that match WHMCS's status,
+ * which the converger re-sends.
+ * https://developers.whmcs.com/hooks-reference/cron/
+ */
+add_hook('DailyCronJob', 90, static function (array $vars): void {
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('DailyCronJob', static function (): void {
+        \WHMCS\Module\Server\Relical\Reconcile\Reconciler::fromWhmcs()->run();
+    });
+});

@@ -45,6 +45,15 @@ interface Repository
 
     public function service(int $serviceId): ?ServiceRow;
 
+    /**
+     * The hosting services whose domain is exactly this name
+     * (tblhosting.domain), by id: the daily reconciliation names the client
+     * of a Plesk subscription archived without an addon (plan D4 group 1).
+     *
+     * @return list<ServiceRow>
+     */
+    public function servicesForDomain(string $domain): array;
+
     public function server(int $serverId): ?ServerRow;
 
     /**
@@ -140,6 +149,14 @@ interface Repository
      * under it (plan D3.2). Refused (\LogicException) outside a transaction.
      */
     public function lockBinding(int $addonId): ?BindingRow;
+
+    /**
+     * Every binding of the GUID, live or not, the most recently changed
+     * first: the addon an archive was last billed through, after it ended.
+     *
+     * @return list<BindingRow>
+     */
+    public function bindingsForGuid(string $guid): array;
 
     /** @return list<BindingRow> every binding of the service's addons, by addon id */
     public function bindingsForService(int $serviceId): array;

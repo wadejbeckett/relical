@@ -645,8 +645,8 @@ final class FinalChargerTest extends StorageTestCase
     public function testTheDailyRunIsRegisteredAfterTheSchemaRepair(): void
     {
         $daily = HookRegistry::for('DailyCronJob');
-        self::assertCount(3, $daily);
-        self::assertSame([1, 20, 20], array_map(static fn (array $hook): int => $hook['priority'], $daily));
+        self::assertCount(4, $daily);
+        self::assertSame([1, 20, 20, 90], array_map(static fn (array $hook): int => $hook['priority'], $daily));
     }
 
     // ---- an addon made live again ----

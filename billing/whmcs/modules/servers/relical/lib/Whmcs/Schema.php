@@ -298,6 +298,11 @@ final class Schema
                     'amount_cents' => static fn (Blueprint $t) => $t->unsignedBigInteger('amount_cents')->nullable(),
                     'currency_code' => static fn (Blueprint $t) => $t->string('currency_code', 8)->nullable(),
                     'resolved_at' => static fn (Blueprint $t) => $t->dateTime('resolved_at')->nullable(),
+                    // When the row went out in the daily reconciliation's
+                    // mail: each difference is mailed once, and a row
+                    // recorded after the day's mail goes out with the next
+                    // one (W16).
+                    'mailed_at' => static fn (Blueprint $t) => $t->dateTime('mailed_at')->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->index(['day']);

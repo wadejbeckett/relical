@@ -10,6 +10,7 @@ use WHMCS\Module\Server\Relical\Api\ControlClient;
 use WHMCS\Module\Server\Relical\Api\Credentials;
 use WHMCS\Module\Server\Relical\Lifecycle\Converger;
 use WHMCS\Module\Server\Relical\Lifecycle\IntentStore;
+use WHMCS\Module\Server\Relical\Text\AdminText;
 use WHMCS\Module\Server\Relical\Whmcs\BindingRow;
 
 /**
@@ -231,7 +232,12 @@ final class ConvergerTest extends LifecycleSceneTestCase
             $this->later('+1 hour');
         }
 
-        self::assertSame([], $this->mails());
+        // The converger mails nothing; the daily reconciliation's own mail
+        // is the one administrators get each day.
+        self::assertSame([], array_values(array_filter(
+            $this->mails(),
+            static fn (string $subject): bool => !str_starts_with($subject, AdminText::SUBJECT)
+        )));
         self::assertFalse($this->intent(202)?->isOpen());
         self::assertSame('Pending', $this->addonStatus(202));
     }

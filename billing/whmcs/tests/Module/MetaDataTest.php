@@ -47,7 +47,7 @@ final class MetaDataTest extends ModuleTestCase
         ], Settings::KEYS);
     }
 
-    public function testHooksFileRegistersTheSchemaRepairTheTermsFreezeTheUsageReadsTheInvoiceAndStatusHooksAndTheCatchUp(): void
+    public function testHooksFileRegistersTheSchemaRepairTheTermsFreezeTheUsageReadsTheInvoiceAndStatusHooksTheCatchUpAndTheReconciliation(): void
     {
         $this->loadHooks();
 
@@ -60,7 +60,7 @@ final class MetaDataTest extends ModuleTestCase
             ],
             array_keys(HookRegistry::all())
         );
-        self::assertCount(3, HookRegistry::for('DailyCronJob'));
+        self::assertCount(4, HookRegistry::for('DailyCronJob'));
         self::assertCount(1, HookRegistry::for('AdminAreaPage'));
         self::assertCount(1, HookRegistry::for('PreCronJob'));
         self::assertCount(1, HookRegistry::for('PreInvoicingGenerateInvoiceItems'));
@@ -127,7 +127,7 @@ final class MetaDataTest extends ModuleTestCase
             "HOOK DailyCronJob\nHOOK AdminAreaPage\nHOOK PreCronJob\nHOOK PreInvoicingGenerateInvoiceItems\n"
             . "HOOK InvoiceCreation\nHOOK InvoiceCancelled\nHOOK InvoiceRefunded\nHOOK InvoiceSplit\nHOOK InvoiceUnpaid\nHOOK AfterCronJob\n"
             . "HOOK DailyCronJob\nHOOK AddonActivated\nHOOK AddonSuspended\nHOOK AddonUnsuspended\nHOOK AddonTerminated\n"
-            . "HOOK AddonCancelled\nHOOK AddonDeleted\nHOOK InvoicePaid\nHOOK DailyCronJob\n"
+            . "HOOK AddonCancelled\nHOOK AddonDeleted\nHOOK InvoicePaid\nHOOK DailyCronJob\nHOOK DailyCronJob\n"
             . '[{"DisplayName":"Relical for WHMCS","APIVersion":"1.1","RequiresServer":true},[],"0.1.0",false]',
             $out
         );
@@ -180,7 +180,7 @@ final class MetaDataTest extends ModuleTestCase
             "HOOK DailyCronJob\nHOOK AdminAreaPage\nHOOK PreCronJob\nHOOK PreInvoicingGenerateInvoiceItems\n"
             . "HOOK InvoiceCreation\nHOOK InvoiceCancelled\nHOOK InvoiceRefunded\nHOOK InvoiceSplit\nHOOK InvoiceUnpaid\nHOOK AfterCronJob\n"
             . "HOOK DailyCronJob\nHOOK AddonActivated\nHOOK AddonSuspended\nHOOK AddonUnsuspended\nHOOK AddonTerminated\n"
-            . "HOOK AddonCancelled\nHOOK AddonDeleted\nHOOK InvoicePaid\nHOOK DailyCronJob\n"
+            . "HOOK AddonCancelled\nHOOK AddonDeleted\nHOOK InvoicePaid\nHOOK DailyCronJob\nHOOK DailyCronJob\n"
             . '[false,true,true,false]',
             $out
         );

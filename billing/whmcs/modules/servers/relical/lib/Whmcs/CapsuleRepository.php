@@ -105,10 +105,21 @@ final class CapsuleRepository implements Repository
     public function service(int $serviceId): ?ServiceRow
     {
         $row = $this->db->table('tblhosting')->where('id', $serviceId)->first();
-        if ($row === null) {
-            return null;
+        return $row === null ? null : self::serviceRow((array) $row);
+    }
+
+    public function servicesForDomain(string $domain): array
+    {
+        $out = [];
+        foreach ($this->db->table('tblhosting')->where('domain', $domain)->orderBy('id')->get() as $row) {
+            $out[] = self::serviceRow((array) $row);
         }
-        $r = (array) $row;
+        return $out;
+    }
+
+    /** @param array<mixed> $r */
+    private static function serviceRow(array $r): ServiceRow
+    {
         return new ServiceRow(
             id: self::int($r['id']),
             clientId: self::int($r['userid']),
@@ -307,6 +318,17 @@ final class CapsuleRepository implements Repository
         }
         $row = $this->db->table('mod_relical_bindings')->where('addon_id', $addonId)->lockForUpdate()->first();
         return $row === null ? null : self::bindingRow((array) $row);
+    }
+
+    public function bindingsForGuid(string $guid): array
+    {
+        $out = [];
+        $rows = $this->db->table('mod_relical_bindings')->where('domain_guid', $guid)
+            ->orderByDesc('updated_at')->orderByDesc('addon_id')->get();
+        foreach ($rows as $row) {
+            $out[] = self::bindingRow((array) $row);
+        }
+        return $out;
     }
 
     public function bindingsForService(int $serviceId): array
@@ -587,6 +609,8 @@ final class CapsuleRepository implements Repository
             code: self::str($r['code']),
             rate: self::decimal($r['rate'], 'tblcurrencies.rate'),
             isDefault: self::flag($r['default']),
+            prefix: self::str($r['prefix'] ?? ''),
+            suffix: self::str($r['suffix'] ?? ''),
         );
     }
 

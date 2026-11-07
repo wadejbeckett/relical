@@ -29,7 +29,7 @@ final class SchemaTest extends TestCase
         'mod_relical_charges' => ['id', 'addon_id', 'slot_start', 'delta_blocks', 'amount_cents', 'kind', 'state', 'invoice_id', 'invoice_item_id', 'billable_id', 'line_group', 'rebill_of', 'void_reason', 'created_at', 'confirmed_at', 'voided_at', 'line_description', 'blocks_after', 'sent_at', 'seen_item_id'],
         'mod_relical_rebills' => ['rebill_id', 'void_id', 'blocks'],
         'mod_relical_intents' => ['addon_id', 'desired', 'reason', 'generation', 'request_id', 'attempts', 'next_at', 'last_error', 'created_at', 'confirmed_at', 'alerted_at', 'ended_at', 'activation_failed_at', 'overdue_invoice_id'],
-        'mod_relical_differences' => ['id', 'day', 'group', 'kind', 'addon_id', 'domain_guid', 'detail', 'amount_cents', 'currency_code', 'resolved_at'],
+        'mod_relical_differences' => ['id', 'day', 'group', 'kind', 'addon_id', 'domain_guid', 'detail', 'amount_cents', 'currency_code', 'resolved_at', 'mailed_at'],
         'mod_relical_recoveries' => ['id', 'archive_id', 'domain_guid', 'domain_name', 'client_id', 'pending_addon_id', 'billable_id', 'invoice_id', 'amount_cents', 'currency_code', 'raised_by', 'raised_at', 'paid_at', 'used_at'],
         'mod_relical_cache' => ['server_id', 'cache_key', 'body', 'expires_at'],
         'mod_relical_ends' => ['addon_id', 'end_day', 'recorded_at', 'live_since', 'settled_at'],

@@ -7,6 +7,7 @@ namespace Relical\Whmcs\Tests\Module;
 use Illuminate\Database\Connection;
 use Relical\Whmcs\Tests\Stubs\ActivityLog;
 use Relical\Whmcs\Tests\Stubs\HookRegistry;
+use Relical\Whmcs\Tests\Stubs\LocalApi;
 use Relical\Whmcs\Tests\Support\SqliteCapsule;
 use WHMCS\Module\Server\Relical\Whmcs\Schema;
 
@@ -24,6 +25,10 @@ final class SchemaRepairHookTest extends ModuleTestCase
     {
         parent::setUp();
         $this->db = SqliteCapsule::connection();
+        // The daily reconciliation at the end of the cron mails what it
+        // finds (here: the settings an empty installation lacks); WHMCS
+        // takes the mail, so nothing about it reaches the activity log.
+        LocalApi::answer('SendAdminEmail', ['result' => 'success']);
         $this->loadHooks();
     }
 

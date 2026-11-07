@@ -25,7 +25,7 @@ final class StatusSweepTest extends LifecycleSceneTestCase
             self::assertCount(1, HookRegistry::for($hook), $hook);
         }
         self::assertCount(1, HookRegistry::for('AfterCronJob'));
-        self::assertSame([1, 20, 20], array_column(HookRegistry::for('DailyCronJob'), 'priority'));
+        self::assertSame([1, 20, 20, 90], array_column(HookRegistry::for('DailyCronJob'), 'priority'));
     }
 
     public function testCancelledByHandEndsTheArchiveAndPlansTheFinal(): void
@@ -177,7 +177,8 @@ final class StatusSweepTest extends LifecycleSceneTestCase
 
         self::assertSame(BindingRow::RELEASED, $this->repo->binding(202)?->state);
         self::assertNull($this->repo->guidHolder(self::SHOP));
-        self::assertSame([], $this->operations());
+        // Only the daily reconciliation's read of the server's usage.
+        self::assertSame(['usage'], $this->operations());
     }
 
     public function testAHookForAnotherModulesAddonDoesNothing(): void
