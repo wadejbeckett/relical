@@ -53,6 +53,13 @@ final class AddonFacts
     public const LAST_READ = 'Last usage read';
     public const SLOT = 'This slot';
 
+    /** Every label, in the order of() gives them. */
+    public const LABELS = [
+        self::DOMAIN, self::BINDING, self::SERVER, self::SUBSCRIPTION, self::PLESK_DOMAIN, self::ARCHIVE,
+        self::STATE, self::ENABLED_BY, self::FROZEN_BY, self::MODE, self::OWNER, self::LAST_RUN,
+        self::SIZE, self::BLOCKS, self::LAST_READ, self::SLOT,
+    ];
+
     private const NOT_CHECKED = 'not checked yet';
 
     private const SOURCES = [
@@ -106,7 +113,7 @@ final class AddonFacts
     /** The addon's row on the module page (relative to WHMCS's admin folder). */
     public static function modulePage(int $addonId): string
     {
-        return 'addonmodules.php?module=relicalbilling&addon=' . $addonId;
+        return 'addonmodules.php?module=relicalbilling&addon=' . $addonId . '#relical-addon-' . $addonId;
     }
 
     /**

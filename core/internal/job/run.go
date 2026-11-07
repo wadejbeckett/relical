@@ -216,16 +216,69 @@ type Result struct {
 	Seconds      float64   `json:"seconds,omitempty"`
 	Note         string    `json:"note,omitempty"`
 	Error        string    `json:"error,omitempty"`
+	// Archive is the archive run's own facts (unit ArchiveUnit).
+	Archive *ArchiveFacts `json:"archive,omitempty"`
 }
 
+// ArchiveUnit is the unit of the results of an archive run.
+const ArchiveUnit = "archive"
+
+// ArchiveFacts is the archive object of an archive result (contract
+// 4.3): what one run did with one archive.
+type ArchiveFacts struct {
+	ID          string   `json:"id"`
+	Domain      string   `json:"domain"`
+	RID         string   `json:"rid"`
+	Batches     int      `json:"batches"`
+	Added       int      `json:"added"`
+	NewContents int      `json:"new_contents"`
+	NewBytes    uint64   `json:"new_bytes"`
+	Confirmed   int      `json:"confirmed"`
+	Gone        int      `json:"gone"`
+	BehindBytes int64    `json:"behind_bytes"`
+	Warnings    []string `json:"warnings"`
+	Removal     Removal  `json:"removal"`
+	Alarms      []string `json:"alarms"`
+	// ClockSkewSeconds is measured by removal (its clock check); a run
+	// that made no such check leaves it out.
+	ClockSkewSeconds *int64 `json:"clock_skew_seconds,omitempty"`
+}
+
+// The states of Removal.
+const (
+	RemovalSkipped = "skipped"
+	RemovalGrace   = "grace"
+	RemovalDone    = "done"
+	RemovalStopped = "stopped"
+)
+
+// Removal is what an archive run's removal did: Reason only with skipped
+// and stopped, Due only with grace.
+type Removal struct {
+	State        string `json:"state"`
+	Reason       string `json:"reason,omitempty"`
+	Due          string `json:"due,omitempty"`
+	Candidates   int    `json:"candidates"`
+	Removed      int    `json:"removed"`
+	RemovedBytes uint64 `json:"removed_bytes"`
+	Capped       int    `json:"capped"`
+}
+
+// ArchiveStatePrefix starts the state key of an archive result.
+const ArchiveStatePrefix = "archive:"
+
 // StateKey is the result's unit key in state.json: the unit, db:<name>
-// for a database, or RepositoryKey for forget, check and stats.
+// for a database, archive:<domain> for an archive run (so the archived
+// domains of one subscription keep one entry each), or RepositoryKey for
+// forget, check and stats.
 func (r Result) StateKey() string {
 	switch {
 	case r.Unit == "":
 		return RepositoryKey
 	case r.Unit == DBTag && r.Database != "":
 		return DBTag + ":" + r.Database
+	case r.Unit == ArchiveUnit && r.Archive != nil && r.Archive.Domain != "":
+		return ArchiveStatePrefix + r.Archive.Domain
 	}
 	return r.Unit
 }

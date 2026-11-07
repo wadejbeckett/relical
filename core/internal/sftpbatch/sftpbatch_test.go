@@ -260,3 +260,157 @@ func TestNoFileReadsConfigDestination(t *testing.T) {
 		t.Errorf("use the Transport of a destination.Target:\n%s", strings.Join(v, "\n"))
 	}
 }
+
+// A batch of listings lists every directory with "-ls -1a", so one that
+// does not exist lists as nothing and stops nothing; rmdir removes only
+// an empty directory. Both transports answer alike.
+func TestListEachAndRmdir(t *testing.T) {
+	fake := testutil.NewFakeSftp(t)
+	tg, err := destination.Build(storageBox, destination.RoleArchive, "a0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := testutil.PlainTempDir(t)
+	lbase := filepath.Join(root, "relical")
+	ltg, err := destination.Build(config.Destination{Repository: lbase + "/{subscription}", ArchiveRepository: lbase + "/_archive/{archive}"},
+		destination.RoleArchive, "a0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		tr   destination.Transport
+		disk string // where the transport's paths are on this computer
+		r    Runner
+	}{
+		{"sftp", tg.Transport, fake.Root + "/", Runner{Bin: fake.Bin, Env: fake.Env}},
+		{"local", ltg.Transport, "", Runner{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := c.tr.Dir
+			if err := os.MkdirAll(filepath.Join(c.disk+dir, "data", "00"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			os.WriteFile(filepath.Join(c.disk+dir, "data", "00", "f1"), nil, 0o600)
+			os.WriteFile(filepath.Join(c.disk+dir, "config"), nil, 0o600)
+			b := New(c.tr)
+			b.ListEach(dir, dir+"/data", dir+"/data/00", dir+"/data/01")
+			got, err := c.r.Lists(context.Background(), b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, names := range got {
+				sort.Strings(names)
+			}
+			want := map[string][]string{dir: {"config", "data"}, dir + "/data": {"00"}, dir + "/data/00": {"f1"}, dir + "/data/01": {}}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("listings %q, want %q", got, want)
+			}
+			rm := New(c.tr)
+			rm.Rmdir(dir + "/data/00") // not empty
+			if _, err := c.r.Run(context.Background(), rm); err == nil {
+				t.Error("rmdir removed a directory that holds a file")
+			}
+			rm = New(c.tr)
+			rm.Remove(dir + "/data") // a directory, not a file
+			if _, err := c.r.Run(context.Background(), rm); err == nil {
+				t.Error("rm removed a directory")
+			}
+			rm = New(c.tr)
+			rm.Remove(dir + "/data/00/f1")
+			rm.Rmdir(dir + "/data/00")
+			rm.Rmdir(dir + "/data")
+			if _, err := c.r.Run(context.Background(), rm); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(c.disk+dir, "data")); !os.IsNotExist(err) {
+				t.Errorf("data still there: %v", err)
+			}
+		})
+	}
+	if got := fake.Batches(); len(got) < 1 || got[0] != "-ls -1a relical/_archive/a0123456789abcdef\n-ls -1a relical/_archive/a0123456789abcdef/data\n"+
+		"-ls -1a relical/_archive/a0123456789abcdef/data/00\n-ls -1a relical/_archive/a0123456789abcdef/data/01\n" {
+		t.Errorf("listing batch %q", got)
+	}
+}
+
+// A batch of listings holds listings only, and runs only through Lists.
+func TestListEachStandsAlone(t *testing.T) {
+	tr := escrowTransport(t)
+	b := New(tr)
+	b.Remove(tr.Dir + "/x")
+	b.ListEach(tr.Dir)
+	if _, err := b.Text(); err == nil {
+		t.Error("a removal and a batch listing were mixed")
+	}
+	b = New(tr)
+	b.ListEach(tr.Dir)
+	b.Rmdir(tr.Dir)
+	if _, err := b.Text(); err == nil {
+		t.Error("a batch listing and an rmdir were mixed")
+	}
+	b = New(tr)
+	b.ListEach(tr.Dir)
+	if _, err := (Runner{}).Run(context.Background(), b); err == nil {
+		t.Error("Run ran a batch of listings")
+	}
+	b = New(tr)
+	b.Remove(tr.Dir + "/x")
+	if _, err := (Runner{}).Lists(context.Background(), b); err == nil {
+		t.Error("Lists ran a batch that is not one of listings")
+	}
+}
+
+// The output of a batch of listings is read strictly: a line that is not
+// an entry of the directory being listed fails the read.
+func TestParseListings(t *testing.T) {
+	ops := []op{{kind: opListEach, a: "relical/_archive/a1/data"}, {kind: opListEach, a: "relical/_archive/a1/keys"}}
+	out := "sftp> -ls -1a relical/_archive/a1/data\nrelical/_archive/a1/data/.\nrelical/_archive/a1/data/..\nrelical/_archive/a1/data/00\r\n" +
+		"sftp> -ls -1a relical/_archive/a1/keys\n/home/u/relical/_archive/a1/keys/" + strings.Repeat("a", 64) + "\n"
+	got, err := parseListings(out, ops)
+	if err != nil || !reflect.DeepEqual(got, map[string][]string{"relical/_archive/a1/data": {"00"}, "relical/_archive/a1/keys": {strings.Repeat("a", 64)}}) {
+		t.Errorf("%q %v", got, err)
+	}
+	for _, bad := range []string{
+		"relical/_archive/a1/data/00\n",                                                    // before any echo
+		"sftp> -ls -1a relical/_archive/a1/data\nrelical/_archive/a1/keys/x\n",             // another directory's entry
+		"sftp> -ls -1a relical/_archive/a1/data\nname with\nnewline\n",                     // a name split by a newline
+		"sftp> -ls -1a relical/_archive/a1/index\n",                                        // not asked for
+		"sftp> rm relical/_archive/a1/config\n",                                            // another command
+		"sftp> -ls -1a relical/_archive/a1/data\nrelical/_archive/a1/data/sub/f\n",         // a deeper path
+		"sftp> -ls -1a relical/_archive/a1/data\nrelical/_archive/a1/database/00\n",        // a sibling with the same prefix
+		"sftp> -ls -1a relical/_archive/a1/data\nother/relical/_archive/a1/data-x/00\n",    // a name that only ends like it
+		"sftp> -ls -1a relical/_archive/a1/data\n/x/relical/_archive/a1/data/00/../../k\n", // a path leaving it
+	} {
+		if got, err := parseListings(bad, ops); err == nil {
+			t.Errorf("%q read as %q", bad, got)
+		}
+	}
+}
+
+// A listing longer than the runner keeps fails instead of being cut short.
+func TestLongListingFails(t *testing.T) {
+	fake := testutil.NewFakeSftp(t)
+	tr := escrowTransport(t)
+	if err := os.MkdirAll(filepath.Join(fake.Root, tr.Dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		os.WriteFile(filepath.Join(fake.Root, tr.Dir, strings.Repeat("f", 40)+string(rune('a'+i))), nil, 0o600)
+	}
+	b := New(tr)
+	b.ListEach(tr.Dir)
+	r := Runner{Bin: fake.Bin, Env: fake.Env, MaxOutput: 256}
+	if got, err := r.Lists(context.Background(), b); err == nil || !strings.Contains(err.Error(), "longer than 256 bytes") {
+		t.Errorf("%q %v", got, err)
+	}
+	l := New(tr)
+	l.List(tr.Dir)
+	if got, err := r.Run(context.Background(), l); err == nil {
+		t.Errorf("a cut listing was read: %q", got)
+	}
+	r.MaxOutput = 0
+	if got, err := r.Lists(context.Background(), b); err != nil || len(got[tr.Dir]) != 20 {
+		t.Errorf("%d names %v", len(got[tr.Dir]), err)
+	}
+}

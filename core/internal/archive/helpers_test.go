@@ -265,3 +265,12 @@ func spec(guid string) Spec {
 		Account: keys.Account{ID: "5", Login: "cust1", Type: "customer"}, Destination: "d", DestinationOwner: "provider",
 		ServerID: "host.example.test", By: "inventory"}
 }
+
+// testDestinations resolves every destination to d, owned by the
+// provider.
+func testDestinations(name string) (string, string) {
+	if name == "" {
+		name = "d"
+	}
+	return name, config.OwnerProvider
+}

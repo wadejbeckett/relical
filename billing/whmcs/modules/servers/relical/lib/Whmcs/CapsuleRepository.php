@@ -484,9 +484,30 @@ final class CapsuleRepository implements Repository
         return self::recoveryRows($this->db->table('mod_relical_recoveries')
             ->whereNotNull('paid_at')
             ->whereNull('used_at')
+            ->whereNull('credited_at')
             ->whereNotNull('pending_addon_id')
             ->orderBy('id')
             ->get());
+    }
+
+    public function paidUnusedRecoveries(): array
+    {
+        return self::recoveryRows($this->db->table('mod_relical_recoveries')
+            ->whereNotNull('paid_at')
+            ->whereNull('used_at')
+            ->whereNull('credited_at')
+            ->orderBy('id')
+            ->get());
+    }
+
+    public function creditRecovery(int $recoveryId, string $by, string $at): bool
+    {
+        return $this->db->table('mod_relical_recoveries')
+            ->where('id', $recoveryId)
+            ->whereNotNull('paid_at')
+            ->whereNull('used_at')
+            ->whereNull('credited_at')
+            ->update(['credited_at' => $at, 'credited_by' => mb_substr($by, 0, 64), 'open_key' => null]) === 1;
     }
 
     /**
@@ -513,6 +534,12 @@ final class CapsuleRepository implements Repository
                 raisedAt: self::str($r['raised_at']),
                 paidAt: self::date($r['paid_at']),
                 usedAt: self::date($r['used_at']),
+                voidedAt: self::date($r['voided_at'] ?? null),
+                voidReason: ($r['void_reason'] ?? null) === null ? null : self::str($r['void_reason']),
+                serverId: ($r['server_id'] ?? null) === null ? null : self::int($r['server_id']),
+                purgeDue: self::date($r['purge_due'] ?? null),
+                creditedAt: self::date($r['credited_at'] ?? null),
+                creditedBy: ($r['credited_by'] ?? null) === null ? null : self::str($r['credited_by']),
             );
         }
         return $out;
@@ -524,11 +551,174 @@ final class CapsuleRepository implements Repository
             ->where('id', $recoveryId)
             ->whereNotNull('paid_at')
             ->whereNull('used_at')
+            ->whereNull('credited_at')
             ->where(static function ($query) use ($addonId, $abandoned): void {
                 $query->whereNull('pending_addon_id')->orWhereIn('pending_addon_id', $abandoned === null ? [$addonId] : [$addonId, $abandoned]);
             })
-            ->update(['used_at' => $at, 'pending_addon_id' => $addonId]);
+            ->update(['used_at' => $at, 'pending_addon_id' => $addonId, 'open_key' => null]);
         return $changed === 1;
+    }
+
+    public function recovery(int $recoveryId): ?RecoveryRow
+    {
+        return self::recoveryRows($this->db->table('mod_relical_recoveries')->where('id', $recoveryId)->get())[0] ?? null;
+    }
+
+    public function recoveryForBillable(int $billableId): ?RecoveryRow
+    {
+        return self::recoveryRows($this->db->table('mod_relical_recoveries')->where('billable_id', $billableId)->orderBy('id')->limit(1)->get())[0] ?? null;
+    }
+
+    public function unpaidRecoveries(): array
+    {
+        return self::recoveryRows($this->db->table('mod_relical_recoveries')
+            ->whereNull('paid_at')
+            ->whereNull('voided_at')
+            ->orderBy('id')
+            ->get());
+    }
+
+    public function addRecovery(
+        string $archiveId,
+        string $domainGuid,
+        string $domainName,
+        int $clientId,
+        ?int $pendingAddonId,
+        int $amountCents,
+        string $currencyCode,
+        string $raisedBy,
+        string $raisedAt,
+        ?int $serverId = null,
+        ?string $purgeDue = null,
+    ): ?int {
+        try {
+            return (int) $this->db->table('mod_relical_recoveries')->insertGetId([
+                'archive_id' => $archiveId,
+                'domain_guid' => $domainGuid,
+                'domain_name' => $domainName,
+                'client_id' => $clientId,
+                'pending_addon_id' => $pendingAddonId,
+                'amount_cents' => $amountCents,
+                'currency_code' => $currencyCode,
+                'raised_by' => $raisedBy,
+                'raised_at' => $raisedAt,
+                'server_id' => $serverId,
+                'purge_due' => $purgeDue,
+                'open_key' => $archiveId,
+            ]);
+        } catch (QueryException $e) {
+            if (!DuplicateKey::is($e)) {
+                throw $e;
+            }
+            return null;
+        }
+    }
+
+    public function setRecoveryBillable(int $recoveryId, int $billableId): bool
+    {
+        return $this->db->table('mod_relical_recoveries')
+            ->where('id', $recoveryId)
+            ->whereNull('billable_id')
+            ->update(['billable_id' => $billableId]) === 1;
+    }
+
+    public function voidRecovery(int $recoveryId, string $reason, string $at): bool
+    {
+        return $this->db->table('mod_relical_recoveries')
+            ->where('id', $recoveryId)
+            ->whereNull('paid_at')
+            ->whereNull('voided_at')
+            ->update(['voided_at' => $at, 'void_reason' => mb_substr($reason, 0, 255), 'open_key' => null]) === 1;
+    }
+
+    public function markRecoveryPaid(int $recoveryId, int $invoiceId, string $at): bool
+    {
+        return $this->db->table('mod_relical_recoveries')
+            ->where('id', $recoveryId)
+            ->whereNull('paid_at')
+            ->update(['paid_at' => $at, 'invoice_id' => $invoiceId]) === 1;
+    }
+
+    public function reopenRecovery(int $recoveryId): bool
+    {
+        $row = $this->recovery($recoveryId);
+        if ($row === null || $row->usedAt !== null || $row->creditedAt !== null) {
+            return false;
+        }
+        try {
+            $this->db->table('mod_relical_recoveries')->where('id', $recoveryId)->whereNull('used_at')->whereNull('credited_at')->update(['open_key' => $row->archiveId]);
+        } catch (QueryException $e) {
+            if (!DuplicateKey::is($e)) {
+                throw $e;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    public function recoveriesForInvoice(int $invoiceId): array
+    {
+        return self::recoveryRows($this->db->table('mod_relical_recoveries')->where('invoice_id', $invoiceId)->orderBy('id')->get());
+    }
+
+    public function unpayRecovery(int $recoveryId, int $invoiceId): bool
+    {
+        $row = $this->recovery($recoveryId);
+        if ($row === null || $row->paidAt === null || $row->invoiceId !== $invoiceId || $row->usedAt !== null || $row->creditedAt !== null) {
+            return false;
+        }
+        $values = ['paid_at' => null, 'invoice_id' => null];
+        if ($row->voidedAt !== null) {
+            $values['open_key'] = null;
+        }
+        return $this->db->table('mod_relical_recoveries')
+            ->where('id', $recoveryId)
+            ->where('invoice_id', $invoiceId)
+            ->whereNotNull('paid_at')
+            ->whereNull('used_at')
+            ->whereNull('credited_at')
+            ->update($values) === 1;
+    }
+
+    public function unvoidRecovery(int $recoveryId): bool
+    {
+        $row = $this->recovery($recoveryId);
+        if ($row === null || $row->voidedAt === null || $row->paidAt !== null || $row->usedAt !== null || $row->creditedAt !== null) {
+            return false;
+        }
+        try {
+            return $this->db->table('mod_relical_recoveries')
+                ->where('id', $recoveryId)
+                ->whereNotNull('voided_at')
+                ->whereNull('paid_at')
+                ->whereNull('used_at')
+                ->whereNull('credited_at')
+                ->update(['voided_at' => null, 'void_reason' => null, 'open_key' => $row->archiveId]) === 1;
+        } catch (QueryException $e) {
+            if (!DuplicateKey::is($e)) {
+                throw $e;
+            }
+            return false;
+        }
+    }
+
+    public function voidBilledRecoveries(): array
+    {
+        return self::recoveryRows($this->db->table('mod_relical_recoveries')
+            ->whereNotNull('voided_at')
+            ->whereNull('paid_at')
+            ->whereNull('used_at')
+            ->whereNull('credited_at')
+            ->whereNotNull('billable_id')
+            ->orderBy('id')
+            ->get());
+    }
+
+    public function attachRecoveryAddon(int $recoveryId, ?int $from, ?int $addonId): bool
+    {
+        $query = $this->db->table('mod_relical_recoveries')->where('id', $recoveryId)->whereNull('used_at');
+        $query = $from === null ? $query->whereNull('pending_addon_id') : $query->where('pending_addon_id', $from);
+        return $query->update(['pending_addon_id' => $addonId]) === 1;
     }
 
     /**

@@ -69,10 +69,26 @@ final class ConnectionTest
             return self::failed('The server record cannot be used: ' . $e->getMessage() . '.');
         }
 
+        $result = self::check($credentials);
+
+        return ['success' => $result['success'], 'error' => $result['error']];
+    }
+
+    /**
+     * Test Connection for a server record already saved (the module page's
+     * Servers tab, plan D6): info on $credentials with the same checks as
+     * run(), the version written to the activity log on success. The answer
+     * names the extension's version whenever Plesk answered info; the key
+     * never reaches the error.
+     *
+     * @return array{success: bool, error: string, version: ?string}
+     */
+    public static function check(Credentials $credentials): array
+    {
         try {
             $info = ControlClient::forServer($credentials)->info();
         } catch (\Throwable $e) {
-            return self::failed($credentials->mask(self::explain($e, $credentials->serverKey())));
+            return self::failed($credentials->mask(self::explain($e, $credentials->serverKey()))) + ['version' => null];
         }
 
         if ($info->apiVersion !== self::API_VERSION) {
@@ -83,7 +99,7 @@ final class ConnectionTest
                 $info->apiVersion,
                 Module::DISPLAY_NAME,
                 self::API_VERSION
-            ));
+            )) + ['version' => $info->extensionVersion];
         }
         $missing = $info->missingOperations(ControlClient::OPERATIONS);
         if ($missing !== []) {
@@ -93,7 +109,7 @@ final class ConnectionTest
                 $credentials->serverKey(),
                 implode(', ', $missing),
                 Module::DISPLAY_NAME
-            ));
+            )) + ['version' => $info->extensionVersion];
         }
 
         if (function_exists('logActivity')) {
@@ -106,7 +122,7 @@ final class ConnectionTest
             ));
         }
 
-        return ['success' => true, 'error' => ''];
+        return ['success' => true, 'error' => '', 'version' => $info->extensionVersion];
     }
 
     /** What went wrong with a call, in words an administrator can act on. */

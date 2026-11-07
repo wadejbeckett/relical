@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wadejbeckett/relical/core/internal/archive"
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/destination"
 	"github.com/wadejbeckett/relical/core/internal/escrow"
@@ -106,9 +107,7 @@ var commandFlags = map[string][]string{
 // build"} once its flags have been checked. The task that implements a
 // command removes it here.
 var notImplemented = map[string]bool{
-	"archive": true, "archive-cleanup": true,
-	"archive-adopt": true, "archive-purge": true,
-	"usage": true,
+	"archive-cleanup": true,
 }
 
 // errNotImplemented is the error of a command in notImplemented.
@@ -403,12 +402,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		if *subName == "" && *unit != "mail" {
 			return usageError(stderr, fmt.Sprintf("restore --unit %s needs --subscription", *unit))
 		}
-	case "archive-status", "archive-list", "archive-points", "archive-restore", "archive-ack", "archive-rebuild", "archive-repair":
+	case "archive-status", "archive-list", "archive-points", "archive-restore", "archive-ack", "archive-rebuild", "archive-repair", "archive-adopt", "archive-purge":
 		if msg := checkArchiveFlags(cmd, o, set); msg != "" {
 			return usageError(stderr, msg)
 		}
+	case "archive":
+		if msg := checkArchiveRunFlags(o, set); msg != "" {
+			return usageError(stderr, msg)
+		}
 	}
-	if notImplemented[cmd] {
+	// The removal dry run is removal's (task C19), which this build does
+	// not have yet.
+	if notImplemented[cmd] || (cmd == "archive" && *o.dryRun) {
 		return emit(stdout, nil, errors.New(errNotImplemented))
 	}
 	if noConfig[cmd] {
@@ -450,6 +455,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	if cmd == "report" {
 		return report(ctx, env, stdout)
 	}
+	// archive --due holds archive.lock from before the inventory is
+	// loaded: a second --due process does nothing and succeeds (4.3).
+	var due *archive.DueLock
+	if cmd == "archive" && *o.due {
+		if err := env.Prepare(); err != nil {
+			return emit(stdout, nil, err)
+		}
+		due, err = archive.LockDue(archive.PathsOf(cfg))
+		if errors.Is(err, archive.ErrBusy) {
+			if lg != nil {
+				lg.Note("archive.lock is held by another archive --due run, so this run did nothing")
+			}
+			return emitJSON(stdout, []job.Result{}, nil)
+		}
+		if err != nil {
+			return emit(stdout, nil, err)
+		}
+		defer due.Release()
+	}
 	if !noInventory[cmd] {
 		if env.Inv, err = inventory.Load(ctx, cfg); err != nil {
 			return emit(stdout, nil, err)
@@ -466,6 +490,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	}
 
 	switch cmd {
+	case "archive":
+		return runArchive(ctx, env, o, due, lg, emit, stdout, stderr)
+	case "usage":
+		return runUsage(env, *o.write, emit, stdout)
 	case "archive-status", "archive-list", "archive-points":
 		return runArchiveRead(ctx, cmd, env, o, stdout)
 	case "archive-restore":
@@ -476,6 +504,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return runArchiveRebuild(ctx, env, o, emit, stdout)
 	case "archive-repair":
 		return runArchiveRepair(ctx, env, o, emit, stdout)
+	case "archive-adopt":
+		return runArchiveAdopt(ctx, env, o, emit, stdout)
+	case "archive-purge":
+		return runArchivePurge(ctx, env, o, emit, stdout)
 	case "mailboxes":
 		sub, err := env.Subscription(*subName)
 		if err != nil {
@@ -634,6 +666,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		results = env.CheckAll(ctx, subs, *subset)
 	}
 	results = append(invalid, results...)
+	if cmd == "backup" && *all {
+		writeUsage(env, stderr)
+	}
 	code = emitJSON(stdout, results, nil) // already logged as they came
 	for _, r := range results {
 		if !r.OK {
@@ -717,5 +752,7 @@ func report(ctx context.Context, env job.Env, stdout io.Writer) int {
 	if invErr == nil {
 		inv = &loaded
 	}
-	return emitJSON(stdout, job.BuildReport(st, inv, invErr, env.Now()), nil)
+	rep := job.BuildReport(st, inv, invErr, env.Now())
+	rep.AddArchives(archive.ArchiveReportOf(archive.PathsOf(env.Cfg), env.Cfg, st, inv, env.Now()))
+	return emitJSON(stdout, rep, nil)
 }

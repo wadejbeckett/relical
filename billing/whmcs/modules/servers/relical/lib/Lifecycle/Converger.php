@@ -8,6 +8,7 @@ namespace WHMCS\Module\Server\Relical\Lifecycle;
 
 use Illuminate\Database\Connection;
 use WHMCS\Module\Server\Relical\Billing\Day;
+use WHMCS\Module\Server\Relical\Billing\Recovery;
 use WHMCS\Module\Server\Relical\Support\AdminMail;
 use WHMCS\Module\Server\Relical\Support\DifferenceRecorder;
 use WHMCS\Module\Server\Relical\Support\DifferenceTable;
@@ -25,7 +26,8 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * on every WHMCS cron call.
  *
  * 1. The creates the module owes: a Pending addon whose binding is chosen
- *    and whose order invoice is paid, or whose recovery fee is paid, gets
+ *    and whose order invoice is paid, or whose recovery fee is paid (and
+ *    its order invoice, when it has one, is paid too), gets
  *    an open "on" intent (reason chosen or recovery), so it is created on
  *    the intents' back-off. A paid Pending addon whose create waited for
  *    an order of the client page (reason deferred) is created the same
@@ -167,6 +169,22 @@ final class Converger
         return $results;
     }
 
+    /**
+     * "Retry now" on the module page (plan D6): the addon's open intent is
+     * sent at once, whatever its back-off, by the same rules as a run
+     * (the addon read again first, its status followed, a Pending addon
+     * created only when the module owes it). Returns whether the intent is
+     * now confirmed; true when no intent was open. A fault is listed as in
+     * a run, and the attempt counts towards the back-off as any other.
+     */
+    public function retry(int $addonId): bool
+    {
+        $this->reached = [];
+        $this->handled = [];
+
+        return $this->guarded($addonId);
+    }
+
     // ---- the creates the module owes -----------------------------------
 
     private function owedCreates(): void
@@ -210,7 +228,8 @@ final class Converger
             $addonId = (int) $recovery->pendingAddonId;
             $this->each($addonId, function () use ($addonId): void {
                 $addon = $this->whmcs->addon($addonId);
-                if ($addon !== null && $addon->status === 'Pending' && $this->settings->inScope($addon->clientId)) {
+                if ($addon !== null && $addon->status === 'Pending' && $this->settings->inScope($addon->clientId)
+                    && Recovery::orderSettled($this->whmcs, $addonId)) {
                     $this->owe($addonId, IntentStore::REASON_RECOVERY);
                 }
             });
@@ -409,7 +428,9 @@ final class Converger
             return true;
         }
 
-        return $this->recoveryPaid($addon->id);
+        // A paid recovery creates the add-on only once its own order
+        // invoice is paid too (Billing\Recovery::orderSettled).
+        return $this->recoveryPaid($addon->id) && Recovery::orderSettled($this->whmcs, $addon->id);
     }
 
     /** Sets a Pending addon whose archiving is on Active in WHMCS; returns whether WHMCS took it. */

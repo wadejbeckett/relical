@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/archive/index"
+	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
 	"github.com/wadejbeckett/relical/core/internal/keys"
 )
@@ -108,15 +109,49 @@ func (e Evaluation) Transitions() bool {
 // objects; Unknown the GUIDs whose state it could not tell (invalid
 // archive objects, skipped entries); UnknownSubscriptions the ids of
 // invalid entries for subscriptions it did not list; Complete is false
-// while an entry blocked every hold.
+// while an entry blocked every hold. Subscriptions are what the usage
+// document reports of each listed subscription, so `usage` never runs
+// the inventory.
 type lastInventory struct {
-	Format               string   `json:"format"`
-	Version              int      `json:"version"`
-	Loaded               string   `json:"loaded"`
-	Complete             bool     `json:"complete"`
-	Listed               []string `json:"listed"`
-	Unknown              []string `json:"unknown"`
-	UnknownSubscriptions []string `json:"unknown_subscriptions"`
+	Format               string             `json:"format"`
+	Version              int                `json:"version"`
+	Loaded               string             `json:"loaded"`
+	Complete             bool               `json:"complete"`
+	Listed               []string           `json:"listed"`
+	Unknown              []string           `json:"unknown"`
+	UnknownSubscriptions []string           `json:"unknown_subscriptions"`
+	Subscriptions        []lastSubscription `json:"subscriptions,omitempty"`
+}
+
+// lastSubscription is one subscription of inventory-last.json: its
+// identity, owner, status, backup features, destination and retention
+// override, and its archive settings when they are valid.
+type lastSubscription struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	PanelStatus string            `json:"panel_status"`
+	Owner       *inventory.Owner  `json:"owner"`
+	Features    []string          `json:"features"`
+	Destination string            `json:"destination"`
+	Retention   *config.Retention `json:"retention"`
+	Archive     *lastArchive      `json:"archive"`
+}
+
+// lastArchive is a valid archive object of the last inventory.
+type lastArchive struct {
+	Mode        string       `json:"mode"`
+	Destination string       `json:"destination"`
+	Domains     []lastDomain `json:"domains"`
+}
+
+// lastDomain is one archived domain of a lastArchive.
+type lastDomain struct {
+	ID        string   `json:"id"`
+	GUID      string   `json:"guid"`
+	Name      string   `json:"name"`
+	State     string   `json:"state"`
+	EnabledBy []string `json:"enabled_by"`
+	FrozenBy  []string `json:"frozen_by"`
 }
 
 const lastFormat = "relical-inventory-last"
@@ -163,6 +198,17 @@ func lastOf(inv inventory.Inventory, now time.Time) lastInventory {
 	l := lastInventory{Format: lastFormat, Version: 1, Loaded: stamp(now), Complete: len(inv.HoldsBlocked()) == 0,
 		Listed: []string{}, Unknown: []string{}, UnknownSubscriptions: []string{}}
 	for _, s := range inv.Subscriptions {
+		ls := lastSubscription{ID: s.ID, Name: s.Name, PanelStatus: string(s.PanelStatus), Owner: s.Owner,
+			Features: append([]string{}, s.Features...), Destination: s.Destination, Retention: s.Retention}
+		if s.Archive != nil && s.ArchiveInvalid == "" {
+			la := &lastArchive{Mode: s.Archive.Mode, Destination: s.Archive.Destination, Domains: []lastDomain{}}
+			for _, d := range s.Archive.Domains {
+				la.Domains = append(la.Domains, lastDomain{ID: d.ID, GUID: d.GUID, Name: d.Name, State: d.State,
+					EnabledBy: append([]string{}, d.EnabledBy...), FrozenBy: append([]string{}, d.FrozenBy...)})
+			}
+			ls.Archive = la
+		}
+		l.Subscriptions = append(l.Subscriptions, ls)
 		if s.Archive == nil {
 			continue
 		}
@@ -191,7 +237,7 @@ func writeLast(p Paths, l lastInventory) error {
 	if err != nil {
 		return err
 	}
-	if err := privateDir(p.State); err != nil {
+	if err := stateDir(p.State); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(p.State, ".inventory-last-*.tmp")
@@ -297,8 +343,8 @@ func classify(inv inventory.Inventory, o keys.Owner, blocked []inventory.Skip) l
 // output too large, a bad shape), nothing changes and inventory-last.json
 // is not written. Each archive is evaluated under its own run.lock, taken
 // without waiting: a busy archive is left to its own next run. Retired
-// archives, carriers of a duplicate binding and the archives of an
-// unfinished adoption are not evaluated. Each transition is one index
+// archives, carriers of a duplicate binding, the archives of an
+// unfinished adoption and those of an unfinished purge are not evaluated. Each transition is one index
 // commit and one ledger line, followed by a rewrite of summary.json.
 //
 // The transitions: listed active or frozen follows the listed state;
@@ -325,6 +371,7 @@ func Evaluate(ctx context.Context, due *DueLock, p Paths, load func(context.Cont
 		return Evaluation{}, fmt.Errorf("no archive changed state: %w", err)
 	}
 	pending := pendingAdoptions(entries)
+	purges := purgeStates(entries)
 	owners, problems, err := keys.ArchiveOwners(p.Keys)
 	if err != nil {
 		return Evaluation{}, fmt.Errorf("no archive changed state: %w", err)
@@ -372,6 +419,8 @@ func Evaluate(ctx context.Context, due *DueLock, p Paths, load func(context.Cont
 			continue
 		case pending.bindings[o.Binding] || pending.aids[o.AID]:
 			out.Note = ErrAdoptionInProgress.Error()
+		case purges[o.AID].deleting:
+			out.Note = NoteUnfinishedPurge
 		case dup[o.Binding] != nil:
 			out.Note = dup[o.Binding].Error()
 		default:

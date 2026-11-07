@@ -779,7 +779,7 @@ final class LifecycleTest extends ModuleTestCase
         $recovery = (int) $this->db->table('mod_relical_recoveries')->insertGetId([
             'archive_id' => $held, 'domain_guid' => self::MAIN, 'domain_name' => 'example.test', 'client_id' => self::CLIENT,
             'pending_addon_id' => 202, 'amount_cents' => 132000, 'currency_code' => 'ZAR', 'raised_by' => 'admin',
-            'raised_at' => '2026-11-06 17:10:00', 'paid_at' => '2026-11-06 17:20:00',
+            'raised_at' => '2026-11-06 17:10:00', 'paid_at' => '2026-11-06 17:20:00', 'invoice_id' => $this->feeInvoice('2026-11-06 17:20:00'),
         ]);
         $this->now = new \DateTimeImmutable('2026-11-06 17:30:00', new \DateTimeZone(self::ZONE));
 
@@ -827,7 +827,7 @@ final class LifecycleTest extends ModuleTestCase
         $recovery = (int) $this->db->table('mod_relical_recoveries')->insertGetId([
             'archive_id' => $archiveId, 'domain_guid' => self::MAIN, 'domain_name' => 'example.test', 'client_id' => self::CLIENT,
             'pending_addon_id' => 202, 'amount_cents' => 132000, 'currency_code' => 'ZAR', 'raised_by' => 'admin',
-            'raised_at' => '2026-11-06 16:10:00', 'paid_at' => '2026-11-06 16:20:00',
+            'raised_at' => '2026-11-06 16:10:00', 'paid_at' => '2026-11-06 16:20:00', 'invoice_id' => $this->feeInvoice('2026-11-06 16:20:00'),
         ]);
         $this->now = new \DateTimeImmutable('2026-11-06 16:30:00', new \DateTimeZone(self::ZONE));
         $this->newProcess();
@@ -1328,5 +1328,16 @@ final class LifecycleTest extends ModuleTestCase
 
         self::assertSame('on', $this->record(self::MAIN)['api']);
         self::assertContains('3:final-end-not-cleared', $this->differences(201));
+    }
+
+    /** A Paid invoice of the client: the invoice a recovery fee recorded as paid was paid on. */
+    private function feeInvoice(string $paidAt): int
+    {
+        $day = substr($paidAt, 0, 10);
+
+        return WhmcsTables::insert($this->db, 'tblinvoices', [
+            'userid' => self::CLIENT, 'date' => $day, 'duedate' => $day, 'datepaid' => $paidAt, 'status' => 'Paid',
+            'subtotal' => '1320.00', 'total' => '1320.00', 'paymentmethod' => 'banktransfer',
+        ]);
     }
 }

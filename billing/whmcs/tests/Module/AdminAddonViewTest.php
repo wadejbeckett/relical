@@ -240,7 +240,7 @@ final class AdminAddonViewTest extends ModuleTestCase
             'Billable blocks' => 'none yet',
             'Last usage read' => 'never',
             'This slot' => 'no slot stored for today yet',
-            'Relical for WHMCS' => '<a href="addonmodules.php?module=relicalbilling&amp;addon=' . $this->addon . '">Open in Relical for WHMCS</a>',
+            'Relical for WHMCS' => '<a href="addonmodules.php?module=relicalbilling&amp;addon=' . $this->addon . '#relical-addon-' . $this->addon . '">Open in Relical for WHMCS</a>',
         ], $this->fields());
         self::assertSame([], $this->fake->calls(), 'the fields never call Plesk');
     }

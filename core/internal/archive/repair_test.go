@@ -314,9 +314,9 @@ func TestRepairHashesWhatRestores(t *testing.T) {
 	}
 }
 
-// keysOf lists the keys of a JSON object and of the objects below it,
+// jsonKeyPaths lists the keys of a JSON object and of the objects below it,
 // with their paths (list items under "[]").
-func keysOf(t *testing.T, b []byte) []string {
+func jsonKeyPaths(t *testing.T, b []byte) []string {
 	t.Helper()
 	var v any
 	if err := json.Unmarshal(b, &v); err != nil {
@@ -372,7 +372,7 @@ func TestRebuildAndRepairPrintTheContractsKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := keysOf(t, b), keysOf(t, fixture(name)); !reflect.DeepEqual(got, want) {
+		if got, want := jsonKeyPaths(t, b), jsonKeyPaths(t, fixture(name)); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: keys\n%v\nwant\n%v", name, got, want)
 		}
 	}

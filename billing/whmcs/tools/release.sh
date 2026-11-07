@@ -3,8 +3,9 @@
 #
 # Builds the release package of Relical for WHMCS for a tagged version:
 # relical-for-whmcs-VERSION.zip, holding modules/servers/relical/,
-# modules/addons/relicalbilling/, LICENSE, README.md and CHANGELOG.md, and a
-# .sha256 beside it.
+# modules/addons/relicalbilling/, LICENSE, README.md, CHANGELOG.md and the
+# administrator's guides docs/INSTALL.md and docs/BILLING.md, and a .sha256
+# beside it.
 #
 # Usage: billing/whmcs/tools/release.sh VERSION [OUTDIR]
 #        (OUTDIR defaults to dist/ at the repository root)
@@ -15,7 +16,7 @@
 # Module::VERSION, whmcs.json or the newest CHANGELOG.md entry is another
 # version or that entry is still marked unreleased. It fails (exit 1) when the
 # archive does not hold exactly the module files tracked at the tag plus the
-# three documents, or holds a development file.
+# five documents, or holds a development file.
 set -euo pipefail
 
 # tar applies the umask to the modes it extracts and zip stores those modes,
@@ -66,17 +67,19 @@ if grep -qi 'unreleased' <<<"$entry"; then
 fi
 
 # The shipped paths, as tracked at the tag, and where each lands in the package.
-shipped=("$w/modules/servers/relical" "$w/modules/addons/relicalbilling" "$w/README.md" "$w/CHANGELOG.md" LICENSE)
+shipped=("$w/modules/servers/relical" "$w/modules/addons/relicalbilling" "$w/README.md" "$w/CHANGELOG.md"
+  "$w/docs/INSTALL.md" "$w/docs/BILLING.md" LICENSE)
 
 mkdir -p "$outdir"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/src" "$work/$name"
 git archive --format=tar "$tag" -- "${shipped[@]}" | tar -xf - -C "$work/src"
-mkdir -p "$work/$name/modules/servers" "$work/$name/modules/addons"
+mkdir -p "$work/$name/modules/servers" "$work/$name/modules/addons" "$work/$name/docs"
 mv "$work/src/$w/modules/servers/relical" "$work/$name/modules/servers/relical"
 mv "$work/src/$w/modules/addons/relicalbilling" "$work/$name/modules/addons/relicalbilling"
 mv "$work/src/$w/README.md" "$work/src/$w/CHANGELOG.md" "$work/src/LICENSE" "$work/$name/"
+mv "$work/src/$w/docs/INSTALL.md" "$work/src/$w/docs/BILLING.md" "$work/$name/docs/"
 
 rm -f "$zip" "$zip.sha256"
 (cd "$work" && find "$name" -type f | LC_ALL=C sort | TZ=UTC zip -X -q -D "$zip" -@)
@@ -87,11 +90,11 @@ fail() {
   exit 1
 }
 
-# Exactly the module files tracked at the tag, plus the three documents.
+# Exactly the module files tracked at the tag, plus the five documents.
 expected=$( {
   git ls-tree -r --name-only "$tag" -- "$w/modules/servers/relical" "$w/modules/addons/relicalbilling" |
     sed "s#^$w/##"
-  printf 'LICENSE\nREADME.md\nCHANGELOG.md\n'
+  printf 'LICENSE\nREADME.md\nCHANGELOG.md\ndocs/INSTALL.md\ndocs/BILLING.md\n'
 } | sed "s#^#$name/#" | LC_ALL=C sort)
 actual=$(unzip -Z1 "$zip" | LC_ALL=C sort)
 if [[ "$expected" != "$actual" ]]; then

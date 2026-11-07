@@ -25,7 +25,7 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  * run (the API flag ended while the core still records the archive active
  * or frozen, which archive-enable resumes all the same), keeps the guard
  * closed unless mod_relical_recoveries holds a paid
- * recovery for that archive, raised for this addon's client and for no
+ * recovery for that archive, whose invoice is still Paid, raised for this addon's client and for no
  * other addon (or for one abandoned before its create: deleted, Cancelled,
  * Fraud, Terminated, Completed, or its choice released), and not used by
  * any other create. The recovery is marked used by this addon before
@@ -264,9 +264,12 @@ final class HeldGuard
 
     /**
      * A recovery that opens the guard for this hold of the archive: paid,
-     * raised for the binding's client, for no addon, this one or one that
-     * was abandoned, and either unused or used by this addon after the
-     * archive was held (a create of this addon that failed after taking it).
+     * not credited to the client, raised for the binding's client, for no
+     * addon, this one or one that was abandoned, and either unused and
+     * raised in this hold (not before the archive was held: a fee left over
+     * from an earlier hold, one paid twice, say, resumes nothing later) or
+     * used by this addon after the archive was held (a create of this addon
+     * that failed after taking it).
      */
     private function usableRecovery(string|int $archiveId, BindingRow $binding, ?string $heldSince): ?RecoveryRow
     {
@@ -275,25 +278,45 @@ final class HeldGuard
             return null;
         }
         foreach ($this->whmcs->recoveriesForArchive($archiveId) as $recovery) {
-            if ($recovery->paidAt === null || $recovery->clientId !== $binding->clientId) {
+            if ($recovery->paidAt === null || $recovery->creditedAt !== null || $recovery->clientId !== $binding->clientId
+                || !$this->stillPaid($recovery)) {
                 continue;
             }
+            $thisHold = $heldSince === null || self::notBefore($recovery->raisedAt, $heldSince);
             if ($recovery->pendingAddonId !== null && $recovery->pendingAddonId !== $binding->addonId) {
-                if ($recovery->usedAt === null
+                if ($recovery->usedAt === null && $thisHold
                     && $this->abandoned($recovery->pendingAddonId, $this->whmcs->binding($recovery->pendingAddonId))) {
                     return $recovery;
                 }
                 continue;
             }
             if ($recovery->usedAt === null) {
-                return $recovery;
+                if ($thisHold) {
+                    return $recovery;
+                }
+                continue;
             }
-            if ($recovery->pendingAddonId === $binding->addonId && $heldSince !== null
-                && (new \DateTimeImmutable($recovery->usedAt))->getTimestamp() >= (new \DateTimeImmutable($heldSince))->getTimestamp()) {
+            if ($recovery->pendingAddonId === $binding->addonId && $heldSince !== null && self::notBefore($recovery->usedAt, $heldSince)) {
                 return $recovery;
             }
         }
 
         return null;
+    }
+
+    /**
+     * Whether the invoice the recovery was paid on is still Paid: a payment
+     * taken back (the invoice Unpaid, Refunded or deleted again) opens
+     * nothing, even before a hook or the cron recorded it.
+     */
+    private function stillPaid(RecoveryRow $recovery): bool
+    {
+        return $recovery->invoiceId !== null && $this->whmcs->invoice($recovery->invoiceId)?->status === 'Paid';
+    }
+
+    /** Whether time $at (WHMCS's time zone, or with its own offset) is not before $since. */
+    private static function notBefore(string $at, string $since): bool
+    {
+        return (new \DateTimeImmutable($at))->getTimestamp() >= (new \DateTimeImmutable($since))->getTimestamp();
     }
 }

@@ -13,13 +13,18 @@ import (
 // $FAKE_SFTP_ROOT, which plays the server's login directory (a relative
 // remote path is below it, an absolute one is taken below it too). Like
 // sftp it echoes each command as "sftp> ...", stops at the first failing
-// command not prefixed with "-", and lists with "ls -1a DIR" as DIR/NAME.
+// command not prefixed with "-", lists with "ls -1a DIR" as DIR/NAME,
+// removes only regular files with rm and only empty directories with
+// rmdir.
 //
 // Before the batch runs it records, for every file in $FAKE_SFTP_WATCH
 // (a local directory), the name and first line in $FAKE_SFTP_LOG.watch,
 // and every file there holding $FAKE_SFTP_PLAIN in $FAKE_SFTP_LOG.plain.
 // FAKE_SFTP_CORRUPT_GET=1 makes get deliver one changed byte;
-// FAKE_SFTP_FAIL=<command> makes that command fail.
+// FAKE_SFTP_FAIL=<command> makes that command fail;
+// FAKE_SFTP_FAIL_AFTER=<n> makes every command after the n-th fail (a
+// connection lost part way), in every batch, or with
+// FAKE_SFTP_FAIL_AFTER_BATCH=<m> in the m-th batch the fake runs only.
 const fakeSftp = `#!/bin/sh
 log="$FAKE_SFTP_LOG"
 root="$FAKE_SFTP_ROOT"
@@ -35,10 +40,18 @@ fi
 batch=$(cat)
 printf '%s\n' "$batch" >> "$log.batch"
 echo "=== end of batch" >> "$log.batch"
+this=$(grep -c '^=== end of batch$' "$log.batch")
+after="$FAKE_SFTP_FAIL_AFTER"
+if [ -n "$FAKE_SFTP_FAIL_AFTER_BATCH" ] && [ "$this" != "$FAKE_SFTP_FAIL_AFTER_BATCH" ]; then after=; fi
 r() { case "$1" in /*) echo "$root$1" ;; *) echo "$root/$1" ;; esac; }
+n=0
 printf '%s\n' "$batch" | while read -r cmd a b; do
   [ -z "$cmd" ] && continue
-  echo "sftp> $cmd $a $b"
+  n=$((n+1))
+  if [ -n "$after" ] && [ "$n" -gt "$after" ]; then
+    echo "Connection closed" >&2; exit 1
+  fi
+  if [ -n "$b" ]; then echo "sftp> $cmd $a $b"; else echo "sftp> $cmd $a"; fi
   ign=
   case "$cmd" in -*) ign=1; cmd=${cmd#-} ;; esac
   ok=0
@@ -52,7 +65,8 @@ printf '%s\n' "$batch" | while read -r cmd a b; do
       get)
         cp "$(r "$a")" "$b" || ok=1
         if [ "$ok" = 0 ] && [ -n "$FAKE_SFTP_CORRUPT_GET" ]; then printf 'x' >> "$b"; fi ;;
-      rm) rm "$(r "$a")" || ok=1 ;;
+      rm) [ -f "$(r "$a")" ] && rm "$(r "$a")" || ok=1 ;;
+      rmdir) rmdir "$(r "$a")" 2>/dev/null || ok=1 ;;
       ls)
         d=$(r "$b")
         [ -d "$d" ] || ok=1

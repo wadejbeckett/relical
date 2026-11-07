@@ -481,10 +481,22 @@ func readOwnerFile(p, aid string) (Owner, error) {
 	return o, nil
 }
 
+// OwnerFileError is an owner file ArchiveOwners could not read: the
+// archive id comes from the file's name, so its index can still be found.
+type OwnerFileError struct {
+	AID string
+	Err error
+}
+
+func (e *OwnerFileError) Error() string { return e.Err.Error() }
+
+func (e *OwnerFileError) Unwrap() error { return e.Err }
+
 // ArchiveOwners reads every owner file <keys>/archive/<aid>.owner (the
 // purged ones in .purged are not listed), in archive id order. A file
-// that cannot be read or does not validate is returned among problems,
-// never left out silently, because it may carry any binding. A keys
+// that cannot be read or does not validate is returned among problems
+// (an *OwnerFileError), never left out silently, because it may carry
+// any binding. A keys
 // directory without an archive subdirectory holds no owner file.
 func ArchiveOwners(dir string) (owners []Owner, problems []error, err error) {
 	if err := checkDir(dir); err != nil {
@@ -513,7 +525,7 @@ func ArchiveOwners(dir string) (owners []Owner, problems []error, err error) {
 		}
 		o, err := readOwnerFile(filepath.Join(ad, n), m[1])
 		if err != nil {
-			problems = append(problems, err)
+			problems = append(problems, &OwnerFileError{AID: m[1], Err: err})
 			continue
 		}
 		owners = append(owners, o)
@@ -587,6 +599,39 @@ func MovePurged(dir, aid string, day time.Time) error {
 		}
 	}
 	return syncDir(ad)
+}
+
+// PurgeStarted reports whether a MovePurged of archive aid started and
+// has not finished: a file of it is kept under .purged while its owner
+// file, or its key, is still under its old name (or both are, linked
+// under both names). A finished move reads false, its old names gone.
+func PurgeStarted(dir, aid string) (bool, error) {
+	ad, err := archiveDir(dir, false)
+	if err != nil {
+		return false, err
+	}
+	if !config.ValidArchiveID(aid) {
+		return false, fmt.Errorf("invalid archive id %q", aid)
+	}
+	pd := filepath.Join(ad, purgedSub)
+	if _, err := os.Lstat(pd); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err := checkDir(pd); err != nil {
+		return false, err
+	}
+	date, err := startedPurge(ad, pd, aid)
+	if err != nil || date == "" {
+		return false, err
+	}
+	for _, ext := range []string{".key", ".owner"} {
+		if _, err := os.Lstat(filepath.Join(ad, aid+ext)); err == nil {
+			return true, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // startedPurge returns the date of a move of archive aid into .purged that

@@ -326,10 +326,27 @@ final class Schema
                     'raised_at' => static fn (Blueprint $t) => $t->dateTime('raised_at'),
                     'paid_at' => static fn (Blueprint $t) => $t->dateTime('paid_at')->nullable(),
                     'used_at' => static fn (Blueprint $t) => $t->dateTime('used_at')->nullable(),
+                    // The archive id while the recovery is neither used nor
+                    // void, null after: its unique key lets one recovery at
+                    // a time stop another being raised for the archive, so
+                    // two administrators pressing "Raise recovery fee"
+                    // together raise one fee (W18).
+                    'open_key' => static fn (Blueprint $t) => $t->string('open_key', 128)->nullable(),
+                    'voided_at' => static fn (Blueprint $t) => $t->dateTime('voided_at')->nullable(),
+                    'void_reason' => static fn (Blueprint $t) => $t->string('void_reason', 255)->nullable(),
+                    // The server record whose Plesk held the archive, and
+                    // the purge date it gave, when the fee was raised.
+                    'server_id' => static fn (Blueprint $t) => $t->unsignedInteger('server_id')->nullable(),
+                    'purge_due' => static fn (Blueprint $t) => $t->dateTime('purge_due')->nullable(),
+                    // A paid fee the administrator credited to the client.
+                    'credited_at' => static fn (Blueprint $t) => $t->dateTime('credited_at')->nullable(),
+                    'credited_by' => static fn (Blueprint $t) => $t->string('credited_by', 64)->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->index(['archive_id']);
                     $t->index(['domain_guid']);
+                    $t->unique(['open_key']);
+                    $t->index(['billable_id']);
                 },
             ],
             'mod_relical_cache' => [

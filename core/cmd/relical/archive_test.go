@@ -191,3 +191,69 @@ func TestArchiveRebuildAndRepairRefusals(t *testing.T) {
 		t.Errorf("files left beside the index: %v", left)
 	}
 }
+
+func TestAdoptAndPurgeUsageErrors(t *testing.T) {
+	cfg := cliSetup(t)
+	adopt := []string{"archive-adopt", "--archive", cliAID, "--domain", "example.test", "--confirm", "example.test", "--actor", "admin"}
+	for _, args := range [][]string{
+		{"archive-adopt"},
+		adopt[:7],
+		append(append([]string{}, adopt[:2]...), adopt[4:]...),
+		{"archive-adopt", "--archive", "a123", "--domain", "example.test", "--confirm", "example.test", "--actor", "admin"},
+		{"archive-adopt", "--archive", cliAID, "--domain", "-example.test", "--confirm", "example.test", "--actor", "admin"},
+		{"archive-adopt", "--archive", cliAID, "--domain", "example.test", "--confirm", "", "--actor", "admin"},
+		{"archive-adopt", "--archive", cliAID, "--domain", "example.test", "--confirm", "example.test", "--actor", "-admin"},
+		append(append([]string{}, adopt...), "--other-account-ok"),
+		append(append([]string{}, adopt...), "--confirm-account", "cust1"),
+		append(append([]string{}, adopt...), "--other-account-ok", "--confirm-account", "-cust1"),
+		append(append([]string{}, adopt...), "--live-name-ok"),
+		{"archive-purge"},
+		{"archive-purge", "--archive", "a123", "--dry-run"},
+		{"archive-purge", "--archive", cliAID},
+		{"archive-purge", "--archive", cliAID, "--confirm", "example.test"},
+		{"archive-purge", "--archive", cliAID, "--actor", "admin"},
+		{"archive-purge", "--archive", cliAID, "--confirm", "example.test", "--actor", "-admin"},
+		{"archive-purge", "--archive", cliAID, "--dry-run", "--confirm", "example.test"},
+		{"archive-purge", "--archive", cliAID, "--dry-run", "--live-name-ok"},
+		{"archive-purge", "--due", "--archive", cliAID},
+		{"archive-purge", "--due", "--dry-run"},
+		{"archive-purge", "--due", "--live-name-ok"},
+		{"archive-purge", "--domain", "example.test", "--dry-run"},
+		{"archive-purge", "--archive", cliAID, "--dry-run", "--other-account-ok"},
+	} {
+		if code, out := runCLI(append([]string{"-config", cfg}, args...)...); code != 2 {
+			t.Errorf("%q: exit %d, want 2 (%s)", args, code, out)
+		}
+	}
+}
+
+// The purge dry run prints its guards and exits 0 whatever they say; a
+// purge they refuse exits 1 with the guard named, and is logged; --due
+// with auto_purge off purges nothing; an adoption into a domain that is
+// not archived is refused.
+func TestAdoptAndPurgeCommands(t *testing.T) {
+	cfg := cliSetup(t)
+	placeArchive(t, cfg)
+	code, out := runCLI("-config", cfg, "archive-purge", "--archive", cliAID, "--dry-run")
+	var c archive.PurgeCheck
+	if code != 0 || json.Unmarshal([]byte(out), &c) != nil || c.Archive != cliAID || c.WouldPurge || len(c.Guards) != 6 ||
+		c.Guards[0].Guard != archive.GuardHeld || c.Guards[0].OK || c.Guards[0].Detail != "the archive is active, not held" {
+		t.Errorf("dry run: %d %s", code, out)
+	}
+	code, out = runCLI("-config", cfg, "archive-purge", "--archive", cliAID, "--confirm", "example.test", "--actor", "admin")
+	var v map[string]string
+	if code != 1 || json.Unmarshal([]byte(out), &v) != nil || !strings.Contains(v["error"], "held-past-hold: the archive is active") {
+		t.Errorf("purge: %d %s", code, out)
+	}
+	if code, out := runCLI("-config", cfg, "archive-purge", "--due"); code != 0 || strings.TrimSpace(out) != "[]" {
+		t.Errorf("--due: %d %s", code, out)
+	}
+	code, out = runCLI("-config", cfg, "archive-adopt", "--archive", cliAID, "--domain", "example.test", "--confirm", "example.test", "--actor", "admin")
+	if code != 1 || json.Unmarshal([]byte(out), &v) != nil || !strings.Contains(v["error"], "is not an archived domain of the inventory") {
+		t.Errorf("adopt: %d %s", code, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(cfg), "state", job.LogName))
+	if err != nil || !strings.Contains(string(raw), "archive-purge") || !strings.Contains(string(raw), "archive-adopt") {
+		t.Errorf("the run log: %v\n%s", err, raw)
+	}
+}

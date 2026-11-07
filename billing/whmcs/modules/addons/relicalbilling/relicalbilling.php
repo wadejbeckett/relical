@@ -104,6 +104,51 @@ function relicalbilling_upgrade(array $vars): void
 }
 
 /**
+ * The administrator page, Addons > Relical for WHMCS (plan D6):
+ * Admin\AdminPage draws its six tabs. Who may open it is WHMCS's own
+ * access control for addon modules. Every load freezes the saved settings
+ * into terms as admin:<id>. A POST is acted on only after WHMCS's CSRF check
+ * (check_token('WHMCS.admin.default'), which stops a request whose token is
+ * wrong) and only when it carries a token at all; a GET changes nothing
+ * else. A fault is shown on the page, never thrown into WHMCS's.
+ * https://developers.whmcs.com/addon-modules/admin-area-output/
+ *
+ * @param array<string, mixed> $vars the module's settings and modulelink, as WHMCS passes them
+ */
+function relicalbilling_output(array $vars): void
+{
+    $link = is_string($vars['modulelink'] ?? null) && $vars['modulelink'] !== ''
+        ? $vars['modulelink']
+        : 'addonmodules.php?module=' . \WHMCS\Module\Server\Relical\Support\Module::ADDON_MODULE;
+    $isPost = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST';
+    $tokenValid = false;
+    if ($isPost && function_exists('check_token')) {
+        // check_token stops the request when the token is wrong.
+        check_token('WHMCS.admin.default');
+        $tokenValid = is_string($_POST['token'] ?? null) && $_POST['token'] !== '';
+    }
+    $adminId = $_SESSION['adminid'] ?? null;
+    $actor = (is_int($adminId) || (is_string($adminId) && ctype_digit($adminId))) && (int) $adminId > 0
+        ? 'admin:' . (int) $adminId
+        : 'admin';
+    try {
+        $token = function_exists('generate_token') ? (string) generate_token('plain') : '';
+        echo \WHMCS\Module\Server\Relical\Admin\AdminPage::fromWhmcs()->render(
+            $_GET,
+            $isPost ? $_POST : null,
+            $tokenValid,
+            $actor,
+            $link,
+            $token
+        );
+    } catch (\Throwable $e) {
+        echo '<div class="alert alert-danger">'
+            . htmlspecialchars(\WHMCS\Module\Server\Relical\Support\Module::DISPLAY_NAME . ' could not show this page: ' . $e->getMessage(), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')
+            . '</div>';
+    }
+}
+
+/**
  * The client page, index.php?m=relicalbilling (plan D2.3, D2.4, D6):
  * Client\ClientPage checks that the logged-in client (WHMCS's session uid)
  * owns the service and addon named and that the logged-in user may order
