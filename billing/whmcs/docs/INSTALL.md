@@ -28,7 +28,7 @@ On the Plesk server, as root, with the address the WHMCS server connects from:
 
     plesk bin secret_key --create -ip-address 203.0.113.10
 
-Plesk prints the key once. It keeps only a hash of it ("Plesk does not store secret keys. It stores only their hashes") and refuses the key from any other address (Plesk error 11003): https://docs.plesk.com/en-US/obsidian/api-rpc/about-xml-api/reference/managing-secret-keys.37121/
+Plesk prints the key once. Store it in your password manager now, labelled with the Plesk server and the address: you put it in WHMCS in section 4, and you need its value again to delete it when you rotate it or uninstall the module. Plesk keeps only a hash of it ("Plesk does not store secret keys. It stores only their hashes") and refuses the key from any other address (Plesk error 11003): https://docs.plesk.com/en-US/obsidian/api-rpc/about-xml-api/reference/managing-secret-keys.37121/
 
 ### What the key can do
 
@@ -38,11 +38,12 @@ The module never prints the key: every call is written to WHMCS's module log wit
 
 ### Rotating the key
 
-1. On the Plesk server, create a new key for the same address: `plesk bin secret_key --create -ip-address 203.0.113.10`.
-2. In WHMCS, open the server record (section 4), put the new key in the **Password** field, save, and press **Test Connection**.
-3. Back on the Plesk server, list the keys with `plesk bin secret_key --list` and delete the old one: `plesk bin secret_key --delete -key <old key>`.
+1. Take the current key's value from your password manager. Plesk cannot show it again, and step 3 replaces the copy WHMCS holds, so do not go on without it.
+2. On the Plesk server, create a new key for the same address: `plesk bin secret_key --create -ip-address 203.0.113.10`, and store it in your password manager.
+3. In WHMCS, open the server record (section 4), put the new key in the **Password** field, save, and press **Test Connection**.
+4. Back on the Plesk server, delete the old key by the value from step 1: `plesk bin secret_key --delete -key <old key>`. Then remove the old key from your password manager.
 
-Between steps 1 and 3 both keys work, so nothing is refused while you change over. Rotate the key whenever someone who could read it leaves, and when the WHMCS server moves to another address (the old key stops working from the new address).
+Between steps 2 and 4 both keys work, so nothing is refused while you change over. The old key keeps working until step 4 is done. Rotate the key whenever someone who could read it leaves, and when the WHMCS server moves to another address (the old key stops working from the new address).
 
 ## 3. Copy the modules into WHMCS
 
@@ -117,7 +118,7 @@ Amounts are in the WHMCS installation's default currency unless a line of **Pric
 | `tls_pins` | Certificate pins | empty | One line per host, `host=SHA-256 fingerprint`, for a panel with a self-signed certificate (section 4). |
 | `alert_type` | Alert type | `system` | The WHMCS administrator notification type (`system`, `account` or `support`) the module's mails are sent as; administrators who receive that type get them. |
 
-The prices, the block size and the minimum blocks are frozen into "terms" each time they change (when the Configure page or the module page is next shown, and at the start of every daily run). A month of storage keeps the terms in force when it began, so a new price applies to months that start after the change, never to months already running.
+The prices, the block size and the minimum blocks are frozen into "terms" each time they change (when the Configure page or the module page is next shown, when WHMCS creates an invoice, and during the daily run). A month of storage keeps the terms in force when it began, so a new price applies to months that start after the change, never to months already running.
 
 ## 6. The product add-on
 
@@ -181,7 +182,7 @@ The module follows a domain by its Plesk GUID, so a rename in Plesk, or a move t
 
 ## 9. What the module does, hook by hook
 
-All hooks live in the addon module's `hooks.php`, which WHMCS loads while the addon module is active. Every hook body is guarded: an error is written to the activity log, listed in the next daily mail, and never stops WHMCS's cron or another client's invoice.
+All hooks live in the addon module's `hooks.php`, which WHMCS loads while the addon module is active. Every hook body is guarded: an error is written to the activity log and never stops WHMCS's cron or another client's invoice. Errors are also listed in the next daily mail, except two that go to the activity log only: an error of the daily run's table repair (`DailyCronJob`, first) and one in freezing the settings into terms on the Configure page (`AdminAreaPage`).
 
 | Hook | What the module does |
 |---|---|
@@ -286,8 +287,8 @@ The client page (`index.php?m=relicalbilling`) acts only for the client who owns
 1. Stop selling: tick **Hidden** on the add-on, or remove it from its products.
 2. Terminate or cancel the archiving add-ons you no longer want archived, so that Plesk ends their archiving and their last storage is charged, and let the next daily run raise the final charges.
 3. Deactivate the addon module (System Settings > Addon Modules > Deactivate). Deactivation keeps every `mod_relical_*` table and record, so activating again continues where it stopped, billing nothing twice and nothing too little. While it is deactivated no hook runs: no storage is charged and status changes do not reach Plesk.
-4. Remove the server records of type Relical for WHMCS, then the two module folders.
-5. Delete the secret key on each Plesk server: `plesk bin secret_key --delete -key <key>`.
+4. Delete the secret key on each Plesk server, by the value in your password manager: `plesk bin secret_key --delete -key <key>`. Do this before step 5, which removes WHMCS's copy of the key; the key keeps working until it is deleted.
+5. Remove the server records of type Relical for WHMCS, then the two module folders.
 6. Only if you will never need the charge history again, drop the `mod_relical_*` tables from the WHMCS database yourself; the module never drops them.
 
 Archives in Plesk are untouched by all of this: Relical for Plesk keeps or ends them by its own settings.

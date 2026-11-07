@@ -9,6 +9,8 @@ namespace Relical\Whmcs\Tests\Module;
 use Relical\Whmcs\Tests\Stubs\HookRegistry;
 use WHMCS\Module\Server\Relical\Admin\AddonView;
 use WHMCS\Module\Server\Relical\Support\Settings;
+use WHMCS\Module\Server\Relical\Text\ClientText;
+use WHMCS\Module\Server\Relical\Whmcs\DateFormat;
 
 /**
  * The administrator documentation (plan W22, D8): README.md,
@@ -114,6 +116,51 @@ final class DocumentationTest extends ModuleTestCase
         );
     }
 
+    public function testTheOldKeyIsDeletedByAValueTheAdministratorStillHolds(): void
+    {
+        // Plesk keeps only a hash of a key and WHMCS's server record holds
+        // the only other copy, so every step that deletes a key must come
+        // before the step that replaces or removes that copy, and must use
+        // a value kept outside WHMCS.
+        $guide = self::read('docs/INSTALL.md');
+        self::assertStringContainsString('Store it in your password manager now', $guide);
+
+        $rotation = self::section($guide, '### Rotating the key');
+        $taken = strpos($rotation, 'current key\'s value from your password manager');
+        $replaced = strpos($rotation, 'put the new key in the **Password** field');
+        $deleted = strpos($rotation, 'secret_key --delete -key <old key>');
+        self::assertIsInt($taken, 'the rotation does not take the old key from the password manager');
+        self::assertIsInt($replaced);
+        self::assertIsInt($deleted);
+        self::assertLessThan($replaced, $taken, 'the rotation replaces WHMCS\'s copy before the old key is taken');
+        self::assertStringContainsString('by the value from step 1', $rotation);
+
+        $uninstall = self::section($guide, '## 15. Uninstalling');
+        $deleted = strpos($uninstall, 'secret_key --delete -key <key>');
+        $removed = strpos($uninstall, 'Remove the server records');
+        self::assertIsInt($deleted);
+        self::assertIsInt($removed);
+        self::assertLessThan($removed, $deleted, 'the uninstall removes the server records before the key is deleted');
+
+        // Only the forms the plan's live run confirms (docs/TESTING.md).
+        self::assertStringNotContainsString('secret_key --list', $guide);
+        self::assertStringContainsString('secret_key --delete -key', self::read('docs/TESTING.md'));
+    }
+
+    /** The text of a document from $heading to the next heading of its level or higher. */
+    private static function section(string $document, string $heading): string
+    {
+        $start = strpos($document, "\n" . $heading . "\n");
+        self::assertIsInt($start, 'no section ' . $heading);
+        $level = strlen((string) strstr($heading, ' ', true));
+        $rest = substr($document, $start + strlen($heading) + 2);
+        if (preg_match('/^#{1,' . $level . '} /m', $rest, $m, PREG_OFFSET_CAPTURE) === 1) {
+            $rest = substr($rest, 0, $m[0][1]);
+        }
+
+        return $rest;
+    }
+
     public function testTheReadmeLeadsToTheGuides(): void
     {
         $readme = self::read('README.md');
@@ -144,6 +191,12 @@ final class DocumentationTest extends ModuleTestCase
         }
     }
 
+    /**
+     * The one sentence of BILLING.md that may name tax: it tells the
+     * administrator how a storage line follows the add-on's own taxed flag.
+     */
+    private const BILLING_TAX_SENTENCE = 'Each storage line is added as taxable or not exactly as the add-on\'s own line on that invoice is.';
+
     public function testExampleInvoicesCarryNoTaxWording(): void
     {
         foreach (self::DOCUMENTS as $document) {
@@ -156,7 +209,12 @@ final class DocumentationTest extends ModuleTestCase
                     $inBlock = !$inBlock;
                     continue;
                 }
-                $example = $inBlock || str_starts_with(ltrim($line), '|') || str_starts_with($line, '    ');
+                // Tables, code blocks, indented lines, and prose that sets
+                // out what an invoice carries or totals.
+                $example = $inBlock
+                    || str_starts_with(ltrim($line), '|')
+                    || str_starts_with($line, '    ')
+                    || preg_match('/carries:|\bTotal\b/', $line) === 1;
                 if ($example) {
                     self::assertDoesNotMatchRegularExpression(
                         '/\btax/i',
@@ -168,23 +226,48 @@ final class DocumentationTest extends ModuleTestCase
         }
     }
 
-    public function testEveryInvoiceLineQuotedInTheBillingGuideIsOneTheModuleWrites(): void
+    public function testTheBillingGuideNamesTaxOnlyInItsOneSentenceAboutTheTaxedFlag(): void
     {
+        // Every worked example in BILLING.md is an invoice a client reads,
+        // most of them written as prose, so the whole guide is held to it.
+        $guide = self::read('docs/BILLING.md');
+        self::assertSame(1, substr_count($guide, self::BILLING_TAX_SENTENCE), 'docs/BILLING.md lost its sentence about the taxed flag');
+        $rest = str_replace(self::BILLING_TAX_SENTENCE, '', $guide);
+        self::assertDoesNotMatchRegularExpression('/\btax/i', $rest, 'docs/BILLING.md carries tax wording outside its sentence about the taxed flag');
+    }
+
+    public function testEveryInvoiceLineQuotedInTheGuidesIsOneTheModuleWrites(): void
+    {
+        // The lines the module writes for the guide's own example inputs,
+        // in the date format the guide states (DD/MM/YYYY).
+        $text = new ClientText(DateFormat::of('DD/MM/YYYY'));
+        $written = [
+            'advance' => $text->advance('example.test', 200, '2026-12-03', '2027-01-02'),
+            'top-up' => $text->additional('example.test', 100, '2026-11-03', '2026-12-02'),
+            'final' => $text->final('example.test', 100, '2027-07-26'),
+            'recovery' => $text->recovery('old.example.test'),
+        ];
+
         $guide = self::read('docs/BILLING.md');
         preg_match_all('/`(Email archiv[^`]+)`/', $guide, $m);
         self::assertNotSame([], $m[1], 'docs/BILLING.md quotes no invoice line');
-        $patterns = [
-            '/^Email archiving storage for [a-z0-9.-]+\.test: \d+ GB, \d\d\/\d\d\/\d{4} - \d\d\/\d\d\/\d{4}$/',
-            '/^Email archiving storage for [a-z0-9.-]+\.test: additional \d+ GB used, \d\d\/\d\d\/\d{4} - \d\d\/\d\d\/\d{4}$/',
-            '/^Email archiving storage for [a-z0-9.-]+\.test: additional \d+ GB used to \d\d\/\d\d\/\d{4}$/',
-            '/^Email archive recovery for [a-z0-9.-]+\.test$/',
-        ];
         foreach ($m[1] as $line) {
-            $matched = false;
-            foreach ($patterns as $pattern) {
-                $matched = $matched || preg_match($pattern, $line) === 1;
-            }
-            self::assertTrue($matched, 'docs/BILLING.md quotes a line the module does not write: ' . $line);
+            self::assertContains($line, $written, 'docs/BILLING.md quotes a line the module does not write: ' . $line);
+        }
+        foreach ($written as $kind => $line) {
+            self::assertContains($line, $m[1], 'docs/BILLING.md does not quote the ' . $kind . ' line the module writes');
+        }
+
+        // INSTALL.md quotes the recovery line with a placeholder domain.
+        $install = self::read('docs/INSTALL.md');
+        preg_match_all('/`(Email archiv[^`]+)`/', $install, $i);
+        self::assertNotSame([], $i[1], 'docs/INSTALL.md quotes no invoice line');
+        foreach ($i[1] as $line) {
+            self::assertSame(
+                $text->recovery('example.test'),
+                str_replace('<domain>', 'example.test', $line),
+                'docs/INSTALL.md quotes a line the module does not write: ' . $line
+            );
         }
     }
 }
