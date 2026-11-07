@@ -139,6 +139,8 @@ type copyHooks struct {
 	beforeBackup func(stage string)
 	afterBackup  func()
 	retryDelay   time.Duration
+	// scan is told how many GUIDs each scan of a folder looks for.
+	scan func(guids int)
 }
 
 // CopyDomain is the archived domain to copy, from a validated inventory
@@ -354,6 +356,9 @@ type copier struct {
 	mailboxSkipped bool
 	behind         int64
 	exempt         map[string]string // folder GUID -> restore id
+	// journal is the removal journal a crash left, until a listing of its
+	// folder resolves it.
+	journal *index.Journal
 }
 
 // batch is the open batch: its manifest is spooled beside the stage, its
@@ -367,6 +372,9 @@ type batch struct {
 	bytes    uint64
 	shas     map[string]bool
 	states   []index.FolderState
+	// clearJournal is the job of the removal journal this batch's lines
+	// resolve.
+	clearJournal string
 }
 
 func (c *copier) failed() bool { return len(c.res.Failures) > 0 }
@@ -475,12 +483,19 @@ func (c *copier) run(ctx context.Context) {
 	c.complete, c.full, c.forceFull = true, true, c.meta.FullListingNeeded
 	err = c.view(func(r *index.ReadTx) error {
 		var last uint32
-		return r.ForEachSnapshot(func(s index.Snapshot) error {
+		if err := r.ForEachSnapshot(func(s index.Snapshot) error {
 			if s.N > last {
 				last, c.lastSnap = s.N, s.ID.String()
 			}
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
+		// Copy and removal run one after the other under run.lock, so a
+		// journal seen here is one a crash left (5.3, crash and restart).
+		j, err := r.Journal()
+		c.journal = j
+		return err
 	})
 	if err == nil {
 		c.exempt = c.readExempt()
@@ -738,6 +753,11 @@ func (c *copier) closeBatch(ctx context.Context) error {
 	c.batch = nil
 	if b.lines == 0 {
 		b.w.Abort()
+		if b.clearJournal != "" {
+			if err := c.w.ClearJournal(b.clearJournal); err != nil {
+				return err
+			}
+		}
 		if len(b.states) > 0 {
 			return c.w.UpdateFolders(b.states)
 		}
@@ -761,7 +781,7 @@ func (c *copier) closeBatch(ctx context.Context) error {
 			return err
 		}
 	}
-	return c.write(ctx, b.n, kind, sum, nil, b.states, b.contents, b.bytes)
+	return c.write(ctx, b.n, kind, sum, nil, b.states, b.clearJournal, b.contents, b.bytes)
 }
 
 // rewriteAs writes the spooled manifest into the stage with another kind
@@ -797,7 +817,7 @@ func (c *copier) rewriteAs(kind string) (manifest.Sum, error) {
 }
 
 // write backs up the stage as batch n of the run and records it.
-func (c *copier) write(ctx context.Context, n int, kind index.Kind, sum manifest.Sum, ck *manifest.Sum, states []index.FolderState, contents int, bytes uint64) error {
+func (c *copier) write(ctx context.Context, n int, kind index.Kind, sum manifest.Sum, ck *manifest.Sum, states []index.FolderState, clearJournal string, contents int, bytes uint64) error {
 	if h := c.env.hooks; h != nil && h.beforeBackup != nil {
 		h.beforeBackup(c.st.path)
 	}
@@ -828,7 +848,7 @@ func (c *copier) write(ctx context.Context, n int, kind index.Kind, sum manifest
 		Snapshot: id, Time: c.env.now().Unix(), DataAddedPacked: bk.Summary.DataAddedPacked,
 		Manifest: c.st.manifestPath(),
 		Pending:  &index.Pending{Stage: c.st.path, ManifestSHA: sum.SHA256, ManifestSize: sum.Size, ErrorPaths: errPaths},
-		Folders:  states,
+		Folders:  states, ClearJournal: clearJournal,
 	})
 	if err != nil {
 		return fmt.Errorf("recording batch %d (snapshot %s): %w", n, id, err)
@@ -904,7 +924,7 @@ func (c *copier) checkpoint(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.write(ctx, c.batchN, index.KindCheckpoint, sum, &ck, nil, 0, 0)
+	return c.write(ctx, c.batchN, index.KindCheckpoint, sum, &ck, nil, "", 0, 0)
 }
 
 // allConfirmed reports whether everything archived so far was read back

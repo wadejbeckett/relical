@@ -267,15 +267,18 @@ func (c *copier) folder(ctx context.Context, m *mbox, row dovecot.Folder) error 
 		c.res.warn("mailbox %s: folder %q has GUID %q; skipped", m.login, row.Name, row.GUID)
 		return nil
 	}
-	if m.seen[g] {
-		c.res.warn("mailbox %s: Dovecot listed folder %s twice; skipped", m.login, g)
-		return nil
-	}
-	m.seen[g] = true
 	warn := func(format string, a ...any) {
 		c.complete = false
 		c.res.warn("mailbox %s, folder %q: %s", m.login, row.Name, fmt.Sprintf(format, a...))
 	}
+	if m.seen[g] {
+		// A folder copied on disk with its dovecot-uidlist carries the
+		// original's GUID. It cannot be archived under that GUID, so the
+		// run is not complete while it is there.
+		warn("Dovecot lists folder GUID %s a second time; skipped", g)
+		return nil
+	}
+	m.seen[g] = true
 	if row.UIDValidity == 0 {
 		warn("Dovecot gave it UIDVALIDITY 0; skipped")
 		return nil
@@ -311,7 +314,9 @@ func (c *copier) folder(ctx context.Context, m *mbox, row dovecot.Folder) error 
 	if r := c.exempt[row.GUID]; r != "" && (fresh || f.Exempt != r) {
 		pre = append(pre, &manifest.Exempt{FGUID: row.GUID, Restore: r})
 	}
-	unchanged := known && !fresh && f.Alive && !f.Dirty && !c.forceFull &&
+	// The folder of a removal journal a crash left is always fetched: its
+	// listing resolves the journal (5.3, crash and restart).
+	unchanged := known && !fresh && f.Alive && !f.Dirty && !c.forceFull && !c.journalNames(g, f.UIDValidity) &&
 		f.UIDNext == row.UIDNext && f.Messages == uint32(row.Messages) && f.HighestModseq == row.HighestModseq
 	if unchanged {
 		c.full = false
@@ -348,6 +353,23 @@ func (c *copier) folder(ctx context.Context, m *mbox, row dovecot.Folder) error 
 	}
 	if err := q.emitEvents(c); err != nil {
 		return err
+	}
+	if q.journal != "" {
+		// The journal's pairs gone from this listing are in the open
+		// batch; the journal is cleared in that batch's transaction, or
+		// now when the listing recorded nothing.
+		if c.batch != nil {
+			c.batch.clearJournal = q.journal
+		} else if err := c.w.ClearJournal(q.journal); err != nil {
+			return err
+		}
+		c.journal = nil
+	}
+	if len(q.reappeared) > 0 {
+		c.alarm(index.AlarmExpungeIneffective, map[string]any{"mailbox": m.login, "folder": row.Name, "fguid": row.GUID,
+			"uidvalidity": row.UIDValidity, "messages": q.reappeared, "count": q.reappearedN},
+			func(a index.Alarm) bool { return strings.Contains(string(a.Detail), `"fguid":"`+row.GUID+`"`) })
+		warn("%d messages Relical recorded as removed are still listed, so an expunge did not take; removal stops for the archive until an administrator looks at it", q.reappearedN)
 	}
 	dirty := q.dirty
 	if q.queued > 0 {
@@ -503,6 +525,21 @@ type queued struct {
 	// mark set after it (a confirmation during this folder's staging)
 	// survives the folder's listing state.
 	seen uint64
+	// journal is the job of the removal journal this listing resolved.
+	journal string
+	// reappeared are messages (at most maxReappeared of reappearedN) the
+	// index records as removed by Relical that the folder lists again.
+	reappeared  []string
+	reappearedN int
+}
+
+// maxReappeared bounds the messages an expunge-ineffective alarm names.
+const maxReappeared = 20
+
+// journalNames reports whether the removal journal names folder g of
+// UIDVALIDITY uidv.
+func (c *copier) journalNames(g index.GUID, uidv uint32) bool {
+	return c.journal != nil && c.journal.FGUID == g && c.journal.UIDValidity == uidv
 }
 
 // The kinds of a queued message: a new instance, a live instance of a
@@ -567,7 +604,20 @@ func (c *copier) join(m *mbox, row dovecot.Folder, g index.GUID, fresh bool, l *
 			return r.JoinFolder(g, rr.next, fn)
 		}
 		if err := pass(func(l *index.Listed, in *index.Instance) error {
-			if l != nil && in != nil && l.GUID != in.GUID {
+			if l == nil {
+				return nil
+			}
+			if in == nil {
+				// A UID the index recorded gone holds the same message
+				// or none: Dovecot never gives a UID to another message
+				// within one UIDVALIDITY.
+				old, exists, err := r.Instance(g, l.UID)
+				if err != nil || !exists {
+					return err
+				}
+				in = &old
+			}
+			if l.GUID != in.GUID {
 				return &uidReused{uid: l.UID, indexed: in.GUID, listed: l.GUID}
 			}
 			return nil
@@ -578,18 +628,20 @@ func (c *copier) join(m *mbox, row dovecot.Folder, g index.GUID, fresh bool, l *
 		if err != nil {
 			return err
 		}
-		inJournal := func(in *index.Instance) bool {
-			if j == nil || j.FGUID != g || j.UIDValidity != in.UIDValidity {
-				return false
-			}
-			for _, p := range j.Pairs {
-				if p.UID == in.UID && p.GUID == in.GUID {
-					return true
-				}
-			}
-			return false
+		f, _, err := r.Folder(g)
+		if err != nil {
+			return err
 		}
-		resurrected := 0
+		var pairs map[index.Pair]bool
+		if j != nil && j.FGUID == g && j.UIDValidity == f.UIDValidity {
+			// This complete listing resolves the journal: a pair it lacks
+			// was removed, a pair it lists returns to the candidate pool.
+			q.journal = j.Job
+			pairs = map[index.Pair]bool{}
+			for _, p := range j.Pairs {
+				pairs[p] = true
+			}
+		}
 		err = pass(func(l *index.Listed, in *index.Instance) error {
 			switch {
 			case l != nil && in != nil:
@@ -614,38 +666,38 @@ func (c *copier) join(m *mbox, row dovecot.Folder, g index.GUID, fresh bool, l *
 					return err
 				}
 				if exists {
-					// The index recorded this UID gone. Dovecot never gives a
-					// UID to another message, so the same message under it,
-					// gone because one listing left out its mailbox or folder
-					// (or the message), is still there: its add brings it
-					// back. One gone by a removal of Relical's is not.
-					if old.GUID == l.GUID && (old.GoneWhy == index.GoneMailbox || old.GoneWhy == index.GoneFolder) {
-						ct, ok, err := r.ContentN(old.Content)
-						if err != nil {
-							return err
+					// The index recorded this UID gone, and the first pass
+					// proved it holds the same message. One gone because a
+					// listing left out its mailbox or folder (or the
+					// message) is still there: its add brings it back. One
+					// Relical removed is still there because the expunge
+					// did not take (expunge-ineffective).
+					if old.GoneWhy == index.GoneRemoved || old.GoneWhy == index.GoneCleanup {
+						q.dirty = true
+						if q.reappearedN++; len(q.reappeared) < maxReappeared {
+							q.reappeared = append(q.reappeared, fmt.Sprintf("%d %s", l.UID, l.GUID))
 						}
-						if ok {
-							return enqueue(queueRevive, l.UID, l.GUID, l.Flags, uint64(l.Size), l.Received, ct.SHA.String())
-						}
+						return nil
 					}
-					resurrected++
-					return nil
+					ct, ok, err := r.ContentN(old.Content)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						return fmt.Errorf("instance %s/%d names content %d, which the index lacks", g, old.UID, old.Content)
+					}
+					return enqueue(queueRevive, l.UID, l.GUID, l.Flags, uint64(l.Size), l.Received, ct.SHA.String())
 				}
 				return enqueue(queueNew, l.UID, l.GUID, l.Flags, uint64(l.Size), l.Received, "-")
 			default:
-				if inJournal(in) {
-					// A removal is in flight for it: the removal's journal
-					// records it, and the folder is listed again next run.
-					q.dirty = true
-					return nil
+				why := manifest.WhyMailbox
+				if pairs[index.Pair{UID: in.UID, GUID: in.GUID}] {
+					why = j.Why().String()
 				}
-				return ev.write(&manifest.Gone{FGUID: row.GUID, UID: in.UID, Why: manifest.WhyMailbox})
+				return ev.write(&manifest.Gone{FGUID: row.GUID, UID: in.UID, Why: why})
 			}
 			return nil
 		})
-		if resurrected > 0 {
-			c.res.warn("mailbox %s, folder %q: %d listed messages have UIDs the index recorded as removed or as other messages; they are not recorded again", m.login, row.Name, resurrected)
-		}
 		return err
 	})
 	if err != nil {
@@ -753,29 +805,18 @@ func parseItem(s string) (item, error) {
 	return item{kind: p[0][0], uid: uint32(uid), guid: p[2], flags: uint8(fl), size: size, recv: recv, sha: p[6]}, nil
 }
 
-// queuedGUIDs is the set of message GUIDs of a queue spool.
-func queuedGUIDs(path string) (map[string]bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
-	out := map[string]bool{}
-	for sc.Scan() {
-		it, err := parseItem(sc.Text())
-		if err != nil {
-			return nil, err
-		}
-		out[it.guid] = true
-	}
-	return out, sc.Err()
-}
+// stageChunk is how many queued messages are found and staged per scan of
+// a folder's cur/ and new/.
+var stageChunk = 50000
 
 // stage finds, hashes and stages the folder's queued messages (5.1 step
-// 7), closing batches as they fill. It reports whether anything was left
-// out (the folder is then dirty, so the next run lists it again).
+// 7), closing batches as they fill. The queue is read in chunks of
+// stageChunk messages, and cur/ and new/ are scanned once per chunk for
+// that chunk's GUIDs only, so memory stays bounded by the chunk whatever
+// the folder's size. Once staging stopped (budget, time limit, a failed
+// mailbox) the rest of the queue is only counted as behind, without a
+// scan. It reports whether anything was left out (the folder is then
+// dirty, so the next run lists it again).
 func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queued) (bool, error) {
 	left := false
 	var behind int64
@@ -795,23 +836,12 @@ func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queu
 		c.res.warn("mailbox %s, folder %q: %v; its new messages wait for the next run", m.login, row.Name, err)
 		return true, nil
 	}
-	want, err := queuedGUIDs(q.path)
-	if err != nil {
-		return true, err
-	}
 	fd, err := openFolderDir(m.maildir, dir)
 	if err != nil {
 		c.res.warn("mailbox %s, folder %q: %v; its new messages wait for the next run", m.login, row.Name, err)
 		return true, nil
 	}
-	ff, err := scanFolder(fd, want)
-	want = nil
-	unix.Close(fd)
-	if err != nil {
-		c.res.warn("mailbox %s, folder %q: %v; its new messages wait for the next run", m.login, row.Name, err)
-		return true, nil
-	}
-	defer ff.close()
+	defer unix.Close(fd)
 	qf, err := os.Open(q.path)
 	if err != nil {
 		return true, err
@@ -820,51 +850,114 @@ func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queu
 	sc := bufio.NewScanner(qf)
 	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
 	changedCount := 0
-	var pending *item
+	scanFailed := false
+	chunk := make([]item, 0, min(stageChunk, q.queued))
 	for {
 		if err := ctx.Err(); err != nil {
 			return true, err
 		}
+		chunk = chunk[:0]
+		for len(chunk) < stageChunk && sc.Scan() {
+			it, err := parseItem(sc.Text())
+			if err != nil {
+				return true, err
+			}
+			chunk = append(chunk, it)
+		}
+		if err := sc.Err(); err != nil {
+			return true, err
+		}
+		if len(chunk) == 0 {
+			break
+		}
+		if scanFailed || c.stagingStopped(m) {
+			for _, it := range chunk {
+				leave(it)
+			}
+			continue
+		}
+		want := make(map[string]bool, len(chunk))
+		for _, it := range chunk {
+			want[it.guid] = true
+		}
+		if h := c.env.hooks; h != nil && h.scan != nil {
+			h.scan(len(want))
+		}
+		ff, err := scanFolder(fd, want)
+		want = nil
+		if err != nil {
+			c.res.warn("mailbox %s, folder %q: %v; its new messages wait for the next run", m.login, row.Name, err)
+			scanFailed = true
+			for _, it := range chunk {
+				leave(it)
+			}
+			continue
+		}
+		n, err := c.stageItems(ctx, m, row, ff, chunk, leave)
+		ff.close()
+		changedCount += n.changed
+		left = left || n.left
+		if err != nil {
+			return true, err
+		}
+	}
+	if changedCount > 0 {
+		c.res.warn("mailbox %s, folder %q: %d messages changed during the run; they are archived by the next run", m.login, row.Name, changedCount)
+	}
+	return left, nil
+}
+
+// stagingStopped reports whether no further message is staged this run:
+// the mailbox failed, staging stopped, or the time limit or the run's
+// budget was reached (which then stops it).
+func (c *copier) stagingStopped(m *mbox) bool {
+	switch {
+	case m.failed != nil || c.stopped != "":
+		return true
+	case c.pastDeadline():
+		c.timeUp = true
+		c.setStopped("the time limit of the run was reached")
+		return true
+	case c.runBytes >= uint64(c.env.Archive.RunBudgetBytes):
+		c.setStopped("the run's budget of new bytes was spent")
+		return true
+	}
+	return false
+}
+
+// chunkResult is what staging one chunk left out.
+type chunkResult struct {
+	changed int
+	left    bool
+}
+
+// stageItems stages one chunk of the queue from the folder's scan ff,
+// closing the open batch whenever it is full.
+func (c *copier) stageItems(ctx context.Context, m *mbox, row dovecot.Folder, ff *folderFiles, chunk []item, leave func(item)) (chunkResult, error) {
+	var res chunkResult
+	i := 0
+	for i < len(chunk) {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
 		full := false
 		err := c.view(func(r *index.ReadTx) error {
-			for {
-				var it item
-				if pending != nil {
-					it, pending = *pending, nil
-				} else {
-					if !sc.Scan() {
-						return sc.Err()
-					}
-					var err error
-					if it, err = parseItem(sc.Text()); err != nil {
-						return err
-					}
-				}
-				if m.failed != nil || c.stopped != "" {
-					leave(it)
-					continue
-				}
-				if c.pastDeadline() {
-					c.timeUp = true
-					c.setStopped("the time limit of the run was reached")
-					leave(it)
-					continue
-				}
-				if c.runBytes >= uint64(c.env.Archive.RunBudgetBytes) {
-					c.setStopped("the run's budget of new bytes was spent")
+			for ; i < len(chunk); i++ {
+				it := chunk[i]
+				if c.stagingStopped(m) {
 					leave(it)
 					continue
 				}
 				if c.batchFull() {
-					pending, full = &it, true
+					full = true
 					return nil
 				}
 				ok, err := c.stageOne(r, m, row, ff, it)
 				var ch *errChanged
 				switch {
 				case errors.As(err, &ch):
-					changedCount++
-					left = true
+					res.changed++
+					res.left = true
 				case errors.Is(err, ErrCrossDevice):
 					m.failed = err
 					leave(it)
@@ -875,24 +968,21 @@ func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queu
 				case err != nil:
 					return err
 				case !ok:
-					left = true
+					res.left = true
 				}
 			}
+			return nil
 		})
 		if err != nil {
-			return true, err
+			return res, err
 		}
-		if !full {
-			break
-		}
-		if err := c.closeBatch(ctx); err != nil {
-			return true, err
+		if full {
+			if err := c.closeBatch(ctx); err != nil {
+				return res, err
+			}
 		}
 	}
-	if changedCount > 0 {
-		c.res.warn("mailbox %s, folder %q: %d messages changed during the run; they are archived by the next run", m.login, row.Name, changedCount)
-	}
-	return left, nil
+	return res, nil
 }
 
 // stageOne hashes one queued message and records it in the open batch:

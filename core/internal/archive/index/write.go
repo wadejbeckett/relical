@@ -338,6 +338,10 @@ type Batch struct {
 	Pending *Pending
 	// Folders is listing state recorded in the same transaction.
 	Folders []FolderState
+	// ClearJournal, when set, is the job of the removal journal a listing
+	// of this batch resolved (5.3, crash and restart): the journal is
+	// cleared in the same transaction as the batch's gone lines.
+	ClearJournal string
 }
 
 // CommitBatch records a snapshot and everything its manifest says in one
@@ -412,6 +416,11 @@ func (w *Writer) CommitBatch(b Batch) (uint32, error) {
 			}
 		}
 		n = a.snap.N
+		if b.ClearJournal != "" {
+			if err := t.clearJournal(b.ClearJournal); err != nil {
+				return err
+			}
+		}
 		return t.applyFolderStates(b.Folders)
 	})
 	if err != nil {
@@ -756,6 +765,25 @@ func (w *Writer) JournalRemoval(j Journal) error {
 		}
 		return t.put(bJournal, keyJournalRemoval, j.encode())
 	})
+}
+
+// ClearJournal clears the removal journal of job, which a listing resolved
+// without recording anything (every pair of it was still listed, so each
+// returns to the candidate pool; 5.3, crash and restart). A journal of
+// another job is a conflict; none is nothing to do.
+func (w *Writer) ClearJournal(job string) error {
+	return w.update(func(t *wtx) error { return t.clearJournal(job) })
+}
+
+func (t *wtx) clearJournal(job string) error {
+	j, err := t.Journal()
+	if err != nil || j == nil {
+		return err
+	}
+	if j.Job != job {
+		return conflict("the removal journal is job %s's, not %s's", j.Job, job)
+	}
+	return t.del(bJournal, keyJournalRemoval)
 }
 
 // Removal is the outcome of one expunge batch: the pairs now gone from

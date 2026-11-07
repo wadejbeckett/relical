@@ -1182,37 +1182,6 @@ func TestCopyFirstPassWaitsForTheReadBack(t *testing.T) {
 	}
 }
 
-// An instance the removal journal names that the listing leaves out gets
-// no gone line (its removal records it), and its folder stays dirty.
-func TestCopyJournalledRemovalIsNotTakenAsGone(t *testing.T) {
-	f := newCopyFix(t)
-	m1 := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
-	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
-	f.ok()
-	fo := f.folder(alice, "INBOX")
-	var uid uint32
-	f.read(func(rt *index.ReadTx) error {
-		return rt.ForEachInstance(fo.FGUID, fo.UIDValidity, func(in index.Instance) error {
-			if in.GUID == m1 {
-				uid = in.UID
-			}
-			return nil
-		})
-	})
-	if err := index.NewWriter(f.p.Index(f.aid())).JournalRemoval(index.Journal{Job: "j20261106T041000Z-aa11bb", Mailbox: alice,
-		FGUID: fo.FGUID, UIDValidity: fo.UIDValidity, Pairs: []index.Pair{{UID: uid, GUID: m1}}}); err != nil {
-		t.Fatal(err)
-	}
-	f.dc.Delete(alice, "INBOX", m1)
-	r := f.ok()
-	if r.Gone != 0 || !contains(f.live(alice, "INBOX"), m1) {
-		t.Errorf("a journalled removal was recorded gone: %+v, live %v", r, f.live(alice, "INBOX"))
-	}
-	if !f.folder(alice, "INBOX").Dirty {
-		t.Error("the folder of a removal in flight is not dirty")
-	}
-}
-
 // After a rebuild (full_listing_needed) no folder is status-skipped, and a
 // complete run clears the flag.
 func TestCopyFullListingNeededListsEveryFolder(t *testing.T) {

@@ -623,6 +623,17 @@ type Journal struct {
 	FGUID       GUID
 	UIDValidity uint32
 	Pairs       []Pair
+	// Cleanup is set for a clean-up job's removal: a pair a later listing
+	// finds gone is then gone with why `cleanup`, else `removed`.
+	Cleanup bool
+}
+
+// Why is how a pair of the journal that a listing finds gone is recorded.
+func (j *Journal) Why() GoneWhy {
+	if j.Cleanup {
+		return GoneCleanup
+	}
+	return GoneRemoved
 }
 
 func (j *Journal) encode() []byte {
@@ -635,6 +646,11 @@ func (j *Journal) encode() []byte {
 	for _, p := range j.Pairs {
 		e.u32(p.UID)
 		e.str(p.GUID)
+	}
+	if j.Cleanup {
+		e.u8(1)
+	} else {
+		e.u8(0)
 	}
 	return e.b
 }
@@ -652,6 +668,15 @@ func decodeJournal(v []byte) (Journal, error) {
 	}
 	for i := uint32(0); i < n && d.err == nil; i++ {
 		j.Pairs = append(j.Pairs, Pair{UID: d.u32(), GUID: d.str()})
+	}
+	switch d.u8() {
+	case 0:
+	case 1:
+		j.Cleanup = true
+	default:
+		if d.err == nil {
+			d.err = errCorrupt
+		}
 	}
 	return j, d.done("journal")
 }

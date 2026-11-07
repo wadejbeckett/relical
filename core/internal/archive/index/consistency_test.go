@@ -226,3 +226,42 @@ func TestARebuildResetsTheModeAndAgeSeen(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestAListingClearsTheRemovalJournal: the copy's listing resolves a
+// journal a crash left (5.3, crash and restart). ClearJournal clears the
+// journal of the job it names, does nothing without one, and refuses
+// another job's; the journal keeps whether it was a clean-up's.
+func TestAListingClearsTheRemovalJournal(t *testing.T) {
+	s := newSmall(t)
+	s.start(1)
+	s.batch("m1", 1, 1, manifest.KindContent, mailboxAlice(), folderLine("F", 1), contentLine("c1"),
+		addLine("F", 1, "g1", "c1"))
+	w := testWriter(s.path, 1)
+	if err := w.ClearJournal("j20261106T041000Z-aa11bb"); err != nil {
+		t.Fatalf("no journal to clear: %v", err)
+	}
+	journal := Journal{Job: "j20261106T041000Z-aa11bb", Mailbox: "alice", FGUID: guidOf("F"), UIDValidity: 1,
+		Pairs: []Pair{{UID: 1, GUID: "g1"}}, Cleanup: true}
+	if err := w.JournalRemoval(journal); err != nil {
+		t.Fatal(err)
+	}
+	if j := journalOf(t, s.path); j == nil || !j.Cleanup || j.Why() != GoneCleanup || len(j.Pairs) != 1 {
+		t.Fatalf("journal %+v", j)
+	}
+	if err := w.ClearJournal("j20261106T051000Z-cc22dd"); !errors.Is(err, ErrConflict) {
+		t.Errorf("another job's journal: %v", err)
+	}
+	if err := w.ClearJournal(journal.Job); err != nil {
+		t.Fatal(err)
+	}
+	if j := journalOf(t, s.path); j != nil {
+		t.Errorf("journal %+v after its clearing", j)
+	}
+	journal.Cleanup = false
+	if err := w.JournalRemoval(journal); err != nil {
+		t.Fatal(err)
+	}
+	if j := journalOf(t, s.path); j == nil || j.Cleanup || j.Why() != GoneRemoved {
+		t.Errorf("journal %+v", j)
+	}
+}
