@@ -72,6 +72,8 @@ final class ArchiveReadTest extends TestCase
         yield 'points' => [['points', 'example.test', 'example.test', '4'], ['archive-points', '--domain', 'example.test', '--from', '4']];
         yield 'the held list' => [['list'], ['archive-list', '--held']];
         yield 'the archived domains of a subscription' => [['domains', '17', 'example.test'], ['usage']];
+        yield 'the whole usage document' => [['usage'], ['usage']];
+        yield 'the status of a held archive' => [['held-status', self::ARCHIVE], ['archive-status', '--archive', self::ARCHIVE]];
     }
 
     /**
@@ -108,6 +110,11 @@ final class ArchiveReadTest extends TestCase
         yield 'domains with a leading zero' => [['domains', '017', 'example.test']];
         yield 'domains of the server' => [['domains', '17', '_server']];
         yield 'domains with too much' => [['domains', '17', 'example.test', 'example.test']];
+        yield 'the usage document of one subscription' => [['usage', 'example.test']];
+        yield 'a held status without the archive' => [['held-status']];
+        yield 'a held status of a domain' => [['held-status', 'example.test']];
+        yield 'a held status of a short archive id' => [['held-status', 'a3f9c2e17b4d5a60']];
+        yield 'a held status with too much' => [['held-status', self::ARCHIVE, 'example.test']];
     }
 
     /**
@@ -353,5 +360,45 @@ final class ArchiveReadTest extends TestCase
         self::assertSame([], $calls);
         self::assertNotNull($lock = $store->archiveReadLock(Paths::SERVER_REPO), 'the lock was let go');
         RestoreStore::unlock($lock);
+    }
+
+    public function testTheWholeUsageDocumentIsTheCachedOneOfTheServer(): void
+    {
+        $store = new RestoreStore($this->dir);
+        $calls = [];
+        $core = self::core(['usage' => self::usage()], $calls);
+
+        ArchiveRead::answer($store, ArchiveRead::parseArgs(['domains', '17', 'example.test']), $core, self::NOW);
+        $answer = ArchiveRead::answer($store, ArchiveRead::parseArgs(['usage']), $core, self::NOW + 10);
+        self::assertSame(0, $answer['code']);
+        self::assertSame(self::usage(), $answer['stdout'], 'the document as the core printed it');
+        self::assertCount(1, $calls, 'the same cached document as the customer screens read');
+
+        $store->clearCache(Paths::SERVER_REPO);
+        $refused = ArchiveRead::answer($store, ArchiveRead::parseArgs(['usage']), self::core(['usage' => '[]'], $calls), self::NOW);
+        self::assertSame(1, $refused['code']);
+        self::assertNull($store->cached(Paths::SERVER_REPO, 'usage', self::NOW), 'a refused answer is not cached');
+    }
+
+    public function testTheStatusOfAHeldArchiveIsServerWideAndOfThatArchiveOnly(): void
+    {
+        $store = new RestoreStore($this->dir);
+        $calls = [];
+        $held = 'a1b2c3d4e5f607189';
+        $status = json_encode(['archive' => $held, 'domain' => ['id' => '9', 'name' => 'old.example.test', 'guid' => 'x'], 'subscription' => ['id' => '9', 'name' => 'old.example.test'], 'state' => 'held', 'mailboxes' => []]) . "\n";
+        $core = self::core(['archive-status' => $status], $calls);
+
+        $answer = ArchiveRead::answer($store, ArchiveRead::parseArgs(['held-status', $held]), $core, self::NOW);
+        self::assertSame(0, $answer['code']);
+        self::assertSame($status, $answer['stdout']);
+        self::assertSame([['archive-status', '--archive', $held]], $calls);
+        ArchiveRead::answer($store, ArchiveRead::parseArgs(['held-status', $held]), $core, self::NOW + 10);
+        self::assertCount(1, $calls, 'cached');
+        self::assertSame($status, $store->cached(Paths::SERVER_REPO, 'archive-held-status', self::NOW, $held));
+        self::assertNull($store->cached('old.example.test', 'archive-status', self::NOW, 'old.example.test'), 'never a subscription\'s cache');
+
+        $other = ArchiveRead::answer($store, ArchiveRead::parseArgs(['held-status', self::ARCHIVE]), $core, self::NOW);
+        self::assertSame(1, $other['code'], 'an answer for another archive is refused');
+        self::assertNull($store->cached(Paths::SERVER_REPO, 'archive-held-status', self::NOW, self::ARCHIVE));
     }
 }

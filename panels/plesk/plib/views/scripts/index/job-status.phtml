@@ -21,6 +21,7 @@ $sum = $this->summary;
 
 <?php elseif ($s['state'] === 'done'): ?>
 <p class="relical-ok"><strong>The job has finished.</strong></p>
+<?php if (($s['warning'] ?? '') !== ''): ?><p class="relical-notice"><strong>Warning:</strong> <?php echo $e($s['warning']); ?></p><?php endif; ?>
 <?php foreach ($sum['lines'] as $line): ?><p><?php echo $e($line); ?></p><?php endforeach; ?>
 <?php if ($sum['table'] !== null && $sum['table']['rows'] !== []): ?>
 <table class="relical-table">

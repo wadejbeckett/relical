@@ -121,3 +121,54 @@ function relical_TerminateAccount(array $params): string
 {
     return \WHMCS\Module\Server\Relical\Lifecycle\Actions::moduleCall('terminate', $params);
 }
+
+/**
+ * The custom buttons on the addon's admin page (plan D6):
+ * https://developers.whmcs.com/provisioning-modules/custom-functions/
+ * Each label calls relical_<value>($params). Neither changes billing.
+ *
+ * @return array<string, string>
+ */
+function relical_AdminCustomButtonArray(): array
+{
+    return \WHMCS\Module\Server\Relical\Admin\AddonView::buttons();
+}
+
+/**
+ * "Check state": asks Plesk for the domain's archive state (archive-get)
+ * and keeps the answer for the admin fields and the module page. Writes
+ * nothing that is billed and nothing to the addon's notes.
+ *
+ * @param array<string, mixed> $params
+ */
+function relical_CheckState(array $params): string
+{
+    return \WHMCS\Module\Server\Relical\Admin\AddonView::checkStateCall($params);
+}
+
+/**
+ * "Read usage now": reads the addon's usage from Plesk by the cron's own
+ * rules (the day keeps its highest figure; a failure carries the last one).
+ * Raises no charge.
+ *
+ * @param array<string, mixed> $params
+ */
+function relical_ReadUsageNow(array $params): string
+{
+    return \WHMCS\Module\Server\Relical\Admin\AddonView::readUsageCall($params);
+}
+
+/**
+ * The fields of the addon's admin tab (plan D6), from the module's own
+ * tables, never from a call to Plesk:
+ * https://developers.whmcs.com/provisioning-modules/admin-area-functions/
+ * Whether WHMCS renders them for a product addon is settled by the licensed
+ * run (plan 5.3 item 13); the module page shows the same facts.
+ *
+ * @param array<string, mixed> $params
+ * @return array<string, string> field label => HTML
+ */
+function relical_AdminServicesTabFields(array $params): array
+{
+    return \WHMCS\Module\Server\Relical\Admin\AddonView::tabFieldsCall($params);
+}

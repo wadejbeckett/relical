@@ -23,7 +23,9 @@ use InvalidArgumentException;
  * - The archive facts per domain, from `archive-status` (index only), and
  *   the removal of the last 24 hours from the last report (contract 4.4).
  * - The actions offered per domain, each a long job (ArchiveJob). The
- *   clean-up, the archives page and archive restores have their own pages.
+ *   clean-up (Cleanup), the archives page (ArchivesView) and archive
+ *   restores have their own pages; the page links the clean-up of each
+ *   active archive.
  */
 final class AdminSubscriptionView
 {
@@ -40,6 +42,18 @@ final class AdminSubscriptionView
 
     /** A real rebuild or repair runs only after its own finished dry run. */
     public const AFTER_DRY_RUN = ['rebuild' => 'rebuild-dry-run', 'repair' => 'repair-dry-run'];
+
+    /**
+     * The label of every job kind the administrator's pages start: this
+     * page's, the clean-up's (Cleanup) and the archives page's
+     * (ArchivesView), for the job status page.
+     *
+     * @return array<string, string>
+     */
+    public static function allJobLabels(): array
+    {
+        return self::JOB_LABELS + Cleanup::JOB_LABELS + ArchivesView::JOB_LABELS;
+    }
 
     public const SWITCHES = ['auto' => 'Automatic', 'on' => 'On', 'off' => 'Off'];
 
@@ -521,6 +535,11 @@ final class AdminSubscriptionView
             return $out;
         }
         $out['json'] = (string) json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        // The clean-up's and the archives page's kinds.
+        $other = Cleanup::summary($kind, $result) ?? ArchivesView::jobSummary($kind, $result);
+        if ($other !== null) {
+            return $other + $out;
+        }
         $text = static fn (mixed $v): string => is_scalar($v) ? (string) $v : '';
         $int = static fn (mixed $v): int => is_int($v) ? $v : 0;
         if ($kind === 'removal-dry-run') {
