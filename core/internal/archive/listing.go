@@ -80,6 +80,14 @@ func (c *copier) mailboxes(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	// Mailboxes under a local part the index knows are listed first, so a
+	// Maildir copied from one of them with Dovecot's files (the same
+	// INBOX GUID under a new local part) finds its GUID taken this run
+	// and is never taken for a rename of the original.
+	sort.SliceStable(live, func(a, b int) bool {
+		return matchLocal(known, live[a].Name) != nil && matchLocal(known, live[b].Name) == nil
+	})
+	c.runFolders = map[index.GUID]uint32{}
 	for _, mb := range live {
 		if c.timeUp || c.pastDeadline() {
 			c.timeUp, c.complete = true, false
@@ -89,7 +97,7 @@ func (c *copier) mailboxes(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := c.mailbox(ctx, mb, known, &maxMbx); err != nil {
+		if err := c.mailbox(ctx, mb, &known, &maxMbx); err != nil {
 			return err
 		}
 	}
@@ -100,11 +108,100 @@ func (c *copier) mailboxes(ctx context.Context) error {
 	}
 	for _, k := range known {
 		if k.Live && !k.used {
-			if err := c.emit(&manifest.MailboxGone{Mbx: k.Mbx}); err != nil {
+			var lines []manifest.Line
+			job := ""
+			if j := c.journal; j != nil {
+				var err error
+				if lines, job, err = c.journalGone(j.FGUID, k.Mbx, nil); err != nil {
+					return err
+				}
+			}
+			if err := c.emitAll(append(lines, &manifest.MailboxGone{Mbx: k.Mbx})); err != nil {
 				return err
+			}
+			if job != "" {
+				if err := c.resolveJournal(job); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	return nil
+}
+
+// journalGone resolves the removal journal a crash left when its folder g
+// leaves this run's listing (5.3, crash and restart): the folder is gone,
+// its mailbox mbx is gone, or it is listed under a new UIDVALIDITY. Every
+// pair of the journal still live in the index whose message GUID the new
+// listing does not hold (listed, nil when nothing of the folder is listed)
+// was removed: it is a gone line with the journal's why, to be written
+// before the line that takes the rest of the folder gone with why folder
+// or mailbox. It returns those lines and the journal's job, which is ""
+// when the journal is not of folder g of mailbox mbx.
+func (c *copier) journalGone(g index.GUID, mbx uint32, listed map[string]bool) ([]manifest.Line, string, error) {
+	j := c.journal
+	if j == nil || j.FGUID != g {
+		return nil, "", nil
+	}
+	var lines []manifest.Line
+	job := ""
+	err := c.view(func(r *index.ReadTx) error {
+		f, ok, err := r.Folder(g)
+		if err != nil || !ok || f.Mbx != mbx {
+			return err
+		}
+		job = j.Job
+		if !f.Alive || f.UIDValidity != j.UIDValidity {
+			return nil
+		}
+		for _, p := range j.Pairs {
+			in, ok, err := r.Instance(g, p.UID)
+			if err != nil {
+				return err
+			}
+			if ok && in.Live() && in.GUID == p.GUID && !listed[p.GUID] {
+				lines = append(lines, &manifest.Gone{FGUID: g.String(), UID: p.UID, Why: j.Why().String()})
+			}
+		}
+		return nil
+	})
+	return lines, job, err
+}
+
+// resolveJournal clears the removal journal of job once this run's lines
+// resolve it: in the transaction of the open batch that carries them, or
+// now when nothing is written.
+func (c *copier) resolveJournal(job string) error {
+	c.journal = nil
+	if c.batch != nil {
+		c.batch.clearJournal = job
+		return nil
+	}
+	return c.w.ClearJournal(job)
+}
+
+// staleJournal clears a removal journal whose folder the index no longer
+// holds alive under the journal's UIDVALIDITY: no listing can resolve it,
+// and its pairs went with their folder or mailbox. Left, it would refuse
+// every later removal.
+func (c *copier) staleJournal() error {
+	j := c.journal
+	if j == nil {
+		return nil
+	}
+	stale := false
+	if err := c.view(func(r *index.ReadTx) error {
+		f, ok, err := r.Folder(j.FGUID)
+		stale = err == nil && (!ok || !f.Alive || f.UIDValidity != j.UIDValidity)
+		return err
+	}); err != nil || !stale {
+		return err
+	}
+	c.journal = nil
+	if err := c.w.ClearJournal(j.Job); err != nil {
+		return err
+	}
+	c.res.warn("the removal journal of job %s names folder %s/%d, which the index no longer holds; its messages went with their folder or mailbox, and it is cleared", j.Job, j.FGUID, j.UIDValidity)
 	return nil
 }
 
@@ -131,7 +228,8 @@ func matchLocal(known []*mailboxRow, local string) *mailboxRow {
 }
 
 // mailbox lists one mailbox and archives its changed folders.
-func (c *copier) mailbox(ctx context.Context, mb locator.Mailbox, known []*mailboxRow, maxMbx *uint32) error {
+func (c *copier) mailbox(ctx context.Context, mb locator.Mailbox, knownp *[]*mailboxRow, maxMbx *uint32) error {
+	known := *knownp
 	skip := func(format string, a ...any) error {
 		if k := matchLocal(known, mb.Name); k != nil {
 			k.used = true
@@ -183,6 +281,12 @@ func (c *copier) mailbox(ctx context.Context, mb locator.Mailbox, known []*mailb
 			break
 		}
 	}
+	if row != nil && row.used {
+		// Another mailbox of this run has the same INBOX GUID: one Maildir
+		// was copied from the other with Dovecot's files, and the copy
+		// cannot be archived under GUIDs that are the other's.
+		return skip("its INBOX has GUID %s, as mailbox %s's (a Maildir copied with Dovecot's files); skipped until Dovecot gives it GUIDs of its own", ig, row.Locals[len(row.Locals)-1])
+	}
 	if row == nil {
 		row = matchLocal(known, mb.Name)
 	}
@@ -193,6 +297,7 @@ func (c *copier) mailbox(ctx context.Context, mb locator.Mailbox, known []*mailb
 	if row == nil {
 		*maxMbx++
 		row = &mailboxRow{Mailbox: index.Mailbox{Mbx: *maxMbx, Locals: []string{mb.Name}, InboxGUID: ig, Live: true}}
+		*knownp = append(*knownp, row)
 		declare = true
 	} else if row.Locals[len(row.Locals)-1] != mb.Name || row.InboxGUID != ig || !row.Live {
 		declare = true
@@ -241,9 +346,19 @@ func (c *copier) mailbox(ctx context.Context, mb locator.Mailbox, known []*mailb
 		}
 	}
 	sort.Strings(gone)
-	for _, g := range gone {
-		if err := c.emit(&manifest.FolderGone{FGUID: g}); err != nil {
+	for _, s := range gone {
+		g, _ := index.ParseGUID(s)
+		lines, job, err := c.journalGone(g, row.Mbx, nil)
+		if err != nil {
 			return err
+		}
+		if err := c.emitAll(append(lines, &manifest.FolderGone{FGUID: s})); err != nil {
+			return err
+		}
+		if job != "" {
+			if err := c.resolveJournal(job); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -303,6 +418,11 @@ func (c *copier) folder(ctx context.Context, m *mbox, row dovecot.Folder) error 
 			return nil
 		}
 	}
+	if mbx, ok := c.runFolders[g]; ok && mbx != m.mbx {
+		warn("folder GUID %s is listed in another mailbox of this run too (a folder copied with Dovecot's files); skipped until Dovecot gives it a GUID of its own", g)
+		return nil
+	}
+	c.runFolders[g] = m.mbx
 	var pre []manifest.Line
 	fresh := !known || f.UIDValidity != row.UIDValidity
 	switch {
@@ -348,6 +468,18 @@ func (c *copier) folder(ctx context.Context, m *mbox, row dovecot.Folder) error 
 		return err
 	}
 	defer c.spool.remove(q.name)
+	if fresh && known {
+		// The old generation goes with why folder; a journal of it is
+		// resolved first by what the new one lists.
+		lines, job, err := c.journalFresh(g, m.mbx, l)
+		if err != nil {
+			return err
+		}
+		pre = append(lines, pre...)
+		if job != "" {
+			q.journal = job
+		}
+	}
 	if err := c.emitAll(pre); err != nil {
 		return err
 	}
@@ -358,12 +490,9 @@ func (c *copier) folder(ctx context.Context, m *mbox, row dovecot.Folder) error 
 		// The journal's pairs gone from this listing are in the open
 		// batch; the journal is cleared in that batch's transaction, or
 		// now when the listing recorded nothing.
-		if c.batch != nil {
-			c.batch.clearJournal = q.journal
-		} else if err := c.w.ClearJournal(q.journal); err != nil {
+		if err := c.resolveJournal(q.journal); err != nil {
 			return err
 		}
-		c.journal = nil
 	}
 	if len(q.reappeared) > 0 {
 		c.alarm(index.AlarmExpungeIneffective, map[string]any{"mailbox": m.login, "folder": row.Name, "fguid": row.GUID,
@@ -540,6 +669,38 @@ const maxReappeared = 20
 // UIDVALIDITY uidv.
 func (c *copier) journalNames(g index.GUID, uidv uint32) bool {
 	return c.journal != nil && c.journal.FGUID == g && c.journal.UIDValidity == uidv
+}
+
+// journalFresh is journalGone for folder g listed under a new UIDVALIDITY:
+// a journalled message whose GUID the new listing l holds was not removed.
+func (c *copier) journalFresh(g index.GUID, mbx uint32, l *listed) ([]manifest.Line, string, error) {
+	j := c.journal
+	if j == nil || j.FGUID != g {
+		return nil, "", nil
+	}
+	want := map[string]bool{}
+	for _, p := range j.Pairs {
+		want[p.GUID] = true
+	}
+	listedGUIDs := map[string]bool{}
+	rr, err := openRows(l.path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rr.close()
+	for {
+		li, ok, err := rr.next()
+		if err != nil {
+			return nil, "", err
+		}
+		if !ok {
+			break
+		}
+		if want[li.GUID] {
+			listedGUIDs[li.GUID] = true
+		}
+	}
+	return c.journalGone(g, mbx, listedGUIDs)
 }
 
 // The kinds of a queued message: a new instance, a live instance of a

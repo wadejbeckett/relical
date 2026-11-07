@@ -359,6 +359,10 @@ type copier struct {
 	// journal is the removal journal a crash left, until a listing of its
 	// folder resolves it.
 	journal *index.Journal
+	// runFolders is the mailbox number of each folder GUID listed this
+	// run, so that a folder copied into another mailbox with Dovecot's
+	// files is never declared twice.
+	runFolders map[index.GUID]uint32
 }
 
 // batch is the open batch: its manifest is spooled beside the stage, its
@@ -497,6 +501,9 @@ func (c *copier) run(ctx context.Context) {
 		c.journal = j
 		return err
 	})
+	if err == nil {
+		err = c.staleJournal()
+	}
 	if err == nil {
 		c.exempt = c.readExempt()
 		err = c.mailboxes(ctx)

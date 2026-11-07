@@ -67,10 +67,16 @@ func (f *copyFix) journal() *index.Journal {
 // removal that a crash stopped after R6d leaves it.
 func (f *copyFix) writeJournal(guids ...string) index.Journal {
 	f.t.Helper()
-	fo := f.folder(alice, "INBOX")
-	j := index.Journal{Job: "j20261106T041000Z-aa11bb", Mailbox: alice, FGUID: fo.FGUID, UIDValidity: fo.UIDValidity}
+	return f.writeJournalIn(alice, "INBOX", guids...)
+}
+
+// writeJournalIn writes a removal journal for the pairs of one folder.
+func (f *copyFix) writeJournalIn(login, name string, guids ...string) index.Journal {
+	f.t.Helper()
+	fo := f.folder(login, name)
+	j := index.Journal{Job: "j20261106T041000Z-aa11bb", Mailbox: login, FGUID: fo.FGUID, UIDValidity: fo.UIDValidity}
 	for _, g := range guids {
-		j.Pairs = append(j.Pairs, index.Pair{UID: f.instanceOf(alice, "INBOX", g).UID, GUID: g})
+		j.Pairs = append(j.Pairs, index.Pair{UID: f.instanceOf(login, name, g).UID, GUID: g})
 	}
 	if err := index.NewWriter(f.p.Index(f.aid())).JournalRemoval(j); err != nil {
 		f.t.Fatal(err)
@@ -408,5 +414,223 @@ func TestCopyStagesTheQueueInChunks(t *testing.T) {
 	}
 	if fmt.Sprint(scans) != "[2 2 1]" {
 		t.Errorf("scans of %v GUIDs", scans)
+	}
+}
+
+// instanceIn is the instance of message guid in one folder generation,
+// read by GUID and UIDVALIDITY so that it works once the folder is gone.
+func (f *copyFix) instanceIn(g index.GUID, uidv uint32, guid string) index.Instance {
+	f.t.Helper()
+	var out index.Instance
+	found := false
+	f.read(func(r *index.ReadTx) error {
+		return r.ForEachInstance(g, uidv, func(in index.Instance) error {
+			if in.GUID == guid {
+				out, found = in, true
+			}
+			return nil
+		})
+	})
+	if !found {
+		f.t.Fatalf("no instance of %s in folder %s/%d", guid, g, uidv)
+	}
+	return out
+}
+
+// journalResolved checks that the removal journal is cleared and that a
+// later removal can journal again.
+func (f *copyFix) journalResolved() {
+	f.t.Helper()
+	if j := f.journal(); j != nil {
+		f.t.Fatalf("journal %+v is still there", j)
+	}
+	fo := f.folder(alice, "INBOX")
+	if err := index.NewWriter(f.p.Index(f.aid())).JournalRemoval(index.Journal{Job: "j20261107T041000Z-ee33ff", Mailbox: alice,
+		FGUID: fo.FGUID, UIDValidity: fo.UIDValidity}); err != nil {
+		f.t.Fatalf("a later removal could not journal: %v", err)
+	}
+}
+
+// A journal whose folder is deleted is resolved by the listing that finds
+// the folder gone: the journalled pair is gone with why removed, the rest
+// of the folder with why folder.
+func TestCopyResolvesAJournalOfADeletedFolder(t *testing.T) {
+	f := newCopyFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	m1 := f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "work one\n"})
+	m2 := f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "work two\n"})
+	f.ok()
+	fo := f.folder(alice, "INBOX.Work")
+	f.writeJournalIn(alice, "INBOX.Work", m1)
+	f.dc.DeleteFolder(alice, "INBOX.Work")
+	f.ok()
+	if in := f.instanceIn(fo.FGUID, fo.UIDValidity, m1); in.Live() || in.GoneWhy != index.GoneRemoved {
+		t.Errorf("the journalled pair: %+v", in)
+	}
+	if in := f.instanceIn(fo.FGUID, fo.UIDValidity, m2); in.Live() || in.GoneWhy != index.GoneFolder {
+		t.Errorf("the pair not journalled: %+v", in)
+	}
+	f.journalResolved()
+}
+
+// A journal of a mailbox that is gone is resolved by the listing that
+// finds the mailbox gone.
+func TestCopyResolvesAJournalOfAGoneMailbox(t *testing.T) {
+	f := newCopyFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.dc.AddUser(bob, -1)
+	m1 := f.dc.Deliver(bob, "INBOX", testutil.Mail{Body: "bob one\n"})
+	m2 := f.dc.Deliver(bob, "INBOX", testutil.Mail{Body: "bob two\n"})
+	f.ok()
+	fo := f.folder(bob, "INBOX")
+	f.writeJournalIn(bob, "INBOX", m1)
+	os.RemoveAll(filepath.Dir(f.dc.Maildir(bob)))
+	f.ok()
+	if f.mailboxLive(t, "bob") {
+		t.Fatal("bob's mailbox is live")
+	}
+	if in := f.instanceIn(fo.FGUID, fo.UIDValidity, m1); in.Live() || in.GoneWhy != index.GoneRemoved {
+		t.Errorf("the journalled pair: %+v", in)
+	}
+	if in := f.instanceIn(fo.FGUID, fo.UIDValidity, m2); in.Live() || in.GoneWhy != index.GoneMailbox {
+		t.Errorf("the pair not journalled: %+v", in)
+	}
+	f.journalResolved()
+}
+
+// A journal of a folder listed under a new UIDVALIDITY is resolved by
+// that listing: a journalled message it no longer lists is gone with why
+// removed, one it still lists returns to the candidate pool (gone with its
+// old generation, live in the new one).
+func TestCopyResolvesAJournalOfANewUIDValidity(t *testing.T) {
+	f := newCopyFix(t)
+	m1 := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	m2 := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+	f.ok()
+	old := f.folder(alice, "INBOX")
+	f.writeJournal(m1, m2)
+	f.dc.Delete(alice, "INBOX", m1)
+	f.setUIDValidity(alice, "INBOX", old.UIDValidity+7)
+	f.ok()
+	if in := f.instanceIn(old.FGUID, old.UIDValidity, m1); in.Live() || in.GoneWhy != index.GoneRemoved {
+		t.Errorf("the removed pair: %+v", in)
+	}
+	if in := f.instanceIn(old.FGUID, old.UIDValidity, m2); in.Live() || in.GoneWhy != index.GoneFolder {
+		t.Errorf("the pair still listed, in its old generation: %+v", in)
+	}
+	if got := f.live(alice, "INBOX"); len(got) != 1 || got[0] != m2 {
+		t.Errorf("live %v", got)
+	}
+	f.journalResolved()
+}
+
+// A journal whose folder the index no longer holds alive under the
+// journal's UIDVALIDITY can never be resolved by a listing; the run
+// clears it with a warning, so removal is not blocked for good.
+func TestCopyClearsAJournalNoListingCanResolve(t *testing.T) {
+	f := newCopyFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.ok()
+	fo := f.folder(alice, "INBOX")
+	if err := index.NewWriter(f.p.Index(f.aid())).JournalRemoval(index.Journal{Job: "j20261106T041000Z-aa11bb", Mailbox: alice,
+		FGUID: fo.FGUID, UIDValidity: fo.UIDValidity + 1, Pairs: []index.Pair{{UID: 1, GUID: "x"}}}); err != nil {
+		t.Fatal(err)
+	}
+	r := f.ok()
+	if !strings.Contains(strings.Join(r.Warnings, ""), "j20261106T041000Z-aa11bb") {
+		t.Errorf("warnings %q", r.Warnings)
+	}
+	f.journalResolved()
+}
+
+// copyMaildir replaces login's Maildir by a copy of from's, Dovecot's
+// files included, as "cp -a" of one mailbox to set up another does.
+func (f *copyFix) copyMaildir(from, login string) {
+	f.t.Helper()
+	src, dst := f.dc.Maildir(from), f.dc.Maildir(login)
+	if err := os.RemoveAll(dst); err != nil {
+		f.t.Fatal(err)
+	}
+	copyTree(f.t, src, dst)
+}
+
+// A mailbox copied from another with its Dovecot files has the same
+// INBOX and folder GUIDs. On the first run, both new, the second is
+// skipped with a warning and the run is incomplete; the first is archived
+// and no commit fails.
+func TestCopyCopiedMaildirOnTheFirstRun(t *testing.T) {
+	f := newCopyFix(t)
+	m1 := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	m2 := f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "work\n"})
+	f.dc.AddUser(bob, -1)
+	f.copyMaildir(alice, bob)
+	for i := 0; i < 2; i++ {
+		r := f.ok()
+		if !strings.Contains(strings.Join(r.Warnings, ""), "copied") {
+			t.Fatalf("run %d: warnings %q", i, r.Warnings)
+		}
+	}
+	if got := f.live(alice, "INBOX"); len(got) != 1 || got[0] != m1 {
+		t.Errorf("INBOX live %v", got)
+	}
+	if got := f.live(alice, "INBOX.Work"); len(got) != 1 || got[0] != m2 {
+		t.Errorf("Work live %v", got)
+	}
+	n := 0
+	f.read(func(r *index.ReadTx) error {
+		return r.ForEachMailbox(func(index.Mailbox) error { n++; return nil })
+	})
+	if n != 1 {
+		t.Errorf("%d mailboxes in the index", n)
+	}
+	if meta(t, f.p, f.aid()).FirstPassComplete {
+		t.Error("the first pass completed with a mailbox skipped")
+	}
+}
+
+// The copy appearing after the first mailbox is archived is skipped with
+// the same warning, whichever is listed first.
+func TestCopyCopiedMaildirOfAnArchivedMailbox(t *testing.T) {
+	f := newCopyFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.ok()
+	f.dc.AddUser("aaron@example.test", -1)
+	f.copyMaildir(alice, "aaron@example.test")
+	r := f.ok()
+	if !strings.Contains(strings.Join(r.Warnings, ""), "copied") || !f.mailboxLive(t, "alice") {
+		t.Fatalf("warnings %q", r.Warnings)
+	}
+	f.read(func(rt *index.ReadTx) error {
+		return rt.ForEachMailbox(func(m index.Mailbox) error {
+			if !reflect.DeepEqual(m.Locals, []string{"alice"}) {
+				t.Errorf("mailbox %+v", m)
+			}
+			return nil
+		})
+	})
+}
+
+// A folder copied from another mailbox with its Dovecot files has the
+// other's folder GUID. On the first run, both new, the copy is skipped
+// with a warning and no commit fails.
+func TestCopyFolderCopiedFromAnotherMailboxOnTheFirstRun(t *testing.T) {
+	f := newCopyFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	m2 := f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "work\n"})
+	f.dc.AddUser(bob, -1)
+	f.dc.Deliver(bob, "INBOX", testutil.Mail{Body: "bob\n"})
+	copyTree(t, f.dc.Dir(alice, "INBOX.Work"), f.dc.Dir(bob, "INBOX.Work"))
+	r := f.ok()
+	if !strings.Contains(strings.Join(r.Warnings, ""), "copied") {
+		t.Fatalf("warnings %q", r.Warnings)
+	}
+	if got := f.live(alice, "INBOX.Work"); len(got) != 1 || got[0] != m2 {
+		t.Errorf("Work live %v", got)
+	}
+	if !f.mailboxLive(t, "bob") || len(f.live(bob, "INBOX")) != 1 {
+		t.Error("bob's INBOX was not archived")
+	}
+	if meta(t, f.p, f.aid()).FirstPassComplete {
+		t.Error("the first pass completed with a folder skipped")
 	}
 }
