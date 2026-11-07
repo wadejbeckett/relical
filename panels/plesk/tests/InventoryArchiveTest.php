@@ -520,6 +520,40 @@ final class InventoryArchiveTest extends TestCase
         self::assertSame([['name' => '', 'reason' => 'email archiving: the state of the domain shop.example.test of example.test is unknown: Plesk reported no usable GUID for it', 'invalid' => true]], $inventory['skipped']);
     }
 
+    /**
+     * An archived domain whose Plesk id is not valid cannot be archived,
+     * and that is a failure, not the plain note of a domain without mail.
+     */
+    public function testAnArchivedDomainWithAnInvalidPleskIdIsAFailure(): void
+    {
+        $w = self::ws(17, 'example.test', self::G_MAIN, [
+            'domains' => [['id' => 0, 'name' => 'example.test', 'guid' => self::G_MAIN, 'status' => 0, 'main' => true, 'mail' => true]],
+        ]);
+
+        $inventory = Inventory::build([$w], 'plan-items', ['/var/www/vhosts'], self::settings());
+
+        self::assertSame([], array_column($inventory['subscriptions'], 'archive'));
+        self::assertSame([[
+            'name' => 'example.test',
+            'reason' => 'email archiving: not run: archiving is on but its Plesk id "0" is not valid',
+            'invalid' => true,
+            'id' => '17',
+            'guids' => [self::G_MAIN],
+        ]], $inventory['skipped']);
+    }
+
+    /**
+     * A subscription whose plan carries relical-mail only has no features;
+     * when its main domain has no usable GUID it is still kept for the
+     * archive pass, so the line that blocks every hold is given.
+     */
+    public function testAnArchiveOnlySubscriptionWithoutAUsableMainGuidBlocksEveryHold(): void
+    {
+        $inventory = Inventory::build([self::ws(30, 'mailonly.example.test', '')], 'plan-items', ['/var/www/vhosts'], self::settings());
+
+        self::assertSame([['name' => '', 'reason' => 'email archiving: the state of the domain mailonly.example.test of mailonly.example.test is unknown: Plesk reported no usable GUID for it', 'invalid' => true]], $inventory['skipped']);
+    }
+
     /** @return iterable<string, array{0: string}> */
     public static function unusableGuids(): iterable
     {

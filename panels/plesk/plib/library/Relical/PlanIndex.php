@@ -41,16 +41,21 @@ final class PlanIndex
 
     /**
      * Adds one plan: a `result` of a `<service-plan><get>` or
-     * `<service-plan-addon><get>` answer. A GUID one list does not know
-     * (1013, it is a plan of the other list) is not a problem and adds
-     * nothing; the subscription's own items still count.
+     * `<service-plan-addon><get>` answer. Any other result adds nothing:
+     * a GUID one list does not know (1013) is a plan of the other list,
+     * and the caller makes sure each GUID was answered ok by one of them.
+     *
+     * @return ?string the GUID the result added, null when it added none
      */
-    public function add(SimpleXMLElement $result): void
+    public function add(SimpleXMLElement $result): ?string
     {
         $guid = strtolower(trim((string) $result->guid));
-        if ((string) $result->status === 'ok' && $guid !== '') {
-            $this->plans[$guid] = self::keys($result->{'plan-items'});
+        if ((string) $result->status !== 'ok' || $guid === '') {
+            return null;
         }
+        $this->plans[$guid] = self::keys($result->{'plan-items'});
+
+        return $guid;
     }
 
     /**

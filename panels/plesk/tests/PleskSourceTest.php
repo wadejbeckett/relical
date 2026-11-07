@@ -567,10 +567,38 @@ final class PleskSourceTest extends TestCase
         self::assertSame([['name' => 'w1.example.test', 'reason' => 'mail status: Plesk did not report it (it is missing from the answer)']], $source->notes());
     }
 
+    /**
+     * An ok result without `mailservice` does not say mail is off, and an
+     * error result whose text names the domain, other than "no DSMail
+     * service", does not either: both leave the status unknown with a note.
+     */
+    public function testMailIsOffOnlyWhenPleskSaysSo(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, ['children' => [
+            [2, 'a.w1.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 0],
+            [3, 'b.w1.example.test', 'bfefd8bb-5c50-4c81-8639-3ee9e641948a', 0],
+            [4, 'c.w1.example.test', 'c0f0e9cc-6d61-4d92-974a-4ff0f752a59b', 0],
+        ], 'mail' => [2 => 'no mailservice', 3 => 'error with id', 4 => 'none']]);
+
+        $source = self::source($plesk);
+        $w = $source->webspaces('all')[0];
+
+        self::assertSame([true, null, null, false], array_column($w['domains'], 'mail'));
+        self::assertSame([
+            ['name' => 'a.w1.example.test', 'reason' => 'mail status: Plesk did not report it (the answer has no mailservice)'],
+            ['name' => 'b.w1.example.test', 'reason' => 'mail status: Plesk did not report it: Mail service is temporarily unavailable for domain with id = 3'],
+        ], $source->notes());
+    }
+
     /** @return array<string, array{0: string}> */
     public static function unknownMailProvider(): array
     {
-        return ['an error result' => ['error'], 'no result' => ['missing']];
+        return [
+            'an error result' => ['error'],
+            'an error result naming the domain' => ['error with id'],
+            'an ok result without mailservice' => ['no mailservice'],
+            'no result' => ['missing'],
+        ];
     }
 
     /**
@@ -805,6 +833,94 @@ final class PleskSourceTest extends TestCase
             'reason' => 'left out of the backup: Plesk could not report its plan items (the plan ' . PleskStandIn::PLAN . ': Plesk API-RPC error: busy)',
             'invalid' => true,
             'id' => '1',
+        ]], $source->notes());
+    }
+
+    private const G_UNKNOWN_PLAN = 'e1e1e1e1-0000-4000-8000-0000000000e1';
+
+    /** @return array<string, array{0: array<string, mixed>, 1: list<string>, 2: string}> */
+    public static function unreadPlanProvider(): array
+    {
+        $addon = PleskStandIn::ADDON;
+
+        return [
+            'the add-on list answers an error' => [['service-plan-addon ' . $addon => ['1000', 'Internal error']], [PleskStandIn::PLAN, $addon], 'the plan ' . $addon . ': Internal error'],
+            'the service plan list answers an error' => [['service-plan ' . PleskStandIn::PLAN => ['1000', 'Internal error']], [PleskStandIn::PLAN, $addon], 'the plan ' . PleskStandIn::PLAN . ': Internal error'],
+            'neither list knows it' => [[], [PleskStandIn::PLAN, self::G_UNKNOWN_PLAN], 'the plan ' . self::G_UNKNOWN_PLAN . ': neither plan list knows it'],
+            'one list does not know it, the other gives no result' => [['service-plan-addon ' . $addon => 'missing'], [PleskStandIn::PLAN, $addon], 'the plan ' . $addon . ': it is missing from the answer'],
+            'no list gives a result' => [['service-plan ' . $addon => 'missing', 'service-plan-addon ' . $addon => 'missing'], [PleskStandIn::PLAN, $addon], 'the plan ' . $addon . ': it is missing from the answer'],
+        ];
+    }
+
+    /**
+     * A plan the subscription follows that no plan list answers ok for (an
+     * error result other than 1013, 1013 from both lists, or no result) is
+     * a plan whose items are unknown, as when its read fails as a whole:
+     * the subscription is left out naming its GUIDs, never read as one
+     * whose plans carry nothing.
+     *
+     * @dataProvider unreadPlanProvider
+     * @param array<string, mixed> $answers
+     * @param list<string>         $plans
+     */
+    public function testAPlanNoListAnswersOkForLeavesOutTheSubscriptionsOnIt(array $answers, array $plans, string $why): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(1, ['items' => []])
+            ->add(2, ['items' => [self::ITEM_MAIL], 'locked' => true]);
+        $plesk->addons[PleskStandIn::ADDON] = [self::ITEM_MAIL];
+        $plesk->webspaces[1]['plans'] = $plans;
+        $plesk->webspaces[2]['plans'] = $plans;
+        $plesk->planAnswers = $answers;
+
+        $source = self::source($plesk);
+
+        self::assertSame([2], array_column($source->webspaces('plan-items'), 'id'));
+        self::assertSame([[
+            'name' => 'w1.example.test',
+            'reason' => 'left out of the backup: Plesk could not report its plan items (' . $why . ')',
+            'invalid' => true,
+            'id' => '1',
+            'guids' => ['00000001-0000-4000-8000-000000000001'],
+        ]], $source->notes());
+    }
+
+    /** A plan one list answers ok for is read, whatever the other list answers for it. */
+    public function testAPlanOneListAnswersOkForIsRead(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, ['items' => []]);
+        $plesk->addons[PleskStandIn::ADDON] = [self::ITEM_MAIL];
+        $plesk->webspaces[1]['plans'] = [PleskStandIn::PLAN, PleskStandIn::ADDON];
+        $plesk->planAnswers = ['service-plan ' . PleskStandIn::ADDON => ['1000', 'Internal error']];
+
+        $source = self::source($plesk);
+
+        self::assertSame([['relical-mail']], array_column($source->webspaces('plan-items'), 'plan_items'));
+        self::assertSame([], $source->notes());
+    }
+
+    /**
+     * Two domains the site read gives without their site id are not one
+     * domain: the webspace is left out without GUIDs, so neither drops out
+     * of the inventory unseen.
+     */
+    public function testDomainsWithoutTheirSiteIdLeaveTheirWebspaceOut(): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(17, ['name' => 'example.test', 'children' => [
+                [null, 'a.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 0],
+                [null, 'b.example.test', 'bfefd8bb-5c50-4c81-8639-3ee9e641948a', 0],
+            ]])
+            ->add(30, []);
+
+        $source = self::source($plesk);
+
+        self::assertSame([30], array_column($source->webspaces('all'), 'id'));
+        self::assertSame([[
+            'name' => 'example.test',
+            'reason' => 'left out of the backup: Plesk could not report its additional domains (Plesk gave the domain b.example.test without its site id)',
+            'invalid' => true,
+            'id' => '17',
         ]], $source->notes());
     }
 

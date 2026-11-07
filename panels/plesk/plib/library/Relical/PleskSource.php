@@ -462,10 +462,14 @@ final class PleskSource
 
     /**
      * The items of every plan the subscriptions that follow their plans
-     * name, from the two plan lists by GUID.
+     * name, from the two plan lists by GUID. A plan is read when one list
+     * answers ok for it; one that neither does (an error other than
+     * 1013, 1013 from both, or no result) is unread like a list read that
+     * fails as a whole, so its subscriptions are left out instead of
+     * being read as carrying none of its items.
      *
      * @param array<int, array<string, mixed>> $info webspaceInfo() by webspace id
-     * @return array{0: PlanIndex, 1: array<string, string>} the index, and plan GUID => why a list could not be read for it
+     * @return array{0: PlanIndex, 1: array<string, string>} the index, and plan GUID => why its items are unknown
      */
     private function plans(array $info): array
     {
@@ -479,16 +483,36 @@ final class PleskSource
         }
         $index = new PlanIndex();
         $unread = [];
+        $read = [];
+        $errors = [];
+        $unknown = [];
         foreach (['service-plan', 'service-plan-addon'] as $list) {
             [$results, $failed] = $this->bulk(array_map('strval', array_keys($guids)), static fn (array $chunk): string => '<' . $list . '><get><filter>'
                 . implode('', array_map(static fn ($g): string => '<guid>' . htmlspecialchars((string) $g, ENT_XML1) . '</guid>', $chunk))
                 . '</filter></get></' . $list . '>', '//' . $list . '/get/result');
             foreach ($results as $result) {
-                $index->add($result);
+                $guid = $index->add($result);
+                if ($guid !== null) {
+                    $read[$guid] = true;
+                    continue;
+                }
+                $guid = strtolower(trim((string) $result->guid));
+                if ((string) $result->errcode === self::NOT_FOUND) {
+                    $unknown[$guid] = ($unknown[$guid] ?? 0) + 1;
+                } elseif ((string) $result->status !== 'ok') {
+                    $errors[$guid] ??= trim((string) $result->errtext);
+                }
             }
             foreach ($failed as $guid => $why) {
                 $unread[(string) $guid] = $why;
             }
+        }
+        foreach (array_keys($guids) as $guid) {
+            $guid = (string) $guid;
+            if (isset($read[$guid]) || isset($unread[$guid])) {
+                continue;
+            }
+            $unread[$guid] = $errors[$guid] ?? (($unknown[$guid] ?? 0) === 2 ? 'neither plan list knows it' : 'it is missing from the answer');
         }
 
         return [$index, $unread];
@@ -667,7 +691,8 @@ final class PleskSource
     /**
      * Mail is off only when Plesk says so (`mailservice` false, or its "no
      * DSMail service" answer naming the domain) and on only from an ok
-     * result. A domain Plesk gave an error for, or left out of the answer,
+     * result with `mailservice` true; an ok result without either value
+     * says neither. A domain Plesk gave an error for, or left out of the answer,
      * stays unknown (null) with a note: with archiving on it is then a
      * failure, not a domain without mail service.
      *
@@ -709,7 +734,14 @@ final class PleskSource
                     continue;
                 }
                 if (array_key_exists($siteId, $on)) {
-                    $on[$siteId] = strtolower(trim((string) $result->prefs->mailservice)) === 'true';
+                    $service = strtolower(trim((string) $result->prefs->mailservice));
+                    if ($service === 'true' || $service === 'false') {
+                        $on[$siteId] = $service === 'true';
+                    } else {
+                        $on[$siteId] = null;
+                        $noted[$siteId] = true;
+                        $this->notes[] = Inventory::skip($domainNames[$siteId], sprintf('mail status: Plesk did not report it (the answer has %s)', isset($result->prefs->mailservice) ? sprintf('mailservice "%s"', trim((string) $result->prefs->mailservice)) : 'no mailservice'));
+                    }
                 }
             }
         }

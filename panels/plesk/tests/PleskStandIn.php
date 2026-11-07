@@ -21,10 +21,13 @@ use SimpleXMLElement;
  *   owner (['id' => N] or ['login' => L] or []), locked, synchronized,
  *   plans (list of plan GUIDs), items (the subscription's own plan-items;
  *   null: the answer has none), children (list of [id, name, guid,
- *   status]), mail (domain id => true, false, 'error' for an error
- *   answer without a site-id, as Plesk gives its error results, 'none'
- *   for Plesk's "no DSMail service" answer, or 'missing' for no result at
- *   all; default true), databases (list of names), throws (pm_Domain
+ *   status]; a null id gives a result without `id`), mail (domain id =>
+ *   true, false, 'error' for an error answer without a site-id, as Plesk
+ *   gives its error results, 'error with id' for such an answer whose
+ *   text names the domain's id but is not "no DSMail service", 'none'
+ *   for Plesk's "no DSMail service" answer, 'no mailservice' for an ok
+ *   result without `mailservice`, or 'missing' for no result at all;
+ *   default true), databases (list of names), throws (pm_Domain
  *   method => message), error ([errcode, errtext]: the webspace read
  *   answers this id with an error result), site_error ([errcode,
  *   errtext]: the site read by parent-id answers this id with an error
@@ -46,6 +49,16 @@ final class PleskStandIn
     public array $plans = [self::PLAN => []];
     /** @var array<string, list<string>> add-on plan GUID => item names (urn form) */
     public array $addons = [self::ADDON => []];
+
+    /**
+     * How a plan list answers one GUID instead of its usual answer (ok
+     * when the list knows the GUID, 1013 when it does not): "list GUID"
+     * (for example "service-plan-addon 8c30...") => [errcode, errtext], or
+     * 'missing' for no result at all.
+     *
+     * @var array<string, array{0: string, 1: string}|string>
+     */
+    public array $planAnswers = [];
 
     /** @var array<string, array{id: string, login: string, type: string}> owner key ("id:N", "login:L") => account */
     public array $accounts = [
@@ -220,6 +233,14 @@ final class PleskStandIn
         foreach (['service-plan' => $this->plans, 'service-plan-addon' => $this->addons] as $list => $known) {
             if (str_starts_with($request, '<' . $list . '><get>')) {
                 foreach ($ids('guid') as $guid) {
+                    $answer = $this->planAnswers[$list . ' ' . $guid] ?? null;
+                    if ($answer === 'missing') {
+                        continue;
+                    }
+                    if (is_array($answer)) {
+                        $results .= '<result><status>error</status><errcode>' . $answer[0] . '</errcode><errtext>' . htmlspecialchars($answer[1]) . '</errtext><guid>' . $guid . '</guid></result>';
+                        continue;
+                    }
                     $results .= isset($known[$guid])
                         ? '<result><status>ok</status><id>3</id><guid>' . $guid . '</guid>' . ($known[$guid] === [] ? '' : '<plan-items>' . self::items($known[$guid]) . '</plan-items>') . '</result>'
                         : '<result><status>error</status><errcode>1013</errcode><errtext>There is no such a service plan</errtext><guid>' . $guid . '</guid></result>';
@@ -275,6 +296,10 @@ final class PleskStandIn
                 }
                 if ($on === 'error') {
                     $results .= '<result><status>error</status><errcode>1000</errcode><errtext>Mail service is temporarily unavailable</errtext></result>';
+                } elseif ($on === 'error with id') {
+                    $results .= '<result><status>error</status><errcode>1000</errcode><errtext>Mail service is temporarily unavailable for domain with id = ' . $siteId . '</errtext></result>';
+                } elseif ($on === 'no mailservice') {
+                    $results .= '<result><status>ok</status><site-id>' . $siteId . '</site-id><prefs/></result>';
                 } elseif ($on === 'none') {
                     $results .= '<result><status>error</status><errcode>1002</errcode><errtext>There is no DSMail service for domain with id = ' . $siteId . '</errtext></result>';
                 } else {
@@ -306,9 +331,9 @@ final class PleskStandIn
         return implode('', array_map(static fn (string $n): string => '<item><name>' . $n . '</name></item>', $names));
     }
 
-    private static function site(?int $filter, int $id, string $name, string $guid, int $status, string $webspaceGuid, ?int $webspaceId): string
+    private static function site(?int $filter, ?int $id, string $name, string $guid, int $status, string $webspaceGuid, ?int $webspaceId): string
     {
-        return '<result><status>ok</status>' . ($filter === null ? '' : '<filter-id>' . $filter . '</filter-id>') . '<id>' . $id . '</id><data><gen_info><name>' . $name . '</name><ascii-name>' . $name . '</ascii-name>'
+        return '<result><status>ok</status>' . ($filter === null ? '' : '<filter-id>' . $filter . '</filter-id>') . ($id === null ? '' : '<id>' . $id . '</id>') . '<data><gen_info><name>' . $name . '</name><ascii-name>' . $name . '</ascii-name>'
             . '<status>' . $status . '</status><guid>' . $guid . '</guid><webspace-guid>' . $webspaceGuid . '</webspace-guid>' . ($webspaceId === null ? '' : '<webspace-id>' . $webspaceId . '</webspace-id>') . '</gen_info></data></result>';
     }
 
