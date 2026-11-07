@@ -52,10 +52,39 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
  *   that is newer than the invoice's lines when the group was written
  *   (WHMCS may have stored the text differently): that is listed, and each
  *   such line holds back one group only.
+ *   A billable item is looked for only among those no other line group
+ *   ever held.
  * - A billable item raised after the resolver released its group (the
  *   hook stalled between marking and confirming) stands without a charge,
  *   and WHMCS has no call that deletes it: it is listed for the
  *   administrator.
+ * - A charge raised as a billable item (final, catch-up, credit-paid) is
+ *   followed, once WHMCS has invoiced the item, to the invoice line WHMCS
+ *   made of it (type Item, relid the billable item), one on an invoice
+ *   that is not cancelled first, and is from then on judged like any
+ *   line. A billable item that is gone before WHMCS invoiced it is listed
+ *   and its charge kept: the line it became may simply not be found. One
+ *   WHMCS counts as invoiced while no such line of it is found is listed:
+ *   its charge cannot be followed. One set to Don't Invoice before WHMCS
+ *   invoiced it is void, so its blocks are charged again. One WHMCS has not
+ *   invoiced NOT_INVOICED_AFTER_DAYS after it was raised is listed with its
+ *   id and amount, and its charge kept. The client is the addon's, or the
+ *   binding's once WHMCS deleted the addon.
+ * - The line such a charge was followed to is gone (its invoice deleted)
+ *   while WHMCS will invoice the billable item again (no invoice counted,
+ *   an invoice action set): the charge stays live and is followed afresh
+ *   to the next line WHMCS makes of it, so it is not charged again.
+ * - A line WHMCS makes of the billable item of a void charge (invoiced
+ *   again after its line was voided, or after all once set to Don't
+ *   Invoice): the charge is live again on that line when nothing charges
+ *   its blocks again yet. Otherwise the storage is on two lines and the
+ *   client is asked once: the new line is removed from an invoice still
+ *   Unpaid or Draft; failing that, the charge is live again and the line
+ *   charging the same blocks again is withdrawn as after an un-void; only
+ *   what neither removes is listed as "storage charged twice" with the
+ *   amounts (reconciliation group 6). A reopened invoice carrying a
+ *   billable item's line that was invoiced again while it was cancelled
+ *   has that line removed, or listed when WHMCS keeps it.
  *
  * Every change to an addon's charges is made in a transaction holding its
  * binding row lock. Calls to WHMCS's API are made outside it.
@@ -63,6 +92,21 @@ use WHMCS\Module\Server\Relical\Whmcs\Repository;
 final class ItemTracker
 {
     public const RESOLVE_AFTER_MINUTES = 30;
+
+    /**
+     * The months back the daily reconciliation re-checks confirmed charges
+     * (plan D3.4).
+     */
+    public const FOLLOW_MONTHS = 13;
+
+    /** WHMCS's stored invoice action of a billable item it never invoices. */
+    private const DONT_INVOICE = 0;
+
+    /**
+     * The days a billable item raised for storage may wait for WHMCS to
+     * invoice it (it is raised for the next cron run) before it is listed.
+     */
+    public const NOT_INVOICED_AFTER_DAYS = 2;
 
     public const GROUP_NOT_COLLECTED = 3;
     public const GROUP_CLIENT_WRONGED = 6;
@@ -75,6 +119,9 @@ final class ItemTracker
     public const KIND_LINES_ON_PAID = 'storage-lines-on-paid-invoice';
     public const KIND_REBILLED = 'storage-rebilled';
     public const KIND_BILLABLE_WITHOUT_CHARGE = 'storage-billable-without-charge';
+    public const KIND_BILLABLE_GONE = 'storage-billable-gone';
+    public const KIND_BILLABLE_LINE_UNFOUND = 'storage-billable-line-not-found';
+    public const KIND_BILLABLE_NOT_INVOICED = 'storage-billable-not-invoiced';
 
     private const OPEN = ['Unpaid', 'Draft'];
 
@@ -110,18 +157,26 @@ final class ItemTracker
     /**
      * Judges every live charge of the addon that was confirmed as an
      * invoice item, and voids or follows it. The number of rows voided.
+     * $recentOnly (the daily runs): only the line groups confirmed within
+     * the FOLLOW_MONTHS the daily reconciliation re-checks (plan D3.4);
+     * the hooks judge every group the invoice touches.
      */
-    public function checkAddon(int $addonId): int
+    public function checkAddon(int $addonId, bool $recentOnly = false): int
     {
-        $addon = $this->whmcs->addon($addonId);
-        $clientId = $addon?->clientId;
+        $clientId = $this->clientOf($addonId);
+        $since = $recentOnly ? $this->followedSince() : null;
 
-        return $this->whmcs->transaction(function () use ($addonId, $clientId): int {
+        $doubled = [];
+        $voided = $this->whmcs->transaction(function () use ($addonId, $clientId, $since, &$doubled): int {
             if ($this->whmcs->lockBinding($addonId) === null) {
                 return 0;
             }
+            $this->followBillables($addonId, $clientId);
+            if ($clientId !== null) {
+                $doubled = $this->reviveBillables($addonId, $clientId);
+            }
             $voided = 0;
-            foreach ($this->confirmedGroups($addonId) as $group => $rows) {
+            foreach ($this->confirmedGroups($addonId, $since) as $group => $rows) {
                 $reason = $this->judge($addonId, $clientId, (string) $group, $rows);
                 if ($reason === null) {
                     continue;
@@ -141,17 +196,41 @@ final class ItemTracker
 
             return $voided;
         });
+        foreach ($doubled as $case) {
+            $this->settleInvoicedAgain($addonId, $case['group'], $case['line'], $case['duplicate']);
+        }
+
+        return $voided;
     }
 
     /**
-     * Judges every charge whose item is on this invoice, or that was first
-     * added to it: what InvoiceCancelled, InvoiceRefunded and InvoiceSplit
-     * (for both invoices) need.
+     * Judges every charge whose item is on this invoice, that was first
+     * added to it, or that was raised as a billable item the invoice
+     * carries: what InvoiceCancelled, InvoiceRefunded and InvoiceSplit (for
+     * both invoices) need.
      */
     public function checkInvoice(int $invoiceId): void
     {
         foreach ($this->addonsOn($invoiceId) as $addonId) {
             $this->checkAddon($addonId);
+        }
+    }
+
+    /**
+     * Judges the addons whose charges were raised as these billable items
+     * (an invoice WHMCS made of them was created), so each is followed to
+     * its line.
+     *
+     * @param list<int> $billableIds
+     */
+    public function checkBillables(array $billableIds): void
+    {
+        $addons = [];
+        foreach ($this->ledger->onBillables($billableIds) as $row) {
+            $addons[$row->addonId] = true;
+        }
+        foreach (array_keys($addons) as $addonId) {
+            $this->checkAddon((int) $addonId);
         }
     }
 
@@ -166,7 +245,9 @@ final class ItemTracker
         if ($invoice === null || $invoice->status === 'Cancelled') {
             return;
         }
-        $itemIds = array_map(static fn (InvoiceItemRow $i): int => $i->id, $this->whmcs->invoiceItems($invoiceId));
+        $items = $this->whmcs->invoiceItems($invoiceId);
+        $itemIds = array_map(static fn (InvoiceItemRow $i): int => $i->id, $items);
+        $this->listBillablesInvoicedAgain($invoiceId, $items);
         $byAddon = [];
         foreach ($this->ledger->onItems($itemIds) as $row) {
             if ($row->state === Charge::STATE_VOID && $row->voidReason === ChargeLedger::VOID_INVOICE_CANCELLED) {
@@ -188,10 +269,57 @@ final class ItemTracker
             if ($restored === null) {
                 continue;
             }
-            $this->withdrawDuplicates($addonId, $invoiceId, $restored, $ids);
+            $this->withdrawDuplicates($addonId, sprintf('invoice #%d is open again', $invoiceId), $restored, $ids);
             // The restored charges are judged like any other (their items
             // may have been changed while the invoice was cancelled).
             $this->checkAddon($addonId);
+        }
+    }
+
+    /**
+     * A reopened invoice carrying the line of a billable item whose live
+     * charge was followed, while this invoice was cancelled, to another
+     * line of it on an invoice that is not cancelled: the storage is on two
+     * lines. The reopened line is removed while its invoice is Unpaid or
+     * Draft, so the client is asked once; when it cannot be (WHMCS keeps
+     * it), that is listed (reconciliation group 6).
+     *
+     * @param list<InvoiceItemRow> $items the reopened invoice's lines
+     */
+    private function listBillablesInvoicedAgain(int $invoiceId, array $items): void
+    {
+        $lines = [];
+        foreach ($items as $item) {
+            if ($item->type === 'Item' && $item->relId > 0) {
+                $lines[$item->relId] = $item;
+            }
+        }
+        $groups = [];
+        foreach ($this->ledger->onBillables(array_keys($lines)) as $row) {
+            if ($row->isLive() && $row->invoiceItemId !== null && $row->invoiceItemId !== $lines[(int) $row->billableId]->id) {
+                $groups[$row->lineGroup][] = $row;
+            }
+        }
+        foreach ($groups as $rows) {
+            $other = $this->whmcs->invoiceItem((int) $rows[0]->invoiceItemId);
+            $on = $other === null ? null : $this->whmcs->invoice($other->invoiceId);
+            if ($other === null || $on === null || $on->status === 'Cancelled') {
+                continue;
+            }
+            $line = $lines[(int) $rows[0]->billableId];
+            if ($this->removeLine($line)) {
+                continue;
+            }
+            $this->record(self::GROUP_CLIENT_WRONGED, self::KIND_CHARGED_TWICE, sprintf(
+                'Storage charged twice for addon #%d: invoice #%d is open again and carries billable item #%d "%s" (%s), which invoice #%d also carries (%s); credit the client for one of them.',
+                $rows[0]->addonId,
+                $invoiceId,
+                (int) $rows[0]->billableId,
+                $line->description,
+                Money::format($line->amountCents),
+                $other->invoiceId,
+                Money::format(self::sum($rows))
+            ), $rows[0]->addonId);
         }
     }
 
@@ -208,8 +336,7 @@ final class ItemTracker
         // Lines that hold back a group in this run: each holds one.
         $held = [];
         foreach ($this->ledger->addingBefore($before) as [$group, $addonId]) {
-            $addon = $this->whmcs->addon($addonId);
-            $clientId = $addon?->clientId;
+            $clientId = $this->clientOf($addonId);
             if ($clientId !== null && !$settings->inScope($clientId)) {
                 continue;
             }
@@ -467,7 +594,8 @@ final class ItemTracker
 
     /**
      * The item or billable item a group of `adding` rows was added as, found
-     * by its text and amount among what no other live charge claims.
+     * by its text and amount: an item no other live charge claims, or a
+     * billable item no other line group ever held.
      *
      * @param list<ChargeRow> $rows
      */
@@ -477,8 +605,11 @@ final class ItemTracker
         $amount = self::sum($rows);
         if ($first->isBillable()) {
             foreach ($this->whmcs->billableItemsForClient($clientId) as $item) {
+                // A billable item is raised for one line group only: one
+                // another group ever held, even void (a billable item set to
+                // Don't Invoice that this group charges again), is not it.
                 if ($item->description === $first->lineDescription && $item->amountCents === $amount
-                    && !$this->claimed($this->ledger->onBillables([$item->id]), $group)) {
+                    && array_filter($this->ledger->onBillables([$item->id]), static fn (ChargeRow $r): bool => $r->lineGroup !== $group) === []) {
                     return $item->id;
                 }
             }
@@ -507,7 +638,7 @@ final class ItemTracker
         if ($item === null || ($clientId !== null && $item->clientId !== $clientId)) {
             $item = $clientId === null ? null : $this->relocate($clientId, $group, $rows);
             if ($item === null) {
-                return ChargeLedger::VOID_ITEM_GONE;
+                return $this->invoicedAgainLater($group, $rows) ? null : ChargeLedger::VOID_ITEM_GONE;
             }
         }
         if ($item->cancelled) {
@@ -515,7 +646,7 @@ final class ItemTracker
         }
         $invoice = $this->whmcs->invoice($item->invoiceId);
         if ($invoice === null) {
-            return ChargeLedger::VOID_ITEM_GONE;
+            return $this->invoicedAgainLater($group, $rows) ? null : ChargeLedger::VOID_ITEM_GONE;
         }
         if ($invoice->status === 'Cancelled') {
             return ChargeLedger::VOID_INVOICE_CANCELLED;
@@ -525,6 +656,216 @@ final class ItemTracker
         }
 
         return null;
+    }
+
+    /**
+     * Rows raised as a billable item whose line is gone (its invoice was
+     * deleted) while WHMCS will invoice the billable item again: no invoice
+     * of it is counted and an invoice action is set. They are unlinked, so
+     * followBillables follows them to the next line WHMCS makes of it, and
+     * stay live. A billable item WHMCS deleted, still counts as invoiced,
+     * or will never invoice is not: the charge is void.
+     *
+     * @param list<ChargeRow> $rows
+     */
+    private function invoicedAgainLater(string $group, array $rows): bool
+    {
+        $billableId = $rows[0]->billableId;
+        if ($billableId === null) {
+            return false;
+        }
+        $billable = $this->whmcs->billableItem($billableId);
+        if ($billable === null || $billable->invoiceCount !== 0 || $billable->invoiceAction === self::DONT_INVOICE) {
+            return false;
+        }
+        $this->ledger->unlinkBillable($group);
+
+        return true;
+    }
+
+    /**
+     * A line WHMCS made of the billable item of a void charge, after the
+     * charge was voided (the billable item was invoiced again, or one set
+     * to Don't Invoice was invoiced after all): the charge is live again on
+     * it while nothing charges its blocks again and it was not voided as a
+     * duplicate. Otherwise the storage is on two lines, and the case is
+     * returned for settleInvoicedAgain, which calls WHMCS's API and so runs
+     * after the transaction. Under the binding row lock.
+     *
+     * @return list<array{group: string, line: InvoiceItemRow, duplicate: bool}>
+     */
+    private function reviveBillables(int $addonId, int $clientId): array
+    {
+        $void = [];
+        foreach ($this->ledger->rows($addonId) as $row) {
+            if ($row->state === Charge::STATE_VOID && $row->billableId !== null
+                && ($row->invoiceItemId !== null || $row->voidReason === ChargeLedger::VOID_NOT_INVOICED)) {
+                $void[$row->lineGroup][] = $row;
+            }
+        }
+        $doubled = [];
+        foreach ($void as $group => $rows) {
+            $group = (string) $group;
+            $line = $this->freshBillableLine((int) $rows[0]->billableId, $clientId);
+            if ($line === null) {
+                continue;
+            }
+            $duplicate = in_array($rows[0]->voidReason, ChargeLedger::NOT_BILLED_AGAIN, true);
+            if ($this->chargingAgain($rows) === [] && !$duplicate) {
+                $this->revive($addonId, $group, $rows, $line);
+                continue;
+            }
+            $doubled[] = ['group' => $group, 'line' => $line, 'duplicate' => $duplicate];
+        }
+
+        return $doubled;
+    }
+
+    /**
+     * Brings the void rows of a billable item's line group back to live on
+     * the line WHMCS made of it. Under the binding row lock.
+     *
+     * @param list<ChargeRow> $rows
+     */
+    private function revive(int $addonId, string $group, array $rows, InvoiceItemRow $line): bool
+    {
+        $ids = array_map(static fn (ChargeRow $r): int => $r->id, $rows);
+        $this->ledger->pointVoid($group, $line->id);
+        if ($this->ledger->unvoid($addonId, $ids) !== count($ids)) {
+            return false;
+        }
+        $this->ledger->repoint($group, $line->id);
+
+        return true;
+    }
+
+    /**
+     * A void billable item's charge whose blocks another live charge bills
+     * already, invoiced again as $line: the storage is on two lines, and
+     * the client is asked once (plan D3.4, Un-void). The new line is removed
+     * while its invoice is Unpaid or Draft, and the charge stays void.
+     * Otherwise the charge is live again on it, and the line that charges
+     * the same blocks again is withdrawn as after an un-void (removed from
+     * an invoice still Unpaid or Draft and its charge voided). Only what
+     * neither removes is listed as "storage charged twice" (reconciliation
+     * group 6); so is a new line of a charge withdrawn as a duplicate that
+     * cannot be removed.
+     */
+    private function settleInvoicedAgain(int $addonId, string $group, InvoiceItemRow $line, bool $duplicate): void
+    {
+        if ($this->removeLine($line)) {
+            return;
+        }
+        $why = sprintf('billable item #%d was invoiced again on invoice #%d', $line->relId, $line->invoiceId);
+        if (!$duplicate) {
+            $revived = $this->whmcs->transaction(function () use ($addonId, $group, $line): ?array {
+                if ($this->whmcs->lockBinding($addonId) === null) {
+                    return null;
+                }
+                // Read again under the lock: another run may have settled it.
+                $rows = $this->ledger->group($group);
+                if ($rows === [] || array_filter($rows, static fn (ChargeRow $r): bool => $r->state !== Charge::STATE_VOID) !== []
+                    || $this->ledger->onItems([$line->id]) !== []) {
+                    return null;
+                }
+                $before = $this->ledger->rows($addonId);
+
+                return $this->revive($addonId, $group, $rows, $line)
+                    ? [$before, array_map(static fn (ChargeRow $r): int => $r->id, $rows)]
+                    : null;
+            });
+            if ($revived !== null) {
+                $this->withdrawDuplicates($addonId, $why, $revived[0], $revived[1]);
+            }
+
+            return;
+        }
+        $rows = $this->ledger->group($group);
+        if ($rows === []) {
+            return;
+        }
+        $this->record(self::GROUP_CLIENT_WRONGED, self::KIND_CHARGED_TWICE, sprintf(
+            'Storage charged twice for addon #%d: billable item #%d "%s" (%s), void (%s), was invoiced again on invoice #%d, and %s carries the same storage; credit the client for one of them.',
+            $addonId,
+            $line->relId,
+            $rows[0]->lineDescription,
+            Money::format(self::sum($rows)),
+            (string) $rows[0]->voidReason,
+            $line->invoiceId,
+            implode(' and ', $this->chargingAgain($rows)) ?: 'an earlier charge'
+        ), $addonId);
+    }
+
+    /**
+     * Removes a line from its invoice while that invoice is Unpaid or
+     * Draft; whether the line is gone.
+     */
+    private function removeLine(InvoiceItemRow $item): bool
+    {
+        $on = $this->whmcs->invoice($item->invoiceId);
+        if ($on === null || !in_array($on->status, self::OPEN, true)) {
+            return false;
+        }
+        try {
+            $this->api->deleteLines($item->invoiceId, [$item->id]);
+        } catch (\Throwable) {
+            // Judged below: the line is still there.
+        }
+
+        return $this->whmcs->invoiceItem($item->id) === null;
+    }
+
+    /**
+     * The newest line WHMCS made of a billable item for the client that no
+     * charge was ever added as, on an invoice that is not cancelled.
+     */
+    private function freshBillableLine(int $billableId, int $clientId): ?InvoiceItemRow
+    {
+        $found = null;
+        foreach ($this->whmcs->billableInvoiceItems($billableId) as $item) {
+            if ($item->clientId !== $clientId || $this->ledger->onItems([$item->id]) !== []) {
+                continue;
+            }
+            $invoice = $this->whmcs->invoice($item->invoiceId);
+            if ($invoice === null || $invoice->status === 'Cancelled') {
+                continue;
+            }
+            $found = $item;
+        }
+
+        return $found;
+    }
+
+    /**
+     * Where the blocks of these void rows are charged again, in words with
+     * the amount of each line: the live charges that re-bill them, and the
+     * live charges they themselves re-billed (a duplicate withdrawn).
+     *
+     * @param list<ChargeRow> $rows
+     * @return list<string>
+     */
+    private function chargingAgain(array $rows): array
+    {
+        $byGroup = [];
+        foreach ($rows as $row) {
+            $live = $this->ledger->rebillsOf($row->id);
+            foreach (array_keys($this->ledger->covers($row->id)) as $coveredId) {
+                $covered = $this->ledger->row($coveredId);
+                if ($covered !== null && $covered->isLive()) {
+                    $live[] = $covered;
+                }
+            }
+            foreach ($live as $other) {
+                $byGroup[$other->lineGroup] = $other;
+            }
+        }
+        $out = [];
+        foreach ($byGroup as $group => $other) {
+            $live = array_values(array_filter($this->ledger->group((string) $group), static fn (ChargeRow $r): bool => $r->isLive()));
+            $out[] = sprintf('%s ("%s", %s)', $this->where($other), $other->lineDescription, Money::format(self::sum($live)));
+        }
+
+        return array_values(array_unique($out));
     }
 
     /**
@@ -538,6 +879,14 @@ final class ItemTracker
      */
     private function relocate(int $clientId, string $group, array $rows): ?InvoiceItemRow
     {
+        if ($rows[0]->billableId !== null) {
+            $line = $this->billableLine($rows[0]->billableId, $clientId, $group);
+            if ($line !== null) {
+                $this->ledger->repoint($group, $line->id);
+
+                return $line;
+            }
+        }
         $description = $rows[0]->lineDescription;
         if ($description === '') {
             return null;
@@ -565,6 +914,134 @@ final class ItemTracker
         }
 
         return $reversed;
+    }
+
+    /**
+     * Follows the addon's confirmed charges raised as billable items to the
+     * invoice line WHMCS made of each, once it has; lists a billable item
+     * that is gone before any line of it is found. Under the binding row
+     * lock.
+     */
+    private function followBillables(int $addonId, ?int $clientId): void
+    {
+        $groups = [];
+        foreach ($this->ledger->rows($addonId) as $row) {
+            if ($row->state === Charge::STATE_CONFIRMED && $row->billableId !== null && $row->invoiceItemId === null) {
+                $groups[$row->billableId][] = $row;
+            }
+        }
+        foreach ($groups as $billableId => $rows) {
+            $line = $clientId === null ? null : $this->billableLine($billableId, $clientId, $rows[0]->lineGroup);
+            if ($line !== null) {
+                $this->ledger->linkBillable($addonId, $billableId, $line->id);
+                continue;
+            }
+            $billable = $this->whmcs->billableItem($billableId);
+            if ($billable === null) {
+                $this->record(self::GROUP_NOT_COLLECTED, self::KIND_BILLABLE_GONE, sprintf(
+                    'Billable item #%d "%s" (%s) of addon #%d is gone and no invoice line of it was found; its storage stays counted as charged: check whether WHMCS invoiced it.',
+                    $billableId,
+                    $rows[0]->lineDescription,
+                    Money::format(self::sum($rows)),
+                    $addonId
+                ), $addonId);
+                continue;
+            }
+            if ($billable->invoiceCount > 0) {
+                // WHMCS invoiced it, but under no line of type Item with
+                // its id as relid (plan 5.3 item 11 would be wrong): the
+                // charge cannot be followed, so a cancelled invoice would
+                // never charge it again.
+                $this->record(self::GROUP_NOT_COLLECTED, self::KIND_BILLABLE_LINE_UNFOUND, sprintf(
+                    'Storage of addon #%d: billable item #%d was invoiced but its invoice line was not found; its storage is not followed ("%s", %s): check the invoice it went on, and charge again by hand if that invoice is cancelled.',
+                    $addonId,
+                    $billableId,
+                    $rows[0]->lineDescription,
+                    Money::format(self::sum($rows))
+                ), $addonId);
+                continue;
+            }
+            if ($billable->invoiceAction === self::DONT_INVOICE) {
+                // Set not to be invoiced (by an administrator): WHMCS will
+                // never ask for it, so its blocks are charged again.
+                $count = $this->ledger->void($addonId, array_map(static fn (ChargeRow $r): int => $r->id, $rows), ChargeLedger::VOID_NOT_INVOICED);
+                if ($count > 0) {
+                    $this->record(self::GROUP_NOT_COLLECTED, self::KIND_VOIDED, sprintf(
+                        'Storage of addon #%d raised as billable item #%d ("%s", %s) is void (WHMCS is set not to invoice it) and will be charged again.',
+                        $addonId,
+                        $billableId,
+                        $rows[0]->lineDescription,
+                        Money::format(self::sum($rows))
+                    ), $addonId);
+                }
+                continue;
+            }
+            if ($this->waitedTooLong($rows)) {
+                $this->record(self::GROUP_NOT_COLLECTED, self::KIND_BILLABLE_NOT_INVOICED, sprintf(
+                    'Storage of addon #%d: billable item #%d ("%s", %s) is still not invoiced %d days after it was raised; its storage stays counted as charged: check why WHMCS does not invoice it, and set it to Don\'t Invoice if it never will be, so that the module charges it again.',
+                    $addonId,
+                    $billableId,
+                    $rows[0]->lineDescription,
+                    Money::format(self::sum($rows)),
+                    self::NOT_INVOICED_AFTER_DAYS
+                ), $addonId);
+            }
+        }
+    }
+
+    /**
+     * Whether the rows were confirmed as a billable item more than
+     * NOT_INVOICED_AFTER_DAYS ago (as the ledger writes times).
+     *
+     * @param list<ChargeRow> $rows
+     */
+    private function waitedTooLong(array $rows): bool
+    {
+        $limit = ($this->clock)()
+            ->setTimezone(Day::installationZone())
+            ->modify(sprintf('-%d days', self::NOT_INVOICED_AFTER_DAYS))
+            ->format('Y-m-d H:i:s');
+        foreach ($rows as $row) {
+            if ($row->confirmedAt !== null && strcmp($row->confirmedAt, $limit) < 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The client whose invoices carry the addon's charges: WHMCS's addon's,
+     * or the binding's once WHMCS has deleted the addon.
+     */
+    private function clientOf(int $addonId): ?int
+    {
+        return $this->whmcs->addon($addonId)->clientId ?? $this->whmcs->binding($addonId)?->clientId;
+    }
+
+    /**
+     * The invoice line WHMCS made of a billable item for the client, that
+     * no other line group was ever confirmed with: one on an invoice that
+     * is not cancelled first, then the oldest.
+     */
+    private function billableLine(int $billableId, int $clientId, string $group): ?InvoiceItemRow
+    {
+        $fallback = null;
+        foreach ($this->whmcs->billableInvoiceItems($billableId) as $item) {
+            if ($item->clientId !== $clientId || $this->everHeld($item->id, $group)) {
+                continue;
+            }
+            $invoice = $this->whmcs->invoice($item->invoiceId);
+            if ($invoice === null) {
+                continue;
+            }
+            if ($invoice->status !== 'Cancelled') {
+                return $item;
+            }
+            $fallback ??= $item;
+        }
+
+        return $fallback;
     }
 
     /** Whether rows of another line group were ever added as this item. */
@@ -612,10 +1089,11 @@ final class ItemTracker
      * its amount; and a slot that carries more than it was ever charged up
      * to, beyond what was listed, is listed too.
      *
+     * @param string          $why    what brought the rows back, for the listing
      * @param list<ChargeRow> $before the addon's rows before the un-void
      * @param list<int>       $restored
      */
-    private function withdrawDuplicates(int $addonId, int $invoiceId, array $before, array $restored): void
+    private function withdrawDuplicates(int $addonId, string $why, array $before, array $restored): void
     {
         $after = $this->ledger->rows($addonId);
         $byId = [];
@@ -669,9 +1147,9 @@ final class ItemTracker
                 }
             }
             $this->record(self::GROUP_CLIENT_WRONGED, self::KIND_CHARGED_TWICE, sprintf(
-                'Storage charged twice for addon #%d: invoice #%d is open again and %s carries the same storage again in "%s" (%s) as %s; credit the client for one of them.',
+                'Storage charged twice for addon #%d: %s and %s carries the same storage again in "%s" (%s) as %s; credit the client for one of them.',
                 $addonId,
-                $invoiceId,
+                $why,
                 $item !== null ? 'invoice #' . $item->invoiceId : ($first->billableId !== null ? 'billable item #' . $first->billableId : 'a line still being added'),
                 $first->lineDescription,
                 Money::format($amount),
@@ -679,7 +1157,7 @@ final class ItemTracker
             ), $addonId);
         }
 
-        $this->listExcess($addonId, $invoiceId, $before, $restored, $listed);
+        $this->listExcess($addonId, $why, $before, $restored, $listed);
     }
 
     /**
@@ -690,12 +1168,7 @@ final class ItemTracker
      */
     private function withdraw(int $addonId, InvoiceItemRow $item, array $rows): bool
     {
-        try {
-            $this->api->deleteLines($item->invoiceId, [$item->id]);
-        } catch (\Throwable) {
-            // Judged below: the line is still there.
-        }
-        if ($this->whmcs->invoiceItem($item->id) !== null) {
+        if (!$this->removeLine($item)) {
             return false;
         }
         $this->whmcs->transaction(function () use ($addonId, $rows): void {
@@ -716,7 +1189,7 @@ final class ItemTracker
      * @param list<int>           $restored
      * @param array<string, int>  $listed blocks listed per slot start
      */
-    private function listExcess(int $addonId, int $invoiceId, array $before, array $restored, array $listed): void
+    private function listExcess(int $addonId, string $why, array $before, array $restored, array $listed): void
     {
         $starts = [];
         foreach ($before as $row) {
@@ -746,9 +1219,9 @@ final class ItemTracker
                 continue;
             }
             $this->record(self::GROUP_CLIENT_WRONGED, self::KIND_CHARGED_TWICE, sprintf(
-                'Storage charged twice for addon #%d: invoice #%d is open again and the month slot from %s now carries %d blocks more than it was ever charged for (%s); credit the client for one of them.',
+                'Storage charged twice for addon #%d: %s and the month slot from %s now carries %d blocks more than it was ever charged for (%s); credit the client for one of them.',
                 $addonId,
-                $invoiceId,
+                $why,
                 $start,
                 $extra,
                 Money::format($extra * $slots[$start]->blockCents())
@@ -824,16 +1297,21 @@ final class ItemTracker
     }
 
     /**
-     * The addons with a charge whose item is on the invoice, or that was
-     * first added to it.
+     * The addons with a charge whose item is on the invoice, that was first
+     * added to it, or whose billable item it carries.
      *
      * @return list<int>
      */
     private function addonsOn(int $invoiceId): array
     {
-        $itemIds = array_map(static fn (InvoiceItemRow $i): int => $i->id, $this->whmcs->invoiceItems($invoiceId));
+        $items = $this->whmcs->invoiceItems($invoiceId);
+        $itemIds = array_map(static fn (InvoiceItemRow $i): int => $i->id, $items);
+        $billableIds = array_values(array_map(
+            static fn (InvoiceItemRow $i): int => $i->relId,
+            array_filter($items, static fn (InvoiceItemRow $i): bool => $i->type === 'Item' && $i->relId > 0),
+        ));
         $addons = [];
-        foreach (array_merge($this->ledger->onItems($itemIds), $this->ledger->addedTo($invoiceId)) as $row) {
+        foreach (array_merge($this->ledger->onItems($itemIds), $this->ledger->addedTo($invoiceId), $this->ledger->onBillables($billableIds)) as $row) {
             $addons[$row->addonId] = true;
         }
 
@@ -846,16 +1324,32 @@ final class ItemTracker
      *
      * @return array<string, list<ChargeRow>>
      */
-    private function confirmedGroups(int $addonId): array
+    private function confirmedGroups(int $addonId, ?string $since = null): array
     {
         $groups = [];
+        $recent = [];
         foreach ($this->ledger->rows($addonId) as $row) {
             if ($row->state === Charge::STATE_CONFIRMED && $row->invoiceItemId !== null) {
                 $groups[$row->lineGroup][] = $row;
+                if ($since !== null && strcmp($row->confirmedAt ?? $row->createdAt, $since) >= 0) {
+                    $recent[$row->lineGroup] = true;
+                }
             }
         }
 
-        return $groups;
+        return $since === null ? $groups : array_intersect_key($groups, $recent);
+    }
+
+    /**
+     * The first moment of the FOLLOW_MONTHS window, as the ledger writes
+     * times ('Y-m-d H:i:s' in the installation's time zone).
+     */
+    private function followedSince(): string
+    {
+        return ($this->clock)()
+            ->setTimezone(Day::installationZone())
+            ->modify(sprintf('-%d months', self::FOLLOW_MONTHS))
+            ->format('Y-m-d H:i:s');
     }
 
     /**

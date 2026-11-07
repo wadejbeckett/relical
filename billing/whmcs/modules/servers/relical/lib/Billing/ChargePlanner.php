@@ -125,6 +125,44 @@ final class ChargePlanner
         return $copy;
     }
 
+    /**
+     * The same planner with the addon's stored slots as they are now read
+     * again (shortfall days kept, slots stored meanwhile), its charges
+     * unchanged: the catch-up plans from it after keeping the shortfalls,
+     * without reading the readings, terms and charges again.
+     *
+     * @param list<Slot> $slots the addon's stored slots
+     *
+     * @throws \InvalidArgumentException when a slot is not stored, is
+     *                                   given twice, or a stored slot is
+     *                                   missing
+     */
+    public function withSlots(array $slots): self
+    {
+        $byStart = [];
+        foreach ($slots as $slot) {
+            if (!$slot->isStored()) {
+                throw new \InvalidArgumentException('Slot ' . $slot->start() . ' is not stored');
+            }
+            if (isset($byStart[$slot->start()])) {
+                throw new \InvalidArgumentException('Slot ' . $slot->start() . ' is given twice');
+            }
+            $byStart[$slot->start()] = $slot;
+        }
+        foreach ($this->slots as $slot) {
+            if (!isset($byStart[$slot->start()])) {
+                throw new \InvalidArgumentException('Slot ' . $slot->start() . ' is no longer stored');
+            }
+        }
+        ksort($byStart, SORT_STRING);
+        $copy = clone $this;
+        $copy->slots = array_values($byStart);
+        // Overlaps are refused by the grid.
+        $copy->grid->ranges($copy->grid->spanStart(), $copy->grid->spanStart(), $copy->fixedRanges());
+
+        return $copy;
+    }
+
     public function chargedBlocks(string $slotStart): int
     {
         return $this->charged[Day::check($slotStart)] ?? 0;

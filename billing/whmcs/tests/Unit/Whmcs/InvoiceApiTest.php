@@ -79,7 +79,7 @@ final class InvoiceApiTest extends TestCase
 
         self::assertSame([
             ['UpdateInvoice', ['invoiceid' => 7, 'deletelineids' => [11, 12]]],
-            ['AddBillableItem', ['clientid' => 301, 'description' => 'text', 'amount' => '20.00', 'invoiceaction' => 'nextcron']],
+            ['AddBillableItem', ['clientid' => 301, 'description' => 'text', 'amount' => '20.00', 'unit' => 'quantity', 'quantity' => 1, 'invoiceaction' => 'nextcron']],
         ], $this->sent);
     }
 

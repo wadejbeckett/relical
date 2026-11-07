@@ -11,6 +11,7 @@ use WHMCS\Module\Server\Relical\Api\Exception\InvalidRequestException;
 use WHMCS\Module\Server\Relical\Whmcs\CapsuleRepository;
 use WHMCS\Module\Server\Relical\Whmcs\Repository;
 use WHMCS\Module\Server\Relical\Whmcs\ServerRow;
+use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
 
 /**
  * Finds the Relical for WHMCS server record and its Plesk secret key for an
@@ -119,13 +120,29 @@ final class ServerResolver
                 $addonId
             ));
         }
+
+        return $this->byHost($service, sprintf(' of addon #%d', $addonId));
+    }
+
+    /**
+     * The server of a hosting service for an addon it does not have yet
+     * (the client page's order, plan D2.3): step 2 alone, the one enabled
+     * Relical record of the host of the service's own server.
+     */
+    public function forService(ServiceRow $service): ResolvedServer
+    {
+        return $this->byHost($service, '');
+    }
+
+    private function byHost(ServiceRow $service, string $of): ResolvedServer
+    {
         $parent = $service->serverId > 0 ? $this->whmcs->server($service->serverId) : null;
         $host = $parent === null ? '' : self::hostOf($parent);
         if ($host === '') {
             throw new ServerResolutionException(sprintf(
-                'The hosting service #%d of addon #%d has no server with a host name, so its Relical for WHMCS server record cannot be found.',
+                'The hosting service #%d%s has no server with a host name, so its Relical for WHMCS server record cannot be found.',
                 $service->id,
-                $addonId
+                $of
             ));
         }
 

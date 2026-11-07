@@ -360,7 +360,32 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertSame([], $this->repo->bindingsForService(102));
     }
 
+    public function testBindingsAreFoundByGuidLiveOrNotTheLatestChangedFirst(): void
+    {
+        $this->repo->saveBinding($this->binding(201, self::GUID_A, BindingRow::ENDED));
+        $this->repo->saveBinding($this->binding(202, self::GUID_A, BindingRow::BOUND));
+        $this->repo->saveBinding($this->binding(203, self::GUID_B, BindingRow::BOUND));
+        self::assertSame([202, 201], array_map(static fn (BindingRow $b): int => $b->addonId, $this->repo->bindingsForGuid(self::GUID_A)));
+
+        $this->db->table('mod_relical_bindings')->where('addon_id', 201)->update(['updated_at' => '2026-11-04 08:00:00']);
+        self::assertSame([201, 202], array_map(static fn (BindingRow $b): int => $b->addonId, $this->repo->bindingsForGuid(self::GUID_A)));
+        self::assertSame([], $this->repo->bindingsForGuid('00000000-0000-4000-8000-00000000000c'));
+    }
+
     // ---- WHMCS tables, read only ----
+
+    public function testServicesAreFoundByTheirExactDomain(): void
+    {
+        $first = WhmcsTables::insert($this->db, 'tblhosting', ['userid' => 301, 'packageid' => 3, 'server' => 2, 'domain' => 'example.test', 'domainstatus' => 'Terminated']);
+        WhmcsTables::insert($this->db, 'tblhosting', ['userid' => 302, 'packageid' => 3, 'server' => 2, 'domain' => 'shop.example.test', 'domainstatus' => 'Active']);
+        $second = WhmcsTables::insert($this->db, 'tblhosting', ['userid' => 303, 'packageid' => 3, 'server' => 2, 'domain' => 'example.test', 'domainstatus' => 'Active']);
+
+        self::assertSame(
+            [[$first, 301, 'Terminated'], [$second, 303, 'Active']],
+            array_map(static fn ($s): array => [$s->id, $s->clientId, $s->status], $this->repo->servicesForDomain('example.test'))
+        );
+        self::assertSame([], $this->repo->servicesForDomain('other.example.test'));
+    }
 
     public function testRelicalAddonsAreThoseOfAddonsWithTheModuleAndInScope(): void
     {
@@ -409,6 +434,14 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertNull($this->repo->server(9999));
     }
 
+    public function testAProductsGroupIsReadFromItsProduct(): void
+    {
+        $product = WhmcsTables::insert($this->db, 'tblproducts', ['type' => 'hostingaccount', 'gid' => 4, 'name' => 'Web hosting']);
+
+        self::assertSame(4, $this->repo->productGroupId($product));
+        self::assertNull($this->repo->productGroupId(9999));
+    }
+
     public function testInvoicesAndTheirItemsInCents(): void
     {
         $invoice = WhmcsTables::insert($this->db, 'tblinvoices', ['userid' => 301, 'date' => '2026-11-26', 'duedate' => '2026-12-03', 'subtotal' => '125.00', 'credit' => '0.00', 'total' => '125.00', 'status' => 'Unpaid', 'paymentmethod' => 'banktransfer']);
@@ -434,6 +467,23 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertSame([], $this->repo->invoiceItems(9999));
     }
 
+    public function testInvoicesAreReadByIdInOneQuery(): void
+    {
+        $first = WhmcsTables::insert($this->db, 'tblinvoices', ['userid' => 301, 'date' => '2026-11-26', 'duedate' => '2026-12-03', 'subtotal' => '85.00', 'credit' => '0.00', 'total' => '85.00', 'status' => 'Paid', 'paymentmethod' => 'banktransfer']);
+        $second = WhmcsTables::insert($this->db, 'tblinvoices', ['userid' => 301, 'date' => '2026-12-26', 'duedate' => '2027-01-03', 'subtotal' => '95.00', 'credit' => '0.00', 'total' => '95.00', 'status' => 'Cancelled', 'paymentmethod' => 'banktransfer']);
+
+        $this->db->enableQueryLog();
+        $invoices = $this->repo->invoices([$second, $first, 9999, $first]);
+        $queries = count($this->db->getQueryLog());
+        $this->db->disableQueryLog();
+
+        self::assertSame(1, $queries);
+        self::assertSame([$first, $second], array_keys($invoices));
+        self::assertSame(['Paid', 8500], [$invoices[$first]->status, $invoices[$first]->totalCents]);
+        self::assertSame(['Cancelled', 9500], [$invoices[$second]->status, $invoices[$second]->totalCents]);
+        self::assertSame([], $this->repo->invoices([]));
+    }
+
     public function testBillableItem(): void
     {
         $id = WhmcsTables::insert($this->db, 'tblbillableitems', ['userid' => 301, 'description' => 'Email archive recovery for old.example.test', 'hours' => '1.00', 'amount' => '1320.00', 'invoiceaction' => 1, 'duedate' => '2026-09-01', 'invoicecount' => 0]);
@@ -445,13 +495,31 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertNull($this->repo->billableItem(9999));
     }
 
+    public function testBillableInvoiceItemsAreTheItemLinesOfThatBillableItemOnly(): void
+    {
+        $billable = WhmcsTables::insert($this->db, 'tblbillableitems', ['userid' => 301, 'description' => 'Email archiving storage for example.test: additional 100 GB used to 26/07/2027', 'hours' => '1.00', 'amount' => '10.00', 'invoiceaction' => 1, 'duedate' => '2027-07-26', 'invoicecount' => 1]);
+        $line = static fn (int $invoice, string $type, int $relid): array => [
+            'invoiceid' => $invoice, 'userid' => 301, 'type' => $type, 'relid' => $relid, 'description' => 'line',
+            'amount' => '10.00', 'taxed' => 0, 'paymentmethod' => 'banktransfer',
+        ];
+        $first = WhmcsTables::insert($this->db, 'tblinvoiceitems', $line(7, 'Item', $billable));
+        WhmcsTables::insert($this->db, 'tblinvoiceitems', $line(7, 'Addon', $billable));
+        WhmcsTables::insert($this->db, 'tblinvoiceitems', $line(7, 'Item', $billable + 1));
+        $second = WhmcsTables::insert($this->db, 'tblinvoiceitems', $line(8, 'Item', $billable));
+
+        self::assertSame([$first, $second], array_map(static fn ($i): int => $i->id, $this->repo->billableInvoiceItems($billable)));
+        self::assertSame([7, 8], array_map(static fn ($i): int => $i->invoiceId, $this->repo->billableInvoiceItems($billable)));
+        self::assertSame([], $this->repo->billableInvoiceItems(9999));
+    }
+
     public function testCurrenciesKeepTheirRateExactly(): void
     {
-        $zar = WhmcsTables::insert($this->db, 'tblcurrencies', ['code' => 'ZAR', 'rate' => '1.00000', 'default' => 1]);
-        $eur = WhmcsTables::insert($this->db, 'tblcurrencies', ['code' => 'EUR', 'rate' => '0.05000', 'default' => 0]);
+        $zar = WhmcsTables::insert($this->db, 'tblcurrencies', ['code' => 'ZAR', 'prefix' => 'R', 'suffix' => ' ZAR', 'rate' => '1.00000', 'default' => 1]);
+        $eur = WhmcsTables::insert($this->db, 'tblcurrencies', ['code' => 'EUR', 'prefix' => '€', 'rate' => '0.05000', 'default' => 0]);
         WhmcsTables::insert($this->db, 'tblclients', ['firstname' => 'Alice', 'lastname' => 'Example', 'email' => 'alice@example.test', 'currency' => $eur]);
         $currencies = $this->repo->currencies();
         self::assertSame([['ZAR', '1', true], ['EUR', '0.05', false]], array_map(static fn ($c): array => [$c->code, $c->rate, $c->isDefault], $currencies));
+        self::assertSame([['R', ' ZAR'], ['€', '']], array_map(static fn ($c): array => [$c->prefix, $c->suffix], $currencies));
         self::assertSame([$zar, $eur], array_map(static fn ($c): int => $c->id, $currencies));
         self::assertSame('EUR', $this->repo->clientCurrency(1)?->code);
         self::assertNull($this->repo->clientCurrency(9999));

@@ -50,6 +50,23 @@ final class ClientTextTest extends TestCase
         );
     }
 
+    /**
+     * A final charge over several months: each run of months charged the
+     * same space says it a month, from the first month's start to the last
+     * month's end or the end day, so the amount follows from the text.
+     */
+    public function testAFinalOverSeveralMonthsSaysTheSpaceOfEachMonth(): void
+    {
+        self::assertSame(
+            'Email archiving storage for example.test: additional 200 GB a month used from 03/02/2027 to 28/03/2027',
+            $this->text->finalMonths('example.test', [[200, '2027-02-03', '2027-03-28', 2]]),
+        );
+        self::assertSame(
+            'Email archiving storage for example.test: additional 100 GB used from 03/12/2026 to 02/01/2027; additional 200 GB a month used from 03/01/2027 to 20/02/2027',
+            $this->text->finalMonths('example.test', [[100, '2026-12-03', '2027-01-02', 1], [200, '2027-01-03', '2027-02-20', 2]]),
+        );
+    }
+
     public function testGigabytesOfBlocks(): void
     {
         self::assertSame(200, ClientText::gb(2, Blocks::bytesForGb(100)));
@@ -63,6 +80,7 @@ final class ClientTextTest extends TestCase
             $this->text->advance('example.test', 200, '2026-12-03', '2027-01-02'),
             $this->text->additional('example.test', 100, '2026-11-03', '2026-12-02'),
             $this->text->final('example.test', 100, '2027-07-26'),
+            $this->text->finalMonths('example.test', [[200, '2027-02-03', '2027-03-28', 2], [100, '2027-04-03', '2027-04-20', 1]]),
             $this->text->recovery('example.test'),
         ];
         foreach ($all as $line) {
@@ -75,5 +93,29 @@ final class ClientTextTest extends TestCase
         self::assertSame('Email archive recovery for example.test', $this->text->recovery("exam\nple.test"));
         $this->expectException(\InvalidArgumentException::class);
         $this->text->recovery(" \t ");
+    }
+
+    public function testThePriceBeforeOrdering(): void
+    {
+        self::assertSame(
+            'R60.00 a month for each domain, plus R10.00 a month for every 100 GB the archive uses on our storage, '
+            . 'at least 100 GB; nothing extra on your own storage.',
+            $this->text->price('R60.00', 'Monthly', null, 'R10.00', '100', '100'),
+        );
+        self::assertSame(
+            'R900.00 a year for each domain and a one-time setup fee of R50.00, plus R10.00 a month for every 0.5 GB '
+            . 'the archive uses on our storage; nothing extra on your own storage.',
+            $this->text->price('R900.00', 'Annually', 'R50.00', 'R10.00', '0.5', null),
+        );
+        $this->expectException(\InvalidArgumentException::class);
+        $this->text->price('R1.00', 'One Time', null, 'R1.00', '100', null);
+    }
+
+    public function testThePanelTexts(): void
+    {
+        self::assertSame('Space used: 141.7 GB, billed as 200 GB', $this->text->spaceUsed('141.7', '200'));
+        self::assertSame('Last archived: 06/11/2026', $this->text->lastArchived('2026-11-06'));
+        self::assertSame('Choose a domain of example.test to archive.', $this->text->orderIntro('example.test'));
+        self::assertSame('Your order for shop.example.test is placed. Archiving starts once its invoice is paid.', $this->text->ordered('shop.example.test'));
     }
 }

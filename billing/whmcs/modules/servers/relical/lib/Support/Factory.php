@@ -9,7 +9,7 @@ namespace WHMCS\Module\Server\Relical\Support;
 use WHMCS\Module\Server\Relical\Api\CurlTransport;
 use WHMCS\Module\Server\Relical\Api\HttpTransportInterface;
 use WHMCS\Module\Server\Relical\Billing\FinalChargerInterface;
-use WHMCS\Module\Server\Relical\Billing\NullFinalCharger;
+use WHMCS\Module\Server\Relical\Billing\FinalCharger;
 
 /**
  * Builds what an entry point needs to talk to Relical for Plesk, and the
@@ -58,12 +58,13 @@ final class Factory
 
     /**
      * The final charger every ending addon is handed to (plan D3.3 "The
-     * end"): the null one until W15 puts its own here.
+     * end"): FinalCharger on WHMCS's own tables and API, unless a test set
+     * another.
      */
     public static function finalCharger(): FinalChargerInterface
     {
         if (self::$finalChargerFactory === null) {
-            return new NullFinalCharger();
+            return FinalCharger::fromWhmcs();
         }
         return (self::$finalChargerFactory)();
     }

@@ -306,6 +306,16 @@ final class WhmcsTables
             'primary' => ['id'],
             'unique' => [],
         ],
+        'tblproducts' => [
+            'columns' => [
+                'id' => ['type' => 'int', 'length' => 10, 'scale' => null, 'unsigned' => false, 'nullable' => false, 'default' => null, 'autoIncrement' => true, 'values' => []],
+                'type' => ['type' => 'text', 'length' => null, 'scale' => null, 'unsigned' => false, 'nullable' => false, 'default' => null, 'autoIncrement' => false, 'values' => []],
+                'gid' => ['type' => 'int', 'length' => 10, 'scale' => null, 'unsigned' => false, 'nullable' => false, 'default' => null, 'autoIncrement' => false, 'values' => []],
+                'name' => ['type' => 'text', 'length' => null, 'scale' => null, 'unsigned' => false, 'nullable' => false, 'default' => null, 'autoIncrement' => false, 'values' => []],
+            ],
+            'primary' => ['id'],
+            'unique' => [],
+        ],
         'tblservers' => [
             'columns' => [
                 'id' => ['type' => 'int', 'length' => 10, 'scale' => null, 'unsigned' => false, 'nullable' => false, 'default' => null, 'autoIncrement' => true, 'values' => []],

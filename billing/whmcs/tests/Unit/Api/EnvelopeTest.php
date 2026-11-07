@@ -53,6 +53,10 @@ final class EnvelopeTest extends TestCase
         '/^extension-echo-non-ascii$/' => ['request' => 'refused', 'response' => 'no-json'],
         '/^extension-unknown-op$/' => ['request' => 'round-trip', 'response' => 'error', 'code' => 1014],
         '/^(webspace|site|service-plan|service-plan-addon)-get(-[a-z-]+)?$/' => ['request' => 'refused', 'response' => 'not-extension'],
+        // The bulk reads Relical for Plesk's inventory makes: other parts of
+        // the XML API, never sent by this module.
+        '/^inventory-(webspace|site|service-plan|service-plan-addon)-get(-[a-z-]+)?$/' => ['request' => 'refused', 'response' => 'not-extension'],
+        '/^inventory-mail-get-prefs$/' => ['request' => 'refused', 'response' => 'not-extension'],
     ];
 
     private static function read(string $path): string

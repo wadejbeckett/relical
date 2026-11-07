@@ -37,6 +37,7 @@ final class Schema
         'mod_relical_differences',
         'mod_relical_recoveries',
         'mod_relical_cache',
+        'mod_relical_ends',
     ];
 
     /** Plesk GUIDs are 36 characters; room is left for another form. */
@@ -297,6 +298,11 @@ final class Schema
                     'amount_cents' => static fn (Blueprint $t) => $t->unsignedBigInteger('amount_cents')->nullable(),
                     'currency_code' => static fn (Blueprint $t) => $t->string('currency_code', 8)->nullable(),
                     'resolved_at' => static fn (Blueprint $t) => $t->dateTime('resolved_at')->nullable(),
+                    // When the row went out in the daily reconciliation's
+                    // mail: each difference is mailed once, and a row
+                    // recorded after the day's mail goes out with the next
+                    // one (W16).
+                    'mailed_at' => static fn (Blueprint $t) => $t->dateTime('mailed_at')->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->index(['day']);
@@ -336,6 +342,27 @@ final class Schema
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->primary(['server_id', 'cache_key']);
+                },
+            ],
+            // The local day each addon ended, as its final charge first
+            // settled it (W15): a later settle (an addon hook, the daily
+            // run) of an addon WHMCS gave no termination date never moves
+            // the end, so no month after it is ever charged. end_day is
+            // null once the addon is live again, from live_since, the day
+            // it was seen live (an older termination date no longer
+            // counts); settled_at is when the last complete settle of the
+            // end began.
+            'mod_relical_ends' => [
+                'identity' => ['addon_id'],
+                'columns' => [
+                    'addon_id' => static fn (Blueprint $t) => $t->unsignedInteger('addon_id'),
+                    'end_day' => static fn (Blueprint $t) => $t->date('end_day')->nullable(),
+                    'recorded_at' => static fn (Blueprint $t) => $t->dateTime('recorded_at'),
+                    'live_since' => static fn (Blueprint $t) => $t->date('live_since')->nullable(),
+                    'settled_at' => static fn (Blueprint $t) => $t->dateTime('settled_at')->nullable(),
+                ],
+                'keys' => static function (Blueprint $t): void {
+                    $t->primary(['addon_id']);
                 },
             ],
         ];

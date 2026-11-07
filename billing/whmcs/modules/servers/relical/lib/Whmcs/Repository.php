@@ -43,7 +43,31 @@ interface Repository
 
     public function addonProduct(int $addonProductId): ?AddonProductRow;
 
+    /**
+     * The ids of the addon definitions that use this provisioning module
+     * (tbladdons.module = 'relical'), lowest first.
+     *
+     * @return list<int>
+     */
+    public function relicalAddonProductIds(): array;
+
     public function service(int $serviceId): ?ServiceRow;
+
+    /**
+     * The group of a product (tblproducts.gid); null when there is no such
+     * product. The daily reconciliation reads it to see which hosting lines
+     * Agency Discount's product_groups setting counts.
+     */
+    public function productGroupId(int $productId): ?int;
+
+    /**
+     * The hosting services whose domain is exactly this name
+     * (tblhosting.domain), by id: the daily reconciliation names the client
+     * of a Plesk subscription archived without an addon (plan D4 group 1).
+     *
+     * @return list<ServiceRow>
+     */
+    public function servicesForDomain(string $domain): array;
 
     public function server(int $serverId): ?ServerRow;
 
@@ -56,6 +80,14 @@ interface Repository
     public function relicalServers(): array;
 
     public function invoice(int $invoiceId): ?InvoiceRow;
+
+    /**
+     * The invoices of these ids that exist, read in one query, by id.
+     *
+     * @param list<int> $invoiceIds
+     * @return array<int, InvoiceRow>
+     */
+    public function invoices(array $invoiceIds): array;
 
     /** @return list<InvoiceItemRow> the invoice's lines in id order */
     public function invoiceItems(int $invoiceId): array;
@@ -77,6 +109,16 @@ interface Repository
 
     /** @return list<BillableItemRow> every billable item of the client, in id order */
     public function billableItemsForClient(int $clientId): array;
+
+    /**
+     * Every invoice line WHMCS made of the billable item (type "Item",
+     * relid the billable item's id), on any invoice, in id order: where a
+     * final, catch-up or credit-paid storage charge is followed once its
+     * billable item is invoiced (plan D3.3, "The end").
+     *
+     * @return list<InvoiceItemRow>
+     */
+    public function billableInvoiceItems(int $billableId): array;
 
     /**
      * Every line of the client's invoices with exactly this description, in
@@ -101,6 +143,13 @@ interface Repository
      */
     public function addonPriceCents(int $addonProductId, int $currencyId, string $cycle): ?int;
 
+    /**
+     * The addon's setup fee in one currency and cycle (tblpricing), in
+     * cents; null when WHMCS has no price for that cycle. The cycles are
+     * those of addonPriceCents().
+     */
+    public function addonSetupFeeCents(int $addonProductId, int $currencyId, string $cycle): ?int;
+
     /** A general setting (tblconfiguration), or null when WHMCS has none. */
     public function configuration(string $setting): ?string;
 
@@ -123,6 +172,14 @@ interface Repository
      */
     public function lockBinding(int $addonId): ?BindingRow;
 
+    /**
+     * Every binding of the GUID, live or not, the most recently changed
+     * first: the addon an archive was last billed through, after it ended.
+     *
+     * @return list<BindingRow>
+     */
+    public function bindingsForGuid(string $guid): array;
+
     /** @return list<BindingRow> every binding of the service's addons, by addon id */
     public function bindingsForService(int $serviceId): array;
 
@@ -133,6 +190,13 @@ interface Repository
      * @throws \InvalidArgumentException
      */
     public function guidHolder(string $guid): ?int;
+
+    /**
+     * Whether the client page holds a domain for an order on the service
+     * now (Client\OrderReservations): its addon may be created by WHMCS
+     * before the page binds the domain ordered.
+     */
+    public function orderUnderWay(int $serviceId): bool;
 
     /**
      * Writes the binding and, in the same transaction, its GUID lock: a live

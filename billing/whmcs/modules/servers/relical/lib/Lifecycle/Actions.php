@@ -19,6 +19,7 @@ use WHMCS\Module\Server\Relical\Billing\ReadingStore;
 use WHMCS\Module\Server\Relical\Billing\TermsStore;
 use WHMCS\Module\Server\Relical\Billing\UsageReader;
 use WHMCS\Module\Server\Relical\Binding\Binding;
+use WHMCS\Module\Server\Relical\Binding\BindingRefusedException;
 use WHMCS\Module\Server\Relical\Binding\DomainLostException;
 use WHMCS\Module\Server\Relical\Binding\HeldGuard;
 use WHMCS\Module\Server\Relical\Binding\Resolver;
@@ -117,6 +118,7 @@ final class Actions
     public const KIND_NOT_APPLIED = 'intent-not-applied';
     public const KIND_NOT_CONFIRMED = 'intent-not-recorded';
     public const KIND_FINAL = 'final-not-raised';
+    public const KIND_END_NOT_CLEARED = 'final-end-not-cleared';
     public const KIND_SERVER = 'server-differs';
     public const KIND_OUT_OF_SCOPE = 'out-of-scope';
 
@@ -252,6 +254,16 @@ final class Actions
                 return $this->createFailed($addonId, $refusal, $params, $alert);
             }
             $this->switchOn($addon, $params);
+        } catch (BindingRefusedException $e) {
+            if ($e->reason === BindingRefusedException::ORDER_UNDER_WAY && isset($addon)) {
+                return $this->deferForOrder($addon, $e->getMessage(), $params, $alert);
+            }
+            $why = $this->createFailed($addonId, $e->getMessage(), $params, $alert);
+            if (isset($addon)) {
+                $this->leaveForConverger($addon);
+            }
+
+            return $why;
         } catch (\Throwable $e) {
             $why = $this->createFailed($addonId, $e->getMessage(), $params, $alert);
             if (isset($addon)) {
@@ -260,6 +272,7 @@ final class Actions
 
             return $why;
         }
+        $this->liveAgain($addonId);
 
         return self::SUCCESS;
     }
@@ -590,6 +603,36 @@ final class Actions
     }
 
     /**
+     * A create that waits for the client page's order on the same service
+     * (Resolver: ORDER_UNDER_WAY): the addon may be that order's, whose
+     * domain the page binds once AddOrder answers, or another addon whose
+     * domain is decided only once the order is placed. Nothing failed, so
+     * nothing is mailed or listed: an open "on" intent with the reason
+     * "deferred" is recorded and the converger runs the create again,
+     * once the order is placed, for as long as the addon is Pending and its
+     * order invoice is paid. It then takes the domain chosen for it, the
+     * service's domain, or fails with the real reason (a domain to choose),
+     * which is listed and mailed as any failed create. When the intent
+     * cannot be recorded the create is a failure like any other, so the
+     * administrator is told. Returns the message WHMCS shows; the addon
+     * stays Pending.
+     *
+     * @param array<string, mixed> $params
+     */
+    private function deferForOrder(AddonRow $addon, string $why, array $params, bool $alert): string
+    {
+        try {
+            $this->intents->record($addon->id, IntentStore::ON, IntentStore::REASON_DEFERRED);
+        } catch (\Throwable $e) {
+            return $this->createFailed($addon->id, $why . '; the create could not be left for the cron: ' . $e->getMessage(), $params, $alert);
+        }
+        $why = self::mask($why, $params);
+        $this->log($addon->id, null, 'the create waits for the order being placed on the client page: ' . $why);
+
+        return $why;
+    }
+
+    /**
      * Lists, logs and mails a create that did not switch archiving on, and
      * returns the error WHMCS shows; the addon stays Pending.
      *
@@ -694,6 +737,9 @@ final class Actions
         if ($desired === IntentStore::ENDED) {
             $this->settleFinal($addonId, $intent->end());
         }
+        if ($desired === IntentStore::ON) {
+            $this->liveAgain($addonId);
+        }
 
         return self::SUCCESS;
     }
@@ -753,6 +799,24 @@ final class Actions
             $why
         ), $addonId);
         $this->log($addonId, null, sprintf('the state %s is recorded and is sent to Plesk again by the cron: %s', $intent->desired, $why));
+    }
+
+    /**
+     * The addon is live again once WHMCS's call returns: the end kept for
+     * it no longer stands. A failure is listed; the daily run forgets the
+     * end once it sees the addon live.
+     */
+    private function liveAgain(int $addonId): void
+    {
+        try {
+            $this->finals->liveAgain($addonId, false);
+        } catch (\Throwable $e) {
+            $this->record(self::GROUP_STORAGE, self::KIND_END_NOT_CLEARED, sprintf(
+                'Add-on %d is live again, but the end kept for its final storage charge could not be cleared: %s; the daily run clears it once it sees the add-on live',
+                $addonId,
+                $e->getMessage()
+            ), $addonId);
+        }
     }
 
     private function settleFinal(int $addonId, \DateTimeImmutable $endedAt): void

@@ -8,6 +8,7 @@ namespace WHMCS\Module\Server\Relical\Whmcs;
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\QueryException;
+use WHMCS\Module\Server\Relical\Client\OrderReservations;
 
 /**
  * The Repository on WHMCS's Capsule (https://developers.whmcs.com/advanced/db-interaction/),
@@ -27,6 +28,15 @@ final class CapsuleRepository implements Repository
         'Annually' => 'annually',
         'Biennially' => 'biennially',
         'Triennially' => 'triennially',
+    ];
+
+    private const SETUP_COLUMNS = [
+        'Monthly' => 'msetupfee',
+        'Quarterly' => 'qsetupfee',
+        'Semi-Annually' => 'ssetupfee',
+        'Annually' => 'asetupfee',
+        'Biennially' => 'bsetupfee',
+        'Triennially' => 'tsetupfee',
     ];
 
     /** @var \Closure(): \DateTimeImmutable */
@@ -80,6 +90,15 @@ final class CapsuleRepository implements Repository
         return $out;
     }
 
+    public function relicalAddonProductIds(): array
+    {
+        $out = [];
+        foreach ($this->db->table('tbladdons')->where('module', self::MODULE)->orderBy('id')->pluck('id') as $id) {
+            $out[] = self::int($id);
+        }
+        return $out;
+    }
+
     public function addonProduct(int $addonProductId): ?AddonProductRow
     {
         $row = $this->db->table('tbladdons')->where('id', $addonProductId)->first();
@@ -105,10 +124,27 @@ final class CapsuleRepository implements Repository
     public function service(int $serviceId): ?ServiceRow
     {
         $row = $this->db->table('tblhosting')->where('id', $serviceId)->first();
-        if ($row === null) {
-            return null;
+        return $row === null ? null : self::serviceRow((array) $row);
+    }
+
+    public function productGroupId(int $productId): ?int
+    {
+        $value = $this->db->table('tblproducts')->where('id', $productId)->value('gid');
+        return $value === null ? null : self::int($value);
+    }
+
+    public function servicesForDomain(string $domain): array
+    {
+        $out = [];
+        foreach ($this->db->table('tblhosting')->where('domain', $domain)->orderBy('id')->get() as $row) {
+            $out[] = self::serviceRow((array) $row);
         }
-        $r = (array) $row;
+        return $out;
+    }
+
+    /** @param array<mixed> $r */
+    private static function serviceRow(array $r): ServiceRow
+    {
         return new ServiceRow(
             id: self::int($r['id']),
             clientId: self::int($r['userid']),
@@ -140,10 +176,27 @@ final class CapsuleRepository implements Repository
     public function invoice(int $invoiceId): ?InvoiceRow
     {
         $row = $this->db->table('tblinvoices')->where('id', $invoiceId)->first();
-        if ($row === null) {
-            return null;
+
+        return $row === null ? null : self::invoiceRow((array) $row);
+    }
+
+    public function invoices(array $invoiceIds): array
+    {
+        if ($invoiceIds === []) {
+            return [];
         }
-        $r = (array) $row;
+        $out = [];
+        foreach ($this->db->table('tblinvoices')->whereIn('id', array_values(array_unique($invoiceIds)))->orderBy('id')->get() as $row) {
+            $invoice = self::invoiceRow((array) $row);
+            $out[$invoice->id] = $invoice;
+        }
+
+        return $out;
+    }
+
+    /** @param array<mixed> $r */
+    private static function invoiceRow(array $r): InvoiceRow
+    {
         return new InvoiceRow(
             id: self::int($r['id']),
             clientId: self::int($r['userid']),
@@ -205,6 +258,13 @@ final class CapsuleRepository implements Repository
         return $out;
     }
 
+    public function billableInvoiceItems(int $billableId): array
+    {
+        return $this->items(
+            $this->db->table('tblinvoiceitems')->where('type', 'Item')->where('relid', $billableId)->orderBy('id')->get()
+        );
+    }
+
     public function clientItemsByDescription(int $clientId, string $description): array
     {
         return $this->items(
@@ -252,6 +312,23 @@ final class CapsuleRepository implements Repository
         return $cents < 0 ? null : $cents;
     }
 
+    public function addonSetupFeeCents(int $addonProductId, int $currencyId, string $cycle): ?int
+    {
+        $column = self::SETUP_COLUMNS[$cycle] ?? throw new \InvalidArgumentException("no setup fee column for the cycle $cycle");
+        $value = $this->db->table('tblpricing')
+            ->where('type', 'addon')
+            ->where('relid', $addonProductId)
+            ->where('currency', $currencyId)
+            ->orderBy('id')
+            ->value($column);
+        if ($value === null) {
+            return null;
+        }
+        $cents = self::cents($value, "tblpricing.$column");
+
+        return $cents < 0 ? null : $cents;
+    }
+
     public function configuration(string $setting): ?string
     {
         $value = $this->db->table('tblconfiguration')->where('setting', $setting)->value('value');
@@ -285,6 +362,17 @@ final class CapsuleRepository implements Repository
         return $row === null ? null : self::bindingRow((array) $row);
     }
 
+    public function bindingsForGuid(string $guid): array
+    {
+        $out = [];
+        $rows = $this->db->table('mod_relical_bindings')->where('domain_guid', $guid)
+            ->orderByDesc('updated_at')->orderByDesc('addon_id')->get();
+        foreach ($rows as $row) {
+            $out[] = self::bindingRow((array) $row);
+        }
+        return $out;
+    }
+
     public function bindingsForService(int $serviceId): array
     {
         $out = [];
@@ -292,6 +380,11 @@ final class CapsuleRepository implements Repository
             $out[] = self::bindingRow((array) $row);
         }
         return $out;
+    }
+
+    public function orderUnderWay(int $serviceId): bool
+    {
+        return (new OrderReservations($this->db, $this, $this->now))->heldForService($serviceId);
     }
 
     public function guidHolder(string $guid): ?int
@@ -563,6 +656,9 @@ final class CapsuleRepository implements Repository
             code: self::str($r['code']),
             rate: self::decimal($r['rate'], 'tblcurrencies.rate'),
             isDefault: self::flag($r['default']),
+            prefix: self::str($r['prefix'] ?? ''),
+            suffix: self::str($r['suffix'] ?? ''),
+            format: isset($r['format']) ? self::int($r['format']) : 1,
         );
     }
 

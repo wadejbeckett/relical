@@ -7,6 +7,7 @@ namespace Relical\Whmcs\Tests\Module;
 use Illuminate\Database\Connection;
 use Relical\Whmcs\Tests\Stubs\ActivityLog;
 use Relical\Whmcs\Tests\Stubs\HookRegistry;
+use Relical\Whmcs\Tests\Stubs\LocalApi;
 use Relical\Whmcs\Tests\Support\SqliteCapsule;
 use WHMCS\Module\Server\Relical\Whmcs\Schema;
 
@@ -24,6 +25,10 @@ final class SchemaRepairHookTest extends ModuleTestCase
     {
         parent::setUp();
         $this->db = SqliteCapsule::connection();
+        // The daily reconciliation at the end of the cron mails what it
+        // finds (here: the settings an empty installation lacks); WHMCS
+        // takes the mail, so nothing about it reaches the activity log.
+        LocalApi::answer('SendAdminEmail', ['result' => 'success']);
         $this->loadHooks();
     }
 
@@ -65,8 +70,12 @@ final class SchemaRepairHookTest extends ModuleTestCase
             $table->integer('other');
         });
         HookRegistry::fire('DailyCronJob');
-        self::assertCount(1, ActivityLog::messages());
+        // The catch-up after it lists what it could not read in the
+        // tables not completed; no hook stops on an error.
         self::assertStringContainsString('the daily cron could not complete its tables', ActivityLog::messages()[0]);
+        foreach (ActivityLog::messages() as $message) {
+            self::assertStringNotContainsString('stopped on an error', $message);
+        }
         self::assertStringContainsString('mod_relical_cache', ActivityLog::messages()[0]);
         self::assertSame(['other'], $this->db->getSchemaBuilder()->getColumnListing('mod_relical_cache'));
     }

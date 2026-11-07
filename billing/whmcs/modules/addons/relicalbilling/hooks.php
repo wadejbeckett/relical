@@ -115,8 +115,10 @@ add_hook('PreInvoicingGenerateInvoiceItems', 10, static function (array $vars): 
 /*
  * InvoiceCreation ("Executes when an invoice is first created ... Changes
  * can be made to line items at this point"): adds the storage lines of
- * every Relical addon line of the new invoice (Billing\InvoiceCharger,
- * plan D3.3). It never calls Plesk: it bills the readings the cron kept.
+ * every Relical addon line of the new invoice, and follows each billable
+ * item it carries that a storage charge was raised as to its line
+ * (Billing\InvoiceCharger, plan D3.3). It never calls Plesk: it bills the
+ * readings the cron kept.
  * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
  */
 add_hook('InvoiceCreation', 10, static function (array $vars): void {
@@ -253,4 +255,63 @@ add_hook('InvoicePaid', 10, static function (array $vars): void {
     \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('InvoicePaid', static function () use ($invoiceId): void {
         \WHMCS\Module\Server\Relical\Lifecycle\OverdueFallback::fromWhmcs()->onInvoicePaid($invoiceId);
     });
+});
+
+/*
+ * DailyCronJob ("at the very end of the daily automation cron execution"),
+ * after the schema repair: the storage no invoice picked up. A month whose
+ * extra space has gone uncharged for the catch-up days is raised as a
+ * billable item, and every add-on that has ended is settled to its end by
+ * the final charger, which raises nothing twice (Billing\CatchUp, plan
+ * D3.3). It never calls Plesk: it bills the readings the cron kept.
+ * https://developers.whmcs.com/hooks-reference/cron/
+ */
+add_hook('DailyCronJob', 20, static function (array $vars): void {
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('DailyCronJob', static function (): void {
+        \WHMCS\Module\Server\Relical\Billing\CatchUp::fromWhmcs()->run();
+    });
+});
+
+/*
+ * DailyCronJob, priority 90, after every other daily hook of the module
+ * (the overdue fallback, the status sweep and the catch-up, so what they
+ * did today is seen): the daily reconciliation (Reconcile\Reconciler, plan
+ * D4). It syncs the terms first, reads every Relical server's usage once,
+ * compares every addon in scope with Plesk and every archived domain with
+ * WHMCS, keeps the differences in the fourteen groups with the amount at
+ * stake, and mails them to the administrators once a day when there are
+ * any. It repairs nothing but the API flags that match WHMCS's status,
+ * which the converger re-sends.
+ * https://developers.whmcs.com/hooks-reference/cron/
+ */
+add_hook('DailyCronJob', 90, static function (array $vars): void {
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('DailyCronJob', static function (): void {
+        \WHMCS\Module\Server\Relical\Reconcile\Reconciler::fromWhmcs()->run();
+    });
+});
+
+/*
+ * ClientAreaProductDetailsOutput ("Allows returning of output for display
+ * in the client area product details page", parameter service): one panel
+ * per archiving addon of the service, for the client who owns it, with
+ * "Choose the domain" and "Archive another domain" (Client\ClientPanel,
+ * plan D6). It reads the module's tables only and never calls Plesk. The
+ * logged-in client is WHMCS's session uid.
+ * https://developers.whmcs.com/hooks-reference/output/
+ */
+add_hook('ClientAreaProductDetailsOutput', 10, static function (array $vars): string {
+    $service = $vars['service'] ?? null;
+    $serviceId = is_object($service) && isset($service->id) ? (int) $service->id : (is_numeric($service) ? (int) $service : 0);
+    $clientId = isset($_SESSION['uid']) && is_numeric($_SESSION['uid']) ? (int) $_SESSION['uid'] : 0;
+    if ($serviceId <= 0 || $clientId <= 0) {
+        return '';
+    }
+
+    return \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('ClientAreaProductDetailsOutput', static function () use ($serviceId, $clientId): string {
+        return \WHMCS\Module\Server\Relical\Client\ClientPanel::fromWhmcs()->render(
+            $serviceId,
+            $clientId,
+            \WHMCS\Module\Server\Relical\Client\UserRights::fromWhmcs($clientId),
+        );
+    }, '');
 });
