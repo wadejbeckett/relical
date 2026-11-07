@@ -22,8 +22,17 @@ use SimpleXMLElement;
  *   plans (list of plan GUIDs), items (the subscription's own plan-items;
  *   null: the answer has none), children (list of [id, name, guid,
  *   status]), mail (domain id => true, false, 'error' for an error
- *   answer or 'none' for Plesk's "no DSMail service" answer; default true), databases
- *   (list of names), throws (pm_Domain method => message).
+ *   answer without a site-id, as Plesk gives its error results, 'none'
+ *   for Plesk's "no DSMail service" answer, or 'missing' for no result at
+ *   all; default true), databases (list of names), throws (pm_Domain
+ *   method => message), error ([errcode, errtext]: the webspace read
+ *   answers this id with an error result), site_error ([errcode,
+ *   errtext]: the site read by parent-id answers this id with an error
+ *   result), site_answer (how the site read by parent-id answers this id:
+ *   'missing' for no result at all, 'no webspace-id' for results without
+ *   `webspace-id`, 'no filter-id' for results without `filter-id`,
+ *   'neither' for results without either, or
+ *   another webspace id to name in `webspace-id`).
  */
 final class PleskStandIn
 {
@@ -82,6 +91,9 @@ final class PleskStandIn
             'mail' => [],
             'databases' => [],
             'throws' => [],
+            'error' => null,
+            'site_error' => null,
+            'site_answer' => null,
         ];
 
         return $this;
@@ -184,6 +196,10 @@ final class PleskStandIn
                     $results .= '<result><status>error</status><errcode>1013</errcode><errtext>Webspace does not exist</errtext><filter-id>' . $id . '</filter-id><id>' . $id . '</id></result>';
                     continue;
                 }
+                if ($w['error'] !== null) {
+                    $results .= '<result><status>error</status><errcode>' . $w['error'][0] . '</errcode><errtext>' . htmlspecialchars($w['error'][1]) . '</errtext><filter-id>' . $id . '</filter-id><id>' . $id . '</id></result>';
+                    continue;
+                }
                 $owner = isset($w['owner']['id']) ? '<owner-id>' . $w['owner']['id'] . '</owner-id>' : (isset($w['owner']['login']) ? '<owner-login>' . $w['owner']['login'] . '</owner-login>' : '');
                 $plans = '';
                 foreach ($w['plans'] as $guid) {
@@ -215,11 +231,21 @@ final class PleskStandIn
         if (str_starts_with($request, '<site><get>')) {
             foreach ($ids('parent-id') as $parent) {
                 $w = $this->webspaces[(int) $parent] ?? null;
+                $answer = $w['site_answer'] ?? null;
+                if ($answer === 'missing') {
+                    continue;
+                }
+                if (($w['site_error'] ?? null) !== null) {
+                    $results .= '<result><status>error</status><errcode>' . $w['site_error'][0] . '</errcode><errtext>' . htmlspecialchars($w['site_error'][1]) . '</errtext><filter-id>' . $parent . '</filter-id></result>';
+                    continue;
+                }
+                $filter = in_array($answer, ['no filter-id', 'neither'], true) ? null : (int) $parent;
+                $webspaceId = in_array($answer, ['no webspace-id', 'neither'], true) ? null : (is_int($answer) ? $answer : (int) $parent);
                 if ($w !== null && $this->parentListsMain) {
-                    $results .= self::site((int) $parent, (int) $parent, $w['name'], $w['guid'], (int) $w['main_status'], $w['guid']);
+                    $results .= self::site($filter, (int) $parent, $w['name'], $w['guid'], (int) $w['main_status'], $w['guid'], $webspaceId);
                 }
                 foreach ($w['children'] ?? [] as [$cid, $cname, $cguid, $cstatus]) {
-                    $results .= self::site((int) $parent, $cid, $cname, $cguid, $cstatus, (string) ($w['guid'] ?? ''));
+                    $results .= self::site($filter, $cid, $cname, $cguid, $cstatus, (string) ($w['guid'] ?? ''), $webspaceId);
                 }
                 if (($w['children'] ?? []) === []) {
                     $results .= '<result><status>error</status><errcode>1013</errcode><errtext>Site does not exist</errtext><filter-id>' . $parent . '</filter-id></result>';
@@ -228,7 +254,7 @@ final class PleskStandIn
             foreach ($ids('id') as $id) {
                 $w = $this->webspaces[(int) $id] ?? null;
                 if ($w !== null && $w['main_status'] !== null) {
-                    $results .= self::site((int) $id, (int) $id, $w['name'], $w['guid'], $w['main_status'], $w['guid']);
+                    $results .= self::site((int) $id, (int) $id, $w['name'], $w['guid'], $w['main_status'], $w['guid'], (int) $id);
                 } else {
                     $results .= '<result><status>error</status><errcode>1013</errcode><errtext>Site does not exist</errtext><filter-id>' . $id . '</filter-id></result>';
                 }
@@ -244,8 +270,11 @@ final class PleskStandIn
                         $on = $w['mail'][(int) $siteId];
                     }
                 }
+                if ($on === 'missing') {
+                    continue;
+                }
                 if ($on === 'error') {
-                    $results .= '<result><status>error</status><errcode>1000</errcode><errtext>Mail service is temporarily unavailable</errtext><site-id>' . $siteId . '</site-id></result>';
+                    $results .= '<result><status>error</status><errcode>1000</errcode><errtext>Mail service is temporarily unavailable</errtext></result>';
                 } elseif ($on === 'none') {
                     $results .= '<result><status>error</status><errcode>1002</errcode><errtext>There is no DSMail service for domain with id = ' . $siteId . '</errtext></result>';
                 } else {
@@ -277,12 +306,10 @@ final class PleskStandIn
         return implode('', array_map(static fn (string $n): string => '<item><name>' . $n . '</name></item>', $names));
     }
 
-    private static function site(int $filter, int $id, string $name, string $guid, int $status, string $webspaceGuid): string
+    private static function site(?int $filter, int $id, string $name, string $guid, int $status, string $webspaceGuid, ?int $webspaceId): string
     {
-        $webspaceId = $filter;
-
-        return '<result><status>ok</status><filter-id>' . $filter . '</filter-id><id>' . $id . '</id><data><gen_info><name>' . $name . '</name><ascii-name>' . $name . '</ascii-name>'
-            . '<status>' . $status . '</status><guid>' . $guid . '</guid><webspace-guid>' . $webspaceGuid . '</webspace-guid><webspace-id>' . $webspaceId . '</webspace-id></gen_info></data></result>';
+        return '<result><status>ok</status>' . ($filter === null ? '' : '<filter-id>' . $filter . '</filter-id>') . '<id>' . $id . '</id><data><gen_info><name>' . $name . '</name><ascii-name>' . $name . '</ascii-name>'
+            . '<status>' . $status . '</status><guid>' . $guid . '</guid><webspace-guid>' . $webspaceGuid . '</webspace-guid>' . ($webspaceId === null ? '' : '<webspace-id>' . $webspaceId . '</webspace-id>') . '</gen_info></data></result>';
     }
 
     private static function packet(string $operator, string $results): SimpleXMLElement

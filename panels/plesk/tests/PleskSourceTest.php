@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Noiz\Relical\Tests;
 
 use Exception;
+use Noiz\Relical\ArchiveSettings;
+use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\Inventory;
 use Noiz\Relical\PleskSource;
+use Noiz\Relical\Settings;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use SimpleXMLElement;
@@ -34,6 +37,12 @@ final class PleskSourceTest extends TestCase
             static fn (string $login) => preg_match('/^u[0-9]+$/', $login) === 1 ? ['uid' => 10000 + (int) substr($login, 1), 'gid' => 1004] : false,
             static fn (string $by, string $value): object => $plesk->client($by, $value)
         );
+    }
+
+    /** The archive settings of a server where nothing is set: the plan item switches archiving on. */
+    private static function archive(): ArchiveSettings
+    {
+        return new ArchiveSettings(EffectiveSettings::fromSettings(new Settings(static fn (string $name, ?string $default): ?string => $default)));
     }
 
     /**
@@ -297,6 +306,45 @@ final class PleskSourceTest extends TestCase
     }
 
     /**
+     * The image's own answers to the webspace, site and mail reads bind
+     * its subdomain to its webspace (`filter-id` and `webspace-id` agree),
+     * and its "no DSMail service" answer, which has no site-id, reads as
+     * mail off and no problem.
+     */
+    public function testTheInventoryReadsOfTheImage(): void
+    {
+        $dir = __DIR__ . '/fixtures/contract/api/plesk-xml/';
+        $plesk = (new PleskStandIn())->add(1, ['name' => 'example.test', 'owner' => ['id' => '2']]);
+        $plesk->accounts['id:2'] = ['id' => '2', 'login' => 'cust1', 'type' => 'customer'];
+        $answers = [
+            '<webspace><get>' => 'inventory-webspace-get-response.xml',
+            '<site><get><filter><parent-id>' => 'inventory-site-get-parent-response.xml',
+            '<site><get><filter><id>' => 'inventory-site-get-main-response.xml',
+            '<mail><get_prefs>' => 'inventory-mail-get-prefs-response.xml',
+        ];
+        $rpc = static function (string $request) use ($plesk, $answers, $dir): SimpleXMLElement {
+            foreach ($answers as $start => $file) {
+                if (str_starts_with($request, $start)) {
+                    return new SimpleXMLElement((string) file_get_contents($dir . $file));
+                }
+            }
+
+            return $plesk->rpc($request);
+        };
+        $source = new PleskSource(static fn (): array => $plesk->domains(), $rpc, static fn () => false, static fn (string $by, string $v): object => $plesk->client($by, $v));
+
+        $webspaces = $source->webspaces('all');
+
+        self::assertCount(1, $webspaces);
+        self::assertSame([
+            ['id' => 1, 'name' => 'example.test', 'guid' => 'c92832c0-a9f7-490d-927a-7e69c32a7406', 'status' => 0, 'main' => true, 'mail' => true],
+            ['id' => 2, 'name' => 'sub.example.test', 'guid' => '669dbe3f-73d7-4fe6-8db0-2b8b9b40b030', 'status' => 0, 'main' => false, 'mail' => false],
+        ], $webspaces[0]['domains']);
+        self::assertSame(['example.test'], $webspaces[0]['mail_domains']);
+        self::assertSame([], $source->notes());
+    }
+
+    /**
      * A3: the main domain's own site status is read with the domains; a
      * webspace at 0 with its main domain at 16 or a subdomain at 2 shows
      * both, and a main domain Plesk did not answer for has no status.
@@ -369,6 +417,101 @@ final class PleskSourceTest extends TestCase
         ]], $source->notes());
     }
 
+    /**
+     * A per-result error other than "not found" (1013) in the bulk
+     * webspace read is a failure for that webspace alone, naming its id
+     * and no GUIDs, so the core holds none of its domains' archives.
+     */
+    public function testAWebspaceTheBulkReadAnswersWithAnErrorIsLeftOutWithoutGuids(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, [])->add(2, ['error' => ['1000', 'Internal error']])->add(3, []);
+
+        $source = self::source($plesk);
+
+        self::assertSame([1, 3], array_column($source->webspaces('all'), 'id'));
+        self::assertSame([[
+            'name' => 'w2.example.test',
+            'reason' => 'left out of the backup: Plesk could not report it (Internal error)',
+            'invalid' => true,
+            'id' => '2',
+        ]], $source->notes());
+    }
+
+    /**
+     * A per-result error other than "not found" (1013) in the site read by
+     * parent-id leaves its webspace out, naming its id and no GUIDs: an
+     * additional domain must never be dropped from the inventory while
+     * the rest of its webspace is listed.
+     */
+    public function testAWebspaceWhoseDomainReadAnswersWithAnErrorIsLeftOutWithoutGuids(): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(17, ['name' => 'example.test', 'children' => [[23, 'shop.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 0]], 'site_error' => ['1000', 'Internal error']])
+            ->add(30, ['children' => [[31, 'sub.w30.example.test', 'bfefd8bb-5c50-4c81-8639-3ee9e641948a', 0]]]);
+
+        $source = self::source($plesk);
+        $webspaces = $source->webspaces('all');
+
+        self::assertSame([30], array_column($webspaces, 'id'));
+        self::assertSame(['w30.example.test', 'sub.w30.example.test'], array_column($webspaces[0]['domains'], 'name'));
+        self::assertSame([[
+            'name' => 'example.test',
+            'reason' => 'left out of the backup: Plesk could not report its additional domains (Internal error)',
+            'invalid' => true,
+            'id' => '17',
+        ]], $source->notes());
+    }
+
+    /**
+     * @return array<string, array{0: string|int, 1: list<int>, 2: list<array<string, mixed>>}>
+     */
+    public static function unboundSiteAnswerProvider(): array
+    {
+        $out = static fn (string $id, string $name, string $why): array => ['name' => $name, 'reason' => 'left out of the backup: Plesk could not report its additional domains (' . $why . ')', 'invalid' => true, 'id' => $id];
+
+        return [
+            'no result' => ['missing', [30], [$out('17', 'example.test', 'it is missing from the answer')]],
+            'no webspace-id' => ['no webspace-id', [30], [$out('17', 'example.test', 'Plesk gave the domain shop.example.test under the webspace id ""')]],
+            'another webspace' => [30, [30], [$out('17', 'example.test', 'Plesk gave the domain shop.example.test under the webspace id "30"')]],
+            'neither id' => ['neither', [], []],
+            'no filter-id' => ['no filter-id', [17, 30], []],
+        ];
+    }
+
+    /**
+     * Every domain the site read by parent-id gives is bound to the
+     * webspace it was asked for (its `filter-id`, which must equal its
+     * `webspace-id`). A webspace that got no answer, or an answer that
+     * cannot be bound to it, is left out without GUIDs instead of being
+     * listed without its additional domains; a domain that names neither
+     * id leaves out every webspace of the read (and so fails the
+     * inventory). Without `filter-id`, `webspace-id` binds it.
+     *
+     * @dataProvider unboundSiteAnswerProvider
+     * @param list<int>                  $listed
+     * @param list<array<string, mixed>> $notes
+     */
+    public function testADomainAnswerThatCannotBeBoundLeavesItsWebspaceOut(string|int $answer, array $listed, array $notes): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(17, ['name' => 'example.test', 'children' => [[23, 'shop.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 0]], 'site_answer' => $answer])
+            ->add(30, ['children' => [[31, 'sub.w30.example.test', 'bfefd8bb-5c50-4c81-8639-3ee9e641948a', 0]]]);
+        $source = self::source($plesk);
+
+        if ($listed === []) {
+            $this->expectException(RuntimeException::class);
+            $this->expectExceptionMessage('Plesk could not report any webspace (2 tried); the first: example.test left out of the backup: Plesk could not report its additional domains (Plesk gave the domain shop.example.test without the webspace it belongs to)');
+        }
+        $webspaces = array_column($source->webspaces('all'), null, 'id');
+
+        self::assertSame($listed, array_keys($webspaces));
+        self::assertSame(['w30.example.test', 'sub.w30.example.test'], array_column($webspaces[30]['domains'], 'name'));
+        if (isset($webspaces[17])) {
+            self::assertSame(['example.test', 'shop.example.test'], array_column($webspaces[17]['domains'], 'name'));
+        }
+        self::assertSame($notes, $source->notes());
+    }
+
     public function testAWebspaceDeletedDuringTheReadIsANote(): void
     {
         $plesk = (new PleskStandIn())->add(1, [])->add(2, []);
@@ -385,20 +528,68 @@ final class PleskSourceTest extends TestCase
         self::assertSame([['name' => 'w2.example.test', 'reason' => 'left out of the backup: Plesk no longer lists the webspace (Webspace does not exist)']], $source->notes());
     }
 
+    /**
+     * Mail is off only when Plesk says so: `mailservice` false, or its "no
+     * DSMail service" answer naming the domain. An error result (which
+     * Plesk gives without a site-id) and a domain missing from the answer
+     * leave the status unknown (null), with a note.
+     */
     public function testMailStatusesPerDomain(): void
     {
         $plesk = (new PleskStandIn())->add(1, ['children' => [
             [2, 'a.w1.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 0],
             [3, 'b.w1.example.test', 'bfefd8bb-5c50-4c81-8639-3ee9e641948a', 0],
             [4, 'c.w1.example.test', 'c0f0e9cc-6d61-4d92-974a-4ff0f752a59b', 0],
-        ], 'mail' => [2 => false, 3 => 'error', 4 => 'none']]);
+            [5, 'd.w1.example.test', 'd1a1f0dd-7e72-4ea3-a85c-5a01a863b6ad', 0],
+        ], 'mail' => [2 => false, 3 => 'error', 4 => 'none', 5 => 'missing']]);
 
         $source = self::source($plesk);
         $w = $source->webspaces('all')[0];
 
-        self::assertSame([true, false, null, false], array_column($w['domains'], 'mail'));
+        self::assertSame([true, false, null, false, null], array_column($w['domains'], 'mail'));
         self::assertSame(['w1.example.test'], $w['mail_domains']);
-        self::assertSame([['name' => 'b.w1.example.test', 'reason' => 'mail status: Plesk did not report it: Mail service is temporarily unavailable']], $source->notes());
+        self::assertSame([
+            ['name' => 'b.w1.example.test', 'reason' => 'mail status: Plesk did not report it (the answer has errors that name no domain: Mail service is temporarily unavailable)'],
+            ['name' => 'd.w1.example.test', 'reason' => 'mail status: Plesk did not report it (the answer has errors that name no domain: Mail service is temporarily unavailable)'],
+        ], $source->notes());
+    }
+
+    /** A domain missing from an answer without errors is unknown too. */
+    public function testADomainMissingFromTheMailAnswerIsUnknown(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, ['mail' => [1 => 'missing']]);
+
+        $source = self::source($plesk);
+        $w = $source->webspaces('all')[0];
+
+        self::assertNull($w['domains'][0]['mail']);
+        self::assertSame([], $w['mail_domains']);
+        self::assertSame([['name' => 'w1.example.test', 'reason' => 'mail status: Plesk did not report it (it is missing from the answer)']], $source->notes());
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function unknownMailProvider(): array
+    {
+        return ['an error result' => ['error'], 'no result' => ['missing']];
+    }
+
+    /**
+     * An archived domain whose mail status Plesk did not give is a
+     * failure (the nightly and hourly units report it), not the plain
+     * note of a domain that has no mail service.
+     *
+     * @dataProvider unknownMailProvider
+     */
+    public function testAnArchivedDomainWhoseMailStatusIsUnknownIsAFailure(string $answer): void
+    {
+        $plesk = (new PleskStandIn())->add(1, ['items' => [self::ITEM_MAIL], 'mail' => [1 => $answer]]);
+
+        $inventory = Inventory::build(self::source($plesk)->webspaces('plan-items'), 'plan-items', ['/var/www/vhosts'], self::archive());
+
+        $lines = array_values(array_filter($inventory['skipped'], static fn (array $l): bool => $l['name'] === 'w1.example.test'));
+        self::assertCount(1, $lines);
+        self::assertSame('email archiving: not run: archiving is on but Plesk did not report whether the domain has mail service', $lines[0]['reason']);
+        self::assertTrue($lines[0]['invalid'] ?? false);
     }
 
     public function testARequestLevelErrorOfTheMailReadFailsTheInventory(): void
@@ -573,6 +764,10 @@ final class PleskSourceTest extends TestCase
         return [
             'webspace read fails' => [[], static fn (string $r): ?string => str_starts_with($r, '<webspace><get>') && str_contains($r, '<id>5</id>') ? 'busy' : null],
             'site read fails' => [[], static fn (string $r): ?string => str_contains($r, '<parent-id>5</parent-id>') ? 'busy' : null],
+            'webspace read answers an error' => [['error' => ['1000', 'Internal error']], null],
+            'site read answers an error' => [['site_error' => ['1000', 'Internal error']], null],
+            'site read gives no result' => [['site_answer' => 'missing'], null],
+            'site read binds a domain elsewhere' => [['site_answer' => 1], null],
             'main domain GUID empty' => [['guid' => ''], null],
             'subdomain GUID malformed' => [['children' => [[51, 'sub.broken.example.test', 'NOT-A-GUID', 0]]], null],
         ];
@@ -652,6 +847,42 @@ final class PleskSourceTest extends TestCase
         // The failure is the inventory's to give, which knows whether the
         // subscription's website files are covered at all.
         self::assertSame([], $source->notes());
+    }
+
+    /**
+     * With scope plan-items, a hosted webspace whose plan does not cover
+     * website files (the mail item only, or no Relical item) is not failed
+     * for website files Plesk cannot report: they were never to be backed
+     * up, and a failure would fail every nightly run for nothing. Its
+     * main domain is still archived; a webspace with nothing on is
+     * omitted.
+     *
+     * @dataProvider webCallProvider
+     */
+    public function testWebsiteFilesNotInThePlanAreNoFailureWhenPleskCannotReportThem(string $method, string $what): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(1, ['name' => 'example.test', 'hosting' => true, 'items' => [self::ITEM_MAIL], 'throws' => [$method => 'boom']])
+            ->add(2, ['name' => 'nothing.example.test', 'hosting' => true, 'items' => [], 'throws' => [$method => 'boom']])
+            ->add(3, ['name' => 'mailonly.example.test', 'items' => [self::ITEM_MAIL]]);
+        $source = self::source($plesk);
+
+        $inventory = Inventory::build($source->webspaces('plan-items'), 'plan-items', ['/var/www/vhosts'], self::archive());
+
+        $subscriptions = self::byName($inventory);
+        self::assertSame(['example.test', 'mailonly.example.test'], array_keys($subscriptions), $what);
+        self::assertSame([], $subscriptions['example.test']['features'], $what);
+        self::assertSame('', $subscriptions['example.test']['sys_user'], $what);
+        self::assertSame([[
+            'id' => '1',
+            'guid' => '00000001-0000-4000-8000-000000000001',
+            'name' => 'example.test',
+            'state' => 'active',
+            'enabled_by' => ['plan'],
+            'frozen_by' => [],
+        ]], $subscriptions['example.test']['archive']['domains'], $what);
+        self::assertSame([], $inventory['skipped'], $what);
+        self::assertSame([], $source->notes(), $what);
     }
 
     public function testWhenNoWebspaceCanBeReportedTheInventoryFails(): void

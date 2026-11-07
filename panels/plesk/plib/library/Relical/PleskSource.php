@@ -59,7 +59,11 @@ use Throwable;
  *
  * A webspace, site or plan chunk whose request fails is read again one id
  * at a time, so one webspace Plesk cannot report is left out with a
- * failure entry and the others are kept. An entry for a webspace whose
+ * failure entry and the others are kept. So is a webspace that one of
+ * these reads answers with an error other than "not found" (1013), or
+ * not at all, and one whose additional domains cannot be bound to it
+ * (bindChildren()): a domain dropped while its webspace is listed would
+ * read to the core as no longer live. An entry for a webspace whose
  * domains are not all known carries its id and no `guids`, so the core
  * concludes no hold from that inventory (contract 4.2). A webspace whose
  * pm_Domain getters fail after its id is known is still asked for in the
@@ -73,6 +77,9 @@ final class PleskSource
 
     /** @var list<array<string, mixed>> */
     private array $notes = [];
+
+    /** @var array<int, true> the parent ids the last site read by parent-id answered with "not found" (1013) */
+    private array $answered = [];
 
     /** @var callable(): iterable<object> */
     private $domains;
@@ -182,31 +189,16 @@ final class PleskSource
         // Every domain of every webspace: the main domain from the webspace
         // read, the others from the site reads.
         $children = [];
-        [$results, $failed] = $this->bulk(array_merge(array_keys($webspaces), array_keys($brokenInfo)), static fn (array $ids): string => '<site><get><filter>'
+        $parents = array_merge(array_keys($webspaces), array_keys($brokenInfo));
+        [$results, $failed] = $this->bulk($parents, static fn (array $ids): string => '<site><get><filter>'
             . implode('', array_map(static fn ($id): string => '<parent-id>' . (int) $id . '</parent-id>', $ids))
             . '</filter><dataset><gen_info/></dataset></get></site>', '//site/get/result');
-        foreach ($results as $result) {
-            $gen = $result->data->gen_info;
-            if ((string) $result->status !== 'ok') {
-                if ((string) $result->errcode !== self::NOT_FOUND) {
-                    $failed[(int) $result->{'filter-id'}] = trim((string) $result->errtext);
-                }
-                continue;
-            }
-            $siteId = (int) $result->id;
-            $name = (string) $gen->{'ascii-name'};
-            $webspaceId = (int) $gen->{'webspace-id'};
-            // A site without a name is kept: it is live, and if its
-            // archiving is on it gets its skipped line instead of vanishing.
-            if ($siteId > 0 && (isset($webspaces[$webspaceId]) || isset($brokenInfo[$webspaceId]))) {
-                $children[$webspaceId][$siteId] = [
-                    'id' => $siteId,
-                    'name' => $name,
-                    'guid' => (string) $gen->guid,
-                    'status' => self::status($gen->status),
-                    'main' => false,
-                    'mail' => false,
-                ];
+        $failed += $this->bindChildren($results, $parents, $children);
+        foreach ($parents as $id) {
+            if (!isset($children[$id]) && !isset($failed[$id]) && !isset($this->answered[$id])) {
+                // No result at all: "no additional domains" is answered
+                // with 1013, so silence is not that.
+                $failed[$id] = 'it is missing from the answer';
             }
         }
         foreach ($brokenInfo as $id => $i) {
@@ -231,7 +223,7 @@ final class PleskSource
 
         foreach ($webspaces as $id => $webspace) {
             $i = $info[$id];
-            $main = ['id' => $id, 'name' => $webspace['name'], 'guid' => $i['guid'], 'status' => $mainStatus[$id] ?? null, 'main' => true, 'mail' => false];
+            $main = ['id' => $id, 'name' => $webspace['name'], 'guid' => $i['guid'], 'status' => $mainStatus[$id] ?? null, 'main' => true, 'mail' => null];
             if (isset($failed[$id])) {
                 // Its domains are not all known: the entry names no GUID.
                 $unreadable[] = $this->leaveOut($webspace, 'its additional domains', $failed[$id], []);
@@ -306,6 +298,70 @@ final class PleskSource
         }
 
         return array_values($webspaces);
+    }
+
+    /**
+     * Binds each domain of the site read by parent-id to the webspace it
+     * was asked for: its `filter-id` (or, without one, its `webspace-id`),
+     * which must equal its `webspace-id`. A domain that cannot be bound
+     * fails its webspace, and one that names neither id fails every
+     * webspace of the read, since it may belong to any of them: a domain
+     * silently dropped would be read as no longer live.
+     *
+     * @param list<SimpleXMLElement>                 $results
+     * @param list<int>                              $parents  the webspace ids asked for
+     * @param array<int, array<int, array<string, mixed>>> $children webspace id => site id => domain, filled in
+     * @return array<int, string> webspace id => why its domains are not all known
+     */
+    private function bindChildren(array $results, array $parents, array &$children): array
+    {
+        $this->answered = [];
+        $asked = array_fill_keys($parents, true);
+        $failed = [];
+        foreach ($results as $result) {
+            $filter = (int) $result->{'filter-id'};
+            if ((string) $result->status !== 'ok') {
+                if (isset($asked[$filter])) {
+                    if ((string) $result->errcode === self::NOT_FOUND) {
+                        $this->answered[$filter] = true;
+                    } else {
+                        $failed[$filter] = trim((string) $result->errtext);
+                    }
+                }
+                continue;
+            }
+            $gen = $result->data->gen_info;
+            $siteId = (int) $result->id;
+            $name = (string) $gen->{'ascii-name'};
+            $webspaceId = trim((string) $gen->{'webspace-id'});
+            $parent = isset($asked[$filter]) ? $filter : (int) $webspaceId;
+            if (!isset($asked[$parent])) {
+                foreach ($parents as $id) {
+                    $failed[$id] = sprintf('Plesk gave the domain %s without the webspace it belongs to', $name);
+                }
+                continue;
+            }
+            if ($webspaceId !== (string) $parent) {
+                $failed[$parent] = sprintf('Plesk gave the domain %s under the webspace id "%s"', $name, $webspaceId);
+                continue;
+            }
+            if ($siteId <= 0) {
+                $failed[$parent] = sprintf('Plesk gave the domain %s without its site id', $name);
+                continue;
+            }
+            // A site without a name is kept: it is live, and if its
+            // archiving is on it gets its skipped line instead of vanishing.
+            $children[$parent][$siteId] = [
+                'id' => $siteId,
+                'name' => $name,
+                'guid' => (string) $gen->guid,
+                'status' => self::status($gen->status),
+                'main' => false,
+                'mail' => null,
+            ];
+        }
+
+        return $failed;
     }
 
     /**
@@ -609,13 +665,21 @@ final class PleskSource
     }
 
     /**
+     * Mail is off only when Plesk says so (`mailservice` false, or its "no
+     * DSMail service" answer naming the domain) and on only from an ok
+     * result. A domain Plesk gave an error for, or left out of the answer,
+     * stays unknown (null) with a note: with archiving on it is then a
+     * failure, not a domain without mail service.
+     *
      * @param array<int, string> $domainNames domain id => name
      * @return array<int, ?bool> domain id => whether its mail service is on;
      *         null when Plesk did not say (the reason is in notes())
      */
     private function mailOn(array $domainNames): array
     {
-        $on = [];
+        $on = array_fill_keys(array_keys($domainNames), null);
+        $noted = [];
+        $unnamed = [];
         foreach (array_chunk(array_keys($domainNames), self::CHUNK) as $chunk) {
             $filter = '';
             foreach ($chunk as $id) {
@@ -624,21 +688,35 @@ final class PleskSource
             $response = $this->call('<mail><get_prefs><filter>' . $filter . '</filter></get_prefs></mail>');
             foreach ($response->xpath('//mail/get_prefs/result') ?: [] as $result) {
                 $siteId = (int) $result->{'site-id'};
+                $errtext = trim((string) $result->errtext);
                 if ((string) $result->status !== 'ok') {
-                    if (self::hasNoMailService((string) $result->errtext)) {
-                        // The answer names the domain in its text only.
-                        if (preg_match('/\bid = ([1-9][0-9]*)\b/', (string) $result->errtext, $m) === 1) {
-                            $on[(int) $m[1]] = false;
-                        }
+                    // Plesk names the domain of an error result in its
+                    // text only (no site-id).
+                    if ($siteId <= 0 && preg_match('/\bid = ([1-9][0-9]*)\b/', $errtext, $m) === 1) {
+                        $siteId = (int) $m[1];
+                    }
+                    if (!array_key_exists($siteId, $on)) {
+                        $unnamed[$errtext] = true;
                         continue;
                     }
-                    if ($siteId > 0) {
-                        $on[$siteId] = null;
+                    if (self::hasNoMailService($errtext)) {
+                        $on[$siteId] = false;
+                        continue;
                     }
-                    $this->noteError($result, $domainNames[$siteId] ?? '', 'mail status');
+                    $on[$siteId] = null;
+                    $noted[$siteId] = true;
+                    $this->notes[] = Inventory::skip($domainNames[$siteId], sprintf('mail status: Plesk did not report it: %s', $errtext));
                     continue;
                 }
-                $on[$siteId] = strtolower(trim((string) $result->prefs->mailservice)) === 'true';
+                if (array_key_exists($siteId, $on)) {
+                    $on[$siteId] = strtolower(trim((string) $result->prefs->mailservice)) === 'true';
+                }
+            }
+        }
+        foreach ($on as $siteId => $value) {
+            if ($value === null && !isset($noted[$siteId])) {
+                $why = $unnamed !== [] ? 'the answer has errors that name no domain: ' . implode('; ', array_keys($unnamed)) : 'it is missing from the answer';
+                $this->notes[] = Inventory::skip($domainNames[$siteId], sprintf('mail status: Plesk did not report it (%s)', $why));
             }
         }
 
