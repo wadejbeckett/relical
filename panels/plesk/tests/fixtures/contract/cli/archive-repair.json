@@ -1,0 +1,8 @@
+{"archive": "a3f9c2e17b4d5a608", "domain": "example.test", "dry_run": false, "alarm": "al3f9c2e17b4d5",
+ "packs": ["8b5ab67ec456c036a401c66d75eecc58a26744f59ac61c9b29f24099d7a46dc2"], "contents": 3,
+ "mailboxes": [{"mbx": 4, "login": "alice@example.test", "live": 2,
+   "lost": [{"sha": "688fdb422d5c65da55cbf8950a2e2530179f03a942f2ab5e11889c007ad9a732", "folder": "INBOX.Work",
+     "received": "2019-05-14T09:30:00Z", "cause": "deleted"}]}],
+ "total": {"live": 2, "lost": 1},
+ "repaired": {"salvaged": 0, "lost": 3, "pack_copies": "/var/lib/relical/archive/a3f9c2e17b4d5a608/repair-20261106T102000Z/packs"},
+ "warnings": []}

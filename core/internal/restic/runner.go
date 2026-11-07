@@ -103,6 +103,15 @@ type Snapshot struct {
 	Paths    []string  `json:"paths"`
 	Hostname string    `json:"hostname"`
 	Tags     []string  `json:"tags"`
+	// Summary is the backup's summary that restic stores in the snapshot
+	// (restic 0.17 and later); nil for an older snapshot.
+	Summary *SnapshotSummary `json:"summary,omitempty"`
+}
+
+// SnapshotSummary is the part of a snapshot's stored summary Relical
+// reads: what the backup added to the repository after compression.
+type SnapshotSummary struct {
+	DataAddedPacked uint64 `json:"data_added_packed"`
 }
 
 // Short is the 8-character form (restic's short_id field is deprecated).

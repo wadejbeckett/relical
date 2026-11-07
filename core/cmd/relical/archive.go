@@ -29,7 +29,8 @@ var (
 )
 
 // checkArchiveFlags is the usage check of archive-status, archive-list,
-// archive-points, archive-restore and archive-ack: "" when the flags are well formed,
+// archive-points, archive-restore, archive-ack, archive-rebuild and
+// archive-repair: "" when the flags are well formed,
 // else what is wrong.
 func checkArchiveFlags(cmd string, o options, set map[string]bool) string {
 	one := func() string {
@@ -45,8 +46,18 @@ func checkArchiveFlags(cmd string, o options, set map[string]bool) string {
 		return ""
 	}
 	switch cmd {
-	case "archive-status":
+	case "archive-status", "archive-rebuild":
 		return one()
+	case "archive-repair":
+		switch {
+		case !config.ValidArchiveID(*o.archive):
+			return "archive-repair needs --archive, an archive id"
+		case *o.dryRun && set["actor"]:
+			return "archive-repair takes --actor only without --dry-run"
+		case !*o.dryRun && !accountRE.MatchString(*o.actor):
+			return "archive-repair needs --dry-run, or --actor, the panel login that repairs"
+		}
+		return ""
 	case "archive-ack":
 		switch {
 		case !config.ValidArchiveID(*o.archive):
@@ -196,6 +207,37 @@ func runArchiveRestore(ctx context.Context, env job.Env, o options, emit func(io
 // when nothing was acknowledged.
 func runArchiveAck(env job.Env, o options, emit func(io.Writer, any, error) int, stdout io.Writer) int {
 	res, err := archive.Acknowledge(archive.PathsOf(env.Cfg), *o.archive, *o.alarm, *o.actor, env.Now())
+	if err != nil {
+		return emit(stdout, nil, err)
+	}
+	return emit(stdout, res, nil)
+}
+
+// runArchiveRebuild runs archive-rebuild: the comparison of the current
+// and the rebuilt index, or {"error"} when nothing was rebuilt.
+func runArchiveRebuild(ctx context.Context, env job.Env, o options, emit func(io.Writer, any, error) int, stdout io.Writer) int {
+	renv := archive.RebuildEnv{
+		Paths: archive.PathsOf(env.Cfg),
+		Repo:  func(ow keys.Owner) (archive.RebuildRepo, error) { return archiveRepo(env, ow) },
+		Now:   env.Now,
+	}
+	res, err := archive.Rebuild(ctx, renv, *o.archive, *o.domain, *o.dryRun)
+	if err != nil {
+		return emit(stdout, nil, err)
+	}
+	return emit(stdout, res, nil)
+}
+
+// runArchiveRepair runs archive-repair: the affected contents, and for the
+// real run what it salvaged and what is lost, or {"error"} when nothing
+// was repaired.
+func runArchiveRepair(ctx context.Context, env job.Env, o options, emit func(io.Writer, any, error) int, stdout io.Writer) int {
+	renv := archive.RepairEnv{
+		Paths: archive.PathsOf(env.Cfg),
+		Repo:  func(ow keys.Owner) (archive.RepairRepo, error) { return archiveRepo(env, ow) },
+		Now:   env.Now,
+	}
+	res, err := archive.Repair(ctx, renv, *o.archive, *o.dryRun, *o.actor)
 	if err != nil {
 		return emit(stdout, nil, err)
 	}

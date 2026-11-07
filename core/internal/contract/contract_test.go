@@ -73,8 +73,9 @@ var coreFixtures = map[string]coreFixture{
 	"cli/archive-cleanup-dry-run.json": {waiting: "C20"},
 	"cli/archive-cleanup.json":         {waiting: "C20"},
 	"cli/archive-purge-dry-run.json":   {waiting: "C21"},
-	"cli/archive-rebuild-dry-run.json": {waiting: "C16"},
-	"cli/archive-repair-dry-run.json":  {waiting: "C16"},
+	"cli/archive-rebuild-dry-run.json": {decode: decodeInto[archive.RebuildResult]},
+	"cli/archive-repair-dry-run.json":  {decode: decodeInto[archive.RepairResult]},
+	"cli/archive-repair.json":          {decode: decodeInto[archive.RepairResult]},
 	"cli/escrow.json":                  {decode: decodeInto[[]job.Result]},
 	"cli/commands.json":                {decode: commandsAreTheCores},
 }

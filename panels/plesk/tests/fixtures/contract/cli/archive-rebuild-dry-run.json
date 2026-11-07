@@ -5,4 +5,5 @@
    "current": {"live_messages": 8801, "contents": 39512, "removed": 31422},
    "rebuilt": {"live_messages": 8801, "contents": 39512, "removed": 31422}}],
  "total": {"current": {"live_messages": 8801, "contents": 39512, "removed": 31422},
-   "rebuilt": {"live_messages": 8801, "contents": 39512, "removed": 31422}}}
+   "rebuilt": {"live_messages": 8801, "contents": 39512, "removed": 31422}},
+ "warnings": []}

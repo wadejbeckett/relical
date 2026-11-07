@@ -47,6 +47,8 @@ type copyFix struct {
 	conf  *testConfirmer
 	rec   *testReconciler
 	clock time.Time
+	// written are the snapshot ids of the runs record saw, in order.
+	written []string
 }
 
 // testReconciler stands in for task C13's reconcile: it records its calls.

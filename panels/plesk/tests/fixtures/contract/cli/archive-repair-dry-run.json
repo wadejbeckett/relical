@@ -3,4 +3,4 @@
  "mailboxes": [{"mbx": 4, "login": "alice@example.test", "live": 2,
    "lost": [{"sha": "688fdb422d5c65da55cbf8950a2e2530179f03a942f2ab5e11889c007ad9a732", "folder": "INBOX.Work",
      "received": "2019-05-14T09:30:00Z", "cause": "deleted"}]}],
- "total": {"live": 2, "lost": 1}}
+ "total": {"live": 2, "lost": 1}, "repaired": null, "warnings": []}

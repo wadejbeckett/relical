@@ -106,7 +106,7 @@ var commandFlags = map[string][]string{
 // build"} once its flags have been checked. The task that implements a
 // command removes it here.
 var notImplemented = map[string]bool{
-	"archive": true, "archive-cleanup": true, "archive-rebuild": true, "archive-repair": true,
+	"archive": true, "archive-cleanup": true,
 	"archive-adopt": true, "archive-purge": true,
 	"usage": true,
 }
@@ -403,7 +403,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		if *subName == "" && *unit != "mail" {
 			return usageError(stderr, fmt.Sprintf("restore --unit %s needs --subscription", *unit))
 		}
-	case "archive-status", "archive-list", "archive-points", "archive-restore", "archive-ack":
+	case "archive-status", "archive-list", "archive-points", "archive-restore", "archive-ack", "archive-rebuild", "archive-repair":
 		if msg := checkArchiveFlags(cmd, o, set); msg != "" {
 			return usageError(stderr, msg)
 		}
@@ -472,6 +472,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return runArchiveRestore(ctx, env, o, emit, stdout)
 	case "archive-ack":
 		return runArchiveAck(env, o, emit, stdout)
+	case "archive-rebuild":
+		return runArchiveRebuild(ctx, env, o, emit, stdout)
+	case "archive-repair":
+		return runArchiveRepair(ctx, env, o, emit, stdout)
 	case "mailboxes":
 		sub, err := env.Subscription(*subName)
 		if err != nil {

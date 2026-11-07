@@ -70,6 +70,18 @@ func TestArchiveCommandsUsageErrors(t *testing.T) {
 		{"archive-ack", "--archive", cliAID, "--alarm", "al3f9c2e17b4d5", "--actor", "-admin"},
 		{"archive-ack", "--archive", "a123", "--alarm", "al3f9c2e17b4d5", "--actor", "admin"},
 		{"archive-ack", "--domain", "example.test", "--alarm", "al3f9c2e17b4d5", "--actor", "admin"},
+		{"archive-rebuild"},
+		{"archive-rebuild", "--dry-run"},
+		{"archive-rebuild", "--domain", "example.test", "--archive", cliAID},
+		{"archive-rebuild", "--archive", "a123"},
+		{"archive-rebuild", "--domain", "example.test", "--actor", "admin"},
+		{"archive-repair", "--domain", "example.test", "--dry-run"},
+		{"archive-repair", "--archive", cliAID},
+		{"archive-repair", "--archive", cliAID, "--dry-run", "--actor", "admin"},
+		{"archive-repair", "--archive", cliAID, "--actor", "-admin"},
+		{"archive-repair", "--archive", cliAID, "--actor", "adminé"},
+		{"archive-repair", "--archive", cliAID, "--actor", strings.Repeat("a", 101)},
+		{"archive-repair", "--archive", "a123", "--dry-run"},
 	} {
 		if code, out := runCLI(append([]string{"-config", cfg}, args...)...); code != 2 {
 			t.Errorf("%q: exit %d, want 2 (%s)", args, code, out)
@@ -144,5 +156,38 @@ func TestArchiveAck(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(root, "state", job.LogName))
 	if err != nil || strings.Count(string(raw), "archive-ack") < 2 {
 		t.Errorf("archive-ack is not in the run log: %v\n%s", err, raw)
+	}
+}
+
+// archive-rebuild and archive-repair run no inventory, are logged and
+// print {"error"} with exit 1 when nothing was done: a rebuild whose
+// repository cannot be read, a repair with no alarm naming damaged packs
+// (refused before restic is asked).
+func TestArchiveRebuildAndRepairRefusals(t *testing.T) {
+	cfg := cliSetupWith(t, map[string]any{"subscriptions": []any{testSub},
+		"destinations": map[string]any{"d": map[string]any{"repository": "/repo/{subscription}", "archive_repository": "/repo/_archive/{archive}", "prune": "local"}}})
+	placeArchive(t, cfg)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"archive-rebuild", "--domain", "example.test", "--dry-run"}, "nothing was rebuilt"},
+		{[]string{"archive-rebuild", "--archive", cliAID}, "nothing was rebuilt"},
+		{[]string{"archive-repair", "--archive", cliAID, "--dry-run"}, "no unacknowledged integrity alarm that names damaged packs"},
+		{[]string{"archive-repair", "--archive", cliAID, "--actor", "admin"}, "no unacknowledged integrity alarm that names damaged packs"},
+	} {
+		code, out := runCLI(append([]string{"-config", cfg}, c.args...)...)
+		var v map[string]string
+		if code != 1 || json.Unmarshal([]byte(out), &v) != nil || len(v) != 1 || !strings.Contains(v["error"], c.want) {
+			t.Errorf("%q: %d %s", c.args, code, out)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(cfg), "state", job.LogName))
+	if err != nil || strings.Count(string(raw), "archive-rebuild") < 2 || strings.Count(string(raw), "archive-repair") < 2 {
+		t.Errorf("the run log: %v\n%s", err, raw)
+	}
+	root := filepath.Dir(cfg)
+	if left, _ := filepath.Glob(filepath.Join(root, "state", "archive", cliAID, "index.db.*")); len(left) != 0 {
+		t.Errorf("files left beside the index: %v", left)
 	}
 }

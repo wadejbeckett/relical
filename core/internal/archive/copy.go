@@ -432,8 +432,10 @@ func (c *copier) failed() bool { return len(c.res.Failures) > 0 }
 func (c *copier) run(ctx context.Context) {
 	m, err := readMeta(c.w)
 	if errors.Is(err, index.ErrMissing) {
-		c.res.fail(fmt.Errorf("archive %s: index.db is missing; archive-rebuild rebuilds it from the repository", c.aid))
-		return
+		if !c.rebuildMissing(ctx) {
+			return
+		}
+		m, err = readMeta(c.w)
 	}
 	if err != nil {
 		c.res.fail(fmt.Errorf("archive %s: %w", c.aid, err))
@@ -602,6 +604,36 @@ func (c *copier) endEarly(ctx context.Context, err error) {
 	if serr := writeSummary(c.env.Paths, c.aid); serr != nil {
 		c.res.fail(serr)
 	}
+}
+
+// rebuildMissing rebuilds the index of an archive whose key and owner
+// file exist but whose index.db does not (plan 5.6, Rebuild), under the
+// run.lock this run holds, and reports whether the run can go on.
+func (c *copier) rebuildMissing(ctx context.Context) bool {
+	key, err := keys.ArchiveKeyPath(c.env.Paths.Keys, c.aid)
+	if err != nil {
+		c.res.fail(err)
+		return false
+	}
+	repo, err := c.env.RepoFor(c.aid, key)
+	if err != nil {
+		c.res.fail(err)
+		return false
+	}
+	rr, err := rebuildLocked(ctx, c.env.Paths, c.owner, c.lock, repo, c.env.now(), false)
+	if err != nil {
+		c.res.fail(fmt.Errorf("archive %s: index.db is missing and could not be rebuilt from the repository: %w", c.aid, err))
+		return false
+	}
+	from := "the manifests alone"
+	if rr.Checkpoint != nil {
+		from = "checkpoint " + *rr.Checkpoint
+	}
+	c.res.warn("archive %s: index.db was missing; it was rebuilt from the repository (%s and %s)", c.aid, from, plural(rr.LaterSnapshots, "later snapshot", "later snapshots"))
+	for _, w := range rr.Warnings {
+		c.res.warn("%s", w)
+	}
+	return true
 }
 
 // identity checks the archive's repository (5.1 step 1): a new archive's
