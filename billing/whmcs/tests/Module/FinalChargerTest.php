@@ -12,7 +12,11 @@ use WHMCS\Module\Server\Relical\Billing\CatchUp;
 use WHMCS\Module\Server\Relical\Billing\Charge;
 use WHMCS\Module\Server\Relical\Billing\ChargeLedger;
 use WHMCS\Module\Server\Relical\Billing\FinalCharger;
+use WHMCS\Module\Server\Relical\Billing\InvoiceCharger;
 use WHMCS\Module\Server\Relical\Billing\ItemTracker;
+use WHMCS\Module\Server\Relical\Billing\PlannerSource;
+use WHMCS\Module\Server\Relical\Billing\ReadingStore;
+use WHMCS\Module\Server\Relical\Billing\TermsStore;
 use WHMCS\Module\Server\Relical\Support\HookGuard;
 
 /**
@@ -256,6 +260,33 @@ final class FinalChargerTest extends StorageTestCase
         self::assertCount(1, $final);
         self::assertSame([Charge::STATE_CONFIRMED, $this->desk->lines($second)[0]['id']], [$final[0]->state, $final[0]->invoiceItemId]);
         self::assertCount(1, $this->billables(), 'the client is asked once');
+    }
+
+    /**
+     * The same, then the cancelled invoice is reopened: the billable item's
+     * line is on two open invoices, and that is listed.
+     */
+    public function testAReopenedInvoiceWhoseBillableItemWasInvoicedAgainIsListedAsChargedTwice(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->terminate($addon, '2026-12-20 10:00');
+        $billable = $this->desk->billables()[0]['id'];
+        $first = $this->desk->invoiceBillables('2026-12-21');
+        self::assertNotNull($first);
+        $this->desk->setStatus($first, 'Cancelled');
+        $this->db->table('tblbillableitems')->where('id', $billable)->update(['invoicecount' => 0]);
+        $second = $this->desk->invoiceBillables('2026-12-22');
+        self::assertNotNull($second);
+        $this->daily('2026-12-23');
+
+        $this->reopen($first);
+
+        $twice = $this->differenceDetails(ItemTracker::KIND_CHARGED_TWICE);
+        self::assertCount(1, $twice);
+        self::assertStringContainsString('invoice #' . $first, $twice[0]);
+        self::assertStringContainsString('invoice #' . $second, $twice[0]);
+        self::assertStringContainsString('10.00', $twice[0]);
+        self::assertCount(1, $this->billables(), 'nothing raised again');
     }
 
     public function testABillableInvoiceCancelledBeforeTheModuleSawItVoidsTheCharge(): void
@@ -756,6 +787,175 @@ final class FinalChargerTest extends StorageTestCase
         self::assertSame([], $this->differenceDetails(ItemTracker::KIND_BILLABLE_GONE));
     }
 
+    /**
+     * An administrator deletes the invoice WHMCS made of a final, and WHMCS
+     * returns the billable item to uninvoiced: the charge stays live and is
+     * followed to the line of the next invoice, so the client is asked once.
+     */
+    public function testAFinalWhoseInvoiceWasDeletedAndIsInvoicedAgainIsChargedOnce(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->terminate($addon, '2026-12-20 10:00');
+        $billable = $this->desk->billables()[0]['id'];
+        $this->at('2026-12-21 00:10');
+        $first = $this->desk->invoiceBillables('2026-12-21');
+        self::assertNotNull($first);
+        $this->create($first);
+
+        $this->deleteInvoice($first);
+        $this->db->table('tblbillableitems')->where('id', $billable)->update(['invoicecount' => 0]);
+        $this->daily('2026-12-22');
+
+        $final = $this->rowsOfKind($addon, Charge::KIND_FINAL);
+        self::assertCount(1, $final);
+        self::assertSame([Charge::STATE_CONFIRMED, $billable, null], [$final[0]->state, $final[0]->billableId, $final[0]->invoiceItemId]);
+        self::assertCount(1, $this->billables(), 'nothing raised again while the billable item waits to be invoiced');
+        self::assertSame([], $this->differenceDetails(ItemTracker::KIND_VOIDED));
+        self::assertSame(3, $this->ledger()->slotCharged($addon, '2026-12-03'));
+
+        $this->at('2026-12-23 00:10');
+        $second = $this->desk->invoiceBillables('2026-12-23');
+        self::assertNotNull($second);
+        $this->create($second);
+        $this->daily('2026-12-23');
+
+        self::assertSame([['Item', self::FINAL_DEC, 1000]], array_map(static fn (array $l): array => [$l['type'], $l['description'], $l['cents']], $this->desk->lines($second)));
+        $final = $this->rowsOfKind($addon, Charge::KIND_FINAL);
+        self::assertCount(1, $final);
+        self::assertSame([Charge::STATE_CONFIRMED, $this->desk->lines($second)[0]['id']], [$final[0]->state, $final[0]->invoiceItemId]);
+        self::assertCount(1, $this->billables(), 'the client is asked once');
+    }
+
+    /**
+     * The invoice of a final is deleted and WHMCS keeps the billable item
+     * counted as invoiced: the charge is void and raised again. When the
+     * first billable item is later invoiced after all, the storage is on
+     * two lines, and that is listed with both amounts.
+     */
+    public function testAVoidFinalWhoseBillableItemIsInvoicedAgainAfterItsReBillIsListedAsChargedTwice(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->terminate($addon, '2026-12-20 10:00');
+        $billable = $this->desk->billables()[0]['id'];
+        $this->at('2026-12-21 00:10');
+        $first = $this->desk->invoiceBillables('2026-12-21');
+        self::assertNotNull($first);
+        $this->create($first);
+
+        $this->deleteInvoice($first);
+        $this->daily('2026-12-22');
+        self::assertSame(ChargeLedger::VOID_ITEM_GONE, $this->rowsOfKind($addon, Charge::KIND_FINAL)[0]->voidReason);
+        self::assertSame([[self::FINAL_DEC, 1000], [self::FINAL_DEC, 1000]], $this->billables());
+
+        // The administrator sets the first billable item to be invoiced
+        // again; WHMCS's next cron invoices both on one invoice.
+        $this->db->table('tblbillableitems')->where('id', $billable)->update(['invoicecount' => 0]);
+        $this->at('2026-12-23 00:10');
+        $both = $this->desk->invoiceBillables('2026-12-23');
+        self::assertNotNull($both);
+        $this->create($both);
+        $this->daily('2026-12-23');
+
+        $twice = $this->differenceDetails(ItemTracker::KIND_CHARGED_TWICE);
+        self::assertCount(1, $twice);
+        self::assertStringContainsString('billable item #' . $billable, $twice[0]);
+        self::assertStringContainsString('invoice #' . $both, $twice[0]);
+        self::assertSame(ItemTracker::GROUP_CLIENT_WRONGED, (int) $this->db->table('mod_relical_differences')->where('kind', ItemTracker::KIND_CHARGED_TWICE)->value('group'));
+        $finals = $this->rowsOfKind($addon, Charge::KIND_FINAL);
+        self::assertSame([Charge::STATE_VOID, Charge::STATE_CONFIRMED], [$finals[0]->state, $finals[1]->state]);
+        self::assertSame(3, $this->ledger()->slotCharged($addon, '2026-12-03'));
+        self::assertCount(2, $this->billables(), 'nothing raised a third time');
+    }
+
+    /**
+     * The invoice of a final is cancelled (the charge is voided at once),
+     * and WHMCS invoices the same billable item again before anything
+     * re-billed it: the charge is live again on the new line, and nothing is
+     * raised again.
+     */
+    public function testAVoidFinalWhoseBillableItemIsInvoicedAgainBeforeAReBillIsLiveAgain(): void
+    {
+        $addon = $this->grownInDecember();
+        $this->terminate($addon, '2026-12-20 10:00');
+        $billable = $this->desk->billables()[0]['id'];
+        $this->at('2026-12-21 00:10');
+        $first = $this->desk->invoiceBillables('2026-12-21');
+        self::assertNotNull($first);
+        $this->create($first);
+        $this->cancel($first);
+        self::assertSame(Charge::STATE_VOID, $this->rowsOfKind($addon, Charge::KIND_FINAL)[0]->state);
+
+        $this->db->table('tblbillableitems')->where('id', $billable)->update(['invoicecount' => 0]);
+        $this->at('2026-12-21 08:00');
+        $second = $this->desk->invoiceBillables('2026-12-21');
+        self::assertNotNull($second);
+        $this->create($second);
+
+        $final = $this->rowsOfKind($addon, Charge::KIND_FINAL);
+        self::assertCount(1, $final);
+        self::assertSame([Charge::STATE_CONFIRMED, null, $this->desk->lines($second)[0]['id']], [$final[0]->state, $final[0]->voidReason, $final[0]->invoiceItemId]);
+        self::assertSame(3, $this->ledger()->slotCharged($addon, '2026-12-03'));
+
+        $this->daily('2026-12-22');
+        self::assertCount(1, $this->billables(), 'the client is asked once');
+        self::assertSame([], $this->differenceDetails(ItemTracker::KIND_CHARGED_TWICE));
+    }
+
+    // ---- the cost of the daily run ----
+
+    /**
+     * The daily run of a live addon re-checks the charges confirmed within
+     * the 13 months the reconciliation re-checks (plan D3.4) and no older
+     * ones, and plans it once: its readings are read once.
+     */
+    public function testTheDailyRunReChecksOnlyTheLastThirteenMonthsAndPlansOnce(): void
+    {
+        $addon = $this->orderedAddon();
+        $b = $this->renewal($addon);
+        $this->desk->setStatus($b, 'Paid');
+        $this->desk->setNextDue($addon, '2027-01-03');
+        $items = array_values(array_column(array_filter($this->desk->lines($b), static fn (array $l): bool => $l['type'] === ''), 'id'));
+        self::assertCount(2, $items);
+
+        $this->db->enableQueryLog();
+        $this->daily('2027-06-21');
+        self::assertSame($items, $this->itemLookups($items), 'within 13 months of their confirmation, the charges are re-checked');
+        self::assertCount(1, $this->readingQueries(), 'one planner for the addon');
+
+        $this->db->flushQueryLog();
+        $this->daily('2028-01-21');
+        self::assertSame([], $this->itemLookups($items), 'confirmed more than 13 months ago');
+        $this->db->disableQueryLog();
+        self::assertSame([], $this->differenceDetails(CatchUp::KIND_FAILED));
+    }
+
+    /** The addon's own invoices are read in one query when it is planned. */
+    public function testThePlannerReadsTheAddonsInvoicesInOneQuery(): void
+    {
+        $addon = $this->orderedAddon();
+        $b = $this->renewal($addon);
+        $this->desk->setStatus($b, 'Paid');
+        $this->at('2026-12-27 00:10');
+        $c = $this->desk->invoice('2026-12-27', [['addon' => $addon, 'from' => '2027-01-03', 'to' => '2027-02-02']]);
+        $this->desk->setNextDue($addon, '2027-02-03');
+        [$whmcs, $ledger, , , , $zone, $clock, $db] = InvoiceCharger::parts();
+        $plans = new PlannerSource($whmcs, $ledger, new ReadingStore($db, $zone), new TermsStore($db, $whmcs, $clock), $zone, $clock);
+        $row = $whmcs->addon($addon);
+        self::assertNotNull($row);
+
+        $this->db->enableQueryLog();
+        $planner = $plans->planner($row, InvoiceDesk::CURRENCY);
+        $invoiceQueries = array_values(array_filter(
+            array_map(static fn (array $q): string => (string) $q['query'], $this->db->getQueryLog()),
+            static fn (string $sql): bool => str_contains($sql, 'from "tblinvoices"'),
+        ));
+        $this->db->disableQueryLog();
+
+        self::assertCount(1, $invoiceQueries);
+        self::assertSame(2, $planner->chargedBlocks('2026-12-03'));
+        self::assertGreaterThan(0, $c);
+    }
+
     // ---- a deleted addon ----
 
     public function testADeletedAddonsFinalIsFollowedAndChargedAgainWhenItsInvoiceIsCancelled(): void
@@ -887,6 +1087,33 @@ final class FinalChargerTest extends StorageTestCase
             'invoiceid' => $invoice, 'userid' => $client, 'type' => 'Item', 'relid' => $billable,
             'description' => self::FINAL_DEC, 'amount' => '10.00', 'taxed' => 0, 'duedate' => '2026-12-21', 'paymentmethod' => 'banktransfer',
         ]);
+    }
+
+    /**
+     * @param list<int> $items
+     * @return list<int> the items of $items looked up by id, in order
+     */
+    private function itemLookups(array $items): array
+    {
+        $out = [];
+        foreach ($this->db->getQueryLog() as $q) {
+            $sql = (string) $q['query'];
+            $bindings = $q['bindings'];
+            if (str_contains($sql, 'from "tblinvoiceitems" where "id" = ?') && isset($bindings[0]) && in_array((int) $bindings[0], $items, true)) {
+                $out[(int) $bindings[0]] = true;
+            }
+        }
+        $found = array_keys($out);
+        sort($found);
+
+        return $found;
+    }
+
+    /** Deletes an invoice and its lines, as an administrator does. */
+    private function deleteInvoice(int $invoice): void
+    {
+        $this->db->table('tblinvoiceitems')->where('invoiceid', $invoice)->delete();
+        $this->db->table('tblinvoices')->where('id', $invoice)->delete();
     }
 
     /** @return list<string> the queries logged that read the stored readings */

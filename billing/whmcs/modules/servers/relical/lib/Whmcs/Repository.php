@@ -57,6 +57,14 @@ interface Repository
 
     public function invoice(int $invoiceId): ?InvoiceRow;
 
+    /**
+     * The invoices of these ids that exist, read in one query, by id.
+     *
+     * @param list<int> $invoiceIds
+     * @return array<int, InvoiceRow>
+     */
+    public function invoices(array $invoiceIds): array;
+
     /** @return list<InvoiceItemRow> the invoice's lines in id order */
     public function invoiceItems(int $invoiceId): array;
 

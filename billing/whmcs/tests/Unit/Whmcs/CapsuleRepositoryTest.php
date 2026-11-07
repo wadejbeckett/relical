@@ -434,6 +434,23 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertSame([], $this->repo->invoiceItems(9999));
     }
 
+    public function testInvoicesAreReadByIdInOneQuery(): void
+    {
+        $first = WhmcsTables::insert($this->db, 'tblinvoices', ['userid' => 301, 'date' => '2026-11-26', 'duedate' => '2026-12-03', 'subtotal' => '85.00', 'credit' => '0.00', 'total' => '85.00', 'status' => 'Paid', 'paymentmethod' => 'banktransfer']);
+        $second = WhmcsTables::insert($this->db, 'tblinvoices', ['userid' => 301, 'date' => '2026-12-26', 'duedate' => '2027-01-03', 'subtotal' => '95.00', 'credit' => '0.00', 'total' => '95.00', 'status' => 'Cancelled', 'paymentmethod' => 'banktransfer']);
+
+        $this->db->enableQueryLog();
+        $invoices = $this->repo->invoices([$second, $first, 9999, $first]);
+        $queries = count($this->db->getQueryLog());
+        $this->db->disableQueryLog();
+
+        self::assertSame(1, $queries);
+        self::assertSame([$first, $second], array_keys($invoices));
+        self::assertSame(['Paid', 8500], [$invoices[$first]->status, $invoices[$first]->totalCents]);
+        self::assertSame(['Cancelled', 9500], [$invoices[$second]->status, $invoices[$second]->totalCents]);
+        self::assertSame([], $this->repo->invoices([]));
+    }
+
     public function testBillableItem(): void
     {
         $id = WhmcsTables::insert($this->db, 'tblbillableitems', ['userid' => 301, 'description' => 'Email archive recovery for old.example.test', 'hours' => '1.00', 'amount' => '1320.00', 'invoiceaction' => 1, 'duedate' => '2026-09-01', 'invoicecount' => 0]);

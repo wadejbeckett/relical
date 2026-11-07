@@ -140,10 +140,27 @@ final class CapsuleRepository implements Repository
     public function invoice(int $invoiceId): ?InvoiceRow
     {
         $row = $this->db->table('tblinvoices')->where('id', $invoiceId)->first();
-        if ($row === null) {
-            return null;
+
+        return $row === null ? null : self::invoiceRow((array) $row);
+    }
+
+    public function invoices(array $invoiceIds): array
+    {
+        if ($invoiceIds === []) {
+            return [];
         }
-        $r = (array) $row;
+        $out = [];
+        foreach ($this->db->table('tblinvoices')->whereIn('id', array_values(array_unique($invoiceIds)))->orderBy('id')->get() as $row) {
+            $invoice = self::invoiceRow((array) $row);
+            $out[$invoice->id] = $invoice;
+        }
+
+        return $out;
+    }
+
+    /** @param array<mixed> $r */
+    private static function invoiceRow(array $r): InvoiceRow
+    {
         return new InvoiceRow(
             id: self::int($r['id']),
             clientId: self::int($r['userid']),

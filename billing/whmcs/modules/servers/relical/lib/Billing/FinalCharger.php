@@ -150,7 +150,9 @@ final class FinalCharger implements FinalChargerInterface
         // is planned (W4), and the charges WHMCS undid are charged again.
         $now = ($this->clock)();
         $this->terms->sync('final');
-        $this->tracker->checkAddon($addonId);
+        // Within the months the reconciliation re-checks (plan D3.4): the
+        // daily run settles an ended addon for those months.
+        $this->tracker->checkAddon($addonId, true);
         $text = new ClientText(DateFormat::fromWhmcs($this->whmcs));
         $complete = true;
 

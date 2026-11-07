@@ -898,6 +898,38 @@ final class ChargePlannerTest extends TestCase
         $l->planner($grid)->catchUp($l->at('2026-12-15 01:00'), 0);
     }
 
+    public function testAPlannerGivenTheSlotsAgainPlansFromTheirNewShortfallDays(): void
+    {
+        $l = $this->ledger();
+        $l->read('2026-11-04 03:40', self::TWO);
+        $grid = $this->grid('2026-12-03', '2026-11-03');
+        $l->keepShortfalls($grid, $l->at('2026-11-05 01:00'));
+        $before = $l->planner($grid);
+        $l->keepShortfalls($grid, $l->at('2026-11-06 01:00'));
+        $slot = $l->slot('2026-11-03');
+        self::assertNotNull($slot);
+
+        self::assertSame(['catchup 2026-11-03' => 2000], self::lines($before->withSlots([$slot])->catchUp($l->at('2026-12-15 01:00'), 40)));
+        self::assertSame(['catchup 2026-11-03' => 2000], self::lines($before->withSlots([$slot->withShortfallSince('2026-11-05')])->catchUp($l->at('2026-12-15 01:00'), 40)));
+        self::assertTrue($before->withSlots([$slot->withShortfallSince('2026-11-06')])->catchUp($l->at('2026-12-15 01:00'), 40)->isEmpty(), 'the new day counts');
+        self::assertSame(2000, self::lines($before->catchUp($l->at('2026-12-15 01:00'), 40))['catchup 2026-11-03'], 'the planner it came from is unchanged');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $before->withSlots([]);
+    }
+
+    public function testAPlannerRefusesSlotsThatAreNotStored(): void
+    {
+        $l = $this->ledger();
+        $l->read('2026-11-04 03:40', self::TWO);
+        $grid = $this->grid('2026-12-03', '2026-11-03');
+        $open = $l->planner($grid)->shortfalls($l->at('2026-11-05 01:00'))[0]['slot'];
+        self::assertFalse($open->isStored());
+
+        $this->expectException(\InvalidArgumentException::class);
+        $l->planner($grid)->withSlots([$open]);
+    }
+
     public function testFinalNeedsAnEnd(): void
     {
         $this->expectException(\LogicException::class);

@@ -56,7 +56,7 @@ final class CatchUp
      * (plan D3.4): an ended addon is settled daily while its end is within
      * them, so a charge WHMCS undid without a hook is charged again.
      */
-    public const FOLLOW_MONTHS = 13;
+    public const FOLLOW_MONTHS = ItemTracker::FOLLOW_MONTHS;
 
     public const KIND_FAILED = 'catch-up-failed';
     public const KIND_FINAL_FAILED = 'final-not-raised';
@@ -192,7 +192,9 @@ final class CatchUp
         if (!$settings->scopeValid() || !$settings->inScope($addon->clientId)) {
             return 0;
         }
-        $this->tracker->checkAddon($addon->id);
+        // The charges confirmed within the months the reconciliation
+        // re-checks; the hooks judge every charge an invoice touches.
+        $this->tracker->checkAddon($addon->id, true);
         $currency = $this->whmcs->clientCurrency($addon->clientId);
         if ($currency === null) {
             $this->record(self::GROUP_SETTINGS, self::KIND_NO_CURRENCY, sprintf(
@@ -212,11 +214,13 @@ final class CatchUp
             if ($binding === null) {
                 return [];
             }
-            $this->keepShortfalls($addon->id, $this->plans->planner($addon, $currency->code), $now);
+            $planner = $this->plans->planner($addon, $currency->code);
+            $this->keepShortfalls($addon->id, $planner, $now);
             if ($paused) {
                 return [];
             }
-            $plan = $this->plans->planner($addon, $currency->code)->catchUp($now, $days);
+            // The same planner, with the shortfall days just kept.
+            $plan = $planner->withSlots($this->ledger->slots($addon->id))->catchUp($now, $days);
             if ($plan->unpricedSlots() !== []) {
                 $this->record(self::GROUP_SETTINGS, self::KIND_UNPRICED, sprintf(
                     '%s: no block price is set in %s for the month slots from %s; their storage is charged once one is.',

@@ -109,11 +109,13 @@ final class PlannerSource
     private function grid(AddonRow $addon, ?InvoiceItemRow $line, ?string $endDay): SlotGrid
     {
         $first = $line?->dueDate === null ? null : substr($line->dueDate, 0, 10);
-        foreach ($this->whmcs->addonInvoiceItems($addon->id) as $own) {
+        $lines = $this->whmcs->addonInvoiceItems($addon->id);
+        $invoices = $this->whmcs->invoices(array_values(array_unique(array_map(static fn (InvoiceItemRow $i): int => $i->invoiceId, $lines))));
+        foreach ($lines as $own) {
             if ($own->dueDate === null) {
                 continue;
             }
-            $invoice = $this->whmcs->invoice($own->invoiceId);
+            $invoice = $invoices[$own->invoiceId] ?? null;
             if ($invoice === null || $invoice->status === 'Cancelled') {
                 continue;
             }

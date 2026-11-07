@@ -54,7 +54,7 @@ final class ChargeLedger
     private const ENDS = 'mod_relical_ends';
 
     /** Void charges whose blocks are never billed again. */
-    private const NOT_BILLED_AGAIN = [self::VOID_REBILL_WITHDRAWN, self::VOID_PAID_BEFORE_LINES];
+    public const NOT_BILLED_AGAIN = [self::VOID_REBILL_WITHDRAWN, self::VOID_PAID_BEFORE_LINES];
     private const TIME = 'Y-m-d H:i:s';
 
     /** @var \Closure(): \DateTimeImmutable */
@@ -389,6 +389,23 @@ final class ChargeLedger
             ->where('state', Charge::STATE_CONFIRMED)
             ->whereNull('invoice_item_id')
             ->update(['invoice_item_id' => $itemId]);
+    }
+
+    /**
+     * The invoice line a line group raised as a billable item was followed
+     * to is gone, and WHMCS will invoice the billable item again: its
+     * confirmed rows are followed afresh to the next line WHMCS makes of
+     * it. The number of rows unlinked.
+     */
+    public function unlinkBillable(string $lineGroup): int
+    {
+        $this->inTransaction();
+
+        return $this->db->table(self::CHARGES)
+            ->where('line_group', $lineGroup)
+            ->where('state', Charge::STATE_CONFIRMED)
+            ->whereNotNull('billable_id')
+            ->update(['invoice_item_id' => null]);
     }
 
     /**
