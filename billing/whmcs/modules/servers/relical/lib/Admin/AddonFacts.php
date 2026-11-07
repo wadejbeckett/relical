@@ -113,7 +113,7 @@ final class AddonFacts
     /** The addon's row on the module page (relative to WHMCS's admin folder). */
     public static function modulePage(int $addonId): string
     {
-        return 'addonmodules.php?module=relicalbilling&addon=' . $addonId;
+        return 'addonmodules.php?module=relicalbilling&addon=' . $addonId . '#relical-addon-' . $addonId;
     }
 
     /**

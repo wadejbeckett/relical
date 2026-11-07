@@ -111,6 +111,36 @@ final class AdminPageTest extends LifecycleSceneTestCase
         return $out;
     }
 
+    /** @return array<string, string> the facts in the row of $addonId, label => text */
+    private function facts(string $html, int $addonId): array
+    {
+        $xpath = $this->dom($html);
+        $row = $xpath->query('//tr[@id="relical-addon-' . $addonId . '"]')?->item(0);
+        self::assertInstanceOf(\DOMElement::class, $row);
+        $cells = [];
+        foreach ($xpath->query('./td[@data-fact]', $row) ?: [] as $cell) {
+            self::assertInstanceOf(\DOMElement::class, $cell);
+            $cells[$cell->getAttribute('data-fact')] = $cell->textContent;
+        }
+
+        return $cells;
+    }
+
+    /** @return list<string> the add-on of each row of the Archived domains tab, in order */
+    private function rowOrder(string $html): array
+    {
+        return array_map(
+            static fn (\DOMNode $n): string => $n instanceof \DOMElement ? $n->getAttribute('data-addon') : '',
+            iterator_to_array($this->dom($html)->query('//tr[@data-addon]') ?: [])
+        );
+    }
+
+    /** The states kept by Check state. */
+    private function snapshots(): int
+    {
+        return $this->db->table('mod_relical_cache')->where('cache_key', 'like', 'archive-get:%')->count();
+    }
+
     /** @return array<string, list<string>> every row of the state tables, sorted */
     private function state(): array
     {
@@ -235,7 +265,69 @@ final class AdminPageTest extends LifecycleSceneTestCase
         self::assertInstanceOf(\DOMElement::class, $other);
         self::assertSame('', $other->getAttribute('class'));
         self::assertSame(['Archived domains'], $this->texts($html, '//ul[contains(@class,"nav-tabs")]/li[@class="active"]'));
-        self::assertSame(self::LINK . '&addon=201', AddonFacts::modulePage(201), 'the tab fields link elsewhere');
+        self::assertSame(self::LINK . '&addon=201#relical-addon-201', AddonFacts::modulePage(201), 'the tab fields link elsewhere');
+    }
+
+    public function testTheLinkFromAnAddonOpensWithItsRowFirst(): void
+    {
+        $this->created(201);
+        $this->addon(202);
+        $this->addon(203);
+
+        self::assertSame(['201', '202', '203'], $this->rowOrder($this->page()));
+        $html = $this->page(['addon' => '203']);
+
+        self::assertSame(['203', '201', '202'], $this->rowOrder($html), 'the add-on asked for is not the first row');
+        $row = $this->dom($html)->query('//tr[@id="relical-addon-203"]')?->item(0);
+        self::assertInstanceOf(\DOMElement::class, $row);
+        self::assertSame('info', $row->getAttribute('class'));
+        self::assertStringEndsWith('#relical-addon-203', AddonFacts::modulePage(203), 'the link does not scroll to the row');
+    }
+
+    public function testCheckStateOnTheArchivedDomainsTabShowsPlesksStateWithoutTheAddonsButton(): void
+    {
+        $this->created(201);
+        $this->addon(203);
+        $this->fake->coreRun('2026-11-06T13:05:00Z');
+        $before = $this->state();
+
+        $page = $this->page(['addon' => '201']);
+        self::assertSame('not checked yet: press Check state', $this->facts($page, 201)[AddonFacts::STATE]);
+        $buttons = $this->texts($page, '//tr[@id="relical-addon-201"]//form[.//input[@name="action" and @value="' . AdminPage::ACTION_CHECK_STATE . '"]]//button');
+        self::assertSame([AdminPage::CHECK_STATE], $buttons, 'the row offers no Check state of its own');
+        $operations = count($this->operations());
+
+        $html = $this->post(AdminPage::TAB_DOMAINS, ['action' => AdminPage::ACTION_CHECK_STATE, 'addon' => '201']);
+
+        self::assertSame(['archive-get'], $this->operationsSince($operations));
+        self::assertContains('Plesk\'s state of add-on 201 was read: active.', $this->texts($html, '//div[contains(@class,"alert-success")]'));
+        $facts = $this->facts($html, 201);
+        self::assertStringStartsWith('active, checked ', $facts[AddonFacts::STATE]);
+        foreach ([AddonFacts::ENABLED_BY, AddonFacts::FROZEN_BY, AddonFacts::MODE, AddonFacts::OWNER, AddonFacts::LAST_RUN] as $label) {
+            self::assertStringNotContainsString('not checked yet', $facts[$label], $label . ' is still not checked');
+        }
+        self::assertSame('provider (our storage)', $facts[AddonFacts::OWNER]);
+        self::assertSame($before, $this->state(), 'Check state changed billing or a binding');
+        self::assertSame(1, $this->snapshots());
+
+        $none = $this->post(AdminPage::TAB_DOMAINS, ['action' => AdminPage::ACTION_CHECK_STATE, 'addon' => '203']);
+        self::assertStringContainsString('Add-on 203 archives no domain yet: there is nothing to check in Plesk.', $none);
+        $other = $this->post(AdminPage::TAB_DOMAINS, ['action' => AdminPage::ACTION_CHECK_STATE, 'addon' => '999']);
+        self::assertStringContainsString('Add-on 999 is not an Email Archiving add-on', $other);
+        self::assertSame(['archive-get'], $this->operationsSince($operations));
+    }
+
+    public function testACheckStateThatFailsIsShownWithoutTheKeyAndKeepsNothing(): void
+    {
+        $this->created(201);
+        $this->newProcess();
+        $this->fake->failNext(FakeRelicalPlesk::FAULT_TIMEOUT);
+
+        $html = $this->post(AdminPage::TAB_DOMAINS, ['action' => AdminPage::ACTION_CHECK_STATE, 'addon' => '201']);
+
+        self::assertStringContainsString('The state of add-on 201 could not be checked in Plesk', $html);
+        self::assertSame(0, $this->snapshots());
+        self::assertSame('not checked yet: press Check state', $this->facts($html, 201)[AddonFacts::STATE]);
     }
 
     public function testAnAddonOfAnotherModuleIsNamedAsSuch(): void
@@ -567,6 +659,7 @@ final class AdminPageTest extends LifecycleSceneTestCase
             ['action' => AdminPage::ACTION_SET_DOMAIN, 'addon' => '203', 'domain' => 'shop.example.test'],
             ['action' => AdminPage::ACTION_RETRY, 'addon' => '201'],
             ['action' => AdminPage::ACTION_TEST, 'server' => (string) $this->serverId],
+            ['action' => AdminPage::ACTION_CHECK_STATE, 'addon' => '201'],
         ] as $fields) {
             $html = $this->page(['tab' => AdminPage::TAB_PENDING], $fields);
             self::assertStringContainsString('nothing was changed', $html);
@@ -575,6 +668,7 @@ final class AdminPageTest extends LifecycleSceneTestCase
         self::assertSame($before, $this->state());
         self::assertSame($operations, count($this->operations()));
         self::assertSame(0, $this->db->table('mod_relical_cache')->where('cache_key', 'test-connection')->count());
+        self::assertSame(0, $this->snapshots());
     }
 
     public function testAGetNamingAnActionChangesNothing(): void
@@ -595,10 +689,12 @@ final class AdminPageTest extends LifecycleSceneTestCase
             $this->page(['tab' => $tab, 'action' => AdminPage::ACTION_SET_DOMAIN, 'addon' => '203', 'domain' => 'shop.example.test', 'token' => Csrf::TOKEN]);
             $this->page(['tab' => $tab, 'action' => AdminPage::ACTION_RETRY, 'addon' => '201', 'token' => Csrf::TOKEN]);
             $this->page(['tab' => $tab, 'action' => AdminPage::ACTION_TEST, 'server' => (string) $this->serverId, 'token' => Csrf::TOKEN]);
+            $this->page(['tab' => $tab, 'action' => AdminPage::ACTION_CHECK_STATE, 'addon' => '201', 'token' => Csrf::TOKEN]);
         }
 
         self::assertSame($before, $this->state());
         self::assertSame($operations, count($this->operations()), 'a GET called Plesk');
+        self::assertSame(0, $this->snapshots());
         self::assertSame([], Csrf::checks());
     }
 
@@ -612,10 +708,26 @@ final class AdminPageTest extends LifecycleSceneTestCase
         $this->db->table('tblclients')->where('id', self::CLIENT)->update(['companyname' => '<img src=x onerror=alert(2)>']);
         $this->difference(['group' => 8, 'kind' => 'domain-moved', 'addon_id' => 203, 'detail' => 'Moved "<b>x</b>" & more']);
         $this->charge(['addon_id' => 203, 'kind' => '<u>k</u>', 'void_reason' => '<em>r</em>', 'state' => 'void']);
+        $this->fake->addHeldArchive(
+            '<tt>arch</tt>',
+            '1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e',
+            '<s>held</s>.example.test',
+            '<q>hsub</q>',
+            '<kbd>login</kbd>',
+            '<var>why</var>'
+        );
+
+        $held = $this->page(['tab' => AdminPage::TAB_HELD]);
+        $row = $this->dom($held)->query('//tr[@data-archive="<tt>arch</tt>"]')?->item(0);
+        self::assertInstanceOf(\DOMElement::class, $row, 'the hostile held archive is not on the tab');
+        self::assertStringContainsString('#203', $row->textContent, 'the held archive is not matched to the add-on bound to its GUID');
+        foreach (['&lt;tt&gt;arch', '&lt;s&gt;held&lt;/s&gt;.example.test', '&lt;q&gt;hsub', '&lt;kbd&gt;login', '&lt;var&gt;why', '&lt;script&gt;alert(1)'] as $escaped) {
+            self::assertStringContainsString($escaped, $held, 'Held archives did not show ' . $escaped);
+        }
 
         foreach (AdminPage::TABS as $tab => $ignored) {
             $html = $this->page(['tab' => $tab]);
-            foreach (['<script', '<img', '<b>x', '<i>sub', '<u>k', '<em>r'] as $raw) {
+            foreach (['<script', '<img', '<b>x', '<i>sub', '<u>k', '<em>r', '<tt>', '<s>', '<q>', '<kbd>', '<var>'] as $raw) {
                 self::assertStringNotContainsString($raw, $html, $tab . ' printed ' . $raw . ' raw');
             }
         }

@@ -15,6 +15,7 @@ use WHMCS\Module\Server\Relical\Billing\TermsStore;
 use WHMCS\Module\Server\Relical\Binding\BindingRefusedException;
 use WHMCS\Module\Server\Relical\Binding\Resolver;
 use WHMCS\Module\Server\Relical\Client\SubscriptionCache;
+use WHMCS\Module\Server\Relical\Lifecycle\Actions;
 use WHMCS\Module\Server\Relical\Lifecycle\Converger;
 use WHMCS\Module\Server\Relical\Lifecycle\IntentRow;
 use WHMCS\Module\Server\Relical\Lifecycle\IntentStore;
@@ -41,7 +42,10 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
  *   AddonFacts gives them (the same facts as the addon's admin tab fields,
  *   so the page holds them where WHMCS does not render those fields);
  *   filtered by a group of differences; addon=<id> (AddonFacts::modulePage)
- *   opens on that addon's row.
+ *   opens on that addon's row, drawn first and marked. Each row has its
+ *   own "Check state" (archive-get, kept in StateSnapshots, as the addon's
+ *   own button keeps it), so Plesk's state is shown here even where WHMCS
+ *   renders neither the addon's tab fields nor its custom buttons.
  * - Differences: the reconciliation's open list, in the order of its mail.
  * - Held archives: Plesk's held archives, matched to WHMCS by GUID, with
  *   the recovery fees raised for them.
@@ -58,8 +62,9 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
  * confirms WHMCS's CSRF token, and an action named in a GET is ignored.
  * "Set domain" writes a chosen binding only for a Pending addon that
  * archives no domain; "Retry now" sends one open intent by the converger's
- * own rules; "Test Connection" reads info. None of them charges, voids or
- * raises anything.
+ * own rules; "Check state" reads archive-get by AddonView's own rules;
+ * "Test Connection" reads info. None of them charges, voids or raises
+ * anything.
  *
  * Every value is escaped (Html); a fault in a tab or an action is shown as
  * a notice and never stops WHMCS's page; the server key never reaches the
@@ -86,10 +91,12 @@ final class AdminPage
     public const ACTION_RETRY = 'retry';
     public const ACTION_SET_DOMAIN = 'set-domain';
     public const ACTION_TEST = 'test-connection';
+    public const ACTION_CHECK_STATE = 'check-state';
 
     public const RETRY = 'Retry now';
     public const SET_DOMAIN = 'Set domain';
     public const TEST = 'Test Connection';
+    public const CHECK_STATE = AddonView::CHECK_STATE;
 
     /** The charges shown without an addon filter, newest first. */
     public const CHARGE_LIMIT = 500;
@@ -102,6 +109,9 @@ final class AdminPage
     /** @var \Closure(): Converger */
     private readonly \Closure $converger;
 
+    /** @var \Closure(): AddonView */
+    private readonly \Closure $addonView;
+
     /** @var \Closure(string): void */
     private readonly \Closure $activity;
 
@@ -110,6 +120,7 @@ final class AdminPage
 
     /**
      * @param \Closure(): Converger $converger built only when "Retry now" is pressed
+     * @param \Closure(): AddonView $addonView built only when "Check state" is pressed
      * @param (\Closure(): \DateTimeImmutable)|null $clock Factory::now() when null
      * @param (\Closure(string): void)|null $activity logActivity() when null
      */
@@ -127,10 +138,12 @@ final class AdminPage
         private readonly ServerChecks $checks,
         private readonly \DateTimeZone $zone,
         \Closure $converger,
+        \Closure $addonView,
         ?\Closure $clock = null,
         ?\Closure $activity = null,
     ) {
         $this->converger = $converger;
+        $this->addonView = $addonView;
         $this->clock = $clock ?? static fn (): \DateTimeImmutable => Factory::now();
         $this->activity = $activity ?? static function (string $message): void {
             if (function_exists('logActivity')) {
@@ -166,6 +179,7 @@ final class AdminPage
             new ServerChecks($db),
             $zone,
             static fn (): Converger => Converger::fromWhmcs(),
+            static fn (): AddonView => AddonView::fromWhmcs(),
             $clock,
         );
     }
@@ -207,7 +221,7 @@ final class AdminPage
         $html .= '<div class="tab-content" style="padding-top:12px">';
         try {
             $html .= match ($tab) {
-                self::TAB_DOMAINS => $this->domains($link, $query),
+                self::TAB_DOMAINS => $this->domains($link, $query, $token),
                 self::TAB_DIFFERENCES => $this->differences($link),
                 self::TAB_HELD => $this->heldArchives($link),
                 self::TAB_CHARGES => $this->charges($link, $query),
@@ -236,6 +250,7 @@ final class AdminPage
                     $actor
                 ),
                 self::ACTION_TEST => $this->testConnection(self::id($post['server'] ?? null), $actor),
+                self::ACTION_CHECK_STATE => $this->checkState(self::id($post['addon'] ?? null), $actor),
                 default => Html::notice('warning', 'The page did not name an action it knows; nothing was changed.'),
             };
         } catch (\Throwable $e) {
@@ -312,6 +327,47 @@ final class AdminPage
         ));
     }
 
+    /**
+     * archive-get for the addon's domain by AddonView's own rules (the same
+     * call as the addon's "Check state" button), the answer kept for the
+     * facts; nothing else is written.
+     */
+    private function checkState(?int $addonId, string $actor): string
+    {
+        if ($addonId === null) {
+            return Html::notice('warning', 'No add-on was named; nothing was checked.');
+        }
+        if ($this->archivingAddon($addonId) === null) {
+            return Html::notice('warning', sprintf('Add-on %d is not an Email Archiving add-on of %s; nothing was checked.', $addonId, Module::DISPLAY_NAME));
+        }
+        $binding = $this->whmcs->binding($addonId);
+        if ($binding === null || $binding->domainGuid === '') {
+            return Html::notice('info', sprintf('Add-on %d archives no domain yet: there is nothing to check in Plesk.', $addonId));
+        }
+        try {
+            $answer = ($this->addonView)()->checkState($addonId);
+        } catch (\Throwable $e) {
+            return Html::notice('danger', sprintf('The state of add-on %d could not be checked in Plesk: %s', $addonId, $this->masked($binding->serverId, $e->getMessage())));
+        }
+        if ($answer !== Actions::SUCCESS) {
+            return Html::notice('warning', self::sentence($this->masked($binding->serverId, $answer)));
+        }
+        $this->log(sprintf('%s: %s checked the state of add-on %d on the module page', Module::DISPLAY_NAME, $actor, $addonId));
+        $last = $this->facts->of($addonId)[AddonFacts::STATE];
+
+        return Html::notice('success', sprintf('Plesk\'s state of add-on %d was read: %s.', $addonId, explode(',', $last, 2)[0]));
+    }
+
+    /** $message with the key of server record $serverId masked; unmasked only when the record cannot be read at all. */
+    private function masked(int $serverId, string $message): string
+    {
+        try {
+            return $this->servers->forServer($serverId)->credentials->mask($message);
+        } catch (\Throwable) {
+            return $message;
+        }
+    }
+
     private function testConnection(?int $serverId, string $actor): string
     {
         if ($serverId === null) {
@@ -337,9 +393,10 @@ final class AdminPage
     // ---- the tabs ----------------------------------------------------------
 
     /** @param array<string, mixed> $query */
-    private function domains(string $link, array $query): string
+    private function domains(string $link, array $query, string $token): string
     {
         $addons = $this->whmcs->relicalAddons();
+        $action = self::url($link, ['tab' => self::TAB_DOMAINS]);
         $open = $this->openGroupsByAddon();
         $group = self::id($query['diff'] ?? null);
         if ($group !== null && !in_array($group, Difference::GROUPS, true)) {
@@ -367,7 +424,12 @@ final class AdminPage
             $notice = Html::notice('warning', sprintf('Add-on %d is not an Email Archiving add-on of %s.', $wanted, Module::DISPLAY_NAME));
         }
 
-        $head = ['Add-on', 'Client', 'Service', 'WHMCS status', ...AddonFacts::LABELS, 'Charges'];
+        if ($wanted !== null) {
+            // The addon the link names comes first, the others in their order.
+            usort($addons, static fn (AddonRow $a, AddonRow $b): int => (int) ($b->id === $wanted) <=> (int) ($a->id === $wanted));
+        }
+
+        $head = ['Add-on', 'Client', 'Service', 'WHMCS status', ...AddonFacts::LABELS, 'Charges', ''];
         $rows = [];
         $this->readClients(array_map(static fn (AddonRow $a): int => $a->clientId, $addons));
         foreach ($addons as $addon) {
@@ -392,6 +454,7 @@ final class AdminPage
                 $cells[] = Html::text('The facts of this add-on could not be read: ' . $e->getMessage(), ['colspan' => (string) count(AddonFacts::LABELS)]);
             }
             $cells[] = Html::cell(Html::link(self::url($link, ['tab' => self::TAB_CHARGES, 'addon' => (string) $addon->id]), 'Charges'));
+            $cells[] = Html::cell(Html::form($action, $token, ['action' => self::ACTION_CHECK_STATE, 'addon' => (string) $addon->id, 'tab' => self::TAB_DOMAINS], self::CHECK_STATE));
             $rows[] = ['cells' => $cells, 'attributes' => $attributes];
         }
 
