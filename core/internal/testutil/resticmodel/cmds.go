@@ -277,6 +277,9 @@ func (c *call) run(args []string, getenv func(string) string) error {
 		if fault.Run {
 			runErr = c.dispatch(getenv)
 		}
+		if !fault.Run && fault.Stdout != "" {
+			fmt.Fprint(c.out, fault.Stdout)
+		}
 		if fault.Exit != 0 || !fault.Run {
 			lines := []string{}
 			if fault.Stderr != "" {

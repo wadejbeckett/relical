@@ -153,6 +153,11 @@ func (r *ReadTx) Folder(g GUID) (Folder, bool, error) {
 	return f, err == nil, err
 }
 
+// DirtySeq is the sequence the last dirty mark of a bad or lost content
+// was stamped with (Folder.DirtySeq); a listing records it as
+// FolderState.Seen.
+func (r *ReadTx) DirtySeq() uint64 { return r.b(bFolder).Sequence() }
+
 // ForEachFolder walks the folders by GUID.
 func (r *ReadTx) ForEachFolder(fn func(Folder) error) error {
 	return r.b(bFolder).ForEach(func(k, v []byte) error {

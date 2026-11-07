@@ -291,6 +291,12 @@ type FolderState struct {
 	HighestModseq uint64
 	ListedAt      int64
 	Dirty         bool
+	// Seen is ReadTx.DirtySeq read in the transaction that joined the
+	// listing with the index. A folder marked dirty after it (a
+	// confirmation of an earlier batch of this run found a content bad)
+	// stays dirty whatever the listing says, so the content is staged
+	// again by the next run.
+	Seen uint64
 }
 
 func (t *wtx) applyFolderStates(states []FolderState) error {
@@ -302,7 +308,8 @@ func (t *wtx) applyFolderStates(states []FolderState) error {
 		if !ok {
 			return notFound("folder %s", s.FGUID)
 		}
-		f.UIDNext, f.Messages, f.HighestModseq, f.ListedAt, f.Dirty = s.UIDNext, s.Messages, s.HighestModseq, s.ListedAt, s.Dirty
+		marked := f.Dirty && f.DirtySeq > s.Seen
+		f.UIDNext, f.Messages, f.HighestModseq, f.ListedAt, f.Dirty = s.UIDNext, s.Messages, s.HighestModseq, s.ListedAt, s.Dirty || marked
 		if err := t.putFolder(&f); err != nil {
 			return err
 		}
@@ -561,8 +568,14 @@ func (t *wtx) contentOf(sha SHA) (Content, error) {
 }
 
 // dirtyHolders marks dirty every folder holding a live instance of the
-// content, so the next run re-stages it.
+// content, so the next run re-stages it, and stamps each with a new
+// sequence of the folder bucket, so a listing that began earlier cannot
+// clear the mark (FolderState.Seen).
 func (t *wtx) dirtyHolders(cnum uint32) error {
+	seq, err := t.b(bFolder).NextSequence()
+	if err != nil {
+		return err
+	}
 	p := u32key(cnum)
 	c := t.b(bCref).Cursor()
 	for k, _ := c.Seek(p); k != nil && bytes.HasPrefix(k, p); k, _ = c.Next() {
@@ -582,8 +595,8 @@ func (t *wtx) dirtyHolders(cnum uint32) error {
 		if err != nil {
 			return err
 		}
-		if ok && !f.Dirty {
-			f.Dirty = true
+		if ok && (!f.Dirty || f.DirtySeq != seq) {
+			f.Dirty, f.DirtySeq = true, seq
 			if err := t.putFolder(&f); err != nil {
 				return err
 			}

@@ -416,6 +416,27 @@ func Create(ctx context.Context, p Paths, s Spec, repoFor RepoFor, now time.Time
 	} else if !fresh {
 		return nil, fmt.Errorf("archive %s: a key appeared while the archive was being created", aid)
 	}
+	c, err := create(ctx, p, s, repoFor, now, aid, cl, rl)
+	if err != nil {
+		return nil, &KeyMadeError{AID: aid, Err: err}
+	}
+	created = true
+	return c, nil
+}
+
+// KeyMadeError is a Create that failed after it made the archive's key:
+// the key's escrow is due all the same (plan 5.8).
+type KeyMadeError struct {
+	AID string
+	Err error
+}
+
+func (e *KeyMadeError) Error() string { return e.Err.Error() }
+func (e *KeyMadeError) Unwrap() error { return e.Err }
+
+// create is Create after the key was made, with create.lock (cl, released
+// once the owner file exists) and archive aid's run.lock held.
+func create(ctx context.Context, p Paths, s Spec, repoFor RepoFor, now time.Time, aid string, cl *flock, rl *RunLock) (*Created, error) {
 	// The index comes before the owner file: until the owner file exists
 	// nothing finds the archive (an orphan key or state directory only
 	// keeps its id from being drawn again), and once it exists the index
@@ -446,7 +467,6 @@ func Create(ctx context.Context, p Paths, s Spec, repoFor RepoFor, now time.Time
 	if err != nil {
 		return nil, err
 	}
-	created = true
 	return &Created{Owner: owner, RepoID: id, Lock: rl}, nil
 }
 

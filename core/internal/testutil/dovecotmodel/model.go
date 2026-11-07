@@ -84,6 +84,10 @@ type Fault struct {
 	// Stderr; without it the command changes nothing (an expunge that
 	// removes nothing and exits 0, when Exit is 0).
 	Run bool `json:"run,omitempty"`
+	// Stdout, without Run, is written to standard output as the whole
+	// answer (a fetch whose rows come out of order, a vanished folder's
+	// header-only answer).
+	Stdout string `json:"stdout,omitempty"`
 	// SleepMS delays the call, which stops on SIGTERM with exit 130.
 	SleepMS int `json:"sleep_ms,omitempty"`
 	// Times is how many calls the fault applies to; 0 is every call.
@@ -162,6 +166,13 @@ func (s *Store) Close() error {
 	if !s.dirty {
 		return nil
 	}
+	return s.Save()
+}
+
+// Save writes the model now, keeping the lock: a call that its caller
+// stops with SIGTERM (a reader that refused the answer) still counts the
+// fault it used.
+func (s *Store) Save() error {
 	b, err := json.MarshalIndent(s.M, "", "  ")
 	if err != nil {
 		return err

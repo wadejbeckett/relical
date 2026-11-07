@@ -1,0 +1,954 @@
+package archive
+
+// listing.go lists the domain's mailboxes and folders (plan 5.1 steps
+// 4-7): the mailbox path check, the status-based skip, the fetch of a
+// changed folder into a spool file (validated whole before anything of it
+// is used), the merge-join of that listing with the index, and the
+// hashing and staging of what the join queued.
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/wadejbeckett/relical/core/internal/archive/index"
+	"github.com/wadejbeckett/relical/core/internal/archive/manifest"
+	"github.com/wadejbeckett/relical/core/internal/dovecot"
+	"github.com/wadejbeckett/relical/core/internal/locator"
+)
+
+// localRE is the core's local-part rule (5.1 step 4).
+var localRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,63}$`)
+
+// statusFields are the fields of the folder listing (5.1 step 5).
+var statusFields = []string{"guid", "uidvalidity", "uidnext", "messages", "highestmodseq", "vsize"}
+
+// fetchFields are the fields of a folder's fetch (5.1 step 6). date.saved
+// is never used (lab Q1, Q6).
+var fetchFields = []string{"uid", "guid", "flags", "size.physical", "date.received.unixtime"}
+
+// imapFlags are the system flags Relical keeps, by their Maildir letters
+// (keywords do not survive a file restore, lab Q6).
+var imapFlags = map[string]byte{`\Draft`: 'D', `\Flagged`: 'F', `\Answered`: 'R', `\Seen`: 'S', `\Deleted`: 'T'}
+
+func flagBits(flags []string) uint8 {
+	var letters []byte
+	for _, f := range flags {
+		if l, ok := imapFlags[f]; ok {
+			letters = append(letters, l)
+		}
+	}
+	return index.FlagBits(string(letters))
+}
+
+// mailboxRow is a mailbox of the index, for matching the live ones.
+type mailboxRow struct {
+	index.Mailbox
+	used bool // matched by a live mailbox this run
+}
+
+// mailboxes lists every mailbox of the domain and archives what changed
+// (5.1 steps 4-7). Only a failure that stops the run is returned; a
+// mailbox's own problems are warnings or failures of the result.
+func (c *copier) mailboxes(ctx context.Context) error {
+	live, err := c.env.Mailboxes(c.d.Domain.Name)
+	if err != nil {
+		c.complete = false
+		c.res.fail(fmt.Errorf("the mailboxes of %s could not be listed: %w", c.d.Domain.Name, err))
+		return nil
+	}
+	var known []*mailboxRow
+	var maxMbx uint32
+	if err := c.view(func(r *index.ReadTx) error {
+		return r.ForEachMailbox(func(m index.Mailbox) error {
+			known = append(known, &mailboxRow{Mailbox: m})
+			if m.Mbx > maxMbx {
+				maxMbx = m.Mbx
+			}
+			return nil
+		})
+	}); err != nil {
+		return err
+	}
+	for _, mb := range live {
+		if c.timeUp || c.pastDeadline() {
+			c.timeUp, c.complete = true, false
+			c.setStopped("the time limit of the run was reached")
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := c.mailbox(ctx, mb, known, &maxMbx); err != nil {
+			return err
+		}
+	}
+	if c.timeUp || c.mailboxSkipped {
+		// A mailbox that could not be listed may be one of these under a
+		// new local part: none is taken as gone this run.
+		return nil
+	}
+	for _, k := range known {
+		if k.Live && !k.used {
+			if err := c.emit(&manifest.MailboxGone{Mbx: k.Mbx}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (c *copier) pastDeadline() bool {
+	return !c.env.Deadline.IsZero() && !c.env.now().Before(c.env.Deadline)
+}
+
+func (c *copier) setStopped(why string) {
+	if c.stopped == "" {
+		c.stopped = why
+		c.res.Behind = why
+	}
+}
+
+// matchLocal marks the index mailbox with local part local used, so a
+// mailbox that is there but could not be listed is never taken as gone.
+func matchLocal(known []*mailboxRow, local string) *mailboxRow {
+	for _, k := range known {
+		if len(k.Locals) > 0 && k.Locals[len(k.Locals)-1] == local {
+			return k
+		}
+	}
+	return nil
+}
+
+// mailbox lists one mailbox and archives its changed folders.
+func (c *copier) mailbox(ctx context.Context, mb locator.Mailbox, known []*mailboxRow, maxMbx *uint32) error {
+	skip := func(format string, a ...any) error {
+		if k := matchLocal(known, mb.Name); k != nil {
+			k.used = true
+		}
+		c.complete, c.mailboxSkipped = false, true
+		c.res.warn("mailbox %s: %s", mb.Login, fmt.Sprintf(format, a...))
+		return nil
+	}
+	if !localRE.MatchString(mb.Name) {
+		return skip("its local part is not one Relical archives; skipped")
+	}
+	path, err := c.env.Doveadm.MailboxPath(ctx, mb.Login, "INBOX")
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, dovecot.ErrNoUser) {
+		return skip("the mail user does not exist; skipped, its archive is kept")
+	}
+	if err != nil {
+		return skip("doveadm could not give its Maildir: %v; skipped", err)
+	}
+	if path != mb.Path {
+		return skip("Dovecot keeps it in %s, not in %s, so the files hashed and the messages listed could differ; skipped", path, mb.Path)
+	}
+	rows, err := c.env.Doveadm.Status(ctx, mb.Login, statusFields, dovecot.Masks(c.env.MailFolderPrefix)...)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return skip("its folders could not be listed (%v); left unchanged this run", err)
+	}
+	var inbox *dovecot.Folder
+	for i := range rows {
+		if rows[i].Name == "INBOX" {
+			inbox = &rows[i]
+		}
+	}
+	if inbox == nil {
+		return skip("Dovecot listed no INBOX; left unchanged this run")
+	}
+	ig, err := index.ParseGUID(inbox.GUID)
+	if err != nil {
+		return skip("its INBOX GUID %q: %v", inbox.GUID, err)
+	}
+	var row *mailboxRow
+	for _, k := range known {
+		if k.InboxGUID == ig {
+			row = k
+			break
+		}
+	}
+	if row == nil {
+		row = matchLocal(known, mb.Name)
+	}
+	if row != nil && row.used {
+		return skip("another mailbox of this run has the same archive mailbox number %d; skipped", row.Mbx)
+	}
+	declare := false
+	if row == nil {
+		*maxMbx++
+		row = &mailboxRow{Mailbox: index.Mailbox{Mbx: *maxMbx, Locals: []string{mb.Name}, InboxGUID: ig, Live: true}}
+		declare = true
+	} else if row.Locals[len(row.Locals)-1] != mb.Name || row.InboxGUID != ig || !row.Live {
+		declare = true
+	}
+	row.used = true
+	if declare {
+		if err := c.emit(&manifest.Mailbox{Mbx: row.Mbx, Local: mb.Name, InboxGUID: inbox.GUID}); err != nil {
+			return err
+		}
+	}
+	folders := map[index.GUID]index.Folder{}
+	if err := c.view(func(r *index.ReadTx) error {
+		return r.ForEachFolder(func(f index.Folder) error {
+			if f.Mbx == row.Mbx {
+				folders[f.FGUID] = f
+			}
+			return nil
+		})
+	}); err != nil {
+		return err
+	}
+	m := &mbox{login: mb.Login, maildir: mb.Path, mbx: row.Mbx, folders: folders, seen: map[index.GUID]bool{}}
+	for _, f := range rows {
+		if c.timeUp || c.pastDeadline() {
+			// Folders of this mailbox not reached are not gone.
+			c.timeUp, c.complete = true, false
+			c.setStopped("the time limit of the run was reached")
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := c.folder(ctx, m, f); err != nil {
+			return err
+		}
+		if m.failed != nil {
+			c.complete = false
+			c.res.fail(fmt.Errorf("mailbox %s: %w", mb.Login, m.failed))
+			return nil
+		}
+	}
+	var gone []string
+	for g, f := range folders {
+		if f.Alive && !m.seen[g] {
+			gone = append(gone, g.String())
+		}
+	}
+	sort.Strings(gone)
+	for _, g := range gone {
+		if err := c.emit(&manifest.FolderGone{FGUID: g}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mbox is the mailbox being listed.
+type mbox struct {
+	login, maildir string
+	mbx            uint32
+	folders        map[index.GUID]index.Folder
+	seen           map[index.GUID]bool
+	// failed stops the mailbox (a stage on another file system).
+	failed error
+}
+
+// folder archives one folder of the status listing.
+func (c *copier) folder(ctx context.Context, m *mbox, row dovecot.Folder) error {
+	g, err := index.ParseGUID(row.GUID)
+	if err != nil {
+		c.complete = false
+		c.res.warn("mailbox %s: folder %q has GUID %q; skipped", m.login, row.Name, row.GUID)
+		return nil
+	}
+	if m.seen[g] {
+		c.res.warn("mailbox %s: Dovecot listed folder %s twice; skipped", m.login, g)
+		return nil
+	}
+	m.seen[g] = true
+	warn := func(format string, a ...any) {
+		c.complete = false
+		c.res.warn("mailbox %s, folder %q: %s", m.login, row.Name, fmt.Sprintf(format, a...))
+	}
+	if row.UIDValidity == 0 {
+		warn("Dovecot gave it UIDVALIDITY 0; skipped")
+		return nil
+	}
+	decl := &manifest.Folder{Mbx: m.mbx, FGUID: row.GUID, UIDValidity: row.UIDValidity, Name: row.Name}
+	if err := manifest.Validate(decl); err != nil {
+		warn("its name cannot be archived (%v); skipped", err)
+		return nil
+	}
+	f, known := m.folders[g]
+	if !known {
+		other := false
+		if err := c.view(func(r *index.ReadTx) error {
+			_, ok, err := r.Folder(g)
+			other = ok
+			return err
+		}); err != nil {
+			return err
+		}
+		if other {
+			warn("the index holds folder %s under another mailbox; skipped", g)
+			return nil
+		}
+	}
+	var pre []manifest.Line
+	fresh := !known || f.UIDValidity != row.UIDValidity
+	switch {
+	case fresh || !f.Alive:
+		pre = append(pre, decl)
+	case f.Name() != row.Name:
+		pre = append(pre, &manifest.Rename{FGUID: row.GUID, Name: row.Name})
+	}
+	if r := c.exempt[row.GUID]; r != "" && (fresh || f.Exempt != r) {
+		pre = append(pre, &manifest.Exempt{FGUID: row.GUID, Restore: r})
+	}
+	unchanged := known && !fresh && f.Alive && !f.Dirty && !c.forceFull &&
+		f.UIDNext == row.UIDNext && f.Messages == uint32(row.Messages) && f.HighestModseq == row.HighestModseq
+	if unchanged {
+		c.full = false
+		return c.emitAll(pre)
+	}
+	l, err := c.fetch(ctx, m, row, g)
+	if err != nil {
+		return err
+	}
+	if l == nil {
+		c.complete = false
+		return nil
+	}
+	defer c.spool.remove(l.name)
+	if l.rows == 0 && row.Messages > 0 {
+		warn("Dovecot listed %d messages but fetched none (the folder vanished); skipped this run", row.Messages)
+		return nil
+	}
+	q, err := c.join(m, row, g, fresh, l)
+	if err != nil {
+		var reused *uidReused
+		if errors.As(err, &reused) {
+			c.alarm(index.AlarmUIDReused, map[string]any{"mailbox": m.login, "folder": row.Name, "fguid": row.GUID,
+				"uid": reused.uid, "indexed_guid": reused.indexed, "listed_guid": reused.listed},
+				func(a index.Alarm) bool { return strings.Contains(string(a.Detail), `"fguid":"`+row.GUID+`"`) })
+			warn("UID %d holds message %s, the index has %s for it; the folder is skipped until an administrator looks at it", reused.uid, reused.listed, reused.indexed)
+			return nil
+		}
+		return err
+	}
+	defer c.spool.remove(q.name)
+	if err := c.emitAll(pre); err != nil {
+		return err
+	}
+	if err := q.emitEvents(c); err != nil {
+		return err
+	}
+	dirty := q.dirty
+	if q.queued > 0 {
+		left, err := c.stage(ctx, m, row, q)
+		if err != nil {
+			return err
+		}
+		dirty = dirty || left
+	}
+	if dirty {
+		c.complete = false
+	}
+	return c.addState(index.FolderState{FGUID: g, UIDNext: row.UIDNext, Messages: uint32(row.Messages),
+		HighestModseq: row.HighestModseq, ListedAt: c.env.now().Unix(), Dirty: dirty, Seen: q.seen})
+}
+
+func (c *copier) emitAll(lines []manifest.Line) error {
+	for _, l := range lines {
+		if err := c.emit(l); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// listed is a folder's fetch, spooled to a file.
+type listed struct {
+	name, path string
+	rows       int
+}
+
+// fetch lists every message of the folder into a spool file (5.1 step 6):
+// in strictly ascending UID, each GUID without "/" or a control character
+// (dovecot.Fetch refuses the rest) and valid UTF-8 of at most 255 bytes.
+// Exit 75 with Error lines (messages vanished, lab Q9) is retried once
+// after 5 s. A listing that fails is nil with a warning: nothing of the
+// folder is recorded this run.
+func (c *copier) fetch(ctx context.Context, m *mbox, row dovecot.Folder, g index.GUID) (*listed, error) {
+	name := "fetch-" + g.String()
+	for try := 0; ; try++ {
+		l, err := c.fetchOnce(ctx, m, row, name)
+		if ctx.Err() != nil {
+			c.spool.remove(name)
+			return nil, ctx.Err()
+		}
+		if err == nil {
+			return l, nil
+		}
+		c.spool.remove(name)
+		var de *dovecot.Error
+		if try == 0 && errors.Is(err, dovecot.ErrFatal) && errors.As(err, &de) && len(dovecot.ErrorLines([]byte(de.Stderr))) > 0 {
+			delay := fetchRetryDelay
+			if h := c.env.hooks; h != nil {
+				delay = h.retryDelay
+			}
+			select {
+			case <-time.After(delay):
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		c.res.warn("mailbox %s, folder %q: its messages could not be listed (%v); nothing of it was recorded this run", m.login, row.Name, err)
+		return nil, nil
+	}
+}
+
+func (c *copier) fetchOnce(ctx context.Context, m *mbox, row dovecot.Folder, name string) (*listed, error) {
+	path := c.spool.path(name)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	bw := bufio.NewWriterSize(f, 64<<10)
+	l := &listed{name: name, path: path}
+	err = c.env.Doveadm.Fetch(ctx, m.login, row.GUID, fetchFields, func(msg dovecot.Message) error {
+		if !utf8.ValidString(msg.GUID) || len(msg.GUID) > 255 {
+			return fmt.Errorf("the answer has message GUID %q", msg.GUID)
+		}
+		if msg.Size > 1<<32-1 {
+			return fmt.Errorf("message %s is %d bytes", msg.GUID, msg.Size)
+		}
+		l.rows++
+		_, err := fmt.Fprintf(bw, "%d\t%s\t%d\t%d\t%d\n", msg.UID, msg.GUID, flagBits(msg.Flags), msg.Size, msg.Received)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := bw.Flush(); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// rowReader reads a spool of listing rows.
+type rowReader struct {
+	f  *os.File
+	sc *bufio.Scanner
+}
+
+func openRows(path string) (*rowReader, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	return &rowReader{f: f, sc: sc}, nil
+}
+
+func (r *rowReader) close() { r.f.Close() }
+
+// next returns the next row of a fetch spool.
+func (r *rowReader) next() (index.Listed, bool, error) {
+	if !r.sc.Scan() {
+		return index.Listed{}, false, r.sc.Err()
+	}
+	p := strings.Split(r.sc.Text(), "\t")
+	if len(p) != 5 {
+		return index.Listed{}, false, fmt.Errorf("listing spool line %q", r.sc.Text())
+	}
+	uid, e1 := strconv.ParseUint(p[0], 10, 32)
+	fl, e2 := strconv.ParseUint(p[2], 10, 8)
+	size, e3 := strconv.ParseUint(p[3], 10, 32)
+	recv, e4 := strconv.ParseInt(p[4], 10, 64)
+	if err := errors.Join(e1, e2, e3, e4); err != nil {
+		return index.Listed{}, false, fmt.Errorf("listing spool line %q: %w", r.sc.Text(), err)
+	}
+	return index.Listed{UID: uint32(uid), GUID: p[1], Flags: uint8(fl), Size: uint32(size), Received: recv}, true, nil
+}
+
+// uidReused is one UID that holds another message than the index records
+// under the same UIDVALIDITY, which Dovecot never does.
+type uidReused struct {
+	uid             uint32
+	indexed, listed string
+}
+
+func (e *uidReused) Error() string { return fmt.Sprintf("uid %d reused", e.uid) }
+
+// queued is what the join of one folder produced: its events (in a spool
+// of manifest lines) and the messages to hash and stage (in a queue
+// spool), and whether anything was left for a later listing.
+type queued struct {
+	name, path     string // the queue
+	evName, evPath string // the events
+	fguid          string
+	queued         int
+	dirty          bool
+	// seen is the index's dirty sequence when the join read it: a dirty
+	// mark set after it (a confirmation during this folder's staging)
+	// survives the folder's listing state.
+	seen uint64
+}
+
+// The kinds of a queued message: a new instance, a live instance of a
+// content that is neither confirmed nor pending (repair, 5.1 step 6), or
+// an instance the index recorded gone with its mailbox or folder that is
+// listed again (revive: its add brings it back live).
+const (
+	queueNew    = 'N'
+	queueRepair = 'R'
+	queueRevive = 'V'
+)
+
+// join merge-joins the folder's listing with its live instances in the
+// index (5.1 step 6), in two passes inside one read transaction: the first
+// finds a UID that holds another message (uid-reused: nothing of the
+// folder is recorded), the second writes the events and the queue. A
+// fresh folder (new, or of a new UIDVALIDITY) has no instances to join:
+// everything listed is new.
+func (c *copier) join(m *mbox, row dovecot.Folder, g index.GUID, fresh bool, l *listed) (*queued, error) {
+	q := &queued{name: "queue-" + g.String(), evName: "events-" + g.String(), fguid: row.GUID}
+	q.path, q.evPath = c.spool.path(q.name), c.spool.path(q.evName)
+	qf, err := os.OpenFile(q.path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer qf.Close()
+	qw := bufio.NewWriterSize(qf, 64<<10)
+	ev, err := newEventSpool(q.evPath)
+	if err != nil {
+		return nil, err
+	}
+	defer ev.close()
+	enqueue := func(kind byte, uid uint32, guid string, flags uint8, size uint64, recv int64, sha string) error {
+		q.queued++
+		_, err := fmt.Fprintf(qw, "%c\t%d\t%s\t%d\t%d\t%d\t%s\n", kind, uid, guid, flags, size, recv, sha)
+		return err
+	}
+	err = c.view(func(r *index.ReadTx) error {
+		q.seen = r.DirtySeq()
+		if fresh {
+			rr, err := openRows(l.path)
+			if err != nil {
+				return err
+			}
+			defer rr.close()
+			for {
+				li, ok, err := rr.next()
+				if err != nil || !ok {
+					return err
+				}
+				if err := enqueue(queueNew, li.UID, li.GUID, li.Flags, uint64(li.Size), li.Received, "-"); err != nil {
+					return err
+				}
+			}
+		}
+		pass := func(fn func(l *index.Listed, in *index.Instance) error) error {
+			rr, err := openRows(l.path)
+			if err != nil {
+				return err
+			}
+			defer rr.close()
+			return r.JoinFolder(g, rr.next, fn)
+		}
+		if err := pass(func(l *index.Listed, in *index.Instance) error {
+			if l != nil && in != nil && l.GUID != in.GUID {
+				return &uidReused{uid: l.UID, indexed: in.GUID, listed: l.GUID}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		j, err := r.Journal()
+		if err != nil {
+			return err
+		}
+		inJournal := func(in *index.Instance) bool {
+			if j == nil || j.FGUID != g || j.UIDValidity != in.UIDValidity {
+				return false
+			}
+			for _, p := range j.Pairs {
+				if p.UID == in.UID && p.GUID == in.GUID {
+					return true
+				}
+			}
+			return false
+		}
+		resurrected := 0
+		err = pass(func(l *index.Listed, in *index.Instance) error {
+			switch {
+			case l != nil && in != nil:
+				if l.Flags != in.Flags {
+					if err := ev.write(&manifest.Flags{FGUID: row.GUID, UID: l.UID, Flags: index.FlagString(l.Flags)}); err != nil {
+						return err
+					}
+				}
+				ct, ok, err := r.ContentN(in.Content)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return fmt.Errorf("instance %s/%d names content %d, which the index lacks", g, in.UID, in.Content)
+				}
+				if ct.State != index.ContentConfirmed && ct.State != index.ContentPending {
+					return enqueue(queueRepair, in.UID, in.GUID, in.Flags, ct.Size, in.Received, ct.SHA.String())
+				}
+			case l != nil:
+				old, exists, err := r.Instance(g, l.UID)
+				if err != nil {
+					return err
+				}
+				if exists {
+					// The index recorded this UID gone. Dovecot never gives a
+					// UID to another message, so the same message under it,
+					// gone because one listing left out its mailbox or folder
+					// (or the message), is still there: its add brings it
+					// back. One gone by a removal of Relical's is not.
+					if old.GUID == l.GUID && (old.GoneWhy == index.GoneMailbox || old.GoneWhy == index.GoneFolder) {
+						ct, ok, err := r.ContentN(old.Content)
+						if err != nil {
+							return err
+						}
+						if ok {
+							return enqueue(queueRevive, l.UID, l.GUID, l.Flags, uint64(l.Size), l.Received, ct.SHA.String())
+						}
+					}
+					resurrected++
+					return nil
+				}
+				return enqueue(queueNew, l.UID, l.GUID, l.Flags, uint64(l.Size), l.Received, "-")
+			default:
+				if inJournal(in) {
+					// A removal is in flight for it: the removal's journal
+					// records it, and the folder is listed again next run.
+					q.dirty = true
+					return nil
+				}
+				return ev.write(&manifest.Gone{FGUID: row.GUID, UID: in.UID, Why: manifest.WhyMailbox})
+			}
+			return nil
+		})
+		if resurrected > 0 {
+			c.res.warn("mailbox %s, folder %q: %d listed messages have UIDs the index recorded as removed or as other messages; they are not recorded again", m.login, row.Name, resurrected)
+		}
+		return err
+	})
+	if err != nil {
+		c.spool.remove(q.name)
+		c.spool.remove(q.evName)
+		return nil, err
+	}
+	if err := qw.Flush(); err != nil {
+		return nil, err
+	}
+	return q, ev.flush()
+}
+
+// eventSpool keeps a folder's events in a file until the join has
+// finished, so that nothing of a folder that fails the join is written.
+type eventSpool struct {
+	f *os.File
+	w *bufio.Writer
+}
+
+func newEventSpool(path string) (*eventSpool, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return &eventSpool{f: f, w: bufio.NewWriterSize(f, 64<<10)}, nil
+}
+
+// write keeps one flags or gone line: "<t>\t<uid>\t<value>".
+func (s *eventSpool) write(l manifest.Line) error {
+	var err error
+	switch v := l.(type) {
+	case *manifest.Flags:
+		_, err = fmt.Fprintf(s.w, "f\t%d\t%s\n", v.UID, v.Flags)
+	case *manifest.Gone:
+		_, err = fmt.Fprintf(s.w, "g\t%d\t%s\n", v.UID, v.Why)
+	default:
+		err = fmt.Errorf("event spool: a %T line", l)
+	}
+	return err
+}
+
+func (s *eventSpool) flush() error { return s.w.Flush() }
+func (s *eventSpool) close()       { s.f.Close() }
+
+// emitEvents writes the folder's spooled events into the batch.
+func (q *queued) emitEvents(c *copier) error {
+	defer c.spool.remove(q.evName)
+	f, err := os.Open(q.evPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	fguid := q.fguid
+	for sc.Scan() {
+		p := strings.Split(sc.Text(), "\t")
+		if len(p) != 3 {
+			return fmt.Errorf("event spool line %q", sc.Text())
+		}
+		uid, err := strconv.ParseUint(p[1], 10, 32)
+		if err != nil {
+			return err
+		}
+		var l manifest.Line
+		switch p[0] {
+		case "f":
+			l = &manifest.Flags{FGUID: fguid, UID: uint32(uid), Flags: p[2]}
+		case "g":
+			l = &manifest.Gone{FGUID: fguid, UID: uint32(uid), Why: p[2]}
+		default:
+			return fmt.Errorf("event spool line %q", sc.Text())
+		}
+		if err := c.emit(l); err != nil {
+			return err
+		}
+	}
+	return sc.Err()
+}
+
+// item is one queued message.
+type item struct {
+	kind  byte
+	uid   uint32
+	guid  string
+	flags uint8
+	size  uint64
+	recv  int64
+	sha   string // the content's SHA-256 for a repair
+}
+
+func parseItem(s string) (item, error) {
+	p := strings.Split(s, "\t")
+	if len(p) != 7 || len(p[0]) != 1 {
+		return item{}, fmt.Errorf("queue line %q", s)
+	}
+	uid, e1 := strconv.ParseUint(p[1], 10, 32)
+	fl, e2 := strconv.ParseUint(p[3], 10, 8)
+	size, e3 := strconv.ParseUint(p[4], 10, 64)
+	recv, e4 := strconv.ParseInt(p[5], 10, 64)
+	if err := errors.Join(e1, e2, e3, e4); err != nil {
+		return item{}, fmt.Errorf("queue line %q: %w", s, err)
+	}
+	return item{kind: p[0][0], uid: uint32(uid), guid: p[2], flags: uint8(fl), size: size, recv: recv, sha: p[6]}, nil
+}
+
+// queuedGUIDs is the set of message GUIDs of a queue spool.
+func queuedGUIDs(path string) (map[string]bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	out := map[string]bool{}
+	for sc.Scan() {
+		it, err := parseItem(sc.Text())
+		if err != nil {
+			return nil, err
+		}
+		out[it.guid] = true
+	}
+	return out, sc.Err()
+}
+
+// stage finds, hashes and stages the folder's queued messages (5.1 step
+// 7), closing batches as they fill. It reports whether anything was left
+// out (the folder is then dirty, so the next run lists it again).
+func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queued) (bool, error) {
+	left := false
+	var behind int64
+	leave := func(it item) {
+		left = true
+		behind += int64(it.size)
+	}
+	defer func() { c.behind += behind }()
+	dir, err := c.env.Doveadm.MailboxPath(ctx, m.login, row.Name)
+	if ctx.Err() != nil {
+		return true, ctx.Err()
+	}
+	if err == nil && dir != m.maildir && !strings.HasPrefix(dir, m.maildir+"/") {
+		err = fmt.Errorf("its directory %s is not below the Maildir %s", dir, m.maildir)
+	}
+	if err != nil {
+		c.res.warn("mailbox %s, folder %q: %v; its new messages wait for the next run", m.login, row.Name, err)
+		return true, nil
+	}
+	want, err := queuedGUIDs(q.path)
+	if err != nil {
+		return true, err
+	}
+	fd, err := openFolderDir(m.maildir, dir)
+	if err != nil {
+		c.res.warn("mailbox %s, folder %q: %v; its new messages wait for the next run", m.login, row.Name, err)
+		return true, nil
+	}
+	ff, err := scanFolder(fd, want)
+	want = nil
+	unix.Close(fd)
+	if err != nil {
+		c.res.warn("mailbox %s, folder %q: %v; its new messages wait for the next run", m.login, row.Name, err)
+		return true, nil
+	}
+	defer ff.close()
+	qf, err := os.Open(q.path)
+	if err != nil {
+		return true, err
+	}
+	defer qf.Close()
+	sc := bufio.NewScanner(qf)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	changedCount := 0
+	var pending *item
+	for {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		full := false
+		err := c.view(func(r *index.ReadTx) error {
+			for {
+				var it item
+				if pending != nil {
+					it, pending = *pending, nil
+				} else {
+					if !sc.Scan() {
+						return sc.Err()
+					}
+					var err error
+					if it, err = parseItem(sc.Text()); err != nil {
+						return err
+					}
+				}
+				if m.failed != nil || c.stopped != "" {
+					leave(it)
+					continue
+				}
+				if c.pastDeadline() {
+					c.timeUp = true
+					c.setStopped("the time limit of the run was reached")
+					leave(it)
+					continue
+				}
+				if c.runBytes >= uint64(c.env.Archive.RunBudgetBytes) {
+					c.setStopped("the run's budget of new bytes was spent")
+					leave(it)
+					continue
+				}
+				if c.batchFull() {
+					pending, full = &it, true
+					return nil
+				}
+				ok, err := c.stageOne(r, m, row, ff, it)
+				var ch *errChanged
+				switch {
+				case errors.As(err, &ch):
+					changedCount++
+					left = true
+				case errors.Is(err, ErrCrossDevice):
+					m.failed = err
+					leave(it)
+				case errors.Is(err, ErrStageFull):
+					c.setStopped("the mail file system has no room for the archive stage")
+					c.res.warn("%v; the rest waits for the next run", err)
+					leave(it)
+				case err != nil:
+					return err
+				case !ok:
+					left = true
+				}
+			}
+		})
+		if err != nil {
+			return true, err
+		}
+		if !full {
+			break
+		}
+		if err := c.closeBatch(ctx); err != nil {
+			return true, err
+		}
+	}
+	if changedCount > 0 {
+		c.res.warn("mailbox %s, folder %q: %d messages changed during the run; they are archived by the next run", m.login, row.Name, changedCount)
+	}
+	return left, nil
+}
+
+// stageOne hashes one queued message and records it in the open batch:
+// its content (linked into the stage) when the archive does not hold it
+// confirmed or pending, and its instance. It reports false when the
+// message was left out.
+func (c *copier) stageOne(r *index.ReadTx, m *mbox, row dovecot.Folder, ff *folderFiles, it item) (bool, error) {
+	h, err := openAndHash(ff, it.guid, it.size, c.buf, c.env.hooks)
+	if err != nil {
+		return false, err
+	}
+	defer unix.Close(h.fd)
+	if (it.kind == queueRepair || it.kind == queueRevive) && h.sha != it.sha {
+		return false, changed("message %s hashes to %s, its archived content is %s", it.guid, h.sha, it.sha)
+	}
+	add := &manifest.Add{FGUID: row.GUID, UID: it.uid, GUID: it.guid, SHA: h.sha, Size: it.size, Recv: it.recv, Flags: index.FlagString(it.flags)}
+	if it.kind != queueRepair {
+		if err := manifest.Validate(add); err != nil {
+			c.res.warn("mailbox %s, folder %q: message %s cannot be archived (%v)", m.login, row.Name, it.guid, err)
+			return false, nil
+		}
+	}
+	need := !c.batchHas(h.sha)
+	if need {
+		sha, _ := index.ParseSHA(h.sha)
+		ct, ok, err := r.Content(sha)
+		if err != nil {
+			return false, err
+		}
+		if ok && ct.Size != it.size {
+			return false, changed("message %s hashes to content %s of %d bytes, but is %d bytes", it.guid, h.sha, ct.Size, it.size)
+		}
+		need = !ok || (ct.State != index.ContentConfirmed && ct.State != index.ContentPending)
+	}
+	if need {
+		linked, err := c.st.link(h.fd, h.sha)
+		if err != nil {
+			return false, err
+		}
+		if !linked {
+			return false, fmt.Errorf("content %s is in the archive stage already, but no batch line names it", h.sha)
+		}
+		if err := c.emit(&manifest.Content{SHA: h.sha, Size: it.size}); err != nil {
+			return false, err
+		}
+		c.batch.contents++
+		c.batch.bytes += it.size
+		c.batch.shas[h.sha] = true
+		c.runBytes += it.size
+	}
+	if it.kind != queueRepair {
+		if err := c.emit(add); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (c *copier) batchHas(sha string) bool { return c.batch != nil && c.batch.shas[sha] }

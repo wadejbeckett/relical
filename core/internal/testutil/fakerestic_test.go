@@ -508,4 +508,10 @@ func TestResticFaults(t *testing.T) {
 	if restic.ExitCode(err) != 1 || !restic.IsConnectionFailure(err.Error()) {
 		t.Errorf("%v", err)
 	}
+	fr2 := newFakeRepo(t)
+	fr2.f.Fault(resticmodel.Fault{Command: "snapshots", Times: 1, Stdout: "[]\n"})
+	out, _, code := fr2.run(t, "snapshots", "--json")
+	if code != 0 || out != "[]\n" {
+		t.Errorf("a fault's stdout: %d %q", code, out)
+	}
 }
