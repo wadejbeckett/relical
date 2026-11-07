@@ -43,6 +43,14 @@ interface Repository
 
     public function addonProduct(int $addonProductId): ?AddonProductRow;
 
+    /**
+     * The ids of the addon definitions that use this provisioning module
+     * (tbladdons.module = 'relical'), lowest first.
+     *
+     * @return list<int>
+     */
+    public function relicalAddonProductIds(): array;
+
     public function service(int $serviceId): ?ServiceRow;
 
     /**

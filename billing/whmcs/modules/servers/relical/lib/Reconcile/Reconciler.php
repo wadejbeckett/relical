@@ -63,21 +63,26 @@ use WHMCS\Module\Server\Relical\Whmcs\ServerRow;
  *   matchUsage): renames and id changes are followed, moves and a GUID on
  *   another server listed.
  * - What it repairs is what D4 allows and nothing else: where Plesk's API
- *   flags do not match WHMCS's status and no intent is open, the intent
- *   that matches the status is recorded again, so the converger re-sends
- *   the flags (idempotent by state). The Plesk administrator's switch is
- *   never fought. The 13-month re-check of confirmed charges, the catch-up
- *   and the final charges are the daily catch-up's (Billing\CatchUp), which
- *   runs before this; what it raised today is listed here.
+ *   flags do not match WHMCS's status, no intent is open and the binding
+ *   is live, the intent that matches the status is recorded again, with
+ *   the reason (and overdue invoice) of the confirmed intent when it holds
+ *   that state, so the converger re-sends the flags (idempotent by state)
+ *   and a suspension the overdue fallback made is still lifted when its
+ *   invoice is paid. The Plesk administrator's switch is never fought.
+ *   The 13-month re-check of confirmed charges, the catch-up and the final
+ *   charges are the daily catch-up's (Billing\CatchUp), which runs before
+ *   this; what it raised today is listed here.
  * - The scope guard: only addons and invoices of the listed clients are
  *   compared; an archived domain without an addon is listed only when it
  *   belongs to a listed client (by its last binding, else by the hosting
  *   service of its subscription's name).
  *
  * Its own kinds (Difference::OWN_KINDS) are found afresh every day: a row
- * of those kinds not found again is resolved. The rows other parts of the
- * module recorded (readings, hook errors, re-bills, voids) are mailed once,
- * in the next daily mail after they were recorded; a row mailed on an
+ * of those kinds not found again is resolved, except a row of an event
+ * kind (Difference::EVENT_KINDS), which stays until it has been mailed
+ * once. The rows other parts of the module recorded (readings, hook
+ * errors, re-bills, voids) are mailed once, in the next daily mail after
+ * they were recorded; a row mailed on an
  * earlier day is resolved, since what is still wrong is recorded again.
  * The mail lists every unresolved row not yet mailed, in the order of D4,
  * the largest amount first within a group; at most one mail a day.
@@ -87,12 +92,21 @@ final class Reconciler
     /** An intent open longer than this is listed (group 10). */
     public const INTENT_MINUTES = 60;
 
+    /**
+     * The days group 5 counts against when WHMCS's Termination Days is not
+     * a number of days (termination off and its days never set).
+     */
+    public const DEFAULT_TERMINATION_DAYS = 90;
+
     /** Invoices dated within these days are read for discount lines (group 4). */
     public const DISCOUNT_DAYS = 31;
 
     /** Agency Discount's addon module and its setting listing the addons it discounts (plan D3.6). */
     public const AGENCY_MODULE = 'agencydiscount';
     public const AGENCY_ADDONS = 'addons';
+
+    /** The type of the lines Agency Discount adds (its InvoiceDiscounter::ITEM_TYPE). */
+    public const AGENCY_TYPE = 'AgencyDiscount';
 
     /** The addon statuses for which an archive is billed or about to be. */
     private const LIVE_STATUSES = ['Active', 'Suspended', 'Pending'];
@@ -120,6 +134,9 @@ final class Reconciler
 
     /** @var list<int>|null Agency Discount's addon list, read once a run */
     private ?array $agencyAddons = null;
+
+    /** Whether this run listed that Termination Days is not set. */
+    private bool $terminationDaysListed = false;
 
     /**
      * @param (\Closure(): \DateTimeImmutable)|null $clock Factory::now() when null
@@ -180,6 +197,7 @@ final class Reconciler
         $this->resolved = [];
         $this->found = [];
         $this->agencyAddons = null;
+        $this->terminationDaysListed = false;
 
         // A settings change not yet frozen takes effect before anything is
         // priced or compared (W4).
@@ -249,6 +267,7 @@ final class Reconciler
         foreach ($addons as $addon) {
             $this->step('add-on ' . $addon->id, fn () => $this->addon($addon, $settings, $terms, $now, $today));
         }
+        $this->step('the discount lines', fn () => $this->discounts($addons, $today));
         $this->step('the storage rows still being added', fn () => $this->stillAdding($settings, $now));
         $this->step('the intents', fn () => $this->intents($settings, $now));
     }
@@ -312,7 +331,7 @@ final class Reconciler
                 }
                 $currency = ($clientId === null ? null : $this->whmcs->clientCurrency($clientId)) ?? $default;
 
-                $productId = $settings->archiveAddonId() ?? $lastAddon?->addonProductId;
+                $productId = $settings->archiveAddonId() ?? $lastAddon->addonProductId ?? $this->soleArchivingProduct();
                 $base = $currency === null || $productId === null ? null : $this->whmcs->addonPriceCents($productId, $currency->id, 'Monthly');
                 $onProvider = $entry->destinationOwner === Blocks::OWNER_PROVIDER;
                 $bytes = $this->billedBytes($entry, $settings);
@@ -331,12 +350,20 @@ final class Reconciler
                 if ($overridden) {
                     $why[] = AdminText::overriddenAfterEnd($last->addonId, $lastAddon === null ? 'deleted' : $lastAddon->status);
                 }
-                if ($currency !== null && $base === null) {
+                if ($currency !== null && $productId === null) {
+                    $why[] = AdminText::noArchiveAddon();
+                } elseif ($currency !== null && $base === null) {
                     $why[] = AdminText::noBasePrice($currency->code);
                 }
-                $amount = $currency === null || ($base === null && $storage === null)
-                    ? null
-                    : Money::sum([$base ?? 0, $storage ?? 0]);
+                // Without the add-on's price only storage is counted, and
+                // only when there is storage: an unbilled archive is never
+                // shown as costing nothing.
+                $amount = null;
+                if ($currency !== null && $base !== null) {
+                    $amount = Money::sum([$base, $storage ?? 0]);
+                } elseif ($currency !== null && $productId !== null && $storage !== null && $storage > 0) {
+                    $amount = $storage;
+                }
 
                 $this->add(new Difference(
                     Difference::GROUP_UNBILLED,
@@ -373,7 +400,6 @@ final class Reconciler
         }
         if ($addon->status === 'Active' || $addon->status === 'Suspended') {
             $this->recurring($addon, $domain, $currency);
-            $this->discounts($addon, $domain, $currency, $today);
         }
         if ($addon->status === 'Suspended') {
             $this->overdue($addon, $domain, $currency, $terms, $today);
@@ -496,55 +522,104 @@ final class Reconciler
     }
 
     /**
-     * Group 4 (D3.6): a negative line on a recent invoice beside the
-     * addon's own line, when Agency Discount's settings list the archiving
-     * addon (its discount then covers the line), or a promotion line of the
-     * addon itself.
+     * Group 4 (D3.6): the negative lines on a recent invoice that lower the
+     * line of an Active or Suspended archiving addon, once per invoice:
+     *
+     * - a promotion line of the addon itself (type Promo..., relid the
+     *   addon; not PromoHosting or PromoDomain): the whole line;
+     * - Agency Discount's lines (type AgencyDiscount), when its settings
+     *   list the archiving addon: its discount is a percentage of the
+     *   hosting and addon lines it counts, so what it takes off the
+     *   archiving lines is their share of the invoice's positive Hosting
+     *   and Addon lines, rounded to the nearest cent. The mail gives the
+     *   whole discount beside it.
+     *
+     * @param array<int, AddonRow> $addons the addons in scope, by id
      */
-    private function discounts(AddonRow $addon, string $domain, ?CurrencyRow $currency, string $today): void
+    private function discounts(array $addons, string $today): void
     {
-        $agency = in_array($addon->addonProductId, $this->agencyAddons(), true);
+        $agency = $this->agencyAddons();
         $since = Day::addDays($today, -self::DISCOUNT_DAYS);
+        $live = [];
         $invoiceIds = [];
-        foreach ($this->whmcs->addonInvoiceItems($addon->id) as $line) {
-            if (!$line->cancelled) {
-                $invoiceIds[$line->invoiceId] = true;
-            }
-        }
-        foreach ($this->whmcs->invoices(array_keys($invoiceIds)) as $invoice) {
-            if ($invoice->status === 'Cancelled' || $invoice->clientId !== $addon->clientId || $invoice->date === null
-                || strcmp(substr($invoice->date, 0, 10), $since) < 0) {
+        foreach ($addons as $addon) {
+            if ($addon->status !== 'Active' && $addon->status !== 'Suspended') {
                 continue;
             }
-            foreach ($this->whmcs->invoiceItems($invoice->id) as $item) {
-                if ($item->amountCents >= 0 || $item->cancelled) {
-                    continue;
+            $live[$addon->id] = $addon;
+            foreach ($this->whmcs->addonInvoiceItems($addon->id) as $line) {
+                if (!$line->cancelled) {
+                    $invoiceIds[$line->invoiceId] = true;
                 }
-                $promotion = str_starts_with($item->type, 'Promo') && $item->relId === $addon->id;
-                if (!$agency && !$promotion) {
-                    continue;
-                }
-                $code = $currency?->code;
-                $off = -$item->amountCents;
-                $this->add(new Difference(
-                    Difference::GROUP_BELOW_PRICE,
-                    Difference::KIND_DISCOUNTED,
-                    AdminText::discounted(
-                        $invoice->id,
-                        $addon->id,
-                        $domain,
-                        $item->type,
-                        $code === null ? Money::format($off) : AdminText::money($off, $code, $currency),
-                        $promotion
-                            ? 'a promotion applies to the archiving add-on'
-                            : 'Agency Discount\'s settings list the archiving add-on, so its discount covers that line'
-                    ),
-                    $addon->id,
-                    null,
-                    $code === null ? null : $off,
-                    $code,
-                ));
             }
+        }
+        ksort($invoiceIds);
+        foreach ($this->whmcs->invoices(array_keys($invoiceIds)) as $invoice) {
+            if ($invoice->status === 'Cancelled' || $invoice->date === null || strcmp(substr($invoice->date, 0, 10), $since) < 0) {
+                continue;
+            }
+            $items = array_values(array_filter($this->whmcs->invoiceItems($invoice->id), static fn ($item): bool => !$item->cancelled));
+            $archiving = [];
+            $counted = 0;
+            foreach ($items as $item) {
+                if ($item->amountCents <= 0 || ($item->type !== 'Hosting' && $item->type !== 'Addon')) {
+                    continue;
+                }
+                $counted += $item->amountCents;
+                $addon = $item->type === 'Addon' ? ($live[$item->relId] ?? null) : null;
+                if ($addon !== null && $addon->clientId === $invoice->clientId) {
+                    $archiving[$addon->id] = ($archiving[$addon->id] ?? 0) + $item->amountCents;
+                }
+            }
+            if ($archiving === []) {
+                continue;
+            }
+            $currency = $this->whmcs->clientCurrency($invoice->clientId);
+            $code = $currency?->code;
+
+            $agencyOff = 0;
+            foreach ($items as $item) {
+                if ($item->amountCents >= 0) {
+                    continue;
+                }
+                if (self::isAddonPromotion($item->type) && isset($archiving[$item->relId])) {
+                    $off = -$item->amountCents;
+                    $this->add(new Difference(
+                        Difference::GROUP_BELOW_PRICE,
+                        Difference::KIND_DISCOUNTED,
+                        AdminText::promotionLine($invoice->id, $item->relId, $this->domainOf($live[$item->relId]), $item->type, $this->money($off, $currency)),
+                        $item->relId,
+                        null,
+                        $code === null ? null : $off,
+                        $code,
+                    ));
+                } elseif ($item->type === self::AGENCY_TYPE) {
+                    $agencyOff += -$item->amountCents;
+                }
+            }
+
+            $covered = array_filter(
+                $archiving,
+                static fn (int $addonId): bool => in_array($live[$addonId]->addonProductId, $agency, true),
+                ARRAY_FILTER_USE_KEY
+            );
+            if ($agencyOff === 0 || $covered === []) {
+                continue;
+            }
+            $share = intdiv(2 * $agencyOff * array_sum($covered) + $counted, 2 * $counted);
+            $named = [];
+            foreach (array_keys($covered) as $addonId) {
+                $named[$addonId] = $this->domainOf($live[$addonId]);
+            }
+            $this->add(new Difference(
+                Difference::GROUP_BELOW_PRICE,
+                Difference::KIND_DISCOUNTED,
+                AdminText::agencyLine($invoice->id, $this->money($agencyOff, $currency), $this->money($share, $currency), $named),
+                count($covered) === 1 ? array_key_first($covered) : null,
+                null,
+                $code === null ? null : $share,
+                $code,
+            ));
         }
     }
 
@@ -578,11 +653,7 @@ final class Reconciler
      */
     private function overdue(AddonRow $addon, string $domain, ?CurrencyRow $currency, TermsRow $terms, string $today): void
     {
-        $setting = trim((string) $this->whmcs->configuration(OverdueFallback::TERMINATE_DAYS));
-        if (preg_match('/^[0-9]{1,4}$/D', $setting) !== 1) {
-            return;
-        }
-        $terminationDays = (int) $setting;
+        [$terminationDays, $set] = $this->terminationDays();
         $since = null;
         $lines = array_values(array_filter($this->whmcs->addonInvoiceItems($addon->id), static fn ($line): bool => !$line->cancelled));
         foreach ($this->whmcs->invoices(array_map(static fn ($line): int => $line->invoiceId, $lines)) as $invoice) {
@@ -619,13 +690,40 @@ final class Reconciler
                 $domain,
                 $days,
                 $terminationDays,
-                $amount === null || $currency === null ? null : AdminText::money($amount, $currency->code, $currency)
+                $amount === null || $currency === null ? null : AdminText::money($amount, $currency->code, $currency),
+                $set
             ),
             $addon->id,
             null,
             $amount,
             $amount === null ? null : $currency?->code,
         ));
+    }
+
+    /**
+     * WHMCS's Termination Days, and whether it is set; when it is not a
+     * number of days, DEFAULT_TERMINATION_DAYS, and the settings line of
+     * group 11 says so (once a run), so a freeze that never becomes an end
+     * is still listed.
+     *
+     * @return array{int, bool}
+     */
+    private function terminationDays(): array
+    {
+        $setting = trim((string) $this->whmcs->configuration(OverdueFallback::TERMINATE_DAYS));
+        if (preg_match('/^[0-9]{1,4}$/D', $setting) === 1) {
+            return [(int) $setting, true];
+        }
+        if (!$this->terminationDaysListed) {
+            $this->terminationDaysListed = true;
+            $this->add(new Difference(
+                Difference::GROUP_SETTINGS,
+                Difference::KIND_SETTING,
+                AdminText::terminationDaysUnset(OverdueFallback::TERMINATE_DAYS, $setting, self::DEFAULT_TERMINATION_DAYS)
+            ));
+        }
+
+        return [self::DEFAULT_TERMINATION_DAYS, false];
     }
 
     /**
@@ -704,7 +802,9 @@ final class Reconciler
 
                 return;
             }
-            $resent = in_array('api', $entry->enabledBy, true) && $this->resend($addon->id, IntentStore::ENDED);
+            // Only a live binding's archive is the addon's to end: once the
+            // binding has ended, the converger has nothing to send for it.
+            $resent = $binding->live() && in_array('api', $entry->enabledBy, true) && $this->resend($addon->id, IntentStore::ENDED);
             $this->add(new Difference(
                 Difference::GROUP_STATE,
                 Difference::KIND_ENDED_STILL_ON,
@@ -750,12 +850,25 @@ final class Reconciler
     /**
      * Records again the intent WHMCS's status asks for, unless one is open
      * (the converger is already sending it). Whether it was recorded.
+     *
+     * When the confirmed intent already holds that state, it is recorded
+     * again with its own reason and overdue invoice: the repair re-sends the
+     * flags and nothing else, so a suspension the overdue fallback made
+     * stays the fallback's and is lifted when its invoice is paid.
      */
     private function resend(int $addonId, string $desired): bool
     {
         $intent = $this->intents->get($addonId);
         if ($intent !== null && $intent->isOpen()) {
             return false;
+        }
+        if ($intent !== null && $intent->desired === $desired) {
+            $overdue = $desired === IntentStore::FROZEN && $intent->reason === IntentStore::REASON_OVERDUE
+                ? $intent->overdueInvoiceId
+                : null;
+            $this->intents->record($addonId, $desired, $intent->reason, $overdue);
+
+            return true;
         }
         $this->intents->record($addonId, $desired, IntentStore::REASON_STATUS);
 
@@ -875,32 +988,51 @@ final class Reconciler
     /**
      * Keeps today's list: a row found again today is kept once; the
      * reconciliation's own rows not found again, and every row mailed on
-     * an earlier day, are resolved.
+     * an earlier day, are resolved. A row of an event kind
+     * (Difference::EVENT_KINDS) is never resolved before it was mailed: a
+     * day whose mail WHMCS refused is mailed the next day.
      *
      * @param list<Difference> $found
      */
     private function store(array $found, \DateTimeImmutable $now, string $today): void
     {
         $at = $now->setTimezone($this->zone)->format(self::TIME);
-        $this->db->transaction(function () use ($found, $at, $today): void {
+        $recomputed = array_values(array_diff(Difference::OWN_KINDS, Difference::EVENT_KINDS));
+        $this->db->transaction(function () use ($found, $at, $today, $recomputed): void {
             $this->db->table(self::TABLE)
                 ->whereNull('resolved_at')
                 ->where('day', '<', $today)
-                ->where(static function ($q): void {
-                    $q->whereNotNull('mailed_at')->orWhereIn('kind', Difference::OWN_KINDS);
+                ->where(static function ($q) use ($recomputed): void {
+                    $q->whereNotNull('mailed_at')->orWhereIn('kind', $recomputed);
                 })
                 ->update(['resolved_at' => $at]);
 
+            // The open own rows a row found today may repeat: today's, and
+            // the events of earlier days not yet mailed.
             $existing = [];
+            $kept = [];
             $rows = $this->db->table(self::TABLE)
                 ->whereNull('resolved_at')
-                ->where('day', $today)
                 ->whereIn('kind', Difference::OWN_KINDS)
+                ->where(static function ($q) use ($today): void {
+                    $q->where('day', $today)->orWhere(static function ($q): void {
+                        $q->whereIn('kind', Difference::EVENT_KINDS)->whereNull('mailed_at');
+                    });
+                })
+                ->orderBy('id')
                 ->get();
+            $unmailedEvents = [];
             foreach ($rows as $row) {
-                $existing[self::rowDifference((array) $row)->key()] = (int) ((array) $row)['id'];
+                $r = (array) $row;
+                $key = self::rowDifference($r)->key();
+                if (isset($existing[$key])) {
+                    continue;
+                }
+                $existing[$key] = (int) $r['id'];
+                if (in_array($r['kind'], Difference::EVENT_KINDS, true) && $r['mailed_at'] === null) {
+                    $unmailedEvents[$key] = true;
+                }
             }
-            $kept = [];
             foreach ($found as $difference) {
                 $key = $difference->key();
                 if (isset($kept[$key])) {
@@ -922,8 +1054,9 @@ final class Reconciler
                     'currency_code' => $difference->currencyCode,
                 ]);
             }
-            if ($existing !== []) {
-                $this->db->table(self::TABLE)->whereIn('id', array_values($existing))->update(['resolved_at' => $at]);
+            $gone = array_values(array_diff_key($existing, $unmailedEvents));
+            if ($gone !== []) {
+                $this->db->table(self::TABLE)->whereIn('id', $gone)->update(['resolved_at' => $at]);
             }
         });
     }
@@ -1023,6 +1156,18 @@ final class Reconciler
         return max($entry->bytesAtProvider, $entry->storedBytes);
     }
 
+    /**
+     * The archiving addon's definition when archive_addon_id is not set:
+     * the one tbladdons row of this module, or null when there is none or
+     * more than one (its price is then not guessed).
+     */
+    private function soleArchivingProduct(): ?int
+    {
+        $ids = $this->whmcs->relicalAddonProductIds();
+
+        return count($ids) === 1 ? $ids[0] : null;
+    }
+
     /** The client of the hosting service named as the subscription, an Active one first. */
     private function clientOfSubscription(string $name): ?int
     {
@@ -1036,6 +1181,14 @@ final class Reconciler
         return $services === [] ? null : $services[0]->clientId;
     }
 
+    /** The domain an addon archives: its binding's, else its hosting service's. */
+    private function domainOf(AddonRow $addon): string
+    {
+        $binding = $this->whmcs->binding($addon->id);
+
+        return $binding !== null ? $binding->domainName : $this->serviceDomain($addon);
+    }
+
     private function serviceDomain(AddonRow $addon): string
     {
         $service = $this->whmcs->service($addon->serviceId);
@@ -1046,6 +1199,16 @@ final class Reconciler
     private function money(int $cents, ?CurrencyRow $currency): string
     {
         return $currency === null ? Money::format($cents) : AdminText::money($cents, $currency->code, $currency);
+    }
+
+    /**
+     * A promotion line whose relid can be an addon: type Promo..., except
+     * the promotions of a hosting service and of a domain, whose relid is
+     * the service's or the domain's id.
+     */
+    private static function isAddonPromotion(string $type): bool
+    {
+        return str_starts_with($type, 'Promo') && !in_array($type, ['PromoHosting', 'PromoDomain'], true);
     }
 
     private static function hostOf(ServerRow $server): string

@@ -10,8 +10,14 @@ use Relical\Whmcs\Tests\Support\FakeRelicalPlesk;
 use Relical\Whmcs\Tests\Support\WhmcsTables;
 use WHMCS\Module\Server\Relical\Api\ControlClient;
 use WHMCS\Module\Server\Relical\Api\Credentials;
+use WHMCS\Module\Server\Relical\Api\Exception\TransportException;
 use WHMCS\Module\Server\Relical\Api\HttpTransportInterface;
 use WHMCS\Module\Server\Relical\Api\Target;
+use WHMCS\Module\Server\Relical\Billing\Blocks;
+use WHMCS\Module\Server\Relical\Billing\CatchUp;
+use WHMCS\Module\Server\Relical\Billing\Day;
+use WHMCS\Module\Server\Relical\Billing\Reading;
+use WHMCS\Module\Server\Relical\Billing\ReadingStore;
 use WHMCS\Module\Server\Relical\Billing\TermsStore;
 use WHMCS\Module\Server\Relical\Lifecycle\IntentStore;
 use WHMCS\Module\Server\Relical\Reconcile\Difference;
@@ -99,6 +105,67 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         self::assertFalse($this->intent(201)?->isOpen());
     }
 
+    /** Group 1 prices the bytes the usage reader bills: the larger of bytes_at_provider and stored_bytes. */
+    public function testAnUnbilledArchiveIsPricedAtTheBytesOnOurStorageWhenTheyExceedItsStoredSize(): void
+    {
+        $this->exampleNine();
+        $this->fake->setBytesAtProvider(self::SHOP, 150_000_000_000);
+
+        $this->dailyCron();
+
+        self::assertContains([1, Difference::KIND_UNBILLED, null, self::SHOP, 10500, 'ZAR'], $this->open(1));
+        self::assertSame('Archived with no WHMCS add-on: shop.example.test (150 GB on our storage) - R105 a month not billed', $this->lastMail()[0]);
+    }
+
+    /** archive_addon_id ships empty: the one archiving add-on WHMCS has prices example 9. */
+    public function testWithoutTheAddonIdTheOneArchivingAddonPricesTheUnbilledArchives(): void
+    {
+        $this->db->table('tbladdonmodules')->where('module', 'relicalbilling')->where('setting', 'archive_addon_id')->delete();
+        $this->exampleNine();
+
+        $this->dailyCron();
+
+        self::assertSame(
+            [[1, Difference::KIND_UNBILLED, null, self::SHOP, 9500, 'ZAR'], [1, Difference::KIND_UNBILLED, null, self::BLOG, 8500, 'ZAR']],
+            $this->open(1)
+        );
+    }
+
+    public function testWithoutTheAddonIdAndTwoArchivingAddonsNoAmountIsGuessed(): void
+    {
+        $this->db->table('tbladdonmodules')->where('module', 'relicalbilling')->where('setting', 'archive_addon_id')->delete();
+        WhmcsTables::insert($this->db, 'tbladdons', ['name' => 'Email archiving (old)', 'billingcycle' => 'recurring', 'type' => 'other', 'module' => 'relical']);
+        $this->exampleNine();
+
+        $this->dailyCron();
+
+        self::assertSame(
+            [[1, Difference::KIND_UNBILLED, null, self::SHOP, null, null], [1, Difference::KIND_UNBILLED, null, self::BLOG, null, null]],
+            $this->open(1)
+        );
+        $why = '; ' . AdminText::noArchiveAddon();
+        self::assertSame('Archived with no WHMCS add-on: shop.example.test (40 GB on our storage) - not billed' . $why, $this->lastMail()[0]);
+        self::assertSame('blog.example.test (client\'s own storage) - not billed' . $why, $this->lastMail()[1]);
+    }
+
+    /** An add-on with no price in the client's currency: its storage is counted, and an archive with none is never shown as R0. */
+    public function testWithoutAMonthlyPriceOnlyStorageIsCountedAndNeverNothing(): void
+    {
+        $this->db->table('tblpricing')->where('type', 'addon')->delete();
+        $this->exampleNine();
+
+        $this->dailyCron();
+
+        self::assertSame(
+            [[1, Difference::KIND_UNBILLED, null, self::SHOP, 1000, 'ZAR'], [1, Difference::KIND_UNBILLED, null, self::BLOG, null, null]],
+            $this->open(1)
+        );
+        self::assertSame(
+            'blog.example.test (client\'s own storage) - not billed; ' . AdminText::noBasePrice('ZAR'),
+            $this->lastMail()[1]
+        );
+    }
+
     // ---- group 2 -----------------------------------------------------
 
     public function testAPaidAddonPendingFor25HoursIsListedWithItsMonthlyAmount(): void
@@ -152,6 +219,25 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         );
     }
 
+    /** What the catch-up of the same DailyCronJob raised is listed that run (D4 group 3). */
+    public function testACatchUpRaisedByTheSameDailyRunIsListedWithItsAmount(): void
+    {
+        $this->fortyDaysShort();
+
+        $this->dailyOn('2026-12-17');
+
+        self::assertCount(1, LocalApi::callsOf('AddBillableItem'));
+        self::assertSame([[3, Difference::KIND_CAUGHT_UP, 201, null, 3000, 'ZAR']], $this->open(3));
+        self::assertContains(
+            'Storage not yet collected: example.test of add-on 201: R30 of storage no invoice picked up was raised as a billable item today',
+            $this->lastMail()
+        );
+
+        // The next day lists it no more: it was raised on another day.
+        $this->dailyOn('2026-12-18');
+        self::assertSame([], $this->open(3));
+    }
+
     // ---- group 4 -----------------------------------------------------
 
     public function testARecurringAmountBelowThePriceIsListedWithTheGap(): void
@@ -169,16 +255,37 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         );
     }
 
-    public function testADiscountLineBesideTheArchivingLineIsListedWhenAgencyDiscountListsTheAddon(): void
+    public function testARecurringAmountAboveThePriceIsListedWithTheGap(): void
     {
         $this->created(201);
         $this->core('2026-11-06T12:30:00Z');
+        $this->db->table('tblhostingaddons')->where('id', 201)->update(['recurring' => '90.00']);
+
+        $this->dailyCron();
+
+        self::assertSame([[4, Difference::KIND_RECURRING_DIFFERS, 201, null, 500, 'ZAR']], $this->open(4));
+        self::assertContains(
+            'Billed below the price: Add-on 201 (example.test) recurs at R90, its price is R85 - R5 a month above the price',
+            $this->lastMail()
+        );
+    }
+
+    /**
+     * Agency Discount puts one line over every line it counts: hosting R500
+     * and two archiving lines of R85 at 10 % give -R67, of which R17 falls
+     * on the archiving lines. It is listed once for the invoice; a negative
+     * line of another type is not Agency Discount's.
+     */
+    public function testAnAgencyDiscountLineIsListedOncePerInvoiceWithTheShareOfTheArchivingLines(): void
+    {
+        $this->created(201);
+        $this->addon(202, ['status' => 'Active']);
+        $this->core('2026-11-06T12:30:00Z');
         $invoice = $this->invoice(201, 'Unpaid', '2026-11-01');
-        WhmcsTables::insert($this->db, 'tblinvoiceitems', [
-            'invoiceid' => $invoice, 'userid' => self::CLIENT, 'type' => 'AgencyDiscount', 'relid' => 0,
-            'description' => 'Agency discount 10%', 'amount' => '-8.50', 'taxed' => 0, 'duedate' => '2026-11-01',
-            'paymentmethod' => 'banktransfer',
-        ]);
+        $this->line($invoice, 'Hosting', self::SERVICE, '500.00');
+        $this->line($invoice, 'Addon', 202, '85.00');
+        $this->line($invoice, 'AgencyDiscount', 0, '-67.00');
+        $this->line($invoice, 'XmrDirectDiscount', 0, '-5.00');
 
         // Agency Discount ships with no addon listed: nothing is lowered.
         $this->dailyCron();
@@ -188,11 +295,47 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         $this->later('+1 day');
         $this->dailyCron();
 
+        self::assertSame([[4, Difference::KIND_DISCOUNTED, null, null, 1700, 'ZAR']], $this->open(4));
+        self::assertContains(
+            'Billed below the price: Invoice ' . $invoice . ': Agency Discount takes off R67 on the invoice, R17 of it from the archiving lines of '
+            . 'add-ons 201 (example.test) and 202 (example.test); Agency Discount\'s settings list the archiving add-on, so its discount covers those lines',
+            $this->lastMail()
+        );
+    }
+
+    public function testAnAgencyDiscountOverOneArchivingLineNamesItsAddon(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        $invoice = $this->invoice(201, 'Unpaid', '2026-11-01');
+        $this->line($invoice, 'Hosting', self::SERVICE, '500.00');
+        $this->line($invoice, 'AgencyDiscount', 0, '-58.50');
+        WhmcsTables::insert($this->db, 'tbladdonmodules', ['module' => 'agencydiscount', 'setting' => 'addons', 'value' => (string) $this->product]);
+
+        $this->dailyCron();
+
         self::assertSame([[4, Difference::KIND_DISCOUNTED, 201, null, 850, 'ZAR']], $this->open(4));
-        self::assertStringContainsString(
-            'Invoice ' . $invoice . ': a line of type AgencyDiscount takes off R8.50 beside the line of add-on 201 (example.test); '
-            . 'Agency Discount\'s settings list the archiving add-on, so its discount covers that line',
-            implode("\n", $this->lastMail())
+        self::assertStringContainsString('R8.50 of it from the archiving line of add-on 201 (example.test)', implode("\n", $this->lastMail()));
+    }
+
+    /** A promotion on the archiving add-on lowers its line by the whole promotion line (D3.6). */
+    public function testAPromotionLineOfTheArchivingAddonIsListedWithItsAmount(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        $invoice = $this->invoice(201, 'Unpaid', '2026-11-01');
+        $this->line($invoice, 'PromoAddon', 201, '-20.00');
+        // A hosting service's promotion is not the archiving line's, even
+        // when the service's id is the addon's.
+        $this->line($invoice, 'PromoHosting', 201, '-50.00');
+
+        $this->dailyCron();
+
+        self::assertSame([[4, Difference::KIND_DISCOUNTED, 201, null, 2000, 'ZAR']], $this->open(4));
+        self::assertContains(
+            'Billed below the price: Invoice ' . $invoice . ': a line of type PromoAddon takes off R20 from the line of add-on 201 (example.test); '
+            . 'a promotion applies to the archiving add-on',
+            $this->lastMail()
         );
     }
 
@@ -219,6 +362,26 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         $this->dailyCron();
 
         self::assertSame([], $this->open(5));
+    }
+
+    /** Termination Days never set: group 5 counts from the stated default, and group 11 says why. */
+    public function testWithoutTerminationDaysAnAddonSuspendedTooLongIsStillListed(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        $this->invoice(201, 'Unpaid', '2026-08-05');
+        self::assertSame('success', $this->call('SuspendAccount', 201));
+
+        $this->dailyCron();
+
+        self::assertSame([[5, Difference::KIND_OVERDUE_NOT_ENDED, 201, null, 1000, 'ZAR']], $this->open(5));
+        $mail = implode("\n", $this->lastMail());
+        self::assertStringContainsString(
+            'example.test of add-on 201 has been Suspended for 93 days, past 90 days (Termination Days is not set) + 2',
+            $mail
+        );
+        self::assertStringContainsString('WHMCS\'s automation setting AutoTerminationDays is "", not a number of days', $mail);
+        self::assertSame(1, substr_count($mail, 'AutoTerminationDays'));
     }
 
     // ---- group 6 -----------------------------------------------------
@@ -322,6 +485,48 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         self::assertSame([IntentStore::FROZEN, IntentStore::REASON_STATUS, true], $this->intentState(201));
     }
 
+    /**
+     * The repair keeps why the state was asked for: a suspension the
+     * overdue fallback made, whose API freeze was lost, is frozen again with
+     * reason "overdue", so paying the overdue invoice still makes the addon
+     * Active (D4: the repair re-sends the flags and nothing else).
+     */
+    public function testAFallbackSuspensionFrozenAgainByTheRepairIsUnsuspendedWhenPaid(): void
+    {
+        $this->configuration('AutoSuspension', 'on');
+        $this->configuration('AutoSuspensionDays', '20');
+        $this->configuration('AutoTermination', 'on');
+        $this->configuration('AutoTerminationDays', '84');
+        $this->configuration('AutoUnsuspend', 'on');
+        $this->created(201);
+        $this->invoice(201, 'Paid', '2026-10-06');
+        $overdue = $this->invoice(201, 'Unpaid', '2026-11-06');
+        $this->core('2026-11-06T12:30:00Z');
+        $this->dailyOn('2026-11-26');
+        $this->cron();
+        self::assertSame('Suspended', $this->addonStatus(201));
+        self::assertSame([IntentStore::FROZEN, IntentStore::REASON_OVERDUE, false], $this->intentState(201));
+        // Something outside WHMCS clears the API freeze; the core runs.
+        $this->otherClient()->archiveUnfreeze(Target::domain('17', 'example.test', '17', 'example.test'), 999);
+        $this->core('2026-11-26T12:00:00Z');
+
+        $this->dailyOn('2026-11-27');
+
+        self::assertSame([[7, Difference::KIND_SUSPENDED_NOT_FROZEN, 201, self::MAIN, null, null]], $this->open(7));
+        self::assertSame([IntentStore::FROZEN, IntentStore::REASON_OVERDUE, true], $this->intentState(201));
+        self::assertSame($overdue, $this->intent(201)?->overdueInvoiceId);
+        $this->cron();
+        self::assertTrue($this->record(self::MAIN)['api_frozen']);
+
+        $this->later('+3 hours');
+        $this->setInvoiceStatus($overdue, 'Paid');
+        self::assertSame([null], HookRegistry::fire('InvoicePaid', ['invoiceid' => $overdue]));
+
+        self::assertSame('Active', $this->addonStatus(201));
+        $this->cron();
+        self::assertFalse($this->record(self::MAIN)['api_frozen']);
+    }
+
     public function testACancelledAddonStillArchivedIsListedInGroupsOneAndSeven(): void
     {
         $this->created(201);
@@ -334,6 +539,52 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         // The sweep recorded the end before; the converger sends it.
         self::assertSame([[7, Difference::KIND_ENDED_STILL_ON, 201, self::MAIN, null, null]], $this->open(7));
         self::assertSame([IntentStore::ENDED, IntentStore::REASON_STATUS, true], $this->intentState(201));
+    }
+
+    /**
+     * An ended addon whose archive is on through the API: while its binding
+     * is still live (the ended mark on the binding was lost to another
+     * writer), the end is recorded again and the converger sends it; once
+     * the binding has ended, the archive is no longer the addon's to end,
+     * so it is listed and nothing is recorded.
+     */
+    public function testAnEndedAddonWhoseArchiveIsOnAgainThroughTheApiHasItsEndSentAgainWhileItsBindingIsLive(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        $this->setStatus(201, 'Cancelled');
+        $this->dailyCron();
+        $this->cron();
+        self::assertSame([IntentStore::ENDED, IntentStore::REASON_STATUS, false], $this->intentState(201));
+        $ended = $this->intent(201)?->endedAt;
+        // Another control client switches archiving on again.
+        $this->otherClient()->archiveEnable(Target::domain('17', 'example.test', '17', 'example.test'), 999);
+        $this->core('2026-11-06T14:00:00Z');
+
+        $this->later('+1 day');
+        $this->dailyCron();
+        self::assertSame([[7, Difference::KIND_ENDED_STILL_ON, 201, self::MAIN, null, null]], $this->open(7));
+        self::assertContains(
+            'State differences: example.test of add-on 201 is Cancelled in WHMCS but still archived in Plesk',
+            $this->lastMail()
+        );
+        self::assertSame([IntentStore::ENDED, IntentStore::REASON_STATUS, false], $this->intentState(201));
+
+        $this->db->table('mod_relical_bindings')->where('addon_id', 201)->update(['state' => 'bound']);
+        $this->later('+1 day');
+        $this->dailyCron();
+
+        self::assertSame([[7, Difference::KIND_ENDED_STILL_ON, 201, self::MAIN, null, null]], $this->open(7));
+        self::assertContains(
+            'State differences: example.test of add-on 201 is Cancelled in WHMCS but still archived in Plesk; the end is sent again',
+            $this->lastMail()
+        );
+        self::assertSame([IntentStore::ENDED, IntentStore::REASON_STATUS, true], $this->intentState(201));
+        self::assertEquals($ended, $this->intent(201)?->endedAt, 'the end keeps the moment it was first recorded');
+        $before = count($this->operations());
+        $this->cron();
+        self::assertSame(['archive-end'], $this->operationsSince($before));
+        self::assertSame('ended', $this->record(self::MAIN)['api']);
     }
 
     // ---- group 8 -----------------------------------------------------
@@ -388,6 +639,38 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         self::assertSame([4], array_values(array_unique(array_column($this->open(4), 0))));
         self::assertSame([], $this->open(7));
         $this->assertNoKeyLeaked();
+    }
+
+    /** A fault whose message carries the server key never puts it in a row or the mail. */
+    public function testAUsageFaultCarryingTheKeyIsListedMasked(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        $this->transportFailing(static fn (string $packet): bool => true);
+
+        $this->dailyCron();
+
+        self::assertCount(1, $this->open(9));
+        $this->assertNoKeyInRowsOrMail();
+        self::assertStringContainsString('KEY: ***', implode("\n", $this->lastMail()));
+    }
+
+    public function testAnArchiveGetFaultCarryingTheKeyIsListedMasked(): void
+    {
+        $this->created(201);
+        $this->addon(202);
+        $this->chosen(202, self::SHOP, 23, 'shop.example.test');
+        self::assertSame('success', $this->call('CreateAccount', 202));
+        $this->fake->setAdminSwitch(self::SHOP, 'off');
+        $this->core('2026-11-06T12:30:00Z');
+        $this->transportFailing(static fn (string $packet): bool => str_contains($packet, 'archive-get'));
+
+        $this->dailyCron();
+
+        self::assertSame([[6, Difference::KIND_ACTIVE_NOT_ARCHIVING, 202, self::SHOP, 8500, 'ZAR']], $this->open(6));
+        $this->assertNoKeyInRowsOrMail();
+        self::assertStringContainsString('its state could not be read (', implode("\n", $this->lastMail()));
+        self::assertStringContainsString('KEY: ***', implode("\n", $this->lastMail()));
     }
 
     // ---- group 10 ----------------------------------------------------
@@ -567,6 +850,52 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         self::assertSame(2, $this->db->table('mod_relical_differences')->whereNotNull('mailed_at')->whereNull('resolved_at')->count());
     }
 
+    /** A catch-up is listed only on the day it was raised: when that day's mail is refused, the next day's mail carries it. */
+    public function testACatchUpWhoseMailWhmcsRefusedIsMailedTheNextDay(): void
+    {
+        $this->fortyDaysShort();
+        LocalApi::reset();
+        LocalApi::answer('DecryptPassword', ['result' => 'success', 'password' => FakeRelicalPlesk::ADMIN_KEY]);
+        LocalApi::answer('SendAdminEmail', ['result' => 'error', 'message' => 'no administrator receives this type']);
+        LocalApi::answer('SendAdminEmail', ['result' => 'success']);
+        $this->billableItems();
+
+        $this->dailyOn('2026-12-17');
+        self::assertCount(1, LocalApi::callsOf('SendAdminEmail'));
+        self::assertSame(0, $this->db->table('mod_relical_differences')->whereNotNull('mailed_at')->count());
+
+        $this->dailyOn('2026-12-18');
+
+        self::assertCount(2, LocalApi::callsOf('SendAdminEmail'));
+        self::assertContains(
+            'Storage not yet collected: example.test of add-on 201: R30 of storage no invoice picked up was raised as a billable item today',
+            $this->lastMail()
+        );
+        // Mailed once, it is resolved the day after.
+        $this->dailyOn('2026-12-19');
+        self::assertSame([], $this->open(3));
+    }
+
+    public function testAServerThatCouldNotBeReadOnADayWhoseMailWasRefusedIsMailedTheNextDay(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        LocalApi::reset();
+        LocalApi::answer('DecryptPassword', ['result' => 'success', 'password' => FakeRelicalPlesk::ADMIN_KEY]);
+        LocalApi::answer('SendAdminEmail', ['result' => 'error', 'message' => 'no administrator receives this type']);
+        LocalApi::answer('SendAdminEmail', ['result' => 'success']);
+        $this->fake->failNext(FakeRelicalPlesk::FAULT_TIMEOUT);
+        $this->dailyCron();
+        self::assertSame(0, $this->db->table('mod_relical_differences')->whereNotNull('mailed_at')->count());
+
+        $this->later('+1 day');
+        $this->dailyCron();
+
+        self::assertCount(2, LocalApi::callsOf('SendAdminEmail'));
+        self::assertStringContainsString('Readings: ', implode("\n", $this->lastMail()));
+        self::assertSame([[9, Difference::KIND_USAGE_UNREAD, null, null, null, null]], $this->open(9));
+    }
+
     // ---- scope guard and terms ---------------------------------------
 
     public function testTheScopeGuardLimitsWhatIsCompared(): void
@@ -582,6 +911,36 @@ final class ReconcilerTest extends LifecycleSceneTestCase
 
         self::assertSame([], $this->open());
         self::assertSame([], $this->reconciliationMails());
+    }
+
+    /** Storage rows still being added and open intents of a client outside the scope are not listed. */
+    public function testTheScopeGuardLeavesOutAnotherClientsStorageRowsAndIntents(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        $this->db->table('mod_relical_charges')->insert([
+            'addon_id' => 201, 'slot_start' => '2026-11-06', 'delta_blocks' => 1, 'amount_cents' => 1000, 'kind' => 'topup',
+            'state' => 'adding', 'invoice_id' => 7001, 'line_group' => 'a201-0011223344556677', 'created_at' => '2026-11-06 11:00:00',
+            'line_description' => 'Email archiving storage for example.test: additional 100 GB used, 06/11/2026 - 05/12/2026',
+        ]);
+        $this->fake->failNext(FakeRelicalPlesk::FAULT_TIMEOUT);
+        self::assertSame('success', $this->call('SuspendAccount', 201));
+        $this->later('+2 hours');
+        $this->setting('scope_client_ids', '999');
+
+        $this->dailyCron();
+
+        $kinds = array_column($this->open(), 1);
+        self::assertNotContains(Difference::KIND_STILL_ADDING, $kinds);
+        self::assertNotContains(Difference::KIND_INTENT_OPEN, $kinds);
+
+        // The same rows are listed once the client is in scope.
+        $this->setting('scope_client_ids', (string) self::CLIENT);
+        $this->later('+1 day');
+        $this->dailyCron();
+        $kinds = array_column($this->open(), 1);
+        self::assertContains(Difference::KIND_STILL_ADDING, $kinds);
+        self::assertContains(Difference::KIND_INTENT_OPEN, $kinds);
     }
 
     public function testTheTermsAreSyncedBeforeAnythingIsPriced(): void
@@ -625,6 +984,97 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         $this->invoice(201, 'Unpaid', $due);
         $this->configuration('AutoTerminationDays', '84');
         self::assertSame('success', $this->call('SuspendAccount', 201));
+    }
+
+    /** WHMCS's daily automation at 00:10 on $day. */
+    private function dailyOn(string $day): void
+    {
+        $this->now = new \DateTimeImmutable($day . ' 00:10:00', new \DateTimeZone(self::ZONE));
+        $this->dailyCron();
+    }
+
+    /** A measured reading of $bytes on our storage for the addon at $local. */
+    private function measured(int $addonId, string $local, int $bytes): void
+    {
+        $zone = new \DateTimeZone(self::ZONE);
+        $at = new \DateTimeImmutable($local, $zone);
+        (new ReadingStore($this->db, $zone))->keep($addonId, Reading::measured($bytes, Blocks::OWNER_PROVIDER, $at, $at, $zone));
+    }
+
+    /** Another line on the invoice. */
+    private function line(int $invoiceId, string $type, int $relId, string $amount): void
+    {
+        WhmcsTables::insert($this->db, 'tblinvoiceitems', [
+            'invoiceid' => $invoiceId, 'userid' => self::CLIENT, 'type' => $type, 'relid' => $relId,
+            'description' => $type . ' line', 'amount' => $amount, 'taxed' => 0, 'duedate' => '2026-11-01',
+            'paymentmethod' => 'banktransfer',
+        ]);
+    }
+
+    /**
+     * Addon 201 on example.test holds 250 GB from its first day, which no
+     * invoice picks up; the catch-up has run every day up to 16 December,
+     * 40 days, and raised nothing yet.
+     */
+    private function fortyDaysShort(): void
+    {
+        $this->billableItems();
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        $this->measured(201, '2026-11-07 03:40', 250_000_000_000);
+        for ($day = '2026-11-07'; $day !== '2026-12-17'; $day = Day::addDays($day, 1)) {
+            $this->now = new \DateTimeImmutable($day . ' 00:10:00', new \DateTimeZone(self::ZONE));
+            CatchUp::fromWhmcs()->run();
+        }
+        self::assertSame([], LocalApi::callsOf('AddBillableItem'), 'not before 40 days');
+    }
+
+    /** AddBillableItem as WHMCS answers it: a row of tblbillableitems. */
+    private function billableItems(): void
+    {
+        LocalApi::answer('AddBillableItem', function (array $values): array {
+            $id = WhmcsTables::insert($this->db, 'tblbillableitems', [
+                'userid' => (int) $values['clientid'], 'description' => (string) $values['description'],
+                'hours' => '1.00', 'amount' => (string) $values['amount'], 'invoiceaction' => 1,
+                'duedate' => $this->now->format('Y-m-d'),
+            ]);
+
+            return ['result' => 'success', 'billableid' => (string) $id];
+        });
+    }
+
+    /**
+     * Every call whose packet $fails matches fails as a transport fault
+     * whose message carries the server key; the others reach the scene's
+     * fake.
+     *
+     * @param \Closure(string): bool $fails
+     */
+    private function transportFailing(\Closure $fails): void
+    {
+        $scene = $this->fake;
+        Factory::$transportFactory = static fn (): HttpTransportInterface => new class ($scene, $fails) implements HttpTransportInterface {
+            public function __construct(private readonly FakeRelicalPlesk $scene, private readonly \Closure $fails)
+            {
+            }
+
+            public function post(Credentials $credentials, string $packet): string
+            {
+                if (($this->fails)($packet)) {
+                    throw new TransportException('the connection was reset after the header KEY: ' . FakeRelicalPlesk::ADMIN_KEY);
+                }
+
+                return $this->scene->post($credentials, $packet);
+            }
+        };
+    }
+
+    private function assertNoKeyInRowsOrMail(): void
+    {
+        foreach ($this->db->table('mod_relical_differences')->pluck('detail') as $detail) {
+            self::assertStringNotContainsString(FakeRelicalPlesk::ADMIN_KEY, (string) $detail);
+        }
+        $this->assertNoKeyLeaked();
     }
 
     /** The core's next run at $at (UTC). */

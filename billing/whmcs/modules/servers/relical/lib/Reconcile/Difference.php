@@ -118,6 +118,14 @@ final class Difference
         self::KIND_BILLING_PAUSED, self::KIND_STEP_FAILED,
     ];
 
+    /**
+     * The reconciliation's own kinds that record something that happened
+     * on one day (a catch-up raised, a server that could not be read, a
+     * step that stopped) rather than a state found again each day: a row of
+     * these kinds stays until it has been mailed once.
+     */
+    public const EVENT_KINDS = [self::KIND_CAUGHT_UP, self::KIND_USAGE_UNREAD, self::KIND_STEP_FAILED];
+
     public function __construct(
         public readonly int $group,
         public readonly string $kind,

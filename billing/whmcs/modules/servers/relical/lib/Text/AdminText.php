@@ -125,6 +125,11 @@ final class AdminText
         return sprintf('kept on by the Plesk administrator\'s switch after add-on %d ended (%s)', $addonId, $status);
     }
 
+    public static function noArchiveAddon(): string
+    {
+        return 'the Email Archiving add-on ID is not set to one Relical for WHMCS add-on, so the add-on\'s price is not known';
+    }
+
     public static function noBasePrice(string $code): string
     {
         return sprintf('the archiving add-on has no Monthly price in %s, so only its storage is counted', $code);
@@ -190,28 +195,61 @@ final class AdminText
         );
     }
 
-    public static function discounted(int $invoiceId, int $addonId, string $domain, string $type, string $amount, string $why): string
+    public static function promotionLine(int $invoiceId, int $addonId, string $domain, string $type, string $amount): string
     {
         return sprintf(
-            'Invoice %d: a line of type %s takes off %s beside the line of add-on %d (%s); %s',
+            'Invoice %d: a line of type %s takes off %s from the line of add-on %d (%s); a promotion applies to the archiving add-on',
             $invoiceId,
-            $type === '' ? '(none)' : $type,
+            $type,
             $amount,
             $addonId,
-            $domain,
-            $why
+            $domain
         );
     }
 
-    public static function suspendedTooLong(int $addonId, string $domain, int $days, int $terminationDays, ?string $amount): string
+    /**
+     * @param array<int, string> $addons the archiving add-ons the discount covers: id => domain
+     */
+    public static function agencyLine(int $invoiceId, string $whole, string $share, array $addons): string
+    {
+        $named = [];
+        foreach ($addons as $addonId => $domain) {
+            $named[] = sprintf('%d (%s)', $addonId, $domain);
+        }
+        $list = count($named) === 1
+            ? 'the archiving line of add-on ' . $named[0]
+            : 'the archiving lines of add-ons ' . implode(', ', array_slice($named, 0, -1)) . ' and ' . $named[count($named) - 1];
+
+        return sprintf(
+            'Invoice %d: Agency Discount takes off %s on the invoice, %s of it from %s; '
+                . 'Agency Discount\'s settings list the archiving add-on, so its discount covers %s',
+            $invoiceId,
+            $whole,
+            $share,
+            $list,
+            count($named) === 1 ? 'that line' : 'those lines'
+        );
+    }
+
+    public static function suspendedTooLong(int $addonId, string $domain, int $days, int $terminationDays, ?string $amount, bool $daysSet = true): string
     {
         return sprintf(
-            '%s of add-on %d has been Suspended for %d days, past Termination Days (%d) + 2 - %s',
+            '%s of add-on %d has been Suspended for %d days, past %s + 2 - %s',
             $domain,
             $addonId,
             $days,
-            $terminationDays,
+            $daysSet ? sprintf('Termination Days (%d)', $terminationDays) : sprintf('%d days (Termination Days is not set)', $terminationDays),
             $amount === null ? 'its archive is kept while nothing is billed' : $amount . ' a month of storage kept while nothing is billed'
+        );
+    }
+
+    public static function terminationDaysUnset(string $setting, string $value, int $days): string
+    {
+        return sprintf(
+            'WHMCS\'s automation setting %s is "%s", not a number of days: add-ons Suspended for longer than %d days + 2 are listed as not ended',
+            $setting,
+            $value,
+            $days
         );
     }
 

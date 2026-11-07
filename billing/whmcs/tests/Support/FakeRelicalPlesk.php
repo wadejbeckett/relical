@@ -583,6 +583,23 @@ final class FakeRelicalPlesk implements HttpTransportInterface
     }
 
     /**
+     * Sets bytes_at_provider of the domain's archive in the usage document
+     * apart from its stored bytes (the provider's storage holding more than
+     * the archive's packed size, until the core's next run).
+     */
+    public function setBytesAtProvider(string $guid, int $bytes): void
+    {
+        foreach ($this->usageDomains() as $i => $entry) {
+            if ($entry['domain']['guid'] === $guid) {
+                $this->usage['domains'][$i]['archive']['bytes_at_provider'] = $bytes;
+
+                return;
+            }
+        }
+        throw new \InvalidArgumentException('no archive in the usage document for ' . $guid);
+    }
+
+    /**
      * The core's next run at $at, as far as the contract states it: an
      * archive whose domain no longer resolves on (or no longer exists) is
      * held with reason off, one whose domain changed account with reason

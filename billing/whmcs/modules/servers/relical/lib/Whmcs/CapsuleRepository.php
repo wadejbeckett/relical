@@ -80,6 +80,15 @@ final class CapsuleRepository implements Repository
         return $out;
     }
 
+    public function relicalAddonProductIds(): array
+    {
+        $out = [];
+        foreach ($this->db->table('tbladdons')->where('module', self::MODULE)->orderBy('id')->pluck('id') as $id) {
+            $out[] = self::int($id);
+        }
+        return $out;
+    }
+
     public function addonProduct(int $addonProductId): ?AddonProductRow
     {
         $row = $this->db->table('tbladdons')->where('id', $addonProductId)->first();
