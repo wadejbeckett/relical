@@ -125,6 +125,12 @@ final class FinalCharger implements FinalChargerInterface
         if ($endDay === null) {
             return;
         }
+        // The daily status sweep hands every ended addon here each day: an
+        // end settled long ago that nothing touched since needs nothing
+        // (ChargeLedger::finalDue), so it costs the daily run no plan.
+        if (!$this->ledger->finalDue($addonId, ($this->clock)(), ItemTracker::FOLLOW_MONTHS)) {
+            return;
+        }
         if ($settings->billingPaused()) {
             $this->record(self::GROUP_NOT_COLLECTED, self::KIND_PAUSED, sprintf(
                 'The final storage charge of addon #%d (%s, ended %s) waits while billing is paused; the daily run raises it once billing resumes.',

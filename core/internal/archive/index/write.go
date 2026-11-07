@@ -291,6 +291,12 @@ type FolderState struct {
 	HighestModseq uint64
 	ListedAt      int64
 	Dirty         bool
+	// Seen is ReadTx.DirtySeq read in the transaction that joined the
+	// listing with the index. A folder marked dirty after it (a
+	// confirmation of an earlier batch of this run found a content bad)
+	// stays dirty whatever the listing says, so the content is staged
+	// again by the next run.
+	Seen uint64
 }
 
 func (t *wtx) applyFolderStates(states []FolderState) error {
@@ -302,7 +308,8 @@ func (t *wtx) applyFolderStates(states []FolderState) error {
 		if !ok {
 			return notFound("folder %s", s.FGUID)
 		}
-		f.UIDNext, f.Messages, f.HighestModseq, f.ListedAt, f.Dirty = s.UIDNext, s.Messages, s.HighestModseq, s.ListedAt, s.Dirty
+		marked := f.Dirty && f.DirtySeq > s.Seen
+		f.UIDNext, f.Messages, f.HighestModseq, f.ListedAt, f.Dirty = s.UIDNext, s.Messages, s.HighestModseq, s.ListedAt, s.Dirty || marked
 		if err := t.putFolder(&f); err != nil {
 			return err
 		}
@@ -331,6 +338,10 @@ type Batch struct {
 	Pending *Pending
 	// Folders is listing state recorded in the same transaction.
 	Folders []FolderState
+	// ClearJournal, when set, is the job of the removal journal a listing
+	// of this batch resolved (5.3, crash and restart): the journal is
+	// cleared in the same transaction as the batch's gone lines.
+	ClearJournal string
 }
 
 // CommitBatch records a snapshot and everything its manifest says in one
@@ -405,6 +416,11 @@ func (w *Writer) CommitBatch(b Batch) (uint32, error) {
 			}
 		}
 		n = a.snap.N
+		if b.ClearJournal != "" {
+			if err := t.clearJournal(b.ClearJournal); err != nil {
+				return err
+			}
+		}
 		return t.applyFolderStates(b.Folders)
 	})
 	if err != nil {
@@ -561,8 +577,14 @@ func (t *wtx) contentOf(sha SHA) (Content, error) {
 }
 
 // dirtyHolders marks dirty every folder holding a live instance of the
-// content, so the next run re-stages it.
+// content, so the next run re-stages it, and stamps each with a new
+// sequence of the folder bucket, so a listing that began earlier cannot
+// clear the mark (FolderState.Seen).
 func (t *wtx) dirtyHolders(cnum uint32) error {
+	seq, err := t.b(bFolder).NextSequence()
+	if err != nil {
+		return err
+	}
 	p := u32key(cnum)
 	c := t.b(bCref).Cursor()
 	for k, _ := c.Seek(p); k != nil && bytes.HasPrefix(k, p); k, _ = c.Next() {
@@ -582,8 +604,8 @@ func (t *wtx) dirtyHolders(cnum uint32) error {
 		if err != nil {
 			return err
 		}
-		if ok && !f.Dirty {
-			f.Dirty = true
+		if ok && (!f.Dirty || f.DirtySeq != seq) {
+			f.Dirty, f.DirtySeq = true, seq
 			if err := t.putFolder(&f); err != nil {
 				return err
 			}
@@ -743,6 +765,25 @@ func (w *Writer) JournalRemoval(j Journal) error {
 		}
 		return t.put(bJournal, keyJournalRemoval, j.encode())
 	})
+}
+
+// ClearJournal clears the removal journal of job, which a listing resolved
+// without recording anything (every pair of it was still listed, so each
+// returns to the candidate pool; 5.3, crash and restart). A journal of
+// another job is a conflict; none is nothing to do.
+func (w *Writer) ClearJournal(job string) error {
+	return w.update(func(t *wtx) error { return t.clearJournal(job) })
+}
+
+func (t *wtx) clearJournal(job string) error {
+	j, err := t.Journal()
+	if err != nil || j == nil {
+		return err
+	}
+	if j.Job != job {
+		return conflict("the removal journal is job %s's, not %s's", j.Job, job)
+	}
+	return t.del(bJournal, keyJournalRemoval)
 }
 
 // Removal is the outcome of one expunge batch: the pairs now gone from

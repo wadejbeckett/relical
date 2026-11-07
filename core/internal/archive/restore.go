@@ -187,6 +187,8 @@ func lockUse(p Paths, aid string, wait time.Duration) (func(), error) {
 	}
 }
 
+// localRE is the core's local-part rule (contract 4.3), which the copy
+// also applies to the mailboxes it lists (plan 5.1 step 4).
 var localRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,63}$`)
 
 // ValidMailLogin accepts a target login local@domain (contract 4.3): a

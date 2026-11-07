@@ -64,6 +64,9 @@ type Fault struct {
 	Stderr string `json:"stderr,omitempty"`
 	// Run makes the command do its work before ending with Exit and Stderr.
 	Run bool `json:"run,omitempty"`
+	// Stdout, without Run, is the command's whole standard output (a
+	// backup summary of a dry run, say).
+	Stdout string `json:"stdout,omitempty"`
 	// SleepMS delays the call (holding no lock); SIGTERM ends it with 130.
 	SleepMS int `json:"sleep_ms,omitempty"`
 	Times   int `json:"times,omitempty"` // 0: every call

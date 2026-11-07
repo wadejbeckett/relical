@@ -56,6 +56,49 @@ final class CoreRulesTest extends TestCase
         }
     }
 
+    /** @return iterable<string, array{0: string, 1: string, 2: bool}> */
+    public static function archiveCases(): iterable
+    {
+        $fixture = self::fixture();
+        foreach (['domain_guids', 'panel_ids', 'owner_logins'] as $kind) {
+            self::assertNotEmpty($fixture[$kind]['accept'], $kind);
+            self::assertNotEmpty($fixture[$kind]['refuse'], $kind);
+            foreach (['accept' => true, 'refuse' => false] as $key => $want) {
+                foreach ($fixture[$kind][$key] as $value) {
+                    yield sprintf('%s %s %s', $kind, $key, json_encode($value)) => [$kind, $value, $want];
+                }
+            }
+        }
+    }
+
+    /**
+     * The archive rules of 4.2 the inventory applies before the core
+     * does: a domain GUID, a panel id and an owner's login.
+     *
+     * @dataProvider archiveCases
+     */
+    public function testSharedArchiveCases(string $kind, string $value, bool $want): void
+    {
+        $got = match ($kind) {
+            'domain_guids' => CoreRules::validGuid($value),
+            'panel_ids' => CoreRules::validPanelId($value),
+            'owner_logins' => CoreRules::validLogin($value),
+        };
+
+        self::assertSame($want, $got);
+    }
+
+    public function testAnArchivedDomainIsOneOfTheMailDomains(): void
+    {
+        $case = self::fixture()['archive_domain_names'];
+        foreach ($case['accept'] as $name) {
+            self::assertTrue(CoreRules::archiveDomainName($name, $case['mail_domains']), $name);
+        }
+        foreach ($case['refuse'] as $name) {
+            self::assertFalse(CoreRules::archiveDomainName($name, $case['mail_domains']), $name);
+        }
+    }
+
     public function testRulesMatchTheCoreSource(): void
     {
         $core = dirname(__DIR__, 3) . '/core/internal/inventory/inventory.go';
@@ -66,6 +109,15 @@ final class CoreRulesTest extends TestCase
 
         self::assertSame(1, preg_match('/dbNameRE\s*=\s*regexp\.MustCompile\(`([^`]*)`\)/', $source, $m));
         self::assertSame('/' . $m[1] . '/D', CoreRules::DB_NAME);
+        foreach (['guidRE' => CoreRules::GUID, 'panelIDRE' => CoreRules::PANEL_ID, 'loginRE' => CoreRules::LOGIN] as $name => $mirror) {
+            self::assertSame(1, preg_match('/' . $name . '\s*=\s*regexp\.MustCompile\(`([^`]*)`\)/', $source, $m), $name);
+            self::assertSame('/' . $m[1] . '/D', $mirror, $name);
+        }
+        self::assertSame(1, preg_match('/OwnerTypes\s*=\s*\[\]string\{([^}]*)\}/', $source, $m), 'OwnerTypes');
+        preg_match_all('/"([^"]*)"/', $m[1], $words);
+        self::assertSame($words[1], CoreRules::OWNER_TYPES);
+        // The archived domain's name is checked against mail_domains.
+        self::assertStringContainsString('is not one of this subscription\'s mail_domains', $source);
 
         self::assertSame(1, preg_match('/var reservedDatabases = map\[string\]bool\{(.*?)\n\}/s', $source, $m));
         preg_match_all('/"([^"]*)"/', $m[1], $words);

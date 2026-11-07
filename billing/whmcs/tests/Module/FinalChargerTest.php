@@ -645,8 +645,8 @@ final class FinalChargerTest extends StorageTestCase
     public function testTheDailyRunIsRegisteredAfterTheSchemaRepair(): void
     {
         $daily = HookRegistry::for('DailyCronJob');
-        self::assertCount(2, $daily);
-        self::assertSame([1, 20], array_map(static fn (array $hook): int => $hook['priority'], $daily));
+        self::assertCount(3, $daily);
+        self::assertSame([1, 20, 20], array_map(static fn (array $hook): int => $hook['priority'], $daily));
     }
 
     // ---- an addon made live again ----
@@ -1375,9 +1375,11 @@ final class FinalChargerTest extends StorageTestCase
     /** @return list<string> the queries logged that read the stored readings */
     private function readingQueries(): array
     {
+        // The status sweep's check that an ended addon has storage at all
+        // (a cheap exists) is not a plan.
         return array_values(array_filter(
             array_map(static fn (array $q): string => (string) $q['query'], $this->db->getQueryLog()),
-            static fn (string $sql): bool => str_contains($sql, 'from "mod_relical_readings"'),
+            static fn (string $sql): bool => str_contains($sql, 'from "mod_relical_readings"') && !str_starts_with($sql, 'select exists('),
         ));
     }
 

@@ -487,6 +487,14 @@ func TestDovecotFaults(t *testing.T) {
 	if n := d.CallsTo("expunge"); n != 2 {
 		t.Errorf("%d expunge calls", n)
 	}
+	d.Fault(dovecotmodel.Fault{Command: "fetch", Times: 1, Stdout: "uid\tguid\n2\tb\n1\ta\n"})
+	err := c.Fetch(bg, alice, g, []string{"uid", "guid"}, func(dovecot.Message) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "uid 1 after uid 2") {
+		t.Errorf("a fetch answer given out of order: %v", err)
+	}
+	if got := listing(t, c, g); len(got) != 0 {
+		t.Errorf("the fault outlived its one call: %v", got)
+	}
 }
 
 // quota get: Dovecot's columns, KiB, the name per version, and quota

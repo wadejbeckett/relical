@@ -171,6 +171,15 @@ interface Repository
     public function recoveriesForArchive(string $archiveId): array;
 
     /**
+     * Every recovery that is paid, not yet used, and raised for a Pending
+     * addon (pending_addon_id), by id: the converger runs the create of
+     * each such addon (plan D4, D2.2).
+     *
+     * @return list<RecoveryRow>
+     */
+    public function paidRecoveriesAwaitingCreate(): array;
+
+    /**
      * Marks a paid recovery used by the addon whose create resumes the held
      * archive: sets used_at and pending_addon_id, only while the recovery is
      * paid, not yet used, and raised for no addon, for this one, or for

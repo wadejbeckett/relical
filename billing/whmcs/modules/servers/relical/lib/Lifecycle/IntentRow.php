@@ -14,7 +14,15 @@ namespace WHMCS\Module\Server\Relical\Lifecycle;
  * the intents the addon has had: each new intent (a new state, or a state
  * opened again) takes the next one, so an answer to an intent that was
  * since replaced, even by the same state, is told apart from an answer to
- * the intent now open.
+ * the intent now open. $alertedAt is when the administrator was last
+ * mailed that this intent is still not applied (the converger's alert
+ * after one hour and daily); a new intent starts with none. $endedAt is,
+ * for an ended intent, when the addon's end was first recorded: an end
+ * recorded again while the intent is ended keeps it. $activationFailedAt is
+ * set while the converger's status update to Active after its create has
+ * failed and not yet been made. $overdueInvoiceId is, for a suspension the
+ * overdue fallback made (frozen, reason "overdue"), the overdue invoice it
+ * was made for: only that invoice's payment lifts it.
  */
 final class IntentRow
 {
@@ -29,7 +37,20 @@ final class IntentRow
         public readonly ?string $lastError,
         public readonly \DateTimeImmutable $createdAt,
         public readonly ?\DateTimeImmutable $confirmedAt,
+        public readonly ?\DateTimeImmutable $alertedAt = null,
+        public readonly ?\DateTimeImmutable $endedAt = null,
+        public readonly ?\DateTimeImmutable $activationFailedAt = null,
+        public readonly ?int $overdueInvoiceId = null,
     ) {
+    }
+
+    /**
+     * The end the final charge bills up to: when the end was first
+     * recorded (a row written before ended_at existed: its creation).
+     */
+    public function end(): \DateTimeImmutable
+    {
+        return $this->endedAt ?? $this->createdAt;
     }
 
     /** Whether Plesk has yet to confirm this state. */

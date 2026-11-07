@@ -176,15 +176,46 @@ func TestARemovalIsMatchedByItsOwnUIDValidity(t *testing.T) {
 	})
 }
 
-// clean clears every folder's dirty mark.
+// clean clears every folder's dirty mark, as a listing that begins now.
 func clean(t *testing.T, path string, folders ...string) {
 	t.Helper()
+	w := testWriter(path, 1)
+	var seen uint64
+	if err := w.View(func(r *ReadTx) error { seen = r.DirtySeq(); return nil }); err != nil {
+		t.Fatal(err)
+	}
 	var states []FolderState
 	for _, f := range folders {
-		states = append(states, FolderState{FGUID: guidOf(f)})
+		states = append(states, FolderState{FGUID: guidOf(f), Seen: seen})
 	}
-	if err := testWriter(path, 1).UpdateFolders(states); err != nil {
+	if err := w.UpdateFolders(states); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A listing that began before a content was marked bad never clears the
+// folder's dirty mark; one that began after it does.
+func TestADirtyMarkOutlivesAnEarlierListing(t *testing.T) {
+	s := newSmall(t)
+	s.start(1)
+	s.batch("m1", 1, 1, manifest.KindContent, mailboxAlice(), folderLine("FA", 1), contentLine("c1"), addLine("FA", 1, "ga", "c1"))
+	w := testWriter(s.path, 1)
+	var before uint64
+	if err := w.View(func(r *ReadTx) error { before = r.DirtySeq(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.MarkBad([]SHA{shaOf("c1")}, BadMismatch, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.UpdateFolders([]FolderState{{FGUID: guidOf("FA"), Seen: before}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := dirtyFolders(t, s.path); got != "FA" {
+		t.Fatalf("a listing older than the mark cleared it: dirty %q", got)
+	}
+	clean(t, s.path, "FA")
+	if got := dirtyFolders(t, s.path); got != "" {
+		t.Errorf("a listing newer than the mark left dirty %q", got)
 	}
 }
 
@@ -540,5 +571,32 @@ func TestABatchIsRecordedWhenTheMoveAfterItFails(t *testing.T) {
 	s.batch("m2", 1, 2, manifest.KindEvents)
 	if moved() != 0 {
 		t.Fatal("the next batch did not finish the move")
+	}
+}
+
+// An add for a UID recorded gone with its folder, of the same message and
+// content, brings the instance back live (a listing had left the folder
+// out), in the live index and in one rebuilt from the manifests; an add of
+// another message under a recorded UID is refused.
+func TestAnAddBringsBackAnInstanceGoneWithItsFolder(t *testing.T) {
+	s := newSmall(t)
+	s.start(1)
+	s.batch("m1", 1, 1, manifest.KindContent, mailboxAlice(), folderLine("FA", 1), contentLine("c1"), addLine("FA", 1, "ga", "c1"))
+	s.batch("m2", 1, 2, manifest.KindEvents, &manifest.FolderGone{FGUID: guidHex("FA")})
+	if in := instanceOf(t, s.path, "FA", 1, 1); in.Live() {
+		t.Fatalf("instance %+v", in)
+	}
+	s.start(2)
+	s.batch("m3", 2, 1, manifest.KindEvents, folderLine("FA", 1), addLine("FA", 1, "ga", "c1"))
+	for _, path := range []string{s.path, s.rebuild()} {
+		if in := instanceOf(t, path, "FA", 1, 1); !in.Live() || in.AddedRseq != 1 {
+			t.Errorf("the instance did not come back: %+v", in)
+		}
+	}
+	s.batch("m4", 2, 2, manifest.KindEvents, &manifest.Gone{FGUID: guidHex("FA"), UID: 1, Why: manifest.WhyMailbox})
+	s.prepare("m5", header(ridOf(2), 2, 3, manifest.KindEvents, s.sources[len(s.sources)-1].Snapshot.String(), 23), 10,
+		[]manifest.Line{addLine("FA", 1, "another", "c1")})
+	if _, err := testWriter(s.path, 1).CommitBatch(s.batches["m5"]); err == nil {
+		t.Error("an add of another message under a recorded UID was accepted")
 	}
 }
