@@ -14,8 +14,10 @@ namespace Noiz\Relical;
  * ValidSftpHost, ValidSftpUser, plainComponents, reservedComponents and the
  * escrow recipients' age.ParseX25519Recipient) and
  * core/internal/inventory/inventory.go (sysUserRE, dbNameRE, dbTypeRE, idRE,
- * reservedDatabases, isWebspaceOf), including the 29 October 2026 change
- * that lets a system user contain ".".
+ * guidRE, panelIDRE, loginRE, reservedDatabases, isWebspaceOf, and the
+ * rule that an archived domain is one of its subscription's mail
+ * domains), including the 29 October 2026 change that lets a system user
+ * contain ".".
  *
  * tests/fixtures/core-rules.json lists the cases both sides must accept or
  * refuse; CoreRulesTest runs them here, and the core's tests are meant to
@@ -41,6 +43,14 @@ final class CoreRules
     public const RESERVED_DB_PREFIX = 'phpmyadmin';
     public const DB_TYPE = '/^[a-z0-9]{1,16}$/D';
     public const ID = '/^[A-Za-z0-9_-]{1,64}$/D';
+    /** A domain GUID (archive.domains[].guid, domains_off, skipped[].guids): lower case, as Plesk prints it. */
+    public const GUID = '/^[0-9a-f][0-9a-f-]{7,63}$/D';
+    /** A Plesk object id (archive.domains[].id, owner.id): no leading 0. */
+    public const PANEL_ID = '/^[1-9][0-9]{0,9}$/D';
+    /** owner.login, the panel account's login. */
+    public const LOGIN = '/^[A-Za-z0-9][A-Za-z0-9._@+-]{0,99}$/D';
+    /** @var list<string> owner.type */
+    public const OWNER_TYPES = ['admin', 'reseller', 'customer'];
 
     /**
      * config.ValidSftpHost: lower-case labels of letters, digits and inner
@@ -204,6 +214,32 @@ final class CoreRules
     public static function validId(string $id): bool
     {
         return preg_match(self::ID, $id) === 1;
+    }
+
+    public static function validGuid(string $guid): bool
+    {
+        return preg_match(self::GUID, $guid) === 1;
+    }
+
+    public static function validPanelId(string $id): bool
+    {
+        return preg_match(self::PANEL_ID, $id) === 1;
+    }
+
+    public static function validLogin(string $login): bool
+    {
+        return preg_match(self::LOGIN, $login) === 1;
+    }
+
+    /**
+     * An archived domain must be one of its subscription's mail domains
+     * (exactly, as the core compares them).
+     *
+     * @param list<string> $mailDomains
+     */
+    public static function archiveDomainName(string $name, array $mailDomains): bool
+    {
+        return in_array($name, $mailDomains, true);
     }
 
     /**

@@ -724,3 +724,37 @@ func TestRetentionLast(t *testing.T) {
 		}
 	}
 }
+
+// What the Plesk extension emits when Plesk gives no usable GUID for the
+// main domain of a listed subscription (InventoryArchiveTest pins the
+// same file as its build). The main domain's name is the subscription's,
+// so the line names no subscription: it must block every hold, and the
+// main domain's existing archive must not be concluded absent and held.
+func TestAMainDomainWithoutAUsableGUIDBlocksEveryHold(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "panels", "plesk", "tests", "fixtures", "inventory-unusable-main-guid.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := mustLoadOutput(t, string(b))
+	if len(inv.Subscriptions) != 1 || inv.Subscriptions[0].Name != "example.test" || inv.Subscriptions[0].Archive != nil {
+		t.Fatalf("subscriptions %+v", inv.Subscriptions)
+	}
+	if len(inv.HoldsBlocked()) != 1 {
+		t.Errorf("HoldsBlocked = %+v", inv.HoldsBlocked())
+	}
+	for _, guid := range []string{guidExample, guidShop} {
+		if listed, offBy, known := inv.LiveDomain(guid); listed || offBy != nil || known {
+			t.Errorf("LiveDomain(%s) = listed %v offBy %v known %v", guid, listed, offBy, known)
+		}
+	}
+	// The same line under the subscription's own name blocks nothing (the
+	// core takes it to be about that subscription's archive object), which
+	// is why the extension leaves the name empty.
+	named := strings.Replace(string(b), `"name": "",`, `"name": "example.test",`, 1)
+	if named == string(b) {
+		t.Fatal("the fixture has no line without a name")
+	}
+	if inv := mustLoadOutput(t, named); len(inv.HoldsBlocked()) != 0 {
+		t.Errorf("a line named after the listed subscription blocks: %+v", inv.HoldsBlocked())
+	}
+}

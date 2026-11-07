@@ -168,7 +168,9 @@ final class SettingsFilesTest extends TestCase
 
         self::assertStringContainsString('SettingsFiles::subscriptions(Paths::SUBSCRIPTION_SETTINGS_DIR)', $source);
         self::assertStringContainsString('Inventory::withSettings(', $source);
-        self::assertStringContainsString('EffectiveSettings::fromSettings(Settings::fromPlesk())', $source);
+        self::assertStringContainsString('$settings = Settings::fromPlesk();', $source);
+        self::assertStringContainsString('$effective = EffectiveSettings::fromSettings($settings);', $source);
+        self::assertStringContainsString('Inventory::withSettings($inventory, $settingsFiles[\'files\'], $settingsFiles[\'unreadable\'], $settingsError, $effective)', $source);
         self::assertLessThan(strpos($source, 'echo json_encode($inventory'), strpos($source, 'Inventory::withSettings('));
     }
 }

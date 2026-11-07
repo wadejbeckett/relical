@@ -118,7 +118,7 @@ final class RestoreAccess
         }
 
         try {
-            $features = Coverage::features($scope, array_values(array_map('strval', (array) ($webspace['plan_items'] ?? []))));
+            $features = Coverage::restoreFeatures($scope, array_values(array_map('strval', (array) ($webspace['plan_items'] ?? []))));
         } catch (InvalidArgumentException $e) {
             $features = []; // an unknown scope covers nothing
         }

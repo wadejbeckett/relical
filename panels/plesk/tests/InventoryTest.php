@@ -91,11 +91,13 @@ final class InventoryTest extends TestCase
             self::webspace(['id' => 4, 'name' => 'none.example.test', 'mail_domains' => [], 'plan_items' => ['unrelated']]),
         ], 'plan-items');
 
+        // Since 0.3.0 relical-mail gives no backup feature (it switches
+        // email archiving on), so without archiving its subscription has
+        // nothing to back up.
         $features = array_column($inventory['subscriptions'], 'features', 'name');
         self::assertSame([
-            'mail-only.example.test' => ['mail'],
             'web-only.example.test' => ['files', 'db'],
-            'both.example.test' => ['mail', 'files', 'db'],
+            'both.example.test' => ['files', 'db'],
         ], $features);
         self::assertSame([], $inventory['skipped'], 'an uncovered subscription is not a skip');
     }
@@ -246,14 +248,14 @@ final class InventoryTest extends TestCase
      */
     public function testDatabasesOfASubscriptionWithoutHostingAreStillBackedUp(): void
     {
-        foreach (['all' => [], 'plan-items' => ['relical-mail', 'relical-web']] as $scope => $items) {
+        foreach (['all' => [[], ['mail', 'db']], 'plan-items' => [['relical-mail', 'relical-web'], ['db']]] as $scope => [$items, $features]) {
             $inventory = Inventory::build([
                 self::webspace(['sys_user' => '', 'uid' => null, 'gid' => null, 'home' => '', 'plan_items' => $items]),
             ], $scope);
 
             self::assertSame([], $inventory['skipped'], $scope);
             $subscription = $inventory['subscriptions'][0];
-            self::assertSame(['mail', 'db'], $subscription['features'], $scope);
+            self::assertSame($features, $subscription['features'], $scope);
             self::assertSame([['type' => 'mysql', 'name' => 'example_wp']], $subscription['databases'], $scope);
             self::assertSame(['', 0, 0, ''], [$subscription['sys_user'], $subscription['uid'], $subscription['gid'], $subscription['home']], $scope);
             self::assertSame([], $subscription['files'], $scope);

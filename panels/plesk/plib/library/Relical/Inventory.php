@@ -6,7 +6,8 @@ namespace Noiz\Relical;
 
 /**
  * Builds the inventory the core reads from `inventory_command` (the
- * "Inventory contract" in the phase 2 plan).
+ * "Inventory contract" in the phase 2 plan, and 4.2 of the 0.3.0
+ * contract).
  *
  * Pure: it takes plain arrays describing the webspaces, as PleskSource
  * gathers them, and returns the inventory array. The core refuses the whole
@@ -24,14 +25,37 @@ namespace Noiz\Relical;
  *         'uid' => 10001, 'gid' => 1004,     // null when the system user is unknown
  *         'home' => '/var/www/vhosts/example.test',
  *         'web_error' => '',                 // optional: why Plesk could not report a hosted webspace's system user or home
- *         'mail_domains' => ['example.test', 'shop.example.test'],  // punycode
+ *         'mail_domains' => ['example.test', 'shop.example.test'],  // punycode, the domains whose mail service is on
  *         'databases' => [['type' => 'mysql', 'name' => 'example_wp', 'local' => true]],
  *         'plan_items' => ['relical-mail'],
+ *         // Email archiving (read only when build() is given ArchiveSettings):
+ *         'guid' => '6f1c2d3e-...',          // the webspace GUID (the main domain's)
+ *         'status' => 0,                     // webspace gen_info/status; null when unknown
+ *         'owner' => ['id' => '5', 'login' => 'cust1', 'type' => 'customer'],  // null when unknown
+ *         'owner_error' => '',               // why the owner is unknown
+ *         'domains' => [                     // every domain of the webspace, the main one first
+ *             ['id' => 17, 'name' => 'example.test', 'guid' => '6f1c2d3e-...',
+ *              'status' => 0, 'main' => true, 'mail' => true],  // site gen_info/status (null: unknown); mail service on (null: unknown)
+ *         ],
  *     ]
  *
  * `local` says whether the database lives on this server's own database
  * server (the only one the MySQL option file can reach); a missing `local`
  * counts as remote.
+ *
+ * Email archiving (design 4.6, 8.1 step 6): every domain is resolved by
+ * EffectiveSettings, and the subscription's `archive` object lists the
+ * domains that resolve on, built only from its final, de-duplicated
+ * `mail_domains`. A subscription is emitted when its features are not
+ * empty or its `archive` object lists a domain. A domain that resolves on
+ * but cannot be archived (no mail service, a mail domain left out, a record
+ * that cannot be read) gets its own skipped line {name, reason, id, guids},
+ * so it is neither archived nor held by mistake, and the subscription's
+ * other domains stay valid. Every live domain of the panel that is in no
+ * `archive` object is listed in `domains_off` with the sources that
+ * switched it off; one whose state could not be resolved is listed there
+ * with `[]` and is always named by a skipped line's `guids`, which the
+ * core reads first. Scope `all` never switches archiving on.
  */
 final class Inventory
 {
@@ -46,12 +70,18 @@ final class Inventory
      */
     public const DEFAULT_FILE_EXCLUDES = ['logs/**', 'statistics/logs/**', 'tmp/**', '.cagefs/**', 'restored-*'];
 
+    /** An inventory slower than this gets a skipped line saying how long it took (design 8.1 step 5). */
+    public const SLOW_SECONDS = 30;
+    /** An inventory slower than this fails as a whole, so the core reports it instead of killing it at 60 s. */
+    public const MAX_SECONDS = 50;
+
     /**
      * @param list<array<string, mixed>> $webspaces
      * @param list<string>               $filesRoots the core's roots.files
-     * @return array{version: int, subscriptions: list<array<string, mixed>>, server: array<string, mixed>, skipped: list<array{name: string, reason: string}>}
+     * @param ?ArchiveSettings           $archive    null: the 0.2.x inventory, without email archiving
+     * @return array<string, mixed> version, subscriptions, server, skipped and, with $archive, domains_off
      */
-    public static function build(array $webspaces, string $scope, array $filesRoots = [Paths::FILES_ROOT]): array
+    public static function build(array $webspaces, string $scope, array $filesRoots = [Paths::FILES_ROOT], ?ArchiveSettings $archive = null): array
     {
         $subscriptions = [];
         $skipped = [];
@@ -59,35 +89,58 @@ final class Inventory
         $ids = [];
         $mailOwner = [];
         $dbOwner = [];
+        /** @var array<int, array<string, mixed>> $states subscription index => resolve() */
+        $states = [];
+        /** @var array<string, array{name: string, off_by: list<string>}> $live GUID => its name and off_by, every live domain in the order met */
+        $live = [];
+
+        if ($archive !== null && $archive->domainsError !== null) {
+            // No record can be read, so no domain's state is known: no
+            // archive object and no domains_off. The entry names no domain,
+            // so the core blocks every hold while it stands.
+            $skipped[] = self::failure('', sprintf('email archiving: not run for any subscription: the domain records cannot be read: %s', $archive->domainsError));
+        }
 
         foreach ($webspaces as $webspace) {
             $name = (string) ($webspace['name'] ?? '');
             $id = (string) ($webspace['id'] ?? '');
+            $refuse = static function (string $reason) use (&$skipped, &$live, $webspace, $archive): void {
+                $skipped = array_merge($skipped, self::about(self::skip((string) ($webspace['name'] ?? ''), $reason), $webspace, $archive, $live));
+            };
 
             if ($name === Paths::SERVER_REPO) {
-                $skipped[] = self::skip($name, 'the name is reserved for the Plesk configuration');
+                $refuse('the name is reserved for the Plesk configuration');
                 continue;
             }
             if (!CoreRules::validDomain($name)) {
-                $skipped[] = self::skip($name, 'the subscription name is not a lower-case (punycode) domain name');
+                $refuse('the subscription name is not a lower-case (punycode) domain name');
                 continue;
             }
             if (isset($names[$name])) {
-                $skipped[] = self::skip($name, 'the subscription is listed twice');
+                $refuse('the subscription is listed twice');
                 continue;
             }
             if (!CoreRules::validId($id)) {
-                $skipped[] = self::skip($name, sprintf('the Plesk id "%s" is not valid', $id));
+                $refuse(sprintf('the Plesk id "%s" is not valid', $id));
                 continue;
             }
             if (isset($ids[$id])) {
-                $skipped[] = self::skip($name, sprintf('the Plesk id %s is also used by %s', $id, $ids[$id]));
+                $refuse(sprintf('the Plesk id %s is also used by %s', $id, $ids[$id]));
                 continue;
             }
 
+            $state = $archive !== null ? self::resolve($webspace, $scope, $archive) : null;
+            self::offDomains($state, $live);
+            // A domain that resolves on, or one whose state cannot be known,
+            // keeps the subscription in the archive pass: the first is
+            // archived, the second gets its line there.
+            $anyOn = $state !== null && self::needsArchivePass($state);
+
             $features = Coverage::features($scope, self::stringList($webspace['plan_items'] ?? []));
-            if ($features === []) {
-                continue; // not covered: nothing to back up, nothing to report
+            if ($features === [] && !$anyOn) {
+                // Not covered and nothing archived: nothing to back up,
+                // nothing to report.
+                continue;
             }
 
             // Website files are backed up from home, so they need a valid
@@ -96,7 +149,8 @@ final class Inventory
             // restore (into home) needs a webspace. So a subscription
             // without web hosting is backed up for mail and for the
             // databases Plesk still lists for it (Plesk keeps them when
-            // hosting is switched off).
+            // hosting is switched off). A website problem never touches
+            // the email archive.
             $sysUser = (string) ($webspace['sys_user'] ?? '');
             $uid = $webspace['uid'] ?? null;
             $gid = $webspace['gid'] ?? null;
@@ -118,8 +172,10 @@ final class Inventory
                 if ($rawDatabases === []) {
                     $features = array_values(array_diff($features, [Coverage::FEATURE_DB]));
                 }
-                if ($features === []) {
+                if ($features === [] && !$anyOn) {
                     if (!$noted) {
+                        // Every domain's state is known here (nothing is
+                        // on), so the line names none of them.
                         $skipped[] = self::skip($name, 'nothing to back up: ' . $webProblem);
                     }
                     continue;
@@ -167,6 +223,9 @@ final class Inventory
             $ids[$id] = $name;
             foreach ($databases as $database) {
                 $dbOwner[$database['name']] = $name;
+            }
+            if ($state !== null) {
+                $states[count($subscriptions)] = $state;
             }
             $subscriptions[] = [
                 'id' => $id,
@@ -237,7 +296,23 @@ final class Inventory
             }
         }
 
-        return [
+        $archived = [];
+        if ($archive !== null) {
+            foreach ($subscriptions as $i => $subscription) {
+                $state = $states[$i];
+                [$extra, $lines] = self::archiveOf($subscription, $state, $archive->effective);
+                $subscriptions[$i] += $extra;
+                $skipped = array_merge($skipped, $lines);
+                foreach ($extra['archive']['domains'] ?? [] as $domain) {
+                    $archived[$domain['guid']] = true;
+                }
+            }
+            // An archive-only subscription none of whose domains could be
+            // archived after all has nothing to do; its lines stay.
+            $subscriptions = array_values(array_filter($subscriptions, static fn (array $s): bool => $s['features'] !== [] || $s['archive'] !== null));
+        }
+
+        $inventory = [
             'version' => self::VERSION,
             'subscriptions' => $subscriptions,
             'server' => [
@@ -247,6 +322,422 @@ final class Inventory
             ],
             'skipped' => $skipped,
         ];
+        if ($archive !== null && $archive->domainsError === null) {
+            $inventory['domains_off'] = self::domainsOff($live, $archived);
+        }
+
+        return $inventory;
+    }
+
+    /**
+     * Adds the problems PleskSource met (PleskSource::notes()) to
+     * `skipped`, and every domain GUID they name that no archive object
+     * lists to `domains_off` with `[]`: those domains are live, and the
+     * note's `guids` tell the core that their state is unknown.
+     *
+     * @param array<string, mixed>        $inventory from build()
+     * @param list<array<string, mixed>> $notes
+     * @param array<string, string>       $names GUID => domain name, for the entries added to `domains_off` (an entry without one has no `name`)
+     * @return array<string, mixed>
+     */
+    public static function withNotes(array $inventory, array $notes, array $names = []): array
+    {
+        $inventory['skipped'] = array_merge($inventory['skipped'], $notes);
+        if (!isset($inventory['domains_off'])) {
+            return $inventory;
+        }
+        $known = [];
+        foreach ($inventory['subscriptions'] as $subscription) {
+            foreach ($subscription['archive']['domains'] ?? [] as $domain) {
+                $known[$domain['guid']] = true;
+            }
+        }
+        foreach ($inventory['domains_off'] as $off) {
+            $known[$off['guid']] = true;
+        }
+        foreach ($notes as $note) {
+            foreach ($note['guids'] ?? [] as $guid) {
+                if (is_string($guid) && CoreRules::validGuid($guid) && !isset($known[$guid])) {
+                    $inventory['domains_off'][] = isset($names[$guid]) && is_string($names[$guid]) && $names[$guid] !== ''
+                        ? ['guid' => $guid, 'name' => $names[$guid], 'off_by' => []]
+                        : ['guid' => $guid, 'off_by' => []];
+                    $known[$guid] = true;
+                }
+            }
+        }
+
+        return $inventory;
+    }
+
+    /**
+     * The inventory's own timing (design 8.1 step 5): over MAX_SECONDS it
+     * fails as a whole (the caller exits 1, so the core reports a clear
+     * error instead of killing the command at its 60 s limit); over
+     * SLOW_SECONDS it says so in a skipped line.
+     *
+     * @param array<string, mixed> $inventory
+     * @return array<string, mixed>
+     * @throws \RuntimeException over MAX_SECONDS
+     */
+    public static function timed(array $inventory, float $seconds): array
+    {
+        $taken = (int) ceil($seconds);
+        if ($seconds > self::MAX_SECONDS) {
+            throw new \RuntimeException(sprintf('reading Plesk took %d s, more than the %d s the inventory may take', $taken, self::MAX_SECONDS));
+        }
+        if ($seconds > self::SLOW_SECONDS) {
+            $inventory['skipped'][] = self::skip('_inventory', sprintf('took %d s', $taken));
+        }
+
+        return $inventory;
+    }
+
+    /**
+     * How each domain of a webspace resolves (EffectiveSettings::domain(),
+     * design 4.6), before the subscription's mail domains are final.
+     *
+     * @return array{
+     *   webspace: array<string, mixed>, problem: ?string,
+     *   domains: list<array{domain: array<string, mixed>, record: ?array<string, mixed>, res: ?array<string, mixed>, unread: ?string}>,
+     *   unusable: list<array<string, mixed>>, on: list<int>, doc: ?array<string, mixed>, facts: array<string, mixed>
+     * }
+     *   problem: why no domain of the subscription can be resolved (null:
+     *   each domain has its res, or its unread reason); unusable: domains
+     *   without a usable GUID; on: the indexes in domains that resolve on
+     */
+    private static function resolve(array $webspace, string $scope, ArchiveSettings $archive): array
+    {
+        $id = (string) ($webspace['id'] ?? '');
+        $planItem = Coverage::archivesByPlan($scope, self::stringList($webspace['plan_items'] ?? []));
+        $domains = [];
+        $unusable = [];
+        foreach (is_array($webspace['domains'] ?? null) ? $webspace['domains'] : [] as $domain) {
+            if (!is_array($domain)) {
+                continue;
+            }
+            $guid = (string) ($domain['guid'] ?? '');
+            if (!CoreRules::validGuid($guid)) {
+                $unusable[] = $domain;
+                continue;
+            }
+            $domains[] = ['domain' => $domain, 'record' => $archive->domains[$guid] ?? null, 'res' => null, 'unread' => $archive->domainsUnread[$guid] ?? null];
+        }
+        $out = ['webspace' => $webspace, 'problem' => null, 'domains' => $domains, 'unusable' => $unusable, 'on' => [], 'doc' => null, 'facts' => []];
+        if ($archive->domainsError !== null) {
+            $out['problem'] = '';
+
+            return $out;
+        }
+
+        // What could switch a domain on: the plan item (row 6) or a record
+        // (rows 2 and 5). Without either every domain is off whoever owns
+        // it and whatever the subscription's settings say.
+        $canBeOn = $planItem;
+        foreach ($domains as $d) {
+            if ($d['record'] !== null || $d['unread'] !== null) {
+                $canBeOn = true;
+            }
+        }
+
+        $owner = self::owner($webspace['owner'] ?? null);
+        $settingsWhy = $archive->subscriptionsError ?? $archive->subscriptionsUnread[$id] ?? null;
+        if ($canBeOn && $settingsWhy !== null) {
+            $out['problem'] = sprintf('the email archiving and backup settings of %s cannot be read: %s', (string) ($webspace['name'] ?? ''), $settingsWhy);
+
+            return $out;
+        }
+        if ($canBeOn && $owner === null) {
+            $why = trim((string) ($webspace['owner_error'] ?? ''));
+            $out['problem'] = 'Plesk did not report the owner of the subscription' . ($why === '' ? '' : ' (' . $why . ')');
+
+            return $out;
+        }
+
+        $doc = $settingsWhy === null ? ($archive->subscriptions[$id] ?? SubscriptionSettings::blank($id)) : SubscriptionSettings::blank($id);
+        $facts = ['account_id' => $owner['id'] ?? '', 'plan_item' => $planItem, 'panel_suspended' => false];
+        foreach ($out['domains'] as $k => $d) {
+            if ($d['unread'] !== null) {
+                continue;
+            }
+            $res = $archive->effective->domain($doc, $d['record'], $facts + ['main' => ($d['domain']['main'] ?? false) === true]);
+            $out['domains'][$k]['res'] = $res;
+            if ($res['on']) {
+                $out['on'][] = $k;
+            }
+        }
+        $out['doc'] = $doc;
+        $out['facts'] = $facts;
+
+        return $out;
+    }
+
+    /** @param array<string, mixed> $state resolve() */
+    private static function needsArchivePass(array $state): bool
+    {
+        if ($state['on'] !== [] || $state['unusable'] !== [] || ($state['problem'] !== null && $state['problem'] !== '')) {
+            return true;
+        }
+        foreach ($state['domains'] as $d) {
+            if ($d['unread'] !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The archiving keys of one listed subscription (panel_status, owner,
+     * archive) and the skipped lines of the domains that resolve on but
+     * are not archived.
+     *
+     * @param array<string, mixed> $subscription with its final mail_domains
+     * @param array<string, mixed> $state        resolve()
+     * @return array{0: array{panel_status: string, owner: ?array<string, string>, archive: ?array<string, mixed>}, 1: list<array<string, mixed>>}
+     */
+    private static function archiveOf(array $subscription, array $state, EffectiveSettings $effective): array
+    {
+        $webspace = $state['webspace'];
+        $id = $subscription['id'];
+        $lines = [];
+        $main = null;
+        foreach (is_array($webspace['domains'] ?? null) ? $webspace['domains'] : [] as $domain) {
+            if (is_array($domain) && ($domain['main'] ?? false) === true) {
+                $main = $domain;
+            }
+        }
+        // A3: Plesk can suspend the main domain alone, and the webspace
+        // status then stays 0. A status Plesk did not report counts as
+        // suspended: that can only pause archiving.
+        $suspended = ($webspace['status'] ?? null) !== 0 || ($main['status'] ?? null) !== 0;
+        $extra = ['panel_status' => 'active', 'owner' => self::owner($webspace['owner'] ?? null), 'archive' => null];
+
+        foreach ($state['unusable'] as $domain) {
+            $lines[] = self::unusable($domain, $subscription['name']);
+        }
+        if ($state['problem'] !== null) {
+            $guids = self::guidsOf($state);
+            if ($state['problem'] !== '' && $guids === []) {
+                // No GUID to name: a line with the listed subscription's
+                // name or id would tell the core it is only about that
+                // subscription's archive object, so it names neither.
+                $lines[] = self::failure('', sprintf('email archiving: not run for %s: %s', $subscription['name'], $state['problem']));
+            } elseif ($state['problem'] !== '') {
+                $lines[] = self::withIds(self::failure($subscription['name'], 'email archiving: not run: ' . $state['problem']), $id, $guids);
+            }
+            $extra['panel_status'] = $suspended ? 'suspended' : 'active';
+
+            return [$extra, $lines];
+        }
+
+        $archived = [];
+        foreach ($state['domains'] as $k => $d) {
+            $domain = $d['domain'];
+            $name = (string) ($domain['name'] ?? '');
+            $guid = (string) $domain['guid'];
+            if ($d['unread'] !== null) {
+                $lines[] = self::withIds(self::failure($name, sprintf('email archiving: the state of this domain of %s is unknown: its record cannot be read: %s', $subscription['name'], $d['unread'])), $id, [$guid]);
+                continue;
+            }
+            if (!in_array($k, $state['on'], true)) {
+                continue;
+            }
+            $why = null;
+            $failure = false;
+            if (($domain['mail'] ?? null) === false) {
+                $why = 'archiving is on but the domain has no mail service';
+            } elseif (($domain['mail'] ?? null) !== true) {
+                $why = 'archiving is on but Plesk did not report whether the domain has mail service';
+                $failure = true;
+            } elseif (!CoreRules::archiveDomainName($name, $subscription['mail_domains'])) {
+                $why = sprintf('archiving is on but the domain is not one of the mail domains of %s', $subscription['name']);
+            } elseif (!CoreRules::validPanelId((string) ($domain['id'] ?? ''))) {
+                $why = sprintf('archiving is on but its Plesk id "%s" is not valid', (string) ($domain['id'] ?? ''));
+                $failure = true;
+            }
+            if ($why !== null) {
+                $entry = $failure ? self::failure($name, 'email archiving: not run: ' . $why) : self::skip($name, 'email archiving: not run: ' . $why);
+                $lines[] = self::withIds($entry, $id, [$guid]);
+                continue;
+            }
+            $archived[] = $k;
+            if (($domain['status'] ?? null) !== 0) {
+                $suspended = true;
+            }
+        }
+        $extra['panel_status'] = $suspended ? 'suspended' : 'active';
+        if ($archived === []) {
+            return [$extra, $lines];
+        }
+
+        $doc = $state['doc'];
+        $facts = ['panel_suspended' => $suspended] + $state['facts'];
+        $domains = [];
+        foreach ($archived as $k) {
+            $domain = $state['domains'][$k]['domain'];
+            $res = $effective->domain($doc, $state['domains'][$k]['record'], $facts + ['main' => ($domain['main'] ?? false) === true]);
+            $domains[] = [
+                'id' => (string) $domain['id'],
+                'guid' => (string) $domain['guid'],
+                'name' => (string) $domain['name'],
+                'state' => $res['state'],
+                'enabled_by' => $res['enabled_by'],
+                'frozen_by' => $res['frozen_by'],
+            ];
+        }
+        $values = $effective->archiveValues($doc);
+        $extra['archive'] = [
+            'mode' => $values['mode'],
+            'age_days' => $values['age_days'],
+            'keep_flagged' => $values['keep_flagged'],
+            'interval_hours' => $values['interval_hours'],
+            'destination' => '',
+            'single_copy_ack' => $values['single_copy_ack'],
+            'domains' => $domains,
+        ];
+
+        return [$extra, $lines];
+    }
+
+    /**
+     * Adds the subscription's id and the GUIDs of its live domains to the
+     * skipped line of a webspace build() leaves out, so none of those
+     * domains is held or purged while it is left out, and adds a line
+     * that blocks every hold for each domain without a usable GUID.
+     *
+     * @param array<string, mixed>        $entry
+     * @param array<string, mixed>        $webspace
+     * @param array<string, array{name: string, off_by: list<string>}> $live GUID => name and off_by, extended with its domains
+     * @return list<array<string, mixed>> the entry, then the lines of the domains without a usable GUID
+     */
+    private static function about(array $entry, array $webspace, ?ArchiveSettings $archive, array &$live): array
+    {
+        if ($archive === null) {
+            return [$entry];
+        }
+        $guids = [];
+        $lines = [];
+        foreach (is_array($webspace['domains'] ?? null) ? $webspace['domains'] : [] as $domain) {
+            if (!is_array($domain)) {
+                continue;
+            }
+            $guid = (string) ($domain['guid'] ?? '');
+            if (CoreRules::validGuid($guid)) {
+                $guids[] = $guid;
+                $live[$guid] ??= ['name' => (string) ($domain['name'] ?? ''), 'off_by' => []];
+            } else {
+                $lines[] = self::unusable($domain, (string) ($webspace['name'] ?? ''));
+            }
+        }
+        $id = (string) ($webspace['id'] ?? '');
+
+        return array_merge([self::withIds($entry, CoreRules::validId($id) ? $id : '', $guids)], $lines);
+    }
+
+    /**
+     * The line of a live domain without a usable GUID: its state cannot be
+     * known, and the line names no GUID, no id and no name a subscription
+     * could have (the main domain's name is its subscription's), so the
+     * core blocks every hold while it stands.
+     *
+     * @param array<string, mixed> $domain
+     * @return array<string, mixed>
+     */
+    private static function unusable(array $domain, string $subscription): array
+    {
+        return self::failure('', sprintf('email archiving: the state of the domain %s of %s is unknown: Plesk reported no usable GUID for it', (string) ($domain['name'] ?? ''), $subscription));
+    }
+
+    /**
+     * Records the live domains of a resolved webspace for domains_off: the
+     * sources that switched each off, or [] when its state is not known
+     * (then a skipped line names it).
+     *
+     * @param ?array<string, mixed>        $state resolve(), null without archiving
+     * @param array<string, list<string>> $live
+     */
+    private static function offDomains(?array $state, array &$live): void
+    {
+        if ($state === null) {
+            return;
+        }
+        foreach ($state['domains'] as $d) {
+            $guid = (string) $d['domain']['guid'];
+            $live[$guid] ??= [
+                'name' => (string) ($d['domain']['name'] ?? ''),
+                'off_by' => ($state['problem'] === null && $d['res'] !== null && !$d['res']['on']) ? $d['res']['off_by'] : [],
+            ];
+        }
+    }
+
+    /**
+     * The entries of domains_off: each names its domain, so a restore
+     * into a domain whose archiving is off can find its GUID (design 5.5
+     * step 9).
+     *
+     * @param array<string, array{name: string, off_by: list<string>}> $live
+     * @param array<string, true>         $archived
+     * @return list<array{guid: string, name: string, off_by: list<string>}>
+     */
+    private static function domainsOff(array $live, array $archived): array
+    {
+        $out = [];
+        foreach ($live as $guid => $domain) {
+            if (!isset($archived[$guid])) {
+                $out[] = ['guid' => (string) $guid, 'name' => $domain['name'], 'off_by' => $domain['off_by']];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param array<string, mixed> $state
+     * @return list<string> the usable GUIDs of every domain of the webspace
+     */
+    private static function guidsOf(array $state): array
+    {
+        return array_values(array_map(static fn (array $d): string => (string) $d['domain']['guid'], $state['domains']));
+    }
+
+    /**
+     * The owner as the inventory carries it, or null when Plesk's answer
+     * breaks the rules of 4.2.
+     *
+     * @param mixed $owner
+     * @return ?array{id: string, login: string, type: string}
+     */
+    private static function owner($owner): ?array
+    {
+        if (!is_array($owner)) {
+            return null;
+        }
+        $id = $owner['id'] ?? null;
+        $login = $owner['login'] ?? null;
+        $type = $owner['type'] ?? null;
+        if (!is_string($id) || !is_string($login) || !is_string($type)
+            || !CoreRules::validPanelId($id) || !CoreRules::validLogin($login) || !in_array($type, CoreRules::OWNER_TYPES, true)) {
+            return null;
+        }
+
+        return ['id' => $id, 'login' => $login, 'type' => $type];
+    }
+
+    /**
+     * @param array<string, mixed> $entry
+     * @param list<string>         $guids
+     * @return array<string, mixed>
+     */
+    private static function withIds(array $entry, string $id, array $guids): array
+    {
+        if ($id !== '') {
+            $entry['id'] = $id;
+        }
+        if ($guids !== []) {
+            $entry['guids'] = array_values(array_unique($guids));
+        }
+
+        return $entry;
     }
 
     /**

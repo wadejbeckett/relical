@@ -197,7 +197,7 @@ final class PinnedFactsTest extends TestCase
 
         $open = self::section(self::OPEN);
         self::assertArrayNotHasKey('O1', self::entries($open, 'O'), 'O1 is settled and is no open fact');
-        self::assertSame(['O2', 'O3', 'O4', 'O5', 'O6', 'O7'], array_keys(self::entries($open, 'O')), 'the other open facts keep their numbers');
+        self::assertSame(['O2', 'O3', 'O4', 'O5', 'O6', 'O7', 'O8'], array_keys(self::entries($open, 'O')), 'the other open facts keep their numbers');
         self::assertSame(1, preg_match('/^O1 \(.*$/m', $open, $settled), 'the section says how O1 was settled');
         foreach (['F25', 'F32', 'C11', 'E4', 'E11', '`not_found`', 'never bound to the old record', 'never counted twice'] as $needle) {
             self::assertStringContainsString($needle, $settled[0], 'the settled O1');

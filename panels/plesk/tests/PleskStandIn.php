@@ -1,0 +1,350 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Noiz\Relical\Tests;
+
+use Exception;
+use RuntimeException;
+use SimpleXMLElement;
+
+/**
+ * A small Plesk for PleskSourceTest: the webspaces as pm_Domain stand-ins
+ * and API-RPC answers in the forms the image gave (tests/docker/
+ * inventory-reads.sh and plesk-facts.sh; the XML under
+ * fixtures/contract/api/plesk-xml/). Every request is logged, so a test
+ * can count them and see that none is made per webspace.
+ *
+ * A webspace is described by its id with:
+ *   name, hosting (bool), guid, status (webspace gen_info/status),
+ *   main_status (the main domain's site status; null: no answer),
+ *   owner (['id' => N] or ['login' => L] or []), locked, synchronized,
+ *   plans (list of plan GUIDs), items (the subscription's own plan-items;
+ *   null: the answer has none), children (list of [id, name, guid,
+ *   status]; a null id gives a result without `id`), mail (domain id =>
+ *   true, false, 'error' for an error answer without a site-id, as Plesk
+ *   gives its error results, 'error with id' for such an answer whose
+ *   text names the domain's id but is not "no DSMail service", 'none'
+ *   for Plesk's "no DSMail service" answer, 'no mailservice' for an ok
+ *   result without `mailservice`, or 'missing' for no result at all;
+ *   default true), databases (list of names), throws (pm_Domain
+ *   method => message), error ([errcode, errtext]: the webspace read
+ *   answers this id with an error result), site_error ([errcode,
+ *   errtext]: the site read by parent-id answers this id with an error
+ *   result), site_answer (how the site read by parent-id answers this id:
+ *   'missing' for no result at all, 'no webspace-id' for results without
+ *   `webspace-id`, 'no filter-id' for results without `filter-id`,
+ *   'neither' for results without either, or
+ *   another webspace id to name in `webspace-id`).
+ */
+final class PleskStandIn
+{
+    public const PLAN = '7d1eb050-d9e7-11f1-9a94-063fd813c4b4';
+    public const ADDON = '8c3004b8-63f6-1c70-6e6d-fbaf3634fa67';
+
+    /** @var array<int, array<string, mixed>> */
+    public array $webspaces = [];
+
+    /** @var array<string, list<string>> service plan GUID => item names (urn form) */
+    public array $plans = [self::PLAN => []];
+    /** @var array<string, list<string>> add-on plan GUID => item names (urn form) */
+    public array $addons = [self::ADDON => []];
+
+    /**
+     * How a plan list answers one GUID instead of its usual answer (ok
+     * when the list knows the GUID, 1013 when it does not): "list GUID"
+     * (for example "service-plan-addon 8c30...") => [errcode, errtext], or
+     * 'missing' for no result at all.
+     *
+     * @var array<string, array{0: string, 1: string}|string>
+     */
+    public array $planAnswers = [];
+
+    /** @var array<string, array{id: string, login: string, type: string}> owner key ("id:N", "login:L") => account */
+    public array $accounts = [
+        'id:1' => ['id' => '1', 'login' => 'admin', 'type' => 'admin'],
+        'login:admin' => ['id' => '1', 'login' => 'admin', 'type' => 'admin'],
+        'id:5' => ['id' => '5', 'login' => 'cust1', 'type' => 'customer'],
+        'login:cust1' => ['id' => '5', 'login' => 'cust1', 'type' => 'customer'],
+        'id:6' => ['id' => '6', 'login' => 'cust2', 'type' => 'customer'],
+        'id:9' => ['id' => '9', 'login' => 'res1', 'type' => 'reseller'],
+    ];
+
+    /** @var list<string> every API-RPC request */
+    public array $requests = [];
+    /** @var list<string> every pm_Client lookup, "by:value" */
+    public array $lookups = [];
+    public int $planItemCalls = 0;
+    /** Whether a parent-id site read also lists the main domain (Plesk 18.0.81 does not, R8). */
+    public bool $parentListsMain = false;
+
+    /** @var callable(string): ?string a request => the message to throw for it, or null */
+    public $fail;
+
+    public function __construct()
+    {
+        $this->fail = static fn (string $request): ?string => null;
+    }
+
+    /** @param array<string, mixed> $webspace */
+    public function add(int $id, array $webspace): self
+    {
+        $this->webspaces[$id] = $webspace + [
+            'name' => 'w' . $id . '.example.test',
+            'hosting' => false,
+            'guid' => sprintf('%08x-0000-4000-8000-%012x', $id, $id),
+            'status' => 0,
+            'main_status' => 0,
+            'owner' => ['id' => '5'],
+            'locked' => false,
+            'synchronized' => true,
+            'plans' => [self::PLAN],
+            'items' => [],
+            'children' => [],
+            'mail' => [],
+            'databases' => [],
+            'throws' => [],
+            'error' => null,
+            'site_error' => null,
+            'site_answer' => null,
+        ];
+
+        return $this;
+    }
+
+    /** @return list<object> pm_Domain stand-ins */
+    public function domains(): array
+    {
+        $out = [];
+        foreach ($this->webspaces as $id => $w) {
+            $out[] = new class ($id, $w, $this) {
+                /** @param array<string, mixed> $w */
+                public function __construct(private int $id, private array $w, private PleskStandIn $plesk)
+                {
+                }
+
+                private function answer(string $method, mixed $value): mixed
+                {
+                    if (isset($this->w['throws'][$method])) {
+                        throw new RuntimeException($this->w['throws'][$method]);
+                    }
+
+                    return $value;
+                }
+
+                public function getId(): int { return $this->answer('getId', $this->id); }
+                public function getName(): string { return $this->answer('getName', $this->w['name']); }
+                public function hasHosting(): bool { return $this->answer('hasHosting', $this->w['hosting']); }
+
+                public function getSysUserLogin(): string
+                {
+                    if (!$this->w['hosting']) {
+                        throw new Exception('Site without PhysicalHosting cannot be Webspace');
+                    }
+
+                    return $this->answer('getSysUserLogin', 'u' . $this->id);
+                }
+
+                public function getHomePath(): string
+                {
+                    if (!$this->w['hosting']) {
+                        throw new Exception('Site without PhysicalHosting cannot be Webspace');
+                    }
+
+                    return $this->answer('getHomePath', '/var/www/vhosts/' . $this->w['name']);
+                }
+
+                /** @return list<string> */
+                public function getPlanItems(): array
+                {
+                    $this->plesk->planItemCalls++;
+
+                    throw new RuntimeException('getPlanItems() logs two lines in panel.log and must not be called');
+                }
+            };
+        }
+
+        return $out;
+    }
+
+    public function client(string $by, string $value): object
+    {
+        $this->lookups[] = $by . ':' . $value;
+        $account = $this->accounts[$by . ':' . $value] ?? null;
+        if ($account === null) {
+            throw new RuntimeException('no such account');
+        }
+
+        return new class ($account) {
+            /** @param array{id: string, login: string, type: string} $a */
+            public function __construct(private array $a)
+            {
+            }
+
+            public function getId(): int { return (int) $this->a['id']; }
+            public function getLogin(): string { return $this->a['login']; }
+            public function isAdmin(): bool { return $this->a['type'] === 'admin'; }
+            public function isReseller(): bool { return $this->a['type'] === 'reseller'; }
+            public function isClient(): bool { return $this->a['type'] === 'customer'; }
+        };
+    }
+
+    public function rpc(string $request): SimpleXMLElement
+    {
+        $this->requests[] = $request;
+        $why = ($this->fail)($request);
+        if ($why !== null) {
+            return new SimpleXMLElement('<packet><system><status>error</status><errcode>1</errcode><errtext>' . htmlspecialchars($why) . '</errtext></system></packet>');
+        }
+        $ids = static function (string $tag) use ($request): array {
+            preg_match_all('#<' . $tag . '>([^<]*)</' . $tag . '>#', $request, $m);
+
+            return $m[1];
+        };
+        $results = '';
+        if (str_starts_with($request, '<webspace><get>')) {
+            foreach ($ids('id') as $id) {
+                $w = $this->webspaces[(int) $id] ?? null;
+                if ($w === null) {
+                    $results .= '<result><status>error</status><errcode>1013</errcode><errtext>Webspace does not exist</errtext><filter-id>' . $id . '</filter-id><id>' . $id . '</id></result>';
+                    continue;
+                }
+                if ($w['error'] !== null) {
+                    $results .= '<result><status>error</status><errcode>' . $w['error'][0] . '</errcode><errtext>' . htmlspecialchars($w['error'][1]) . '</errtext><filter-id>' . $id . '</filter-id><id>' . $id . '</id></result>';
+                    continue;
+                }
+                $owner = isset($w['owner']['id']) ? '<owner-id>' . $w['owner']['id'] . '</owner-id>' : (isset($w['owner']['login']) ? '<owner-login>' . $w['owner']['login'] . '</owner-login>' : '');
+                $plans = '';
+                foreach ($w['plans'] as $guid) {
+                    $plans .= '<plan><plan-guid>' . $guid . '</plan-guid></plan>';
+                }
+                $items = '';
+                if (str_contains($request, '<plan-items/>') && $w['items'] !== null) {
+                    $items = '<plan-items>' . self::items($w['items']) . '</plan-items>';
+                }
+                $results .= '<result><status>ok</status><filter-id>' . $id . '</filter-id><id>' . $id . '</id><data><gen_info><name>' . $w['name'] . '</name><ascii-name>' . $w['name'] . '</ascii-name>'
+                    . '<status>' . $w['status'] . '</status>' . $owner . '<htype>vrt_hst</htype><guid>' . $w['guid'] . '</guid></gen_info>'
+                    . '<subscriptions><subscription><locked>' . ($w['locked'] ? 'true' : 'false') . '</locked><synchronized>' . ($w['synchronized'] ? 'true' : 'false') . '</synchronized>' . $plans . '</subscription></subscriptions>'
+                    . $items . '</data></result>';
+            }
+
+            return self::packet('webspace', $results);
+        }
+        foreach (['service-plan' => $this->plans, 'service-plan-addon' => $this->addons] as $list => $known) {
+            if (str_starts_with($request, '<' . $list . '><get>')) {
+                foreach ($ids('guid') as $guid) {
+                    $answer = $this->planAnswers[$list . ' ' . $guid] ?? null;
+                    if ($answer === 'missing') {
+                        continue;
+                    }
+                    if (is_array($answer)) {
+                        $results .= '<result><status>error</status><errcode>' . $answer[0] . '</errcode><errtext>' . htmlspecialchars($answer[1]) . '</errtext><guid>' . $guid . '</guid></result>';
+                        continue;
+                    }
+                    $results .= isset($known[$guid])
+                        ? '<result><status>ok</status><id>3</id><guid>' . $guid . '</guid>' . ($known[$guid] === [] ? '' : '<plan-items>' . self::items($known[$guid]) . '</plan-items>') . '</result>'
+                        : '<result><status>error</status><errcode>1013</errcode><errtext>There is no such a service plan</errtext><guid>' . $guid . '</guid></result>';
+                }
+
+                return self::packet($list, $results);
+            }
+        }
+        if (str_starts_with($request, '<site><get>')) {
+            foreach ($ids('parent-id') as $parent) {
+                $w = $this->webspaces[(int) $parent] ?? null;
+                $answer = $w['site_answer'] ?? null;
+                if ($answer === 'missing') {
+                    continue;
+                }
+                if (($w['site_error'] ?? null) !== null) {
+                    $results .= '<result><status>error</status><errcode>' . $w['site_error'][0] . '</errcode><errtext>' . htmlspecialchars($w['site_error'][1]) . '</errtext><filter-id>' . $parent . '</filter-id></result>';
+                    continue;
+                }
+                $filter = in_array($answer, ['no filter-id', 'neither'], true) ? null : (int) $parent;
+                $webspaceId = in_array($answer, ['no webspace-id', 'neither'], true) ? null : (is_int($answer) ? $answer : (int) $parent);
+                if ($w !== null && $this->parentListsMain) {
+                    $results .= self::site($filter, (int) $parent, $w['name'], $w['guid'], (int) $w['main_status'], $w['guid'], $webspaceId);
+                }
+                foreach ($w['children'] ?? [] as [$cid, $cname, $cguid, $cstatus]) {
+                    $results .= self::site($filter, $cid, $cname, $cguid, $cstatus, (string) ($w['guid'] ?? ''), $webspaceId);
+                }
+                if (($w['children'] ?? []) === []) {
+                    $results .= '<result><status>error</status><errcode>1013</errcode><errtext>Site does not exist</errtext><filter-id>' . $parent . '</filter-id></result>';
+                }
+            }
+            foreach ($ids('id') as $id) {
+                $w = $this->webspaces[(int) $id] ?? null;
+                if ($w !== null && $w['main_status'] !== null) {
+                    $results .= self::site((int) $id, (int) $id, $w['name'], $w['guid'], $w['main_status'], $w['guid'], (int) $id);
+                } else {
+                    $results .= '<result><status>error</status><errcode>1013</errcode><errtext>Site does not exist</errtext><filter-id>' . $id . '</filter-id></result>';
+                }
+            }
+
+            return self::packet('site', $results);
+        }
+        if (str_starts_with($request, '<mail><get_prefs>')) {
+            foreach ($ids('site-id') as $siteId) {
+                $on = true;
+                foreach ($this->webspaces as $w) {
+                    if (array_key_exists((int) $siteId, $w['mail'])) {
+                        $on = $w['mail'][(int) $siteId];
+                    }
+                }
+                if ($on === 'missing') {
+                    continue;
+                }
+                if ($on === 'error') {
+                    $results .= '<result><status>error</status><errcode>1000</errcode><errtext>Mail service is temporarily unavailable</errtext></result>';
+                } elseif ($on === 'error with id') {
+                    $results .= '<result><status>error</status><errcode>1000</errcode><errtext>Mail service is temporarily unavailable for domain with id = ' . $siteId . '</errtext></result>';
+                } elseif ($on === 'no mailservice') {
+                    $results .= '<result><status>ok</status><site-id>' . $siteId . '</site-id><prefs/></result>';
+                } elseif ($on === 'none') {
+                    $results .= '<result><status>error</status><errcode>1002</errcode><errtext>There is no DSMail service for domain with id = ' . $siteId . '</errtext></result>';
+                } else {
+                    $results .= '<result><status>ok</status><site-id>' . $siteId . '</site-id><prefs><mailservice>' . ($on ? 'true' : 'false') . '</mailservice></prefs></result>';
+                }
+            }
+
+            return new SimpleXMLElement('<packet><mail><get_prefs>' . $results . '</get_prefs></mail></packet>');
+        }
+        if (str_starts_with($request, '<database><get-db>')) {
+            foreach ($ids('webspace-id') as $id) {
+                foreach ($this->webspaces[(int) $id]['databases'] ?? [] as $db) {
+                    $results .= '<result><status>ok</status><filter-id>' . $id . '</filter-id><webspace-id>' . $id . '</webspace-id><name>' . $db . '</name><type>mysql</type><db-server-id>1</db-server-id></result>';
+                }
+            }
+
+            return new SimpleXMLElement('<packet><database><get-db>' . $results . '</get-db></database></packet>');
+        }
+        if (str_starts_with($request, '<db_server><get-local>')) {
+            return new SimpleXMLElement('<packet><db_server><get-local><result><status>ok</status><id>1</id><type>mysql</type></result></get-local></db_server></packet>');
+        }
+
+        throw new RuntimeException('the stand-in does not know the request ' . $request);
+    }
+
+    /** @param list<string> $names */
+    private static function items(array $names): string
+    {
+        return implode('', array_map(static fn (string $n): string => '<item><name>' . $n . '</name></item>', $names));
+    }
+
+    private static function site(?int $filter, ?int $id, string $name, string $guid, int $status, string $webspaceGuid, ?int $webspaceId): string
+    {
+        return '<result><status>ok</status>' . ($filter === null ? '' : '<filter-id>' . $filter . '</filter-id>') . ($id === null ? '' : '<id>' . $id . '</id>') . '<data><gen_info><name>' . $name . '</name><ascii-name>' . $name . '</ascii-name>'
+            . '<status>' . $status . '</status><guid>' . $guid . '</guid><webspace-guid>' . $webspaceGuid . '</webspace-guid>' . ($webspaceId === null ? '' : '<webspace-id>' . $webspaceId . '</webspace-id>') . '</gen_info></data></result>';
+    }
+
+    private static function packet(string $operator, string $results): SimpleXMLElement
+    {
+        return new SimpleXMLElement('<packet version="1.6.9.1"><' . $operator . '><get>' . $results . '</get></' . $operator . '></packet>');
+    }
+
+    /** The request count by its operator ("webspace", "site", ...). */
+    public function count(string $operator): int
+    {
+        return count(array_filter($this->requests, static fn (string $r): bool => str_starts_with($r, '<' . $operator . '>')));
+    }
+}
