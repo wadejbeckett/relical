@@ -10,8 +10,9 @@ namespace WHMCS\Module\Server\Relical\Whmcs;
  * A currency (tblcurrencies). $rate is WHMCS's rate against the default
  * currency as an exact decimal string without trailing zeros ("0.05"), never
  * a float, so a converted price can be rounded up to the cent exactly.
- * $prefix and $suffix are what WHMCS prints around an amount ("R", "€"),
- * used only in text for the administrator.
+ * $prefix, $suffix and $format are how WHMCS shows an amount in it (format
+ * 1: 1234.56, 2: 1,234.56, 3: 1.234,56, 4: 1,234), for the client page;
+ * $prefix and $suffix also in text for the administrator.
  */
 final class CurrencyRow
 {
@@ -22,6 +23,7 @@ final class CurrencyRow
         public readonly bool $isDefault,
         public readonly string $prefix = '',
         public readonly string $suffix = '',
+        public readonly int $format = 1,
     ) {
     }
 }

@@ -102,3 +102,42 @@ function relicalbilling_upgrade(array $vars): void
         logActivity('Relical for WHMCS: upgrade from ' . $from . ': ' . implode('; ', $done) . '.');
     }
 }
+
+/**
+ * The client page, index.php?m=relicalbilling (plan D2.3, D2.4, D6):
+ * Client\ClientPage checks that the logged-in client (WHMCS's session uid)
+ * owns the service and addon named and that the logged-in user may order
+ * or manage products on the account (Client\UserRights), then lists the service's domains that
+ * can be archived with their price, orders the archiving addon for one, or
+ * chooses the domain of a Pending addon. A POST is acted on only with
+ * WHMCS's CSRF token (check_token). The templates escape every value.
+ * https://developers.whmcs.com/addon-modules/client-area-output/
+ *
+ * @param array<string, mixed> $vars the module's settings, as WHMCS passes them
+ * @return array{pagetitle: string, breadcrumb: array<string, string>, templatefile: string, requirelogin: bool, forcessl: bool, vars: array<string, mixed>}
+ */
+function relicalbilling_clientarea(array $vars): array
+{
+    $clientId = isset($_SESSION['uid']) && is_numeric($_SESSION['uid']) ? (int) $_SESSION['uid'] : 0;
+    $isPost = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST';
+    $tokenValid = false;
+    if ($isPost && function_exists('check_token')) {
+        // check_token stops the request when the token is wrong.
+        check_token('WHMCS.default');
+        $tokenValid = true;
+    }
+    $page = \WHMCS\Module\Server\Relical\Client\ClientPage::fromWhmcs();
+    $rights = \WHMCS\Module\Server\Relical\Client\UserRights::fromWhmcs($clientId);
+    $result = $page->handle($clientId, $_GET, $isPost ? $_POST : null, $tokenValid, $rights);
+    $title = is_string($result['vars']['title'] ?? null) ? $result['vars']['title'] : '';
+    $result['vars']['token'] = function_exists('generate_token') ? (string) generate_token('plain') : '';
+
+    return [
+        'pagetitle' => $title,
+        'breadcrumb' => ['index.php?m=relicalbilling' => $title],
+        'templatefile' => 'templates/client/' . $result['view'],
+        'requirelogin' => true,
+        'forcessl' => false,
+        'vars' => $result['vars'],
+    ];
+}

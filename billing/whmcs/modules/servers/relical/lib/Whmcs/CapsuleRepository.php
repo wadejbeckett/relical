@@ -8,6 +8,7 @@ namespace WHMCS\Module\Server\Relical\Whmcs;
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\QueryException;
+use WHMCS\Module\Server\Relical\Client\OrderReservations;
 
 /**
  * The Repository on WHMCS's Capsule (https://developers.whmcs.com/advanced/db-interaction/),
@@ -27,6 +28,15 @@ final class CapsuleRepository implements Repository
         'Annually' => 'annually',
         'Biennially' => 'biennially',
         'Triennially' => 'triennially',
+    ];
+
+    private const SETUP_COLUMNS = [
+        'Monthly' => 'msetupfee',
+        'Quarterly' => 'qsetupfee',
+        'Semi-Annually' => 'ssetupfee',
+        'Annually' => 'asetupfee',
+        'Biennially' => 'bsetupfee',
+        'Triennially' => 'tsetupfee',
     ];
 
     /** @var \Closure(): \DateTimeImmutable */
@@ -302,6 +312,23 @@ final class CapsuleRepository implements Repository
         return $cents < 0 ? null : $cents;
     }
 
+    public function addonSetupFeeCents(int $addonProductId, int $currencyId, string $cycle): ?int
+    {
+        $column = self::SETUP_COLUMNS[$cycle] ?? throw new \InvalidArgumentException("no setup fee column for the cycle $cycle");
+        $value = $this->db->table('tblpricing')
+            ->where('type', 'addon')
+            ->where('relid', $addonProductId)
+            ->where('currency', $currencyId)
+            ->orderBy('id')
+            ->value($column);
+        if ($value === null) {
+            return null;
+        }
+        $cents = self::cents($value, "tblpricing.$column");
+
+        return $cents < 0 ? null : $cents;
+    }
+
     public function configuration(string $setting): ?string
     {
         $value = $this->db->table('tblconfiguration')->where('setting', $setting)->value('value');
@@ -353,6 +380,11 @@ final class CapsuleRepository implements Repository
             $out[] = self::bindingRow((array) $row);
         }
         return $out;
+    }
+
+    public function orderUnderWay(int $serviceId): bool
+    {
+        return (new OrderReservations($this->db, $this, $this->now))->heldForService($serviceId);
     }
 
     public function guidHolder(string $guid): ?int
@@ -626,6 +658,7 @@ final class CapsuleRepository implements Repository
             isDefault: self::flag($r['default']),
             prefix: self::str($r['prefix'] ?? ''),
             suffix: self::str($r['suffix'] ?? ''),
+            format: isset($r['format']) ? self::int($r['format']) : 1,
         );
     }
 

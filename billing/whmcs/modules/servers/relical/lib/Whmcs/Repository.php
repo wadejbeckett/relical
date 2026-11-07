@@ -143,6 +143,13 @@ interface Repository
      */
     public function addonPriceCents(int $addonProductId, int $currencyId, string $cycle): ?int;
 
+    /**
+     * The addon's setup fee in one currency and cycle (tblpricing), in
+     * cents; null when WHMCS has no price for that cycle. The cycles are
+     * those of addonPriceCents().
+     */
+    public function addonSetupFeeCents(int $addonProductId, int $currencyId, string $cycle): ?int;
+
     /** A general setting (tblconfiguration), or null when WHMCS has none. */
     public function configuration(string $setting): ?string;
 
@@ -183,6 +190,13 @@ interface Repository
      * @throws \InvalidArgumentException
      */
     public function guidHolder(string $guid): ?int;
+
+    /**
+     * Whether the client page holds a domain for an order on the service
+     * now (Client\OrderReservations): its addon may be created by WHMCS
+     * before the page binds the domain ordered.
+     */
+    public function orderUnderWay(int $serviceId): bool;
 
     /**
      * Writes the binding and, in the same transaction, its GUID lock: a live

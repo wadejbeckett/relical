@@ -66,7 +66,9 @@ final class IntentStore
     public const REASON_OVERDUE = 'overdue';
     public const REASON_RECOVERY = 'recovery';
     public const REASON_CHOSEN = 'chosen';
-    public const REASONS = [self::REASON_STATUS, self::REASON_OVERDUE, self::REASON_RECOVERY, self::REASON_CHOSEN];
+    /** A create that waited for the client page's order on the same service (Actions::create). */
+    public const REASON_DEFERRED = 'deferred';
+    public const REASONS = [self::REASON_STATUS, self::REASON_OVERDUE, self::REASON_RECOVERY, self::REASON_CHOSEN, self::REASON_DEFERRED];
 
     /**
      * WHMCS's addon statuses (tblhostingaddons.status) and the state each
