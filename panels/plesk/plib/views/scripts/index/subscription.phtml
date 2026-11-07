@@ -110,11 +110,15 @@ $job = fn (array $query): string => $this->jobUrl . '?' . http_build_query(['id'
 <?php endif; ?>
 <?php endif; ?>
 <?php $restore = ($this->archiveRestoreUrl ?? '') !== '' && $row['state'] === 'active' && ($row['archive']['state'] ?? '') === 'active'; ?>
-<?php if ($row['actions'] !== [] || $restore): ?>
+<?php $cleanup = ($this->cleanupUrl ?? '') !== '' && \Noiz\Relical\Cleanup::offered($row); ?>
+<?php if ($row['actions'] !== [] || $restore || $cleanup): ?>
 <p>
     <?php foreach ($row['actions'] as $kind => $label): ?>
     <a class="relical-button" href="<?php echo $e($job(['domain' => $row['name'], 'kind' => $kind])); ?>"><?php echo $e($label); ?></a>
     <?php endforeach; ?>
+    <?php if ($cleanup): ?>
+    <a class="relical-button" href="<?php echo $e($this->cleanupUrl . '&' . http_build_query(['domain' => $row['name']], '', '&', PHP_QUERY_RFC3986)); ?>">Clean-up</a>
+    <?php endif; ?>
     <?php if ($restore): ?>
     <a class="relical-button" href="<?php echo $e($this->archiveRestoreUrl . '&' . http_build_query(['domain' => $row['name']], '', '&', PHP_QUERY_RFC3986)); ?>">Restore archived mail</a>
     <?php endif; ?>
@@ -122,4 +126,7 @@ $job = fn (array $query): string => $this->jobUrl . '?' . http_build_query(['id'
 <?php endif; ?>
 <?php endforeach; ?>
 
+<?php if (($this->archivesUrl ?? '') !== ''): ?>
+<p class="relical-muted">Archives of domains that are no longer archived are on the <a href="<?php echo $e($this->archivesUrl); ?>">archives page</a>.</p>
+<?php endif; ?>
 <p><a href="<?php echo $e($this->backUrl); ?>">Back to Relical Backup</a></p>

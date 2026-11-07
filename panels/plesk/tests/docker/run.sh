@@ -554,6 +554,42 @@ timeout 600 bash -c "while docker exec $P pgrep -f 'relical -config /etc/relical
 px 'journalctl -u relical-backup.service --no-pager | grep -q "Relical nightly backup"' || fail "Run everything now did not start relical-backup.service"
 ok "Run everything now starts relical-backup.service (run-all.php); a second click says a run is already in progress"
 
+# Key escrow on the settings page: no recipient, no "Upload now"; a pasted
+# secret key is a field error that does not repeat it; with a recipient
+# "Upload now" starts relical-escrow.service (escrow-run.php) and the page
+# shows the verified upload. The test identity of the contract protects
+# nothing; the recipients are emptied again afterwards.
+grep -q 'Key escrow is not configured' "$WORK/after-run.html" || fail "the settings page without an escrow recipient does not say key escrow is not configured"
+grep -q '>Upload now</a>' "$WORK/after-run.html" && fail "the settings page offers Upload now without an escrow recipient"
+KEYGEN="$ROOT/panels/plesk/tests/fixtures/contract/cli/escrow-keygen.txt"
+ESECRET=$(grep '^AGE-SECRET-KEY-1' "$KEYGEN")
+EPUB=$(sed -n 's/^# public key: //p' "$KEYGEN")
+EFORM=${AFORM/archive_mode=copy-delete/archive_mode=copy}
+post admin /modules/relical/index.php/index/index "$WORK/after-run.html" "${EFORM/escrow_recipients=/escrow_recipients=$ESECRET}" > "$WORK/escrow-secret.json"
+grep -q '"escrow_recipients":\["This is a secret key' "$WORK/escrow-secret.json" || fail "a pasted secret key was not a field error: $(head -c 600 "$WORK/escrow-secret.json")"
+grep -qi "${ESECRET:16:20}" "$WORK/escrow-secret.json" && fail "the answer to a pasted secret key repeats it"
+px "grep -qi '${ESECRET:16:20}' /etc/relical/panel-settings.json /etc/relical/config.json" && fail "a pasted secret key reached the settings"
+post admin /modules/relical/index.php/index/index "$WORK/after-run.html" "${EFORM/escrow_recipients=/escrow_recipients=$EPUB}" \
+    | grep -q '"redirect":"\\/modules\\/relical\\/"' || fail "saving an escrow recipient did not redirect"
+px "grep -q '$EPUB' /etc/relical/config.json" || fail "the escrow recipient did not reach config.json"
+get admin /modules/relical/index.php "$WORK/escrow.html" >/dev/null
+grep -q '<tr><td>Recipients</td><td>1 public key</td></tr>' "$WORK/escrow.html" || fail "the settings page does not count the escrow recipient"
+grep -q 'Last verified upload</td><td class="relical-error">none yet' "$WORK/escrow.html" || fail "the settings page shows a verified escrow upload before any"
+grep -q 'href="/modules/relical/index.php/index/escrow">Upload now</a>' "$WORK/escrow.html" || fail "the settings page does not offer Upload now"
+[ "$(get admin /modules/relical/index.php/index/escrow "$WORK/escrow-confirm.html")" = 200 ] || fail "the Upload now page"
+post admin /modules/relical/index.php/index/escrow "$WORK/escrow-confirm.html" 'hidden=' \
+    | grep -q '"redirect":"\\/modules\\/relical\\/"' || fail "Upload now did not redirect"
+timeout 180 bash -c "until docker exec $P /usr/local/lib/relical/relical -config /etc/relical/config.json status | grep -q '\"escrow\"'; do sleep 2; done" \
+    || fail "Upload now recorded no escrow result"
+px 'journalctl -u relical-escrow.service --no-pager | grep -q "Relical key escrow upload"' || fail "Upload now did not start relical-escrow.service"
+get admin /modules/relical/index.php "$WORK/escrow-after.html" >/dev/null
+grep -q 'Last verified upload</td><td class="relical-ok">[0-9-]* [0-9:]* (relical-keys-' "$WORK/escrow-after.html" \
+    || fail "the settings page does not show the verified escrow upload: $(grep -o 'Last run</td><td[^<]*' "$WORK/escrow-after.html")"
+grep -q 'Last run</td><td class="relical-ok">' "$WORK/escrow-after.html" || fail "the settings page does not show the escrow run"
+post admin /modules/relical/index.php/index/index "$WORK/escrow-after.html" "$EFORM" | grep -q '"redirect":"\\/modules\\/relical\\/"' \
+    || fail "emptying the escrow recipients again did not redirect"
+ok "key escrow: a pasted secret key is a field error and is not repeated; with a recipient Upload now starts relical-escrow.service and the page shows the verified upload"
+
 # Every line except those step 3's deliberate ini probe wrote (lines
 # PROBE_FROM+1 to PROBE_TO), so a real error before or after it still counts.
 if px "awk -v a=$PROBE_FROM -v b=$PROBE_TO 'NR <= a || NR > b' /var/log/plesk/panel.log | grep -i 'fatal\|warning\|exception' | grep -i relical | grep -v 'Permission denied'" > "$WORK/panel-errors.txt"; then

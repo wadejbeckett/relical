@@ -1,0 +1,149 @@
+<?php
+/** @var pm_View $this */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+echo $this->render('index/_archive-style.phtml');
+$p = $this->page;
+$link = fn (array $row, string $do, array $more = []): string => $this->url . '?' . http_build_query(['archive' => $row['archive'], 'do' => $do] + $more, '', '&', PHP_QUERY_RFC3986);
+$facts = static function (array $row) use ($e): string {
+    return sprintf(
+        '%s (domain id %s), subscription %s, account %s',
+        $e($row['domain']['name']),
+        $e($row['domain']['id']),
+        $e($row['subscription']['name']),
+        $e($row['account']['login'] . ' (id ' . $row['account']['id'] . ')')
+    );
+};
+?>
+<?php if ($this->mode === 'list'): ?>
+<p>
+    Archives that no live domain uses any more (held), and archives that
+    share the binding of one domain with another archive. A held archive is
+    kept for the hold period; after it, it can be purged. Its mail can be
+    restored into any live mailbox, and it can be adopted into a domain
+    whose archive is missing or empty.
+</p>
+<?php if ($p['error'] !== ''): ?>
+<p class="relical-error">The archives could not be listed: <?php echo $e($p['error']); ?></p>
+<?php elseif ($p['rows'] === []): ?>
+<p class="relical-muted">There is no held archive and no duplicate binding.</p>
+<?php else: ?>
+<table class="relical-table">
+    <thead><tr><th>Archive</th><th>Last domain</th><th>Subscription</th><th>Account</th><th>State</th><th>Held since</th><th>Purge due</th><th>Size</th><th>Messages</th><th>Holds mail</th><th>Shares its binding with</th><th></th></tr></thead>
+    <tbody>
+    <?php foreach ($p['rows'] as $row): ?>
+        <tr>
+            <td><code><?php echo $e($row['archive']); ?></code></td>
+            <td><?php echo $e($row['domain']['name']); ?></td>
+            <td><?php echo $e($row['subscription']['name']); ?></td>
+            <td><?php echo $e($row['account']['login']); ?></td>
+            <td><?php echo $e($row['status']); ?></td>
+            <td><?php echo $e($row['held_since']); ?></td>
+            <td><?php echo $e($row['purge_due']); ?></td>
+            <td><?php echo $e($row['size']); ?></td>
+            <td><?php echo $e($row['messages']); ?></td>
+            <td><?php echo $row['has_content'] ? 'yes' : 'no'; ?></td>
+            <td><?php echo $e(implode(', ', $row['duplicate_of'])); ?></td>
+            <td>
+                <?php foreach ($row['actions'] as $kind => $label): ?>
+                <a class="relical-button" href="<?php echo $e($link($row, $kind === 'restore-into' ? 'restore' : $kind)); ?>"><?php echo $e($label); ?></a>
+                <?php endforeach; ?>
+                <?php if (!$row['purge']['offered'] && $row['state'] === 'held'): ?><br><span class="relical-muted"><?php echo $e($row['purge']['why']); ?></span><?php endif; ?>
+            </td>
+        </tr>
+    <?php endforeach; ?>
+    </tbody>
+</table>
+<?php endif; ?>
+<?php if ($p['unreadable'] > 0): ?>
+<p class="relical-error"><?php echo $e($p['unreadable'] === 1 ? '1 entry of the list could not be read.' : $p['unreadable'] . ' entries of the list could not be read.'); ?></p>
+<?php endif; ?>
+<p><a href="<?php echo $e($this->backUrl); ?>">Back to Relical Backup</a></p>
+
+<?php else: ?>
+<?php $row = $this->row; ?>
+<p><strong>Archive <code><?php echo $e($row['archive']); ?></code></strong>: <?php echo $facts($row); ?>. <?php echo $e($row['status']); ?>; <?php echo $e($row['messages']); ?> messages, <?php echo $e($row['size']); ?>.</p>
+<?php if ($this->readError !== ''): ?><p class="relical-error"><?php echo $e($this->readError); ?></p><?php endif; ?>
+
+<?php if ($this->mode === 'adopt'): ?>
+<p>
+    Adopting gives the archive to the domain chosen below: that domain's next
+    archive run continues on it, and the domain's own archive, which must be
+    missing or empty, is retired. The previous account is
+    <strong><?php echo $e($row['account']['login']); ?></strong>.
+</p>
+<p>
+    <?php if ($this->other): ?>
+    Domains of every account are listed. <a href="<?php echo $e($this->switchUrl); ?>">Show only the previous account's domains</a>
+    <?php else: ?>
+    Only domains of the previous account are listed<?php if ($row['reason'] === 'owner-changed'): ?>; the archive's own domain is now under another account, so it is listed with the "different account" switch<?php endif; ?>.
+    <a href="<?php echo $e($this->switchUrl); ?>">Different account</a>: list the domains of other accounts too (the previous account's login is then asked for).
+    <?php endif; ?>
+</p>
+<?php if ($this->targets === []): ?>
+<p class="relical-muted">No domain can take this archive: adoption goes only into a live archived domain whose archive is missing or empty.</p>
+<?php else: ?>
+<?php echo $this->form; ?>
+<?php endif; ?>
+
+<?php elseif ($this->mode === 'restore'): ?>
+<p>
+    Restores the whole of one archived mailbox into a live mailbox, in a new
+    folder. The mailbox's own mail is not touched; the restored folder is
+    archived by that domain's archive from then on. The previous account is
+    <strong><?php echo $e($row['account']['login']); ?></strong>.
+</p>
+<p>
+    <?php if ($this->other): ?>
+    Subscriptions of every account are listed. <a href="<?php echo $e($this->switchUrl); ?>">Show only the previous account's subscriptions</a>
+    <?php else: ?>
+    Only subscriptions of the previous account are listed.
+    <a href="<?php echo $e($this->switchUrl); ?>">Different account</a>: list the subscriptions of other accounts too (the previous account's login is then asked for).
+    <?php endif; ?>
+</p>
+<?php if ($this->target === null): ?>
+<?php if ($this->targets === []): ?>
+<p class="relical-muted">No subscription is listed.</p>
+<?php else: ?>
+<ul>
+    <?php foreach ($this->targets as $t): ?>
+    <li><a href="<?php echo $e($this->chooseUrl . rawurlencode($t['subscription'])); ?>"><?php echo $e($t['label']); ?></a></li>
+    <?php endforeach; ?>
+</ul>
+<?php endif; ?>
+<?php else: ?>
+<p>Into a mailbox of <strong><?php echo $e($this->target['label']); ?></strong>.</p>
+<?php if ($this->readError === ''): ?><?php echo $this->form; ?><?php endif; ?>
+<?php endif; ?>
+
+<?php elseif ($this->mode === 'purge-dry-run'): ?>
+<p>
+    Checks every guard of the purge of this archive and shows the result.
+    Nothing is deleted; the purge itself is offered when the dry run has
+    finished and every guard passed.
+</p>
+<?php echo $this->form; ?>
+
+<?php else: ?>
+<p class="relical-error"><strong>A purge deletes this archive and all the mail in it for good.</strong></p>
+<?php $g = $this->guards; ?>
+<?php if (!$this->dryRunFound): ?>
+<p>A purge runs only after its own finished dry run of the last hour. <a class="relical-button" href="<?php echo $e($this->dryRunUrl); ?>">Purge (dry run first)</a></p>
+<?php else: ?>
+<table class="relical-table">
+    <thead><tr><th>Guard</th><th>Passed</th><th>Detail</th></tr></thead>
+    <tbody>
+    <?php foreach ($g['rows'] as $cells): ?>
+        <tr class="<?php echo $cells[1] === 'yes' ? '' : 'relical-error'; ?>"><td><?php echo $e($cells[0]); ?></td><td><?php echo $e($cells[1]); ?></td><td><?php echo $e($cells[2]); ?></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+</table>
+<?php if ($g['blocked']): ?>
+<p class="relical-error">A guard failed, so the archive cannot be purged. <a href="<?php echo $e($this->dryRunUrl); ?>">Run the dry run again</a></p>
+<?php else: ?>
+<?php if ($g['live_match']): ?><p class="relical-notice">A live domain or account matches this archive: the purge needs the second tick below.</p><?php endif; ?>
+<?php echo $this->form; ?>
+<?php endif; ?>
+<?php endif; ?>
+<?php endif; ?>
+<p><a href="<?php echo $e($this->url); ?>">Back to the archives</a></p>
+<?php endif; ?>

@@ -1,0 +1,31 @@
+{
+  "name": "relical-keys-host.example.test-20261106T053012Z.tar.age",
+  "time": "2026-11-06T05:30:12Z",
+  "recipients": [
+    "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
+    "age1g7apd8qgl6d74hu449egryzhlexa042ru6pk3agas24kvz24epjq8tk7kj"
+  ],
+  "files": {
+    "_server.key": "486f9fbce1d2e0e3f45b25a48b4b0efaf682fd613ff8c875d1a5dc724f6ea064",
+    "archive/a0c1d2e3f4a5b6c7d.key": "4eba25f3ee2bf9bb75ea8f9fed49347a4015d85e2f26c68bdda6096bf193352b",
+    "archive/a0c1d2e3f4a5b6c7d.owner": "4a9d4244b1340fe7fb5dce1584eb87f78753fc0949eb6a731e441c35465688c0",
+    "archive/a0c2d3e4f5a6b7c8e.key": "2e170f82eb30eff55b908597932149c1eb51872b838705c0941de9fd47a4d9c2",
+    "archive/a0c2d3e4f5a6b7c8e.owner": "4611907fb5ae3717759edd572deaadf704acbc9d36ab2d32182920cc15beed67",
+    "archive/a1b2c3d4e5f607189.key": "9de8d5c3581a4c62aa245ccb00696b9c0255e98db82434b03406a5af992ec280",
+    "archive/a1b2c3d4e5f607189.owner": "55be8f0842464dabbdaec7bc79c994e368d84e8c55d8a74396d372ffe9cbeebd",
+    "archive/a3f9c2e17b4d5a608.key": "207e84bac6f8442a8d1e3edf64012d56a0f49a70e5ff2f3d885c3cd5f9a68c82",
+    "archive/a3f9c2e17b4d5a608.owner": "8dd67672d08ea8e94afaf272ddf580746840450a9e68180c6d40fe18c1e0094d",
+    "archive/a5d07c3e9b1f24861.key": "0fa88c7e3a6bd7d79d6734bd3dc986451e757f5732906ad75c6f8e717bd7af44",
+    "archive/a5d07c3e9b1f24861.owner": "9d270dcb0188d647645973389367aac1df76a53e012635d0375a30fc14917cd7",
+    "archive/a7b8c9d0e1f203145.key": "865dc17055b995045e102eabdbecc20e605c59eb789c2780b0e7f20704fb8ce8",
+    "archive/a7b8c9d0e1f203145.owner": "9dc9ad4919e4a064ceac7d482c02b029766f0897957c2f0e2ee99f5c4cc834c3",
+    "archive/a9c8b7d6e5f403127.key": "82bac46ee88d7456488192d191473184de99b49e5749114a24365472bad20bd0",
+    "archive/a9c8b7d6e5f403127.owner": "5a0bc778345a9fa6abcba68b39fbabb582c696b5e99f8e660d5da57d068101c4",
+    "example.test.id": "5041631321138399b496586b3ab963ceebe430c106271114e7e24be6c3013778",
+    "example.test.key": "400fec51412198389db8623a9e052e1f426f9475c6b3e0508e865ea7569648cf",
+    "nohost.example.test.id": "318c506b66b55ac6a744939823351b4563e7a9823372050af859911135312296",
+    "nohost.example.test.key": "8425222bee57c6add415ac280856d48b0f2dafeac266a13ae1b941112372d127",
+    "old.example.test.id": "34fa73b8af54ba5bcf5e3a1e14a05b14b213e96b8b87a15440a1300a2fa9dc8b",
+    "old.example.test.key": "2386ff164e1e12af211820057034b512d8d6b3be75728928d055f061fa5849a5"
+  }
+}

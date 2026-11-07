@@ -62,6 +62,38 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 </p>
 <?php echo $this->archiveForm; ?>
 
+<h4 class="relical-section">Key escrow</h4>
+<p class="relical-muted">
+    Every day at 05:30 the archive keys are encrypted to the escrow recipients
+    above and uploaded beside the archives, so the archives can still be
+    opened with your secret key if this server is lost.
+</p>
+<?php $k = $this->escrow; ?>
+<?php if ($this->escrowRecipients === 0): ?>
+<p class="relical-error">Key escrow is not configured: add at least one escrow recipient above.</p>
+<?php else: ?>
+<table class="relical-table">
+    <tbody>
+        <tr><td>Recipients</td><td><?php echo $e($this->escrowRecipients === 1 ? '1 public key' : $this->escrowRecipients . ' public keys'); ?></td></tr>
+        <?php if ($k['last_verified'] !== null): ?>
+        <tr><td>Last verified upload</td><td class="relical-ok"><?php echo $e($k['last_verified']['time'] . ($k['last_verified']['name'] !== '' ? ' (' . $k['last_verified']['name'] . ')' : '')); ?></td></tr>
+        <?php else: ?>
+        <tr><td>Last verified upload</td><td class="relical-error">none yet</td></tr>
+        <?php endif; ?>
+        <?php if ($k['last'] !== null): ?>
+        <?php if ($k['last']['ok']): ?>
+        <tr><td>Last run</td><td class="relical-ok"><?php echo $e($k['last']['time'] . ': ' . ($k['last']['note'] !== '' ? $k['last']['note'] : 'OK')); ?></td></tr>
+        <?php else: ?>
+        <tr><td>Last run</td><td class="relical-error"><?php echo $e($k['last']['time'] . ': failed: ' . $k['last']['error']); ?></td></tr>
+        <?php endif; ?>
+        <?php endif; ?>
+    </tbody>
+</table>
+<p>
+    <a class="relical-button" href="<?php echo $e($this->escrowUrl); ?>">Upload now</a>
+</p>
+<?php endif; ?>
+
 <h3 class="relical-section">Storage Box access</h3>
 <?php if ($this->publicKey['key'] !== ''): ?>
 <p>Add this public key to the Storage Box's <code>authorized_keys</code> (for the user above):</p>
@@ -148,6 +180,7 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <p>
     <a class="relical-button" href="<?php echo $e($this->backupUrl . '?all=1'); ?>">Run everything now</a>
     <a class="relical-button" href="<?php echo $e($this->logUrl); ?>">Show the log</a>
+    <?php if (($this->archivesUrl ?? '') !== ''): ?><a class="relical-button" href="<?php echo $e($this->archivesUrl); ?>">Held email archives</a><?php endif; ?>
 </p>
 
 <h3 class="relical-section">Last report<?php if ($this->report['skipped_count'] > 0): ?> <span class="relical-error">(<?php echo $e($this->report['skipped_count']); ?> skipped)</span><?php endif; ?></h3>

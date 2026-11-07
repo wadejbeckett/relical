@@ -143,6 +143,62 @@ final class CommandTest extends TestCase
         );
     }
 
+    public function testUploadNowStartsTheDailyEscrowUnit(): void
+    {
+        self::assertSame(
+            ['mode' => 'systemd', 'argv' => ['/usr/bin/systemctl', 'start', '--no-block', 'relical-escrow.service']],
+            Command::escrowRun('/usr/bin/systemctl')
+        );
+        $detached = Command::escrowRun(null);
+        self::assertSame('detached', $detached['mode']);
+        // The upload itself, never a dry run, with the server's configuration.
+        self::assertSame(['/usr/local/lib/relical/relical', '-config', '/etc/relical/config.json', 'escrow'], $detached['argv']);
+        self::assertContains('escrow-run.php', Command::SCRIPTS);
+        self::assertSame([], Command::scriptArgs('escrow-run.php', []));
+    }
+
+    public function testAFailedSystemctlStartIsAnError(): void
+    {
+        $ok = ['code' => 0, 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+        self::assertNull(Command::startFailure($ok, 'relical-escrow.service'));
+        self::assertSame(
+            'systemctl start relical-escrow.service: Unit relical-escrow.service is masked.',
+            Command::startFailure(['code' => 1, 'stderr' => "\nUnit relical-escrow.service is masked.\n \n"] + $ok, 'relical-escrow.service')
+        );
+        self::assertSame('systemctl start relical-backup.service: exit 5', Command::startFailure(['code' => 5] + $ok, 'relical-backup.service'));
+        // Stopped after its time: code -1, and no answer to rely on.
+        self::assertSame(
+            'systemctl start relical-escrow.service: no answer within 30 seconds',
+            Command::startFailure(['code' => -1, 'timed_out' => true] + $ok, 'relical-escrow.service')
+        );
+        self::assertSame(
+            'systemctl start relical-escrow.service: no answer within 30 seconds',
+            Command::startFailure(['code' => 0, 'timed_out' => true] + $ok, 'relical-escrow.service'),
+            'a timed out start is never a started one'
+        );
+        foreach (['escrow-run.php' => 'Units::ESCROW_SERVICE', 'run-all.php' => 'Units::BACKUP_SERVICE'] as $script => $unit) {
+            $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/' . $script);
+            self::assertStringContainsString('Command::startFailure(Process::capture($plan[\'argv\'], Command::START_TIMEOUT), ' . $unit . ')', $source, $script);
+        }
+    }
+
+    public function testTheUploadNowScriptChecksItsArgumentsBeforeItNeedsRoot(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/escrow-run.php');
+        $args = strpos($source, "Command::scriptArgs('escrow-run.php', array_slice(\$argv, 1))");
+        $root = strpos($source, "ScriptIO::requireRoot('escrow-run.php')");
+        self::assertNotFalse($args);
+        self::assertNotFalse($root);
+        self::assertLessThan($root, $args);
+        self::assertStringContainsString('Command::escrowRun(', $source);
+        self::assertStringNotContainsString('RootArgs::decode', $source);
+
+        // Refused as the panel user, before anything runs.
+        $result = Process::capture([PHP_BINARY, __DIR__ . '/../plib/scripts/escrow-run.php', '--dry-run'], 10);
+        self::assertSame(2, $result['code']);
+        self::assertStringContainsString('takes no arguments', $result['stdout'] . $result['stderr']);
+    }
+
     public function testTheRootEntryPointRefusesOtherScripts(): void
     {
         foreach (['', 'zz.php', '../scripts/cli.php', 'cli.php/../x', '-x'] as $script) {
@@ -899,6 +955,7 @@ final class CommandTest extends TestCase
         yield 'restore-result' => ['restore-result.php', [self::RESTORE_ID]];
         yield 'restore-running' => ['restore-running.php', ['example.test']];
         yield 'run-all' => ['run-all.php', []];
+        yield 'escrow-run' => ['escrow-run.php', []];
         yield 'restore-read snapshots' => ['restore-read.php', ['snapshots', 'example.test']];
         yield 'restore-read mailboxes' => ['restore-read.php', ['mailboxes', 'example.test']];
         yield 'restore-read ls top' => ['restore-read.php', ['ls', 'example.test', 'abcdef12']];
@@ -919,6 +976,14 @@ final class CommandTest extends TestCase
         yield 'archive-read status' => ['archive-read.php', ['status', 'example.test', 'example.test']];
         yield 'archive-read points' => ['archive-read.php', ['points', 'example.test', 'example.test', '4']];
         yield 'archive-read list' => ['archive-read.php', ['list']];
+        yield 'control info' => ['control.php', ['info']];
+        yield 'control archive-get' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '23']];
+        yield 'control archive-end with every field' => ['control.php', ['archive-end', '--subscription-id', '17', '--subscription-name', 'example.test', '--domain-id', '17', '--domain-name', 'example.test', '--request-id', 'billing-54-end-20261106']];
+        yield 'control usage' => ['control.php', ['usage']];
+        yield 'control from the hook' => ['control.php', ['--call', self::CALL]];
+        yield 'usage all' => ['usage.php', []];
+        yield 'usage of a subscription' => ['usage.php', ['17']];
+        yield 'usage of a domain' => ['usage.php', ['17', '23']];
         yield 'archive-read domains' => ['archive-read.php', ['domains', '17', 'example.test']];
         yield 'restore-run archive' => ['restore-run.php', array_merge([self::RESTORE_ID], self::archiveRestore())];
         yield 'restore-run archive of a run with dates' => ['restore-run.php', [self::RESTORE_ID, 'archive-restore', '--subscription', 'example.test', '--domain', 'shop.example.test', '--from', '12', '--into', 'alice@example.test', '--as-at', 'r20261106T030500Z-3fa8c2', '--since', '1790812800', '--before', '1793404800', '--request', self::RESTORE_ID]];
@@ -932,6 +997,9 @@ final class CommandTest extends TestCase
         return array_merge(['archive-restore', '--subscription', 'example.test', '--domain', 'example.test', '--from', '4', '--into', 'bob@example.test',
             '--folder-guid', 'd588773410aced6ade0d0000d23dd890', '--request', $request], $extra);
     }
+
+    /** What the hook hands over for {"archive-get": {"subscription_id": "17"}} from admin at 192.0.2.10. */
+    private const CALL = '{"op":"617263686976652d676574","ops":1,"fields":[["737562736372697074696f6e5f6964","3137"]],"more":false,"caller_admin":true,"caller_login":"61646d696e","source_address":"3139322e302e322e3130"}';
 
     private const JOB_ID = 'j20261106T091200Z-3fa8c2';
 
@@ -1004,6 +1072,9 @@ final class CommandTest extends TestCase
         yield 'restore-result twice' => ['restore-result.php', [self::RESTORE_ID, self::RESTORE_ID]];
         yield 'restore-running of the server' => ['restore-running.php', ['_server']];
         yield 'run-all with an argument' => ['run-all.php', ['--all']];
+        yield 'escrow-run with a dry run' => ['escrow-run.php', ['--dry-run']];
+        yield 'escrow-run with a recipient' => ['escrow-run.php', ['age1g7apd8qgl6d74hu449egryzhlexa042ru6pk3agas24kvz24epjq8tk7kj']];
+        yield 'escrow-run with an empty argument' => ['escrow-run.php', ['']];
         yield 'restore-running without a subscription' => ['restore-running.php', []];
         yield 'restore-running with a path' => ['restore-running.php', ['../x']];
         yield 'restore-read nothing' => ['restore-read.php', []];
@@ -1018,6 +1089,25 @@ final class CommandTest extends TestCase
         yield 'restore-read ls too much' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', 'a', 'b']];
         yield 'cache-clear the server' => ['cache-clear.php', ['_server']];
         yield 'cache-clear two' => ['cache-clear.php', ['example.test', 'other.example.test']];
+        yield 'control nothing' => ['control.php', []];
+        yield 'control an unknown operation' => ['control.php', ['archive-purge', '--subscription-id', '17', '--domain-id', '17']];
+        yield 'control a request id starting with "-"' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '17', '--request-id', '-x']];
+        yield 'control a request id with a space' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '17', '--request-id', 'a b']];
+        yield 'control a request id over 128' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '17', '--request-id', str_repeat('a', 129)]];
+        yield 'control a leading zero' => ['control.php', ['archive-get', '--subscription-id', '017', '--domain-id', '17']];
+        yield 'control an upper-case name' => ['control.php', ['subscription-get', '--subscription-name', 'Example.test']];
+        yield 'control a field twice' => ['control.php', ['archive-get', '--subscription-id', '17', '--subscription-id', '18', '--domain-id', '17']];
+        yield 'control a field without its value' => ['control.php', ['archive-get', '--subscription-id']];
+        yield 'control an unknown flag' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '17', '--force', 'yes']];
+        yield 'control a flag written with "_"' => ['control.php', ['archive-get', '--subscription_id', '17']];
+        yield 'control the operation after a flag' => ['control.php', ['--subscription-id', '17', 'info']];
+        yield 'control --call without its argument' => ['control.php', ['--call']];
+        yield 'control --call with another' => ['control.php', ['--call', self::CALL, 'info']];
+        yield 'control --call with raw text' => ['control.php', ['--call', '{"op":"archive-get"}']];
+        yield 'usage three ids' => ['usage.php', ['17', '23', '1']];
+        yield 'usage a name' => ['usage.php', ['example.test']];
+        yield 'usage a leading zero' => ['usage.php', ['017']];
+        yield 'usage an option' => ['usage.php', ['--all']];
         yield 'subscription-settings nothing' => ['subscription-settings.php', []];
         yield 'subscription-settings an unknown operation' => ['subscription-settings.php', ['delete', '17']];
         yield 'subscription-settings get by name' => ['subscription-settings.php', ['get', 'example.test']];
@@ -1079,6 +1169,38 @@ final class CommandTest extends TestCase
         self::assertNotSame($args, RootArgs::encode($args), 'the encoded form differs');
     }
 
+    /** @return iterable<string, array{string, list<string>}> */
+    public static function controlArgumentsWithNonASCII(): iterable
+    {
+        yield 'control the subscription id' => ['control.php', ['archive-get', '--subscription-id', '1७', '--domain-id', '17']];
+        yield 'control the domain name' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-name', 'bücher.example.test']];
+        yield 'control the request id' => ['control.php', ['archive-get', '--subscription-id', '17', '--domain-id', '17', '--request-id', 'billing-ü']];
+        yield 'control the operation' => ['control.php', ['archive-gét', '--subscription-id', '17', '--domain-id', '17']];
+        yield 'control the argument of --call' => ['control.php', ['--call', str_replace('"ops"', '"öps"', self::CALL)]];
+        yield 'usage the id' => ['usage.php', ['1७']];
+    }
+
+    /**
+     * control.php and usage.php take no free text (delta, E1): a value that
+     * is not ASCII is refused raw, and refused encoded too, since neither
+     * decodes RootArgs and the encoded value arrives starting with "-".
+     *
+     * @dataProvider controlArgumentsWithNonASCII
+     * @param list<string> $args
+     */
+    public function testTheControlScriptsRefuseNonASCIIRawAndEncoded(string $script, array $args): void
+    {
+        foreach ([$args, RootArgs::encode($args)] as $sent) {
+            try {
+                Command::scriptArgs($script, $sent);
+                self::fail('accepted: ' . implode(' ', $sent));
+            } catch (InvalidArgumentException $e) {
+                self::assertDoesNotMatchRegularExpression('/[^\x20-\x7e]/', $e->getMessage());
+            }
+        }
+        self::assertNotSame($args, RootArgs::encode($args), 'the encoded form differs');
+    }
+
     /** @return iterable<string, array{string}> */
     public static function payloadsOnlyTheTextRuleRefuses(): iterable
     {
@@ -1129,7 +1251,7 @@ final class CommandTest extends TestCase
         // scriptArgs(). A script missing from scriptArgs() would fall to
         // "takes no arguments", so the ones that take arguments are named.
         $source = (string) file_get_contents(__DIR__ . '/../plib/library/Relical/Command.php');
-        $noArguments = ['write-config.php', 'install-timers.php', 'overview.php', 'probe.php', 'log-tail.php', 'running.php', 'run-all.php'];
+        $noArguments = ['write-config.php', 'install-timers.php', 'overview.php', 'probe.php', 'log-tail.php', 'running.php', 'run-all.php', 'escrow-run.php'];
         foreach (Command::SCRIPTS as $script) {
             $hasCase = str_contains($source, "case '" . $script . "':");
             self::assertSame(!in_array($script, $noArguments, true), $hasCase, $script);

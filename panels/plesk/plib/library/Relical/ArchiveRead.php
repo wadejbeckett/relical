@@ -13,8 +13,11 @@ use RuntimeException;
  *     status <subscription> <domain>         archive-status --domain D
  *     points <subscription> <domain> <mbx>   archive-points --domain D --from MBX
  *     list                                   archive-list --held (administrators)
+ *     held-status <archive id>               archive-status --archive A (administrators: a held
+ *                                            archive, or one whose binding is duplicated)
  *     domains <subscription id> <subscription>
  *                                            usage (the archived domains of one subscription)
+ *     usage                                  usage (administrators: the whole document)
  *
  * The answers are cached for RestoreStore::CACHE_TTL seconds, like the
  * restore screens' reads, in the root-only restores directory, and cleared
@@ -26,7 +29,11 @@ use RuntimeException;
  * archive id). A domain that moves to another subscription is therefore
  * never answered from the cache of the one it left, and one subscription's
  * entries never serve another's. The held list is server-wide and stored
- * under `_server`.
+ * under `_server`, and so is `held-status` (the archives page's status of
+ * one archive by its id, which may have no live subscription), keyed by
+ * the archive id and cached only when the core answered for that archive.
+ * `usage` answers the administrator's archives page with the whole usage
+ * document, the same cached copy `domains` reads.
  *
  * `domains` answers which domains of one subscription have an archive
  * that is `active` or `frozen` (or `blocked` by a duplicated binding), for
@@ -62,8 +69,11 @@ final class ArchiveRead
         $args = array_values(array_map('strval', $args));
         $kind = $args[0] ?? '';
         $count = count($args);
-        if ($kind === 'list' && $count === 1) {
-            return ['kind' => 'list', 'subscription' => Paths::SERVER_REPO, 'domain' => '', 'mbx' => '', 'id' => ''];
+        if (($kind === 'list' || $kind === 'usage') && $count === 1) {
+            return ['kind' => $kind, 'subscription' => Paths::SERVER_REPO, 'domain' => '', 'mbx' => '', 'id' => ''];
+        }
+        if ($kind === 'held-status' && $count === 2) {
+            return ['kind' => 'held-status', 'subscription' => Paths::SERVER_REPO, 'domain' => '', 'mbx' => '', 'id' => Command::archiveId($args[1])];
         }
         if ($kind === 'status' && $count === 3) {
             return ['kind' => 'status', 'subscription' => Command::domain($args[1]), 'domain' => Command::domain($args[2]), 'mbx' => '', 'id' => ''];
@@ -75,7 +85,7 @@ final class ArchiveRead
             return ['kind' => 'domains', 'subscription' => Command::domain($args[2]), 'domain' => '', 'mbx' => '', 'id' => SubscriptionSettings::id($args[1])];
         }
 
-        throw new InvalidArgumentException('archive-read.php takes "status <subscription> <domain>", "points <subscription> <domain> <mailbox number>", "domains <subscription id> <subscription>" or "list"');
+        throw new InvalidArgumentException('archive-read.php takes "status <subscription> <domain>", "points <subscription> <domain> <mailbox number>", "domains <subscription id> <subscription>", "held-status <archive id>", "usage" or "list"');
     }
 
     /**
@@ -88,7 +98,8 @@ final class ArchiveRead
     {
         $cli = match ($read['kind']) {
             'list' => ['archive-list', '--held'],
-            'domains' => ['usage'],
+            'domains', 'usage' => ['usage'],
+            'held-status' => ['archive-status', '--archive', $read['id']],
             'status' => ['archive-status', '--domain', $read['domain']],
             default => ['archive-points', '--domain', $read['domain'], '--from', $read['mbx']],
         };
@@ -111,6 +122,11 @@ final class ArchiveRead
         if ($read['kind'] === 'domains') {
             return self::domains($store, $read, $core, $now);
         }
+        if ($read['kind'] === 'usage') {
+            $usage = self::usageDocument($store, $core, $now);
+
+            return is_string($usage) ? ['code' => 0, 'stdout' => $usage, 'stderr' => ''] : $usage;
+        }
         $cached = $store->cached($read['subscription'], self::cacheKind($read), $now, self::cacheKey($read));
         if ($cached !== null) {
             return ['code' => 0, 'stdout' => $cached, 'stderr' => ''];
@@ -127,6 +143,9 @@ final class ArchiveRead
             }
             if ($read['kind'] === 'list') {
                 return self::fetch($store, $read, $core, $now, static fn (array $data): ?string => array_is_list($data) ? null : 'the held list is not a list');
+            }
+            if ($read['kind'] === 'held-status') {
+                return self::fetch($store, $read, $core, $now, static fn (array $data): ?string => ($data['archive'] ?? null) === $read['id'] ? null : 'the core answered for another archive');
             }
             // Points are answered only for a domain whose status shows it
             // in this subscription (from the cache, or asked now).
@@ -160,39 +179,57 @@ final class ArchiveRead
      */
     private static function domains(RestoreStore $store, array $read, callable $core, int $now): array
     {
-        $usage = $store->cached(Paths::SERVER_REPO, 'usage', $now);
-        if ($usage === null) {
-            $lock = $store->archiveReadLock(Paths::SERVER_REPO);
-            if ($lock === null) {
-                throw new RuntimeException(self::BUSY);
-            }
-            $slot = null;
-            try {
-                $slot = $store->readSlot();
-                if ($slot === null) {
-                    throw new RuntimeException(self::SERVER_BUSY);
-                }
-                $usageRead = ['kind' => 'domains', 'subscription' => Paths::SERVER_REPO, 'domain' => '', 'mbx' => '', 'id' => ''];
-                $fetched = self::fetch($store, $usageRead, $core, $now, static fn (array $data): ?string => self::usageRefusal($data));
-            } finally {
-                if ($slot !== null) {
-                    RestoreStore::unlock($slot);
-                }
-                RestoreStore::unlock($lock);
-            }
-            if ($fetched['code'] !== 0) {
-                // The core's own error names nothing of a subscription; it
-                // is passed on, never the document.
-                $error = json_decode(trim($fetched['stdout']), true);
-
-                return ['code' => $fetched['code'], 'stdout' => json_encode(['error' => is_string($error['error'] ?? null) ? $error['error'] : 'the usage document could not be read'], JSON_UNESCAPED_SLASHES) . "\n", 'stderr' => ''];
-            }
-            $usage = $fetched['stdout'];
+        $usage = self::usageDocument($store, $core, $now);
+        if (!is_string($usage)) {
+            return $usage;
         }
         $data = json_decode(trim($usage), true);
         $domains = self::subscriptionDomains(is_array($data) ? $data : [], $read['id'], $read['subscription']);
 
         return ['code' => 0, 'stdout' => json_encode(['subscription' => ['id' => $read['id'], 'name' => $read['subscription']], 'domains' => $domains], JSON_UNESCAPED_SLASHES) . "\n", 'stderr' => ''];
+    }
+
+    /**
+     * The usage document as the core printed it, from the server's cache
+     * or read now (and then cached), or the answer to give when it could
+     * not be read: the core's own error, never the document.
+     *
+     * @param callable(list<string>, float): array{code: int, stdout: string, stderr: string, timed_out: bool} $core
+     * @return string|array{code: int, stdout: string, stderr: string}
+     */
+    private static function usageDocument(RestoreStore $store, callable $core, int $now): string|array
+    {
+        $usage = $store->cached(Paths::SERVER_REPO, 'usage', $now);
+        if ($usage !== null) {
+            return $usage;
+        }
+        $lock = $store->archiveReadLock(Paths::SERVER_REPO);
+        if ($lock === null) {
+            throw new RuntimeException(self::BUSY);
+        }
+        $slot = null;
+        try {
+            $slot = $store->readSlot();
+            if ($slot === null) {
+                throw new RuntimeException(self::SERVER_BUSY);
+            }
+            $usageRead = ['kind' => 'domains', 'subscription' => Paths::SERVER_REPO, 'domain' => '', 'mbx' => '', 'id' => ''];
+            $fetched = self::fetch($store, $usageRead, $core, $now, static fn (array $data): ?string => self::usageRefusal($data));
+        } finally {
+            if ($slot !== null) {
+                RestoreStore::unlock($slot);
+            }
+            RestoreStore::unlock($lock);
+        }
+        if ($fetched['code'] !== 0) {
+            // The core's own error names nothing of a subscription; it
+            // is passed on, never the document.
+            $error = json_decode(trim($fetched['stdout']), true);
+
+            return ['code' => $fetched['code'], 'stdout' => json_encode(['error' => is_string($error['error'] ?? null) ? $error['error'] : 'the usage document could not be read'], JSON_UNESCAPED_SLASHES) . "\n", 'stderr' => ''];
+        }
+
+        return $fetched['stdout'];
     }
 
     /**
@@ -241,14 +278,15 @@ final class ArchiveRead
     /** @param array{kind: string} $read */
     private static function cacheKind(array $read): string
     {
-        return $read['kind'] === 'domains' ? 'usage' : 'archive-' . $read['kind'];
+        return in_array($read['kind'], ['domains', 'usage'], true) ? 'usage' : 'archive-' . $read['kind'];
     }
 
     /** @param array{kind: string, domain: string, mbx: string} $read */
     private static function cacheKey(array $read): string
     {
         return match ($read['kind']) {
-            'list', 'domains' => '',
+            'list', 'domains', 'usage' => '',
+            'held-status' => $read['id'],
             'status' => $read['domain'],
             default => $read['domain'] . "\0" . $read['mbx'],
         };
