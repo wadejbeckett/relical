@@ -10,12 +10,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/wadejbeckett/relical/core/internal/config"
+	"github.com/wadejbeckett/relical/core/internal/destination"
 	"github.com/wadejbeckett/relical/core/internal/restic"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
 	"github.com/wadejbeckett/relical/core/internal/testutil/resticmodel"
@@ -107,6 +110,20 @@ func (fr *fakeRepo) restoreInclude(t *testing.T, snap string, lines ...string) (
 	target := filepath.Join(t.TempDir(), "t")
 	out, stderr, code := fr.run(t, "--retry-lock", "2m", "restore", snap+":"+strings.TrimPrefix(fr.stage, "/"), "--target", target, "--include-file", inc)
 	return filesUnder(t, target), out, stderr, code
+}
+
+// target is the archive repository's destination target.
+func (fr *fakeRepo) target(t *testing.T) destination.Target {
+	t.Helper()
+	tg, err := destination.Build(config.Destination{Repository: "sftp:box:relical/{subscription}", ArchiveRepository: "sftp:box:relical/_archive/{archive}"},
+		destination.RoleArchive, strings.TrimPrefix(archiveRepo, "sftp:box:relical/_archive/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tg.Repository != archiveRepo {
+		t.Fatalf("the target is %s, not %s", tg.Repository, archiveRepo)
+	}
+	return tg
 }
 
 // The runner's own calls work against the fake: init, exists, backup with
@@ -593,5 +610,88 @@ func TestResticFaults(t *testing.T) {
 	out, _, code := fr2.run(t, "snapshots", "--json")
 	if code != 0 || out != "[]\n" {
 		t.Errorf("a fault's stdout: %d %q", code, out)
+	}
+}
+
+// A tree gone from the repository (repair packs could not salvage it):
+// restic 0.19.1 stops ls, dump and restore where they need it with "id
+// <tree> not found in repository", restores the rest, and find names the
+// snapshot it could not walk whole.
+func TestATreeGoneFromTheRepository(t *testing.T) {
+	fr := newFakeRepo(t)
+	snap := fr.backup(t)
+	stage := strings.TrimPrefix(fr.stage, "/")
+	gone := regexp.MustCompile(`id [0-9a-f]{64} not found in repository`)
+	notGone := func(what, stderr string, code int) {
+		t.Helper()
+		if code != 1 || !gone.MatchString(stderr) {
+			t.Errorf("%s: exit %d, %s", what, code, stderr)
+		}
+	}
+
+	fr.f.DropTree(archiveRepo, snap, fr.stage+"/c/ab")
+	_, stderr, code := fr.run(t, "ls", "--json", "--recursive", snap, fr.stage+"/c")
+	notGone("ls of c", stderr, code)
+	if !strings.Contains(stderr, `"message_type":"exit_error"`) {
+		t.Errorf("ls --json does not end with an exit_error item: %s", stderr)
+	}
+	if out, _, code := fr.run(t, "ls", "--json", snap, fr.stage+"/c"); code != 0 || !strings.Contains(out, "/c/ab\"") {
+		t.Errorf("ls of c, not recursive, needs no tree of c/ab: exit %d, %s", code, out)
+	}
+	got, _, stderr, code := fr.restoreInclude(t, snap, "/c/ab/ab11", "/c/cd/cd22")
+	notGone("restore", stderr, code)
+	if !reflect.DeepEqual(got, []string{"c/cd/cd22"}) || !strings.Contains(stderr, "ignoring error for /c/ab: id ") || !strings.Contains(stderr, "Fatal: There were 2 errors") {
+		t.Errorf("restore: %v, %s", got, stderr)
+	}
+	if got, _, stderr, code := fr.restoreInclude(t, snap, "/c/cd/cd22"); code != 0 || !reflect.DeepEqual(got, []string{"c/cd/cd22"}) {
+		t.Errorf("a restore that needs no tree of c/ab: exit %d, %v, %s", code, got, stderr)
+	}
+	_, stderr, code = fr.run(t, "dump", snap, fr.stage+"/c/ab/ab11")
+	notGone("dump of a file", stderr, code)
+	if !strings.Contains(stderr, `Fatal: cannot dump file: cannot load subtree for "`+fr.stage+`/c/ab"`) {
+		t.Errorf("dump of a file: %s", stderr)
+	}
+	out, stderr, code := fr.run(t, "dump", "--archive", "tar", snap+":"+stage, "/")
+	notGone("dump of the stage", stderr, code)
+	if names, _ := tarNames(t, []byte(out)); !reflect.DeepEqual(names, []string{"c/"}) {
+		t.Errorf("dump of the stage wrote %v before the tree it lacks", names)
+	}
+	fout, _, code := fr.run(t, "find", "--json", "--pack", fr.f.PackOf(archiveRepo, snap, fr.stage+"/c/cd/cd22"))
+	if code != 0 || !strings.Contains(fout, "Unable to load tree ") || !strings.Contains(fout, "\n ... which belongs to snapshot "+snap+"\n") || strings.Contains(fout, "/c/ab/ab11") {
+		t.Errorf("find: exit %d, %s", code, fout)
+	}
+	ar, err := restic.NewArchiveRepo(fr.target(t), restic.ArchiveSettings{Bin: fr.f.Bin, PasswordFile: fr.r.PasswordFile, Host: "srv1", CacheDir: t.TempDir(), TmpDir: t.TempDir(), Env: fr.f.Env()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf, err := ar.FindPacks(bg, []string{fr.f.PackOf(archiveRepo, snap, fr.stage+"/c/cd/cd22")})
+	if err != nil || len(pf.Unloaded) != 1 || pf.Unloaded[0].Snapshot != snap || len(pf.Blobs) != 2 {
+		t.Errorf("FindPacks: %+v %v", pf, err)
+	}
+
+	// The stage's own tree, then one above it, then the root.
+	fr.f.DropTree(archiveRepo, snap, fr.stage)
+	got, _, stderr, code = fr.restoreInclude(t, snap, "/c/cd/cd22")
+	notGone("restore without the stage's tree", stderr, code)
+	if len(got) != 0 || !strings.Contains(stderr, "ignoring error for /: id ") || !strings.Contains(stderr, "Fatal: There were 2 errors") {
+		t.Errorf("restore without the stage's tree: %v, %s", got, stderr)
+	}
+	fr.f.DropTree(archiveRepo, snap, filepath.Dir(fr.stage))
+	_, _, stderr, code = fr.restoreInclude(t, snap, "/c/cd/cd22")
+	notGone("restore without a tree above the stage", stderr, code)
+	if !strings.HasPrefix(stderr, "path "+stage+": id ") || strings.Contains(stderr, "There were") {
+		t.Errorf("restore without a tree above the stage: %s", stderr)
+	}
+	fr.f.DropTree(archiveRepo, snap, "/")
+	_, stderr, code = fr.run(t, "dump", snap, fr.stage+"/manifest.jsonl")
+	notGone("dump without the root tree", stderr, code)
+	if !strings.Contains(stderr, `Fatal: loading tree for snapshot "`+snap+`" failed: id `) {
+		t.Errorf("dump without the root tree: %s", stderr)
+	}
+	_, stderr, code = fr.run(t, "ls", "--json", snap, fr.stage)
+	notGone("ls without the root tree", stderr, code)
+	fout, _, code = fr.run(t, "find", "--json", "--pack", fr.f.PackOf(archiveRepo, snap, fr.stage+"/c/cd/cd22"))
+	if code != 0 || !strings.HasPrefix(fout, "Unable to load tree ") || !strings.HasSuffix(fout, snap+"\n[]\n") {
+		t.Errorf("find without the root tree: exit %d, %q", code, fout)
 	}
 }

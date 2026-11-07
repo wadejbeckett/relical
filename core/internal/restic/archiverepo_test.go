@@ -939,12 +939,35 @@ func TestFindPacks(t *testing.T) {
 	ctx := context.Background()
 	f.set("find", `[{"object_type":"blob","id":"2c8b","path":"/stage/c/ab/`+shaA+`","parent_tree":"25","snapshot":"`+snapA+`","time":"2026-11-07T08:00:00Z"}]`, "", 0)
 	got, err := a.FindPacks(ctx, []string{snapB})
-	if err != nil || len(got) != 1 || got[0].Path != "/stage/c/ab/"+shaA || got[0].Snapshot != snapA || got[0].BlobID != "2c8b" {
+	if err != nil || len(got.Blobs) != 1 || got.Blobs[0].Path != "/stage/c/ab/"+shaA || got.Blobs[0].Snapshot != snapA || got.Blobs[0].BlobID != "2c8b" || got.Blobs[0].Type != "blob" {
 		t.Errorf("%+v %v", got, err)
 	}
 	f.set("find", "", "", 0)
-	if got, err := a.FindPacks(ctx, []string{snapB}); err != nil || len(got) != 0 {
+	if got, err := a.FindPacks(ctx, []string{snapB}); err != nil || len(got.Blobs)+len(got.Unloaded) != 0 {
 		t.Errorf("nothing found: %+v %v", got, err)
+	}
+	// A tree restic cannot load: restic 0.19.1 writes two lines of text
+	// into the JSON array on standard output, and exits 0.
+	tree := func(id, dir string) string {
+		return `{"object_type":"tree","id":"` + id + `","path":"` + dir + `","snapshot":"` + snapA + `","time":"2026-11-07T08:00:00Z"}`
+	}
+	unable := "Unable to load tree " + shaB + "\n ... which belongs to snapshot " + snapA + "\n"
+	f.set("find", `[`+tree(shaA, "/")+`,`+tree(shaB, "/stage/c")+unable+`,`+tree(shaC, "/stage/c/cd")+`]`, "", 0)
+	got, err = a.FindPacks(ctx, []string{snapB})
+	if err != nil || len(got.Blobs) != 3 || got.Blobs[1].Type != "tree" || got.Blobs[2].Path != "/stage/c/cd" ||
+		!reflect.DeepEqual(got.Unloaded, []UnloadedTree{{Tree: shaB, Snapshot: snapA}}) {
+		t.Errorf("a tree it cannot load: %+v %v", got, err)
+	}
+	// A snapshot's root tree: the lines, then an empty array.
+	f.set("find", unable+"[]\n", "", 0)
+	got, err = a.FindPacks(ctx, []string{snapB})
+	if err != nil || len(got.Blobs) != 0 || !reflect.DeepEqual(got.Unloaded, []UnloadedTree{{Tree: shaB, Snapshot: snapA}}) {
+		t.Errorf("a root tree it cannot load: %+v %v", got, err)
+	}
+	// Any other text is not what restic prints: refused.
+	f.set("find", "["+tree(shaA, "/")+"Something else\n]", "", 0)
+	if got, err := a.FindPacks(ctx, []string{snapB}); err == nil {
+		t.Errorf("other text accepted: %+v", got)
 	}
 	ran := f.log()
 	for _, ids := range [][]string{nil, {"x"}, {"-a"}} {
@@ -1028,20 +1051,29 @@ func TestDataDamage(t *testing.T) {
 		err  error
 		want bool
 	}{
-		"unknown blob":       {ee(1, "Unknown blob "+shaA+"\ngithub.com/restic/restic/internal/restorer.(*fileRestorer).forEachBlob\n"), true},
-		"decryption":         {ee(1, `{"message_type":"exit_error","code":1,"message":"decrypting blob <tree/fceb599e> from pack `+snapA+` failed: ciphertext verification failed"}`), true},
-		"pack gone":          {ee(1, "Load(<data/0123456789>, 255, 0) failed: open /srv/repo/data/01/"+snapA+": no such file or directory\n"), true},
-		"pack gone, sftp":    {ee(1, "Load(<data/0123456789>, 0, 0) failed: file does not exist\n"), true},
-		"not in the index":   {ee(1, "ignoring error for /c/ab/x: blob "+shaA+" not found in index\nFatal: There were 2 errors\n"), true},
-		"connection lost":    {ee(1, "Load(<data/0123456789>, 0, 0) failed: connection reset by peer\nciphertext verification failed\n"), false},
-		"sftp session":       {ee(1, "Fatal: unable to open repository at sftp:x: unable to start the sftp session, error: EOF\n"), false},
-		"locked":             {ee(11, "unable to create lock in backend: repository is already locked\n"), false},
-		"other exit":         {ee(3, "Unknown blob "+shaA+"\n"), false},
-		"cancelled":          {&ExitError{Command: "x", Code: 1, Stderr: "Unknown blob " + shaA, Cancelled: context.Canceled}, false},
-		"no restic exit":     {errors.New("Unknown blob"), false},
-		"no error":           {nil, false},
-		"a fatal of another": {ee(1, "Fatal: wrong password or no key found\n"), false},
-		"no password file":   {ee(1, "Fatal: Resolving password failed: open /keys/archive/x.key: no such file or directory\n"), false},
+		"unknown blob":     {ee(1, "Unknown blob "+shaA+"\ngithub.com/restic/restic/internal/restorer.(*fileRestorer).forEachBlob\n"), true},
+		"decryption":       {ee(1, `{"message_type":"exit_error","code":1,"message":"decrypting blob <tree/fceb599e> from pack `+snapA+` failed: ciphertext verification failed"}`), true},
+		"pack gone":        {ee(1, "Load(<data/0123456789>, 255, 0) failed: open /srv/repo/data/01/"+snapA+": no such file or directory\n"), true},
+		"pack gone, sftp":  {ee(1, "Load(<data/0123456789>, 0, 0) failed: file does not exist\n"), true},
+		"not in the index": {ee(1, "ignoring error for /c/ab/x: blob "+shaA+" not found in index\nFatal: There were 2 errors\n"), true},
+		// A tree gone from the index (repair packs could not salvage it,
+		// or repair index ran without its pack file): restic 0.19.1's
+		// words in ls --json, restore and dump.
+		"tree gone, ls":        {ee(1, `{"message_type":"exit_error","code":1,"message":"id `+shaA+` not found in repository\ngithub.com/restic/restic/internal/repository.(*Repository).LoadBlob\n"}`), true},
+		"tree gone, restore":   {ee(1, "ignoring error for /c/ab: id "+shaA+" not found in repository\nFatal: There were 2 errors\n"), true},
+		"tree gone, dump":      {ee(1, "Fatal: cannot dump file: cannot load subtree for \"/stage/c/ab\": id "+shaA+" not found in repository\n"), true},
+		"root tree gone":       {ee(1, "path stage: id "+shaA+" not found in repository\n"), true},
+		"short id not found":   {ee(1, "id 0123abcd not found in repository\n"), false},
+		"tree gone, lost link": {ee(1, "id "+shaA+" not found in repository\nconnection reset by peer\n"), false},
+		"connection lost":      {ee(1, "Load(<data/0123456789>, 0, 0) failed: connection reset by peer\nciphertext verification failed\n"), false},
+		"sftp session":         {ee(1, "Fatal: unable to open repository at sftp:x: unable to start the sftp session, error: EOF\n"), false},
+		"locked":               {ee(11, "unable to create lock in backend: repository is already locked\n"), false},
+		"other exit":           {ee(3, "Unknown blob "+shaA+"\n"), false},
+		"cancelled":            {&ExitError{Command: "x", Code: 1, Stderr: "Unknown blob " + shaA, Cancelled: context.Canceled}, false},
+		"no restic exit":       {errors.New("Unknown blob"), false},
+		"no error":             {nil, false},
+		"a fatal of another":   {ee(1, "Fatal: wrong password or no key found\n"), false},
+		"no password file":     {ee(1, "Fatal: Resolving password failed: open /keys/archive/x.key: no such file or directory\n"), false},
 	} {
 		if got := DataDamage(c.err); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)

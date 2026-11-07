@@ -640,6 +640,48 @@ func below(s *Snapshot, dir string) []Node {
 	return out
 }
 
+// under reports whether p is dir or below it.
+func under(p, dir string) bool { return dir == "/" || p == dir || strings.HasPrefix(p, dir+"/") }
+
+// goneAt is the highest of the gone trees (sorted) at or above p, "" when
+// none is.
+func goneAt(gone []string, p string) string {
+	for _, g := range gone {
+		if under(p, g) {
+			return g
+		}
+	}
+	return ""
+}
+
+// goneBelow are the gone trees strictly below p, without those below
+// another of them.
+func goneBelow(gone []string, p string) []string {
+	var out []string
+	for _, g := range gone {
+		if g != p && under(g, p) && goneAt(out, g) == "" {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// treeGone is restic's error for the tree of dir of s that is gone.
+func treeGone(s *Snapshot, dir string) string {
+	return "id " + s.TreeID(dir) + " not found in repository"
+}
+
+// subfolderGone is restic's error for a subfolder below a gone tree:
+// "path <the subfolder>: ..." (restic 0.19.1, run of 7 Nov; for the root
+// tree it names only the subfolder's first part).
+func subfolderGone(s *Snapshot, sub, g string) error {
+	name := strings.TrimPrefix(sub, "/")
+	if g == "/" {
+		name, _, _ = strings.Cut(name, "/")
+	}
+	return quit(exitFatal, "path "+name+": "+treeGone(s, g))
+}
+
 func nodeJSON(n Node) map[string]any {
 	m := map[string]any{
 		"name": path.Base(n.Path), "type": n.Type, "path": n.Path, "uid": n.UID, "gid": n.GID, "mode": n.Mode,
@@ -683,9 +725,22 @@ func (c *call) ls() error {
 		paths = []string{"/"}
 	}
 	recursive := c.has("--recursive")
+	gone, err := c.repo.GoneTrees(s.ID)
+	if err != nil {
+		return err
+	}
 	for _, p := range paths {
 		p = path.Clean("/" + p)
+		// restic stops at the first tree it cannot load: one on the way
+		// to p, or, listing recursively, one below it.
+		stop := goneAt(gone, p)
+		if b := goneBelow(gone, p); stop == "" && recursive && len(b) > 0 {
+			stop = b[0]
+		}
 		for _, n := range s.Nodes {
+			if stop != "" && (under(n.Path, stop) || n.Path > stop) {
+				continue
+			}
 			rel := strings.TrimPrefix(n.Path, p)
 			switch {
 			case n.Path == p && p != "/":
@@ -696,6 +751,9 @@ func (c *call) ls() error {
 			}
 			b, _ := json.Marshal(nodeJSON(n))
 			fmt.Fprintln(c.out, string(b))
+		}
+		if stop != "" {
+			return quit(exitFatal, exitErrorJSON(exitFatal, treeGone(s, stop)+"\ngithub.com/restic/restic/internal/repository.(*Repository).LoadBlob"))
 		}
 	}
 	return nil
@@ -733,6 +791,26 @@ func (c *call) dump() error {
 		base = "/"
 	}
 	want := path.Clean(path.Join(base, c.pos[1]))
+	// A tree gone on the way: restic 0.19.1's words (run of 7 Nov).
+	gone, err := c.repo.GoneTrees(s.ID)
+	if err != nil {
+		return err
+	}
+	if g := goneAt(gone, base); g != "" && sub != "" {
+		if g == sub {
+			return quit(exitFatal, fmt.Sprintf("Fatal: loading tree for snapshot %q failed: %s", c.pos[0], treeGone(s, g)))
+		}
+		return subfolderGone(s, sub, g)
+	}
+	if g := goneAt(gone, path.Dir(want)); g == "/" {
+		return quit(exitFatal, fmt.Sprintf("Fatal: loading tree for snapshot %q failed: %s", s.ID, treeGone(s, g)))
+	} else if g != "" {
+		return quit(exitFatal, fmt.Sprintf("Fatal: cannot dump file: cannot load subtree for %q: %s", g, treeGone(s, g)))
+	}
+	if g := goneAt(gone, want); g != "" {
+		return quit(exitFatal, "Fatal: cannot dump file: "+treeGone(s, g))
+	}
+	lacking := goneBelow(gone, want)
 	var target *Node
 	for i := range s.Nodes {
 		if s.Nodes[i].Path == want {
@@ -760,6 +838,12 @@ func (c *call) dump() error {
 	for _, n := range below(s, want) {
 		if n.Path == want {
 			continue
+		}
+		if g := goneAt(lacking, n.Path); g != "" {
+			// restic stops before the directory's own entry (run of 7 Nov).
+			tw.Flush()
+			c.out.Flush()
+			return quit(exitFatal, "Fatal: cannot dump file: "+treeGone(s, g))
 		}
 		name := strings.TrimPrefix(strings.TrimPrefix(n.Path, want), "/")
 		hdr := &tar.Header{Name: name, Mode: int64(n.Mode.Perm()), ModTime: n.MTime, Uid: n.UID, Gid: n.GID, Format: tar.FormatPAX}
@@ -855,7 +939,42 @@ func (c *call) restore() error {
 		}
 		return "/" + strings.TrimPrefix(strings.TrimPrefix(p, root), "/")
 	}
-	nodes := below(s, root)
+	// A tree gone above the subfolder stops the restore; the subfolder's
+	// own, or one below it, is reported and left out, as restic 0.19.1
+	// does (run of 7 Nov).
+	gone, err := c.repo.GoneTrees(s.ID)
+	if err != nil {
+		return err
+	}
+	var errLines []string
+	nerr := 0
+	lacking := goneBelow(gone, root)
+	if g := goneAt(gone, root); g != "" {
+		if root == "/" {
+			return notModelled("restic restore of a whole snapshot whose root tree is gone")
+		}
+		if g != root {
+			return subfolderGone(s, root, g)
+		}
+		lacking = []string{root}
+	}
+	for _, g := range lacking {
+		hit := len(pats) == 0 || g == root
+		for _, pt := range pats {
+			hit = hit || pt.matches(rel(g)) || pt.childMayMatch(rel(g))
+		}
+		if hit {
+			line := "ignoring error for " + rel(g) + ": " + treeGone(s, g)
+			errLines = append(errLines, line, line)
+			nerr += 2
+		}
+	}
+	var nodes []Node
+	for _, n := range below(s, root) {
+		if g := goneAt(lacking, n.Path); g == "" || (g == n.Path && g != root) {
+			nodes = append(nodes, n)
+		}
+	}
 	selected := map[string]bool{} // matched by a pattern (or no patterns)
 	needed := map[string]bool{}   // parents of selected nodes
 	for _, n := range nodes {
@@ -880,8 +999,6 @@ func (c *call) restore() error {
 	fmt.Fprintf(c.out, "restoring snapshot %s of [%s] at %s by %s@%s to %s\n", shortID(s.ID), strings.Join(s.Paths, " "), s.Time, s.Username, s.Hostname, target)
 	var finished, total int
 	var doneBytes, totalBytes uint64
-	var errLines []string
-	nerr := 0
 	var dirs []Node
 	for _, n := range nodes {
 		if n.Path == root || (!selected[n.Path] && !needed[n.Path]) {
@@ -961,7 +1078,10 @@ func formatBytes(b uint64) string {
 }
 
 // find --pack lists the file blobs (by snapshot and path) that the
-// index places in the given packs, as a JSON array.
+// index places in the given packs, as a JSON array. A tree that is gone
+// stops the walk below it: restic 0.19.1 writes "Unable to load tree" and
+// the snapshot on standard output, into the array, and exits 0 (run of 7
+// Nov).
 func (c *call) find() error {
 	if !c.has("--pack") || !c.json {
 		return notModelled("restic find without --pack --json")
@@ -987,21 +1107,48 @@ func (c *call) find() error {
 	for _, l := range stderr {
 		fmt.Fprintln(c.errw, l)
 	}
-	out := []map[string]any{}
+	opened, items := false, 0
 	for _, s := range snaps {
-		for _, n := range s.Nodes {
+		gone, err := c.repo.GoneTrees(s.ID)
+		if err != nil {
+			return err
+		}
+		told := map[string]bool{}
+		nodes := below(s, "/")
+		for _, n := range nodes {
+			if g := goneAt(gone, n.Path); g != "" {
+				if !told[g] {
+					told[g] = true
+					fmt.Fprintf(c.out, "Unable to load tree %s\n ... which belongs to snapshot %s\n", s.TreeID(path.Dir(g)), s.ID)
+				}
+				continue
+			}
 			if n.Blob == "" || !want[ix[n.Blob]] {
 				continue
 			}
-			out = append(out, map[string]any{"object_type": "blob", "id": n.Blob, "path": n.Path,
-				"parent_tree": sum([]byte(path.Dir(n.Path) + "\x00" + s.ID)), "snapshot": s.ID, "time": s.Time})
+			b, err := json.Marshal(map[string]any{"object_type": "blob", "id": n.Blob, "path": n.Path,
+				"parent_tree": s.TreeID(path.Dir(n.Path)), "snapshot": s.ID, "time": s.Time})
+			if err != nil {
+				return err
+			}
+			switch {
+			case !opened:
+				fmt.Fprint(c.out, "[")
+				opened = true
+			case items > 0:
+				fmt.Fprint(c.out, ",")
+			}
+			c.out.Write(b)
+			items++
+		}
+		if g := goneAt(gone, "/"); g == "/" && !told[g] {
+			fmt.Fprintf(c.out, "Unable to load tree %s\n ... which belongs to snapshot %s\n", s.TreeID("/"), s.ID)
 		}
 	}
-	b, err := json.Marshal(out)
-	if err != nil {
-		return err
+	if !opened {
+		fmt.Fprint(c.out, "[")
 	}
-	fmt.Fprintln(c.out, string(b))
+	fmt.Fprintln(c.out, "]")
 	return nil
 }
 

@@ -25,6 +25,7 @@ import (
 //	index/fake             {"<blob id>": "<pack id>"}
 //	locks/<id>             {"pid":..,"exclusive":..,"time":..}
 //	fake-unreadable/<id>   marks snapshot <id> unreadable (as chmod 000 would)
+//	fake-tree-gone/<id>    directories of snapshot <id> whose tree is gone, one a line
 type Repo struct {
 	Dir string
 	// Name is RESTIC_REPOSITORY as given, for messages.
@@ -198,6 +199,49 @@ func (r *Repo) LoadSnapshots() ([]*Snapshot, []string, error) {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
 	return out, stderr, nil
+}
+
+// GoneTrees are the directories of snapshot id whose tree blob is no
+// longer in the repository ("/" is the snapshot's root tree), as after a
+// restic repair packs that could not salvage it, sorted.
+func (r *Repo) GoneTrees(id string) ([]string, error) {
+	b, err := os.ReadFile(r.p("fake-tree-gone", id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// DropTree takes the tree blob of directory dir (absolute; "/" for the
+// root) of snapshot id out of the repository.
+func (r *Repo) DropTree(id, dir string) error {
+	gone, err := r.GoneTrees(id)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(r.p("fake-tree-gone"), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(r.p("fake-tree-gone", id), []byte(strings.Join(append(gone, path.Clean(dir)), "\n")+"\n"), 0o600)
+}
+
+// TreeID is the id of the tree of directory dir of s: the snapshot's own
+// tree for the root, a stand-in for the others.
+func (s *Snapshot) TreeID(dir string) string {
+	if dir == "/" {
+		return s.Tree
+	}
+	return sum([]byte(dir + "\x00" + s.ID))
 }
 
 // SaveSnapshot writes a snapshot and returns its id.

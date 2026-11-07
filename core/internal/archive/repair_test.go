@@ -13,6 +13,7 @@ import (
 
 	"github.com/wadejbeckett/relical/core/internal/archive/index"
 	"github.com/wadejbeckett/relical/core/internal/keys"
+	"github.com/wadejbeckett/relical/core/internal/restic"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
 	"github.com/wadejbeckett/relical/core/internal/testutil/resticmodel"
 )
@@ -563,4 +564,219 @@ func TestARepairDoneBeforeAFailureAfterItIsReportedDone(t *testing.T) {
 	if !strings.Contains(strings.Join(res.Warnings, "\n"), "summary.json could not be written") {
 		t.Errorf("warnings %q", res.Warnings)
 	}
+}
+
+// treeGone archives "one" and "two" in one run (one snapshot, one pack in
+// the fake restic), then alice deletes "two", so its archived copy is the
+// only one. The tree of directory dir of the snapshot (given its stage) is
+// then gone from the repository, as after a restic repair packs that
+// could not salvage it, and a failed check's integrity alarm names the
+// pack of the contents. It returns the snapshot.
+func (f *copyFix) treeGone(dir func(stage string) string) *resticmodel.Snapshot {
+	f.t.Helper()
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	two := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+	f.tick()
+	f.dc.Delete(alice, "INBOX", two)
+	f.tick()
+	snap := f.snapshots()[0]
+	stage := snap.Paths[0]
+	pack := f.rs.PackOf(f.repo(), snap.ID, stage+"/c/"+shaOf("one\n")[:2]+"/"+shaOf("one\n"))
+	if shaOf("one\n")[:2] == shaOf("two\n")[:2] {
+		f.t.Fatal("the test needs the two contents in different c/<h2> directories")
+	}
+	f.rs.DropTree(f.repo(), snap.ID, dir(stage))
+	if _, err := index.NewWriter(f.p.Index(f.aid())).Alarm(index.Alarm{Kind: index.AlarmIntegrity, Raised: f.clock.Unix(),
+		Detail: []byte(`{"detail":"the check found 1 damaged pack","packs":["` + pack + `"]}`)}); err != nil {
+		f.t.Fatal(err)
+	}
+	return snap
+}
+
+// A snapshot whose root tree is gone: restic find can search none of it
+// ("Unable to load tree", exit 0) and no restore reads from it. Every
+// content the index holds in that snapshot is affected: the dry run names
+// the deleted message, whose archived copy was the only one; the real run
+// loses both, names the deleted one, and the next run archives the live
+// one again.
+func TestRepairOfASnapshotWithoutItsRootTree(t *testing.T) {
+	f := newCheckedFix(t)
+	f.treeGone(func(string) string { return "/" })
+	dry, err := Repair(context.Background(), f.repairEnv(), f.aid(), true, "")
+	if err != nil || dry.Contents != 2 || dry.Total != (RepairTotal{Live: 1, Lost: 1}) {
+		t.Fatalf("dry run %+v: %v", dry, err)
+	}
+	if l := dry.Mailboxes[0].Lost; len(l) != 1 || l[0].SHA != shaOf("two\n") || l[0].Cause != "deleted" {
+		t.Errorf("dry run lost %+v", l)
+	}
+	res, err := Repair(context.Background(), f.repairEnv(), f.aid(), false, "admin")
+	if err != nil || res.Repaired == nil || res.Repaired.Lost != 2 || res.Repaired.Salvaged != 0 {
+		t.Fatalf("repair %+v: %v", res, err)
+	}
+	if l := res.Mailboxes[0].Lost; len(l) != 1 || l[0].SHA != shaOf("two\n") {
+		t.Errorf("lost %+v", l)
+	}
+	for _, body := range []string{"one\n", "two\n"} {
+		if c := f.content(body); c.State != index.ContentLost {
+			t.Errorf("%q is %v", body, c.State)
+		}
+	}
+	if !f.folder(alice, "INBOX").Dirty {
+		t.Error("the folder of the lost live message is not dirty")
+	}
+	if _, err := os.Stat(pendingPath(f.p, f.aid())); !os.IsNotExist(err) {
+		t.Errorf("repair-pending.json is left: %v", err)
+	}
+	if ev := f.ledgerEvents(); !reflect.DeepEqual(ev, []string{EventRepairStart, EventRepair}) {
+		t.Errorf("ledger %v", ev)
+	}
+	if r := f.tick(); r.NewContents != 1 {
+		t.Fatalf("the run after the repair %+v", r)
+	}
+	if c := f.content("one\n"); c.State != index.ContentConfirmed {
+		t.Errorf("one was not archived again: %+v", c)
+	}
+}
+
+// A snapshot without the tree of the c/<h2> directory of the deleted
+// message: find cannot search below it, so the whole snapshot is read
+// back; the live message restores and hashes and stays, the deleted one
+// is lost and named.
+func TestRepairOfASnapshotWithoutTheTreeOfOneDirectory(t *testing.T) {
+	f := newCheckedFix(t)
+	f.treeGone(func(stage string) string { return stage + "/c/" + shaOf("two\n")[:2] })
+	dry, err := Repair(context.Background(), f.repairEnv(), f.aid(), true, "")
+	if err != nil || dry.Contents != 2 || dry.Total != (RepairTotal{Live: 1, Lost: 1}) {
+		t.Fatalf("dry run %+v: %v", dry, err)
+	}
+	res, err := Repair(context.Background(), f.repairEnv(), f.aid(), false, "admin")
+	if err != nil || res.Repaired == nil || res.Repaired.Lost != 1 || res.Repaired.Salvaged != 1 {
+		t.Fatalf("repair %+v: %v", res, err)
+	}
+	if l := res.Mailboxes[0].Lost; len(l) != 1 || l[0].SHA != shaOf("two\n") {
+		t.Errorf("lost %+v", l)
+	}
+	if c := f.content("one\n"); c.State != index.ContentConfirmed {
+		t.Errorf("one is %v", c.State)
+	}
+	if c := f.content("two\n"); c.State != index.ContentLost {
+		t.Errorf("two is %v", c.State)
+	}
+}
+
+// treeFind is the archive's repository whose restic find --pack names
+// the given trees of the snapshot as in the damaged packs.
+type treeFind struct {
+	RepairRepo
+	trees func() []restic.PackBlob
+}
+
+func (r treeFind) FindPacks(ctx context.Context, packs []string) (restic.PackFind, error) {
+	found, err := r.RepairRepo.FindPacks(ctx, packs)
+	found.Blobs = append(found.Blobs, r.trees()...)
+	return found, err
+}
+
+// A directory in a damaged pack holds every content below it: the stage,
+// a directory above it and c hold the whole snapshot, c/<h2> the contents
+// whose names start with h2. Any other directory holds none.
+func TestRepairCountsTheContentsBelowADamagedTree(t *testing.T) {
+	two := shaOf("two\n")
+	for name, c := range map[string]struct {
+		dir      func(stage string) string
+		contents int
+		live     int
+		other    bool
+	}{
+		"root":       {func(string) string { return "/" }, 2, 1, false},
+		"above":      {func(stage string) string { return filepath.Dir(stage) }, 2, 1, false},
+		"stage":      {func(stage string) string { return stage }, 2, 1, false},
+		"c":          {func(stage string) string { return stage + "/c" }, 2, 1, false},
+		"c/h2":       {func(stage string) string { return stage + "/c/" + two[:2] }, 1, 0, false},
+		"elsewhere":  {func(stage string) string { return stage + "/x" }, 0, 0, true},
+		"other root": {func(stage string) string { return "/srv" }, 0, 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCheckedFix(t)
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+			id := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+			f.tick()
+			f.dc.Delete(alice, "INBOX", id)
+			f.tick()
+			snap := f.snapshots()[0]
+			// A pack of another snapshot: its blobs are none of these contents.
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "three\n"})
+			f.tick()
+			var later *resticmodel.Snapshot
+			for _, s := range f.snapshots() {
+				for _, n := range s.Nodes {
+					if strings.HasSuffix(n.Path, "/"+shaOf("three\n")) {
+						later = s
+					}
+				}
+			}
+			pack := f.rs.PackOf(f.repo(), later.ID, later.Paths[0]+"/c/"+shaOf("three\n")[:2]+"/"+shaOf("three\n"))
+			if _, err := index.NewWriter(f.p.Index(f.aid())).Alarm(index.Alarm{Kind: index.AlarmIntegrity, Raised: f.clock.Unix(),
+				Detail: []byte(`{"packs":["` + pack + `"]}`)}); err != nil {
+				t.Fatal(err)
+			}
+			env := f.repairEnv()
+			env.Repo = func(o keys.Owner) (RepairRepo, error) {
+				repo, err := f.env.RepoFor(o.AID, mustKey(t, f.p, o.AID))
+				return treeFind{RepairRepo: repo, trees: func() []restic.PackBlob {
+					return []restic.PackBlob{{Type: "tree", BlobID: strings.Repeat("7", 64), Path: c.dir(snap.Paths[0]), Snapshot: snap.ID}}
+				}}, err
+			}
+			res, err := Repair(context.Background(), env, f.aid(), true, "")
+			// "three" is in the pack itself, and live.
+			if err != nil || res.Contents != c.contents+1 || res.Total.Live != c.live+1 || res.Total.Lost != c.contents-c.live {
+				t.Fatalf("dry run %+v: %v", res, err)
+			}
+			// Only a directory that holds no content is named as data that
+			// is not an archived message.
+			w, d := strings.Join(res.Warnings, "\n"), c.dir(snap.Paths[0])
+			if named := strings.Contains(w, d+",") || strings.Contains(w, d+")"); named != c.other {
+				t.Errorf("warnings %q", res.Warnings)
+			}
+		})
+	}
+}
+
+// indexReadOnly is the archive's repository that makes the index file
+// read-only when the read-back starts: the read-back still reads the
+// index, and recording the losses then fails.
+type indexReadOnly struct {
+	RepairRepo
+	path string
+}
+
+func (r indexReadOnly) ReadBack() (*restic.ReadBack, error) {
+	if err := os.Chmod(r.path, 0o400); err != nil {
+		return nil, err
+	}
+	return r.RepairRepo.ReadBack()
+}
+
+// The repair ledger line is written only once the losses are in the
+// index: a repair that cannot record them fails with its record kept and
+// no repair line, and the next archive-repair writes the one line.
+func TestARepairThatCannotRecordItsLossesWritesNoRepairLine(t *testing.T) {
+	f := newCheckedFix(t)
+	f.damaged()
+	env := f.repairEnv()
+	env.Repo = func(o keys.Owner) (RepairRepo, error) {
+		repo, err := f.env.RepoFor(o.AID, mustKey(t, f.p, o.AID))
+		return indexReadOnly{RepairRepo: repo, path: f.p.Index(o.AID)}, err
+	}
+	if _, err := Repair(context.Background(), env, f.aid(), false, "admin"); err == nil {
+		t.Fatal("a repair whose losses could not be recorded succeeded")
+	}
+	if ev := f.ledgerEvents(); !reflect.DeepEqual(ev, []string{EventRepairStart}) {
+		t.Errorf("ledger %v", ev)
+	}
+	f.pending()
+	if err := os.Chmod(f.p.Index(f.aid()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.finishes()
 }

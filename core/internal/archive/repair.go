@@ -4,13 +4,18 @@ package archive
 // failed check found damaged, which its integrity alarm records under
 // "packs".
 //
-// The dry run asks restic which archived files use a blob of those packs
-// (`restic find --pack`) and says, per mailbox, which affected contents
-// are still in a mailbox (the next run archives them again) and which are
-// no longer in any (their archived copy is the only one), changing
-// nothing. The real run rebuilds restic's index from the packs (`restic
-// repair index`), salvages the intact blobs of the damaged packs (`restic
-// repair packs`), then restores every affected content from its snapshot
+// The dry run asks restic which archived files and directories use a
+// blob of those packs (`restic find --pack`): a file's own contents, and
+// for a directory's tree every content below it (all of the snapshot's
+// for its stage, a directory above it or c, those of c/<h2> for that
+// one), and all of a snapshot's when restic could not load one of its
+// trees. It says, per mailbox, which affected contents are still in a
+// mailbox (the next run archives them again) and which are no longer in
+// any (their archived copy is the only one), changing nothing.
+//
+// The real run rebuilds restic's index from the packs (`restic repair
+// index`), salvages the intact blobs of the damaged packs (`restic repair
+// packs`), then restores every affected content from its snapshot
 // through a fresh cache and hashes it: only a content that fails that
 // restore and hash becomes lost, and the folders of its live instances
 // dirty, so the next run archives it again; a salvaged one stays as it
@@ -26,7 +31,8 @@ package archive
 // packs still at the destination (restic fails on a pack it already
 // removed), and a copy an interrupted `repair packs` left of one of
 // those is removed first (restic never overwrites one, and copies the
-// pack again). A read-back that restic stops for a reason other than
+// pack again). The repair ledger line is written once the losses are in
+// the index. A read-back that restic stops for a reason other than
 // missing or damaged data proves nothing: the run stops, nothing is
 // marked lost, and the record stays for the next archive-repair.
 
@@ -116,7 +122,7 @@ type RepairRepo interface {
 	ListSnapshotFiles(ctx context.Context) ([]string, error)
 	SnapshotsJSON(ctx context.Context) (restic.SnapshotListing, error)
 	ReadBack() (*restic.ReadBack, error)
-	FindPacks(ctx context.Context, packs []string) ([]restic.PackBlob, error)
+	FindPacks(ctx context.Context, packs []string) (restic.PackFind, error)
 	RepairIndex(ctx context.Context) error
 	RepairPacks(ctx context.Context, packs []string, saveDir string) error
 	ListPacks(ctx context.Context) ([]string, error)
@@ -310,16 +316,32 @@ func packsOf(a index.Alarm) []string {
 	return out
 }
 
-// find asks restic which files use a blob of the damaged packs and keeps
-// the contents the index knows.
+// find asks restic which files and directories use a blob of the damaged
+// packs and keeps the contents the index knows. A directory's tree in a
+// damaged pack holds every content below it, which find does not name
+// (their data is in other packs): the stage, a directory above it and its
+// c hold every content of their snapshot, c/<h2> those whose names start
+// with h2. A tree find could not load hides what is below it, so every
+// content of its snapshot counts too. Those contents are read back after
+// the repair, which keeps the ones that come back whole.
 func (r *repairer) find() error {
-	blobs, err := r.repo.FindPacks(r.ctx, r.res.Packs)
+	found, err := r.repo.FindPacks(r.ctx, r.res.Packs)
 	if err != nil {
 		return fmt.Errorf("archive %s: restic find --pack: %w; nothing was repaired", r.o.AID, err)
 	}
 	var shas []string
 	other := map[string]bool{}
-	for _, b := range blobs {
+	whole := map[string]bool{}           // restic snapshot ids
+	dirs := map[string]map[string]bool{} // restic snapshot id: h2 of its damaged c/<h2>
+	for _, u := range found.Unloaded {
+		whole[u.Snapshot] = true
+	}
+	var trees []restic.PackBlob
+	for _, b := range found.Blobs {
+		if b.Type == "tree" {
+			trees = append(trees, b)
+			continue
+		}
 		i := strings.LastIndex(b.Path, "/c/")
 		var sha index.SHA
 		ok := false
@@ -332,6 +354,31 @@ func (r *repairer) find() error {
 		}
 		shas = append(shas, sha.String())
 	}
+	if len(trees) > 0 {
+		stages, err := r.stages()
+		if err != nil {
+			return err
+		}
+		for _, b := range trees {
+			stage, known := stages[b.Snapshot]
+			h2, below := strings.CutPrefix(b.Path, stage+"/c/")
+			switch {
+			case !known:
+				// A snapshot restic does not list: what its trees hold is
+				// unknown, so all of it.
+				whole[b.Snapshot] = true
+			case b.Path == "/" || b.Path == stage || b.Path == stage+"/c" || strings.HasPrefix(stage, b.Path+"/"):
+				whole[b.Snapshot] = true
+			case below && isH2(h2):
+				if dirs[b.Snapshot] == nil {
+					dirs[b.Snapshot] = map[string]bool{}
+				}
+				dirs[b.Snapshot][h2] = true
+			default:
+				other[b.Path] = true
+			}
+		}
+	}
 	if len(other) > 0 {
 		names := make([]string, 0, len(other))
 		for n := range other {
@@ -340,7 +387,87 @@ func (r *repairer) find() error {
 		sort.Strings(names)
 		r.warn("the damaged packs also hold data of %s that %s not an archived message (%s); the real run salvages what it can of %s", plural(len(names), "file", "files"), pronoun(len(names), "is", "are"), strings.Join(names, ", "), pronoun(len(names), "it", "them"))
 	}
+	if len(whole)+len(dirs) > 0 {
+		below, err := r.below(whole, dirs)
+		if err != nil {
+			return err
+		}
+		shas = append(shas, below...)
+	}
 	return r.load(shas)
+}
+
+// isH2 reports whether s is a c/<h2> directory's name: two lower-case hex
+// digits.
+func isH2(s string) bool {
+	if len(s) != 2 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// stages are the stage directories of the repository's snapshots, by
+// restic snapshot id.
+func (r *repairer) stages() (map[string]string, error) {
+	l, err := r.repo.SnapshotsJSON(r.ctx)
+	if err != nil {
+		return nil, fmt.Errorf("archive %s: restic snapshots: %w; nothing was repaired", r.o.AID, err)
+	}
+	stages := map[string]string{}
+	for _, s := range l.Snapshots {
+		if len(s.Paths) == 1 && config.CleanAbs(s.Paths[0]) {
+			stages[s.ID] = s.Paths[0]
+		}
+	}
+	return stages, nil
+}
+
+// below are the contents the index holds in the snapshots whole, and in
+// the c/<h2> directories dirs of a snapshot (restic ids), SHA-256 hex. A
+// warning names each snapshot read whole.
+func (r *repairer) below(whole map[string]bool, dirs map[string]map[string]bool) ([]string, error) {
+	var shas []string
+	nums := map[uint32]string{}
+	err := r.w.View(func(t *index.ReadTx) error {
+		if err := t.ForEachSnapshot(func(s index.Snapshot) error {
+			if id := s.ID.String(); whole[id] || dirs[id] != nil {
+				nums[s.N] = id
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if len(nums) == 0 {
+			return nil
+		}
+		return t.ForEachContent(func(c index.Content) error {
+			id, ok := nums[c.Snap]
+			if !ok {
+				return nil
+			}
+			if s := c.SHA.String(); whole[id] || dirs[id][s[:2]] {
+				shas = append(shas, s)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(whole))
+	for id := range whole {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		r.warn("the damaged packs hold a directory of snapshot %s above its contents, or restic could not read one: every content of the snapshot counts as affected, and the real run keeps those that read back whole", id)
+	}
+	return shas, nil
 }
 
 // load takes the contents named (SHA-256 hex) that the index knows.
@@ -555,18 +682,18 @@ func (r *repairer) repair(pending *pendingRepair) error {
 		}
 	}
 	salvaged := len(r.affected) - len(lost)
+	if len(shas) > 0 {
+		if _, err := r.w.MarkLost(nil, shas, nil); err != nil {
+			return fmt.Errorf("archive %s: recording the lost contents: %w; run archive-repair again", r.o.AID, err)
+		}
+	}
+	// The repair is done once its losses are in the index: what fails
+	// after this is said, and the repair is reported as done.
 	if err := AppendLedger(r.p, Entry{Event: EventRepair, AID: r.o.AID, Binding: r.meta.Binding, By: r.actor,
 		Detail: map[string]string{"alarm": pending.Alarm, "packs": strings.Join(pending.Packs, ","),
 			"salvaged": strconv.Itoa(salvaged), "lost": strconv.Itoa(len(lost)), "pack_copies": packsDir}}, r.now); err != nil {
-		return err
+		r.warn("the repair is done and its contents are recorded, but its ledger line could not be written (%v)", err)
 	}
-	if len(shas) > 0 {
-		if _, err := r.w.MarkLost(nil, shas, nil); err != nil {
-			return err
-		}
-	}
-	// The repair is done: what fails after this is said, and the repair
-	// is reported as done.
 	if err := removeInState(r.p, r.o.AID, pendingPath(r.p, r.o.AID)); err != nil {
 		r.warn("the repair is done and its contents are recorded, but repair-pending.json could not be removed (%v); until it is, archive-repair reads the contents back again", err)
 	}

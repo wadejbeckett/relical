@@ -99,6 +99,17 @@ func (r *Restic) MakeReadable(repo, id string) {
 	}
 }
 
+// DropTree takes the tree blob of directory dir (absolute; "/" for the
+// root) of a snapshot out of the repository, as restic repair packs does
+// with a tree it cannot salvage: restic then stops wherever it needs that
+// tree with "id <tree> not found in repository".
+func (r *Restic) DropTree(repo, snapshot, dir string) {
+	r.t.Helper()
+	if err := r.Repo(repo).DropTree(snapshot, dir); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 // CorruptSnapshot overwrites a snapshot file with bytes restic cannot decode.
 func (r *Restic) CorruptSnapshot(repo, id string) {
 	r.t.Helper()

@@ -735,3 +735,25 @@ func TestARebuildDoneBeforeAFailureAfterItIsReportedDone(t *testing.T) {
 		t.Errorf("the rebuilt index differs")
 	}
 }
+
+// A snapshot whose tree restic 0.19.1 no longer has ("id <tree> not found
+// in repository", as after a repair packs that could not salvage it) is
+// taken as holding nothing, like a damaged one: listed once, its contents
+// lost, the warning names it, and the rebuild finishes.
+func TestRebuildTakesASnapshotWithoutItsTreeAsHoldingNothing(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.tick()
+	snap := f.snapshots()[0]
+	f.rs.DropTree(f.repo(), snap.ID, snap.Paths[0]+"/c/"+shaOf("one\n")[:2])
+	res := f.rebuild(false)
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "the contents of snapshot "+snap.ID+" could not be listed") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	if c := f.content("one\n"); c.State != index.ContentLost {
+		t.Errorf("one is %v", c.State)
+	}
+	if n := f.rs.CallsTo(f.repo(), "ls"); n != 1 {
+		t.Errorf("restic ls ran %d times; a tree that is gone is not listed again", n)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -248,4 +249,177 @@ func TestRealRepairKilledAfterResticRemovedThePack(t *testing.T) {
 	realFinish(t, func(_ *copyFix, repo restic.ArchiveRepo, ctx context.Context, packs []string, dir string) error {
 		return repo.RepairPacks(ctx, packs, dir)
 	})
+}
+
+// realTreeDamaged archives two messages with the real restic in one run;
+// alice then deletes the second, so the archive holds its only copy. One
+// byte is flipped in the tree blob of directory dir (given the stage and
+// the two contents' names) of that run's snapshot, and the restic cache
+// is emptied (a replacement server, or a cache that expired), so no
+// intact copy of the tree is left anywhere. The check fails and an
+// integrity alarm names the tree's pack. It returns the fixture, the
+// repository, the snapshot and the two message bodies.
+func realTreeDamaged(t *testing.T, dir func(stage, one, two string) string) (*copyFix, restic.ArchiveRepo, string, string, string) {
+	t.Helper()
+	bin := os.Getenv("RELICAL_RESTIC")
+	if bin == "" {
+		t.Fatal("RELICAL_RESTIC is not set: make integration sets it to the pinned restic")
+	}
+	f := newCheckedFix(t)
+	dest := config.Destination{Repository: f.repoRoot + "/{subscription}", ArchiveRepository: f.repoRoot + "/_archive/{archive}", Prune: "local", Owner: config.OwnerProvider}
+	cache := t.TempDir()
+	f.env.RepoFor = func(aid, key string) (restic.ArchiveRepo, error) {
+		tg, err := destination.Build(dest, destination.RoleArchive, aid)
+		if err != nil {
+			return restic.ArchiveRepo{}, err
+		}
+		return restic.NewArchiveRepo(tg, restic.ArchiveSettings{Bin: bin, PasswordFile: key, Host: f.env.ServerID, CacheDir: cache, TmpDir: f.tmp})
+	}
+	one := strings.Repeat("the archived message that stays\n", 40)
+	two := ""
+	for i := 0; two == "" || shaOf(two)[:2] == shaOf(one)[:2]; i++ {
+		two = strings.Repeat("the archived message alice deletes "+strconv.Itoa(i)+"\n", 40)
+	}
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: one})
+	id := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: two})
+	if r := f.ok(); r.Confirmed != 2 {
+		t.Fatalf("first run %+v", r)
+	}
+	f.dc.Delete(alice, "INBOX", id)
+	f.ok()
+	repo, err := f.env.RepoFor(f.aid(), mustKey(t, f.p, f.aid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var snaps []struct {
+		ID    string   `json:"id"`
+		Tree  string   `json:"tree"`
+		Paths []string `json:"paths"`
+	}
+	if err := json.Unmarshal(f.realRestic(bin, "snapshots", "--json"), &snaps); err != nil || len(snaps) == 0 {
+		t.Fatalf("snapshots: %v", err)
+	}
+	snap := snaps[0]
+	// Walk the trees from the root to dir.
+	target := dir(snap.Paths[0], shaOf(one), shaOf(two))
+	tree := snap.Tree
+	for _, name := range strings.Split(strings.Trim(target, "/"), "/") {
+		if name == "" {
+			break
+		}
+		var tr struct {
+			Nodes []struct {
+				Name    string `json:"name"`
+				Type    string `json:"type"`
+				Subtree string `json:"subtree"`
+			} `json:"nodes"`
+		}
+		if err := json.Unmarshal(f.realRestic(bin, "cat", "blob", tree), &tr); err != nil {
+			t.Fatal(err)
+		}
+		next := ""
+		for _, n := range tr.Nodes {
+			if n.Name == name && n.Type == "dir" {
+				next = n.Subtree
+			}
+		}
+		if next == "" {
+			t.Fatalf("snapshot %s has no directory %s", snap.ID, target)
+		}
+		tree = next
+	}
+	pack, off, length := f.blobAt(bin, tree)
+	pf := filepath.Join(f.repo(), "data", pack[:2], pack)
+	if err := os.Chmod(pf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(pf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b[off+length/2] ^= 0xff
+	if err := os.WriteFile(pf, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CheckSubset(context.Background(), 1, 1); err == nil {
+		t.Fatal("the check reads the damaged tree without an error")
+	}
+	if _, err := index.NewWriter(f.p.Index(f.aid())).Alarm(index.Alarm{Kind: index.AlarmIntegrity, Raised: f.clock.Unix(),
+		Detail: []byte(`{"detail":"the check found 1 damaged pack","packs":["` + pack + `"]}`)}); err != nil {
+		t.Fatal(err)
+	}
+	return f, repo, snap.ID, one, two
+}
+
+// realTreeRepair repairs the archive of realTreeDamaged: the dry run counts
+// both contents and names the deleted one; the real run marks lost what
+// does not read back (the live one too when oneLost), names the deleted
+// one, and the next run archives the live one again when it was lost.
+func realTreeRepair(t *testing.T, f *copyFix, one, two string, oneLost bool) {
+	t.Helper()
+	ctx := context.Background()
+	dry, err := Repair(ctx, f.repairEnv(), f.aid(), true, "")
+	if err != nil || dry.Contents != 2 || dry.Total != (RepairTotal{Live: 1, Lost: 1}) {
+		t.Fatalf("dry run %+v: %v", dry, err)
+	}
+	if l := dry.Mailboxes[0].Lost; len(l) != 1 || l[0].SHA != shaOf(two) {
+		t.Errorf("the dry run names %+v", l)
+	}
+	res, err := Repair(ctx, f.repairEnv(), f.aid(), false, "admin")
+	wantLost := 1
+	if oneLost {
+		wantLost = 2
+	}
+	if err != nil || res.Repaired == nil || res.Repaired.Lost != wantLost || res.Repaired.Salvaged != 2-wantLost {
+		t.Fatalf("repair %+v %+v: %v", res, res.Repaired, err)
+	}
+	if l := res.Mailboxes[0].Lost; len(l) != 1 || l[0].SHA != shaOf(two) || l[0].Cause != "deleted" {
+		t.Errorf("the repair names %+v", l)
+	}
+	if c := f.content(two); c.State != index.ContentLost {
+		t.Errorf("the deleted message's content is %v", c.State)
+	}
+	if _, err := os.Stat(pendingPath(f.p, f.aid())); !os.IsNotExist(err) {
+		t.Errorf("repair-pending.json is left: %v", err)
+	}
+	if !oneLost {
+		if c := f.content(one); c.State != index.ContentConfirmed {
+			t.Errorf("the live message's content is %v", c.State)
+		}
+		return
+	}
+	if c := f.content(one); c.State != index.ContentLost {
+		t.Errorf("the live message's content is %v", c.State)
+	}
+	if r := f.ok(); r.NewContents != 1 {
+		t.Fatalf("the run after the repair %+v", r)
+	}
+	if c := f.content(one); c.State != index.ContentConfirmed {
+		t.Errorf("after the re-stage the live message's content is %v", c.State)
+	}
+}
+
+// The snapshot's root tree damaged, with no intact copy in any cache:
+// restic find can search none of the snapshot and repair packs cannot
+// salvage the tree, so nothing of the snapshot reads back. Both contents
+// are lost, the deleted message is named, and the live one is archived
+// again.
+func TestRealRepairOfADamagedRootTree(t *testing.T) {
+	f, _, _, one, two := realTreeDamaged(t, func(string, string, string) string { return "/" })
+	realTreeRepair(t, f, one, two, true)
+}
+
+// The tree of the deleted message's c/<h2> directory damaged, with no
+// intact copy in any cache: the live message reads back and stays, the
+// deleted one is lost and named.
+func TestRealRepairOfADamagedContentTree(t *testing.T) {
+	f, _, _, one, two := realTreeDamaged(t, func(stage, _, two string) string { return stage + "/c/" + two[:2] })
+	realTreeRepair(t, f, one, two, false)
 }

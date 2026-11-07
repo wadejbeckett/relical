@@ -836,7 +836,8 @@ func TestRealArchiveStageRoundTrip(t *testing.T) {
 	if len(packs) == 0 || len(ids) == 0 {
 		t.Fatal("no packs")
 	}
-	found, err := a.FindPacks(ctx, ids)
+	fp, err := a.FindPacks(ctx, ids)
+	found := fp.Blobs
 	if err != nil || len(found) == 0 {
 		t.Fatalf("find --pack: %+v %v", found, err)
 	}

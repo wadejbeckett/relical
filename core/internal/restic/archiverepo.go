@@ -800,12 +800,28 @@ func (b *ReadBack) LsPath(ctx context.Context, snapshot, path string) (bool, err
 	return found, nil
 }
 
-// PackBlob is one blob that restic find --pack found in a snapshot: the
-// file it belongs to (Path) and the snapshot.
+// PackBlob is one blob that restic find --pack found in a snapshot: its
+// kind (Type: "blob" for a file's data, "tree" for a directory), the file
+// or directory it belongs to (Path) and the snapshot.
 type PackBlob struct {
+	Type     string `json:"object_type"`
 	BlobID   string `json:"id"`
 	Path     string `json:"path"`
 	Snapshot string `json:"snapshot"`
+}
+
+// UnloadedTree is a tree restic find could not load while it walked a
+// snapshot: nothing below it was searched.
+type UnloadedTree struct {
+	Tree     string
+	Snapshot string
+}
+
+// PackFind is what restic find --pack found: the blobs, and the trees it
+// could not load (whose snapshots it could therefore not search whole).
+type PackFind struct {
+	Blobs    []PackBlob
+	Unloaded []UnloadedTree
 }
 
 func checkPacks(packs []string) error {
@@ -820,25 +836,36 @@ func checkPacks(packs []string) error {
 	return nil
 }
 
-// FindPacks returns the files of every snapshot that use a blob of one of
-// packs (restic find --json --pack).
-func (a ArchiveRepo) FindPacks(ctx context.Context, packs []string) ([]PackBlob, error) {
+// FindPacks returns the files and directories of every snapshot that use
+// a blob of one of packs (restic find --json --pack), and the trees it
+// could not load. restic 0.19.1 reports such a tree on standard output,
+// inside the JSON array, as "Unable to load tree <id>" and " ... which
+// belongs to snapshot <id>", skips everything below it and exits 0: so a
+// snapshot named there may use the packs in files find did not name.
+func (a ArchiveRepo) FindPacks(ctx context.Context, packs []string) (PackFind, error) {
 	if err := checkPacks(packs); err != nil {
-		return nil, err
+		return PackFind{}, err
 	}
 	out, err := a.r.run(ctx, append([]string{"find", "--json", "--pack"}, packs...)...)
 	if err != nil {
-		return nil, err
+		return PackFind{}, err
 	}
-	blobs := []PackBlob{}
+	res := PackFind{Blobs: []PackBlob{}, Unloaded: []UnloadedTree{}}
+	for _, m := range unloadedTreeRE.FindAllSubmatch(out, -1) {
+		res.Unloaded = append(res.Unloaded, UnloadedTree{Tree: string(m[1]), Snapshot: string(m[2])})
+	}
+	out = unloadedTreeRE.ReplaceAll(out, nil)
 	if len(bytes.TrimSpace(out)) == 0 {
-		return blobs, nil
+		return res, nil
 	}
-	if err := json.Unmarshal(out, &blobs); err != nil {
-		return nil, fmt.Errorf("restic find: %w", err)
+	if err := json.Unmarshal(out, &res.Blobs); err != nil {
+		return PackFind{}, fmt.Errorf("restic find: %w", err)
 	}
-	return blobs, nil
+	return res, nil
 }
+
+// unloadedTreeRE is restic find's report of a tree it could not load.
+var unloadedTreeRE = regexp.MustCompile(`Unable to load tree ([0-9a-f]{64})\r?\n \.\.\. which belongs to snapshot ([0-9a-f]{64})\r?\n`)
 
 // ListPacks returns the ids of the pack files at the backend (restic list
 // packs).
@@ -863,11 +890,15 @@ func (a ArchiveRepo) ListPacks(ctx context.Context) ([]string, error) {
 
 // dataDamageMarks are what restic 0.19.1 prints for repository data it
 // cannot find or decrypt: a blob its index no longer has (after repair
-// packs) and a blob that fails decryption. packGoneMarks, on a line that
-// names a pack file (below data/), say that the pack file is gone (the
-// local and REST backends, then SFTP).
+// packs) and a blob that fails decryption. treeGoneRE is how it reports a
+// tree its index no longer has (repair packs could not salvage it, or
+// repair index ran without its pack file), from ls, restore and dump
+// alike. packGoneMarks, on a line that names a pack file (below data/),
+// say that the pack file is gone (the local and REST backends, then
+// SFTP).
 var (
 	dataDamageMarks = []string{"Unknown blob", "not found in index", "ciphertext verification failed"}
+	treeGoneRE      = regexp.MustCompile(`\bid [0-9a-f]{64} not found in repository`)
 	packGoneMarks   = []string{"no such file or directory", "file does not exist"}
 )
 
@@ -886,6 +917,9 @@ func DataDamage(err error) bool {
 			if strings.Contains(line, m) {
 				return true
 			}
+		}
+		if treeGoneRE.MatchString(line) {
+			return true
 		}
 		if !strings.Contains(line, "data/") {
 			continue
