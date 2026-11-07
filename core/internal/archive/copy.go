@@ -168,6 +168,13 @@ type CopyEnv struct {
 	// FreeSpace is the free space of the file system holding path; nil
 	// reads it with statfs.
 	FreeSpace func(path string) (uint64, error)
+	// LockWait is how long Copy waits for an existing archive's
+	// run.lock: 0 (archive --due) tries once and skips a busy archive.
+	LockWait time.Duration
+	// After, when set, runs at the end of the archive's run while Copy
+	// still holds its run.lock (the weekly check, the run's watch file;
+	// removal from task C19), with the run's result to add to.
+	After func(ctx context.Context, lock *RunLock, res *CopyResult)
 
 	hooks *copyHooks
 }
@@ -344,7 +351,7 @@ func Copy(ctx context.Context, env CopyEnv, d CopyDomain) CopyResult {
 		}
 		owner, lock, createdID, res.Created, res.KeyCreated = cr.Owner, cr.Lock, cr.RepoID, true, true
 	} else {
-		lock, err = LockRun(env.Paths, owner.AID, 0)
+		lock, err = LockRun(env.Paths, owner.AID, env.LockWait)
 		if errors.Is(err, ErrBusy) {
 			res.AID = owner.AID
 			res.Skipped = "busy: another relical process holds the archive's run.lock"
@@ -361,6 +368,9 @@ func Copy(ctx context.Context, env CopyEnv, d CopyDomain) CopyResult {
 	c := &copier{env: &env, d: d, res: &res, aid: owner.AID, owner: owner, lock: lock, createdID: createdID,
 		w: index.NewWriter(env.Paths.Index(owner.AID)), buf: make([]byte, 1<<20)}
 	c.run(ctx)
+	if env.After != nil {
+		env.After(ctx, lock, &res)
+	}
 	return res
 }
 

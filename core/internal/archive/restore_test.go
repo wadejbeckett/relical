@@ -721,7 +721,7 @@ func TestRestoreWaitsForAPurge(t *testing.T) {
 	old := UseLockWait
 	UseLockWait = 200 * time.Millisecond
 	t.Cleanup(func() { UseLockWait = old })
-	l, err := takeLock(g.p.UsePath(aid1), 0, "use.lock")
+	l, err := takeLock(g.p.UsePath(aid1), 0, "use.lock", privateDir)
 	if err != nil {
 		t.Fatal(err)
 	}

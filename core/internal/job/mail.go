@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"path/filepath"
+	"sort"
+	"strings"
 
+	"github.com/wadejbeckett/relical/core/internal/archive/index"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
+	"github.com/wadejbeckett/relical/core/internal/keys"
 	"github.com/wadejbeckett/relical/core/internal/locator"
 )
 
@@ -29,6 +34,73 @@ func (e Env) Mailboxes(sub inventory.Subscription) ([]locator.Mailbox, error) {
 	return all, nil
 }
 
+// ArchivedByArchive returns the mail domains of sub that the mail unit
+// leaves to their email archive (plan 5.8): a domain is left out only
+// while exactly one archive that is not retired carries its GUID (the
+// subscription's valid archive settings list it) and that archive's
+// summary.json says it is active with its first pass complete. Anything
+// that cannot be read, a duplicate binding, a frozen, held or purged
+// archive, or a first pass still running keeps the domain in the mail
+// backup, so switching archiving on or off never opens a window without
+// one.
+func (e Env) ArchivedByArchive(sub inventory.Subscription) map[string]bool {
+	out := map[string]bool{}
+	if sub.Archive == nil || sub.ArchiveInvalid != "" || len(sub.Archive.Domains) == 0 {
+		return out
+	}
+	owners, _, err := keys.ArchiveOwners(e.Cfg.KeysDir)
+	if err != nil {
+		return out
+	}
+	carriers := map[string][]string{}
+	for _, o := range owners {
+		if !o.IsRetired() {
+			carriers[o.Binding] = append(carriers[o.Binding], o.AID)
+		}
+	}
+	for _, d := range sub.Archive.Domains {
+		aids := carriers[d.GUID]
+		if len(aids) != 1 {
+			continue
+		}
+		s, err := index.ReadSummary(filepath.Join(e.Cfg.StateDir, "archive", aids[0], index.SummaryName))
+		if err == nil && s.AID == aids[0] && s.State == "active" && s.FirstPassComplete {
+			out[d.Name] = true
+		}
+	}
+	return out
+}
+
+// backupMailboxes lists the mailboxes the mail unit backs up: those of
+// every mail domain the subscription's archives do not cover
+// (ArchivedByArchive), and the archived domains it left out.
+func (e Env) backupMailboxes(sub inventory.Subscription) ([]locator.Mailbox, []string, error) {
+	archived := e.ArchivedByArchive(sub)
+	if len(archived) == 0 {
+		boxes, err := e.Mailboxes(sub)
+		return boxes, nil, err
+	}
+	rest := sub
+	rest.MailDomains = nil
+	var left []string
+	for _, d := range sub.MailDomains {
+		if archived[d] {
+			left = append(left, d)
+			continue
+		}
+		rest.MailDomains = append(rest.MailDomains, d)
+	}
+	sort.Strings(left)
+	boxes, err := e.Mailboxes(rest)
+	return boxes, left, err
+}
+
+// archivedNote says which mail domains the mail unit left to their
+// archive.
+func archivedNote(left []string) string {
+	return "left to their email archive: " + strings.Join(left, ", ")
+}
+
 // NoMailboxesNote is the note of a mail backup of a subscription whose
 // mail domains have no mailbox.
 const NoMailboxesNote = "no mailboxes"
@@ -42,7 +114,7 @@ func (e Env) BackupMail(ctx context.Context, sub inventory.Subscription) Result 
 		res.Note = "mail is not among the subscription's features; nothing to back up"
 		return res
 	}
-	boxes, err := e.Mailboxes(sub)
+	boxes, left, err := e.backupMailboxes(sub)
 	if err != nil {
 		return failed(res, err)
 	}
@@ -51,6 +123,9 @@ func (e Env) BackupMail(ctx context.Context, sub inventory.Subscription) Result 
 		// subscription often has mail domains without a single mailbox.
 		res.OK = true
 		res.Note = NoMailboxesNote
+		if len(left) > 0 {
+			res.Note = archivedNote(left)
+		}
 		return res
 	}
 	r, err := e.openRepo(ctx, sub)
@@ -72,6 +147,12 @@ func (e Env) BackupMail(ctx context.Context, sub inventory.Subscription) Result 
 	res = saved(res, sum, err)
 	if res.OK {
 		res.Mailboxes = len(boxes)
+		if len(left) > 0 {
+			if res.Note != "" {
+				res.Note += "; "
+			}
+			res.Note += archivedNote(left)
+		}
 	}
 	return res
 }
