@@ -18,6 +18,7 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/destination"
 	"github.com/wadejbeckett/relical/core/internal/dovecot"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
+	"github.com/wadejbeckett/relical/core/internal/keys"
 	"github.com/wadejbeckett/relical/core/internal/locator"
 	"github.com/wadejbeckett/relical/core/internal/restic"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
@@ -40,9 +41,12 @@ type copyFix struct {
 	cd       CopyDomain
 	repoRoot string
 	mailRoot string
-	conf     *testConfirmer
-	rec      *testReconciler
-	clock    time.Time
+	// tmp is the repositories' temporary directory, where read-backs
+	// make their fresh caches.
+	tmp   string
+	conf  *testConfirmer
+	rec   *testReconciler
+	clock time.Time
 }
 
 // testReconciler stands in for task C13's reconcile: it records its calls.
@@ -115,6 +119,7 @@ func newCopyFix(t *testing.T) *copyFix {
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	f.tmp = tmp
 	cache := filepath.Join(t.TempDir(), "cache")
 	a := config.DefaultArchive()
 	a.StageDir = filepath.Join(f.mailRoot, ".relical-archive")
@@ -353,4 +358,13 @@ func sum(m map[string]int) int {
 		n += v
 	}
 	return n
+}
+
+func mustKey(t *testing.T, p Paths, aid string) string {
+	t.Helper()
+	k, err := keys.ArchiveKeyPath(p.Keys, aid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
 }

@@ -32,6 +32,11 @@ const (
 	EventDuplicateBinding = "duplicate-binding"
 	EventAdoptStart       = "adopt-start"
 	EventAdoptDone        = "adopt-done"
+	// EventAck: an administrator acknowledged an alarm (archive-ack).
+	EventAck = "ack"
+	// EventLostRecovered: a snapshot reconcile had marked lost is in the
+	// repository again and was read back (plan 5.6 step 6).
+	EventLostRecovered = "lost-recovered"
 )
 
 // Entry is one ledger line. AIDs are the carriers of a duplicate binding,

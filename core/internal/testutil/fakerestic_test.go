@@ -284,6 +284,32 @@ func TestDumpTarAndADroppedPack(t *testing.T) {
 	}
 }
 
+// A file ReplaceFile changed reads back with its new bytes and exit 0, as
+// a member damaged without restic noticing would: only its hash shows it.
+func TestReplaceFileChangesWhatADumpReads(t *testing.T) {
+	fr := newFakeRepo(t)
+	snap := fr.backup(t)
+	fr.f.ReplaceFile(archiveRepo, snap, fr.stage+"/c/ab/ab11", []byte("other bytes"))
+	sub := snap + ":" + strings.TrimPrefix(fr.stage, "/")
+	out, _, code := fr.run(t, "dump", "--archive", "tar", sub, "/")
+	tr := tar.NewReader(bytes.NewReader([]byte(out)))
+	got := map[string]string{}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(tr)
+		got[h.Name] = string(b)
+	}
+	if code != 0 || got["c/ab/ab11"] != "other bytes" || got["c/cd/cd22"] == "" {
+		t.Errorf("exit %d, %v", code, got)
+	}
+}
+
 // A restore whose blob is missing or damaged restores the rest, names the
 // file and exits 1.
 func TestRestoreWithAMissingOrDamagedBlob(t *testing.T) {

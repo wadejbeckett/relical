@@ -22,7 +22,6 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/archive/manifest"
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/destination"
-	"github.com/wadejbeckett/relical/core/internal/keys"
 	"github.com/wadejbeckett/relical/core/internal/restic"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
 )
@@ -204,13 +203,4 @@ func TestRealCopyOverAGeneratedMaildir(t *testing.T) {
 	if r.Batches != 1 || r.NewContents != 0 || len(list.Snapshots) != 5 || !contains(list.Snapshots[4].Tags, "kind:events") {
 		t.Errorf("a flag change: %+v", r)
 	}
-}
-
-func mustKey(t *testing.T, p Paths, aid string) string {
-	t.Helper()
-	k, err := keys.ArchiveKeyPath(p.Keys, aid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return k
 }

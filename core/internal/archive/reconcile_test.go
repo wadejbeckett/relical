@@ -1,0 +1,546 @@
+package archive
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/wadejbeckett/relical/core/internal/archive/index"
+	"github.com/wadejbeckett/relical/core/internal/testutil"
+	"github.com/wadejbeckett/relical/core/internal/testutil/resticmodel"
+)
+
+func resticFault(command string, times int) resticmodel.Fault {
+	return resticmodel.Fault{Command: command, Times: times, Exit: 1, Stderr: "Fatal: unable to open repository: connection lost"}
+}
+
+// recordingReconciler is the real reconcile, keeping what each call
+// returned.
+type recordingReconciler struct {
+	outs []Reconciled
+}
+
+func (r *recordingReconciler) Reconcile(ctx context.Context, run *Run) (Reconciled, error) {
+	out, err := RepositoryReconciler{}.Reconcile(ctx, run)
+	r.outs = append(r.outs, out)
+	return out, err
+}
+
+func (r *recordingReconciler) last() Reconciled { return r.outs[len(r.outs)-1] }
+
+// writeSnapshot writes a snapshot into the archive's repository as
+// another writer would: a directory holding one file, with host and tags.
+func (f *copyFix) writeSnapshot(host string, tags ...string) string {
+	f.t.Helper()
+	dir := filepath.Join(f.t.TempDir(), "other")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte(host+strings.Join(tags, ",")), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	saved := f.env.ServerID
+	f.env.ServerID = host
+	defer func() { f.env.ServerID = saved }()
+	repo, err := f.env.RepoFor(f.aid(), mustKey(f.t, f.p, f.aid()))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	b, err := repo.BackupDir(context.Background(), dir, tags)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return b.Summary.SnapshotID
+}
+
+func (f *copyFix) runs() []index.Run {
+	f.t.Helper()
+	var out []index.Run
+	f.read(func(r *index.ReadTx) error {
+		return r.ForEachRun(func(run index.Run) error { out = append(out, run); return nil })
+	})
+	return out
+}
+
+func (f *copyFix) uidOf(login, folder, guid string) uint32 {
+	f.t.Helper()
+	fo := f.folder(login, folder)
+	var uid uint32
+	f.read(func(r *index.ReadTx) error {
+		return r.ForEachInstance(fo.FGUID, fo.UIDValidity, func(in index.Instance) error {
+			if in.GUID == guid {
+				uid = in.UID
+			}
+			return nil
+		})
+	})
+	if uid == 0 {
+		f.t.Fatalf("no instance of %s in %s", guid, folder)
+	}
+	return uid
+}
+
+// removeArchived records message guid of the folder as removed by Relical
+// (as the removal pipeline does, 5.3 R6d and R6g) and deletes it from the
+// mailbox.
+func (f *copyFix) removeArchived(login, folder, guid string) {
+	f.t.Helper()
+	fo := f.folder(login, folder)
+	uid := f.uidOf(login, folder, guid)
+	w := index.NewWriter(f.p.Index(f.aid()))
+	rseq, err := w.StartRun("r20261106T120000Z-0a0b0c", f.clock.Unix())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	pairs := []index.Pair{{UID: uid, GUID: guid}}
+	if err := w.JournalRemoval(index.Journal{Job: "j1", Mailbox: "alice", FGUID: fo.FGUID, UIDValidity: fo.UIDValidity, Pairs: pairs}); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := w.RecordRemoval(index.Removal{Rseq: rseq, Why: index.GoneRemoved, FGUID: fo.FGUID, UIDValidity: fo.UIDValidity, Pairs: pairs, Last: true}); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := w.EndRun(rseq, f.clock.Unix(), index.RunOK, false); err != nil {
+		f.t.Fatal(err)
+	}
+	f.dc.Delete(login, folder, guid)
+}
+
+// killed is the panic a hook raises to stop a run where a kill would.
+type killed struct{}
+
+// copyKilled runs the copy and stops it with a panic from a hook, as a
+// SIGKILL would stop the process there.
+func (f *copyFix) copyKilled() {
+	f.t.Helper()
+	defer func() {
+		if v := recover(); v != nil {
+			if _, ok := v.(killed); !ok {
+				panic(v)
+			}
+		}
+	}()
+	f.copy()
+	f.t.Fatal("the run was not stopped")
+}
+
+// A kill between restic's exit and the batch's commit (5.1 step 10)
+// leaves a snapshot the index does not know, of a run the index started:
+// the next run imports it from its manifest with no alarm, confirms it,
+// and ends the stopped run as interrupted. Both on the archive's very
+// first batch and on a later run's first batch.
+func TestReconcileImportsTheSnapshotAKillLeft(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		t.Run(fmt.Sprintf("first=%v", first), func(t *testing.T) {
+			f := newCheckedFix(t)
+			if !first {
+				f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "earlier\n"})
+				f.ok()
+			}
+			guid := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+			f.env.hooks.afterBackup = func() { panic(killed{}) }
+			f.copyKilled()
+			f.env.hooks.afterBackup = nil
+			snaps := f.snapshots()
+			orphan := snaps[len(snaps)-1].ID
+			runs := f.runs()
+			stopped := runs[len(runs)-1]
+			if stopped.Result != index.RunRunning || len(stopped.Snapshots) != 0 || len(f.contents()) != len(snaps)-1 {
+				t.Fatalf("after the kill: runs %+v, contents %d", runs, len(f.contents()))
+			}
+			backups := f.rs.CallsTo(f.repo(), "backup")
+			r := f.ok()
+			if len(r.Alarms) != 0 || len(f.alarms()) != 0 || r.NewContents != 0 || f.rs.CallsTo(f.repo(), "backup") != backups {
+				t.Fatalf("the next run: %+v, alarms %v", r, f.alarms())
+			}
+			if !strings.Contains(strings.Join(r.Warnings, "\n"), "now recorded from its manifest") {
+				t.Errorf("warnings %v", r.Warnings)
+			}
+			s := f.snapshotRow(orphan)
+			if s.ConfirmedAt == 0 || s.Rseq != stopped.Rseq || f.content("one\n").State != index.ContentConfirmed || f.pendingCount() != 0 {
+				t.Errorf("the imported snapshot %+v, content %+v", s, f.content("one\n"))
+			}
+			if got := f.live(alice, "INBOX"); !contains(got, guid) {
+				t.Errorf("live %v", got)
+			}
+			for _, run := range f.runs() {
+				if run.Rseq == stopped.Rseq && (run.Result != index.RunInterrupted || !reflect.DeepEqual(run.Snapshots, []uint32{s.N})) {
+					t.Errorf("the stopped run %+v", run)
+				}
+			}
+			if len(f.snapshots()) != len(snaps) {
+				t.Errorf("the next run wrote %d snapshots", len(f.snapshots())-len(snaps))
+			}
+		})
+	}
+}
+
+// A snapshot the repository no longer holds (absent from restic list
+// snapshots of a clean listing) is lost with its contents: the live
+// messages among them are archived again by the same run, the
+// repository-rollback alarm names the message Relical removed whose copy
+// was there, removal freezes and the run fails. Nothing is initialised,
+// and the index keeps every record. When the snapshot is back, reconcile
+// reads it back and returns its contents to confirmed.
+func TestReconcileRollbackAndRecovery(t *testing.T) {
+	f := newCheckedFix(t)
+	removed := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "removed later\n"})
+	kept := f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "still here\n"})
+	f.ok()
+	f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "second batch\n"})
+	f.ok()
+	f.removeArchived(alice, "INBOX", removed)
+	first := f.snapshots()[0].ID
+	saved, err := os.ReadFile(filepath.Join(f.repo(), "snapshots", first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rs.DropSnapshot(f.repo(), first)
+	inits := f.rs.CallsTo(f.repo(), "init")
+	r := f.copy()
+	if r.OK() || len(r.Alarms) != 1 || !strings.Contains(strings.Join(r.Failures, "\n"), "no longer holds 1 snapshot") {
+		t.Fatalf("the rollback run %+v", r)
+	}
+	al := f.alarms()
+	if len(al) != 1 || al[0].Kind != index.AlarmRollback || !f.unacknowledged() {
+		t.Fatalf("alarms %+v", al)
+	}
+	d := detailOf(t, al[0])
+	byMailbox, _ := d["removed"].(map[string]any)
+	msgs, _ := byMailbox["alice"].([]any)
+	if len(byMailbox) != 1 || len(msgs) != 1 || msgs[0].(map[string]any)["message_guid"] != removed ||
+		msgs[0].(map[string]any)["folder"] != "INBOX" || !reflect.DeepEqual(strs(d["snapshots"]), []string{first}) ||
+		!strings.Contains(d["detail"].(string), "1 message that Relical removed may no longer exist anywhere") {
+		t.Errorf("detail %v", d)
+	}
+	if s := f.snapshotRow(first); s.State != index.SnapLost {
+		t.Errorf("snapshot %+v", s)
+	}
+	if c := f.content("removed later\n"); c.State != index.ContentLost {
+		t.Errorf("the removed message's content %+v", c)
+	}
+	// The live message was archived again by the same run.
+	if c := f.content("still here\n"); c.State != index.ContentConfirmed || c.Snap == f.snapshotRow(first).N || r.NewContents != 1 {
+		t.Errorf("the live message's content %+v, %+v", c, r)
+	}
+	if f.rs.CallsTo(f.repo(), "init") != inits {
+		t.Error("a rollback initialised the repository")
+	}
+	if got := f.live(alice, "INBOX"); !reflect.DeepEqual(got, []string{kept}) {
+		t.Errorf("live %v", got)
+	}
+	// The next run raises nothing new.
+	if r := f.ok(); len(r.Alarms) != 0 || len(f.alarms()) != 1 {
+		t.Errorf("the run after %+v", r)
+	}
+
+	// The snapshot is back (a restored destination).
+	if err := os.WriteFile(filepath.Join(f.repo(), "snapshots", first), saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = f.ok()
+	if len(r.Alarms) != 0 || !strings.Contains(strings.Join(r.Warnings, "\n"), "in the repository again: 1 content read back") {
+		t.Fatalf("the recovery %+v", r)
+	}
+	if s := f.snapshotRow(first); s.State != index.SnapOK {
+		t.Errorf("snapshot %+v", s)
+	}
+	if c := f.content("removed later\n"); c.State != index.ContentConfirmed || c.Snap != f.snapshotRow(first).N {
+		t.Errorf("the removed message's content %+v", c)
+	}
+	if c := f.content("still here\n"); c.State != index.ContentConfirmed || c.Snap == f.snapshotRow(first).N {
+		t.Errorf("the content archived again %+v", c)
+	}
+	led, err := ReadLedger(f.p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range led {
+		if e.Event == EventLostRecovered && e.AID == f.aid() && e.Detail["snapshot"] == first && e.Detail["contents"] == "1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no ledger line for the recovery: %+v", led)
+	}
+}
+
+// An unreadable or corrupt snapshot file (named by list snapshots, left
+// out of snapshots with restic's "Ignoring" line and exit 0) is a failed
+// listing: nothing becomes lost, no alarm, removal is skipped, copying
+// goes on; the third failed listing in a row raises one integrity alarm,
+// and a clean listing resets the count.
+func TestReconcileFailedListingChangesNothing(t *testing.T) {
+	for _, corrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("corrupt=%v", corrupt), func(t *testing.T) {
+			f := newCheckedFix(t)
+			rec := &recordingReconciler{}
+			f.env.Reconciler = rec
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+			f.ok()
+			f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+			f.ok()
+			first := f.snapshots()[0].ID
+			second := f.snapshots()[1].ID
+			saved, err := os.ReadFile(filepath.Join(f.repo(), "snapshots", first))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if corrupt {
+				f.rs.CorruptSnapshot(f.repo(), first)
+			} else {
+				f.rs.MakeUnreadable(f.repo(), first)
+			}
+			// Also gone at the backend: a clean listing would make it
+			// lost, a failed one must not.
+			f.rs.DropSnapshot(f.repo(), second)
+			for i := 1; i <= 4; i++ {
+				f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: fmt.Sprintf("more %d\n", i)})
+				r := f.ok()
+				out := rec.last()
+				if out.CleanListing || r.NewContents != 1 || !strings.Contains(strings.Join(r.Warnings, "\n"), "could not be read completely") {
+					t.Fatalf("run %d: %+v, reconcile %+v", i, r, out)
+				}
+				want := 0
+				if i == listingFailureAlarmAt {
+					want = 1
+				}
+				if len(r.Alarms) != want {
+					t.Fatalf("run %d: alarms %v", i, r.Alarms)
+				}
+				if m := meta(t, f.p, f.aid()); m.ListingFailures != int64(i) {
+					t.Errorf("run %d: listing failures %d", i, m.ListingFailures)
+				}
+				for _, id := range []string{first, second} {
+					if s := f.snapshotRow(id); s.State != index.SnapOK {
+						t.Errorf("run %d: snapshot %s %+v", i, id, s)
+					}
+				}
+				for _, c := range f.contents() {
+					if c.State == index.ContentLost {
+						t.Errorf("run %d: content %+v lost", i, c)
+					}
+				}
+			}
+			al := f.alarms()
+			if len(al) != 1 || al[0].Kind != index.AlarmIntegrity || !reflect.DeepEqual(strs(detailOf(t, al[0])["snapshot_files"]), []string{first}) {
+				t.Fatalf("alarms %+v", al)
+			}
+			if corrupt {
+				if err := os.WriteFile(filepath.Join(f.repo(), "snapshots", first), saved, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.rs.MakeReadable(f.repo(), first)
+			}
+			// The listing is clean again: the dropped snapshot is lost
+			// now, and the count is reset.
+			r := f.copy()
+			if !rec.last().CleanListing || meta(t, f.p, f.aid()).ListingFailures != 0 || r.OK() {
+				t.Errorf("the clean listing: %+v, %+v", r, rec.last())
+			}
+			if s := f.snapshotRow(second); s.State != index.SnapLost {
+				t.Errorf("the dropped snapshot %+v", s)
+			}
+		})
+	}
+}
+
+// A run of another server_id (a renamed or replaced server) raises no
+// alarm: the snapshots the index knows are accepted whatever host wrote
+// them, copying goes on and hosts gains the new name.
+func TestReconcileServerIDChangeRaisesNothing(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.ok()
+	f.env.ServerID = "new-host.example.test"
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+	r := f.ok()
+	if len(r.Alarms) != 0 || r.NewContents != 1 || len(f.alarms()) != 0 {
+		t.Fatalf("result %+v", r)
+	}
+	o, _, err := Locate(f.p, guidA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(o.Hosts); n != 2 || o.Hosts[1].ServerID != "new-host.example.test" {
+		t.Errorf("hosts %+v", o.Hosts)
+	}
+	snaps := f.snapshots()
+	if snaps[0].Hostname != "host.example.test" || snaps[1].Hostname != "new-host.example.test" {
+		t.Errorf("hosts of the snapshots %s %s", snaps[0].Hostname, snaps[1].Hostname)
+	}
+	f.env.ServerID = "host.example.test"
+	if r := f.ok(); len(r.Alarms) != 0 {
+		t.Errorf("back on the first host: %+v", r)
+	}
+}
+
+// Snapshots unknown to the index whose run id it never started: a host
+// outside the archive's hosts raises foreign-snapshot, a host inside it
+// index-behind, and another archive's id foreign-snapshot. Each is named
+// once, freezes removal, and copying goes on; none is imported.
+func TestReconcileUnknownSnapshots(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.ok()
+	aid := f.aid()
+	outside := f.writeSnapshot("cloned.example.test", "aid:"+aid, "rid:r20261101T000000Z-aaaaaa.1", "kind:content")
+	inside := f.writeSnapshot("host.example.test", "aid:"+aid, "rid:r20261101T000000Z-bbbbbb.1", "kind:content")
+	other := f.writeSnapshot("host.example.test", "aid:a9999999999999999", "rid:r20261101T000000Z-cccccc.1", "kind:content")
+	untagged := f.writeSnapshot("host.example.test")
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+	r := f.ok()
+	if len(r.Alarms) != 2 || r.NewContents != 1 || !f.unacknowledged() {
+		t.Fatalf("result %+v", r)
+	}
+	kinds := map[string][]string{}
+	for _, a := range f.alarms() {
+		kinds[a.Kind] = snapStrings(a.Snapshots)
+	}
+	want := map[string][]string{
+		index.AlarmForeignSnapshot: sortedOf(outside, other, untagged),
+		index.AlarmIndexBehind:     {inside},
+	}
+	if !reflect.DeepEqual(kinds, want) {
+		t.Errorf("alarms %v, want %v", kinds, want)
+	}
+	for _, id := range []string{outside, inside, other, untagged} {
+		sid, _ := index.ParseSnapID(id)
+		f.read(func(rt *index.ReadTx) error {
+			if _, ok, _ := rt.Snapshot(sid); ok {
+				t.Errorf("snapshot %s was imported", id)
+			}
+			return nil
+		})
+	}
+	if r := f.ok(); len(r.Alarms) != 0 || len(f.alarms()) != 2 {
+		t.Errorf("the same snapshots alarmed again: %+v", r)
+	}
+}
+
+// An acknowledged foreign-snapshot alarm is not raised again for the
+// snapshots it named, which are never imported; a new foreign snapshot
+// raises a new alarm naming only it.
+func TestReconcileAcknowledgedForeignSnapshotsStayQuiet(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.ok()
+	s1 := f.writeSnapshot("cloned.example.test", "aid:"+f.aid(), "rid:r20261101T000000Z-aaaaaa.1", "kind:content")
+	r := f.ok()
+	if len(r.Alarms) != 1 {
+		t.Fatalf("result %+v", r)
+	}
+	if _, err := Acknowledge(f.p, f.aid(), r.Alarms[0], "admin", f.clock); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.ok(); len(r.Alarms) != 0 || f.unacknowledged() {
+		t.Fatalf("after the acknowledgement %+v", r)
+	}
+	s2 := f.writeSnapshot("cloned.example.test", "aid:"+f.aid(), "rid:r20261102T000000Z-aaaaaa.1", "kind:content")
+	r = f.ok()
+	if len(r.Alarms) != 1 {
+		t.Fatalf("a new foreign snapshot %+v", r)
+	}
+	for _, a := range f.alarms() {
+		if a.ID == r.Alarms[0] && !reflect.DeepEqual(snapStrings(a.Snapshots), []string{s2}) {
+			t.Errorf("the new alarm names %v, not only %s (the acknowledged %s)", snapStrings(a.Snapshots), s2, s1)
+		}
+	}
+}
+
+// A snapshot that carries a run id this index started but whose manifest
+// does not continue the index (here its previous snapshot is unknown) is
+// not imported: it raises index-behind.
+func TestReconcileOwnRunWithAnUnknownPrevIsNotImported(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.ok()
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+	f.env.hooks.afterBackup = func() { panic(killed{}) }
+	f.copyKilled()
+	f.env.hooks.afterBackup = nil
+	snaps := f.snapshots()
+	orphan := snaps[len(snaps)-1].ID
+	// An index that knows the stopped run but not the first run nor its
+	// snapshot (as an index restored from an older copy could): the
+	// orphan's prev is then a snapshot it does not know.
+	m := meta(t, f.p, f.aid())
+	runs := f.runs()
+	stopped := runs[len(runs)-1]
+	m.LastRseq = int64(stopped.Rseq) - 1
+	if err := os.Remove(f.p.Index(f.aid())); err != nil {
+		t.Fatal(err)
+	}
+	if err := index.Create(f.p.Index(f.aid()), m); err != nil {
+		t.Fatal(err)
+	}
+	if rseq, err := index.NewWriter(f.p.Index(f.aid())).StartRun(stopped.RID, stopped.Start); err != nil || rseq != stopped.Rseq {
+		t.Fatalf("rseq %d: %v", rseq, err)
+	}
+	r := f.ok()
+	kinds := map[string][]string{}
+	for _, a := range f.alarms() {
+		kinds[a.Kind] = snapStrings(a.Snapshots)
+	}
+	if !reflect.DeepEqual(kinds[index.AlarmIndexBehind], sortedOf(snaps[0].ID, orphan)) || len(kinds) != 1 ||
+		!strings.Contains(strings.Join(r.Warnings, "\n"), "previous snapshot "+snaps[0].ID+" is unknown to the index") {
+		t.Errorf("alarms %v, result %+v", kinds, r)
+	}
+	sid, _ := index.ParseSnapID(orphan)
+	f.read(func(rt *index.ReadTx) error {
+		if _, ok, _ := rt.Snapshot(sid); ok {
+			t.Error("the orphan was imported")
+		}
+		return nil
+	})
+}
+
+// restic is asked few things per run (finding P2): an unchanged archive's
+// run lists the snapshots twice (files and loaded) besides config and
+// unlock; new mail in one folder adds its backup and one read-back.
+func TestReconcileAndConfirmResticCalls(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "two\n"})
+	f.ok()
+	diffOf := func(before map[string]int) map[string]int {
+		d := map[string]int{}
+		for k, v := range f.resticCalls() {
+			if n := v - before[k]; n != 0 {
+				d[k] = n
+			}
+		}
+		return d
+	}
+	before := f.resticCalls()
+	f.ok()
+	if d := diffOf(before); !reflect.DeepEqual(d, map[string]int{"cat config": 1, "unlock": 1, "list snapshots": 1, "snapshots": 1}) {
+		t.Errorf("an unchanged archive's run: %v", d)
+	}
+	f.dc.Deliver(alice, "INBOX.Work", testutil.Mail{Body: "three\n"})
+	before = f.resticCalls()
+	f.ok()
+	if d := diffOf(before); !reflect.DeepEqual(d, map[string]int{"cat config": 1, "unlock": 1, "list snapshots": 1, "snapshots": 1, "backup": 1, "dump": 1}) {
+		t.Errorf("a run with one new message: %v", d)
+	}
+}
+
+// A failing restic list snapshots stops the run before anything is
+// written.
+func TestReconcileListingCommandFailureStopsTheRun(t *testing.T) {
+	f := newCheckedFix(t)
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "one\n"})
+	f.ok()
+	f.dc.Deliver(alice, "INBOX", testutil.Mail{Body: "two\n"})
+	backups := f.rs.CallsTo(f.repo(), "backup")
+	f.rs.Fault(resticFault("list", 1))
+	r := f.copy()
+	if r.OK() || f.rs.CallsTo(f.repo(), "backup") != backups || !strings.Contains(strings.Join(r.Failures, "\n"), "restic list snapshots") {
+		t.Errorf("result %+v", r)
+	}
+}
