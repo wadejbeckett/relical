@@ -2,6 +2,12 @@
 
 All notable changes to Relical. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.3.0 (unreleased)
+
+### Fixed
+
+- A mail restore holds the target mailbox's lock (`<state_dir>/locks/mbox-<first 16 hex digits of sha256(login)>.lock`) from before its check that the target folder is new until the import is checked, or the incomplete folder removed. Two restores into one mailbox now run one after the other; before, both could find the target new and import into the same folder, and a failing one removed the other's mail with its own. A restore waits up to 2 minutes for another holder, then stops with "mailbox LOGIN is busy: ...; nothing was restored, try again in a few minutes" before anything is read from the backup.
+
 ## 0.2.2 (unreleased)
 
 ### Fixed

@@ -277,6 +277,46 @@ them at once). The permission "Restore from Relical backups"
 (`relical_restore`, on by default) on the Permissions tab of a plan or
 subscription switches the screens off for it.
 
+## Email archive for customers
+
+A subscription with a domain whose email archive is active or frozen shows
+a second button, "Email archive", on its domain card (`ArchiveController`).
+It opens an overview of each archived domain (messages, size, oldest and
+newest message, the last run, and each mailbox, deleted ones included); a
+frozen archive shows only that it is not available at the moment. From
+there the client restores archived mail into a new folder of any live
+mailbox of the subscription (everything archived, one folder, or a mailbox
+as it was after one run, optionally between two received dates), and,
+where the settings allow it, chooses how often mail is archived, whether
+mail older than an age is removed from the mailboxes (with a tick that it
+is then kept only in the archive, and a dry run of what would be removed),
+how many backup copies to keep (with website backups only), and switches
+archiving off for a domain. Settings the provider locked or did not allow
+read "Set by your provider".
+
+Which domains are archived comes from the core's usage document (no
+inventory run); the screens act on the viewer's own subscription only and
+send the root scripts nothing but identifiers (domain, mailbox number,
+folder GUID, run id, dates as unix seconds and a live mailbox of the
+subscription). `restore-run.php` checks as root that the archive's domain
+and the target's domain belong to the subscription, and allows customers
+three restores from the archive per subscription in 24 hours, apart from
+the files and database restores (refusals before anything was restored do
+not count; administrators are exempt and may also ignore the mailbox's
+quota). The permissions "Email archive" (`relical_archive`) and "Email
+archive settings" (`relical_archive_settings`), both on by default on the
+Permissions tab, switch the pages and the settings off; the settings
+permission is checked again as root when they are saved. While an archive
+of the subscription is frozen (by the administrator, the billing interface
+or a suspension in Plesk), the settings page shows only that the archive
+is not available, and `subscription-settings.php` refuses the client's
+changes as root, whoever makes them; `restore-run.php` refuses restores
+from the archive as root in the same case, administrators' included, and
+the administrator's freeze closes the overview and the restore page at
+once, before the next archive run. Customers may start six removal dry
+runs per subscription per hour (`archive-job.php` counts them as root;
+administrators are exempt).
+
 ## Building
 
 From the repository root, with Go, zip and the pinned tools (`make tools`):

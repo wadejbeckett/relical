@@ -212,7 +212,9 @@ final class PinnedFactsTest extends TestCase
             foreach (['Plan assumed:', 'Observed:', 'Build:'] as $part) {
                 self::assertStringContainsString($part, $text, $id);
             }
-            self::assertMatchesRegularExpression('/\b(D[0-9]+|F[0-9]{2})\b/', $text, $id . ' names no pinned fact');
+            // The evidence: a pinned fact, or for restic (which I2 and I2b
+            // did not observe) the integration test of the real binary.
+            self::assertMatchesRegularExpression('/\b(D[0-9]+|F[0-9]{2})\b|`TestReal[A-Za-z0-9]+`/', $text, $id . ' names no pinned fact or real-binary test');
             self::assertMatchesRegularExpression(self::TASK, substr($text, (int) strpos($text, 'Build:')), $id . ' names no task');
         }
     }

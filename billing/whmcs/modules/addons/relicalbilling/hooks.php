@@ -83,3 +83,104 @@ add_hook('AdminAreaPage', 1, static function (array $vars): array {
 
     return [];
 });
+
+/*
+ * PreCronJob ("Runs before the daily automation cron execution"): reads
+ * every Relical server's usage once and keeps one reading per addon per
+ * local day (Billing\UsageReader, plan D3.1), before WHMCS generates the
+ * day's invoices, so invoice creation never calls Plesk. A server that
+ * cannot be reached costs one connect timeout (its circuit breaker), and
+ * its addons carry their last figures.
+ * https://developers.whmcs.com/hooks-reference/cron/
+ */
+add_hook('PreCronJob', 10, static function (array $vars): void {
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('PreCronJob', static function (): void {
+        \WHMCS\Module\Server\Relical\Billing\UsageReader::fromWhmcs()->readAll();
+    });
+});
+
+/*
+ * PreInvoicingGenerateInvoiceItems ("Executes prior to invoice generation
+ * to allow for manipulation of stored data prior to aggregation of due
+ * items"): reads again the servers whose addons have no measured figure
+ * for today, or one read more than six hours ago (plan D3.1).
+ * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
+ */
+add_hook('PreInvoicingGenerateInvoiceItems', 10, static function (array $vars): void {
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('PreInvoicingGenerateInvoiceItems', static function (): void {
+        \WHMCS\Module\Server\Relical\Billing\UsageReader::fromWhmcs()->refresh();
+    });
+});
+
+/*
+ * InvoiceCreation ("Executes when an invoice is first created ... Changes
+ * can be made to line items at this point"): adds the storage lines of
+ * every Relical addon line of the new invoice (Billing\InvoiceCharger,
+ * plan D3.3). It never calls Plesk: it bills the readings the cron kept.
+ * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
+ */
+add_hook('InvoiceCreation', 10, static function (array $vars): void {
+    $invoiceId = (int) ($vars['invoiceid'] ?? 0);
+    if ($invoiceId <= 0) {
+        return;
+    }
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('InvoiceCreation', static function () use ($invoiceId): void {
+        \WHMCS\Module\Server\Relical\Billing\InvoiceCharger::fromWhmcs()->onInvoiceCreation($invoiceId);
+    });
+});
+
+/*
+ * InvoiceCancelled, InvoiceRefunded and InvoiceSplit: the storage charges
+ * whose items sit on the invoice (on both invoices of a split) are judged
+ * again (Billing\ItemTracker, plan D3.4): void on a cancelled invoice, on a
+ * reversed one whose period was invoiced again, or when the item is gone,
+ * so they are charged again; a line WHMCS moved is followed.
+ * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
+ */
+foreach (['InvoiceCancelled' => ['invoiceid'], 'InvoiceRefunded' => ['invoiceid'], 'InvoiceSplit' => ['originalinvoiceid', 'newinvoiceid']] as $relicalHook => $relicalKeys) {
+    add_hook($relicalHook, 10, static function (array $vars) use ($relicalHook, $relicalKeys): void {
+        \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run($relicalHook, static function () use ($vars, $relicalKeys): void {
+            $tracker = \WHMCS\Module\Server\Relical\Billing\InvoiceCharger::trackerFromWhmcs();
+            foreach ($relicalKeys as $key) {
+                $invoiceId = (int) ($vars[$key] ?? 0);
+                if ($invoiceId > 0 && $tracker->invoiceInScope($invoiceId)) {
+                    $tracker->checkInvoice($invoiceId);
+                }
+            }
+        });
+    });
+}
+unset($relicalHook, $relicalKeys);
+
+/*
+ * InvoiceUnpaid ("Executes when an invoice is being marked as Unpaid"): the
+ * charges voided with the invoice when it was cancelled are live again,
+ * and a re-bill of them on an invoice still Unpaid is removed, so the
+ * client is asked once (Billing\ItemTracker, plan D3.4).
+ * https://developers.whmcs.com/hooks-reference/invoices-and-quotes/
+ */
+add_hook('InvoiceUnpaid', 10, static function (array $vars): void {
+    $invoiceId = (int) ($vars['invoiceid'] ?? 0);
+    if ($invoiceId <= 0) {
+        return;
+    }
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('InvoiceUnpaid', static function () use ($invoiceId): void {
+        $tracker = \WHMCS\Module\Server\Relical\Billing\InvoiceCharger::trackerFromWhmcs();
+        if ($tracker->invoiceInScope($invoiceId)) {
+            $tracker->restoreInvoice($invoiceId);
+        }
+    });
+});
+
+/*
+ * AfterCronJob ("after all scheduled tasks finish", each cron call): the
+ * storage rows left `adding` for more than 30 minutes (a crash between the
+ * ledger and the invoice) are confirmed with the line found on the
+ * invoice, or released when it is not there (plan D3.3).
+ * https://developers.whmcs.com/hooks-reference/cron/
+ */
+add_hook('AfterCronJob', 10, static function (array $vars): void {
+    \WHMCS\Module\Server\Relical\Support\HookGuard::forWhmcs()->run('AfterCronJob', static function (): void {
+        \WHMCS\Module\Server\Relical\Billing\InvoiceCharger::trackerFromWhmcs()->resolveAdding();
+    });
+});

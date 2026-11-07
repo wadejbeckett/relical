@@ -449,6 +449,59 @@ func TestSkipEntriesWithIDAndGUIDs(t *testing.T) {
 	}
 }
 
+// An invalid archive object of a listed subscription that does not give
+// a readable, valid GUID for every domain does not say which domains it
+// is about: like an invalid entry without identity, it blocks every hold,
+// and no domain outside the valid archives is known not to be live, so
+// purge refuses. An invalid object whose GUIDs are all readable blocks
+// only its own GUIDs.
+func TestAnUnreadableArchiveObjectBlocksEveryHold(t *testing.T) {
+	second := map[string]any{"id": "23", "guid": 23, "name": "shop.example.test", "state": "active", "enabled_by": []string{"plan"}, "frozen_by": []string{}}
+	first := archiveObj(nil)["domains"].([]map[string]any)[0]
+	upper := map[string]any{}
+	for k, v := range first {
+		upper[k] = v
+	}
+	upper["guid"] = strings.ToUpper(guidExample)
+	for name, s := range map[string]string{
+		"domains an object":     archived(archiveObj(map[string]any{"domains": map[string]any{}}), nil),
+		"domains missing":       archived(archiveObj(map[string]any{"domains": nil}), nil),
+		"domains empty":         archived(archiveObj(map[string]any{"domains": []any{}}), nil),
+		"domain guid a number":  archived(archiveObj(map[string]any{"domains": []map[string]any{first, second}}), nil),
+		"domain not an object":  archived(archiveObj(map[string]any{"domains": []any{first, "shop.example.test"}}), nil),
+		"guid in upper case":    archived(archiveObj(map[string]any{"domains": []map[string]any{upper}}), nil),
+		"archive not an object": archived(nil, map[string]any{"archive": "x"}),
+	} {
+		inv := mustLoadOutput(t, output(list(s), `, "domains_off": []`))
+		if len(inv.Subscriptions) != 1 || inv.Subscriptions[0].ArchiveInvalid == "" || len(inv.Invalid()) != 0 {
+			t.Errorf("%s: %+v %+v", name, inv.Subscriptions, inv.Skipped)
+			continue
+		}
+		if b := inv.HoldsBlocked(); len(b) != 1 || b[0].Name != "example.test" || b[0].ID != "17" || !strings.Contains(b[0].Reason, "archive settings invalid") {
+			t.Errorf("%s: HoldsBlocked = %+v", name, b)
+		}
+		if !inv.Subscriptions[0].ArchiveDomainsUnknown() {
+			t.Errorf("%s: the domains are known", name)
+		}
+		for _, g := range []string{guidExample, guidShop, guidNohost} {
+			if _, _, known := inv.LiveDomain(g); known {
+				t.Errorf("%s: LiveDomain(%s) is known", name, g)
+			}
+		}
+	}
+	// Readable GUIDs: only they are unknown.
+	inv := mustLoadOutput(t, output(list(archived(archiveObj(map[string]any{"mode": "bogus"}), nil)), `, "domains_off": []`))
+	if len(inv.HoldsBlocked()) != 0 || inv.Subscriptions[0].ArchiveDomainsUnknown() {
+		t.Errorf("readable GUIDs: %+v", inv.HoldsBlocked())
+	}
+	if _, _, known := inv.LiveDomain(guidExample); known {
+		t.Error("readable GUIDs: the invalid archive's GUID is known")
+	}
+	if listed, _, known := inv.LiveDomain(guidNohost); listed || !known {
+		t.Errorf("readable GUIDs: LiveDomain(nohost) = listed %v known %v", listed, known)
+	}
+}
+
 // A subscription the core refuses keeps, in its invalid entry, its id and
 // the GUIDs its archive object named, so none of those domains is held,
 // removed or purged while the entry is invalid; one without an archive

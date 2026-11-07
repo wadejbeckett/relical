@@ -71,6 +71,9 @@ final class ArchiveReadTest extends TestCase
         yield 'status of an add-on domain' => [['status', 'example.test', 'shop.example.test'], ['archive-status', '--domain', 'shop.example.test']];
         yield 'points' => [['points', 'example.test', 'example.test', '4'], ['archive-points', '--domain', 'example.test', '--from', '4']];
         yield 'the held list' => [['list'], ['archive-list', '--held']];
+        yield 'the archived domains of a subscription' => [['domains', '17', 'example.test'], ['usage']];
+        yield 'the whole usage document' => [['usage'], ['usage']];
+        yield 'the status of a held archive' => [['held-status', self::ARCHIVE], ['archive-status', '--archive', self::ARCHIVE]];
     }
 
     /**
@@ -102,6 +105,16 @@ final class ArchiveReadTest extends TestCase
         yield 'too much' => [['status', 'example.test', 'example.test', '4']];
         yield 'non-ASCII' => [['status', 'example.test', 'bücher.example.test']];
         yield 'non-ASCII encoded' => [RootArgs::encode(['status', 'example.test', 'bücher.example.test'])];
+        yield 'domains without the id' => [['domains', 'example.test']];
+        yield 'domains with the name first' => [['domains', 'example.test', '17']];
+        yield 'domains with a leading zero' => [['domains', '017', 'example.test']];
+        yield 'domains of the server' => [['domains', '17', '_server']];
+        yield 'domains with too much' => [['domains', '17', 'example.test', 'example.test']];
+        yield 'the usage document of one subscription' => [['usage', 'example.test']];
+        yield 'a held status without the archive' => [['held-status']];
+        yield 'a held status of a domain' => [['held-status', 'example.test']];
+        yield 'a held status of a short archive id' => [['held-status', 'a3f9c2e17b4d5a60']];
+        yield 'a held status with too much' => [['held-status', self::ARCHIVE, 'example.test']];
     }
 
     /**
@@ -240,6 +253,67 @@ final class ArchiveReadTest extends TestCase
         self::assertSame(1, $result['code'], 'a list must be a list');
     }
 
+    private static function usage(): string
+    {
+        return (string) file_get_contents(__DIR__ . '/fixtures/contract/usage.json');
+    }
+
+    public function testTheArchivedDomainsOfASubscriptionComeFromTheUsageDocument(): void
+    {
+        $store = new RestoreStore($this->dir);
+        $calls = [];
+        $core = self::core(['usage' => self::usage()], $calls);
+
+        $answer = ArchiveRead::answer($store, ArchiveRead::parseArgs(['domains', '17', 'example.test']), $core, self::NOW);
+        self::assertSame(0, $answer['code']);
+        self::assertSame([
+            'subscription' => ['id' => '17', 'name' => 'example.test'],
+            'domains' => [
+                ['id' => '17', 'name' => 'example.test', 'guid' => '6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f', 'archive' => 'a3f9c2e17b4d5a608', 'state' => 'active'],
+                ['id' => '23', 'name' => 'shop.example.test', 'guid' => '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d', 'archive' => 'a5d07c3e9b1f24861', 'state' => 'frozen'],
+            ],
+        ], json_decode($answer['stdout'], true));
+        self::assertSame([['usage']], $calls);
+        self::assertStringNotContainsString('mailonly', $answer['stdout'], 'nothing of another subscription');
+        self::assertStringNotContainsString('cust1', $answer['stdout'], 'nothing but the domains');
+        self::assertSame(self::usage(), $store->cached(Paths::SERVER_REPO, 'usage', self::NOW), 'the document is cached for the server');
+
+        $twin = json_decode(ArchiveRead::answer($store, ArchiveRead::parseArgs(['domains', '34', 'twin.example.test']), $core, self::NOW + 10)['stdout'], true);
+        self::assertSame([['id' => '34', 'name' => 'twin.example.test', 'guid' => '4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a', 'archive' => null, 'state' => 'blocked']], $twin['domains']);
+        self::assertCount(1, $calls, 'another subscription is answered from the cache');
+
+        $renamed = json_decode(ArchiveRead::answer($store, ArchiveRead::parseArgs(['domains', '17', 'renamed.example.test']), $core, self::NOW + 10)['stdout'], true);
+        self::assertSame([], $renamed['domains'], 'the id and the name must both match');
+        $nothing = json_decode(ArchiveRead::answer($store, ArchiveRead::parseArgs(['domains', '31', 'nohost.example.test']), $core, self::NOW + 10)['stdout'], true);
+        self::assertSame([], $nothing['domains']);
+    }
+
+    public function testAnEntryOutsideTheContractIsLeftOut(): void
+    {
+        $usage = json_decode(self::usage(), true);
+        $usage['domains'][0]['archive']['state'] = 'held';
+        $usage['domains'][1]['domain']['guid'] = 'NOT-A-GUID';
+        $usage['domains'][] = ['domain' => ['id' => '24', 'name' => 'x.example.test', 'guid' => '1a2b3c4d-0000-4000-8000-000000000000'], 'subscription' => ['id' => '17', 'name' => 'example.test'], 'archive' => ['id' => '../x', 'state' => 'active']];
+        $usage['domains'][] = 'not an entry';
+
+        self::assertSame([], ArchiveRead::subscriptionDomains($usage, '17', 'example.test'));
+    }
+
+    public function testAnAnswerThatIsNotAUsageDocumentIsRefusedAndNotCached(): void
+    {
+        $store = new RestoreStore($this->dir);
+        foreach (['[]', '{"format": "relical-usage", "version": 2, "domains": []}', '{"format": "relical-usage", "version": 1}', 'not json'] as $answer) {
+            $calls = [];
+            $result = ArchiveRead::answer($store, ArchiveRead::parseArgs(['domains', '17', 'example.test']), self::core(['usage' => $answer], $calls), self::NOW);
+            self::assertSame(1, $result['code'], $answer);
+            self::assertIsString(json_decode($result['stdout'], true)['error'] ?? null);
+            self::assertNull($store->cached(Paths::SERVER_REPO, 'usage', self::NOW));
+        }
+        $calls = [];
+        $failed = ArchiveRead::answer($store, ArchiveRead::parseArgs(['domains', '17', 'example.test']), self::core(['usage' => ['code' => 1, 'stdout' => '{"error": "not implemented in this build"}']], $calls), self::NOW);
+        self::assertSame(['code' => 1, 'stdout' => "{\"error\":\"not implemented in this build\"}\n", 'stderr' => ''], $failed);
+    }
+
     public function testASecondReadOfTheSubscriptionMeanwhileIsToldToWait(): void
     {
         $store = new RestoreStore($this->dir);
@@ -286,5 +360,45 @@ final class ArchiveReadTest extends TestCase
         self::assertSame([], $calls);
         self::assertNotNull($lock = $store->archiveReadLock(Paths::SERVER_REPO), 'the lock was let go');
         RestoreStore::unlock($lock);
+    }
+
+    public function testTheWholeUsageDocumentIsTheCachedOneOfTheServer(): void
+    {
+        $store = new RestoreStore($this->dir);
+        $calls = [];
+        $core = self::core(['usage' => self::usage()], $calls);
+
+        ArchiveRead::answer($store, ArchiveRead::parseArgs(['domains', '17', 'example.test']), $core, self::NOW);
+        $answer = ArchiveRead::answer($store, ArchiveRead::parseArgs(['usage']), $core, self::NOW + 10);
+        self::assertSame(0, $answer['code']);
+        self::assertSame(self::usage(), $answer['stdout'], 'the document as the core printed it');
+        self::assertCount(1, $calls, 'the same cached document as the customer screens read');
+
+        $store->clearCache(Paths::SERVER_REPO);
+        $refused = ArchiveRead::answer($store, ArchiveRead::parseArgs(['usage']), self::core(['usage' => '[]'], $calls), self::NOW);
+        self::assertSame(1, $refused['code']);
+        self::assertNull($store->cached(Paths::SERVER_REPO, 'usage', self::NOW), 'a refused answer is not cached');
+    }
+
+    public function testTheStatusOfAHeldArchiveIsServerWideAndOfThatArchiveOnly(): void
+    {
+        $store = new RestoreStore($this->dir);
+        $calls = [];
+        $held = 'a1b2c3d4e5f607189';
+        $status = json_encode(['archive' => $held, 'domain' => ['id' => '9', 'name' => 'old.example.test', 'guid' => 'x'], 'subscription' => ['id' => '9', 'name' => 'old.example.test'], 'state' => 'held', 'mailboxes' => []]) . "\n";
+        $core = self::core(['archive-status' => $status], $calls);
+
+        $answer = ArchiveRead::answer($store, ArchiveRead::parseArgs(['held-status', $held]), $core, self::NOW);
+        self::assertSame(0, $answer['code']);
+        self::assertSame($status, $answer['stdout']);
+        self::assertSame([['archive-status', '--archive', $held]], $calls);
+        ArchiveRead::answer($store, ArchiveRead::parseArgs(['held-status', $held]), $core, self::NOW + 10);
+        self::assertCount(1, $calls, 'cached');
+        self::assertSame($status, $store->cached(Paths::SERVER_REPO, 'archive-held-status', self::NOW, $held));
+        self::assertNull($store->cached('old.example.test', 'archive-status', self::NOW, 'old.example.test'), 'never a subscription\'s cache');
+
+        $other = ArchiveRead::answer($store, ArchiveRead::parseArgs(['held-status', self::ARCHIVE]), $core, self::NOW);
+        self::assertSame(1, $other['code'], 'an answer for another archive is refused');
+        self::assertNull($store->cached(Paths::SERVER_REPO, 'archive-held-status', self::NOW, self::ARCHIVE));
     }
 }

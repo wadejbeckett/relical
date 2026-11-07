@@ -1,0 +1,8 @@
+{"archive": "a3f9c2e17b4d5a608", "domain": "example.test", "dry_run": true,
+ "checkpoint": "11e3601cf33ec29131e1f4445cd4ae3e61d5f78ebfe9b09451659768e67f22c7", "later_snapshots": 4,
+ "kept": "index.db.rebuild-20261106T120000Z",
+ "mailboxes": [{"mbx": 4, "login": "alice@example.test",
+   "current": {"live_messages": 8801, "contents": 39512, "removed": 31422},
+   "rebuilt": {"live_messages": 8801, "contents": 39512, "removed": 31422}}],
+ "total": {"current": {"live_messages": 8801, "contents": 39512, "removed": 31422},
+   "rebuilt": {"live_messages": 8801, "contents": 39512, "removed": 31422}}}

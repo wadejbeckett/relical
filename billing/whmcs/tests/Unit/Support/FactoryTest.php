@@ -15,6 +15,7 @@ final class FactoryTest extends TestCase
     protected function tearDown(): void
     {
         Factory::$transportFactory = null;
+        Factory::$clock = null;
     }
 
     public function testTheRealTransportIsCurlWhenTheSeamIsUnset(): void
@@ -34,5 +35,23 @@ final class FactoryTest extends TestCase
         Factory::$transportFactory = static fn (): HttpTransportInterface => $fake;
 
         self::assertSame($fake, Factory::transport());
+    }
+
+    public function testTheRealTimeWhenTheClockIsUnset(): void
+    {
+        $before = new \DateTimeImmutable('now');
+        $now = Factory::now();
+
+        self::assertNull(Factory::$clock);
+        self::assertGreaterThanOrEqual($before, $now);
+        self::assertLessThanOrEqual(new \DateTimeImmutable('now'), $now);
+    }
+
+    public function testTheClockSeamSetsTheTime(): void
+    {
+        $at = new \DateTimeImmutable('2027-03-13 09:00:00', new \DateTimeZone('Europe/Berlin'));
+        Factory::$clock = static fn (): \DateTimeImmutable => $at;
+
+        self::assertSame($at, Factory::now());
     }
 }

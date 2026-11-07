@@ -517,6 +517,85 @@ final class CapsuleRepositoryTest extends TestCase
         return $e->withState($sqlState);
     }
 
+    public function testLiveBindingsListsOnlyLiveOnes(): void
+    {
+        $this->repo->saveBinding($this->binding(203, self::GUID_A, BindingRow::BOUND));
+        $this->repo->saveBinding($this->binding(201, self::GUID_B, BindingRow::CHOSEN));
+        $this->repo->saveBinding($this->binding(202, '', BindingRow::RELEASED));
+        $this->repo->saveBinding($this->binding(204, '', BindingRow::ENDED));
+        self::assertSame([201, 203], array_map(static fn (BindingRow $b): int => $b->addonId, $this->repo->liveBindings()));
+    }
+
+    public function testABindingCopyChecksItsRulesAgain(): void
+    {
+        $binding = $this->binding(201, self::GUID_A, BindingRow::BOUND);
+        $moved = $binding->with(['subscriptionId' => 5002, 'subscriptionName' => 'second.example.test']);
+        self::assertSame([5002, 'second.example.test', self::GUID_A, 'bound'], [$moved->subscriptionId, $moved->subscriptionName, $moved->domainGuid, $moved->state]);
+        self::assertSame(5001, $binding->subscriptionId);
+        try {
+            $binding->with(['state' => 'gone']);
+            self::fail('an unknown state was copied');
+        } catch (\InvalidArgumentException) {
+        }
+        $this->expectException(\InvalidArgumentException::class);
+        $binding->with(['guid' => self::GUID_B]);
+    }
+
+    public function testRecoveriesAreReadByArchive(): void
+    {
+        $paid = $this->recovery('a5d07c3e9b1f24861', 301, null, '2026-11-02 10:00:00', null);
+        $this->recovery('a1b2c3d4e5f607189', 301, null, null, null);
+        $later = $this->recovery('a5d07c3e9b1f24861', 302, 207, null, null);
+        $rows = $this->repo->recoveriesForArchive('a5d07c3e9b1f24861');
+        self::assertSame([$paid, $later], array_map(static fn ($r): int => $r->id, $rows));
+        self::assertSame(['a5d07c3e9b1f24861', self::GUID_A, 'old.example.test', 301, null, 132000, 'ZAR', 'admin', '2026-11-01 09:00:00', '2026-11-02 10:00:00', null], [
+            $rows[0]->archiveId, $rows[0]->domainGuid, $rows[0]->domainName, $rows[0]->clientId, $rows[0]->pendingAddonId,
+            $rows[0]->amountCents, $rows[0]->currencyCode, $rows[0]->raisedBy, $rows[0]->raisedAt, $rows[0]->paidAt, $rows[0]->usedAt,
+        ]);
+        self::assertSame(207, $rows[1]->pendingAddonId);
+        self::assertSame([], $this->repo->recoveriesForArchive('a0000000000000000'));
+    }
+
+    public function testARecoveryIsUsedOnceOnlyWhenPaid(): void
+    {
+        $unpaid = $this->recovery('a5d07c3e9b1f24861', 301, null, null, null);
+        self::assertFalse($this->repo->useRecovery($unpaid, 201, '2026-11-03 10:00:00'));
+
+        $paid = $this->recovery('a5d07c3e9b1f24861', 301, null, '2026-11-02 10:00:00', null);
+        self::assertTrue($this->repo->useRecovery($paid, 201, '2026-11-03 10:00:00'));
+        self::assertFalse($this->repo->useRecovery($paid, 202, '2026-11-03 10:05:00'));
+        self::assertFalse($this->repo->useRecovery($paid, 201, '2026-11-03 10:05:00'));
+        $row = $this->repo->recoveriesForArchive('a5d07c3e9b1f24861')[1];
+        self::assertSame(['2026-11-03 10:00:00', 201], [$row->usedAt, $row->pendingAddonId]);
+
+        $forAnother = $this->recovery('a5d07c3e9b1f24861', 301, 205, '2026-11-02 10:00:00', null);
+        self::assertFalse($this->repo->useRecovery($forAnother, 201, '2026-11-03 10:00:00'));
+        self::assertTrue($this->repo->useRecovery($forAnother, 205, '2026-11-03 10:00:00'));
+    }
+
+    public function testARecoveryOfAnAbandonedAddonIsTakenOverOnlyWhenNamed(): void
+    {
+        // The guard found addon 205 gone and names it: addon 202 takes its
+        // paid, unused recovery over; one raised for addon 207 it did not
+        // name stays 207's.
+        $abandoned = $this->recovery('a5d07c3e9b1f24861', 301, 205, '2026-11-02 10:00:00', null);
+        $waiting = $this->recovery('a5d07c3e9b1f24861', 301, 207, '2026-11-02 10:00:00', null);
+        self::assertFalse($this->repo->useRecovery($waiting, 202, '2026-11-03 10:00:00', 205));
+        self::assertTrue($this->repo->useRecovery($abandoned, 202, '2026-11-03 10:00:00', 205));
+        self::assertFalse($this->repo->useRecovery($abandoned, 203, '2026-11-03 10:05:00', 205));
+        $rows = $this->repo->recoveriesForArchive('a5d07c3e9b1f24861');
+        self::assertSame([['2026-11-03 10:00:00', 202], [null, 207]], [[$rows[0]->usedAt, $rows[0]->pendingAddonId], [$rows[1]->usedAt, $rows[1]->pendingAddonId]]);
+    }
+
+    private function recovery(string $archiveId, int $clientId, ?int $pendingAddon, ?string $paidAt, ?string $usedAt): int
+    {
+        return (int) $this->db->table('mod_relical_recoveries')->insertGetId([
+            'archive_id' => $archiveId, 'domain_guid' => self::GUID_A, 'domain_name' => 'old.example.test', 'client_id' => $clientId,
+            'pending_addon_id' => $pendingAddon, 'billable_id' => null, 'invoice_id' => null, 'amount_cents' => 132000,
+            'currency_code' => 'ZAR', 'raised_by' => 'admin', 'raised_at' => '2026-11-01 09:00:00', 'paid_at' => $paidAt, 'used_at' => $usedAt,
+        ]);
+    }
+
     private function binding(int $addonId, string $guid, string $state): BindingRow
     {
         return new BindingRow(

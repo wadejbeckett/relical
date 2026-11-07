@@ -47,6 +47,20 @@ func (r Retention) Validate() error {
 	return nil
 }
 
+// reservedEnv are the environment variables the core sets itself for
+// restic (the repository, its key, the cache, the temporary directory,
+// the search path) and RESTIC_HOST, which restic would also take as a
+// host filter for snapshots, forget and every snapshot lookup, hiding the
+// snapshots of an earlier server_id.
+var reservedEnv = map[string]bool{
+	"RESTIC_REPOSITORY": true, "RESTIC_REPOSITORY_FILE": true,
+	"RESTIC_PASSWORD": true, "RESTIC_PASSWORD_FILE": true, "RESTIC_PASSWORD_COMMAND": true,
+	"RESTIC_CACHE_DIR": true, "RESTIC_HOST": true, "TMPDIR": true, "PATH": true,
+}
+
+// ReservedEnv reports whether k is a variable no destination env may set.
+func ReservedEnv(k string) bool { return reservedEnv[k] }
+
 // Destination is a restic repository address ({subscription} is expanded)
 // plus the environment restic needs to reach it.
 type Destination struct {
@@ -398,6 +412,11 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("destination %s: %w", name, err))
 		} else if sftpURLPort(dst.Repository) && opts.Port != "" {
 			errs = append(errs, fmt.Errorf("destination %s: the repository URL has a port, so sftp_args must not set one (-p or -o Port)", name))
+		}
+		for _, k := range sortedKeys(dst.Env) {
+			if ReservedEnv(k) {
+				errs = append(errs, fmt.Errorf("destination %s: env must not set %s, which the core sets itself or which would filter snapshots by host", name, k))
+			}
 		}
 		if dst.Prune != "local" && dst.Prune != "remote" {
 			errs = append(errs, fmt.Errorf(`destination %s: prune must be "local" or "remote"`, name))
@@ -859,4 +878,13 @@ func RedactRepository(repo string) (redacted string, ok bool) {
 		return repo, true
 	}
 	return repo[:start] + "***" + repo[at:], true
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

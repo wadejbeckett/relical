@@ -26,8 +26,9 @@ final class SettingsPanelTest extends TestCase
      * @param mixed $domain       what the domain lookup answers, or a Throwable it throws
      * @param mixed $admin        what the administrator lookup answers, or a Throwable it throws
      * @param mixed $manage       what the may-manage lookup answers, or a Throwable it throws
+     * @param mixed $standing     what the suspension lookup answers, or a Throwable it throws
      */
-    private static function panel(mixed $subscription = null, mixed $domain = null, mixed $admin = false, mixed $manage = false): SettingsPanel
+    private static function panel(mixed $subscription = null, mixed $domain = null, mixed $admin = false, mixed $manage = false, mixed $standing = null): SettingsPanel
     {
         $answer = static function (mixed $value): mixed {
             if ($value instanceof \Throwable) {
@@ -41,7 +42,8 @@ final class SettingsPanelTest extends TestCase
             static fn (string $id): mixed => $answer($subscription),
             static fn (string $guid): mixed => $answer($domain),
             static fn (string $login): mixed => $answer($admin),
-            static fn (string $login, string $id): mixed => $answer($manage)
+            static fn (string $login, string $id): mixed => $answer($manage),
+            static fn (string $id): mixed => $answer($standing)
         );
     }
 
@@ -99,6 +101,35 @@ final class SettingsPanelTest extends TestCase
     public function testADomainAnswerThatIsNotForThisGUIDReadsAsNone(mixed $answer): void
     {
         self::assertNull(self::panel(null, $answer)->domain(self::GUID));
+    }
+
+    private const STANDING = ['suspended' => false, 'domains' => [
+        ['guid' => self::GUID, 'main' => true, 'suspended' => true],
+    ]];
+
+    public function testASuspensionAnswerIsTakenAsItIs(): void
+    {
+        self::assertSame(self::STANDING, self::panel(null, null, false, false, self::STANDING)->standing('17'));
+        self::assertSame(['suspended' => true, 'domains' => []], self::panel(null, null, false, false, ['suspended' => true, 'domains' => []])->standing('17'));
+    }
+
+    /** @return iterable<string, array{mixed}> */
+    public static function wrongStandings(): iterable
+    {
+        yield 'a suspension that is not a bool' => [['suspended' => 0] + self::STANDING];
+        yield 'no suspension' => [['domains' => self::STANDING['domains']]];
+        yield 'domains that are not a list' => [['domains' => ['a' => self::STANDING['domains'][0]]] + self::STANDING];
+        yield 'a domain without a GUID' => [['domains' => [['main' => true, 'suspended' => false]]] + self::STANDING];
+        yield 'a GUID in capitals' => [['domains' => [['guid' => strtoupper(self::GUID), 'main' => true, 'suspended' => false]]] + self::STANDING];
+        yield 'a domain suspension that is not a bool' => [['domains' => [['guid' => self::GUID, 'main' => true, 'suspended' => '1']]] + self::STANDING];
+        yield 'nothing' => [null];
+        yield 'a lookup that throws' => [new RuntimeException('Plesk API-RPC error')];
+    }
+
+    /** @dataProvider wrongStandings */
+    public function testASuspensionAnswerThatDoesNotFitReadsAsNone(mixed $answer): void
+    {
+        self::assertNull(self::panel(null, null, false, false, $answer)->standing('17'));
     }
 
     /** @return iterable<string, array{mixed}> */

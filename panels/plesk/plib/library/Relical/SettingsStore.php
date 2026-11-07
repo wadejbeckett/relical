@@ -22,6 +22,11 @@ use Throwable;
  *   that the login acting may change it (SettingsPanel);
  * - takes the subscription lock before the domain lock when it needs both
  *   (a domain lock is never held while a subscription lock is taken);
+ * - refuses the client's writes (set-client, set-client-domain) while an
+ *   archive of the subscription is frozen (plan 5.9 item 8: by the
+ *   administrator's freeze, a freeze of the control interface or the
+ *   panel's suspension), whoever acts; the administrator's own writes stay
+ *   open, so the freeze can be lifted;
  * - refuses a payload built from an older `rev` than the file's, so a page
  *   that is out of date never overwrites a newer change;
  * - appends one line to the panel audit (PanelAudit) with the section
@@ -30,11 +35,18 @@ use Throwable;
  *   audited.
  *
  * A refusal is an InvalidArgumentException with a plain message; a file
- * that cannot be read, a lock that stays busy or a failed write is a
- * RuntimeException. A file that cannot be read is never overwritten.
+ * that cannot be read, a lock that stays busy (SettingsBusy) or a failed
+ * write is a RuntimeException. A file that cannot be read is never
+ * overwritten.
+ *
+ * The control interface's flags (setApiDomain()) are written by ApiOps,
+ * which audits the call itself in the shape of contract 7b.1.
  */
 final class SettingsStore
 {
+    /** The refusal of a client write while the subscription's archive is frozen. */
+    public const FROZEN = 'the email archive is not available at the moment, so its settings cannot be changed';
+
     /** How long a write waits for another writer of the same file, in seconds. */
     public const LOCK_WAIT = 10.0;
 
@@ -124,6 +136,26 @@ final class SettingsStore
         return ['exists' => $record !== null, 'record' => $record ?? DomainSettings::blank($guid)];
     }
 
+    /**
+     * Whether an archive of the subscription is frozen now, as the client's
+     * writes are refused on it (refuseWhileFrozen()): the administrator's
+     * freeze, the control interface's freeze in a record of the current
+     * owner, or the panel's suspension of the webspace, the main domain or
+     * an archived domain. restore-run.php asks it as root before an
+     * archive restore (ArchiveRequest::frozenCheck()). Reads only.
+     *
+     * @throws RuntimeException when the subscription is not live, a file cannot be read or Plesk cannot say whether it is suspended
+     */
+    public function frozen(string $subscriptionId): bool
+    {
+        $live = $this->panel->subscription($subscriptionId);
+        if ($live === null) {
+            throw new RuntimeException(sprintf('there is no subscription with id %s', $subscriptionId));
+        }
+
+        return $this->frozenNow($subscriptionId, $live['account_id'], $this->readSubscription($subscriptionId) ?? SubscriptionSettings::blank($subscriptionId));
+    }
+
     // ----- writes -----
 
     /**
@@ -169,6 +201,7 @@ final class SettingsStore
             return $this->withSubscriptionLock($id, function () use ($id, $actor, $payload, $live, &$line): array {
                 $doc = $this->readSubscription($id) ?? SubscriptionSettings::blank($id);
                 $line['before'] = ['rev' => $doc['rev'], 'client' => $doc['client']];
+                $this->refuseWhileFrozen($id, $live['account_id'], $doc);
                 self::sameRev($doc['rev'], $payload['rev']);
                 $new = SubscriptionSettings::withClient($doc, $payload['client'], $this->effective(), $this->global->clientLimits(), $live['name'], $actor, ($this->now)());
                 $this->writeFile($this->subscriptionPath($id), SubscriptionSettings::encode($new));
@@ -217,7 +250,9 @@ final class SettingsStore
             $this->mayManage($actor, $subscriptionId);
 
             return $this->withSubscriptionLock($subscriptionId, function () use ($guid, $actor, $payload, $live, $subscriptionId, &$line): array {
-                $locks = ($this->readSubscription($subscriptionId) ?? SubscriptionSettings::blank($subscriptionId))['admin']['locks'];
+                $doc = $this->readSubscription($subscriptionId) ?? SubscriptionSettings::blank($subscriptionId);
+                $this->refuseWhileFrozen($subscriptionId, $live['account_id'], $doc);
+                $locks = $doc['admin']['locks'];
 
                 return $this->withDomainLock($guid, function () use ($guid, $actor, $payload, $live, $locks, &$line): array {
                     $record = $this->readDomain($guid) ?? DomainSettings::blank($guid);
@@ -233,6 +268,63 @@ final class SettingsStore
                 });
             });
         });
+    }
+
+    /**
+     * The control interface's flags of a domain (contract 7b.2), for
+     * ApiOps, which has read the domain from Plesk as root ($live) and
+     * audits the call itself. `archive-enable` sets `api.archive` to `on`,
+     * `archive-end` to `ended`, `archive-freeze` and `archive-unfreeze` set
+     * `api.frozen`; nothing else in the record can be changed here, and
+     * nothing here deletes a record or an archive.
+     *
+     * Idempotent by state: when the flag already has its value in the record
+     * as it applies to the domain's current owner, nothing is written and
+     * `changed` is false. A record set under another account does not
+     * apply, so the write starts from a blank record (keeping its `rev`):
+     * the switches set under the other account never come to apply to the
+     * new owner. The write takes only the domain's lock.
+     *
+     * @param array{id: string, guid: string, name: string, subscription_id: string, account_id: string} $live
+     * @return array{changed: bool, before: array<string, mixed>, after: array<string, mixed>, record: array<string, mixed>}
+     *   before and after are the record's `api` section as it applied
+     */
+    public function setApiDomain(array $live, string $actor, string $operation, ?string $requestId): array
+    {
+        if (!($this->isRoot)()) {
+            throw new RuntimeException('the settings files are written only as root, through control.php');
+        }
+        [$key, $value] = match ($operation) {
+            'archive-enable' => ['archive', 'on'],
+            'archive-end' => ['archive', 'ended'],
+            'archive-freeze' => ['frozen', true],
+            'archive-unfreeze' => ['frozen', false],
+            default => throw new InvalidArgumentException(sprintf('"%s" does not change a domain record', $operation)),
+        };
+        $guid = DomainSettings::guid($live['guid']);
+
+        return $this->withDomainLock($guid, function () use ($guid, $live, $actor, $key, $value, $requestId): array {
+            $stored = $this->readDomain($guid);
+            $record = $stored !== null && DomainSettings::applies($stored, $live['account_id'])
+                ? $stored
+                : array_replace(DomainSettings::blank($guid), ['rev' => $stored['rev'] ?? 0]);
+            $before = $record['api'];
+            if ($before[$key] === $value) {
+                return ['changed' => false, 'before' => $before, 'after' => $before, 'record' => $record];
+            }
+            $now = ($this->now)();
+            $after = array_replace($before, [$key => $value, 'since' => $now, 'last_request' => $requestId]);
+            $new = DomainSettings::with($record, 'api', $after, $live, $actor, $now);
+            $this->writeFile($this->domainPath($guid), DomainSettings::encode($new));
+
+            return ['changed' => true, 'before' => $before, 'after' => $new['api'], 'record' => $new];
+        });
+    }
+
+    /** The resolution of design 4.6 with the global settings as they are now. */
+    public function effectiveSettings(): EffectiveSettings
+    {
+        return $this->effective();
     }
 
     // ----- locks -----
@@ -372,6 +464,64 @@ final class SettingsStore
         return $live;
     }
 
+    /**
+     * Refuses a client write while an archive of the subscription is
+     * frozen (frozenNow()). Called under the subscription lock.
+     *
+     * @param array<string, mixed> $doc the subscription's settings
+     * @throws InvalidArgumentException FROZEN
+     * @throws RuntimeException when Plesk cannot say whether the subscription is suspended
+     */
+    private function refuseWhileFrozen(string $subscriptionId, string $accountId, array $doc): void
+    {
+        if ($this->frozenNow($subscriptionId, $accountId, $doc)) {
+            throw new InvalidArgumentException(self::FROZEN);
+        }
+    }
+
+    /**
+     * Whether an archive of the subscription is frozen: the
+     * administrator's freeze of the subscription; the panel's suspension
+     * of the webspace, of the main domain or of a domain that is archived
+     * (amendment A3); or the control interface's freeze of one of its
+     * domains, in a record written under the current owner.
+     *
+     * @param array<string, mixed> $doc the subscription's settings
+     * @throws RuntimeException when Plesk cannot say whether the subscription is suspended
+     */
+    private function frozenNow(string $subscriptionId, string $accountId, array $doc): bool
+    {
+        if ($doc['admin']['frozen'] === true) {
+            return true;
+        }
+        $standing = $this->panel->standing($subscriptionId);
+        if ($standing === null) {
+            throw new RuntimeException(sprintf('Plesk could not say whether subscription %s is suspended', $subscriptionId));
+        }
+        if ($standing['suspended']) {
+            return true;
+        }
+        foreach ($standing['domains'] as $domain) {
+            $record = $this->readDomain($domain['guid']);
+            $applies = $record !== null && DomainSettings::applies($record, $accountId);
+            if ($applies && $record['api']['frozen'] === true) {
+                return true;
+            }
+            if ($domain['suspended'] !== true) {
+                continue;
+            }
+            // Only the main domain can be switched on by the plan item, and
+            // its suspension counts whether it is archived or not.
+            if ($domain['main'] || ($applies && $this->effective()->domain($doc, $record, [
+                'account_id' => $accountId, 'main' => false, 'plan_item' => false, 'panel_suspended' => false,
+            ])['on'])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function mayManage(string $actor, string $subscriptionId): void
     {
         if (!$this->panel->mayManage($actor, $subscriptionId)) {
@@ -454,7 +604,7 @@ final class SettingsStore
             $deadline = microtime(true) + $this->lockWait;
             while (!flock($handle, LOCK_EX | LOCK_NB)) {
                 if (microtime(true) >= $deadline) {
-                    throw new RuntimeException('busy: another change to these settings is being saved; try again in a moment');
+                    throw new SettingsBusy('busy: another change to these settings is being saved; try again in a moment');
                 }
                 usleep(50000);
             }

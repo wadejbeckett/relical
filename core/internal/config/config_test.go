@@ -216,6 +216,33 @@ func TestLoadRejectsBadPrune(t *testing.T) {
 	}
 }
 
+// A destination's env passes options to restic's backend (credentials,
+// a CA file); it may not set what the core sets itself or what would
+// filter snapshots by host.
+func TestDestinationEnvRefusesTheCoreVariables(t *testing.T) {
+	for _, k := range []string{"RESTIC_REPOSITORY", "RESTIC_REPOSITORY_FILE", "RESTIC_PASSWORD", "RESTIC_PASSWORD_FILE",
+		"RESTIC_PASSWORD_COMMAND", "RESTIC_CACHE_DIR", "RESTIC_HOST", "TMPDIR", "PATH"} {
+		body := strings.Replace(validJSON, `"env": {"RESTIC_REST_USERNAME": "host"}`, `"env": {"RESTIC_REST_USERNAME": "host", "`+k+`": "/srv/x"}`, 1)
+		if body == validJSON {
+			t.Fatal("the test config has no env to extend")
+		}
+		if _, err := Load(write(t, body, 0o600)); err == nil || !strings.Contains(err.Error(), k) {
+			t.Errorf("env %s: %v", k, err)
+		}
+		if !ReservedEnv(k) {
+			t.Errorf("ReservedEnv(%q) = false", k)
+		}
+	}
+	for _, k := range []string{"RESTIC_REST_USERNAME", "RESTIC_CACERT", "AWS_ACCESS_KEY_ID", "RESTIC_PACK_SIZE"} {
+		if ReservedEnv(k) {
+			t.Errorf("ReservedEnv(%q) = true", k)
+		}
+	}
+	if _, err := Load(write(t, validJSON, 0o600)); err != nil {
+		t.Errorf("RESTIC_REST_USERNAME: %v", err)
+	}
+}
+
 func TestDestinationFor(t *testing.T) {
 	c, err := Load(write(t, validJSON, 0o600))
 	if err != nil {

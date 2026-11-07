@@ -1,0 +1,19 @@
+<?php
+/** @var pm_View $this */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+?>
+<?php if ($this->graces === []): ?>
+<p>No removal of <strong><?php echo $e($this->subscription); ?></strong> is waiting for its grace period at the moment.</p>
+<?php else: ?>
+<?php foreach ($this->graces as $domain => $grace): ?>
+<p><strong><?php echo $e($domain); ?></strong>: <?php echo $e($grace); ?></p>
+<?php endforeach; ?>
+<?php endif; ?>
+<p>
+    This sets the mode of <strong><?php echo $e($this->subscription); ?></strong>
+    back to copy for every domain of the subscription, as the administrator's
+    setting (and locks it for the client when the client chose copy and
+    delete). Nothing is removed from the mailboxes while the mode is copy;
+    everything archived stays in the archive.
+</p>
+<?php echo $this->form; ?>

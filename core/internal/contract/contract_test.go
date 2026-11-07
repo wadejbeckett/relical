@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
+	"github.com/wadejbeckett/relical/core/internal/escrow"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
 	"github.com/wadejbeckett/relical/core/internal/job"
 )
@@ -55,6 +56,7 @@ var coreFixtures = map[string]coreFixture{
 	"inventory.json":                   {decode: loadInventory},
 	"report.json":                      {waiting: "C14", decode: decodeInto[job.Report]},
 	"usage.json":                       {waiting: "C14"},
+	"escrow-record.json":               {decode: decodeInto[escrow.Record]},
 	"cli/archive.json":                 {waiting: "C14"},
 	"cli/archive-dry-run.json":         {waiting: "C19"},
 	"cli/archive-stopped.json":         {waiting: "C19"},
@@ -69,6 +71,8 @@ var coreFixtures = map[string]coreFixture{
 	"cli/archive-cleanup-dry-run.json": {waiting: "C20"},
 	"cli/archive-cleanup.json":         {waiting: "C20"},
 	"cli/archive-purge-dry-run.json":   {waiting: "C21"},
+	"cli/archive-rebuild-dry-run.json": {waiting: "C16"},
+	"cli/archive-repair-dry-run.json":  {waiting: "C16"},
 	"cli/escrow.json":                  {decode: decodeInto[[]job.Result]},
 	"cli/commands.json":                {decode: commandsAreTheCores},
 }

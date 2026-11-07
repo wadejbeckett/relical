@@ -37,6 +37,7 @@ final class Command
         'restore-run.php', 'restore-result.php', 'restore-running.php',
         'restore-read.php', 'cache-clear.php', 'run-all.php',
         'subscription-settings.php', 'archive-job.php', 'archive-read.php',
+        'escrow-run.php', 'control.php', 'usage.php',
     ];
 
     /**
@@ -285,11 +286,16 @@ final class Command
      * hostkey.php `scan` or `trust <SHA256 fingerprint>`,
      * restore-run.php `[--check] <id> [--admin] restore ...` (a customer
      * restore, see customerRestore(); `--admin` when an administrator
-     * started it; `--check` to ask only whether it would start), restore-result.php `<id>`,
+     * started it; `--check` to ask only whether it would start) or
+     * `[--check] <id> [--admin] archive-restore ...` (a restore of archived
+     * mail, see archiveRestoreRun(), whose `--request` is <id>),
+     * restore-result.php `<id>`,
      * restore-running.php `<subscription>`, subscription-settings.php one
      * of SETTINGS_OPERATIONS (see settingsArgs()), archive-job.php a job
      * (ArchiveJob::parseArgs), archive-read.php a read
-     * (ArchiveRead::parseArgs), every other script none.
+     * (ArchiveRead::parseArgs), control.php a call of the control
+     * interface (ApiCall::fromArgs), usage.php at most a subscription id
+     * and a domain id, every other script none.
      *
      * @param list<string> $args the arguments after the script name
      * @return list<string> the arguments, unchanged
@@ -316,11 +322,19 @@ final class Command
                 throw new InvalidArgumentException('hostkey.php takes "scan" or "trust <fingerprint>"');
             case 'restore-run.php':
                 $run = array_slice($args, ($args[0] ?? '') === self::CHECK_FLAG ? 1 : 0);
-                $rest = array_slice($run, ($run[1] ?? '') === self::ADMIN_FLAG ? 2 : 1);
+                $admin = ($run[1] ?? '') === self::ADMIN_FLAG;
+                $rest = array_slice($run, $admin ? 2 : 1);
                 if (count($run) < 2 || $rest === []) {
-                    throw new InvalidArgumentException('restore-run.php takes [--check] <id> [--admin] restore <flags>');
+                    throw new InvalidArgumentException('restore-run.php takes [--check] <id> [--admin] restore|archive-restore <flags>');
                 }
                 self::restoreId($run[0]);
+                if ($rest[0] === 'archive-restore') {
+                    $archive = self::archiveRestoreRun($rest, $admin);
+                    if ($archive['request'] !== $run[0]) {
+                        throw new InvalidArgumentException('--request must be the restore\'s own id');
+                    }
+                    return $args;
+                }
                 self::customerRestore($rest);
                 return $args;
             case 'restore-result.php':
@@ -342,12 +356,28 @@ final class Command
                 self::settingsArgs($args);
                 return $args;
             case 'archive-job.php':
-                // Identifiers only, by their ASCII patterns: the script takes
-                // no free text and never decodes RootArgs.
+                // Identifiers by their ASCII patterns, and an
+                // acknowledgement's reason as one ASCII JSON string: the
+                // script never decodes RootArgs.
                 ArchiveJob::parseArgs($args);
                 return $args;
             case 'archive-read.php':
                 ArchiveRead::parseArgs($args);
+                return $args;
+            case 'control.php':
+                // The hook's `--call <json>` or the local grammar of 7b.1,
+                // ASCII by every pattern: the script never decodes RootArgs.
+                ApiCall::fromArgs($args);
+                return $args;
+            case 'usage.php':
+                if (count($args) > 2) {
+                    throw new InvalidArgumentException('usage.php takes [<subscription id> [<domain id>]]');
+                }
+                foreach ($args as $id) {
+                    if (preg_match(ApiCall::ID, $id) !== 1) {
+                        throw new InvalidArgumentException('usage.php takes Plesk ids (digits, no leading zero)');
+                    }
+                }
                 return $args;
             case 'cache-clear.php':
                 if (count($args) > 1) {
@@ -438,6 +468,49 @@ final class Command
         }
 
         return ['mode' => 'detached', 'argv' => self::parse(['backup', '--all'])->argv()];
+    }
+
+    /**
+     * How escrow-run.php starts "Upload now" (the key escrow) as root: the
+     * daily unit when systemd runs this server, so the upload is the
+     * timer's in every respect (OnFailure= mails a failure, and systemd
+     * refuses a second start while one runs), else the core's `escrow`
+     * detached. Never a dry run: the button uploads.
+     *
+     * @param ?string $systemctl systemctl's path, or null when systemd is not running
+     * @return array{mode: string, argv: list<string>}
+     */
+    public static function escrowRun(?string $systemctl): array
+    {
+        if ($systemctl !== null) {
+            return ['mode' => 'systemd', 'argv' => [$systemctl, 'start', '--no-block', Units::ESCROW_SERVICE]];
+        }
+
+        return ['mode' => 'detached', 'argv' => self::parse(['escrow'])->argv()];
+    }
+
+    /** How long run-all.php and escrow-run.php wait for `systemctl start --no-block`. */
+    public const START_TIMEOUT = 30.0;
+
+    /**
+     * Why `systemctl start --no-block <unit>` did not start the unit, from
+     * Process::capture()'s result, or null when it did: a non-zero exit
+     * (systemctl's last line on stderr, else the exit code) or no answer
+     * in time, which is never taken for a start.
+     *
+     * @param array{code: int, stdout: string, stderr: string, timed_out: bool} $result
+     */
+    public static function startFailure(array $result, string $unit): ?string
+    {
+        if ($result['timed_out']) {
+            return sprintf('systemctl start %s: no answer within %d seconds', $unit, (int) self::START_TIMEOUT);
+        }
+        if ($result['code'] === 0) {
+            return null;
+        }
+        $lines = array_values(array_filter(array_map('trim', explode("\n", $result['stderr'])), 'strlen'));
+
+        return sprintf('systemctl start %s: %s', $unit, $lines !== [] ? end($lines) : 'exit ' . $result['code']);
     }
 
     /**
@@ -535,6 +608,73 @@ final class Command
         self::parse($cliArgs);
 
         return $cliArgs;
+    }
+
+    /** The flags of a restore of archived mail started from the archive screens (design 8.3). */
+    public const ARCHIVE_RESTORE_FLAGS = ['subscription', 'domain', 'from', 'into', 'folder-guid', 'as-at', 'since', 'before', 'request'];
+
+    /** What an administrator may add: restoring over the target mailbox's quota. */
+    public const ARCHIVE_RESTORE_ADMIN_FLAGS = ['ignore-quota'];
+
+    /**
+     * A restore of archived mail as restore-run.php takes it:
+     *
+     *     archive-restore --subscription S --domain D --from MBX --into LOGIN
+     *         [--folder-guid G | --as-at RUN] [--since U] [--before U]
+     *         --request ID [--ignore-quota]
+     *
+     * `--subscription` is the panel's, for the restore's record, lock and
+     * daily count; restore-run.php checks as root that D and the target's
+     * domain are domains of S, and passes the rest to the core. Only an
+     * archive's live domain (`--domain`, never `--archive`), and every
+     * value an identifier: a mailbox number, a folder GUID, a run id, unix
+     * seconds, a login and the restore id. `--ignore-quota` only when an
+     * administrator started it; the cross-account flags never (a target is
+     * a mailbox of the same subscription).
+     *
+     * @param list<string> $args
+     * @return array{subscription: string, domain: string, into: string, request: string, cli: list<string>, fields: array<string, string>}
+     *         cli: the core's arguments (after `relical -config <file>`),
+     *         fields: every flag given but `--subscription`, a boolean as "yes"
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function archiveRestoreRun(array $args, bool $admin): array
+    {
+        $args = array_values(array_map('strval', $args));
+        if (($args[0] ?? '') !== 'archive-restore') {
+            throw new InvalidArgumentException('only a restore of archived mail is started here');
+        }
+        $flags = self::flags(array_slice($args, 1));
+        self::only($flags, $admin ? array_merge(self::ARCHIVE_RESTORE_FLAGS, self::ARCHIVE_RESTORE_ADMIN_FLAGS) : self::ARCHIVE_RESTORE_FLAGS);
+        self::present($flags, ['subscription', 'domain', 'from', 'into', 'request']);
+        $subscription = self::required($flags, 'subscription', [self::class, 'domain']);
+        $into = self::required($flags, 'into', [self::class, 'login']);
+        if (is_string($flags['since'] ?? null) && is_string($flags['before'] ?? null) && (int) $flags['since'] >= (int) $flags['before']) {
+            throw new InvalidArgumentException('--since must be before --before');
+        }
+        $cli = ['archive-restore'];
+        $fields = [];
+        foreach (array_slice(self::ARCHIVE_RESTORE_FLAGS, 1) as $name) {
+            if (array_key_exists($name, $flags)) {
+                $cli[] = '--' . $name;
+                $cli[] = (string) $flags[$name];
+                $fields[$name] = (string) $flags[$name];
+            }
+        }
+        if (array_key_exists('ignore-quota', $flags)) {
+            $cli[] = '--ignore-quota';
+            $fields['ignore-quota'] = 'yes';
+        }
+        self::parse($cli);
+
+        return [
+            'subscription' => $subscription,
+            'domain' => (string) $flags['domain'],
+            'into' => $into,
+            'request' => self::restoreId((string) $flags['request']),
+            'cli' => $cli,
+            'fields' => $fields,
+        ];
     }
 
     /**

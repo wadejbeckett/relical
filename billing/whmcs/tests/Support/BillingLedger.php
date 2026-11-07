@@ -86,6 +86,16 @@ final class BillingLedger
         $this->readings[] = Reading::assumed($owner, $this->at($local), $this->zone);
     }
 
+    /**
+     * The readings are those of $series from now on: the module's own
+     * table, read through ReadingStore, in place of the ones this ledger
+     * was given (W13's acceptance plays the usage reads through the hooks).
+     */
+    public function replaceReadings(ReadingSeries $series): void
+    {
+        $this->readings = $series->all();
+    }
+
     public function addTerms(Terms $terms): void
     {
         $this->terms[] = $terms;

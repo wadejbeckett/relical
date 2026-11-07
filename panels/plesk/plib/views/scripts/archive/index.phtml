@@ -1,0 +1,44 @@
+<?php
+/** @var pm_View $this */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+echo $this->render('restore/_style.phtml');
+$o = $this->overview;
+?>
+<?php if ($this->error !== ''): ?>
+<p class="relical-error"><?php echo $e($this->error); ?></p>
+<?php elseif ($o['domains'] === []): ?>
+<p>No domain of <strong><?php echo $e($this->subscription); ?></strong> has an email archive. Contact your hosting provider to add email archiving.</p>
+<?php else: ?>
+<p><?php echo $e($o['intro']); ?></p>
+<p>
+    <a class="relical-button" href="<?php echo $e($this->restoreUrl); ?>">Restore archived mail</a>
+    <?php if ($this->settingsUrl !== ''): ?><a class="relical-button" href="<?php echo $e($this->settingsUrl); ?>">Settings</a><?php endif; ?>
+</p>
+<?php foreach ($o['domains'] as $d): ?>
+<div class="relical-section">
+<h3><?php echo $e($d['name']); ?></h3>
+<?php if (!$d['available']): ?>
+<p><?php echo $e($d['message']); ?></p>
+<?php else: ?>
+<?php if ($d['grace'] !== ''): ?><p class="relical-note"><?php echo $e($d['grace']); ?></p><?php endif; ?>
+<table class="relical-table">
+    <tbody>
+    <?php foreach ($d['facts'] as [$label, $value]): ?>
+        <tr><th><?php echo $e($label); ?></th><td><?php echo $e($value); ?></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+</table>
+<?php if ($d['mailboxes'] !== []): ?>
+<table class="relical-table">
+    <thead><tr><th>Mailbox</th><th>Messages</th><th>Size</th><th>Still in the panel</th></tr></thead>
+    <tbody>
+    <?php foreach ($d['mailboxes'] as $m): ?>
+        <tr><td><?php echo $e($m['address']); ?></td><td><?php echo $e($m['messages']); ?></td><td><?php echo $e($m['size']); ?></td><td><?php echo $e($m['live']); ?></td></tr>
+    <?php endforeach; ?>
+    </tbody>
+</table>
+<?php endif; ?>
+<?php endif; ?>
+</div>
+<?php endforeach; ?>
+<?php endif; ?>
