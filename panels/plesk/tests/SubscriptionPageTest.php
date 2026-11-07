@@ -155,17 +155,23 @@ final class SubscriptionPageTest extends TestCase
             'next' => '/job?name=example.test&domain=example.test&kind=rebuild&after=j20261106T091200Z-3fa8c2',
             'nextLabel' => 'Rebuild index',
         ];
-        $done = self::render('index/job-status.phtml', $base + ['status' => ['state' => 'done', 'kind' => 'rebuild-dry-run', 'domain' => 'example.test', 'result' => [], 'error' => '', 'refresh' => false]]);
+        $done = self::render('index/job-status.phtml', $base + ['status' => ['state' => 'done', 'kind' => 'rebuild-dry-run', 'domain' => 'example.test', 'result' => [], 'error' => '', 'warning' => '', 'refresh' => false]]);
         self::assertStringContainsString('The job has finished.', $done);
+        self::assertStringNotContainsString('<p class="relical-notice">', $done);
         self::assertStringContainsString('href="/job?name=example.test&amp;domain=example.test&amp;kind=rebuild&amp;after=j20261106T091200Z-3fa8c2">Rebuild index</a>', $done);
         self::assertStringNotContainsString('http-equiv="refresh"', $done);
 
-        $running = self::render('index/job-status.phtml', array_replace($base, ['next' => '']) + ['status' => ['state' => 'waiting', 'kind' => 'archive', 'domain' => 'example.test', 'result' => null, 'error' => ArchiveJob::WAITING, 'refresh' => true]]);
+        $running = self::render('index/job-status.phtml', array_replace($base, ['next' => '']) + ['status' => ['state' => 'waiting', 'kind' => 'archive', 'domain' => 'example.test', 'result' => null, 'error' => ArchiveJob::WAITING, 'warning' => '', 'refresh' => true]]);
         self::assertStringContainsString('<meta http-equiv="refresh" content="5;url=/job-status?job=j20261106T091200Z-3fa8c2">', $running);
         self::assertStringContainsString(ArchiveJob::WAITING, $running);
 
-        $failed = self::render('index/job-status.phtml', array_replace($base, ['next' => '']) + ['status' => ['state' => 'failed', 'kind' => 'archive', 'domain' => '', 'result' => null, 'error' => 'the destination <did not> answer', 'refresh' => false]]);
+        $failed = self::render('index/job-status.phtml', array_replace($base, ['next' => '']) + ['status' => ['state' => 'failed', 'kind' => 'archive', 'domain' => '', 'result' => null, 'error' => 'the destination <did not> answer', 'warning' => '', 'refresh' => false]]);
         self::assertStringContainsString('The job did not complete.</strong> the destination &lt;did not&gt; answer', $failed);
+
+        $warned = self::render('index/job-status.phtml', array_replace($base, ['next' => '', 'summary' => AdminSubscriptionView::jobSummary('purge', [])]) + ['status' => ['state' => 'done', 'kind' => 'purge', 'domain' => '', 'result' => [], 'error' => '',
+            'warning' => 'The purge was made, but it could not be written to the panel audit: could not write to <x>', 'refresh' => false]]);
+        self::assertStringContainsString('The job has finished.', $warned);
+        self::assertStringContainsString('<p class="relical-notice"><strong>Warning:</strong> The purge was made, but it could not be written to the panel audit: could not write to &lt;x&gt;</p>', $warned);
     }
 
     /** Design 8.2: "dry run, then confirm": the page that confirms a real rebuild or repair shows its dry run. */
@@ -241,9 +247,10 @@ final class SubscriptionPageTest extends TestCase
                 }
             }
         }
-        self::assertSame(['saveSwitchesPost', 'saveSubscriptionSettingsPost', 'startJobPost', 'cancelGracePost'], array_keys($posts));
+        self::assertSame(['saveSwitchesPost', 'saveSubscriptionSettingsPost', 'startJobPost', 'startArchiveJobPost', 'cancelGracePost'], array_keys($posts));
 
-        foreach (['subscriptionAction', 'jobAction', 'graceAction'] as $action) {
+        $actions = ['subscriptionAction', 'jobAction', 'graceAction', 'cleanupAction', 'adoptHeld', 'restoreHeld', 'purgeDryRunHeld', 'purgeHeld'];
+        foreach ($actions as $action) {
             $body = $methods[$action];
             $first = strpos($body, '->isPost()');
             self::assertNotFalse($first, $action);
@@ -258,7 +265,7 @@ final class SubscriptionPageTest extends TestCase
         foreach (array_keys($posts) as $post) {
             $callers = array_keys(array_filter($methods, static fn (string $body): bool => str_contains($body, '$this->' . $post . '(')));
             self::assertNotSame([], $callers, $post);
-            self::assertSame([], array_diff($callers, ['subscriptionAction', 'jobAction', 'graceAction']), $post . ' is called only from the actions\' POST branches');
+            self::assertSame([], array_diff($callers, $actions), $post . ' is called only from the actions\' POST branches');
         }
         self::assertStringNotContainsString('isPost', $methods['jobStatusAction'], 'the status page only reads');
         self::assertStringNotContainsString('startJob', $methods['jobStatusAction']);

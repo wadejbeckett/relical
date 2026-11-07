@@ -54,13 +54,13 @@ final class RestoreStore
     public const CACHE_TTL = 300;
 
     /** The answers that are cached. */
-    public const CACHED = ['snapshots', 'mailboxes', 'ls', 'archive-status', 'archive-points', 'archive-list', 'usage'];
+    public const CACHED = ['snapshots', 'mailboxes', 'ls', 'archive-status', 'archive-points', 'archive-list', 'archive-held-status', 'usage'];
 
-    /** The cached answers that need a key: `ls` the restore point and folder, the archive reads the domain (and mailbox). */
-    public const KEYED = ['ls', 'archive-status', 'archive-points'];
+    /** The cached answers that need a key: `ls` the restore point and folder, the archive reads the domain (and mailbox), a held archive's status its archive id. */
+    public const KEYED = ['ls', 'archive-status', 'archive-points', 'archive-held-status'];
 
     /** The cached answers that are about the whole server, stored under `_server` and under no subscription. */
-    public const SERVER_WIDE = ['archive-list', 'usage'];
+    public const SERVER_WIDE = ['archive-list', 'archive-held-status', 'usage'];
 
     private string $dir;
 

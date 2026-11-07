@@ -19,6 +19,10 @@ declare(strict_types=1);
  * ArchiveJob::MAX_CUSTOMER_DRY_RUNS_PER_HOUR removal dry runs per
  * subscription per hour, counted from the records under the job lock (and
  * by `--check`); a <by> that Plesk says is an administrator is exempt.
+ * The administrator's kinds (ArchiveJob::ADMIN_KINDS) run only for a <by>
+ * that Plesk says is one, and an adoption's or a restore into a mailbox's
+ * live target must be a domain of <subscription> as Plesk lists it now
+ * (ArchiveJob::targetRefusal), for `--check` and for the run.
  *
  * Every argument is an identifier with an ASCII pattern, or (the reason
  * of an acknowledgement, which goes to the panel audit) one JSON string of
@@ -30,6 +34,7 @@ use Noiz\Relical\ArchiveJob;
 use Noiz\Relical\Command;
 use Noiz\Relical\JobStore;
 use Noiz\Relical\PanelAudit;
+use Noiz\Relical\PleskDomains;
 use Noiz\Relical\Process;
 use Noiz\Relical\RestoreStore;
 use Noiz\Relical\ScriptIO;
@@ -62,6 +67,12 @@ try {
     // Asked of Plesk as root: an administrator is exempt from the
     // customers' allowance of removal dry runs (ArchiveJob::rateRefusal).
     $job['admin'] = $job['mode'] !== 'result' && SettingsPanel::fromPlesk()->isAdmin($job['by']);
+    // The live target of an adoption or a restore into a mailbox belongs
+    // to the job's subscription as Plesk lists it now.
+    $target = ArchiveJob::targetRefusal($job, [PleskDomains::class, 'subscriptionOfName']);
+    if ($target !== null) {
+        ScriptIO::fail('refused: ' . $target, 2);
+    }
     if ($job['mode'] === 'check') {
         $refusal = ArchiveJob::check($jobs, $job, time());
         if ($refusal !== null) {
@@ -75,7 +86,11 @@ try {
         $job,
         static fn (array $cli, float $timeout, ?callable $started): array => Process::capture(Command::parse($cli)->argv(), $timeout, '', $started),
         static fn (): int => time(),
-        PanelAudit::fromPlesk()
+        PanelAudit::fromPlesk(),
+        // A purge that was made goes to Plesk's Action Log (design 6.4).
+        class_exists('pm_ActionLog') ? static function (string $event, int $objectId, array $old, array $new): void {
+            pm_ActionLog::submit($event, $objectId, $old, $new);
+        } : null
     );
 } catch (Throwable $e) {
     ScriptIO::fail('archive-job: ' . $e->getMessage());
