@@ -326,10 +326,20 @@ final class Schema
                     'raised_at' => static fn (Blueprint $t) => $t->dateTime('raised_at'),
                     'paid_at' => static fn (Blueprint $t) => $t->dateTime('paid_at')->nullable(),
                     'used_at' => static fn (Blueprint $t) => $t->dateTime('used_at')->nullable(),
+                    // The archive id while the recovery is neither used nor
+                    // void, null after: its unique key lets one recovery at
+                    // a time stop another being raised for the archive, so
+                    // two administrators pressing "Raise recovery fee"
+                    // together raise one fee (W18).
+                    'open_key' => static fn (Blueprint $t) => $t->string('open_key', 128)->nullable(),
+                    'voided_at' => static fn (Blueprint $t) => $t->dateTime('voided_at')->nullable(),
+                    'void_reason' => static fn (Blueprint $t) => $t->string('void_reason', 255)->nullable(),
                 ],
                 'keys' => static function (Blueprint $t): void {
                     $t->index(['archive_id']);
                     $t->index(['domain_guid']);
+                    $t->unique(['open_key']);
+                    $t->index(['billable_id']);
                 },
             ],
             'mod_relical_cache' => [

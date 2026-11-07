@@ -11,7 +11,10 @@ namespace WHMCS\Module\Server\Relical\Whmcs;
  * archive (plan D4). It opens the held-archive guard (plan D2.2) once it is
  * paid, for the client it was raised for and, when it names one, for that
  * Pending addon only; it is used by the addon whose create resumes the
- * archive. Times are 'Y-m-d H:i:s' in the WHMCS installation's time zone.
+ * archive. A recovery WHMCS will never ask the client to pay (its billable
+ * item was never raised, was set not to be invoiced, or went only on
+ * cancelled invoices) is void, with the reason. Times are 'Y-m-d H:i:s' in
+ * the WHMCS installation's time zone.
  */
 final class RecoveryRow
 {
@@ -30,6 +33,17 @@ final class RecoveryRow
         public readonly string $raisedAt,
         public readonly ?string $paidAt,
         public readonly ?string $usedAt,
+        public readonly ?string $voidedAt = null,
+        public readonly ?string $voidReason = null,
     ) {
+    }
+
+    /**
+     * Whether this recovery stops another being raised for its archive:
+     * neither used nor void, paid or not (Billing\Recovery).
+     */
+    public function blocks(): bool
+    {
+        return $this->usedAt === null && $this->voidedAt === null;
     }
 }

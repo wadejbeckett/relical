@@ -234,4 +234,63 @@ interface Repository
      * creates racing for one recovery only one is given it.
      */
     public function useRecovery(int $recoveryId, int $addonId, string $at, ?int $abandoned = null): bool;
+
+    public function recovery(int $recoveryId): ?RecoveryRow;
+
+    /** The recovery raised as this billable item, or null. */
+    public function recoveryForBillable(int $billableId): ?RecoveryRow;
+
+    /**
+     * Every recovery that is neither paid nor void, by id: the fees WHMCS
+     * may still ask a client to pay.
+     *
+     * @return list<RecoveryRow>
+     */
+    public function unpaidRecoveries(): array;
+
+    /**
+     * Records a recovery fee about to be raised, open (it stops another
+     * for the archive until it is used or void); its id, or null when
+     * another recovery for the archive is open (the unique open key), so of
+     * two raises at once only one is recorded.
+     */
+    public function addRecovery(
+        string $archiveId,
+        string $domainGuid,
+        string $domainName,
+        int $clientId,
+        ?int $pendingAddonId,
+        int $amountCents,
+        string $currencyCode,
+        string $raisedBy,
+        string $raisedAt,
+    ): ?int;
+
+    /** Ties the recovery to the billable item WHMCS raised for it, once. */
+    public function setRecoveryBillable(int $recoveryId, int $billableId): bool;
+
+    /**
+     * Marks the recovery void with the reason, only while it is neither
+     * paid nor void; it then stops no other recovery being raised.
+     */
+    public function voidRecovery(int $recoveryId, string $reason, string $at): bool;
+
+    /**
+     * Marks the recovery paid on the invoice, only while it is not paid:
+     * returns whether this call marked it, so it is paid once.
+     */
+    public function markRecoveryPaid(int $recoveryId, int $invoiceId, string $at): bool;
+
+    /**
+     * A void recovery the client paid all the same opens its archive's key
+     * again, so no further fee is raised over it; false when another
+     * recovery for the archive holds the key.
+     */
+    public function reopenRecovery(int $recoveryId): bool;
+
+    /**
+     * Names the Pending addon a paid, unused recovery is for, only while it
+     * still names $from (null for none): the converger then creates it.
+     */
+    public function attachRecoveryAddon(int $recoveryId, ?int $from, int $addonId): bool;
 }

@@ -6,6 +6,7 @@ namespace Relical\Whmcs\Tests\Module;
 
 use Relical\Whmcs\Tests\Stubs\ActivityLog;
 use Relical\Whmcs\Tests\Stubs\Csrf;
+use Relical\Whmcs\Tests\Stubs\LocalApi;
 use Relical\Whmcs\Tests\Support\FakeRelicalPlesk;
 use Relical\Whmcs\Tests\Support\WhmcsTables;
 use WHMCS\Module\Server\Relical\Admin\AddonFacts;
@@ -169,6 +170,19 @@ final class AdminPageTest extends LifecycleSceneTestCase
                 return $this->fake->post($credentials, $packet);
             }
         };
+    }
+
+    /** AddBillableItem as WHMCS answers it: a row of tblbillableitems, invoiced on the next cron. */
+    private function answerBillables(): void
+    {
+        LocalApi::answer('AddBillableItem', function (array $values): array {
+            $id = WhmcsTables::insert($this->db, 'tblbillableitems', [
+                'userid' => (int) $values['clientid'], 'description' => (string) $values['description'], 'hours' => '1.00',
+                'amount' => (string) $values['amount'], 'invoiceaction' => 1, 'duedate' => '2026-11-06', 'invoicecount' => 0,
+            ]);
+
+            return ['result' => 'success', 'billableid' => (string) $id];
+        });
     }
 
     /** @param array<string, mixed> $values */
@@ -440,6 +454,81 @@ final class AdminPageTest extends LifecycleSceneTestCase
         $html = $this->page(['tab' => AdminPage::TAB_HELD]);
 
         self::assertStringContainsString('The held archives of this server could not be read', $html);
+    }
+
+    public function testRaiseRecoveryFeeOnAHeldArchiveRaisesOneFeeForTheClientWhoseAddonArchivedIt(): void
+    {
+        $this->setting('recovery_fee', '1320.00');
+        $this->answerBillables();
+        $this->created(201);
+        $this->fake->coreRun('2026-11-06T13:05:00Z');
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+        $this->fake->coreRun('2026-11-06T14:00:00Z');
+        $html = $this->page(['tab' => AdminPage::TAB_HELD]);
+        $xpath = $this->dom($html);
+        $form = $xpath->query('//tr[@data-archive]//form')?->item(0);
+        self::assertInstanceOf(\DOMElement::class, $form);
+        $fields = [];
+        foreach ($xpath->query('.//input[@type="hidden"]', $form) ?: [] as $input) {
+            self::assertInstanceOf(\DOMElement::class, $input);
+            $fields[$input->getAttribute('name')] = $input->getAttribute('value');
+        }
+        self::assertSame([AdminPage::ACTION_RAISE_RECOVERY, (string) $this->serverId, (string) self::CLIENT], [$fields['action'], $fields['server'], $fields['client']]);
+        self::assertSame([AdminPage::RAISE_RECOVERY], $this->texts($html, '//tr[@data-archive]//button'));
+
+        $after = $this->post(AdminPage::TAB_HELD, ['action' => AdminPage::ACTION_RAISE_RECOVERY, 'server' => $fields['server'], 'archive' => $fields['archive'], 'client' => $fields['client']]);
+
+        self::assertStringContainsString('Recovery fee #1 for example.test raised: 1,320 ZAR to client Bob Example, on WHMCS&#039;s next cron invoice.', $after);
+        self::assertCount(1, LocalApi::callsOf('AddBillableItem'));
+        self::assertSame(['Email archive recovery for example.test', '1320.00', 'nextcron'], [
+            LocalApi::callsOf('AddBillableItem')[0]['values']['description'],
+            LocalApi::callsOf('AddBillableItem')[0]['values']['amount'],
+            LocalApi::callsOf('AddBillableItem')[0]['values']['invoiceaction'],
+        ]);
+        self::assertStringContainsString('#1 1,320 ZAR raised 2026-11-06 13:00:00 by admin:' . self::ADMIN . ', open', $after);
+        self::assertSame([], $this->texts($after, '//tr[@data-archive]//button'), 'a second fee is offered while one is open');
+
+        $again = $this->post(AdminPage::TAB_HELD, ['action' => AdminPage::ACTION_RAISE_RECOVERY, 'server' => $fields['server'], 'archive' => $fields['archive'], 'client' => $fields['client']]);
+        self::assertStringContainsString('Recovery fee #1 for example.test (1,320 ZAR, raised 2026-11-06 13:00:00 by admin:3) is not paid yet', $again);
+        self::assertCount(1, LocalApi::callsOf('AddBillableItem'));
+    }
+
+    public function testRaiseRecoveryFeeOnAPendingAddonNamesItAndARefusalIsShown(): void
+    {
+        $this->setting('recovery_fee', '1320.00');
+        $this->answerBillables();
+        $this->created(201);
+        $this->fake->coreRun('2026-11-06T13:05:00Z');
+        self::assertSame('success', $this->call('TerminateAccount', 201));
+        $this->addon(202);
+        self::assertSame('A held archive exists for example.test: raise the recovery fee (Addons > Relical for WHMCS > Pending)', $this->call('CreateAccount', 202));
+
+        // Not held yet (the core holds it at its next run): refused.
+        $early = $this->post(AdminPage::TAB_PENDING, ['action' => AdminPage::ACTION_RAISE_RECOVERY, 'addon' => '202']);
+        self::assertStringContainsString('Plesk holds no archive of example.test now', $early);
+        self::assertSame([], LocalApi::callsOf('AddBillableItem'));
+
+        $this->fake->coreRun('2026-11-06T14:00:00Z');
+        $html = $this->page(['tab' => AdminPage::TAB_PENDING]);
+        self::assertSame([AdminPage::RAISE_RECOVERY], $this->texts($html, '//tr[@data-addon="202"]//button'));
+
+        $after = $this->post(AdminPage::TAB_PENDING, ['action' => AdminPage::ACTION_RAISE_RECOVERY, 'addon' => '202']);
+
+        self::assertStringContainsString('Once it is paid, the cron creates add-on 202, which resumes the held archive.', $after);
+        self::assertSame(202, $this->repo->recoveriesForArchive((string) $this->db->table('mod_relical_recoveries')->value('archive_id'))[0]->pendingAddonId);
+        self::assertSame('Pending', $this->addonStatus(202));
+    }
+
+    public function testAGetNamingRaiseRecoveryFeeRaisesNothing(): void
+    {
+        $this->setting('recovery_fee', '1320.00');
+        $this->addon(202);
+        $this->chosen(202, self::SHOP, 23, 'shop.example.test');
+
+        $this->page(['tab' => AdminPage::TAB_PENDING, 'action' => AdminPage::ACTION_RAISE_RECOVERY, 'addon' => '202']);
+
+        self::assertSame([], LocalApi::callsOf('AddBillableItem'));
+        self::assertSame(0, $this->db->table('mod_relical_recoveries')->count());
     }
 
     // ---- Charges ---------------------------------------------------------

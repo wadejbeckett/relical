@@ -11,6 +11,8 @@ use WHMCS\Module\Server\Relical\Api\ControlClient;
 use WHMCS\Module\Server\Relical\Api\Result\HeldArchive;
 use WHMCS\Module\Server\Relical\Api\Target;
 use WHMCS\Module\Server\Relical\Billing\Day;
+use WHMCS\Module\Server\Relical\Billing\Recovery;
+use WHMCS\Module\Server\Relical\Billing\RecoveryRefusedException;
 use WHMCS\Module\Server\Relical\Billing\TermsStore;
 use WHMCS\Module\Server\Relical\Binding\BindingRefusedException;
 use WHMCS\Module\Server\Relical\Binding\Resolver;
@@ -48,11 +50,13 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
  *   renders neither the addon's tab fields nor its custom buttons.
  * - Differences: the reconciliation's open list, in the order of its mail.
  * - Held archives: Plesk's held archives, matched to WHMCS by GUID, with
- *   the recovery fees raised for them.
+ *   the recovery fees raised for them and "Raise recovery fee" for each
+ *   client whose add-on archived the domain.
  * - Charges: the ledger by addon and slot, with invoice, item and billable
  *   item links, void reasons and what bills a void charge again.
  * - Pending: Pending addons with their reason, and the states Plesk has not
- *   confirmed, with "Retry now" and "Set domain".
+ *   confirmed, with "Retry now", "Set domain" and, for an addon with a
+ *   domain, "Raise recovery fee".
  * - Servers: each Relical server record with Test Connection, the version
  *   it last found, the last usage read and the certificate pin.
  *
@@ -63,8 +67,10 @@ use WHMCS\Module\Server\Relical\Whmcs\ServiceRow;
  * "Set domain" writes a chosen binding only for a Pending addon that
  * archives no domain; "Retry now" sends one open intent by the converger's
  * own rules; "Check state" reads archive-get by AddonView's own rules;
- * "Test Connection" reads info. None of them charges, voids or raises
- * anything.
+ * "Test Connection" reads info. None of them charges or voids anything;
+ * "Raise recovery fee" alone raises a billable item, the recovery fee, by
+ * Billing\Recovery's own rules (the archive read from Plesk, one open
+ * recovery per archive).
  *
  * Every value is escaped (Html); a fault in a tab or an action is shown as
  * a notice and never stops WHMCS's page; the server key never reaches the
@@ -92,11 +98,13 @@ final class AdminPage
     public const ACTION_SET_DOMAIN = 'set-domain';
     public const ACTION_TEST = 'test-connection';
     public const ACTION_CHECK_STATE = 'check-state';
+    public const ACTION_RAISE_RECOVERY = 'raise-recovery';
 
     public const RETRY = 'Retry now';
     public const SET_DOMAIN = 'Set domain';
     public const TEST = 'Test Connection';
     public const CHECK_STATE = AddonView::CHECK_STATE;
+    public const RAISE_RECOVERY = 'Raise recovery fee';
 
     /** The charges shown without an addon filter, newest first. */
     public const CHARGE_LIMIT = 500;
@@ -112,6 +120,9 @@ final class AdminPage
     /** @var \Closure(): AddonView */
     private readonly \Closure $addonView;
 
+    /** @var \Closure(): Recovery */
+    private readonly \Closure $recovery;
+
     /** @var \Closure(string): void */
     private readonly \Closure $activity;
 
@@ -121,6 +132,7 @@ final class AdminPage
     /**
      * @param \Closure(): Converger $converger built only when "Retry now" is pressed
      * @param \Closure(): AddonView $addonView built only when "Check state" is pressed
+     * @param \Closure(): Recovery $recovery built only when "Raise recovery fee" is pressed
      * @param (\Closure(): \DateTimeImmutable)|null $clock Factory::now() when null
      * @param (\Closure(string): void)|null $activity logActivity() when null
      */
@@ -139,11 +151,13 @@ final class AdminPage
         private readonly \DateTimeZone $zone,
         \Closure $converger,
         \Closure $addonView,
+        \Closure $recovery,
         ?\Closure $clock = null,
         ?\Closure $activity = null,
     ) {
         $this->converger = $converger;
         $this->addonView = $addonView;
+        $this->recovery = $recovery;
         $this->clock = $clock ?? static fn (): \DateTimeImmutable => Factory::now();
         $this->activity = $activity ?? static function (string $message): void {
             if (function_exists('logActivity')) {
@@ -180,6 +194,7 @@ final class AdminPage
             $zone,
             static fn (): Converger => Converger::fromWhmcs(),
             static fn (): AddonView => AddonView::fromWhmcs(),
+            static fn (): Recovery => Recovery::fromWhmcs(),
             $clock,
         );
     }
@@ -223,7 +238,7 @@ final class AdminPage
             $html .= match ($tab) {
                 self::TAB_DOMAINS => $this->domains($link, $query, $token),
                 self::TAB_DIFFERENCES => $this->differences($link),
-                self::TAB_HELD => $this->heldArchives($link),
+                self::TAB_HELD => $this->heldArchives($link, $token),
                 self::TAB_CHARGES => $this->charges($link, $query),
                 self::TAB_PENDING => $this->pending($link, $token),
                 self::TAB_SERVERS => $this->serverList($link, $token),
@@ -251,6 +266,7 @@ final class AdminPage
                 ),
                 self::ACTION_TEST => $this->testConnection(self::id($post['server'] ?? null), $actor),
                 self::ACTION_CHECK_STATE => $this->checkState(self::id($post['addon'] ?? null), $actor),
+                self::ACTION_RAISE_RECOVERY => $this->raiseRecovery($post, $actor),
                 default => Html::notice('warning', 'The page did not name an action it knows; nothing was changed.'),
             };
         } catch (\Throwable $e) {
@@ -356,6 +372,44 @@ final class AdminPage
         $last = $this->facts->of($addonId)[AddonFacts::STATE];
 
         return Html::notice('success', sprintf('Plesk\'s state of add-on %d was read: %s.', $addonId, explode(',', $last, 2)[0]));
+    }
+
+    /**
+     * "Raise recovery fee": on a Pending addon (addon), or on a held archive
+     * (server, archive, client). The archive, its purge date and its
+     * domain are read from Plesk by Billing\Recovery, never taken from the
+     * form.
+     *
+     * @param array<string, mixed> $post
+     */
+    private function raiseRecovery(array $post, string $actor): string
+    {
+        $addonId = self::id($post['addon'] ?? null);
+        $serverId = self::id($post['server'] ?? null);
+        $clientId = self::id($post['client'] ?? null);
+        $archiveId = is_string($post['archive'] ?? null) ? trim($post['archive']) : '';
+        if ($addonId === null && ($serverId === null || $clientId === null || $archiveId === '')) {
+            return Html::notice('warning', 'No add-on or held archive was named; no recovery fee was raised.');
+        }
+        try {
+            $recovery = $addonId !== null
+                ? ($this->recovery)()->raiseForAddon($addonId, $actor)
+                : ($this->recovery)()->raiseForArchive((int) $serverId, $archiveId, (int) $clientId, $actor);
+        } catch (RecoveryRefusedException $refused) {
+            return Html::notice('warning', $refused->getMessage());
+        }
+        $this->readClients([$recovery->clientId]);
+
+        return Html::notice('success', sprintf(
+            'Recovery fee #%d for %s raised: %s to client %s, on WHMCS\'s next cron invoice%s.',
+            $recovery->id,
+            $recovery->domainName,
+            AdminText::money($recovery->amountCents, $recovery->currencyCode),
+            $this->clientName($recovery->clientId),
+            $recovery->pendingAddonId === null
+                ? '. Once it is paid, an Email archiving add-on ordered for the domain resumes the held archive'
+                : '. Once it is paid, the cron creates add-on ' . $recovery->pendingAddonId . ', which resumes the held archive'
+        ));
     }
 
     /** $message with the key of server record $serverId masked; unmasked only when the record cannot be read at all. */
@@ -503,9 +557,10 @@ final class AdminPage
             . Html::table(['Group', 'Recorded', 'Difference', 'At stake per month', 'Add-on or domain', 'Mailed'], $out, 'The reconciliation lists no difference.');
     }
 
-    private function heldArchives(string $link): string
+    private function heldArchives(string $link, string $token): string
     {
         $now = ($this->clock)();
+        $action = self::url($link, ['tab' => self::TAB_HELD]);
         $html = '<p>The archives Relical for Plesk holds after their archiving ended, read from each server now. Plesk purges an archive only when its administrator does so after the purge date; nothing here deletes or purges.</p>';
         foreach ($this->held->read() as $server) {
             $html .= '<h4>' . Html::e('Server record ' . $server['server']) . '</h4>';
@@ -515,16 +570,56 @@ final class AdminPage
             }
             $rows = [];
             foreach ($server['held'] as $entry) {
-                $rows[] = ['cells' => $this->heldCells($entry['archive'], $entry['bindings'], $entry['recoveries'], $link, $now), 'attributes' => ['data-archive' => $entry['archive']->archiveId]];
+                $cells = $this->heldCells($entry['archive'], $entry['bindings'], $entry['recoveries'], $link, $now);
+                $cells[] = Html::cell(implode(' ', $this->raiseForms($server['serverId'], $entry['archive'], $entry['bindings'], $entry['recoveries'], $action, $token, $now)));
+                $rows[] = ['cells' => $cells, 'attributes' => ['data-archive' => $entry['archive']->archiveId]];
             }
             $html .= Html::table(
-                ['Archive', 'Last domain', 'Last subscription', 'Last account login', 'Held because', 'Held since', 'Purge due', 'Whose storage', 'Stored size', 'WHMCS', 'Recovery fees'],
+                ['Archive', 'Last domain', 'Last subscription', 'Last account login', 'Held because', 'Held since', 'Purge due', 'Whose storage', 'Stored size', 'WHMCS', 'Recovery fees', ''],
                 $rows,
                 'Plesk holds no archive on this server.'
             );
         }
 
         return $html;
+    }
+
+    /**
+     * One "Raise recovery fee" per client whose add-on archived the domain,
+     * while the archive is not past its purge date and no recovery for it
+     * is open; Billing\Recovery checks all of it again when it is pressed.
+     *
+     * @param list<BindingRow> $bindings
+     * @param list<\WHMCS\Module\Server\Relical\Whmcs\RecoveryRow> $recoveries
+     * @return list<string>
+     */
+    private function raiseForms(int $serverId, HeldArchive $archive, array $bindings, array $recoveries, string $action, string $token, \DateTimeImmutable $now): array
+    {
+        if (new \DateTimeImmutable($archive->purgeDue) <= $now) {
+            return [];
+        }
+        foreach ($recoveries as $recovery) {
+            if ($recovery->blocks()) {
+                return [];
+            }
+        }
+        $forms = [];
+        $clients = [];
+        foreach ($bindings as $binding) {
+            if (isset($clients[$binding->clientId])) {
+                continue;
+            }
+            $clients[$binding->clientId] = true;
+            $forms[] = Html::form($action, $token, [
+                'action' => self::ACTION_RAISE_RECOVERY,
+                'server' => (string) $serverId,
+                'archive' => $archive->archiveId,
+                'client' => (string) $binding->clientId,
+                'tab' => self::TAB_HELD,
+            ], count($bindings) > 1 ? self::RAISE_RECOVERY . ' (' . $this->clientName($binding->clientId) . ')' : self::RAISE_RECOVERY);
+        }
+
+        return $forms;
     }
 
     /**
@@ -549,7 +644,8 @@ final class AdminPage
         $fees = [];
         foreach ($recoveries as $recovery) {
             $state = $recovery->usedAt !== null ? 'used ' . $recovery->usedAt
-                : ($recovery->paidAt !== null ? 'paid ' . $recovery->paidAt : 'open');
+                : ($recovery->paidAt !== null ? 'paid ' . $recovery->paidAt
+                    : ($recovery->voidedAt !== null ? 'void ' . $recovery->voidedAt . ' (' . (string) $recovery->voidReason . ')' : 'open'));
             $fees[] = Html::e(sprintf(
                 '#%d %s raised %s by %s, %s%s',
                 $recovery->id,
@@ -718,6 +814,8 @@ final class AdminPage
                     self::SET_DOMAIN,
                     Html::input('domain', 'domain.example', self::DOMAIN_LENGTH)
                 );
+            } else {
+                $buttons[] = Html::form($action, $token, ['action' => self::ACTION_RAISE_RECOVERY, 'addon' => (string) $addon->id, 'tab' => self::TAB_PENDING], self::RAISE_RECOVERY);
             }
             $rows[] = ['cells' => [
                 Html::cell(Html::link(self::addonUrl($addon), '#' . $addon->id)),
@@ -729,7 +827,7 @@ final class AdminPage
             ], 'attributes' => ['data-addon' => (string) $addon->id]];
         }
         $html = '<h4>Pending add-ons</h4>'
-            . '<p>An add-on stays Pending until a domain is chosen for it and its order invoice is paid, or while Plesk holds an archive of its domain until its recovery fee is paid. Set domain chooses the domain of a Pending add-on that has none; the cron then switches archiving on once its order invoice is paid.</p>'
+            . '<p>An add-on stays Pending until a domain is chosen for it and its order invoice is paid, or while Plesk holds an archive of its domain until its recovery fee is paid. Set domain chooses the domain of a Pending add-on that has none; the cron then switches archiving on once its order invoice is paid. Raise recovery fee raises the fee for the archive Plesk holds of the add-on\'s domain; once it is paid, the cron creates the add-on, which resumes the archive.</p>'
             . Html::table(['Add-on', 'Client', 'Domain', 'Why it is Pending', 'State waiting for Plesk', ''], $rows, 'No Email Archiving add-on is Pending.');
 
         $waiting = [];
