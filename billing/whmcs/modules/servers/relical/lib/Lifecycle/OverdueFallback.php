@@ -345,7 +345,10 @@ final class OverdueFallback
 
     /**
      * Days between the due date of the addon's oldest unpaid invoice that
-     * carries its line and $today; null when it has none. An invoice in
+     * carries its line and $today; null when it has none, or when that
+     * invoice is not yet due (WHMCS creates invoices days before their due
+     * date, and counts Suspend Days and Termination Days from it, so at 0
+     * days it acts on the due date itself, never before). An invoice in
      * Collections or Payment Pending is still unpaid: moving it there
      * neither lifts a suspension nor stops a termination.
      */
@@ -372,7 +375,11 @@ final class OverdueFallback
         $from = new \DateTimeImmutable(Day::check($oldest), $this->zone);
         $to = new \DateTimeImmutable(Day::check($today), $this->zone);
 
-        return $from > $to ? 0 : (int) $from->diff($to)->days;
+        if ($from > $to) {
+            return null;
+        }
+
+        return (int) $from->diff($to)->days;
     }
 
     /**

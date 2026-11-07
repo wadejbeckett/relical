@@ -444,6 +444,71 @@ final class OverdueFallbackTest extends LifecycleSceneTestCase
         self::assertSame('Suspended', $this->addonStatus(201));
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function zeroDays(): iterable
+    {
+        yield 'Suspend Days 0' => ['AutoSuspensionDays'];
+        yield 'Termination Days 0' => ['AutoTerminationDays'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('zeroDays')]
+    public function testAnInvoiceNotYetDueIsNotOverdueAtZeroDays(string $setting): void
+    {
+        // WHMCS creates the invoice days before it is due; nothing is owed
+        // until the due date, so nothing is suspended or terminated.
+        $this->overdue();
+        $this->configuration($setting, '0');
+
+        $this->dailyOn('2026-10-23');
+        $this->dailyOn('2026-11-05');
+
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([], $this->statusUpdates());
+        self::assertSame([], $this->finals->settled);
+        self::assertSame([IntentStore::ON, false], [$this->intent(201)?->desired, $this->intent(201)?->isOpen()]);
+    }
+
+    public function testSuspendDaysZeroSuspendsOnTheDueDate(): void
+    {
+        $this->overdue();
+        $this->configuration('AutoSuspensionDays', '0');
+
+        $this->dailyOn(self::DUE);
+
+        self::assertSame([[201, 'Suspended']], $this->statusUpdates());
+        self::assertSame([IntentStore::FROZEN, IntentStore::REASON_OVERDUE, true], $this->intentState(201));
+    }
+
+    public function testPayingTheOverdueInvoiceLiftsTheSuspensionWhileANewerInvoiceIsNotYetDue(): void
+    {
+        $invoice = $this->overdue();
+        $this->configuration('AutoSuspensionDays', '0');
+        $this->dailyOn(self::DUE);
+        self::assertSame('Suspended', $this->addonStatus(201));
+        // Next month's invoice, created before its due date, is unpaid.
+        $this->invoice(201, 'Unpaid', '2026-12-06');
+        $this->now = new \DateTimeImmutable('2026-11-08 09:00:00', new \DateTimeZone(self::ZONE));
+
+        $this->paid($invoice);
+
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([[201, 'Suspended'], [201, 'Active']], $this->statusUpdates());
+    }
+
+    public function testTheDailyRunLiftsAPaidSuspensionWhileANewerInvoiceIsNotYetDue(): void
+    {
+        $invoice = $this->overdue();
+        $this->configuration('AutoSuspensionDays', '0');
+        $this->dailyOn(self::DUE);
+        $this->invoice(201, 'Unpaid', '2026-12-06');
+        $this->setInvoiceStatus($invoice, 'Paid');
+
+        $this->dailyOn('2026-11-08');
+
+        self::assertSame('Active', $this->addonStatus(201));
+        self::assertSame([[201, 'Suspended'], [201, 'Active']], $this->statusUpdates());
+    }
+
     public function testTheFallbackIsBuiltFromWhmcs(): void
     {
         self::assertInstanceOf(OverdueFallback::class, OverdueFallback::fromWhmcs());
