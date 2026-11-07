@@ -56,13 +56,13 @@ type coreFixture struct {
 var coreFixtures = map[string]coreFixture{
 	"config.json":                      {decode: loadConfig},
 	"inventory.json":                   {decode: loadInventory},
-	"report.json":                      {waiting: "C14", decode: decodeInto[job.Report]},
-	"usage.json":                       {waiting: "C14"},
+	"report.json":                      {decode: decodeInto[job.Report]},
+	"usage.json":                       {decode: decodeInto[job.Usage]},
 	"escrow-record.json":               {decode: decodeInto[escrow.Record]},
-	"cli/archive.json":                 {waiting: "C14"},
+	"cli/archive.json":                 {decode: decodeInto[[]job.Result]},
 	"cli/archive-dry-run.json":         {waiting: "C19"},
-	"cli/archive-stopped.json":         {waiting: "C19"},
-	"cli/archive-grace.json":           {waiting: "C19"},
+	"cli/archive-stopped.json":         {decode: decodeInto[[]job.Result]},
+	"cli/archive-grace.json":           {decode: decodeInto[[]job.Result]},
 	"cli/archive-status.json":          {decode: decodeInto[archive.Status]},
 	"cli/archive-status-grace.json":    {decode: decodeInto[archive.Status]},
 	"cli/archive-points.json":          {decode: decodeInto[archive.Points]},
@@ -450,8 +450,17 @@ func TestReportFixtureIsWhatBuildReportMakesOfTheSampleServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := job.BuildReport(st, &inv, nil, now)
-	g, w := encode(t, got), encode(t, want)
+	got := object(t, encode(t, job.BuildReport(st, &inv, nil, now)))
+	for _, k := range []string{"archives", "critical"} {
+		if string(encode(t, got[k])) != "[]" {
+			t.Errorf("BuildReport without the archive part has %s %s", k, encode(t, got[k]))
+		}
+		delete(got, k)
+	}
+	wantDoc := object(t, encode(t, want))
+	delete(wantDoc, "archives")
+	delete(wantDoc, "critical")
+	g, w := encode(t, got), encode(t, wantDoc)
 	if !bytes.Equal(g, w) {
 		t.Errorf("BuildReport of the sample server:\n%s\nreport.json without its 0.3.0 keys:\n%s", g, w)
 	}
@@ -476,8 +485,8 @@ func TestEscrowKeygenFixtureMatchesItsPattern(t *testing.T) {
 	}
 }
 
-// The documents of archive-status, archive-points, archive-restore and
-// archive-list print exactly the fixture's keys: each fixture decoded into
+// The documents of archive-status, archive-points, archive-restore,
+// archive-list, archive, report and usage print exactly the fixture's keys: each fixture decoded into
 // the core's struct and encoded again is the fixture, so the core prints
 // no key the contract lacks.
 func TestArchiveReadAndRestoreDocumentsRoundTrip(t *testing.T) {
@@ -489,6 +498,11 @@ func TestArchiveReadAndRestoreDocumentsRoundTrip(t *testing.T) {
 		"cli/archive-restore-partial.json": roundTrip[archive.RestoreResult],
 		"cli/archive-restore-inbox.json":   roundTrip[archive.RestoreResult],
 		"cli/archive-list-held.json":       roundTrip[[]archive.ListEntry],
+		"cli/archive.json":                 roundTrip[[]job.Result],
+		"cli/archive-stopped.json":         roundTrip[[]job.Result],
+		"cli/archive-grace.json":           roundTrip[[]job.Result],
+		"report.json":                      roundTrip[job.Report],
+		"usage.json":                       roundTrip[job.Usage],
 	} {
 		b := read(t, name)
 		out, err := enc(b)

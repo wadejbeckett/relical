@@ -83,5 +83,7 @@
   "warnings": [
     "other.example.test files: the last backup (2026-10-26T02:00:00Z) is older than 48 hours",
     "other.example.test: the last check (2026-10-18T06:00:00Z) is older than 10 days"
-  ]
+  ],
+  "archives": [],
+  "critical": []
 }
