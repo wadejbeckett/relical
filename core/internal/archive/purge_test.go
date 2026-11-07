@@ -37,15 +37,21 @@ type diskRepo struct {
 	id      string
 	listing restic.SnapshotListing
 	calls   []string
+	// answers makes it answer with its id whatever is on disk, as a
+	// repository restic opens somewhere else would.
+	answers bool
 }
 
 func (d *diskRepo) ConfigID(context.Context) (string, error) {
 	d.calls = append(d.calls, "cat config")
+	if d.answers {
+		return d.id, nil
+	}
 	if _, err := os.Stat(filepath.Join(d.dir, "config")); err != nil {
 		return "", exit(restic.ExitNoRepository)
 	}
-	if _, err := os.Stat(filepath.Join(d.dir, "keys")); err != nil {
-		return "", exit(12)
+	if es, err := os.ReadDir(filepath.Join(d.dir, "keys")); err != nil || len(es) == 0 {
+		return "", exit(restic.ExitWrongPassword)
 	}
 	return d.id, nil
 }
@@ -267,6 +273,12 @@ func TestPurgeGuardsRefuse(t *testing.T) {
 			if err := keys.RewriteOwner(g.p.Keys, o); err != nil {
 				g.t.Fatal(err)
 			}
+		}},
+		{"a Target that is not the provider's", GuardProvider, func(g *purgeRig, _ *PurgeRequest) {
+			g.tweak = func(t *destination.Target) { t.Owner = config.OwnerClient }
+		}},
+		{"a guarded Target", GuardProvider, func(g *purgeRig, _ *PurgeRequest) {
+			g.tweak = func(t *destination.Target) { t.Guarded = true }
 		}},
 		{"another repository", GuardRepoID, func(g *purgeRig, _ *PurgeRequest) { g.repos[aid1].id = strings.Repeat("e", 64) }},
 		{"a directory outside <base>/_archive/<aid>", GuardRepoID, func(g *purgeRig, _ *PurgeRequest) {
@@ -614,8 +626,8 @@ func TestPurgeInterruptedIsResumed(t *testing.T) {
 	if !res.Resumed || res.Snapshots != 2 || res.LastName != "shop.example.test" {
 		t.Errorf("result %+v", res)
 	}
-	if strings.Join(g.repos[aid].calls, ",") != "remove cache cccccccc,cat config" {
-		t.Errorf("the resumed purge asked the repository %q (only the cache's removal and the verification are wanted)", g.repos[aid].calls)
+	if strings.Join(g.repos[aid].calls, ",") != "cat config,remove cache cccccccc,cat config" {
+		t.Errorf("the resumed purge asked the repository %q (only whether its first delete took effect, the cache's removal and the verification are wanted)", g.repos[aid].calls)
 	}
 	if _, err := os.Stat(fake.Root + "/" + g.dir); !os.IsNotExist(err) {
 		t.Errorf("the archive's directory is still there: %v", err)
@@ -740,5 +752,269 @@ func TestPurgeDue(t *testing.T) {
 		if o.Purged {
 			t.Errorf("a sixth purge the same day: %+v", o)
 		}
+	}
+}
+
+// stopPurge writes the ledger of a purge of aid1 that stopped after its
+// purge-delete line, its repository at path.
+func stopPurge(g *purgeRig, path string) {
+	g.t.Helper()
+	if err := AppendLedger(g.p, Entry{Event: EventPurgeStart, AID: aid1, Binding: guidA, By: "admin", Detail: map[string]string{
+		"last_name": "example.test", "repo_id": strings.Repeat("c", 64), "path": path, GuardRepoID: "ok", GuardNoSnapshot: "ok",
+		"snapshots": "2", "stored_bytes": "0", "live_name_ok": "false"}}, purgeNow); err != nil {
+		g.t.Fatal(err)
+	}
+	if err := AppendLedger(g.p, Entry{Event: EventPurgeDelete, AID: aid1, Binding: guidA, By: "admin"}, purgeNow); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func eventNames(t *testing.T, p Paths) string {
+	t.Helper()
+	var evs []string
+	for _, e := range ledger(t, p) {
+		evs = append(evs, e.Event)
+	}
+	return strings.Join(evs, " ")
+}
+
+// refusedFiles runs listings with r (blind: every listing comes back
+// empty, as a failing -ls leaves it) and fails every other batch before
+// any of its commands runs, as a refused connection does.
+type refusedFiles struct {
+	r     sftpbatch.Runner
+	blind bool
+}
+
+func (f refusedFiles) Run(context.Context, *sftpbatch.Batch) ([]string, error) {
+	return nil, errors.New("sftp: exit status 255: connect to host: Connection refused")
+}
+
+func (f refusedFiles) Lists(ctx context.Context, b *sftpbatch.Batch) (map[string][]string, error) {
+	got, err := f.r.Lists(ctx, b)
+	if err == nil && f.blind {
+		for d := range got {
+			got[d] = []string{}
+		}
+	}
+	return got, err
+}
+
+// A purge whose first delete batch never ran deleted nothing, and the
+// archive stays usable: such a purge is never completed. A batch that
+// fails at once ends the purge there; one stopped by a kill after
+// purge-delete keeps the archive held (Evaluate leaves it alone, and
+// archive-adopt refuses it), and the next archive-purge, by hand or by
+// auto-purge, finds the repository still opening with its keys and
+// config listed, ends the purge with purge-aborted and deletes nothing,
+// whatever happened to the archive meanwhile.
+func TestPurgeWhoseFirstDeleteNeverRanIsNeverCompleted(t *testing.T) {
+	t.Run("the batch fails", func(t *testing.T) {
+		g := newPurgeRig(t)
+		env := g.env()
+		env.Files = refusedFiles{r: g.r}
+		_, err := Purge(context.Background(), env, purgeReq(aid1))
+		if err == nil || !strings.Contains(err.Error(), "nothing was deleted") || strings.Contains(err.Error(), "can no longer be opened") {
+			t.Fatalf("err = %v", err)
+		}
+		g.intact()
+		if got := eventNames(t, g.p); got != "purge-start purge-delete purge-aborted" {
+			t.Errorf("ledger %q", got)
+		}
+	})
+	t.Run("listed again", func(t *testing.T) {
+		g := newPurgeRig(t)
+		stopPurge(g, g.dir)
+		ev := evaluate(t, g.p, invJSON([]map[string]any{sub("17", "example.test", "5", "cust1", dom("17", guidA, "example.test"))}), purgeNow)
+		for _, o := range ev.Outcomes {
+			if o.AID == aid1 && (o.Changed || o.Transition || !strings.Contains(o.Note, "unfinished purge")) {
+				t.Errorf("Evaluate during an unfinished purge: %+v", o)
+			}
+		}
+		if m := meta(t, g.p, aid1); m.State != StateHeld {
+			t.Fatalf("meta %+v", m)
+		}
+		// However it came about: the archive active again, with a content
+		// snapshot written after its hold began.
+		setMeta(g, func(m *index.Meta) { m.State, m.HeldReason = StateActive, "" })
+		g.repos[aid1].listing.Snapshots = append(g.repos[aid1].listing.Snapshots,
+			restic.Snapshot{ID: hex64('d', 7), Time: purgeNow.Add(-time.Hour), Tags: []string{"aid:" + aid1, "kind:content"}})
+		g.inv.Subscriptions = []inventory.Subscription{liveSub(guidA, "example.test", "5", "cust1")}
+		req := purgeReq(aid1)
+		req.Confirm = "other.example.test"
+		_, err := Purge(context.Background(), g.env(), req)
+		var refused *PurgeRefused
+		if !errors.As(err, &refused) || !strings.Contains(err.Error(), "nothing was deleted") {
+			t.Fatalf("err = %v", err)
+		}
+		g.intact()
+		if got := eventNames(t, g.p); got != "purge-start purge-delete purge-aborted" {
+			t.Errorf("ledger %q", got)
+		}
+		_, err = Purge(context.Background(), g.env(), purgeReq(aid1))
+		if !errors.As(err, &refused) || !strings.Contains(err.Error(), GuardHeld+": ") || !strings.Contains(err.Error(), GuardNoSnapshot+": ") {
+			t.Fatalf("a new purge: %v", err)
+		}
+		g.intact()
+	})
+	t.Run("auto-purge", func(t *testing.T) {
+		g := newPurgeRig(t)
+		stopPurge(g, g.dir)
+		setMeta(g, func(m *index.Meta) { m.State, m.HeldReason = StateActive, "" })
+		env := g.env()
+		env.AutoPurge = true
+		out, err := PurgeDue(context.Background(), env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out) != 1 || out[0].Purged || out[0].Error != "" || !strings.Contains(out[0].Note, "nothing was deleted") {
+			t.Errorf("outcomes %+v", out)
+		}
+		g.intact()
+		if st := purgeOf(ledger(t, g.p), aid1); st.start != nil || st.deleting {
+			t.Errorf("the purge is still open: %+v", ledger(t, g.p))
+		}
+	})
+	t.Run("adopted", func(t *testing.T) {
+		g := newPurgeRig(t)
+		stopPurge(g, g.dir)
+		_, err := Adopt(context.Background(), adoptEnv(g.p, adoptInv(guidC, "5", "cust1"), nil), adoptReq(aid1))
+		if err == nil || !strings.Contains(err.Error(), "unfinished purge") {
+			t.Fatalf("adopt: %v", err)
+		}
+		if m := meta(t, g.p, aid1); m.State != StateHeld || owner(t, g.p, aid1).Binding != guidA {
+			t.Errorf("meta %+v", m)
+		}
+	})
+}
+
+// A resumed purge whose listing does not show the archive's directory
+// completes only once a listing that cannot fail silently shows the
+// directory gone: an empty listing of <base>/_archive is no proof.
+func TestPurgeResumedNeedsTheDirectoryKnownGone(t *testing.T) {
+	g := newPurgeRig(t)
+	stopPurge(g, g.dir)
+	// The first delete batch ran: keys/ and config are gone.
+	if err := os.RemoveAll(filepath.Join(g.dir, "keys")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(g.dir, "config")); err != nil {
+		t.Fatal(err)
+	}
+	env := g.env()
+	env.Files = refusedFiles{r: g.r, blind: true}
+	if _, err := Purge(context.Background(), env, purgeReq(aid1)); err == nil {
+		t.Fatal("a resume with an empty listing completed")
+	}
+	if _, err := os.Stat(filepath.Join(g.dir, "data", "00", hex64('b', 2))); err != nil {
+		t.Errorf("a pack is gone: %v", err)
+	}
+	if _, err := keys.ReadOwner(g.p.Keys, aid1); err != nil || len(events(t, g.p, EventPurgeDone)) != 0 {
+		t.Fatalf("the purge was completed: %v %+v", err, ledger(t, g.p))
+	}
+	if _, err := Purge(context.Background(), g.env(), purgeReq(aid1)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(g.files(), " "); got != "_archive _archive/"+aid2+" _archive/"+aid2+"/data example.test" {
+		t.Errorf("left at the destination: %s", got)
+	}
+	// A directory that is truly gone (its owner file still in place).
+	g2 := newPurgeRig(t)
+	stopPurge(g2, g2.dir)
+	if err := os.RemoveAll(g2.dir); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := Purge(context.Background(), g2.env(), purgeReq(aid1)); err != nil || !res.Resumed || res.Deleted != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// An archive that an adoption in progress names (the adopting archive,
+// or one it retires) is never purged: the dry run shows guard 1 failed.
+func TestPurgeRefusesAnArchiveOfAnOpenAdoption(t *testing.T) {
+	for name, e := range map[string]Entry{
+		"the adopting archive": {Event: EventAdoptStart, AID: aid1, Binding: guidC, By: "admin", Detail: map[string]string{"case": AdoptHeld}},
+		"an archive it retires": {Event: EventAdoptStart, AID: aid2, Binding: guidB, AIDs: []string{aid1}, By: "admin",
+			Detail: map[string]string{"case": AdoptHeld}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newPurgeRig(t)
+			if err := AppendLedger(g.p, e, purgeNow); err != nil {
+				t.Fatal(err)
+			}
+			d, err := PurgeDryRun(context.Background(), g.env(), aid1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.WouldPurge || d.Guards[0].OK || !strings.Contains(d.Guards[0].Detail, "repeat archive-adopt") {
+				t.Errorf("dry run %+v", d)
+			}
+			_, err = Purge(context.Background(), g.env(), purgeReq(aid1))
+			var refused *PurgeRefused
+			if !errors.As(err, &refused) || !strings.Contains(err.Error(), "repeat archive-adopt") {
+				t.Fatalf("err = %v", err)
+			}
+			g.intact()
+			if got := eventNames(t, g.p); got != "adopt-start" {
+				t.Errorf("ledger %q", got)
+			}
+		})
+	}
+}
+
+// A repository that still answers after every file was deleted keeps
+// its key and owner file where they are, and the purge is not done.
+func TestPurgeKeepsTheKeyWhileTheRepositoryAnswers(t *testing.T) {
+	g := newPurgeRig(t)
+	g.repos[aid1].answers = true
+	_, err := Purge(context.Background(), g.env(), purgeReq(aid1))
+	if err == nil || !strings.Contains(err.Error(), "still answers") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := keys.ReadOwner(g.p.Keys, aid1); err != nil {
+		t.Errorf("the owner file moved: %v", err)
+	}
+	if _, err := Purge(context.Background(), g.env(), purgeReq(aid1)); err == nil {
+		t.Error("the repeated purge completed")
+	}
+	if _, err := keys.ReadOwner(g.p.Keys, aid1); err != nil || len(events(t, g.p, EventPurgeDone)) != 0 || meta(t, g.p, aid1).State != StateHeld {
+		t.Errorf("the purge was completed: %v %+v", err, ledger(t, g.p))
+	}
+}
+
+// A purge that stopped is completed only at the directory where it
+// started.
+func TestPurgeResumedAtAnotherDirectoryIsRefused(t *testing.T) {
+	g := newPurgeRig(t)
+	stopPurge(g, g.base+"/_archive/"+aid2)
+	_, err := Purge(context.Background(), g.env(), purgeReq(aid1))
+	if err == nil || !strings.Contains(err.Error(), "but its purge started at") {
+		t.Fatalf("err = %v", err)
+	}
+	g.intact()
+	if _, err := os.Stat(filepath.Join(g.base, "_archive", aid2, "data")); err != nil {
+		t.Errorf("the other directory was touched: %v", err)
+	}
+}
+
+// Guard 1 is checked again before the first delete batch on the index
+// and owner file read again: an archive made active during the listing
+// is not purged.
+func TestPurgeRecheckReadsTheIndexAgain(t *testing.T) {
+	g := newPurgeRig(t)
+	env := g.env()
+	load := env.Load
+	env.Load = func(ctx context.Context) (inventory.Inventory, error) {
+		setMeta(g, func(m *index.Meta) { m.State, m.HeldReason = StateActive, "" })
+		return load(ctx)
+	}
+	_, err := Purge(context.Background(), env, purgeReq(aid1))
+	var refused *PurgeRefused
+	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "checked again before the first delete") || !strings.Contains(err.Error(), GuardHeld+": ") {
+		t.Fatalf("err = %v", err)
+	}
+	g.intact()
+	if got := eventNames(t, g.p); got != "purge-start purge-aborted" {
+		t.Errorf("ledger %q", got)
 	}
 }

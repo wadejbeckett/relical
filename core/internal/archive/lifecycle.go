@@ -297,8 +297,8 @@ func classify(inv inventory.Inventory, o keys.Owner, blocked []inventory.Skip) l
 // output too large, a bad shape), nothing changes and inventory-last.json
 // is not written. Each archive is evaluated under its own run.lock, taken
 // without waiting: a busy archive is left to its own next run. Retired
-// archives, carriers of a duplicate binding and the archives of an
-// unfinished adoption are not evaluated. Each transition is one index
+// archives, carriers of a duplicate binding, the archives of an
+// unfinished adoption and those of an unfinished purge are not evaluated. Each transition is one index
 // commit and one ledger line, followed by a rewrite of summary.json.
 //
 // The transitions: listed active or frozen follows the listed state;
@@ -325,6 +325,7 @@ func Evaluate(ctx context.Context, due *DueLock, p Paths, load func(context.Cont
 		return Evaluation{}, fmt.Errorf("no archive changed state: %w", err)
 	}
 	pending := pendingAdoptions(entries)
+	purges := purgeStates(entries)
 	owners, problems, err := keys.ArchiveOwners(p.Keys)
 	if err != nil {
 		return Evaluation{}, fmt.Errorf("no archive changed state: %w", err)
@@ -372,6 +373,8 @@ func Evaluate(ctx context.Context, due *DueLock, p Paths, load func(context.Cont
 			continue
 		case pending.bindings[o.Binding] || pending.aids[o.AID]:
 			out.Note = ErrAdoptionInProgress.Error()
+		case purges[o.AID].deleting:
+			out.Note = NoteUnfinishedPurge
 		case dup[o.Binding] != nil:
 			out.Note = dup[o.Binding].Error()
 		default:

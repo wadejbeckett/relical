@@ -7,7 +7,12 @@ package archive
 // before the first delete batch. That batch removes the repository's keys
 // and config, after which nobody can open it, so from there on the purge
 // always runs to the end, and a purge that stopped after it is completed
-// by the next call. Every remote path is built from the destination's
+// by the next call. Whether that batch took effect is read, never
+// assumed: a purge whose first delete batch deleted nothing (the
+// repository still opens, its keys and config listed) is ended with
+// purge-aborted, and only a new purge, with every guard checked again,
+// deletes the archive. Until then Evaluate keeps the archive held and
+// archive-adopt refuses it. Every remote path is built from the destination's
 // Transport and validated parts only: the archive's own directory
 // <base>/_archive/<aid>, its fixed subdirectories, and names that restic
 // gives its files (64 hex digits). A name that is anything else is never
@@ -46,6 +51,12 @@ const (
 	GuardNoSnapshot  = "no-snapshot-after-hold"
 	GuardLiveMatches = "no-live-name-or-account-match"
 )
+
+// NoteUnfinishedPurge is what Evaluate and archive-adopt say of an
+// archive whose purge stopped after its purge-delete line: it stays as it
+// is until archive-purge completes the purge or, when its first delete
+// batch deleted nothing, ends it.
+const NoteUnfinishedPurge = "the archive has an unfinished purge: repeat archive-purge, which completes it, or ends it with nothing deleted when its first delete batch deleted nothing"
 
 // AutoPurgeActor is the actor of the purges archive-purge --due makes.
 const AutoPurgeActor = "auto-purge"
@@ -208,9 +219,11 @@ type purgeFacts struct {
 	snapshots int
 	stored    uint64
 	// content is guard 1's answer for a retired archive (whether its
-	// repository holds mail), kept for the re-check.
+	// repository holds mail).
 	content    bool
 	contentErr error
+	// adopting is set when an adoption in progress names the archive.
+	adopting bool
 }
 
 // gather reads the archive's owner file, index, Target and repository.
@@ -224,6 +237,11 @@ func (e *PurgeEnv) gather(aid string) (*purgeFacts, error) {
 		return nil, err
 	}
 	f := &purgeFacts{o: o}
+	entries, err := ReadLedger(p)
+	if err != nil {
+		return nil, err
+	}
+	f.adopting = pendingAdoptions(entries).aids[aid]
 	if err := index.Read(p.Index(aid), func(r *index.ReadTx) error {
 		var err error
 		if f.m, err = r.Meta(); err != nil {
@@ -252,6 +270,16 @@ func (f *purgeFacts) heldSince() *string { return unixPtr(f.m.HeldSince) }
 
 // guards checks guards 1 to 6 (plan 6.4) against inv at now.
 func (e *PurgeEnv) guards(ctx context.Context, f *purgeFacts, inv inventory.Inventory, now time.Time) []Guard {
+	readContent(ctx, f)
+	gs := []Guard{e.guardHeld(f, now), guardInventory(f, inv), guardProvider(f), e.guardRepoID(ctx, f)}
+	g5, n := guardNoSnapshot(ctx, f)
+	f.snapshots = n
+	return append(gs, g5, guardLiveMatches(f, inv))
+}
+
+// readContent reads, for a retired archive, whether its repository holds
+// mail (guard 1).
+func readContent(ctx context.Context, f *purgeFacts) {
 	if f.o.IsRetired() && f.m.State == StateHeld && f.m.HeldReason == HeldRetired {
 		if f.repoErr != nil {
 			f.contentErr = f.repoErr
@@ -259,10 +287,6 @@ func (e *PurgeEnv) guards(ctx context.Context, f *purgeFacts, inv inventory.Inve
 			f.content, f.contentErr = repositoryHasContent(ctx, f.repo)
 		}
 	}
-	gs := []Guard{e.guardHeld(f, now), guardInventory(f, inv), guardProvider(f), e.guardRepoID(ctx, f)}
-	g5, n := guardNoSnapshot(ctx, f)
-	f.snapshots = n
-	return append(gs, g5, guardLiveMatches(f, inv))
 }
 
 func ok(name string) Guard { return Guard{Guard: name, OK: true} }
@@ -272,10 +296,13 @@ func failed(name, format string, a ...any) Guard {
 }
 
 // guardHeld is guard 1: held, the hold period over, not held for a change
-// of owner, and a retired archive holds no mail in its repository.
+// of owner, named by no adoption in progress, and a retired archive holds
+// no mail in its repository.
 func (e *PurgeEnv) guardHeld(f *purgeFacts, now time.Time) Guard {
 	m := f.m
 	switch {
+	case f.adopting:
+		return failed(GuardHeld, "an adoption in progress names it: repeat archive-adopt first")
 	case m.State != StateHeld:
 		return failed(GuardHeld, "the archive is %s, not held", m.State)
 	case m.HeldReason == HeldOwnerChanged:
@@ -470,7 +497,7 @@ func lockUseExclusive(p Paths, aid string, wait time.Duration) (func(), error) {
 }
 
 // Purge purges archive req.AID (plan 6.4), or completes a purge of it
-// that stopped after its first delete batch.
+// that stopped after its first delete batch took effect (resume).
 func Purge(ctx context.Context, env PurgeEnv, req PurgeRequest) (*PurgeResult, error) {
 	if !config.ValidArchiveID(req.AID) {
 		return nil, fmt.Errorf("invalid archive id %q", req.AID)
@@ -538,13 +565,22 @@ func Purge(ctx context.Context, env PurgeEnv, req PurgeRequest) (*PurgeResult, e
 		return nil, abort(fmt.Sprintf("the archive's directory holds names Relical does not delete: %s", strings.Join(ls.unexpected, ", ")))
 	}
 	// Immediately before the first delete batch: the inventory loaded
-	// again, and guards 1, 2 and 6 checked again (a billing system may
-	// have switched the domain back on during the listing).
+	// again, the owner file, index and ledger read again, and guards 1, 2
+	// and 6 checked again (a billing system may have switched the domain
+	// back on during the listing).
 	inv, err := env.Load(ctx)
 	if err != nil {
 		return nil, abort(fmt.Sprintf("the inventory could not be loaded again before the first delete: %v", err))
 	}
-	re := []Guard{env.guardHeld(f, env.Now()), guardInventory(f, inv), guardLiveMatches(f, inv)}
+	f2, err := env.gather(req.AID)
+	if err != nil {
+		return nil, abort(fmt.Sprintf("the archive could not be read again before the first delete: %v", err))
+	}
+	if dir2, err := purgeDir(f2.t, req.AID); f2.tErr != nil || err != nil || dir2 != dir || f2.m.RepoID != f.m.RepoID || f2.o.DomainName != f.o.DomainName {
+		return nil, &PurgeRefused{abort("checked again before the first delete: its destination, repository or name changed during the listing").Error()}
+	}
+	readContent(ctx, f2)
+	re := []Guard{env.guardHeld(f2, env.Now()), guardInventory(f2, inv), guardLiveMatches(f2, inv)}
 	if okay, why := passed(re, req.LiveNameOK); !okay {
 		return nil, &PurgeRefused{abort("checked again before the first delete: " + why).Error()}
 	}
@@ -552,6 +588,21 @@ func Purge(ctx context.Context, env PurgeEnv, req PurgeRequest) (*PurgeResult, e
 		return nil, abort(fmt.Sprintf("the ledger line purge-delete could not be written: %v", err))
 	}
 	deleted, err := env.deleteAll(ctx, f.t.Transport, ls)
+	if err != nil && deleted == 0 {
+		// The first delete batch failed: whether it removed the keys or
+		// the config is read, not assumed.
+		ls2, lerr := env.list(ctx, f.t.Transport, dir)
+		if lerr != nil {
+			return nil, fmt.Errorf("the purge of archive %s stopped in its first delete batch: %w; whether that batch deleted the repository's keys or config is not known (%v), so repeat archive-purge: it completes the purge if they are gone, and ends it with nothing deleted if not", req.AID, err, lerr)
+		}
+		taken, ferr := firstDeleteTaken(ctx, f.repo, f.m.RepoID, ls2)
+		switch {
+		case ferr != nil:
+			return nil, fmt.Errorf("the purge of archive %s stopped in its first delete batch: %w; whether that batch deleted the repository's keys or config is not known (%v), so repeat archive-purge: it completes the purge if they are gone, and ends it with nothing deleted if not", req.AID, err, ferr)
+		case !taken:
+			return nil, abort(fmt.Sprintf("its first delete batch failed (%v) and the repository still opens", err))
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the purge of archive %s stopped after deleting %d files: %w; its repository can no longer be opened, so repeat archive-purge to complete it", req.AID, deleted, err)
 	}
@@ -560,10 +611,16 @@ func Purge(ctx context.Context, env PurgeEnv, req PurgeRequest) (*PurgeResult, e
 	return env.finish(ctx, req.AID, f.o, f.m.RepoID, f.m.Binding, res)
 }
 
-// resume completes a purge whose first delete batch may have run: guards
-// 4 and 5 are taken from its purge-start line (the repository may no
-// longer open), the path rule is checked again, and every name left that
-// a purge deletes is deleted.
+// resume completes a purge whose first delete batch may have run, or
+// ends it when that batch deleted nothing. Guards 4 and 5 are taken from
+// its purge-start line (the repository may no longer open), and the path
+// rule is checked again. Whether the first delete batch took effect is
+// then read: when the repository still opens as the one recorded and the
+// listing shows its keys and config, nothing was deleted, the archive is
+// as usable as before, and the purge is ended with purge-aborted and
+// refused (a new purge checks every guard again). Otherwise every name
+// left that a purge deletes is deleted; a directory the listing does not
+// show must be shown gone by a listing that fails when it cannot list.
 func (e *PurgeEnv) resume(ctx context.Context, req PurgeRequest, start *Entry) (*PurgeResult, error) {
 	p := e.Paths
 	d := start.Detail
@@ -599,7 +656,27 @@ func (e *PurgeEnv) resume(ctx context.Context, req PurgeRequest, start *Entry) (
 	}
 	ls, err := e.list(ctx, t.Transport, dir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w; nothing more was deleted, so repeat archive-purge", err)
+	}
+	repo, err := e.Repo(o)
+	if err != nil {
+		return nil, fmt.Errorf("archive %s: whether its purge's first delete batch took effect cannot be read: %w; nothing more was deleted, so repeat archive-purge", req.AID, err)
+	}
+	taken, err := firstDeleteTaken(ctx, repo, d["repo_id"], ls)
+	if err != nil {
+		return nil, fmt.Errorf("archive %s: whether its purge's first delete batch took effect is not known: %w; nothing more was deleted, so repeat archive-purge", req.AID, err)
+	}
+	if !taken {
+		reason := "the purge that stopped had deleted nothing (its repository still opens, its keys and config are listed), so it is ended; a new archive-purge checks every guard again"
+		if err := AppendLedger(p, Entry{Event: EventPurgeAborted, AID: req.AID, Binding: start.Binding, By: req.Actor, Reason: reason}, e.Now()); err != nil {
+			return nil, fmt.Errorf("archive %s is not purged, nothing was deleted: %s (but the ledger line purge-aborted could not be written: %v; repeat archive-purge)", req.AID, reason, err)
+		}
+		return nil, &PurgeRefused{fmt.Sprintf("archive %s is not purged, nothing was deleted: %s", req.AID, reason)}
+	}
+	if !ls.exists {
+		if err := e.confirmGone(ctx, t.Transport, dir); err != nil {
+			return nil, fmt.Errorf("the purge of archive %s: %w; nothing more was deleted, so repeat archive-purge", req.AID, err)
+		}
 	}
 	deleted, err := e.deleteAll(ctx, t.Transport, ls)
 	if err != nil {
@@ -611,6 +688,46 @@ func (e *PurgeEnv) resume(ctx context.Context, req PurgeRequest, start *Entry) (
 			req.AID, dir, strings.Join(ls.unexpected, ", "))
 	}
 	return e.finish(ctx, req.AID, o, d["repo_id"], start.Binding, res)
+}
+
+// firstDeleteTaken reads whether the first delete batch of a purge took
+// effect: false when restic opens the repository as repoID and the
+// listing ls shows its config and its keys (nothing was deleted); true
+// when restic finds no repository (its config is gone), or no key opens
+// it and the listing shows keys/ without a key. Anything else is an
+// error: the state is not known.
+func firstDeleteTaken(ctx context.Context, repo PurgeRepo, repoID string, ls *purgeListing) (bool, error) {
+	id, err := repo.ConfigID(ctx)
+	switch code := restic.ExitCode(err); {
+	case err == nil && id != repoID:
+		return false, fmt.Errorf("the destination holds repository %s, not %s, the one the purge started on", id, repoID)
+	case err == nil && ls.exists && ls.config && len(ls.files["keys"]) > 0:
+		return false, nil
+	case err == nil:
+		return false, fmt.Errorf("restic still opens repository %s, but the listing of %s does not show its config and keys", id, ls.dir)
+	case code == restic.ExitNoRepository:
+		return true, nil
+	case code == restic.ExitWrongPassword && ls.exists && len(ls.files["keys"]) == 0:
+		return true, nil
+	}
+	return false, fmt.Errorf("restic cat config: %v", err)
+}
+
+// confirmGone shows the archive's directory dir gone by a listing of its
+// parent that fails when the parent cannot be listed (a "-ls" that fails
+// prints nothing and looks like an empty directory).
+func (e *PurgeEnv) confirmGone(ctx context.Context, tr destination.Transport, dir string) error {
+	parent := tr.Base + "/_archive"
+	b := sftpbatch.New(tr)
+	b.List(parent)
+	names, err := e.Files.Run(ctx, b)
+	if err != nil {
+		return fmt.Errorf("the listing does not show %s, and %s could not be listed to show it gone: %v", dir, parent, err)
+	}
+	if among(names, filepath.Base(dir)) {
+		return fmt.Errorf("%s holds %s, which the first listing did not show", parent, filepath.Base(dir))
+	}
+	return nil
 }
 
 // finish ends a purge whose files are deleted: restic's local cache of
@@ -879,7 +996,8 @@ func anyPrefix(list []string, prefix string) bool {
 
 // PurgeDue runs the purges archive-purge --due makes: none unless
 // archive.auto_purge is on. Then, first, every purge that stopped after
-// its first delete batch is completed; then every held archive whose
+// its first delete batch is completed (or ended, when that batch deleted
+// nothing); then every held archive whose
 // hold period is over is purged, within auto-purge's limits (plan 6.4
 // guard 8): at most AutoPurgePerDay purges a day (UTC), and none of the
 // archives due on a day on which more than AutoPurgeDuePercent of all
@@ -922,9 +1040,14 @@ func PurgeDue(ctx context.Context, env PurgeEnv) ([]PurgeOutcome, error) {
 	sort.Strings(resume)
 	for _, aid := range resume {
 		o := PurgeOutcome{Archive: aid, LastName: states[aid].start.Detail["last_name"]}
-		if _, err := Purge(ctx, env, PurgeRequest{AID: aid, Actor: AutoPurgeActor, auto: true}); err != nil {
+		_, err := Purge(ctx, env, PurgeRequest{AID: aid, Actor: AutoPurgeActor, auto: true})
+		var refused *PurgeRefused
+		switch {
+		case errors.As(err, &refused):
+			o.Note = "not purged: " + refused.Reason
+		case err != nil:
 			o.Error = err.Error()
-		} else {
+		default:
 			o.Purged, o.Note = true, "an unfinished purge was completed"
 		}
 		out = append(out, o)

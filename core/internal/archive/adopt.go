@@ -136,6 +136,9 @@ func Adopt(ctx context.Context, env AdoptEnv, req AdoptRequest) (*AdoptResult, e
 				return keys.Owner{}, nil, nil, fmt.Errorf("archive %s is part of another adoption in progress: repeat that archive-adopt first", req.AID)
 			}
 		}
+		if purgeOf(entries, req.AID).deleting {
+			return keys.Owner{}, nil, nil, fmt.Errorf("archive %s is not adopted: %s", req.AID, NoteUnfinishedPurge)
+		}
 		owners, problems, err := keys.ArchiveOwners(p.Keys)
 		if err != nil {
 			return keys.Owner{}, nil, nil, err

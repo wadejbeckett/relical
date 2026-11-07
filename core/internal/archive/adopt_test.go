@@ -387,3 +387,43 @@ func TestAdoptRefusals(t *testing.T) {
 		t.Errorf("a retired archive: %v", err)
 	}
 }
+
+// A repeated adoption into another account, whose owner file carries
+// the new account already (the crash fell after the adopting archive's
+// write), still needs the flags with the account its adopt-start
+// recorded.
+func TestAdoptRepeatedIntoAnotherAccountStillNeedsTheFlags(t *testing.T) {
+	p := testPaths(t)
+	place(t, p, placed{aid: aid1, guid: guidA, state: StateHeld, reason: HeldOff})
+	env := adoptEnv(p, adoptInv(guidC, "6", "cust2"), nil)
+	req := adoptReq(aid1)
+	req.OtherAccountOK, req.ConfirmAccount = true, "cust1"
+	if _, err := Adopt(context.Background(), env, req); err != nil {
+		t.Fatal(err)
+	}
+	// The crash: the ledger without its last line, adopt-done.
+	raw, err := os.ReadFile(p.Ledger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(raw), "\n")
+	if !strings.Contains(lines[len(lines)-2], EventAdoptDone) {
+		t.Fatalf("last line %q", lines[len(lines)-2])
+	}
+	if err := os.WriteFile(p.Ledger(), []byte(strings.Join(lines[:len(lines)-2], "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if owner(t, p, aid1).Account.ID != "6" {
+		t.Fatal("the owner file does not carry the new account")
+	}
+	if _, err := Adopt(context.Background(), env, adoptReq(aid1)); err == nil || !strings.Contains(err.Error(), "--other-account-ok and --confirm-account cust1") {
+		t.Fatalf("repeated without the flags: %v", err)
+	}
+	res, err := Adopt(context.Background(), env, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Resumed || res.PreviousAccount.Login != "cust1" || len(events(t, p, EventAdoptDone)) != 1 {
+		t.Errorf("result %+v", res)
+	}
+}
