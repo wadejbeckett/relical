@@ -37,6 +37,22 @@ const (
 	// EventLostRecovered: a snapshot reconcile had marked lost is in the
 	// repository again and was read back (plan 5.6 step 6).
 	EventLostRecovered = "lost-recovered"
+	// EventRetire: adoption retired an archive (AID) into the adopting
+	// one (To); Binding is the domain GUID it carried until then.
+	EventRetire = "retire"
+	// EventAdopt: an archive (AID) took the binding of the domain it was
+	// adopted into (Binding; From is the binding it had before).
+	EventAdopt = "adopt"
+	// The steps of a purge (plan 6.4): purge-start records guards 4 and
+	// 5; purge-delete is written right before the first delete batch,
+	// after the last re-check of guards 1, 2 and 6, so a purge that
+	// stops after it is always completed and never checked again;
+	// purge-aborted ends one that stopped before it with nothing
+	// deleted; purge-done ends a completed one.
+	EventPurgeStart   = "purge-start"
+	EventPurgeDelete  = "purge-delete"
+	EventPurgeAborted = "purge-aborted"
+	EventPurgeDone    = "purge-done"
 )
 
 // Entry is one ledger line. AIDs are the carriers of a duplicate binding,

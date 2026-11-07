@@ -289,6 +289,16 @@ func (a ArchiveRepo) Exists(ctx context.Context) (bool, error) { return a.r.Exis
 // Init creates the repository (version 2).
 func (a ArchiveRepo) Init(ctx context.Context) error { return a.r.Init(ctx) }
 
+// RemoveCache removes restic's cache of the repository whose config id is
+// id (the directory <cache>/<id>) from the archive's cache directory:
+// what a purge leaves on this server of a repository it deleted.
+func (a ArchiveRepo) RemoveCache(id string) error {
+	if err := checkID("the repository id", id); err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Join(a.r.CacheDir, id))
+}
+
 // Unlock removes stale locks only, never --remove-all.
 func (a ArchiveRepo) Unlock(ctx context.Context) error { return a.r.Unlock(ctx) }
 

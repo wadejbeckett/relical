@@ -507,6 +507,14 @@ func repositoryHasContent(ctx context.Context, rp ListRepo) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return listingHasContent(ctx, l, rp.ReadBack)
+}
+
+// listingHasContent is repositoryHasContent of a listing already made:
+// a content snapshot, or an events snapshot whose manifest (read through
+// a ReadBack that open makes) has a removal line. A listing with load
+// errors cannot say there is none.
+func listingHasContent(ctx context.Context, l restic.SnapshotListing, open func() (*restic.ReadBack, error)) (bool, error) {
 	var events []restic.Snapshot
 	for _, s := range l.Snapshots {
 		for _, t := range s.Tags {
@@ -524,7 +532,7 @@ func repositoryHasContent(ctx context.Context, rp ListRepo) (bool, error) {
 	if len(events) == 0 {
 		return false, nil
 	}
-	rb, err := rp.ReadBack()
+	rb, err := open()
 	if err != nil {
 		return false, err
 	}

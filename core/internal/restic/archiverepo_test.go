@@ -135,7 +135,7 @@ func TestArchiveRepoHasNoForgetOrPrune(t *testing.T) {
 		want  []string
 	}{
 		{[]reflect.Type{reflect.TypeOf(ArchiveRepo{}), reflect.TypeOf(&ArchiveRepo{})}, []string{"BackupDir", "CheckSubset",
-			"ConfigID", "Exists", "FindPacks", "Init", "ListSnapshotFiles", "ReadBack", "RepairIndex", "RepairPacks",
+			"ConfigID", "Exists", "FindPacks", "Init", "ListSnapshotFiles", "ReadBack", "RemoveCache", "RepairIndex", "RepairPacks",
 			"SnapshotsJSON", "StatsRaw", "Unlock"}},
 		{[]reflect.Type{reflect.TypeOf(&ReadBack{})}, []string{"Close", "DumpFile", "DumpTar", "LsFiles", "LsPath", "RestoreInclude"}},
 	} {
@@ -988,5 +988,39 @@ func TestCheckSubsetRefusesBadParts(t *testing.T) {
 	f.set("check", "", "Fatal: repository contains errors\n", 1)
 	if err := a.CheckSubset(context.Background(), 1, 12); ExitCode(err) != 1 {
 		t.Errorf("%v", err)
+	}
+}
+
+// RemoveCache removes the cache of the one repository named by a full id
+// and nothing beside it; anything but a full id is refused.
+func TestRemoveCache(t *testing.T) {
+	cache := t.TempDir()
+	a, err := NewArchiveRepo(localTarget(t), ArchiveSettings{Bin: "/bin/false", PasswordFile: "/keys/archive/" + testAID + ".key",
+		Host: "host.example.test", CacheDir: cache, TmpDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, kept := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, id := range []string{gone, kept} {
+		if err := os.MkdirAll(filepath.Join(cache, id, "index"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []string{"", "..", "../" + gone, strings.Repeat("A", 64), gone[:63]} {
+		if err := a.RemoveCache(bad); err == nil {
+			t.Errorf("RemoveCache(%q) was accepted", bad)
+		}
+	}
+	if err := a.RemoveCache(gone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(cache, gone)); !os.IsNotExist(err) {
+		t.Errorf("the cache is still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cache, kept, "index")); err != nil {
+		t.Errorf("another repository's cache went: %v", err)
+	}
+	if err := a.RemoveCache(gone); err != nil {
+		t.Errorf("a cache that is gone already: %v", err)
 	}
 }

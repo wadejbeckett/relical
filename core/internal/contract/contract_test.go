@@ -72,7 +72,7 @@ var coreFixtures = map[string]coreFixture{
 	"cli/archive-list-held.json":       {decode: decodeInto[[]archive.ListEntry]},
 	"cli/archive-cleanup-dry-run.json": {waiting: "C20"},
 	"cli/archive-cleanup.json":         {waiting: "C20"},
-	"cli/archive-purge-dry-run.json":   {waiting: "C21"},
+	"cli/archive-purge-dry-run.json":   {decode: decodeInto[archive.PurgeCheck]},
 	"cli/archive-rebuild-dry-run.json": {waiting: "C16"},
 	"cli/archive-repair-dry-run.json":  {waiting: "C16"},
 	"cli/escrow.json":                  {decode: decodeInto[[]job.Result]},
@@ -476,8 +476,9 @@ func TestEscrowKeygenFixtureMatchesItsPattern(t *testing.T) {
 	}
 }
 
-// The documents of archive-status, archive-points, archive-restore and
-// archive-list print exactly the fixture's keys: each fixture decoded into
+// The documents of archive-status, archive-points, archive-restore,
+// archive-list and archive-purge --dry-run print exactly the fixture's
+// keys: each fixture decoded into
 // the core's struct and encoded again is the fixture, so the core prints
 // no key the contract lacks.
 func TestArchiveReadAndRestoreDocumentsRoundTrip(t *testing.T) {
@@ -489,6 +490,7 @@ func TestArchiveReadAndRestoreDocumentsRoundTrip(t *testing.T) {
 		"cli/archive-restore-partial.json": roundTrip[archive.RestoreResult],
 		"cli/archive-restore-inbox.json":   roundTrip[archive.RestoreResult],
 		"cli/archive-list-held.json":       roundTrip[[]archive.ListEntry],
+		"cli/archive-purge-dry-run.json":   roundTrip[archive.PurgeCheck],
 	} {
 		b := read(t, name)
 		out, err := enc(b)
