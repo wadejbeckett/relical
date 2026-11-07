@@ -705,9 +705,45 @@ func TestRestoreIncludeFailure(t *testing.T) {
 	a, f := fakeArchive(t)
 	rb := readBack(t, a)
 	f.set("restore", "", "Fatal: unable to create lock in backend: repository is already locked exclusively\n", 11)
-	_, err := rb.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "v"), []string{shaA})
-	if ExitCode(err) != ExitLocked {
-		t.Errorf("%v", err)
+	res, err := rb.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "v"), []string{shaA})
+	if ExitCode(err) != ExitLocked || res.Requested != 0 || res.Found != nil {
+		t.Errorf("%v %+v", err, res)
+	}
+}
+
+// A restore that exits 1 having restored part of the files (restic's
+// "There were N errors" for a damaged blob) still counts what arrived
+// and returns the error beside the counts.
+func TestRestoreIncludePartial(t *testing.T) {
+	a, f := fakeArchive(t)
+	rb := readBack(t, a)
+	os.WriteFile(filepath.Join(f.dir, "restore.files"), []byte("c/ab/"+shaA+"\n"), 0o600)
+	f.set("restore", "", "ignoring error for /c/cd/"+shaB+": decrypting blob failed\nFatal: There were 1 errors\n", 1)
+	res, err := rb.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "v"), []string{shaA, shaB})
+	if ExitCode(err) != 1 {
+		t.Fatalf("the exit error is not returned: %v", err)
+	}
+	if res.Requested != 2 || !reflect.DeepEqual(res.Found, []string{shaA}) || !reflect.DeepEqual(res.Missing, []string{shaB}) {
+		t.Errorf("%+v", res)
+	}
+}
+
+// Restic exits 1 for fatal errors too (a snapshot it cannot find or
+// load, a subfolder the snapshot lacks; checked with restic 0.19.1): no
+// file was read, so no counts come back, only the error.
+func TestRestoreIncludeFatalExit1ReturnsNoCounts(t *testing.T) {
+	for name, stderr := range map[string]string{
+		"no such snapshot": "Fatal: failed to find snapshot: no matching ID found for prefix \"" + snapA[:8] + "\"\n",
+		"no such path":     "path stage: not found\n",
+		"unloadable":       "Fatal: failed to load snapshot " + snapA[:8] + ": permission denied\n",
+	} {
+		a, f := fakeArchive(t)
+		rb := readBack(t, a)
+		f.set("restore", "", stderr, 1)
+		res, err := rb.RestoreInclude(context.Background(), snapA, "/stage", filepath.Join(t.TempDir(), "v"), []string{shaA, shaB})
+		if ExitCode(err) != 1 || res.Requested != 0 || res.Found != nil || res.Missing != nil {
+			t.Errorf("%s: %v %+v", name, err, res)
+		}
 	}
 }
 

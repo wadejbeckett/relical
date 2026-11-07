@@ -22,7 +22,8 @@ const StaleAfter = 24 * time.Hour
 
 // CleanStale removes what killed restores left behind, older than
 // StaleAfter: in <state_dir>/restore, staging directories (files-*, from
-// earlier builds, and run-*, mail) and temporary .*.part files; in each
+// earlier builds, run-*, mail, and archive-*, archived mail) and temporary
+// .*.part files; in each
 // files root's restore staging directory (job.RestoreStagingName),
 // everything. It runs at the start of every restore and after the run
 // lock in backup --all. A restore staging directory that fails its checks
@@ -57,7 +58,7 @@ func CleanStale(cfg *config.Config, now time.Time) error {
 		}
 	}
 	clean(filepath.Join(cfg.StateDir, "restore"), func(n string) bool {
-		return strings.HasPrefix(n, "files-") || strings.HasPrefix(n, "run-") ||
+		return strings.HasPrefix(n, "files-") || strings.HasPrefix(n, "run-") || strings.HasPrefix(n, ArchiveStagePrefix) ||
 			(strings.HasPrefix(n, ".") && strings.HasSuffix(n, ".part"))
 	})
 	for _, root := range cfg.Roots.Files {

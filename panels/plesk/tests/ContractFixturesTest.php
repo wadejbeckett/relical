@@ -299,7 +299,7 @@ final class ContractFixturesTest extends TestCase
         self::assertTrue($skip[0]->invalid);
         self::assertNotEmpty($inv->domains_off);
         foreach ($inv->domains_off as $off) {
-            self::assertSame(['guid', 'off_by'], array_keys(get_object_vars($off)));
+            self::assertSame(['guid', 'name', 'off_by'], array_keys(get_object_vars($off)));
         }
     }
 
