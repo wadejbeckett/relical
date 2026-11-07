@@ -28,6 +28,9 @@ final class UsageRun
     /** @var list<int> addons whose day carries the last known figure */
     public array $carried = [];
 
+    /** @var list<int> addons the server's usage document lists no entry for (their last figure is carried) */
+    public array $missing = [];
+
     /** @var array<int, string> addon id => the fault that kept its reading from being recorded */
     public array $faults = [];
 }

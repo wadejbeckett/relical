@@ -205,22 +205,85 @@ final class UsageReader
             }
             $usage = $this->usage($serverId, $settings, $run);
             foreach ($addonIds as $addonId) {
-                try {
-                    $this->recordAddon($addonId, $serverId, $usage, $settings, $now, $today, $run);
-                } catch (\Throwable $fault) {
-                    $message = $fault::class . ': ' . $fault->getMessage();
-                    $run->faults[$addonId] = $message;
-                    $this->record(
-                        self::GROUP_READINGS,
-                        self::KIND_NOT_RECORDED,
-                        sprintf('The reading of addon #%d could not be recorded: %s', $addonId, $message),
-                        $addonId,
-                    );
-                }
+                $this->recordOne($addonId, $serverId, $usage, $settings, $now, $today, $run);
             }
         }
 
         return $run;
+    }
+
+    /**
+     * Reads one addon now, for the administrator's "Read usage now" (plan
+     * D6), by the rules of readAll(): the usage document of its binding's
+     * server, the entry found by GUID, the day keeping its highest figure,
+     * the last figure carried and the failure recorded when the server
+     * cannot be read. Only this addon's rows are written, and no charge is
+     * raised: invoices bill from the readings as they do after the cron.
+     *
+     * @throws \DomainException naming why the addon is not read (scope guard, no live binding, a setting
+     *                           that cannot be read); nothing is called or written then
+     */
+    public function readAddon(int $addonId): UsageRun
+    {
+        $now = ($this->clock)();
+        $today = Day::of($now, $this->zone);
+        $settings = Settings::load($this->whmcs);
+        if (!$settings->scopeValid()) {
+            throw new \DomainException(sprintf(
+                'no usage is read until the setting is corrected: %s',
+                $settings->problems()['scope_client_ids'] ?? 'Only these clients cannot be read.'
+            ));
+        }
+        $addon = $this->whmcs->addon($addonId);
+        if ($addon === null) {
+            throw new \DomainException('it does not exist in WHMCS');
+        }
+        if (!$settings->inScope($addon->clientId)) {
+            throw new \DomainException(Module::DISPLAY_NAME . ' is limited to test clients');
+        }
+        $binding = $this->whmcs->binding($addonId);
+        if ($binding === null) {
+            throw new \DomainException('it archives no domain yet');
+        }
+        if (!$binding->live()) {
+            throw new \DomainException('it archives no domain any more');
+        }
+        if ($settings->billedSize() === null) {
+            throw new \DomainException(sprintf(
+                'no new size is recorded until the setting is corrected: %s',
+                $settings->problems()['archive_billed_size'] ?? 'Billed size cannot be read.'
+            ));
+        }
+
+        $run = new UsageRun();
+        $usage = $this->usage($binding->serverId, $settings, $run);
+        $this->recordOne($addonId, $binding->serverId, $usage, $settings, $now, $today, $run);
+
+        return $run;
+    }
+
+    /** Records one addon's reading; a fault is kept in the run and recorded, never thrown. */
+    private function recordOne(
+        int $addonId,
+        int $serverId,
+        ?Usage $usage,
+        Settings $settings,
+        \DateTimeImmutable $now,
+        string $today,
+        UsageRun $run,
+    ): void {
+        try {
+            $this->recordAddon($addonId, $serverId, $usage, $settings, $now, $today, $run);
+        } catch (\Throwable $fault) {
+            $message = $fault::class . ': ' . $fault->getMessage();
+            $run->faults[$addonId] = $message;
+            $this->record(
+                self::GROUP_READINGS,
+                self::KIND_NOT_RECORDED,
+                sprintf('The reading of addon #%d could not be recorded: %s', $addonId, $message),
+                $addonId,
+            );
+        }
     }
 
     /** @param list<int> $addonIds */
@@ -291,6 +354,9 @@ final class UsageReader
                 return;
             }
             $entry = $usage?->domainByGuid($binding->domainGuid);
+            if ($usage !== null && $entry === null) {
+                $run->missing[] = $addonId;
+            }
             if ($usage !== null && $entry !== null) {
                 $this->archiveId($binding, $entry);
                 $reading = $this->billed($binding, $entry, $usage, $settings, $now);
