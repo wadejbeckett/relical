@@ -467,14 +467,20 @@ final class Reconciler
         ));
     }
 
-    /**
-     * Why a paid addon is still Pending: what its last create or the
-     * converger recorded, else what its binding shows.
-     */
     private function pendingReason(AddonRow $addon, ?BindingRow $binding): string
     {
-        $row = $this->db->table(self::TABLE)
-            ->where('addon_id', $addon->id)
+        return self::pendingReasonOf($this->db, $addon->id, $binding);
+    }
+
+    /**
+     * Why an addon is still Pending: what its last create or the converger
+     * recorded, else what its binding shows. The module page (plan D6,
+     * Pending) gives the same reason as the reconciliation's group 2.
+     */
+    public static function pendingReasonOf(Connection $db, int $addonId, ?BindingRow $binding): string
+    {
+        $row = $db->table(self::TABLE)
+            ->where('addon_id', $addonId)
             ->where('group', Difference::GROUP_PAID_NOT_RUNNING)
             ->whereIn('kind', [Actions::KIND_CREATE_FAILED, Actions::KIND_CREATE_AWAITED])
             ->orderByDesc('id')
