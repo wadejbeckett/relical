@@ -272,9 +272,10 @@ final class ReconcilerTest extends LifecycleSceneTestCase
 
     /**
      * Agency Discount puts one line over every line it counts: hosting R500
-     * and two archiving lines of R85 at 10 % give -R67, of which R17 falls
-     * on the archiving lines. It is listed once for the invoice; a negative
-     * line of another type is not Agency Discount's.
+     * of a listed product and two archiving lines of R85 at 10 % give -R67,
+     * of which R17 falls on the archiving lines. It is listed once for the
+     * invoice; the Monero discount beside it is listed in a row of its own,
+     * under its own type, never as Agency Discount's.
      */
     public function testAnAgencyDiscountLineIsListedOncePerInvoiceWithTheShareOfTheArchivingLines(): void
     {
@@ -286,21 +287,31 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         $this->line($invoice, 'Addon', 202, '85.00');
         $this->line($invoice, 'AgencyDiscount', 0, '-67.00');
         $this->line($invoice, 'XmrDirectDiscount', 0, '-5.00');
+        $xmr = 'Invoice ' . $invoice . ': a line of type XmrDirectDiscount takes off R5 on the invoice, R1.41 of it '
+            . 'from the archiving lines of add-ons 201 (example.test) and 202 (example.test); it is a percentage of every line but the domains';
 
-        // Agency Discount ships with no addon listed: nothing is lowered.
+        // Agency Discount ships with no addon listed: it lowers nothing of
+        // ours. The Monero discount takes 5 % of every line it counts
+        // (R603 with the Agency line): R1.41 of the R170 of archiving.
+        $this->agency(['products' => '3']);
         $this->dailyCron();
-        self::assertSame([], $this->open(4));
+        self::assertSame([[4, Difference::KIND_DISCOUNTED, null, null, 141, 'ZAR']], $this->open(4));
+        self::assertContains('Billed below the price: ' . $xmr, $this->lastMail());
 
-        WhmcsTables::insert($this->db, 'tbladdonmodules', ['module' => 'agencydiscount', 'setting' => 'addons', 'value' => '9, ' . $this->product]);
+        $this->agency(['addons' => '9, ' . $this->product]);
         $this->later('+1 day');
         $this->dailyCron();
 
-        self::assertSame([[4, Difference::KIND_DISCOUNTED, null, null, 1700, 'ZAR']], $this->open(4));
+        self::assertSame(
+            [[4, Difference::KIND_DISCOUNTED, null, null, 1700, 'ZAR'], [4, Difference::KIND_DISCOUNTED, null, null, 141, 'ZAR']],
+            $this->open(4)
+        );
         self::assertContains(
             'Billed below the price: Invoice ' . $invoice . ': Agency Discount takes off R67 on the invoice, R17 of it from the archiving lines of '
             . 'add-ons 201 (example.test) and 202 (example.test); Agency Discount\'s settings list the archiving add-on, so its discount covers those lines',
             $this->lastMail()
         );
+        self::assertContains($xmr, $this->lastMail());
     }
 
     public function testAnAgencyDiscountOverOneArchivingLineNamesItsAddon(): void
@@ -310,12 +321,153 @@ final class ReconcilerTest extends LifecycleSceneTestCase
         $invoice = $this->invoice(201, 'Unpaid', '2026-11-01');
         $this->line($invoice, 'Hosting', self::SERVICE, '500.00');
         $this->line($invoice, 'AgencyDiscount', 0, '-58.50');
-        WhmcsTables::insert($this->db, 'tbladdonmodules', ['module' => 'agencydiscount', 'setting' => 'addons', 'value' => (string) $this->product]);
+        $this->agency(['products' => '3', 'addons' => (string) $this->product]);
 
         $this->dailyCron();
 
         self::assertSame([[4, Difference::KIND_DISCOUNTED, 201, null, 850, 'ZAR']], $this->open(4));
         self::assertStringContainsString('R8.50 of it from the archiving line of add-on 201 (example.test)', implode("\n", $this->lastMail()));
+    }
+
+    /**
+     * Agency Discount's base is only the lines its settings count: a hosting
+     * line of a product it does not list and an addon line of an addon it
+     * does not list are not in it, so all of its -R8.50 (10 % of R85) falls
+     * on the archiving line.
+     */
+    public function testAnAgencyDiscountsShareLeavesOutTheLinesItsSettingsDoNotList(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        $other = WhmcsTables::insert($this->db, 'tbladdons', ['name' => 'Extra mailboxes', 'billingcycle' => 'recurring', 'type' => 'other', 'module' => '']);
+        $this->addon(203, ['addonid' => $other, 'status' => 'Active', 'recurring' => '50.00']);
+        $invoice = $this->invoice(201, 'Unpaid', '2026-11-01');
+        $this->line($invoice, 'Hosting', self::SERVICE, '500.00');
+        $this->line($invoice, 'Addon', 203, '50.00');
+        $this->line($invoice, 'AgencyDiscount', 0, '-8.50');
+        $this->agency(['addons' => (string) $this->product]);
+
+        $this->dailyCron();
+
+        self::assertSame([[4, Difference::KIND_DISCOUNTED, 201, null, 850, 'ZAR']], $this->open(4));
+        self::assertContains(
+            'Billed below the price: Invoice ' . $invoice . ': Agency Discount takes off R8.50 on the invoice, R8.50 of it from the archiving line of '
+            . 'add-on 201 (example.test); Agency Discount\'s settings list the archiving add-on, so its discount covers that line',
+            $this->lastMail()
+        );
+    }
+
+    /**
+     * A hosting line counts for Agency Discount when its product's group is
+     * listed, as it does when the product is: R500 + R85 at 10 % is -R58.50,
+     * R8.50 of it on the archiving line.
+     */
+    public function testAnAgencyDiscountCountsAHostingLineWhoseProductGroupIsListed(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        WhmcsTables::insert($this->db, 'tblproducts', ['id' => 3, 'type' => 'hostingaccount', 'gid' => 4, 'name' => 'Web hosting']);
+        $invoice = $this->invoice(201, 'Unpaid', '2026-11-01');
+        $this->line($invoice, 'Hosting', self::SERVICE, '500.00');
+        $this->line($invoice, 'AgencyDiscount', 0, '-58.50');
+        $this->agency(['product_groups' => '4', 'addons' => (string) $this->product]);
+
+        $this->dailyCron();
+
+        self::assertSame([[4, Difference::KIND_DISCOUNTED, 201, null, 850, 'ZAR']], $this->open(4));
+    }
+
+    /**
+     * Agency Discount leaves out a hosting line its promotion lowered unless
+     * "stack with promotions" is on: the -R8.50 then falls on the archiving
+     * line alone.
+     */
+    public function testAnAgencyDiscountLeavesOutAPromotedHostingLineUnlessItStacks(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        $invoice = $this->invoice(201, 'Unpaid', '2026-11-01');
+        $this->line($invoice, 'Hosting', self::SERVICE, '500.00');
+        $this->line($invoice, 'PromoHosting', self::SERVICE, '-50.00');
+        $this->line($invoice, 'AgencyDiscount', 0, '-8.50');
+        $this->agency(['products' => '3', 'addons' => (string) $this->product]);
+
+        $this->dailyCron();
+        self::assertSame([[4, Difference::KIND_DISCOUNTED, 201, null, 850, 'ZAR']], $this->open(4));
+
+        // Stacking, the hosting line is in its base: R8.50 x 85 / 585.
+        $this->agency(['stack_with_promotions' => 'on']);
+        $this->later('+1 day');
+        $this->dailyCron();
+        self::assertSame([[4, Difference::KIND_DISCOUNTED, 201, null, 124, 'ZAR']], $this->open(4));
+    }
+
+    /**
+     * The Monero discount (XmrDirectDiscount) is a percentage of every line
+     * but the domains, so it lowers the archiving line and the module's
+     * storage line too: 5 % of R595 is -R29.75, R4.75 of it on R85 + R10.
+     */
+    public function testAMoneroDiscountIsListedWithItsShareOfTheArchivingAndStorageLines(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        $invoice = $this->invoice(201, 'Unpaid', '2026-11-01');
+        $storage = $this->line($invoice, '', 0, '10.00');
+        $this->db->table('mod_relical_charges')->insert([
+            'addon_id' => 201, 'slot_start' => '2026-11-01', 'delta_blocks' => 1, 'amount_cents' => 1000, 'kind' => 'topup',
+            'state' => 'confirmed', 'invoice_id' => $invoice, 'invoice_item_id' => $storage, 'line_group' => 'a201-8899aabbccddeeff',
+            'created_at' => '2026-11-01 11:00:00', 'confirmed_at' => '2026-11-01 11:00:00',
+            'line_description' => 'Email archiving storage for example.test: additional 100 GB used, 01/11/2026 - 30/11/2026',
+        ]);
+        $this->line($invoice, 'Hosting', self::SERVICE, '500.00');
+        $this->line($invoice, 'DomainRegister', 41, '200.00');
+        $this->line($invoice, 'XmrDirectDiscount', 0, '-29.75');
+
+        $this->dailyCron();
+
+        self::assertSame([[4, Difference::KIND_DISCOUNTED, 201, null, 475, 'ZAR']], $this->open(4));
+        self::assertContains(
+            'Billed below the price: Invoice ' . $invoice . ': a line of type XmrDirectDiscount takes off R29.75 on the invoice, R4.75 of it '
+            . 'from the archiving and storage lines of add-on 201 (example.test); it is a percentage of every line but the domains',
+            $this->lastMail()
+        );
+    }
+
+    /**
+     * Any other negative line beside an archiving line is listed under its
+     * own type: what it takes off the archiving lines is not known, so the
+     * most it can take off them is the amount at stake. A negative line of
+     * a hosting service, a domain or another addon is not beside ours.
+     */
+    public function testAnotherNegativeLineBesideAnArchivingLineIsListedUnderItsOwnType(): void
+    {
+        $this->created(201);
+        $this->core('2026-11-06T12:30:00Z');
+        $invoice = $this->invoice(201, 'Unpaid', '2026-11-01');
+        $this->line($invoice, 'Hosting', self::SERVICE, '500.00');
+        $this->line($invoice, '', 0, '-120.00');
+        $this->line($invoice, 'Item', 0, '-20.00');
+        $this->line($invoice, 'Hosting', self::SERVICE, '-30.00');
+        $this->line($invoice, 'DomainRegister', 41, '-10.00');
+        $this->line($invoice, 'PromoAddon', 999, '-5.00');
+
+        $this->dailyCron();
+
+        self::assertSame(
+            [[4, Difference::KIND_DISCOUNTED, 201, null, 8500, 'ZAR'], [4, Difference::KIND_DISCOUNTED, 201, null, 2000, 'ZAR']],
+            $this->open(4)
+        );
+        $mail = $this->lastMail();
+        self::assertContains(
+            'Billed below the price: Invoice ' . $invoice . ': a line with no type takes off R120 on the invoice beside the archiving line of '
+            . 'add-on 201 (example.test); how much of it falls on that line is not known, so up to R85 is listed',
+            $mail
+        );
+        self::assertContains(
+            'Invoice ' . $invoice . ': a line of type Item takes off R20 on the invoice beside the archiving line of '
+            . 'add-on 201 (example.test); how much of it falls on that line is not known, so up to R20 is listed',
+            $mail
+        );
     }
 
     /** A promotion on the archiving add-on lowers its line by the whole promotion line (D3.6). */
@@ -1002,9 +1154,23 @@ final class ReconcilerTest extends LifecycleSceneTestCase
     }
 
     /** Another line on the invoice. */
-    private function line(int $invoiceId, string $type, int $relId, string $amount): void
+    /**
+     * Agency Discount's settings, as its Settings tab saves them in
+     * tbladdonmodules; a setting given again replaces the stored one.
+     *
+     * @param array<string, string> $settings
+     */
+    private function agency(array $settings): void
     {
-        WhmcsTables::insert($this->db, 'tblinvoiceitems', [
+        foreach ($settings as $setting => $value) {
+            $this->db->table('tbladdonmodules')->where('module', 'agencydiscount')->where('setting', $setting)->delete();
+            WhmcsTables::insert($this->db, 'tbladdonmodules', ['module' => 'agencydiscount', 'setting' => $setting, 'value' => $value]);
+        }
+    }
+
+    private function line(int $invoiceId, string $type, int $relId, string $amount): int
+    {
+        return WhmcsTables::insert($this->db, 'tblinvoiceitems', [
             'invoiceid' => $invoiceId, 'userid' => self::CLIENT, 'type' => $type, 'relid' => $relId,
             'description' => $type . ' line', 'amount' => $amount, 'taxed' => 0, 'duedate' => '2026-11-01',
             'paymentmethod' => 'banktransfer',

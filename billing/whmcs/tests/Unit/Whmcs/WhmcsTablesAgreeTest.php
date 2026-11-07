@@ -24,7 +24,7 @@ final class WhmcsTablesAgreeTest extends TestCase
         'tblactivitylog', 'tbladdonmodules', 'tbladdons', 'tblbillableitems',
         'tblclients', 'tblconfiguration', 'tblcurrencies', 'tblcustomfields',
         'tblcustomfieldsvalues', 'tblhosting', 'tblhostingaddons',
-        'tblinvoiceitems', 'tblinvoices', 'tblmodulelog', 'tblpricing',
+        'tblinvoiceitems', 'tblinvoices', 'tblmodulelog', 'tblpricing', 'tblproducts',
         'tblservers',
     ];
 

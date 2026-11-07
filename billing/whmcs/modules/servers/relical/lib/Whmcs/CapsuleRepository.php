@@ -117,6 +117,12 @@ final class CapsuleRepository implements Repository
         return $row === null ? null : self::serviceRow((array) $row);
     }
 
+    public function productGroupId(int $productId): ?int
+    {
+        $value = $this->db->table('tblproducts')->where('id', $productId)->value('gid');
+        return $value === null ? null : self::int($value);
+    }
+
     public function servicesForDomain(string $domain): array
     {
         $out = [];

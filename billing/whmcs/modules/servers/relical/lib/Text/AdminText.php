@@ -212,13 +212,7 @@ final class AdminText
      */
     public static function agencyLine(int $invoiceId, string $whole, string $share, array $addons): string
     {
-        $named = [];
-        foreach ($addons as $addonId => $domain) {
-            $named[] = sprintf('%d (%s)', $addonId, $domain);
-        }
-        $list = count($named) === 1
-            ? 'the archiving line of add-on ' . $named[0]
-            : 'the archiving lines of add-ons ' . implode(', ', array_slice($named, 0, -1)) . ' and ' . $named[count($named) - 1];
+        [$list, $plural] = self::ourLines($addons, false);
 
         return sprintf(
             'Invoice %d: Agency Discount takes off %s on the invoice, %s of it from %s; '
@@ -227,8 +221,75 @@ final class AdminText
             $whole,
             $share,
             $list,
-            count($named) === 1 ? 'that line' : 'those lines'
+            $plural ? 'those lines' : 'that line'
         );
+    }
+
+    /**
+     * The Monero discount line (XMRDirect) beside the add-ons' lines.
+     *
+     * @param array<int, string> $addons id => domain
+     */
+    public static function moneroLine(int $invoiceId, string $whole, string $share, array $addons, bool $storage, bool $archiving = true): string
+    {
+        return sprintf(
+            'Invoice %d: a line of type XmrDirectDiscount takes off %s on the invoice, %s of it from %s; '
+                . 'it is a percentage of every line but the domains',
+            $invoiceId,
+            $whole,
+            $share,
+            self::ourLines($addons, $storage, $archiving)[0]
+        );
+    }
+
+    /**
+     * Another negative line beside the add-ons' lines, whose share of them
+     * is not known.
+     *
+     * @param array<int, string> $addons id => domain
+     */
+    public static function otherNegativeLine(int $invoiceId, string $type, string $whole, string $upTo, array $addons, bool $storage, bool $archiving = true): string
+    {
+        [$list, $plural] = self::ourLines($addons, $storage, $archiving);
+
+        return sprintf(
+            'Invoice %d: %s takes off %s on the invoice beside %s; how much of it falls on %s is not known, so up to %s is listed',
+            $invoiceId,
+            $type === '' ? 'a line with no type' : 'a line of type ' . self::oneLine($type),
+            $whole,
+            $list,
+            $plural ? 'those lines' : 'that line',
+            $upTo
+        );
+    }
+
+    /**
+     * "the archiving line of add-on 201 (example.test)", "the archiving
+     * lines of add-ons 201 (...) and 202 (...)", "the archiving and storage
+     * lines of add-on 201 (...)", and whether that is more than one line.
+     *
+     * @param array<int, string> $addons id => domain
+     * @return array{0: string, 1: bool}
+     */
+    private static function ourLines(array $addons, bool $storage, bool $archiving = true): array
+    {
+        $named = [];
+        foreach ($addons as $addonId => $domain) {
+            $named[] = sprintf('%d (%s)', $addonId, $domain);
+        }
+        $plural = ($storage && $archiving) || count($named) > 1;
+        $which = count($named) === 1
+            ? 'add-on ' . $named[0]
+            : 'add-ons ' . implode(', ', array_slice($named, 0, -1)) . ' and ' . $named[count($named) - 1];
+
+        return [
+            match (true) {
+                $storage && $archiving => 'the archiving and storage lines of ',
+                $storage => $plural ? 'the storage lines of ' : 'the storage line of ',
+                default => $plural ? 'the archiving lines of ' : 'the archiving line of ',
+            } . $which,
+            $plural,
+        ];
     }
 
     public static function suspendedTooLong(int $addonId, string $domain, int $days, int $terminationDays, ?string $amount, bool $daysSet = true): string

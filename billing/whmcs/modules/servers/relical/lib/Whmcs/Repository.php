@@ -54,6 +54,13 @@ interface Repository
     public function service(int $serviceId): ?ServiceRow;
 
     /**
+     * The group of a product (tblproducts.gid); null when there is no such
+     * product. The daily reconciliation reads it to see which hosting lines
+     * Agency Discount's product_groups setting counts.
+     */
+    public function productGroupId(int $productId): ?int;
+
+    /**
      * The hosting services whose domain is exactly this name
      * (tblhosting.domain), by id: the daily reconciliation names the client
      * of a Plesk subscription archived without an addon (plan D4 group 1).

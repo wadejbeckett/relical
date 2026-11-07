@@ -434,6 +434,14 @@ final class CapsuleRepositoryTest extends TestCase
         self::assertNull($this->repo->server(9999));
     }
 
+    public function testAProductsGroupIsReadFromItsProduct(): void
+    {
+        $product = WhmcsTables::insert($this->db, 'tblproducts', ['type' => 'hostingaccount', 'gid' => 4, 'name' => 'Web hosting']);
+
+        self::assertSame(4, $this->repo->productGroupId($product));
+        self::assertNull($this->repo->productGroupId(9999));
+    }
+
     public function testInvoicesAndTheirItemsInCents(): void
     {
         $invoice = WhmcsTables::insert($this->db, 'tblinvoices', ['userid' => 301, 'date' => '2026-11-26', 'duedate' => '2026-12-03', 'subtotal' => '125.00', 'credit' => '0.00', 'total' => '125.00', 'status' => 'Unpaid', 'paymentmethod' => 'banktransfer']);

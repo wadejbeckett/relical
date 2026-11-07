@@ -41,6 +41,7 @@ use WHMCS\Module\Server\Relical\Whmcs\AddonRow;
 use WHMCS\Module\Server\Relical\Whmcs\BindingRow;
 use WHMCS\Module\Server\Relical\Whmcs\CapsuleRepository;
 use WHMCS\Module\Server\Relical\Whmcs\CurrencyRow;
+use WHMCS\Module\Server\Relical\Whmcs\InvoiceItemRow;
 use WHMCS\Module\Server\Relical\Whmcs\Repository;
 use WHMCS\Module\Server\Relical\Whmcs\ServerRow;
 
@@ -101,12 +102,23 @@ final class Reconciler
     /** Invoices dated within these days are read for discount lines (group 4). */
     public const DISCOUNT_DAYS = 31;
 
-    /** Agency Discount's addon module and its setting listing the addons it discounts (plan D3.6). */
+    /**
+     * Agency Discount's addon module and the settings that say which lines
+     * it discounts (plan D3.6; its Config): the addons, the products and
+     * the product groups it counts, and whether it also counts a hosting
+     * line a promotion lowered.
+     */
     public const AGENCY_MODULE = 'agencydiscount';
     public const AGENCY_ADDONS = 'addons';
+    public const AGENCY_PRODUCTS = 'products';
+    public const AGENCY_GROUPS = 'product_groups';
+    public const AGENCY_STACK = 'stack_with_promotions';
 
     /** The type of the lines Agency Discount adds (its InvoiceDiscounter::ITEM_TYPE). */
     public const AGENCY_TYPE = 'AgencyDiscount';
+
+    /** The type of the Monero discount line XMRDirect adds (its Discount::ITEM_TYPE). */
+    public const XMR_TYPE = 'XmrDirectDiscount';
 
     /** The addon statuses for which an archive is billed or about to be. */
     private const LIVE_STATUSES = ['Active', 'Suspended', 'Pending'];
@@ -132,8 +144,11 @@ final class Reconciler
     /** @var list<Difference> */
     private array $found = [];
 
-    /** @var list<int>|null Agency Discount's addon list, read once a run */
-    private ?array $agencyAddons = null;
+    /** @var array{addons: list<int>, products: list<int>, groups: list<int>, stack: bool}|null Agency Discount's settings, read once a run */
+    private ?array $agency = null;
+
+    /** @var array<int, ?int> product id => its group, read once a run */
+    private array $productGroups = [];
 
     /** Whether this run listed that Termination Days is not set. */
     private bool $terminationDaysListed = false;
@@ -196,7 +211,8 @@ final class Reconciler
         $this->usage = [];
         $this->resolved = [];
         $this->found = [];
-        $this->agencyAddons = null;
+        $this->agency = null;
+        $this->productGroups = [];
         $this->terminationDaysListed = false;
 
         // A settings change not yet frozen takes effect before anything is
@@ -522,23 +538,37 @@ final class Reconciler
     }
 
     /**
-     * Group 4 (D3.6): the negative lines on a recent invoice that lower the
-     * line of an Active or Suspended archiving addon, once per invoice:
+     * Group 4 (D3.6): the negative lines on a recent invoice that sit beside
+     * a Relical line (the line of an Active or Suspended archiving addon, or
+     * the module's own storage line of one), each in a row of its own,
+     * under its own type:
      *
      * - a promotion line of the addon itself (type Promo..., relid the
      *   addon; not PromoHosting or PromoDomain): the whole line;
-     * - Agency Discount's lines (type AgencyDiscount), when its settings
-     *   list the archiving addon: its discount is a percentage of the
-     *   hosting and addon lines it counts, so what it takes off the
-     *   archiving lines is their share of the invoice's positive Hosting
-     *   and Addon lines, rounded to the nearest cent. The mail gives the
-     *   whole discount beside it.
+     * - Agency Discount's lines (type AgencyDiscount), once per invoice,
+     *   when its settings list the archiving addon: its discount is a
+     *   percentage of the lines it counts (the Hosting lines of the products
+     *   and product groups it lists, without a promoted one unless it
+     *   stacks with promotions, and the Addon lines of the addons it lists),
+     *   so what it takes off the archiving lines is their share of those
+     *   lines, rounded to the nearest cent;
+     * - the Monero discount (type XmrDirectDiscount), once per invoice: a
+     *   percentage of every line but its own and the domain lines, so what
+     *   it takes off the Relical lines is their share of those lines. When
+     *   XMRDirect's "Discount Domains Too" is on its base also holds the
+     *   domains, and the share given is then the larger one, never less;
+     * - any other negative line, but those of a hosting service, a domain,
+     *   another addon or another addon's promotion: what it takes off the
+     *   Relical lines is not known, so the most it can take off them (the
+     *   line, at most the Relical lines) is the amount at stake.
+     *
+     * The mail gives the whole line beside the share.
      *
      * @param array<int, AddonRow> $addons the addons in scope, by id
      */
     private function discounts(array $addons, string $today): void
     {
-        $agency = $this->agencyAddons();
+        $agency = $this->agencySettings();
         $since = Day::addDays($today, -self::DISCOUNT_DAYS);
         $live = [];
         $invoiceIds = [];
@@ -552,6 +582,16 @@ final class Reconciler
                     $invoiceIds[$line->invoiceId] = true;
                 }
             }
+            foreach ($this->ledger->rows($addon->id) as $row) {
+                if ($row->invoiceId !== null) {
+                    $invoiceIds[$row->invoiceId] = true;
+                } elseif ($row->invoiceItemId !== null) {
+                    $item = $this->whmcs->invoiceItem($row->invoiceItemId);
+                    if ($item !== null) {
+                        $invoiceIds[$item->invoiceId] = true;
+                    }
+                }
+            }
         }
         ksort($invoiceIds);
         foreach ($this->whmcs->invoices(array_keys($invoiceIds)) as $invoice) {
@@ -559,91 +599,225 @@ final class Reconciler
                 continue;
             }
             $items = array_values(array_filter($this->whmcs->invoiceItems($invoice->id), static fn ($item): bool => !$item->cancelled));
+
+            // The module's storage lines on the invoice: item id => addon.
+            $storageOf = [];
+            foreach ($this->ledger->onItems(array_map(static fn ($item): int => $item->id, $items)) as $row) {
+                if ($row->invoiceItemId !== null && isset($live[$row->addonId]) && $live[$row->addonId]->clientId === $invoice->clientId) {
+                    $storageOf[$row->invoiceItemId] = $row->addonId;
+                }
+            }
             $archiving = [];
-            $counted = 0;
+            $storage = [];
+            $promoted = [];
             foreach ($items as $item) {
-                if ($item->amountCents <= 0 || ($item->type !== 'Hosting' && $item->type !== 'Addon')) {
+                if ($item->type === 'PromoHosting') {
+                    $promoted[$item->relId] = true;
+                }
+                if ($item->amountCents <= 0) {
                     continue;
                 }
-                $counted += $item->amountCents;
+                if (isset($storageOf[$item->id])) {
+                    $storage[$storageOf[$item->id]] = ($storage[$storageOf[$item->id]] ?? 0) + $item->amountCents;
+                    continue;
+                }
                 $addon = $item->type === 'Addon' ? ($live[$item->relId] ?? null) : null;
                 if ($addon !== null && $addon->clientId === $invoice->clientId) {
                     $archiving[$addon->id] = ($archiving[$addon->id] ?? 0) + $item->amountCents;
                 }
             }
-            if ($archiving === []) {
+            $relical = $archiving;
+            foreach ($storage as $addonId => $cents) {
+                $relical[$addonId] = ($relical[$addonId] ?? 0) + $cents;
+            }
+            if ($relical === []) {
                 continue;
             }
+            ksort($relical);
+            $relicalCents = array_sum($relical);
+            $named = [];
+            foreach (array_keys($relical) as $addonId) {
+                $named[$addonId] = $this->domainOf($live[$addonId]);
+            }
+            $single = count($relical) === 1 ? array_key_first($relical) : null;
             $currency = $this->whmcs->clientCurrency($invoice->clientId);
             $code = $currency?->code;
 
+            $agencyBase = 0;
+            $xmrBase = 0;
+            foreach ($items as $item) {
+                if ($item->type !== self::XMR_TYPE && !str_starts_with($item->type, 'Domain')) {
+                    $xmrBase += $item->amountCents;
+                }
+                if ($item->amountCents > 0 && $this->agencyCounts($item, $live, $promoted, $agency)) {
+                    $agencyBase += $item->amountCents;
+                }
+            }
+
             $agencyOff = 0;
+            $xmrOff = 0;
             foreach ($items as $item) {
                 if ($item->amountCents >= 0) {
                     continue;
                 }
-                if (self::isAddonPromotion($item->type) && isset($archiving[$item->relId])) {
-                    $off = -$item->amountCents;
+                $off = -$item->amountCents;
+                if (self::isAddonPromotion($item->type)) {
+                    if (isset($archiving[$item->relId])) {
+                        $this->add(new Difference(
+                            Difference::GROUP_BELOW_PRICE,
+                            Difference::KIND_DISCOUNTED,
+                            AdminText::promotionLine($invoice->id, $item->relId, $this->domainOf($live[$item->relId]), $item->type, $this->money($off, $currency)),
+                            $item->relId,
+                            null,
+                            $code === null ? null : $off,
+                            $code,
+                        ));
+                    }
+                } elseif ($item->type === self::AGENCY_TYPE) {
+                    $agencyOff += $off;
+                } elseif ($item->type === self::XMR_TYPE) {
+                    $xmrOff += $off;
+                } elseif (!self::isBesideOthers($item, $archiving)) {
+                    $upTo = min($off, $relicalCents);
                     $this->add(new Difference(
                         Difference::GROUP_BELOW_PRICE,
                         Difference::KIND_DISCOUNTED,
-                        AdminText::promotionLine($invoice->id, $item->relId, $this->domainOf($live[$item->relId]), $item->type, $this->money($off, $currency)),
-                        $item->relId,
+                        AdminText::otherNegativeLine($invoice->id, $item->type, $this->money($off, $currency), $this->money($upTo, $currency), $named, $storage !== [], $archiving !== []),
+                        $single,
                         null,
-                        $code === null ? null : $off,
+                        $code === null ? null : $upTo,
                         $code,
                     ));
-                } elseif ($item->type === self::AGENCY_TYPE) {
-                    $agencyOff += -$item->amountCents;
                 }
             }
 
             $covered = array_filter(
                 $archiving,
-                static fn (int $addonId): bool => in_array($live[$addonId]->addonProductId, $agency, true),
+                static fn (int $addonId): bool => in_array($live[$addonId]->addonProductId, $agency['addons'], true),
                 ARRAY_FILTER_USE_KEY
             );
-            if ($agencyOff === 0 || $covered === []) {
-                continue;
+            if ($agencyOff > 0 && $covered !== [] && $agencyBase > 0) {
+                ksort($covered);
+                $share = min($agencyOff, self::share($agencyOff, array_sum($covered), $agencyBase));
+                $this->add(new Difference(
+                    Difference::GROUP_BELOW_PRICE,
+                    Difference::KIND_DISCOUNTED,
+                    AdminText::agencyLine($invoice->id, $this->money($agencyOff, $currency), $this->money($share, $currency), array_intersect_key($named, $covered)),
+                    count($covered) === 1 ? array_key_first($covered) : null,
+                    null,
+                    $code === null ? null : $share,
+                    $code,
+                ));
             }
-            $share = intdiv(2 * $agencyOff * array_sum($covered) + $counted, 2 * $counted);
-            $named = [];
-            foreach (array_keys($covered) as $addonId) {
-                $named[$addonId] = $this->domainOf($live[$addonId]);
+            if ($xmrOff > 0) {
+                $share = $xmrBase > 0 ? min($xmrOff, self::share($xmrOff, $relicalCents, $xmrBase)) : min($xmrOff, $relicalCents);
+                $this->add(new Difference(
+                    Difference::GROUP_BELOW_PRICE,
+                    Difference::KIND_DISCOUNTED,
+                    AdminText::moneroLine($invoice->id, $this->money($xmrOff, $currency), $this->money($share, $currency), $named, $storage !== [], $archiving !== []),
+                    $single,
+                    null,
+                    $code === null ? null : $share,
+                    $code,
+                ));
             }
-            $this->add(new Difference(
-                Difference::GROUP_BELOW_PRICE,
-                Difference::KIND_DISCOUNTED,
-                AdminText::agencyLine($invoice->id, $this->money($agencyOff, $currency), $this->money($share, $currency), $named),
-                count($covered) === 1 ? array_key_first($covered) : null,
-                null,
-                $code === null ? null : $share,
-                $code,
-            ));
         }
     }
 
-    /**
-     * The addon ids Agency Discount's own "addons" setting lists (comma
-     * separated, as Agency Discount reads it); none when it is not set.
-     *
-     * @return list<int>
-     */
-    private function agencyAddons(): array
+    /** $whole x $part / $base, rounded half up to the cent; all positive. */
+    private static function share(int $whole, int $part, int $base): int
     {
-        if ($this->agencyAddons !== null) {
-            return $this->agencyAddons;
-        }
-        $value = html_entity_decode($this->whmcs->addonModuleSettings(self::AGENCY_MODULE)[self::AGENCY_ADDONS] ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8');
-        $ids = [];
-        foreach (explode(',', $value) as $item) {
-            $item = trim($item);
-            if (preg_match('/^[1-9][0-9]{0,8}$/D', $item) === 1) {
-                $ids[] = (int) $item;
-            }
-        }
+        return intdiv(2 * $whole * $part + $base, 2 * $base);
+    }
 
-        return $this->agencyAddons = $ids;
+    /**
+     * Whether a negative line belongs to something beside the Relical
+     * lines (a hosting service, a domain, another addon, or a promotion of
+     * one), so it lowers none of them.
+     *
+     * @param array<int, int> $archiving the archiving addons' lines on the invoice
+     */
+    private static function isBesideOthers(InvoiceItemRow $item, array $archiving): bool
+    {
+        return $item->type === 'Hosting'
+            || str_starts_with($item->type, 'Domain')
+            || str_starts_with($item->type, 'Promo')
+            || ($item->type === 'Addon' && !isset($archiving[$item->relId]));
+    }
+
+    /**
+     * Whether Agency Discount counts a positive line, as its
+     * InvoiceDiscounter does from its settings: a Hosting line of a listed
+     * product or product group (not one a promotion lowered, unless it
+     * stacks with promotions), or an Addon line of a listed addon.
+     *
+     * @param array<int, AddonRow> $live
+     * @param array<int, true> $promoted the services with a PromoHosting line on the invoice
+     * @param array{addons: list<int>, products: list<int>, groups: list<int>, stack: bool} $agency
+     */
+    private function agencyCounts(InvoiceItemRow $item, array $live, array $promoted, array $agency): bool
+    {
+        if ($item->type === 'Addon') {
+            $addon = $live[$item->relId] ?? $this->whmcs->addon($item->relId);
+
+            return $addon !== null && in_array($addon->addonProductId, $agency['addons'], true);
+        }
+        if ($item->type !== 'Hosting' || ($agency['products'] === [] && $agency['groups'] === [])) {
+            return false;
+        }
+        if (!$agency['stack'] && isset($promoted[$item->relId])) {
+            return false;
+        }
+        $service = $this->whmcs->service($item->relId);
+        if ($service === null) {
+            return false;
+        }
+        if (in_array($service->productId, $agency['products'], true)) {
+            return true;
+        }
+        if ($agency['groups'] === []) {
+            return false;
+        }
+        if (!array_key_exists($service->productId, $this->productGroups)) {
+            $this->productGroups[$service->productId] = $this->whmcs->productGroupId($service->productId);
+        }
+        $group = $this->productGroups[$service->productId];
+
+        return $group !== null && in_array($group, $agency['groups'], true);
+    }
+
+    /**
+     * Agency Discount's own settings as it reads them: the ids it lists
+     * (comma separated; none when not set) and whether it stacks with
+     * promotions (on, yes, 1 or true; off otherwise, its default).
+     *
+     * @return array{addons: list<int>, products: list<int>, groups: list<int>, stack: bool}
+     */
+    private function agencySettings(): array
+    {
+        if ($this->agency !== null) {
+            return $this->agency;
+        }
+        $settings = $this->whmcs->addonModuleSettings(self::AGENCY_MODULE);
+        $read = static fn (string $key): string => html_entity_decode($settings[$key] ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $ids = static function (string $value): array {
+            $ids = [];
+            foreach (explode(',', $value) as $item) {
+                $item = trim($item);
+                if (preg_match('/^[1-9][0-9]{0,8}$/D', $item) === 1) {
+                    $ids[] = (int) $item;
+                }
+            }
+
+            return $ids;
+        };
+
+        return $this->agency = [
+            'addons' => $ids($read(self::AGENCY_ADDONS)),
+            'products' => $ids($read(self::AGENCY_PRODUCTS)),
+            'groups' => $ids($read(self::AGENCY_GROUPS)),
+            'stack' => in_array(strtolower(trim($read(self::AGENCY_STACK))), ['on', 'yes', '1', 'true'], true),
+        ];
     }
 
     /**
