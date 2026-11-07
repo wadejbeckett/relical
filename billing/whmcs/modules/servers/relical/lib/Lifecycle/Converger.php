@@ -167,6 +167,22 @@ final class Converger
         return $results;
     }
 
+    /**
+     * "Retry now" on the module page (plan D6): the addon's open intent is
+     * sent at once, whatever its back-off, by the same rules as a run
+     * (the addon read again first, its status followed, a Pending addon
+     * created only when the module owes it). Returns whether the intent is
+     * now confirmed; true when no intent was open. A fault is listed as in
+     * a run, and the attempt counts towards the back-off as any other.
+     */
+    public function retry(int $addonId): bool
+    {
+        $this->reached = [];
+        $this->handled = [];
+
+        return $this->guarded($addonId);
+    }
+
     // ---- the creates the module owes -----------------------------------
 
     private function owedCreates(): void
