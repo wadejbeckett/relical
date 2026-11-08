@@ -30,8 +30,9 @@ $(CURDIR)/.tools/restic:
 e2e: $(filter $(CURDIR)/.tools/restic,$(RELICAL_RESTIC))
 	RELICAL_RESTIC=$(RELICAL_RESTIC) core/tests/e2e/restore-dovecot.sh
 
-# Email archiving end to end on Dovecot 2.3, part A: no removal (plan 9.3,
-# core/tests/e2e/README.md). Prints E2E ARCHIVE A PASS.
+# Email archiving end to end on Dovecot 2.3 (plan 9.3,
+# core/tests/e2e/README.md): part A, no removal, prints E2E ARCHIVE A
+# PASS; part B, removal, then prints E2E ARCHIVE B PASS.
 e2e-archive: $(filter $(CURDIR)/.tools/restic,$(RELICAL_RESTIC))
 	RELICAL_RESTIC=$(RELICAL_RESTIC) core/tests/e2e/archive-dovecot.sh
 

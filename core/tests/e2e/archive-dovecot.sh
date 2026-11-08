@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# End to end of email archiving, part A (plan 9.3, task C18): copy,
-# confirmation, restore, rebuild, escrow and retention safety against a
-# real Dovecot 2.3 (Debian 12) in Docker, before any removal code. It
-# prints "E2E ARCHIVE A PASS" and exits 0 when every check holds.
+# End to end of email archiving (plan 9.3) against a real Dovecot 2.3
+# (Debian 12) in Docker. Part A (task C18): copy, confirmation, restore,
+# rebuild, escrow and retention safety, removing nothing; it prints "E2E
+# ARCHIVE A PASS". Part B (task C23): removal, clean-up, races,
+# interruptions and a rolled-back destination; it prints "E2E ARCHIVE B
+# PASS", and the script exits 0 only when every check of both holds.
 #
 # RELICAL_RESTIC is the restic binary to copy in (default .tools/restic);
 # RELICAL_DOCKER_ARGS adds docker run arguments (a host with no container

@@ -612,6 +612,44 @@ the Docker Plesk steps for archiving (Dovecot 2.4.5) are task I4.
       section 9) `DOVECOT FORMS PASS on 2.3.19.1 (42 checks)` and
       `E2E PASS`.
 
+## 0.3.0: email archiving end to end on Dovecot 2.3, part B (task C23, 8 November 2026)
+
+`make e2e-archive` continues after part A with removal (plan 9.3, part
+B): the same container and mail, the domain switched to copy and delete
+with 365 days and keep flagged, the grace shortened to 1 hour and the
+present moved past it with `RELICAL_TEST_ENV=1 RELICAL_TEST_NOW`. What
+each step checks is in `core/tests/e2e/README.md`. Every step compares
+the messages that went, by mailbox, folder and GUID as Dovecot lists
+them, with the messages the rules say must go.
+
+- [x] The first copy-and-delete run only starts the grace; the cap holds
+      (3 per mailbox, oldest first); `maildirsize` and `doveadm quota`
+      fall by exactly the removed sizes.
+      **Result (2026-11-08):** Confirmed.
+- [x] Removal under an open IMAP session, deliveries and flag changes,
+      with a message flagged and an unarchived old message delivered
+      while the first expunge is held: exactly the old unflagged mail
+      outside restore folders goes, but the flagged one; the IMAP
+      session sees each expunge; no error.
+      **Result (2026-11-08):** Confirmed.
+- [x] SIGTERM during the upload, SIGKILL during the confirmation, and
+      SIGKILL right before and right after an expunge: the next run
+      completes, nothing is removed twice or recorded twice, and every
+      removed message's content is in the repository.
+      **Result (2026-11-08):** Confirmed. A run killed right after its
+      expunge leaves the removal in the journal; the next run's listing
+      records it as a `gone` line with the reason `removed`, not as a
+      `removal` line.
+- [x] Clean-up: the dry run's counts equal the run's; mail that arrived
+      after the dry run stays.
+      **Result (2026-11-08):** Confirmed.
+- [x] The destination rolled back: the rollback alarm names exactly the
+      removed messages whose copies went; nothing is removed until it is
+      acknowledged; a restore of everything brings back every other
+      removed message.
+      **Result (2026-11-08):** Confirmed; `make e2e-archive` printed
+      `E2E ARCHIVE A PASS` and `E2E ARCHIVE B PASS`.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
