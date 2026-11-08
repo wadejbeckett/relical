@@ -484,6 +484,9 @@ type scheduler struct {
 	removal job.Removal
 	// fresh is the inventory removal checks against (R0.1).
 	fresh *FreshInventory
+	// plan is the clean-up plan removal carries out (archive-cleanup,
+	// 5.4); "" for an archive run.
+	plan string
 }
 
 // fresh keeps inv, which the process loaded (at InventoryAt, else at
@@ -507,7 +510,7 @@ func (e *SchedEnv) fresh(inv inventory.Inventory, start time.Time) *FreshInvento
 // (4.3), go to removal, which decides the rest.
 func (s *scheduler) remover() func(ctx context.Context, x *Removing) job.Removal {
 	return func(ctx context.Context, x *Removing) job.Removal {
-		o := RemovalOptions{Inventory: s.fresh, Clock: s.env.clock, DestTime: s.env.DestTime, NoRemove: s.noRemove, hooks: s.env.removalHooks}
+		o := RemovalOptions{Inventory: s.fresh, Clock: s.env.clock, DestTime: s.env.DestTime, NoRemove: s.noRemove, Plan: s.plan, hooks: s.env.removalHooks}
 		if s.due {
 			if w, err := readWatch(s.env.Copy.Paths, x.AID()); err == nil {
 				if last, ok := w.removalAttempted(); ok {

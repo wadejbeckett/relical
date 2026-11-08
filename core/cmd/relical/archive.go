@@ -28,6 +28,8 @@ var (
 	unixRE    = regexp.MustCompile(`^[0-9]{9,11}$`)
 	requestRE = regexp.MustCompile(`^[0-9]{14}-[0-9a-f]{24}$`)
 	accountRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+-]{0,99}$`)
+	planRE    = regexp.MustCompile(`^p[0-9a-f]{16}$`)
+	localRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,63}$`)
 )
 
 // checkArchiveFlags is the usage check of archive-status, archive-list,

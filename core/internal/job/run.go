@@ -253,11 +253,15 @@ const (
 )
 
 // Removal is what an archive run's removal did: Reason only with skipped
-// and stopped, Due only with grace.
+// and stopped, Due only with grace. A clean-up's (action cleanup) also
+// names its Plan and how many messages the plan named (Planned); an
+// archive run's leaves both out.
 type Removal struct {
 	State        string `json:"state"`
 	Reason       string `json:"reason,omitempty"`
 	Due          string `json:"due,omitempty"`
+	Plan         string `json:"plan,omitempty"`
+	Planned      *int   `json:"planned,omitempty"`
 	Candidates   int    `json:"candidates"`
 	Removed      int    `json:"removed"`
 	RemovedBytes uint64 `json:"removed_bytes"`

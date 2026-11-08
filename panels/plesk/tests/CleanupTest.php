@@ -156,7 +156,7 @@ final class CleanupTest extends TestCase
         self::assertSame([['alice@example.test', '30211', '2.7 GiB', '12', '880.0 KiB', '77', '1']], $dry['table']['rows']);
 
         $run = Cleanup::summary('cleanup', json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/cli/archive-cleanup.json'), true));
-        self::assertContains('Clean-up: 30211 of 30211 planned messages (2.7 GiB) removed from the mailboxes.', $run['lines']);
+        self::assertContains('Clean-up: 30223 of 30223 planned messages (2.7 GiB) removed from the mailboxes.', $run['lines']);
         self::assertNull(Cleanup::summary('archive', []));
     }
 }

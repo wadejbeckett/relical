@@ -511,13 +511,19 @@ func (c *copier) folder(ctx context.Context, m *mbox, row dovecot.Folder) error 
 	}
 	dirty := q.dirty
 	if q.queued > 0 {
-		left, err := c.stage(ctx, m, row, q)
+		left, young, err := c.stage(ctx, m, row, q)
 		if err != nil {
 			return err
 		}
-		dirty = dirty || left
+		if left {
+			c.complete = false
+		}
+		// Mail a clean-up's budget left (younger than its cut-off) makes
+		// the folder dirty, so the next run lists it again, but the
+		// listing was whole: removal may act on the mailbox.
+		dirty = dirty || left || young
 	}
-	if dirty {
+	if q.dirty {
 		c.complete = false
 	}
 	return c.addState(index.FolderState{FGUID: g, UIDNext: row.UIDNext, Messages: uint32(row.Messages),
@@ -990,35 +996,39 @@ var stageChunk = 50000
 // the folder's size. Once staging stopped (budget, time limit, a failed
 // mailbox) the rest of the queue is only counted as behind, without a
 // scan. It reports whether anything was left out (the folder is then
-// dirty, so the next run lists it again).
-func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queued) (bool, error) {
-	left := false
+// dirty, so the next run lists it again), and apart from that whether a
+// clean-up's budget left younger mail (young: the folder is dirty too).
+func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queued) (left, young bool, err error) {
 	var behind int64
 	leave := func(it queueItem) {
 		left = true
 		behind += int64(it.size)
 	}
+	leaveYoung := func(it queueItem) {
+		young = true
+		behind += int64(it.size)
+	}
 	defer func() { c.behind += behind }()
 	dir, err := c.env.Doveadm.MailboxPath(ctx, m.login, row.Name)
 	if ctx.Err() != nil {
-		return true, ctx.Err()
+		return true, young, ctx.Err()
 	}
 	if err == nil && dir != m.maildir && !strings.HasPrefix(dir, m.maildir+"/") {
 		err = fmt.Errorf("its directory %s is not below the Maildir %s", dir, m.maildir)
 	}
 	if err != nil {
 		c.res.warn("mailbox %s, folder %q: %v; its new messages wait for the next run", m.login, row.Name, err)
-		return true, nil
+		return true, young, nil
 	}
 	fd, err := openFolderDir(m.maildir, dir)
 	if err != nil {
 		c.res.warn("mailbox %s, folder %q: %v; its new messages wait for the next run", m.login, row.Name, err)
-		return true, nil
+		return true, young, nil
 	}
 	defer unix.Close(fd)
 	qf, err := os.Open(q.path)
 	if err != nil {
-		return true, err
+		return true, young, err
 	}
 	defer qf.Close()
 	sc := bufio.NewScanner(qf)
@@ -1028,18 +1038,18 @@ func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queu
 	chunk := make([]queueItem, 0, min(stageChunk, q.queued))
 	for {
 		if err := ctx.Err(); err != nil {
-			return true, err
+			return true, young, err
 		}
 		chunk = chunk[:0]
 		for len(chunk) < stageChunk && sc.Scan() {
 			it, err := parseItem(sc.Text())
 			if err != nil {
-				return true, err
+				return true, young, err
 			}
 			chunk = append(chunk, it)
 		}
 		if err := sc.Err(); err != nil {
-			return true, err
+			return true, young, err
 		}
 		if len(chunk) == 0 {
 			break
@@ -1067,18 +1077,18 @@ func (c *copier) stage(ctx context.Context, m *mbox, row dovecot.Folder, q *queu
 			}
 			continue
 		}
-		n, err := c.stageItems(ctx, m, row, ff, chunk, leave)
+		n, err := c.stageItems(ctx, m, row, ff, chunk, leave, leaveYoung)
 		ff.close()
 		changedCount += n.changed
 		left = left || n.left
 		if err != nil {
-			return true, err
+			return true, young, err
 		}
 	}
 	if changedCount > 0 {
 		c.res.warn("mailbox %s, folder %q: %d messages changed during the run; they are archived by the next run", m.login, row.Name, changedCount)
 	}
-	return left, nil
+	return left, young, nil
 }
 
 // stagingStopped reports whether no further message is staged this run:
@@ -1092,11 +1102,23 @@ func (c *copier) stagingStopped(m *mbox) bool {
 		c.timeUp = true
 		c.setStopped("the time limit of the run was reached")
 		return true
-	case c.runBytes >= uint64(c.env.Archive.RunBudgetBytes):
+	case c.env.BudgetExemptBefore == 0 && c.runBytes >= uint64(c.env.Archive.RunBudgetBytes):
 		c.setStopped("the run's budget of new bytes was spent")
 		return true
 	}
 	return false
+}
+
+// overBudget is the budget of a clean-up's copy (CopyEnv.BudgetExemptBefore):
+// once it is spent, only mail received before the cut-off is staged.
+func (c *copier) overBudget(it queueItem) bool {
+	if c.env.BudgetExemptBefore == 0 || c.runBytes < uint64(c.env.Archive.RunBudgetBytes) || it.recv < c.env.BudgetExemptBefore {
+		return false
+	}
+	if c.res.Behind == "" {
+		c.res.Behind = "the run's budget of new bytes was spent"
+	}
+	return true
 }
 
 // chunkResult is what staging one chunk left out.
@@ -1107,7 +1129,8 @@ type chunkResult struct {
 
 // stageItems stages one chunk of the queue from the folder's scan ff,
 // closing the open batch whenever it is full.
-func (c *copier) stageItems(ctx context.Context, m *mbox, row dovecot.Folder, ff *folderFiles, chunk []queueItem, leave func(queueItem)) (chunkResult, error) {
+// leaveYoung is given what a clean-up's budget leaves (overBudget).
+func (c *copier) stageItems(ctx context.Context, m *mbox, row dovecot.Folder, ff *folderFiles, chunk []queueItem, leave, leaveYoung func(queueItem)) (chunkResult, error) {
 	var res chunkResult
 	i := 0
 	for i < len(chunk) {
@@ -1120,6 +1143,10 @@ func (c *copier) stageItems(ctx context.Context, m *mbox, row dovecot.Folder, ff
 				it := chunk[i]
 				if c.stagingStopped(m) {
 					leave(it)
+					continue
+				}
+				if c.overBudget(it) {
+					leaveYoung(it)
 					continue
 				}
 				if c.batchFull() {

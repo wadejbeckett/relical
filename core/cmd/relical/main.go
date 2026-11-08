@@ -106,9 +106,7 @@ var commandFlags = map[string][]string{
 // in this build: each exits 1 with {"error": "not implemented in this
 // build"} once its flags have been checked. The task that implements a
 // command removes it here.
-var notImplemented = map[string]bool{
-	"archive-cleanup": true,
-}
+var notImplemented = map[string]bool{}
 
 // errNotImplemented is the error of a command in notImplemented.
 const errNotImplemented = "not implemented in this build"
@@ -410,6 +408,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		if msg := checkArchiveRunFlags(o, set); msg != "" {
 			return usageError(stderr, msg)
 		}
+	case "archive-cleanup":
+		if msg := checkCleanupFlags(o, set); msg != "" {
+			return usageError(stderr, msg)
+		}
 	}
 	if notImplemented[cmd] {
 		return emit(stdout, nil, errors.New(errNotImplemented))
@@ -509,6 +511,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return runArchiveAdopt(ctx, env, o, emit, stdout)
 	case "archive-purge":
 		return runArchivePurge(ctx, env, o, emit, stdout)
+	case "archive-cleanup":
+		return runArchiveCleanup(ctx, env, invAt, o, lg, emit, stdout, stderr)
 	case "mailboxes":
 		sub, err := env.Subscription(*subName)
 		if err != nil {

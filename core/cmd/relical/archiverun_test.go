@@ -210,3 +210,60 @@ func TestArchiveRemovalDryRun(t *testing.T) {
 		t.Errorf("unknown domain: %d %s", code, out)
 	}
 }
+
+func TestArchiveCleanupUsageErrors(t *testing.T) {
+	cfg := cliSetup(t)
+	const plan = "p7c2e91a0b3d4f5e6"
+	for _, args := range [][]string{
+		{"archive-cleanup"},
+		{"archive-cleanup", "--domain", "example.test"},
+		{"archive-cleanup", "--domain", "-x", "--before", "1730851200", "--dry-run"},
+		{"archive-cleanup", "--domain", "example.test", "--before", "1730851200"},
+		{"archive-cleanup", "--domain", "example.test", "--dry-run"},
+		{"archive-cleanup", "--domain", "example.test", "--before", "17308512", "--dry-run"},
+		{"archive-cleanup", "--domain", "example.test", "--before", "1730851200", "--dry-run=false"},
+		{"archive-cleanup", "--domain", "example.test", "--before", "1730851200", "--dry-run", "--plan", plan},
+		{"archive-cleanup", "--domain", "example.test", "--before", "1730851200", "--dry-run", "--mailbox", "Alice"},
+		{"archive-cleanup", "--domain", "example.test", "--plan", plan},
+		{"archive-cleanup", "--domain", "example.test", "--confirm", "example.test"},
+		{"archive-cleanup", "--domain", "example.test", "--plan", "p7c2e91a0b3d4f5e", "--confirm", "example.test"},
+		{"archive-cleanup", "--domain", "example.test", "--plan", plan, "--confirm", "-example.test"},
+		{"archive-cleanup", "--domain", "example.test", "--plan", plan, "--confirm", "example.test", "--dry-run"},
+		{"archive-cleanup", "--domain", "example.test", "--archive", cliAID, "--plan", plan, "--confirm", "example.test"},
+	} {
+		if code, out := runCLI(append([]string{"-config", cfg}, args...)...); code != 2 {
+			t.Errorf("%q: exit %d, want 2 (%s)", args, code, out)
+		}
+	}
+}
+
+// archive-cleanup is implemented: the dry run of a mailbox the domain
+// does not have, a plan that is not the archive's and a --confirm that
+// differs are each refused with {"error"} and exit 1, nothing planned or
+// done, and logged.
+func TestArchiveCleanupRefusals(t *testing.T) {
+	b, _ := json.Marshal(map[string]any{"version": 2, "subscriptions": []any{archivedSub()}})
+	cfg := cliSetupWith(t, map[string]any{"inventory_command": []string{testutil.FakeInventory(t, string(b))}})
+	placeArchive(t, cfg)
+	t.Setenv("RELICAL_TEST_NOW", "1762398300")
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--domain", "example.test", "--mailbox", "bob", "--before", "1730851200", "--dry-run"}, "example.test has no mailbox bob; nothing was planned"},
+		{[]string{"--domain", "example.test", "--before", "1762398000", "--dry-run"}, "the date 1762398000 is less than a day in the past; nothing was planned"},
+		{[]string{"--domain", "other.example.test", "--before", "1730851200", "--dry-run"}, "domain other.example.test is not listed with archiving on in the inventory; nothing was planned"},
+		{[]string{"--domain", "example.test", "--plan", "p7c2e91a0b3d4f5e6", "--confirm", "example.test"}, "plan p7c2e91a0b3d4f5e6 is not a plan of the archive of example.test; nothing was done"},
+		{[]string{"--domain", "example.test", "--plan", "p7c2e91a0b3d4f5e6", "--confirm", "shop.example.test"}, `--confirm "shop.example.test" is not the domain example.test; nothing was done`},
+	} {
+		code, out := runCLI(append([]string{"-config", cfg, "archive-cleanup"}, c.args...)...)
+		var v map[string]string
+		if code != 1 || json.Unmarshal([]byte(out), &v) != nil || v["error"] != c.want {
+			t.Errorf("%q: exit %d: %s", c.args, code, out)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDirOf(t, cfg), job.LogName))
+	if err != nil || !strings.Contains(string(raw), "archive-cleanup") {
+		t.Errorf("the run log: %v\n%s", err, raw)
+	}
+}

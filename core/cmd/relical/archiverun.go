@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/archive"
@@ -94,31 +95,7 @@ func runArchive(ctx context.Context, env job.Env, invAt time.Time, o options, du
 			env.Inv, *o.domain, *o.archive)
 		return emit(stdout, d, err)
 	}
-	saveWarned := false
-	paths := archive.PathsOf(env.Cfg)
-	sched := archive.SchedEnv{Copy: copyEnv(env), Cfg: env.Cfg, Destinations: destinationsOf(env.Cfg), Clock: clock.Arithmetic(),
-		LoadInventory: func(ctx context.Context) (inventory.Inventory, error) { return inventory.Load(ctx, env.Cfg) },
-		InventoryAt:   invAt,
-		DestTime: func(ctx context.Context, aid string) (time.Time, error) {
-			o, err := keys.ReadOwner(env.Cfg.KeysDir, aid)
-			if err != nil {
-				return time.Time{}, err
-			}
-			t, err := archiveTarget(env.Cfg, o)
-			if err != nil {
-				return time.Time{}, err
-			}
-			return archive.ProbeTime(ctx, sftpbatch.Runner{Env: fakeEnvFromProcess(), Timeout: 5 * time.Minute}, t.Transport, paths, aid)
-		},
-		Progress: func(r job.Result) {
-			if err := env.Record([]job.Result{r}); err != nil && !saveWarned {
-				saveWarned = true
-				fmt.Fprintln(stderr, "warning: state not saved:", err)
-			}
-			if lg != nil {
-				lg.Result(r)
-			}
-		}}
+	sched := schedEnv(env, invAt, lg, stderr)
 	var out archive.ArchiveRun
 	if *o.due {
 		out = archive.RunDue(ctx, due, sched, env.Inv, *o.noRemove)
@@ -143,6 +120,88 @@ func runArchive(ctx context.Context, env job.Env, invAt time.Time, o options, du
 	writeUsage(env, stderr)
 	code := emitJSON(stdout, results, nil)
 	for _, r := range results {
+		if !r.OK {
+			code = 1
+		}
+	}
+	return code
+}
+
+// schedEnv is the environment of `archive` and `archive-cleanup` in this
+// process: the copy, the inventory loaded at invAt (removal loads it
+// again when it is more than 10 minutes old), the destination's time for
+// removal's clock check, and each result recorded in state.json and the
+// run log as soon as it is known.
+func schedEnv(env job.Env, invAt time.Time, lg *job.Log, stderr io.Writer) archive.SchedEnv {
+	saveWarned := false
+	paths := archive.PathsOf(env.Cfg)
+	return archive.SchedEnv{Copy: copyEnv(env), Cfg: env.Cfg, Destinations: destinationsOf(env.Cfg), Clock: clock.Arithmetic(),
+		LoadInventory: func(ctx context.Context) (inventory.Inventory, error) { return inventory.Load(ctx, env.Cfg) },
+		InventoryAt:   invAt,
+		DestTime: func(ctx context.Context, aid string) (time.Time, error) {
+			o, err := keys.ReadOwner(env.Cfg.KeysDir, aid)
+			if err != nil {
+				return time.Time{}, err
+			}
+			t, err := archiveTarget(env.Cfg, o)
+			if err != nil {
+				return time.Time{}, err
+			}
+			return archive.ProbeTime(ctx, sftpbatch.Runner{Env: fakeEnvFromProcess(), Timeout: 5 * time.Minute}, t.Transport, paths, aid)
+		},
+		Progress: func(r job.Result) {
+			if err := env.Record([]job.Result{r}); err != nil && !saveWarned {
+				saveWarned = true
+				fmt.Fprintln(stderr, "warning: state not saved:", err)
+			}
+			if lg != nil {
+				lg.Result(r)
+			}
+		}}
+}
+
+// checkCleanupFlags is the usage check of `archive-cleanup` (4.3):
+// --domain, optional --mailbox, then either --before U --dry-run or
+// --plan P --confirm DOMAIN.
+func checkCleanupFlags(o options, set map[string]bool) string {
+	dry := set["before"] || set["dry-run"]
+	run := set["plan"] || set["confirm"]
+	switch {
+	case !config.ValidDomain(*o.domain):
+		return "archive-cleanup needs --domain, the archived domain to clean up"
+	case set["mailbox"] && !localRE.MatchString(*o.mailbox):
+		return fmt.Sprintf("--mailbox %q is not a mailbox local part", *o.mailbox)
+	case dry == run:
+		return "archive-cleanup needs either --before and --dry-run, or --plan and --confirm"
+	case dry && !*o.dryRun:
+		return "archive-cleanup --before needs --dry-run: the dry run makes the plan, which --plan carries out"
+	case dry && !unixRE.MatchString(*o.before):
+		return "archive-cleanup --dry-run needs --before, unix seconds"
+	case run && !planRE.MatchString(*o.plan):
+		return fmt.Sprintf("--plan %q is not a plan id", *o.plan)
+	case run && !config.ValidDomain(*o.confirm):
+		return "archive-cleanup --plan needs --confirm, the domain's name typed again"
+	}
+	return ""
+}
+
+// runArchiveCleanup runs the clean-up dry run, which prints the plan, or
+// carries a plan out, which prints its result (action cleanup) and exits
+// 1 when it failed.
+func runArchiveCleanup(ctx context.Context, env job.Env, invAt time.Time, o options, lg *job.Log, emit func(io.Writer, any, error) int, stdout, stderr io.Writer) int {
+	sched := schedEnv(env, invAt, lg, stderr)
+	if *o.dryRun {
+		before, _ := strconv.ParseInt(*o.before, 10, 64)
+		p, err := archive.CleanupDryRun(ctx, sched, env.Inv, *o.domain, *o.mailbox, before)
+		return emit(stdout, p, err)
+	}
+	out, err := archive.RunCleanup(ctx, sched, env.Inv, *o.domain, *o.mailbox, *o.plan, *o.confirm)
+	if err != nil {
+		return emit(stdout, nil, err)
+	}
+	writeUsage(env, stderr)
+	code := emitJSON(stdout, out.Results, nil)
+	for _, r := range out.Results {
 		if !r.OK {
 			code = 1
 		}

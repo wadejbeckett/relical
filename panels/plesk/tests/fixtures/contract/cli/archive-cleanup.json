@@ -1,7 +1,7 @@
 [{"subscription": "example.test", "unit": "archive", "action": "cleanup", "time": "2026-11-06T11:20:41Z", "ok": true,
-  "snapshot": "2e4f6a8c0b1d3f5a7c9e1b3d5f7a9c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a", "note": "plan p7c2e91a0b3d4f5e6: 30211 of 30211 planned messages removed",
+  "snapshot": "2e4f6a8c0b1d3f5a7c9e1b3d5f7a9c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a", "note": "plan p7c2e91a0b3d4f5e6: 30223 of 30223 planned messages removed; behind: 92.4 GiB left; continues next run",
   "archive": {"id": "a3f9c2e17b4d5a608", "domain": "example.test", "rid": "r20261106T111500Z-9b4e1d",
     "batches": 1, "added": 12, "new_contents": 12, "new_bytes": 901120, "confirmed": 12,
     "gone": 0, "behind_bytes": 99213004800, "warnings": [],
-    "removal": {"state": "done", "plan": "p7c2e91a0b3d4f5e6", "planned": 30211, "candidates": 30211, "removed": 30211, "removed_bytes": 2899102720, "capped": 0},
+    "removal": {"state": "done", "plan": "p7c2e91a0b3d4f5e6", "planned": 30223, "candidates": 30223, "removed": 30223, "removed_bytes": 2900003840, "capped": 0},
     "alarms": [], "clock_skew_seconds": 1}}]
