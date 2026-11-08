@@ -268,9 +268,9 @@ final class PleskStandIn
                 foreach ($w['children'] ?? [] as [$cid, $cname, $cguid, $cstatus]) {
                     $results .= self::site($filter, $cid, $cname, $cguid, $cstatus, (string) ($w['guid'] ?? ''), $webspaceId);
                 }
-                if (($w['children'] ?? []) === []) {
-                    $results .= '<result><status>error</status><errcode>1013</errcode><errtext>Site does not exist</errtext><filter-id>' . $parent . '</filter-id></result>';
-                }
+                // A webspace without additional domains gets no result at
+                // all (Plesk 18.0.81, with and without web hosting; observed
+                // by tests/docker/run.sh, task I4), not "not found".
             }
             foreach ($ids('id') as $id) {
                 $w = $this->webspaces[(int) $id] ?? null;

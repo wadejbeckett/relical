@@ -471,7 +471,6 @@ final class PleskSourceTest extends TestCase
         $out = static fn (string $id, string $name, string $why): array => ['name' => $name, 'reason' => 'left out of the backup: Plesk could not report its additional domains (' . $why . ')', 'invalid' => true, 'id' => $id];
 
         return [
-            'no result' => ['missing', [30], [$out('17', 'example.test', 'it is missing from the answer')]],
             'no webspace-id' => ['no webspace-id', [30], [$out('17', 'example.test', 'Plesk gave the domain shop.example.test under the webspace id ""')]],
             'another webspace' => [30, [30], [$out('17', 'example.test', 'Plesk gave the domain shop.example.test under the webspace id "30"')]],
             'neither id' => ['neither', [], []],
@@ -511,6 +510,29 @@ final class PleskSourceTest extends TestCase
             self::assertSame(['example.test', 'shop.example.test'], array_column($webspaces[17]['domains'], 'name'));
         }
         self::assertSame($notes, $source->notes());
+    }
+
+    /**
+     * Plesk answers a site read by parent-id with no result at all for a
+     * webspace that has no additional domains (with or without web hosting:
+     * fixture inventory-site-get-parent-none-response.xml, recorded by
+     * tests/docker/run.sh). Such a webspace is listed with its main domain
+     * alone: a mail-only customer without subdomains, or any subscription
+     * without them, is not left out of the backup.
+     */
+    public function testAWebspaceWithoutAdditionalDomainsIsListedWithItsMainDomain(): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(17, ['name' => 'example.test', 'hosting' => false])
+            ->add(30, []);
+        $source = self::source($plesk);
+
+        $webspaces = array_column($source->webspaces('all'), null, 'id');
+
+        self::assertSame([17, 30], array_keys($webspaces));
+        self::assertSame(['example.test'], array_column($webspaces[17]['domains'], 'name'));
+        self::assertSame(['w30.example.test'], array_column($webspaces[30]['domains'], 'name'));
+        self::assertSame([], $source->notes());
     }
 
     public function testAWebspaceDeletedDuringTheReadIsANote(): void
@@ -796,7 +818,6 @@ final class PleskSourceTest extends TestCase
             'site read fails' => [[], static fn (string $r): ?string => str_contains($r, '<parent-id>5</parent-id>') ? 'busy' : null],
             'webspace read answers an error' => [['error' => ['1000', 'Internal error']], null],
             'site read answers an error' => [['site_error' => ['1000', 'Internal error']], null],
-            'site read gives no result' => [['site_answer' => 'missing'], null],
             'site read binds a domain elsewhere' => [['site_answer' => 1], null],
             'main domain GUID empty' => [['guid' => ''], null],
             'subdomain GUID malformed' => [['children' => [[51, 'sub.broken.example.test', 'NOT-A-GUID', 0]]], null],

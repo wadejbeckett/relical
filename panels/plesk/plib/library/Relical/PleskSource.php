@@ -61,7 +61,9 @@ use Throwable;
  * at a time, so one webspace Plesk cannot report is left out with a
  * failure entry and the others are kept. So is a webspace that one of
  * these reads answers with an error other than "not found" (1013), or
- * not at all, and one whose additional domains cannot be bound to it
+ * that the webspace or plan reads do not answer at all (the site read by
+ * parent-id answers nothing for a webspace without additional domains),
+ * and one whose additional domains cannot be bound to it
  * (bindChildren()): a domain dropped while its webspace is listed would
  * read to the core as no longer live. An entry for a webspace whose
  * domains are not all known carries its id and no `guids`, so the core
@@ -78,8 +80,6 @@ final class PleskSource
     /** @var list<array<string, mixed>> */
     private array $notes = [];
 
-    /** @var array<int, true> the parent ids the last site read by parent-id answered with "not found" (1013) */
-    private array $answered = [];
     /** @var array<string, string> GUID => name, of the domains the notes name by GUID */
     private array $guidNames = [];
 
@@ -196,13 +196,10 @@ final class PleskSource
             . implode('', array_map(static fn ($id): string => '<parent-id>' . (int) $id . '</parent-id>', $ids))
             . '</filter><dataset><gen_info/></dataset></get></site>', '//site/get/result');
         $failed += $this->bindChildren($results, $parents, $children);
-        foreach ($parents as $id) {
-            if (!isset($children[$id]) && !isset($failed[$id]) && !isset($this->answered[$id])) {
-                // No result at all: "no additional domains" is answered
-                // with 1013, so silence is not that.
-                $failed[$id] = 'it is missing from the answer';
-            }
-        }
+        // A webspace without additional domains gets no result at all in
+        // this read (Plesk 18.0.81, with and without web hosting; fixture
+        // inventory-site-get-parent-none-response.xml): it is listed with
+        // its main domain alone.
         foreach ($brokenInfo as $id => $i) {
             if (!isset($failed[$id])) {
                 $mainName = (string) $this->notes[$broken[$id]]['name'];
@@ -323,16 +320,13 @@ final class PleskSource
      */
     private function bindChildren(array $results, array $parents, array &$children): array
     {
-        $this->answered = [];
         $asked = array_fill_keys($parents, true);
         $failed = [];
         foreach ($results as $result) {
             $filter = (int) $result->{'filter-id'};
             if ((string) $result->status !== 'ok') {
                 if (isset($asked[$filter])) {
-                    if ((string) $result->errcode === self::NOT_FOUND) {
-                        $this->answered[$filter] = true;
-                    } else {
+                    if ((string) $result->errcode !== self::NOT_FOUND) {
                         $failed[$filter] = trim((string) $result->errtext);
                     }
                 }
