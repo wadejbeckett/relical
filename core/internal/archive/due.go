@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -558,6 +559,9 @@ func (s *scheduler) after(t target) func(ctx context.Context, lock *RunLock, res
 			return
 		}
 		p := s.env.Copy.Paths
+		if res.Skipped == "" {
+			s.dropPlans(p, res)
+		}
 		w, err := readWatch(p, res.AID)
 		if err != nil {
 			res.warn("the archive's watch file could not be read, so it starts again: %v", err)
@@ -575,6 +579,20 @@ func (s *scheduler) after(t target) func(ctx context.Context, lock *RunLock, res
 				res.warn("the archive's watch file could not be written: %v", err)
 			}
 		}
+	}
+}
+
+// dropPlans deletes the clean-up plans of the archive that expired by
+// the arithmetic clock, under the run's run.lock, so a plan, used or
+// not, outlives its day by no more than the time to the archive's next
+// run. An archive with no index yet has none.
+func (s *scheduler) dropPlans(p Paths, res *CopyResult) {
+	path := p.Index(res.AID)
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if _, err := index.NewWriter(path).DropPlans(s.env.clock().Unix()); err != nil {
+		res.warn("the expired clean-up plans could not be deleted: %v", err)
 	}
 }
 

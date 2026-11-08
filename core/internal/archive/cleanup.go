@@ -12,12 +12,13 @@ package archive
 // the result as a plan, valid 24 hours: every message older than the date
 // that removal may take, by folder GUID, UIDVALIDITY, UID and message
 // GUID, with the count of each mailbox. The plan, and the deletion of the
-// plans that expired, are its only writes. A message is counted "remove
+// plans that expired (which every archive run makes too), are its only
+// writes. A message is counted "remove
 // now" when the index holds it archived and confirmed in a snapshot it
 // holds as present, "archived first" otherwise.
 //
 // The run (`archive-cleanup --plan P --confirm D`) copies the archive
-// first, the run's budget lifted for mail older than the cut-off, so what
+// first, the run's budget lifted for the messages the plan names, so what
 // was to be archived first is, and then runs removal (5.3) with the plan:
 // R0 without the mode, the grace and the cap, and R2 to R6 for the fresh
 // candidates that the plan also names (an intersection: a message the
@@ -140,8 +141,8 @@ func CleanupDryRun(ctx context.Context, env SchedEnv, inv inventory.Inventory, d
 	case m.State != StateActive:
 		return CleanupPlan{}, fmt.Errorf("archive %s is %s; %s", t.aid, stateName(m), done)
 	}
-	// Plans live 24 hours: each dry run deletes those that expired, so
-	// the index holds at most a day's.
+	// Plans live 24 hours: each dry run, and each archive run, deletes
+	// those that expired.
 	if _, err := w.DropPlans(now.Unix()); err != nil {
 		return CleanupPlan{}, fmt.Errorf("archive %s: the expired plans could not be deleted: %w; %s", t.aid, err, done)
 	}
@@ -564,7 +565,7 @@ func parsePlanItem(s string) (index.PlanItem, error) {
 // that differs from the domain, a plan that is not the archive's, not a
 // clean-up plan or expired, and a --mailbox the plan was not made for.
 // Then it runs the archive's copy (waiting OneLockWait for its run.lock)
-// with the budget lifted for mail older than the plan's cut-off, and
+// with the budget lifted for the messages the plan names, and
 // removal with the plan. The result has action cleanup and, in removal,
 // what was planned, removed and left of each mailbox, with why. A
 // clean-up fails when its removal was skipped (nothing it was asked to
@@ -607,7 +608,7 @@ func RunCleanup(ctx context.Context, env SchedEnv, inv inventory.Inventory, doma
 	cenv := env.Copy
 	cenv.Deadline = start.Add(time.Duration(env.Cfg.Archive.MaxRunHours) * time.Hour)
 	cenv.LockWait, cenv.After, cenv.Remove = OneLockWait, s.after(t), s.remover()
-	cenv.BudgetExemptBefore = p.Cutoff
+	cenv.BudgetPlan = plan
 	res := env.run(ctx, cenv, t.d)
 	out.KeyCreated = res.KeyCreated
 	r := s.result(res, t, Outcome{})

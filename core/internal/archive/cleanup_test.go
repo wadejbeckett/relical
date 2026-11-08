@@ -18,6 +18,7 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/locator"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
 	"github.com/wadejbeckett/relical/core/internal/testutil/dovecotmodel"
+	"github.com/wadejbeckett/relical/core/internal/testutil/resticmodel"
 )
 
 // cleanupDry runs archive-cleanup --dry-run a minute after the last step.
@@ -708,5 +709,146 @@ func TestCleanupDryRunChecksTheRealClock(t *testing.T) {
 	}
 	if got := x.plans(); len(got) != 0 {
 		t.Errorf("plans %q", got)
+	}
+}
+
+// A clean-up whose read-back of a group fails (restic restore exits
+// non-zero, or fewer files arrive than were asked for) removes nothing
+// of the group and fails, naming the read-back as why the mailbox's
+// planned messages were left: the failure is never put down to the
+// mailbox's user.
+func TestCleanupFailsWhenTheReadBackFails(t *testing.T) {
+	for name, fault := range map[string]resticmodel.Fault{
+		"restore fails":   {Command: "restore", Times: 1, Exit: 1, Stderr: "Fatal: unable to open repository: connection lost"},
+		"no file arrives": {Command: "restore", Times: 1, Exit: 0, Stdout: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newRmFix(t)
+			a := x.deliver("INBOX", "old one\n", x.old(), "S")
+			if r := x.one(); !r.OK {
+				t.Fatalf("%+v", r)
+			}
+			x.escrow()
+			p, err := x.cleanupDry("", x.f.clock.Add(-7*24*time.Hour))
+			if err != nil || p.Total.RemoveMessages != 1 {
+				t.Fatalf("%s %v", jsonOf(p), err)
+			}
+			x.f.rs.Fault(fault)
+			r := x.cleanupOne(p.Plan)
+			rm := r.Archive.Removal
+			ms := rm.Mailboxes
+			if r.OK || rm.Removed != 0 || len(ms) != 1 || !ms[0].Failed || ms[0].Skipped != 1 ||
+				!strings.HasPrefix(ms[0].Reason, "the read-back of snapshot ") || strings.Contains(ms[0].Reason, "mail client") {
+				t.Fatalf("clean-up %+v\nmailboxes %s", r, jsonOf(ms))
+			}
+			if want := "plan " + p.Plan + ": 0 of 1 planned messages removed; " + alice + ": 1 planned message left: " + ms[0].Reason + "; run a new dry run to continue"; r.Error != want {
+				t.Errorf("error %q\nwant  %q", r.Error, want)
+			}
+			if !x.has("INBOX", a) {
+				t.Error("the message went although its read-back failed")
+			}
+		})
+	}
+}
+
+// A clean-up whose planned messages were all deleted, or all flagged,
+// by the mailbox's user since the dry run has nothing to remove; it
+// succeeds and says so, mailbox by mailbox.
+func TestCleanupOfMailTheUserChangedSinceTheDryRun(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(x *rmFix, guid string)
+		reason string
+	}{
+		"deleted": {func(x *rmFix, g string) { x.f.dc.Delete(alice, "INBOX", g) }, "1 message was deleted, moved or changed since the dry run"},
+		"flagged": {func(x *rmFix, g string) { x.f.dc.SetFlags(alice, "INBOX", g, "FS") }, "1 message was flagged since the dry run (keep_flagged)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newRmFix(t)
+			a := x.deliver("INBOX", "old one\n", x.old(), "S")
+			if r := x.one(); !r.OK {
+				t.Fatalf("%+v", r)
+			}
+			x.escrow()
+			p, err := x.cleanupDry("", x.f.clock.Add(-7*24*time.Hour))
+			if err != nil || p.Total.RemoveMessages != 1 {
+				t.Fatalf("%s %v", jsonOf(p), err)
+			}
+			tc.change(x, a)
+			r := x.cleanupOne(p.Plan)
+			rm := r.Archive.Removal
+			if !r.OK || r.Error != "" || rm.State != job.RemovalDone || rm.Removed != 0 || r.Note != "plan "+p.Plan+": 0 of 1 planned messages removed" {
+				t.Fatalf("clean-up %+v %+v", r, rm)
+			}
+			want := `[{"login":"alice@example.test","planned":1,"removed":0,"skipped":1,"reason":"` + tc.reason + `"}]`
+			if got := jsonOf(rm.Mailboxes); got != want {
+				t.Errorf("mailboxes %s\nwant      %s", got, want)
+			}
+		})
+	}
+}
+
+// A clean-up's budget is lifted only for the messages its plan names: a
+// clean-up of one mailbox does not archive the old mail of another
+// mailbox past the run's budget, which waits for the next run.
+func TestCleanupLiftsTheBudgetOnlyForItsPlan(t *testing.T) {
+	x := newRmFix(t)
+	x.f.dc.AddUser(bob, -1)
+	x.deliver("INBOX", "alice's\n", x.old(), "S")
+	x.f.dc.Deliver(bob, "INBOX", testutil.Mail{Body: "bob's\n", Received: x.old(), Flags: "S"})
+	if r := x.one(); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	x.escrow()
+	late := x.deliver("INBOX", "alice's late old one\n", x.old(), "S")
+	for i := 0; i < 5; i++ {
+		x.f.dc.Deliver(bob, "INBOX", testutil.Mail{Body: fmt.Sprintf("bob's old %d\n", i), Received: x.old(), Flags: "S"})
+	}
+	p, err := x.cleanupDry("alice", x.f.clock.Add(-7*24*time.Hour))
+	if err != nil || len(p.Mailboxes) != 1 || p.Mailboxes[0].ArchiveFirstMessages != 1 {
+		t.Fatalf("%s %v", jsonOf(p), err)
+	}
+	x.env.Copy.Archive.RunBudgetBytes = 1
+	out, err := x.cleanupRun("alice", p.Plan, "example.test")
+	if err != nil || len(out.Results) != 1 {
+		t.Fatalf("%+v %v", out, err)
+	}
+	r := out.Results[0]
+	if rm := r.Archive.Removal; !r.OK || rm.Removed != 2 {
+		t.Fatalf("clean-up %+v %+v", r, rm)
+	}
+	// Under the run's budget of 1 byte at most one of bob's messages is
+	// staged before the budget is spent; alice's planned one is staged
+	// past it.
+	if r.Archive.Added > 2 {
+		t.Errorf("the clean-up archived %d messages: bob's old mail went past the budget", r.Archive.Added)
+	}
+	if x.has("INBOX", late) {
+		t.Error("alice's planned message stayed")
+	}
+}
+
+// Every archive run deletes the plans that expired, so a plan never
+// outlives its day by more than the time to the next run.
+func TestArchiveRunDeletesExpiredPlans(t *testing.T) {
+	x := newRmFix(t)
+	x.deliver("INBOX", "old one\n", x.old(), "S")
+	if r := x.one(); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	old, err := x.cleanupDry("", x.f.clock.Add(-7*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.f.clock = x.f.clock.Add(13 * time.Hour)
+	young, err := x.cleanupDry("", x.f.clock.Add(-7*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.f.clock = x.f.clock.Add(10 * time.Hour)
+	if r := x.one(); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	if got := x.plans(); len(got) != 1 || got[0] != young.Plan {
+		t.Errorf("plans %q, want only %s (%s expired)", got, young.Plan, old.Plan)
 	}
 }

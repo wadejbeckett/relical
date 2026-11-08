@@ -32,7 +32,7 @@ func (rm *remover) readBack(ctx context.Context, g *group) map[index.SHA]bool {
 	c := rm.c
 	s, ok := rm.listing[g.id]
 	if !ok || len(s.Paths) != 1 || !config.CleanAbs(s.Paths[0]) {
-		rm.warn("snapshot %s is not in the snapshot listing read now with one stage path; its %s wait", g.id, plural(len(g.shas), "content", "contents"))
+		rm.groupWarn("the read-back of snapshot %s cannot run: it is not in the snapshot listing read now with one stage path; its %s wait", g.id, plural(len(g.shas), "content", "contents"))
 		return nil
 	}
 	stage := s.Paths[0]
@@ -42,7 +42,7 @@ func (rm *remover) readBack(ctx context.Context, g *group) map[index.SHA]bool {
 	}
 	need := g.bytes + g.bytes/10 + minStateFree
 	if n, err := free(c.env.Paths.Dir(c.aid)); err != nil || n < need {
-		rm.warn("the state file system has too little space to read back %s of snapshot %s (%v); they wait", humanBytes(g.bytes), g.id, err)
+		rm.groupWarn("the read-back of snapshot %s cannot run: the state file system has too little space to read back %s (%v); they wait", g.id, humanBytes(g.bytes), err)
 		return nil
 	}
 	target := verifyDir(c.env.Paths, c.aid)
@@ -142,7 +142,7 @@ func (rm *remover) fault(id index.SnapID, what string) {
 		fmt.Sprintf("the removal read-back of snapshot %s failed %d times in a row; archive-repair can examine the repository", id, readBackFaultAlarmAt),
 		map[string]any{"snapshot": id.String(), "error": what}, nil)
 	if err != nil {
-		rm.warn("an alarm could not be made: %v", err)
+		rm.groupWarn("the read-back of snapshot %s: %s; nothing of it is removed this run (an alarm could not be made: %v)", id, what, err)
 		return
 	}
 	n, aid, err := c.w.DumpFailed(id, readBackFaultAlarmAt, &a)
@@ -151,7 +151,7 @@ func (rm *remover) fault(id index.SnapID, what string) {
 		return
 	}
 	rm.alarmed(aid)
-	rm.warn("the read-back of snapshot %s: %s (%d in a row); nothing of it is removed this run", id, what, n)
+	rm.groupWarn("the read-back of snapshot %s: %s (%d in a row); nothing of it is removed this run", id, what, n)
 }
 
 func shaStrings(shas []index.SHA) []string {

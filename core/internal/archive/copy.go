@@ -181,12 +181,13 @@ type CopyEnv struct {
 	// a run that copied without a failure, before the run's end is
 	// recorded, and keeps what it returns in CopyResult.Removal.
 	Remove func(ctx context.Context, x *Removing) job.Removal
-	// BudgetExemptBefore, when set (a clean-up, plan 5.4: unix seconds,
-	// the plan's cut-off), lifts the run's budget of new bytes for
-	// messages received before it, so the clean-up archives everything
-	// its plan may remove; younger mail still stops at the budget and
+	// BudgetPlan, when set (a clean-up, plan 5.4: the plan's id), lifts
+	// the run's budget of new bytes for the messages the plan names
+	// (same folder GUID, UIDVALIDITY, UID and message GUID), so the
+	// clean-up archives everything its plan may remove; all other mail,
+	// of the plan's mailboxes or not, still stops at the budget and
 	// waits for the next run.
-	BudgetExemptBefore int64
+	BudgetPlan string
 
 	hooks *copyHooks
 }

@@ -231,6 +231,19 @@ func (rm *remover) boxWarn(login, folder, format string, a ...any) {
 	}
 }
 
+// groupWarn warns that a group of candidates of the mailbox removal is
+// in waits (its read-back failed or could not run), and in a clean-up
+// keeps the first such warning as why the mailbox's planned messages
+// were left, so the clean-up fails instead of putting them down to the
+// mailbox's user.
+func (rm *remover) groupWarn(format string, a ...any) {
+	msg := fmt.Sprintf(format, a...)
+	rm.warn("%s", msg)
+	if st := rm.perBox[rm.cur]; st != nil && st.why == "" {
+		st.why = msg
+	}
+}
+
 // nextRun is what takes up what this job leaves: the next run, or for a
 // clean-up a new dry run (the next run does not carry the plan).
 func (rm *remover) nextRun() string {
@@ -241,11 +254,14 @@ func (rm *remover) nextRun() string {
 }
 
 // boxState is what a clean-up did with one mailbox: the R2 counts of its
-// planned messages when the job came to it, how many went, and the first
-// warning or stop that left any of them.
+// planned messages when the job came to it, how many went, how many R6
+// dropped because the mailbox changed while removal ran (gone or changed
+// in listing L1, flagged before the expunge), and the first warning or
+// stop that left any of them.
 type boxState struct {
 	n       counts
 	removed int
+	dropped int
 	why     string
 }
 
@@ -299,6 +315,9 @@ func (rm *remover) whyLeft(login string, listed bool, st *boxState, e job.Remova
 		if why == "" {
 			why = rm.stopped
 		}
+		if why == "" {
+			return "removal did not come to the mailbox", true
+		}
 		return "removal stopped before it came to the mailbox: " + why, true
 	case st.why != "":
 		return st.why, true
@@ -316,8 +335,16 @@ func (rm *remover) whyLeft(login string, listed bool, st *boxState, e job.Remova
 	if gone := e.Planned - n.candidates - n.keptFlagged - n.notConfirmed; gone > 0 {
 		parts = append(parts, plural(gone, "message was", "messages were")+" deleted, moved or changed since the dry run")
 	}
-	if left := n.candidates - e.Removed; left > 0 {
-		parts = append(parts, plural(left, "message", "messages")+" changed while removal ran (deleted, flagged or changed by a mail client)")
+	left := max(n.candidates-e.Removed, 0)
+	if changed := min(left, st.dropped); changed > 0 {
+		parts = append(parts, plural(changed, "message", "messages")+" changed while removal ran (deleted, flagged or changed by a mail client)")
+		left -= changed
+	}
+	if left > 0 {
+		// Candidates no warning, stop or change of the mailbox accounts
+		// for: never put down to the mailbox's user.
+		parts = append(parts, plural(left, "message was", "messages were")+" not read back and removed")
+		failed = true
 	}
 	if len(parts) == 0 {
 		return "it was not removed", true
@@ -485,7 +512,14 @@ func (rm *remover) run(ctx context.Context) job.Removal {
 		return rm.skip("the owner of the archive's destination is not known")
 	}
 	if total == 0 {
-		// Nothing to remove: no restic call, no clock check.
+		// Nothing to remove: no restic call, no clock check. A clean-up
+		// still tells each planned mailbox's counts, so its result says
+		// why the planned messages were left.
+		if rm.cleanup {
+			for _, b := range boxes {
+				rm.perBox[b.mb.Login] = &boxState{n: counts[b.mbx]}
+			}
+		}
 		rm.out.State = job.RemovalDone
 		return rm.out
 	}
@@ -1285,6 +1319,7 @@ func (rm *remover) folder(ctx context.Context, b box, row dovecot.Folder, snap s
 		}
 		alive = append(alive, cd)
 	}
+	rm.dropped(len(fc) - len(alive))
 	if len(alive) == 0 {
 		return true
 	}
@@ -1348,6 +1383,7 @@ func (rm *remover) folder(ctx context.Context, b box, row dovecot.Folder, snap s
 				gone = append(gone, cand[p.UID])
 			case rm.keepFlagged && m.Flagged():
 				// Flagged since L1: the guard left it.
+				rm.dropped(1)
 			default:
 				ineffective++
 			}
@@ -1460,6 +1496,14 @@ func (rm *remover) record(why index.GoneWhy, reason string, g index.GUID, uidv u
 	}
 	rm.c.removed += len(gone)
 	return nil
+}
+
+// dropped counts n candidates of the mailbox removal is in that R6 left
+// because the mailbox changed while removal ran.
+func (rm *remover) dropped(n int) {
+	if st := rm.perBox[rm.cur]; st != nil {
+		st.dropped += n
+	}
 }
 
 // raise raises an alarm, which freezes removal until acknowledged.

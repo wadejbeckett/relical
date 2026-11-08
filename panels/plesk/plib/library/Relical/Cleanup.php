@@ -185,14 +185,21 @@ final class Cleanup
                 sprintf('Mail of %s received before %s that would be removed from the mailboxes now: %d messages (%s). Nothing was removed.', $text($result['domain'] ?? ''), $before, $int($total['remove_messages'] ?? null), Status::bytes($int($total['remove_bytes'] ?? null))),
                 sprintf('The plan %s is valid until %s. Mail older than the date that is not archived yet is archived first.', $text($result['plan'] ?? ''), $text($result['expires'] ?? '')),
             ];
+            // What the dry run skipped, as the copy skips it (a mailbox or
+            // a folder): nothing of it is in the plan.
+            foreach (is_array($result['warnings'] ?? null) ? $result['warnings'] : [] as $w) {
+                if (is_string($w) && $w !== '') {
+                    $lines[] = 'Not in the plan, so not cleaned up: ' . $w . '.';
+                }
+            }
             $rows = [];
             foreach (is_array($result['mailboxes'] ?? null) ? $result['mailboxes'] : [] as $m) {
                 if (is_array($m)) {
-                    $rows[] = [$text($m['login'] ?? ''), $text($m['remove_messages'] ?? ''), Status::bytes($int($m['remove_bytes'] ?? null)), $text($m['archive_first_messages'] ?? ''), Status::bytes($int($m['archive_first_bytes'] ?? null)), $text($m['kept_flagged'] ?? ''), $text($m['exempt_folders'] ?? '')];
+                    $rows[] = [$text($m['login'] ?? ''), $text($m['remove_messages'] ?? ''), Status::bytes($int($m['remove_bytes'] ?? null)), $text($m['archive_first_messages'] ?? ''), Status::bytes($int($m['archive_first_bytes'] ?? null)), $text($m['kept_flagged'] ?? ''), $text($m['exempt_folders'] ?? ''), (string) $int($m['skipped_folders'] ?? null)];
                 }
             }
 
-            return ['lines' => $lines, 'table' => ['head' => ['Mailbox', 'Would be removed', 'Size', 'Archived first', 'Size', 'Flagged, kept', 'Exempt folders'], 'rows' => $rows]];
+            return ['lines' => $lines, 'table' => ['head' => ['Mailbox', 'Would be removed', 'Size', 'Archived first', 'Size', 'Flagged, kept', 'Exempt folders', 'Skipped folders'], 'rows' => $rows]];
         }
         $lines = [];
         foreach (array_is_list($result) ? $result : [] as $r) {
@@ -203,6 +210,12 @@ final class Cleanup
             $lines[] = sprintf('Clean-up: %d of %d planned messages (%s) removed from the mailboxes.', $int($removal['removed'] ?? null), $int($removal['planned'] ?? null), Status::bytes($int($removal['removed_bytes'] ?? null)));
             if (($removal['state'] ?? null) === 'stopped' || ($removal['state'] ?? null) === 'skipped') {
                 $lines[] = 'It stopped: ' . $text($removal['reason'] ?? '') . '.';
+            }
+            // Each mailbox that kept planned messages, and why.
+            foreach (is_array($removal['mailboxes'] ?? null) ? $removal['mailboxes'] : [] as $m) {
+                if (is_array($m) && $int($m['skipped'] ?? null) > 0) {
+                    $lines[] = sprintf('%s: %d of %d planned messages removed, %d left: %s.', $text($m['login'] ?? ''), $int($m['removed'] ?? null), $int($m['planned'] ?? null), $int($m['skipped']), $text($m['reason'] ?? ''));
+                }
             }
             if ($text($r['note'] ?? '') !== '') {
                 $lines[] = $text($r['note']) . '.';

@@ -153,10 +153,40 @@ final class CleanupTest extends TestCase
         $dry = Cleanup::summary('cleanup-dry-run', self::dryRun()['result']);
         self::assertStringContainsString('30211 messages (2.7 GiB)', $dry['lines'][0]);
         self::assertStringContainsString('2026-11-07T11:00:00Z', $dry['lines'][1]);
-        self::assertSame([['alice@example.test', '30211', '2.7 GiB', '12', '880.0 KiB', '77', '1']], $dry['table']['rows']);
+        self::assertSame([['alice@example.test', '30211', '2.7 GiB', '12', '880.0 KiB', '77', '1', '0']], $dry['table']['rows']);
+        self::assertCount(2, $dry['lines'], 'a dry run without warnings has no line about them');
 
         $run = Cleanup::summary('cleanup', json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/cli/archive-cleanup.json'), true));
         self::assertContains('Clean-up: 30223 of 30223 planned messages (2.7 GiB) removed from the mailboxes.', $run['lines']);
+        self::assertSame([], array_values(array_filter($run['lines'], static fn (string $l): bool => str_starts_with($l, 'alice@'))), 'a mailbox with nothing left has no line');
         self::assertNull(Cleanup::summary('archive', []));
+    }
+
+    public function testTheSummariesSayWhatWasLeftOut(): void
+    {
+        $fixture = json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/cli/archive-cleanup-dry-run.json'), true);
+        $mailboxes = $fixture['mailboxes'];
+        $mailboxes[0]['skipped_folders'] = 1;
+        $warnings = [
+            'mailbox alice@example.test, folder "Copy": Dovecot lists folder GUID 0123456789abcdef0123456789abcdef 2 times; skipped, nothing of it was planned',
+            'mailbox bob@example.test: its INBOX has GUID 0123456789abcdef0123456789abcdef, as another mailbox\'s (a Maildir copied with Dovecot\'s files); skipped, nothing of it was planned',
+        ];
+        $dry = Cleanup::summary('cleanup-dry-run', self::dryRun([], ['mailboxes' => $mailboxes, 'warnings' => $warnings])['result']);
+        self::assertSame('Skipped folders', end($dry['table']['head']));
+        self::assertSame('1', end($dry['table']['rows'][0]));
+        foreach ($warnings as $w) {
+            self::assertContains('Not in the plan, so not cleaned up: ' . $w . '.', $dry['lines']);
+        }
+
+        $result = json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/cli/archive-cleanup.json'), true);
+        $result[0]['ok'] = false;
+        $result[0]['archive']['removal']['removed'] = 30222;
+        $result[0]['archive']['removal']['mailboxes'] = [
+            ['login' => 'alice@example.test', 'planned' => 30222, 'removed' => 30222, 'skipped' => 0],
+            ['login' => 'bob@example.test', 'planned' => 1, 'removed' => 0, 'skipped' => 1, 'reason' => 'the read-back of snapshot 2e4f6a8c: restic restore failed (1 in a row); nothing of it is removed this run'],
+        ];
+        $run = Cleanup::summary('cleanup', $result);
+        self::assertContains('bob@example.test: 0 of 1 planned messages removed, 1 left: the read-back of snapshot 2e4f6a8c: restic restore failed (1 in a row); nothing of it is removed this run.', $run['lines']);
+        self::assertSame([], array_values(array_filter($run['lines'], static fn (string $l): bool => str_starts_with($l, 'alice@'))), 'a mailbox with nothing left has no line');
     }
 }
