@@ -132,7 +132,7 @@ final class Installer
                 ConfigWriter::render($configInput, $serverId);
             } catch (\InvalidArgumentException $e) {
                 throw new \InvalidArgumentException(sprintf(
-                    'the saved settings cannot be used: %s; nothing was changed. Correct it in Extensions > Relical Backup and save, or run the installer again once it is corrected',
+                    'the saved settings cannot be used: %s; nothing was changed. Correct it in Extensions > Relical for Plesk and save, or run the installer again once it is corrected',
                     $e->getMessage()
                 ), 0, $e);
             }

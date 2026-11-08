@@ -57,7 +57,7 @@ $facts = static function (array $row) use ($e): string {
 <?php if ($p['unreadable'] > 0): ?>
 <p class="relical-error"><?php echo $e($p['unreadable'] === 1 ? '1 entry of the list could not be read.' : $p['unreadable'] . ' entries of the list could not be read.'); ?></p>
 <?php endif; ?>
-<p><a href="<?php echo $e($this->backUrl); ?>">Back to Relical Backup</a></p>
+<p><a href="<?php echo $e($this->backUrl); ?>">Back to Relical for Plesk</a></p>
 
 <?php else: ?>
 <?php $row = $this->row; ?>

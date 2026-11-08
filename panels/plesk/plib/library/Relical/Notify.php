@@ -101,7 +101,7 @@ final class Notify
         $lines = array_slice($logTail, -self::MAIL_LOG_LINES);
         $listed = array_slice($failures, 0, self::MAIL_FAILURE_LINES);
         $body = sprintf("%s (%s) failed on %s at %s.\n\n", ucfirst($what), $unit, $host, gmdate('Y-m-d H:i', $now) . ' UTC')
-            . "Open Extensions > Relical Backup in Plesk for the status and the last report, or run\n"
+            . "Open Extensions > Relical for Plesk in Plesk for the status and the last report, or run\n"
             . sprintf("    journalctl -u %s\n\n", $unit)
             . ($listed === [] ? '' : "What the last report shows:\n\n- " . implode("\n- ", $listed) . "\n"
                 . (count($failures) > count($listed) ? sprintf("- and %d more\n", count($failures) - count($listed)) : '') . "\n")

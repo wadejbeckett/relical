@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <module>
     <id>relical</id>
-    <name>Relical Backup</name>
-    <description>Relical backs up each subscription's mail, website files and databases, plus the Plesk configuration, into encrypted restic repositories, and restores them beside the live data without overwriting it.</description>
+    <name>Relical for Plesk</name>
+    <description>Relical for Plesk backs up each subscription's mail, website files and databases, plus the Plesk configuration, into encrypted restic repositories and restores them beside the live data without overwriting it. Its email archiving keeps a copy of every message of a domain, and where chosen removes old mail from the mailboxes once it is archived.</description>
     <category>backup</category>
     <version>0.3.0</version>
     <release>1</release>

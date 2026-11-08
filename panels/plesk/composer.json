@@ -1,6 +1,6 @@
 {
     "name": "noiz/relical-plesk",
-    "description": "Relical Backup: Plesk extension. Panel adapter over the panel-agnostic relical core binary.",
+    "description": "Relical for Plesk: the Plesk extension of Relical. Panel adapter over the panel-agnostic relical core binary.",
     "type": "project",
     "license": "GPL-3.0-or-later",
     "keywords": ["backup", "restic", "plesk"],

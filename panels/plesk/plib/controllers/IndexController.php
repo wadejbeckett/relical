@@ -66,7 +66,7 @@ class IndexController extends pm_Controller_Action
 
         require_once __DIR__ . '/../library/autoload.php';
 
-        $this->view->pageTitle = 'Relical Backup';
+        $this->view->pageTitle = 'Relical for Plesk';
     }
 
     /** Settings, email archiving, the public key, the connection, the status table and the last report. */
@@ -163,7 +163,7 @@ class IndexController extends pm_Controller_Action
             return;
         }
 
-        $this->view->pageTitle = 'Relical Backup: Storage Box connection';
+        $this->view->pageTitle = 'Relical for Plesk: Storage Box connection';
         $this->view->backUrl = pm_Context::getBaseUrl();
         $this->view->scan = null;
         $this->view->form = $check;
@@ -230,7 +230,7 @@ class IndexController extends pm_Controller_Action
             return;
         }
 
-        $this->view->pageTitle = 'Relical Backup: test connection';
+        $this->view->pageTitle = 'Relical for Plesk: test connection';
         $this->view->form = $form;
     }
 
@@ -288,7 +288,7 @@ class IndexController extends pm_Controller_Action
             return;
         }
 
-        $this->view->pageTitle = 'Relical Backup: back up now';
+        $this->view->pageTitle = 'Relical for Plesk: back up now';
         $this->view->what = $all ? 'every subscription, then the Plesk configuration' : $subscription;
         $this->view->running = $this->runInProgress();
         $this->view->form = $form;
@@ -323,7 +323,7 @@ class IndexController extends pm_Controller_Action
             return;
         }
 
-        $this->view->pageTitle = 'Relical Backup: key escrow upload';
+        $this->view->pageTitle = 'Relical for Plesk: key escrow upload';
         $this->view->recipients = $recipients;
         $this->view->form = $form;
         $this->view->backUrl = pm_Context::getBaseUrl();
@@ -370,7 +370,7 @@ class IndexController extends pm_Controller_Action
             return;
         }
 
-        $this->view->pageTitle = 'Relical Backup: adopt repository';
+        $this->view->pageTitle = 'Relical for Plesk: adopt repository';
         $this->view->subscription = $subscription;
         $this->view->form = $form;
         $this->view->backUrl = pm_Context::getBaseUrl();
@@ -421,7 +421,7 @@ class IndexController extends pm_Controller_Action
             $page = $this->subscriptionPage($id, true) ?? $page;
         }
 
-        $this->view->pageTitle = 'Relical Backup: ' . $page['facts']['name'];
+        $this->view->pageTitle = 'Relical for Plesk: ' . $page['facts']['name'];
         $this->view->page = $page['view'];
         $this->view->switchesForm = $switches;
         $this->view->settingsForm = $settingsForm;
@@ -517,7 +517,7 @@ class IndexController extends pm_Controller_Action
             }
         }
 
-        $this->view->pageTitle = 'Relical Backup: ' . AdminSubscriptionView::JOB_LABELS[$kind];
+        $this->view->pageTitle = 'Relical for Plesk: ' . AdminSubscriptionView::JOB_LABELS[$kind];
         $this->view->kind = $kind;
         $this->view->row = $row;
         $this->view->alarm = $alarm;
@@ -560,7 +560,7 @@ class IndexController extends pm_Controller_Action
         $record = ($answer['found'] ?? false) === true && is_array($answer['record'] ?? null) ? $answer['record'] : [];
         $subscription = is_string($record['subscription'] ?? null) ? $record['subscription'] : '';
 
-        $this->view->pageTitle = 'Relical Backup: archive job';
+        $this->view->pageTitle = 'Relical for Plesk: archive job';
         $this->view->job = $job;
         $this->view->status = $view;
         $this->view->label = AdminSubscriptionView::allJobLabels()[$view['kind']] ?? $view['kind'];
@@ -680,7 +680,7 @@ class IndexController extends pm_Controller_Action
             }
         }
 
-        $this->view->pageTitle = 'Relical Backup: clean-up of ' . $domain;
+        $this->view->pageTitle = 'Relical for Plesk: clean-up of ' . $domain;
         $this->view->domain = $domain;
         $this->view->confirming = $after !== '';
         $this->view->dryRun = $after !== '' && $dryRun !== null ? Cleanup::summary('cleanup-dry-run', is_array($dryRun['result'] ?? null) ? $dryRun['result'] : null) : null;
@@ -710,7 +710,7 @@ class IndexController extends pm_Controller_Action
         $request = $this->getRequest();
         $list = RootScripts::run('archive-read.php', ['list'], self::SCRIPT_TIMEOUT);
         $page = ArchivesView::build($list['code'] === 0 && is_array($list['data']) ? $list['data'] : ['error' => RootScripts::error($list)], time());
-        $this->view->pageTitle = 'Relical Backup: email archives';
+        $this->view->pageTitle = 'Relical for Plesk: email archives';
         $this->view->page = $page;
         $this->view->url = pm_Context::getActionUrl('index', 'archives');
         $this->view->backUrl = pm_Context::getBaseUrl();
@@ -1001,7 +1001,7 @@ class IndexController extends pm_Controller_Action
             return;
         }
 
-        $this->view->pageTitle = 'Relical Backup: cancel the removal';
+        $this->view->pageTitle = 'Relical for Plesk: cancel the removal';
         $this->view->subscription = $page['facts']['name'];
         $this->view->graces = $graces;
         $this->view->form = $form;
@@ -1011,7 +1011,7 @@ class IndexController extends pm_Controller_Action
     /** GET: the last 200 lines of the core's log. */
     public function logAction()
     {
-        $this->view->pageTitle = 'Relical Backup: log';
+        $this->view->pageTitle = 'Relical for Plesk: log';
         $this->view->backUrl = pm_Context::getBaseUrl();
         $this->view->logPath = Paths::LOG;
         $this->view->lines = [];

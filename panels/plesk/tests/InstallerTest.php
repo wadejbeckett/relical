@@ -538,7 +538,7 @@ final class InstallerTest extends TestCase
             self::assertStringContainsString("this server's host name web_01.example.test cannot be used as the server name", $e->getMessage());
             self::assertStringContainsString('nothing was changed', $e->getMessage());
             self::assertStringNotContainsString('saved settings', $e->getMessage());
-            self::assertStringNotContainsString('Extensions > Relical Backup', $e->getMessage());
+            self::assertStringNotContainsString('Extensions > Relical for Plesk', $e->getMessage());
         }
     }
 

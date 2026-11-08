@@ -1,4 +1,4 @@
-# Installed by the Relical Backup extension for Plesk; rewritten on every
+# Installed by Relical for Plesk; rewritten on every
 # install and upgrade, so local changes belong in a drop-in
 # (systemctl edit relical-backup.service).
 [Unit]
