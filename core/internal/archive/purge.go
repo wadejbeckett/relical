@@ -847,6 +847,7 @@ type purgeListing struct {
 	dirs       map[string]bool     // keys, data, index, snapshots, locks
 	dataDirs   []string            // the data/xx that exist
 	files      map[string][]string // directory (relative: keys, data/00) -> file names
+	probes     []string            // clock probes a stopped removal left (clock.go)
 	unexpected []string
 }
 
@@ -886,6 +887,8 @@ func (e *PurgeEnv) list(ctx context.Context, tr destination.Transport, dir strin
 			ls.config = true
 		case among(repoDirs, n):
 			ls.dirs[n] = true
+		case clockProbeRE.MatchString(n):
+			ls.probes = append(ls.probes, n)
 		default:
 			odd("", n)
 		}
@@ -931,8 +934,9 @@ func among(list []string, s string) bool {
 
 // deleteAll deletes what the listing found, in batches built from fixed
 // templates and the validated names only: first keys/ and config (after
-// which no one can open the repository), then the files of data/, index/,
-// snapshots/ and locks/, then each emptied directory and the archive's
+// which no one can open the repository), then any clock probe a stopped
+// removal left (clock.go) and the files of data/, index/, snapshots/ and
+// locks/, then each emptied directory and the archive's
 // own. A directory that held a name Relical does not delete is left in
 // place, and so is the archive's directory. It returns the number of
 // files deleted.
@@ -998,6 +1002,11 @@ func (e *PurgeEnv) deleteAll(ctx context.Context, tr destination.Transport, ls *
 	}
 	if err := flush(); err != nil {
 		return deleted, err
+	}
+	for _, n := range ls.probes {
+		if err := rm("", n); err != nil {
+			return deleted, err
+		}
 	}
 	for _, rel := range append(append([]string{}, ls.dataDirs...), "index", "snapshots", "locks") {
 		for _, n := range ls.files[rel] {

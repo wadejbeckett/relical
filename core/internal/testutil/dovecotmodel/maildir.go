@@ -361,6 +361,25 @@ func writeIndex(dir string, ix *index) error {
 	return writeAtomic(filepath.Join(dir, indexName), b)
 }
 
+// SetReceived changes the received date the index of folder directory
+// dir caches for the message whose file base is base, as an index
+// rebuilt from the files or a client's APPEND with a date can.
+func SetReceived(dir, base string, at int64) error {
+	ix, err := readIndex(dir)
+	if err != nil {
+		return err
+	}
+	if ix != nil {
+		for _, m := range ix.Msgs {
+			if m.Base == base {
+				m.Received = at
+				return writeIndex(dir, ix)
+			}
+		}
+	}
+	return fmt.Errorf("the index of %s holds no message %s", dir, base)
+}
+
 func writeAtomic(p string, b []byte) error {
 	tmp := p + ".fake-tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {

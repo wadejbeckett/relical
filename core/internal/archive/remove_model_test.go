@@ -16,9 +16,11 @@ import (
 
 	"github.com/wadejbeckett/relical/core/internal/archive/index"
 	"github.com/wadejbeckett/relical/core/internal/dovecot"
+	"github.com/wadejbeckett/relical/core/internal/job"
 	"github.com/wadejbeckett/relical/core/internal/keys"
 	"github.com/wadejbeckett/relical/core/internal/locator"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
+	"github.com/wadejbeckett/relical/core/internal/testutil/dovecotmodel"
 	"github.com/wadejbeckett/relical/core/internal/testutil/resticmodel"
 )
 
@@ -28,9 +30,13 @@ import (
 // re-create, archive runs with removal, kills at every point of
 // removal, destination rollbacks, damaged packs, unreadable snapshot
 // files (transient), clock jumps, a skewed destination clock, settings
-// changes, a change of server_id, alarms acknowledged, and restore
-// folders (by generated name, and registered then renamed). After every
-// step:
+// changes, a change of server_id, alarms acknowledged, restore
+// folders (by generated name, and registered then renamed), and changes
+// while removal runs, after a read-back or an expunge, with the
+// inventory 11 minutes old: a freeze, an end, mode copy, a larger minimum age, keep_flagged
+// switched on, an exempt file registered, a folder renamed to a restore
+// folder's name, the mailbox lock taken by a restore, the Maildir moved.
+// After every step:
 //
 //	I1 every message an expunge took has a copy in the repository whose
 //	   bytes hash to its SHA-256 (no damage is made during a run);
@@ -43,12 +49,16 @@ import (
 //	   expunge took is recorded gone in the index, and no removal is
 //	   written twice to the repository;
 //
-// and no expunge runs while an alarm is not acknowledged; at the end, I6: every message removed is returned by
+// and no expunge runs while an alarm is not acknowledged, nor after a
+// change while removal runs in what the change keeps (everything, the
+// folder or the mailbox); at the end, I6: every message removed is returned by
 // archive-restore of everything, unless the test damaged the repository
 // copy of it, in which case the restore names it as not restored.
 //
-// make test runs one fixed seed; RELICAL_UM1_SEEDS=N runs N random seeds
-// more (each is logged) and RELICAL_UM1_STEPS the steps of each.
+// Each seed's random steps are followed by each change while removal
+// runs once more, in turn, at each point, on old mail ready to go. make test runs one
+// fixed seed; RELICAL_UM1_SEEDS=N runs N random seeds more (each is
+// logged) and RELICAL_UM1_STEPS the steps of each.
 func TestRemovalModelUM1(t *testing.T) {
 	seeds := []int64{20261106}
 	if n, _ := strconv.Atoi(os.Getenv("RELICAL_UM1_SEEDS")); n > 0 {
@@ -94,6 +104,12 @@ type model struct {
 	afterKill bool
 	// bobGone is set while bob's mailbox is deleted.
 	bobGone bool
+	// afterJob, when set, runs right after the job of a step, before
+	// its checks.
+	afterJob func()
+	// changes counts the changes made while removal ran: each kind
+	// comes in turn.
+	changes int
 	log     []string
 }
 
@@ -318,6 +334,10 @@ func (m *model) runStep(point string) {
 	} else {
 		r := m.one()
 		m.logf("run: ok %v removal %+v alarms %v warnings %d", r.OK, r.Archive.Removal, r.Archive.Alarms, len(r.Archive.Warnings))
+	}
+	if m.afterJob != nil {
+		m.afterJob()
+		m.afterJob = nil
 	}
 	after := m.mail()
 	pairs, _ := m.expungePairs(n0)
@@ -545,8 +565,10 @@ func (m *model) step() {
 			m.bobGone = false
 			m.logf("mailbox bob created again")
 		}
-	case k < 62:
+	case k < 50:
 		m.runStep("")
+	case k < 62:
+		m.runChanged(m.pick(changePoints))
 	case k < 70:
 		m.runStep(m.pick(killPoints))
 	case k < 72:
@@ -627,10 +649,207 @@ func (m *model) step() {
 	}
 }
 
+// expungeTarget is the login and folder GUID of a doveadm expunge.
+func expungeTarget(argv []string) (login, fguid string) {
+	for i := 0; i < len(argv)-1; i++ {
+		switch argv[i] {
+		case "-u":
+			login = argv[i+1]
+		case "mailbox-guid":
+			fguid = argv[i+1]
+		}
+	}
+	return login, fguid
+}
+
+// changePoints are where runChanged makes its change: after a read-back,
+// before R6 of its group, or after an expunge, before the next folder or
+// group.
+var changePoints = []string{"after-readback", "before-record"}
+
+// runChanged runs a step's job with a change at point (its first),
+// the inventory then 11 minutes old, and checks that no expunge after the
+// change touches what it keeps, and that a change that keeps everything
+// stops the job before its next read-back: anything (a freeze, an end,
+// mode copy, a larger minimum age, keep_flagged switched on), the folder (an exempt
+// file registered, a rename to a restore folder's name) or the mailbox
+// (its lock held by a restore, its Maildir moved).
+func (m *model) runChanged(point string) {
+	m.t.Helper()
+	kind := m.changes % 9
+	if kind >= 5 {
+		// R6a and the Maildir are checked under the mailbox lock once a
+		// group, before its folders' batches; a restore registers its
+		// folders and imports under that lock, so these changes come
+		// between a read-back and R6 (at before-record removal holds
+		// the lock).
+		point = "after-readback"
+	}
+	login := m.pick(m.users())
+	at, ev := -1, 0
+	keeps, what := "", ""
+	var undo func()
+	m.at = func(p string) {
+		if p != point || at >= 0 {
+			return
+		}
+		at, ev = len(m.f.dc.Calls()), len(m.events)
+		m.changes++
+		m.f.clock = m.f.clock.Add(11 * time.Minute)
+		a := m.archive()
+		switch kind {
+		case 0:
+			d := &a.Domains[0]
+			d.State, d.FrozenBy = "frozen", []string{"panel"}
+			keeps, what = "all", "frozen"
+			undo = func() { d.State, d.FrozenBy = StateActive, nil }
+		case 1:
+			ds := a.Domains
+			a.Domains = nil
+			keeps, what = "all", "ended"
+			undo = func() { a.Domains = ds }
+		case 2:
+			a.Mode = "copy"
+			keeps, what = "all", "mode copy"
+		case 3:
+			a.AgeDays += 30
+			keeps, what = "all", fmt.Sprintf("age %d", a.AgeDays)
+		case 4:
+			if !a.KeepFlagged {
+				a.KeepFlagged = true
+				keeps = "all"
+			}
+			what = "keep_flagged on"
+		case 5:
+			folder := m.pick(modelFolders)
+			if _, err := os.Stat(filepath.Join(m.f.dc.Dir(login, folder), "dovecot-uidlist")); err != nil {
+				what = "nothing: " + login + " has no " + folder
+				return
+			}
+			g := m.f.dc.FolderGUID(login, folder)
+			if err := registerExempt(m.f.p, guidA, "alice", reqID, []string{g}, m.f.clock); err != nil {
+				m.fail("%v", err)
+			}
+			keeps, what = "folder "+g, "exempt file for "+login+" "+folder
+		case 6:
+			if _, err := os.Stat(filepath.Join(m.f.dc.Dir(login, "INBOX.Work"), "dovecot-uidlist")); err != nil {
+				what = "nothing: " + login + " has no INBOX.Work"
+				return
+			}
+			g := m.f.dc.FolderGUID(login, "INBOX.Work")
+			to := fmt.Sprintf("INBOX.Restored 2026-11-07 %08x", m.rnd.Uint32())
+			m.f.dc.RenameFolder(login, "INBOX.Work", to)
+			keeps, what = "folder "+g, "rename "+login+" INBOX.Work -> "+to
+		case 7:
+			release, err := job.LockMailbox(context.Background(), m.f.p.State, login, 0)
+			if err != nil {
+				m.fail("%v", err)
+			}
+			keeps, what = "login "+login, "lock of "+login
+			undo = release
+		case 8:
+			m.f.dc.SetUser(login, func(u *dovecotmodel.User) { u.Maildir += "-moved" })
+			keeps, what = "login "+login, "Maildir of "+login+" moved"
+			undo = func() {
+				m.f.dc.SetUser(login, func(u *dovecotmodel.User) { u.Maildir = strings.TrimSuffix(u.Maildir, "-moved") })
+			}
+		}
+	}
+	m.afterJob = func() {
+		m.at = nil
+		if undo != nil {
+			undo()
+		}
+		if at < 0 {
+			m.logf("no read-back: no change while removal ran")
+			return
+		}
+		m.logf("changed while removal ran, at %s: %s", point, what)
+		// At before-record the folder being removed from ends its
+		// batches: the inventory is checked again before each folder
+		// and group, not between one folder's batches.
+		curL, curG := "", ""
+		if point == "before-record" {
+			for _, argv := range m.f.dc.Calls()[:at] {
+				if testutil.CommandOf(argv) == "expunge" {
+					curL, curG = expungeTarget(argv)
+				}
+			}
+		}
+		for _, je := range m.events[ev:] {
+			if keeps == "all" && je.e.Kind == evReadBack {
+				m.fail("a read-back ran after the change (%s)", what)
+			}
+		}
+		for _, argv := range m.f.dc.Calls()[at:] {
+			if testutil.CommandOf(argv) != "expunge" {
+				continue
+			}
+			l, g := expungeTarget(argv)
+			if l == curL && g == curG {
+				continue
+			}
+			if keeps == "all" || keeps == "folder "+g || keeps == "login "+l {
+				m.fail("an expunge in %s of %s ran after the change (%s): %q", g, l, what, argv)
+			}
+		}
+	}
+	m.runStep("")
+}
+
 func (m *model) run(steps int) {
 	m.t.Helper()
 	for i := 0; i < steps; i++ {
 		m.step()
+	}
+	// Every change while removal runs, each kind in turn, on old mail
+	// ready to go.
+	for i := 0; i < 18; i++ {
+		kind := i / 2
+		if kind >= 5 && i%2 == 1 {
+			continue
+		}
+		a := m.archive()
+		a.Mode, a.AgeDays, a.KeepFlagged = ModeCopyDelete, 30, kind != 4
+		m.ackAll()
+		for _, login := range m.users() {
+			for _, folder := range modelFolders {
+				m.n++
+				m.f.dc.Deliver(login, folder, testutil.Mail{Body: fmt.Sprintf("message %d of %s\n", m.n, login), Received: m.f.clock.Add(-90 * 24 * time.Hour), Flags: "S"})
+			}
+		}
+		// Copied (a run that finds damage raises an alarm, acknowledged
+		// here, and the next copies again), without removal.
+		for try := 0; ; try++ {
+			m.f.clock = m.f.clock.Add(time.Hour)
+			out, err := RunOne(context.Background(), m.env, m.inv, "example.test", "", true)
+			if err != nil {
+				m.fail("%v", err)
+			}
+			r := out.Results[0]
+			m.logf("run without removal: ok %v %s", r.OK, r.Error)
+			m.ackAll()
+			if r.OK {
+				break
+			}
+			if try == 3 {
+				m.fail("change %d: no run without removal succeeded: %s", kind, r.Error)
+			}
+		}
+		// Past the grace a smaller minimum age or copy-delete started.
+		var meta index.Meta
+		if err := index.Read(m.f.p.Index(m.f.aid()), func(r *index.ReadTx) error { var err error; meta, err = r.Meta(); return err }); err != nil {
+			m.fail("%v", err)
+		}
+		m.f.clock = m.f.clock.Add(time.Hour)
+		if due, in := graceDue(meta, m.env.Copy.Archive.RemovalGraceHours, m.f.clock); in {
+			m.f.clock = due.Add(time.Hour)
+		}
+		m.changes = kind
+		m.runChanged(changePoints[i%2])
+		if m.changes == kind {
+			m.fail("change %d at %s: the job never got there", kind, changePoints[i%2])
+		}
 	}
 	// Let everything settle: copy-delete, alarms acknowledged, the grace
 	// passed, a few runs.

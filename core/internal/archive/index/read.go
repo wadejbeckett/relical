@@ -494,6 +494,13 @@ func (r *ReadTx) ForEachPlanItem(id string, fn func(PlanItem) error) error {
 	return nil
 }
 
+// PlanItem returns the message GUID plan id holds for the instance
+// (fguid, uidv, uid), and false when the plan does not hold it.
+func (r *ReadTx) PlanItem(id string, fguid GUID, uidv, uid uint32) (string, bool) {
+	v := r.b(bPlanItem).Get(append([]byte(id), instKey(fguid, uidv, uid)...))
+	return string(v), v != nil
+}
+
 // Grace returns the grace row, or nil.
 func (r *ReadTx) Grace() (*Grace, error) {
 	v := r.b(bGrace).Get(keyGraceCurrent)

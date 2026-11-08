@@ -240,6 +240,15 @@ func (d *Dovecot) SetFlags(login, folder, base, flags string) {
 	}
 }
 
+// SetReceived changes the message's received date (date.received), as
+// an index rebuilt from the files or a client's APPEND with a date can.
+func (d *Dovecot) SetReceived(login, folder, base string, at time.Time) {
+	d.t.Helper()
+	if err := dovecotmodel.SetReceived(d.Dir(login, folder), base, at.Unix()); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
 // Delete removes the message, as a client's expunge does.
 func (d *Dovecot) Delete(login, folder, base string) {
 	d.t.Helper()

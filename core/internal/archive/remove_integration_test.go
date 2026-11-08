@@ -20,17 +20,14 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/sftpbatch"
 )
 
-// Removal with the real restic 0.19.1 on a local destination: the
-// read-back restores exactly the candidates' files with include lines
-// relative to the stage, the clock check reads the snapshot file's time
-// at the destination, and the events snapshot of the run carries one
-// removal line per message removed.
-func TestRealRemoval(t *testing.T) {
+// newRealRemovalFix is rmFix with the real restic on a local
+// destination and the real clock check.
+func newRealRemovalFix(t *testing.T) *rmFix {
+	t.Helper()
 	bin := os.Getenv("RELICAL_RESTIC")
 	if bin == "" {
 		t.Fatal("RELICAL_RESTIC is not set: make integration sets it to the pinned restic")
 	}
-	ctx := context.Background()
 	x := newRmFix(t)
 	// restic stamps snapshots and their files with the real clock, which
 	// the clock check compares: the copy's clock is the real one, the
@@ -48,13 +45,58 @@ func TestRealRemoval(t *testing.T) {
 		}
 		return restic.NewArchiveRepo(tg, restic.ArchiveSettings{Bin: bin, PasswordFile: key, Host: x.env.Copy.ServerID, CacheDir: cache, TmpDir: tmp})
 	}
-	x.env.DestTime = func(ctx context.Context, aid, snap string) (time.Time, error) {
+	x.env.DestTime = func(ctx context.Context, aid string) (time.Time, error) {
 		tg, err := destination.Build(dest, destination.RoleArchive, aid)
 		if err != nil {
 			return time.Time{}, err
 		}
-		return SnapshotFileTime(ctx, sftpbatch.Runner{}, tg.Transport, x.f.p, aid, snap)
+		return ProbeTime(ctx, sftpbatch.Runner{}, tg.Transport, x.f.p, aid)
 	}
+	return x
+}
+
+// A run that writes no snapshot before removal (nothing changed since
+// the last run, hours ago) still measures the clocks as they are now:
+// the newest snapshot's age is no skew.
+func TestRealRemovalAfterAQuietInterval(t *testing.T) {
+	x := newRealRemovalFix(t)
+	old := x.deliver("INBOX", "old message\n", x.old(), "S")
+	x.ready()
+	snaps := filepath.Join(x.f.repoRoot, "_archive", x.f.aid(), "snapshots")
+	es, err := os.ReadDir(snaps)
+	if err != nil || len(es) == 0 {
+		t.Fatalf("snapshots %v %v", es, err)
+	}
+	then := time.Now().Add(-2 * time.Hour)
+	for _, e := range es {
+		if err := os.Chtimes(filepath.Join(snaps, e.Name()), then, then); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := x.one()
+	rm := r.Archive.Removal
+	if !r.OK || rm.State != job.RemovalDone || rm.Removed != 1 || x.has("INBOX", old) {
+		t.Fatalf("removal %+v, warnings %q", rm, r.Archive.Warnings)
+	}
+	if s := r.Archive.ClockSkewSeconds; s == nil || *s < -5 || *s > 60 {
+		t.Errorf("clock skew %v", s)
+	}
+	es, _ = os.ReadDir(filepath.Join(x.f.repoRoot, "_archive", x.f.aid()))
+	for _, e := range es {
+		if !among(append([]string{"config"}, repoDirs...), e.Name()) {
+			t.Errorf("left in the archive's directory: %s", e.Name())
+		}
+	}
+}
+
+// Removal with the real restic 0.19.1 on a local destination: the
+// read-back restores exactly the candidates' files with include lines
+// relative to the stage, the clock check reads the time the destination
+// gives a probe file, and the events snapshot of the run carries one
+// removal line per message removed.
+func TestRealRemoval(t *testing.T) {
+	ctx := context.Background()
+	x := newRealRemovalFix(t)
 	var olds []string
 	for i, folder := range []string{"INBOX", "INBOX", "INBOX.Work"} {
 		olds = append(olds, x.deliver(folder, "old message "+string(rune('a'+i))+"\n", x.old(), "S"))

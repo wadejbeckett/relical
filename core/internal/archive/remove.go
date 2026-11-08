@@ -90,7 +90,7 @@ type RemovalOptions struct {
 	// grace and the spacing. The clock check reads the copy's real
 	// clock.
 	Clock func() time.Time
-	// DestTime reads the destination's time of a snapshot file (R0.4).
+	// DestTime reads the destination's time now (R0.4).
 	DestTime DestTime
 	// NoRemove is --no-remove.
 	NoRemove bool
@@ -159,7 +159,6 @@ type remover struct {
 	ageDays     int
 	keepFlagged bool
 	cleanup     bool
-	plan        map[planKey]string
 	planMailbox string
 	// listing is the clean snapshot listing read now (R2): id -> its
 	// stage and time.
@@ -171,12 +170,6 @@ type remover struct {
 	spool     string
 	spooled   int
 	rb        *restic.ReadBack
-}
-
-type planKey struct {
-	fguid index.GUID
-	uidv  uint32
-	uid   uint32
 }
 
 func (rm *remover) clock() time.Time {
@@ -444,20 +437,16 @@ func escrowed(p Paths, aid string) string {
 }
 
 // loadPlan reads the clean-up plan: it must be in this archive's index,
-// a clean-up plan and not expired. Its items are what may be removed.
+// a clean-up plan and not expired. Its items are what may be removed;
+// R2 looks each one up in the index (a plan can name every message of a
+// mailbox, so its items are not loaded).
 func (rm *remover) loadPlan(now time.Time) string {
 	var p index.Plan
 	found := false
-	items := map[planKey]string{}
 	err := rm.c.view(func(r *index.ReadTx) error {
 		var err error
-		if p, found, err = r.Plan(rm.o.Plan); err != nil || !found {
-			return err
-		}
-		return r.ForEachPlanItem(rm.o.Plan, func(it index.PlanItem) error {
-			items[planKey{it.FGUID, it.UIDValidity, it.UID}] = it.GUID
-			return nil
-		})
+		p, found, err = r.Plan(rm.o.Plan)
+		return err
 	})
 	switch {
 	case err != nil:
@@ -469,7 +458,7 @@ func (rm *remover) loadPlan(now time.Time) string {
 	case !now.Before(time.Unix(p.Expires, 0)):
 		return "plan " + rm.o.Plan + " expired at " + stamp(time.Unix(p.Expires, 0))
 	}
-	rm.cleanup, rm.plan, rm.planMailbox, rm.cutoff = true, items, p.Mailbox, p.Cutoff
+	rm.cleanup, rm.planMailbox, rm.cutoff = true, p.Mailbox, p.Cutoff
 	return ""
 }
 
@@ -521,7 +510,9 @@ type rules struct {
 	keepFlagged bool
 	exempt      map[string]string // exempt files of the domain, read now
 	generated   *regexp.Regexp
-	plan        map[planKey]string
+	// plan is the clean-up plan whose items alone may go ("" for
+	// scheduled removal).
+	plan string
 	// listed reports whether a snapshot is in the clean listing; nil
 	// reads the index's state alone.
 	listed func(index.Snapshot) bool
@@ -584,8 +575,8 @@ func scanMailbox(r *index.ReadTx, mbx uint32, ru *rules, take func(rmCand)) (cou
 			if exempt || in.Received >= ru.cutoff {
 				return nil
 			}
-			if ru.plan != nil {
-				if g, ok := ru.plan[planKey{f.FGUID, f.UIDValidity, in.UID}]; !ok || g != in.GUID {
+			if ru.plan != "" {
+				if g, ok := r.PlanItem(ru.plan, f.FGUID, f.UIDValidity, in.UID); !ok || g != in.GUID {
 					return nil
 				}
 			}
@@ -624,7 +615,7 @@ func scanMailbox(r *index.ReadTx, mbx uint32, ru *rules, take func(rmCand)) (cou
 
 func (rm *remover) rules() *rules {
 	exempt := readExemptDir(rm.c.env.Paths, rm.c.d.Domain.GUID, rm.c.d.Domain.Name, rm.warn)
-	ru := &rules{cutoff: rm.cutoff, keepFlagged: rm.keepFlagged, exempt: exempt, generated: rm.generated, plan: rm.plan}
+	ru := &rules{cutoff: rm.cutoff, keepFlagged: rm.keepFlagged, exempt: exempt, generated: rm.generated, plan: rm.o.Plan}
 	if rm.listing != nil {
 		ru.listed = func(s index.Snapshot) bool {
 			_, ok := rm.listing[s.ID.String()]
@@ -674,8 +665,8 @@ func (rm *remover) readListing(ctx context.Context) string {
 	return ""
 }
 
-// checkClock is R0.4 against the snapshot this run wrote, else the
-// newest one.
+// checkClock is R0.4: the destination's time read now, and the newest
+// snapshot of the clean listing.
 func (rm *remover) checkClock(ctx context.Context) string {
 	if rm.o.DestTime == nil {
 		return "the destination's time cannot be read"
@@ -689,13 +680,7 @@ func (rm *remover) checkClock(ctx context.Context) string {
 	if newest.ID == "" {
 		return "the repository lists no snapshot"
 	}
-	probe := newest.ID
-	if s := rm.c.res.Snapshot; s != "" {
-		if _, ok := rm.listing[s]; ok {
-			probe = s
-		}
-	}
-	dest, err := rm.o.DestTime(ctx, rm.c.aid, probe)
+	dest, err := rm.o.DestTime(ctx, rm.c.aid)
 	if err != nil {
 		return "the destination's time could not be read: " + err.Error()
 	}
@@ -707,30 +692,69 @@ func (rm *remover) checkClock(ctx context.Context) string {
 	return ""
 }
 
-// rmHeap keeps the oldest candidates of a mailbox, up to the cap: a
-// max-heap on the received date.
-type rmHeap []rmCand
+// cleanupChunk is the most candidates a clean-up takes from a mailbox at
+// a time: a plan may name every message of a mailbox, and each candidate
+// is held in memory until its group is done. A variable for tests.
+var cleanupChunk = 50_000
 
-func (h rmHeap) Len() int           { return len(h) }
-func (h rmHeap) Less(i, j int) bool { return h[i].recv > h[j].recv }
-func (h rmHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *rmHeap) Push(x any)        { *h = append(*h, x.(rmCand)) }
+// rmHeap keeps the first candidates of a mailbox by less, up to a limit:
+// a heap whose root is the one that goes first when a better one comes.
+type rmHeap struct {
+	c    []rmCand
+	less func(a, b rmCand) bool // a goes before b
+}
+
+func (h *rmHeap) Len() int           { return len(h.c) }
+func (h *rmHeap) Less(i, j int) bool { return h.less(h.c[j], h.c[i]) }
+func (h *rmHeap) Swap(i, j int)      { h.c[i], h.c[j] = h.c[j], h.c[i] }
+func (h *rmHeap) Push(x any)         { h.c = append(h.c, x.(rmCand)) }
 func (h *rmHeap) Pop() any {
-	old := *h
-	x := old[len(old)-1]
-	*h = old[:len(old)-1]
+	x := h.c[len(h.c)-1]
+	h.c = h.c[:len(h.c)-1]
 	return x
 }
 
-// mailbox is R2, R3, R5 and R6 for one mailbox.
-func (rm *remover) mailbox(ctx context.Context, b box) {
-	c := rm.c
-	ru := rm.rules()
-	var cands rmHeap
-	var n counts
-	limit := -1
-	ids := map[uint32]string{}
-	if err := c.view(func(r *index.ReadTx) error {
+// keep offers cd to a heap of at most limit candidates (no limit when
+// negative).
+func (h *rmHeap) keep(cd rmCand, limit int) {
+	if limit < 0 || len(h.c) < limit {
+		heap.Push(h, cd)
+		return
+	}
+	if h.less(cd, h.c[0]) {
+		h.c[0] = cd
+		heap.Fix(h, 0)
+	}
+}
+
+// olderFirst orders candidates by received date (R3: the oldest go
+// first).
+func olderFirst(a, b rmCand) bool { return a.recv < b.recv }
+
+// keyFirst orders candidates by folder GUID, UIDVALIDITY and UID: the
+// order in which a clean-up takes them, chunk by chunk.
+func keyFirst(a, b rmCand) bool {
+	if c := bytes.Compare(a.fguid[:], b.fguid[:]); c != 0 {
+		return c < 0
+	}
+	if a.uidv != b.uidv {
+		return a.uidv < b.uidv
+	}
+	return a.uid < b.uid
+}
+
+// pick is R2 and R3 for one mailbox: the candidates this pass takes, with
+// the ids of their snapshots, and the counts of the whole mailbox. A
+// scheduled run takes the oldest, up to the cap; a clean-up the next
+// cleanupChunk after the key after (nil: from the start).
+func (rm *remover) pick(b box, ru *rules, after *rmCand) (cands []rmCand, ids map[uint32]string, n counts, limit int, err error) {
+	ids = map[uint32]string{}
+	h := &rmHeap{less: olderFirst}
+	limit = cleanupChunk
+	if rm.cleanup {
+		h.less = keyFirst
+	}
+	err = rm.c.view(func(r *index.ReadTx) error {
 		var err error
 		n, err = scanMailbox(r, b.mbx, ru, nil)
 		if err != nil {
@@ -738,24 +762,19 @@ func (rm *remover) mailbox(ctx context.Context, b box) {
 		}
 		if !rm.cleanup {
 			// R3: the cap of a scheduled run.
-			limit = c.env.Archive.RemovalCapMessages
-			if p := n.live * c.env.Archive.RemovalCapPercent / 100; p > limit {
+			limit = rm.c.env.Archive.RemovalCapMessages
+			if p := n.live * rm.c.env.Archive.RemovalCapPercent / 100; p > limit {
 				limit = p
 			}
 		}
 		if _, err = scanMailbox(r, b.mbx, ru, func(cd rmCand) {
-			if limit < 0 || cands.Len() < limit {
-				heap.Push(&cands, cd)
-				return
-			}
-			if cd.recv < cands[0].recv {
-				cands[0] = cd
-				heap.Fix(&cands, 0)
+			if after == nil || keyFirst(*after, cd) {
+				h.keep(cd, limit)
 			}
 		}); err != nil {
 			return err
 		}
-		for _, cd := range cands {
+		for _, cd := range h.c {
 			if _, ok := ids[cd.snap]; ok {
 				continue
 			}
@@ -768,43 +787,76 @@ func (rm *remover) mailbox(ctx context.Context, b box) {
 			}
 		}
 		return nil
-	}); err != nil {
-		rm.stop("the index could not be read: %v", err)
-		return
+	})
+	return h.c, ids, n, limit, err
+}
+
+// mailbox is R2, R3, R5 and R6 for one mailbox. A clean-up goes through
+// the mailbox's candidates chunk by chunk.
+func (rm *remover) mailbox(ctx context.Context, b box) {
+	ru := rm.rules()
+	var after *rmCand
+	for pass := 0; ; pass++ {
+		cands, ids, n, limit, err := rm.pick(b, ru, after)
+		if err != nil {
+			rm.stop("the index could not be read: %v", err)
+			return
+		}
+		if pass == 0 {
+			rm.out.Candidates += n.candidates
+			if !rm.cleanup && n.candidates > limit {
+				rm.out.Capped += n.candidates - limit
+			}
+			if len(cands) > 0 {
+				// The mailbox lock is tried before anything is read
+				// back, so a mailbox a restore is writing into costs
+				// no read-back this run.
+				release, err := job.LockMailbox(ctx, rm.c.env.Paths.State, b.mb.Login, 0)
+				if err != nil {
+					rm.warn("mailbox %s: %v; skipped this run", b.mb.Login, err)
+					return
+				}
+				release()
+			}
+		}
+		if len(cands) == 0 || !rm.groups(ctx, b, cands, ids) || !rm.cleanup || len(cands) < limit {
+			return
+		}
+		last := cands[0]
+		for _, cd := range cands[1:] {
+			if keyFirst(last, cd) {
+				last = cd
+			}
+		}
+		after = &last
 	}
-	rm.out.Candidates += n.candidates
-	if limit >= 0 && n.candidates > limit {
-		rm.out.Capped += n.candidates - limit
-	}
-	if len(cands) == 0 {
-		return
-	}
-	// The mailbox lock is tried before anything is read back, so a
-	// mailbox a restore is writing into costs no read-back this run.
-	release, err := job.LockMailbox(ctx, c.env.Paths.State, b.mb.Login, 0)
-	if err != nil {
-		rm.warn("mailbox %s: %v; skipped this run", b.mb.Login, err)
-		return
-	}
-	release()
+}
+
+// groups reads back and removes the candidates cands, group by group. It
+// reports whether the mailbox goes on.
+func (rm *remover) groups(ctx context.Context, b box, cands []rmCand, ids map[uint32]string) bool {
+	c := rm.c
 	for _, g := range groupBySnapshot(cands) {
 		if rm.stopped != "" || ctx.Err() != nil {
-			return
+			return false
 		}
 		if c.pastDeadline() {
 			rm.stop("the time limit of the run was reached")
-			return
+			return false
 		}
 		g.id = ids[g.snap]
 		// Between groups and folders the inventory is checked again: a
 		// freeze or an end stops removal within minutes (R0.1).
 		if why := rm.stillListed(ctx); why != "" {
 			rm.stop("%s", why)
-			return
+			return false
 		}
 		verified := rm.readBack(ctx, g)
 		rm.point("after-readback")
-		if rm.stopped != "" || len(verified) == 0 {
+		if rm.stopped != "" {
+			return false
+		}
+		if len(verified) == 0 {
 			continue
 		}
 		var ok []rmCand
@@ -814,9 +866,10 @@ func (rm *remover) mailbox(ctx context.Context, b box) {
 			}
 		}
 		if !rm.underLock(ctx, b, g.id, ok) {
-			return
+			return false
 		}
 	}
+	return true
 }
 
 // stillListed checks the inventory again (reloaded when older than 10
@@ -972,14 +1025,43 @@ func (rm *remover) underLock(ctx context.Context, b box, snap string, cands []rm
 	return true
 }
 
-// listFolder is a listing of one folder (L1, L2): uid -> message.
-func (rm *remover) listFolder(ctx context.Context, login string, g index.GUID) (map[uint32]dovecot.Message, error) {
-	out := map[uint32]dovecot.Message{}
-	err := rm.c.env.Doveadm.Fetch(ctx, login, g.String(), removalFields, func(m dovecot.Message) error {
-		out[m.UID] = m
+// folderListing is a listing of one folder (L1, L2). It keeps in full
+// only the messages it was asked about, and of every message its UID, so
+// a folder of a million messages costs a few megabytes.
+type folderListing struct {
+	rows map[uint32]dovecot.Message // the messages asked about that are there
+	uids []uint32                   // every message's UID, ascending
+}
+
+// listFolder lists folder g of login, keeping in full the messages whose
+// UID is in want.
+func listFolder(ctx context.Context, dv *dovecot.Client, login string, g index.GUID, want map[uint32]bool) (*folderListing, error) {
+	fl := &folderListing{rows: map[uint32]dovecot.Message{}}
+	err := dv.Fetch(ctx, login, g.String(), removalFields, func(m dovecot.Message) error {
+		// Fetch gives the rows in strictly ascending UID.
+		fl.uids = append(fl.uids, m.UID)
+		if want[m.UID] {
+			fl.rows[m.UID] = m
+		}
 		return nil
 	})
-	return out, err
+	return fl, err
+}
+
+// vanished counts the UIDs of before that are not in after and not in
+// skip (both lists ascending): the messages that went outside an expunge
+// (R6f).
+func vanished(before, after []uint32, skip map[uint32]bool) int {
+	n, j := 0, 0
+	for _, u := range before {
+		for j < len(after) && after[j] < u {
+			j++
+		}
+		if (j == len(after) || after[j] != u) && !skip[u] {
+			n++
+		}
+	}
+	return n
 }
 
 // folder is R6b to R6g for one folder's candidates. It reports whether
@@ -989,14 +1071,18 @@ func (rm *remover) folder(ctx context.Context, b box, row dovecot.Folder, snap s
 	login := b.mb.Login
 	g := fc[0].fguid
 	// R6b: listing L1.
-	l1, err := rm.listFolder(ctx, login, g)
+	want := make(map[uint32]bool, len(fc))
+	for _, cd := range fc {
+		want[cd.uid] = true
+	}
+	l1, err := listFolder(ctx, c.env.Doveadm, login, g, want)
 	if err != nil {
 		rm.warn("mailbox %s, folder %q: it could not be listed (%v); its messages wait", login, row.Name, err)
 		return true
 	}
 	var alive []rmCand
 	for _, cd := range fc {
-		m, ok := l1[cd.uid]
+		m, ok := l1.rows[cd.uid]
 		if !ok || m.GUID != cd.guid || m.Received != cd.recv || (rm.keepFlagged && m.Flagged()) {
 			continue
 		}
@@ -1006,7 +1092,7 @@ func (rm *remover) folder(ctx context.Context, b box, row dovecot.Folder, snap s
 		return true
 	}
 	// R6c: the live file of each survivor hashes to the content read back.
-	alive = rm.hashLive(ctx, b, row, l1, alive)
+	alive = rm.hashLive(ctx, b, row, l1.rows, alive)
 	if len(alive) == 0 {
 		return true
 	}
@@ -1047,17 +1133,19 @@ func (rm *remover) folder(ctx context.Context, b box, row dovecot.Folder, snap s
 			return false
 		}
 		// R6f: listing L2.
-		l2, err := rm.listFolder(context.WithoutCancel(ctx), login, g)
+		inBatch := make(map[uint32]bool, len(batch))
+		for _, p := range batch {
+			inBatch[p.UID] = true
+		}
+		l2, err := listFolder(context.WithoutCancel(ctx), c.env.Doveadm, login, g, inBatch)
 		if err != nil {
 			rm.stop("folder %q of %s could not be listed after the expunge (%v); the next run's listing resolves the journal", row.Name, login, err)
 			return false
 		}
-		inBatch := map[uint32]bool{}
 		var gone []rmCand
 		ineffective := 0
 		for _, p := range batch {
-			inBatch[p.UID] = true
-			m, still := l2[p.UID]
+			m, still := l2.rows[p.UID]
 			switch {
 			case !still || m.GUID != p.GUID:
 				gone = append(gone, cand[p.UID])
@@ -1067,12 +1155,7 @@ func (rm *remover) folder(ctx context.Context, b box, row dovecot.Folder, snap s
 				ineffective++
 			}
 		}
-		outside := 0
-		for uid := range l1 {
-			if _, still := l2[uid]; !still && !inBatch[uid] {
-				outside++
-			}
-		}
+		outside := vanished(l1.uids, l2.uids, inBatch)
 		stopMailbox := outside > 0
 		if ineffective > 0 {
 			rm.raise(index.AlarmExpungeIneffective, fmt.Sprintf("an expunge in folder %q of %s left %s that it named and that still qualified", row.Name, login, plural(ineffective, "message", "messages")),

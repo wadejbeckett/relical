@@ -637,3 +637,29 @@ func TestBeforeAndSinceAtTheCutOff(t *testing.T) {
 		})
 	}
 }
+
+// SetReceived changes the received date fetch gives for one message,
+// and only for it; the message keeps its uid and GUID.
+func TestSetReceivedChangesOneMessage(t *testing.T) {
+	d, c := newDovecot(t, "2.3")
+	a := d.Deliver(alice, "INBOX", testutil.Mail{Body: "a\n", Received: old, Flags: "S"})
+	b := d.Deliver(alice, "INBOX", testutil.Mail{Body: "b\n", Received: old, Flags: "S"})
+	g := folderOf(t, c, "INBOX").GUID
+	before := listing(t, c, g)
+	d.SetReceived(alice, "INBOX", a, old.Add(-48*time.Hour))
+	after := listing(t, c, g)
+	if len(before) != 2 || len(after) != 2 {
+		t.Fatalf("before %+v after %+v", before, after)
+	}
+	for i, m := range after {
+		want := old.Unix()
+		if m.GUID == a {
+			want = old.Add(-48 * time.Hour).Unix()
+		} else if m.GUID != b {
+			t.Errorf("message %+v", m)
+		}
+		if m.Received != want || m.UID != before[i].UID || m.GUID != before[i].GUID {
+			t.Errorf("message %+v, was %+v; want received %d", m, before[i], want)
+		}
+	}
+}

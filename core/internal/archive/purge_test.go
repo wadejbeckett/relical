@@ -448,6 +448,35 @@ func TestPurgeDeletesTheArchiveOnly(t *testing.T) {
 	}
 }
 
+// A clock probe a stopped removal left in the archive's directory
+// (clock.go) is Relical's own file: purge deletes it with the rest.
+// A name that only looks like one is still refused.
+func TestPurgeDeletesALeftClockProbe(t *testing.T) {
+	g := newPurgeRig(t)
+	if err := os.WriteFile(filepath.Join(g.dir, "clock-0123456789ab"), []byte("relical clock probe\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Purge(context.Background(), g.env(), purgeReq(aid1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Deleted != 8 {
+		t.Errorf("result %+v", res)
+	}
+	if _, err := os.Stat(g.dir); !os.IsNotExist(err) {
+		t.Errorf("the archive's directory is still there: %v", err)
+	}
+
+	h := newPurgeRig(t)
+	if err := os.WriteFile(filepath.Join(h.dir, "clock-0123456789AB"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Purge(context.Background(), h.env(), purgeReq(aid1)); err == nil || !strings.Contains(err.Error(), "names Relical does not delete: clock-0123456789AB") {
+		t.Errorf("err = %v", err)
+	}
+	h.intact()
+}
+
 // Over SFTP every batch goes through the destination's argv, which starts
 // with -F /dev/null, and holds only the fixed commands with paths below
 // <base>/_archive/<aid> made of validated names. The first delete batch

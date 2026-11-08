@@ -3,8 +3,10 @@ package archive
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,6 +23,7 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/testutil"
 	"github.com/wadejbeckett/relical/core/internal/testutil/dovecotmodel"
 	"github.com/wadejbeckett/relical/core/internal/testutil/resticmodel"
+	bolt "go.etcd.io/bbolt"
 )
 
 // rmFix is one copy-and-delete domain over the stateful fakes, run by
@@ -58,7 +61,7 @@ func newRmFix(t *testing.T) *rmFix {
 		}
 		return x.inv, nil
 	}
-	d.env.DestTime = func(ctx context.Context, aid, snap string) (time.Time, error) { return x.f.clock.Add(x.skew), nil }
+	d.env.DestTime = func(ctx context.Context, aid string) (time.Time, error) { return x.f.clock.Add(x.skew), nil }
 	d.env.removalHooks = &removalHooks{
 		point: func(name string) {
 			if x.at != nil {
@@ -461,8 +464,15 @@ func TestRemovalNeverExpunges(t *testing.T) {
 		// gone: the message is gone from the mailbox by the case itself.
 		gone bool
 		// group: the case stops the control message's read-back group
-		// too (both contents are in one snapshot).
+		// too (both contents are in one snapshot), or its mailbox.
 		group bool
+		// in is the folder the message is in after the case ("": the
+		// same).
+		in string
+		// undo runs after the job.
+		undo func(x *fix)
+		// warn is a warning the job must give: the guard that kept it.
+		warn string
 	}{
 		{name: "unconfirmed", setup: nil,
 			before: func(x *fix, folder, base string) {
@@ -521,6 +531,34 @@ func TestRemovalNeverExpunges(t *testing.T) {
 		}},
 		{name: "changed UIDVALIDITY", at: "start", do: func(x *fix, folder, base string) { changeUIDValidity(t, x.f.dc, alice, folder) }},
 		{name: "folder gone", gone: true, at: "start", do: func(x *fix, folder, base string) { x.f.dc.DeleteFolder(alice, folder) }},
+		// What R6 reads live, changed after R2 and the read-back.
+		{name: "exempt file registered after the read-back", warn: "the folder changed since it was listed", at: "after-readback", do: func(x *fix, folder, base string) {
+			if err := registerExempt(x.f.p, guidA, "alice", reqID, []string{x.f.dc.FolderGUID(alice, folder)}, x.f.clock); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "renamed to a restore folder's name after the read-back", in: "INBOX.Restored 2026-01-02 0a1b2c3d", warn: "the folder changed since it was listed",
+			at: "after-readback", do: func(x *fix, folder, base string) {
+				x.f.dc.RenameFolder(alice, folder, "INBOX.Restored 2026-01-02 0a1b2c3d")
+			}},
+		{name: "mailbox locked after the read-back", group: true, warn: "holds its lock; the rest of it waits for the next run", at: "after-readback", do: func(x *fix, folder, base string) {
+			release, err := job.LockMailbox(context.Background(), x.f.p.State, alice, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(release)
+		}},
+		{name: "Maildir moved after the read-back", group: true, warn: "Maildir-moved\" now", at: "after-readback", do: func(x *fix, folder, base string) {
+			x.f.dc.SetUser(alice, func(u *dovecotmodel.User) { u.Maildir += "-moved" })
+		}, undo: func(x *fix) {
+			x.f.dc.SetUser(alice, func(u *dovecotmodel.User) { u.Maildir = strings.TrimSuffix(u.Maildir, "-moved") })
+		}},
+		{name: "received date changed after the read-back", at: "after-readback", do: func(x *fix, folder, base string) {
+			x.f.dc.SetReceived(alice, folder, base, x.old().Add(-24*time.Hour))
+		}},
+		{name: "snapshot not ok in the index though listed", group: true, at: "start", do: func(x *fix, folder, base string) {
+			setSnapshotLost(t, x.f.p.Index(x.f.aid()), x.contentOf(body).Snap)
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := newRmFix(t)
@@ -546,6 +584,9 @@ func TestRemovalNeverExpunges(t *testing.T) {
 				}
 			}
 			r := x.one()
+			if c.undo != nil {
+				c.undo(x)
+			}
 			rm := r.Archive.Removal
 			want := c.state
 			if want == "" {
@@ -560,11 +601,18 @@ func TestRemovalNeverExpunges(t *testing.T) {
 					t.Errorf("expunge names the message: %q", argv)
 				}
 			}
-			if !c.gone && !x.has(folder, base) {
+			in := folder
+			if c.in != "" {
+				in = c.in
+			}
+			if !c.gone && !x.has(in, base) {
 				t.Error("the message is gone")
 			}
 			if want == job.RemovalDone && !c.group && x.has("INBOX", control) {
 				t.Errorf("the control message was not removed: %+v %q", rm, r.Archive.Warnings)
+			}
+			if c.warn != "" && !strings.Contains(strings.Join(r.Archive.Warnings, "\n"), c.warn) {
+				t.Errorf("warnings %q, want one with %q", r.Archive.Warnings, c.warn)
 			}
 			if c.alarm != "" {
 				if a := x.alarms(); len(a) != 1 || a[0] != c.alarm {
@@ -574,6 +622,38 @@ func TestRemovalNeverExpunges(t *testing.T) {
 				t.Errorf("alarms %q", a)
 			}
 		})
+	}
+}
+
+// setSnapshotLost marks snapshot n lost in the index file and nothing
+// else (its contents stay confirmed), as an inconsistent checkpoint can
+// leave it: the writer always loses them together. The state is the
+// tenth byte from the end of a snapshot row (index/records.go).
+func setSnapshotLost(t *testing.T, path string, n uint32) {
+	t.Helper()
+	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("snap"))
+		k := binary.BigEndian.AppendUint32(nil, n)
+		v := append([]byte(nil), b.Get(k)...)
+		if len(v) < 10 || v[len(v)-10] != byte(index.SnapOK) {
+			return fmt.Errorf("snapshot %d: row %x", n, v)
+		}
+		v[len(v)-10] = byte(index.SnapLost)
+		return b.Put(k, v)
+	})
+	if cerr := db.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s index.Snapshot
+	if err := index.Read(path, func(r *index.ReadTx) error { s, _, err = r.SnapshotN(n); return err }); err != nil || s.State != index.SnapLost {
+		t.Fatalf("snapshot %+v %v", s, err)
 	}
 }
 
@@ -692,6 +772,21 @@ func TestRemovalPreconditions(t *testing.T) {
 			}
 			return out.Results[0].Archive.Removal
 		}, reason: "is earlier than the newest snapshot"},
+		{name: "removal journal not resolved", at: func(x *rmFix) {
+			// A journal the copy's listing did not resolve (written after
+			// it): no read-back is spent on a job that could not journal.
+			fo := x.f.folder(alice, "INBOX")
+			if err := x.writer().JournalRemoval(index.Journal{Job: "j20261106T030500Z-0a1b2c", Mailbox: alice, FGUID: fo.FGUID,
+				UIDValidity: fo.UIDValidity, Pairs: []index.Pair{{UID: 1, GUID: "x"}}}); err != nil {
+				t.Fatal(err)
+			}
+		}, reason: "the removal journal of job j20261106T030500Z-0a1b2c is not resolved yet"},
+		{name: "cut-off less than a day before the real clock", before: func(x *rmFix) {
+			// The arithmetic clock (RELICAL_TEST_NOW) 40 days ahead of the
+			// real one: with a minimum age of 30 days its cut-off is in the
+			// real future.
+			x.env.Clock = func() time.Time { return x.f.clock.Add(40 * 24 * time.Hour) }
+		}, reason: "the cut-off is less than a day in the past"},
 		{name: "failed snapshot listing", at: func(x *rmFix) {
 			ids := x.f.rs.SnapshotIDs(x.f.repo())
 			x.f.rs.MakeUnreadable(x.f.repo(), ids[0])
@@ -734,6 +829,74 @@ func TestRemovalPreconditions(t *testing.T) {
 				t.Errorf("removed: message there %v, expunges %q, restores %d", x.has("INBOX", m), x.expunges(), x.restores())
 			}
 		})
+	}
+}
+
+// A freeze, an end or a settings change that keeps more mail, arriving
+// while removal runs, stops it within minutes (R0.1, plan 9.1 "frozen
+// means frozen"): the inventory is checked again before each folder and
+// before each read-back group. a and b are in two snapshots, so two
+// groups; the change comes with the inventory 11 minutes old, after the
+// first group's read-back or after its expunge. Nothing is expunged and
+// nothing is read back after it.
+func TestRemovalStopsOnAChangeDuringTheJob(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		keepOff bool
+		change  func(x *rmFix)
+		reason  string
+	}{
+		{name: "frozen", change: func(x *rmFix) { x.domain().State, x.domain().FrozenBy = "frozen", []string{"panel"} },
+			reason: "the domain is now frozen in the inventory"},
+		{name: "ended", change: func(x *rmFix) { x.archive().Domains = nil },
+			reason: "the domain is no longer listed with archiving on in the inventory"},
+		{name: "mode copy", change: func(x *rmFix) { x.archive().Mode = "copy" }, reason: "the mode is now copy"},
+		{name: "minimum age raised", change: func(x *rmFix) { x.archive().AgeDays = 365 },
+			reason: "the minimum age is now 365 days, more than the 30 this removal began with"},
+		{name: "keep_flagged switched on", keepOff: true, change: func(x *rmFix) { x.archive().KeepFlagged = true },
+			reason: "keep_flagged was switched on"},
+	} {
+		for _, point := range []string{"after-readback", "before-record"} {
+			t.Run(c.name+" at "+point, func(t *testing.T) {
+				x := newRmFix(t)
+				if c.keepOff {
+					x.archive().KeepFlagged = false
+				}
+				a := x.deliver("INBOX", "first message\n", x.old(), "S")
+				x.ready()
+				b := x.deliver("INBOX.Work", "second message\n", x.old(), "S")
+				if out, err := RunOne(context.Background(), x.env, x.inv, "example.test", "", true); err != nil || !out.Results[0].OK {
+					t.Fatalf("%+v %v", out, err)
+				}
+				if x.contentOf("first message\n").Snap == x.contentOf("second message\n").Snap {
+					t.Fatal("the two messages are in one snapshot")
+				}
+				expunges, restores := -1, -1
+				x.at = func(p string) {
+					if p == point && expunges < 0 {
+						c.change(x)
+						x.f.clock = x.f.clock.Add(11 * time.Minute)
+						expunges, restores = len(x.expunges()), x.restores()
+					}
+				}
+				rm := x.one().Archive.Removal
+				if rm.State != job.RemovalStopped || rm.Reason != c.reason {
+					t.Errorf("removal %+v, want stopped: %s", rm, c.reason)
+				}
+				if expunges < 0 {
+					t.Fatal("the job never reached " + point)
+				}
+				if n := len(x.expunges()); n != expunges {
+					t.Errorf("%d expunges after the change", n-expunges)
+				}
+				if n := x.restores(); n != restores {
+					t.Errorf("%d read-backs after the change", n-restores)
+				}
+				if x.has("INBOX", a) != (point == "after-readback") || !x.has("INBOX.Work", b) {
+					t.Errorf("first message there %v, second %v", x.has("INBOX", a), x.has("INBOX.Work", b))
+				}
+			})
+		}
 	}
 }
 
@@ -1115,6 +1278,23 @@ func TestRemovalCleanupPlan(t *testing.T) {
 	if rm := x.cleanup("p0123456789abcdef"); rm.State != job.RemovalSkipped || !strings.Contains(rm.Reason, "is not a plan of this archive") {
 		t.Errorf("foreign plan %+v", rm)
 	}
+	// A plan whose cut-off is less than a day old is refused.
+	recent := x.plan(x.f.clock.Add(-time.Hour), x.f.clock.Add(24*time.Hour), map[string][]string{"INBOX": {a}})
+	if rm := x.cleanup(recent); rm.State != job.RemovalSkipped || rm.Reason != "the cut-off is less than a day in the past" {
+		t.Errorf("recent plan %+v", rm)
+	}
+	// So is one less than a day before the arithmetic clock, when that
+	// clock is behind the real one.
+	behind := x.f.clock.Add(-10 * 24 * time.Hour)
+	x.env.Clock = func() time.Time { return behind }
+	recent = x.plan(behind.Add(-time.Hour), x.f.clock.Add(24*time.Hour), map[string][]string{"INBOX": {a}})
+	if rm := x.cleanup(recent); rm.State != job.RemovalSkipped || rm.Reason != "the cut-off is less than a day in the past" {
+		t.Errorf("recent plan, arithmetic clock behind %+v", rm)
+	}
+	x.env.Clock = func() time.Time { return x.f.clock }
+	if len(x.expunges()) != 0 || x.restores() != 0 {
+		t.Errorf("expunges %q, restores %d", x.expunges(), x.restores())
+	}
 	id := x.plan(cut, x.f.clock.Add(24*time.Hour), map[string][]string{"INBOX": {a, b, fl}})
 	rm := x.cleanup(id)
 	if rm.State != job.RemovalDone || rm.Removed != 2 || rm.Capped != 0 || rm.Candidates != 2 {
@@ -1130,6 +1310,40 @@ func TestRemovalCleanupPlan(t *testing.T) {
 		if ls[0].Reason != manifest.ReasonCleanup {
 			t.Errorf("removal line %+v", ls[0])
 		}
+	}
+}
+
+// A clean-up takes a mailbox's candidates chunk by chunk, in key order,
+// so a plan naming every message of a large mailbox never holds them all
+// in memory; a candidate that stays (its live file changed) is passed,
+// never taken again, and the job ends.
+func TestRemovalCleanupInChunks(t *testing.T) {
+	defer func(n int) { cleanupChunk = n }(cleanupChunk)
+	cleanupChunk = 2
+	x := newRmFix(t)
+	x.archive().Mode = "copy"
+	var bases []string
+	for i := 0; i < 5; i++ {
+		bases = append(bases, x.deliver("INBOX", fmt.Sprintf("message %d\n", i), x.old(), "S"))
+	}
+	if r := x.one(); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	x.escrow()
+	id := x.plan(x.f.clock.Add(-7*24*time.Hour), x.f.clock.Add(24*time.Hour), map[string][]string{"INBOX": bases})
+	rewrite(t, x.f.dc, alice, "INBOX", bases[1])
+	before := x.restores()
+	rm := x.cleanup(id)
+	if rm.State != job.RemovalDone || rm.Removed != 4 || rm.Candidates != 5 || rm.Capped != 0 {
+		t.Errorf("clean-up %+v", rm)
+	}
+	for i, b := range bases {
+		if x.has("INBOX", b) != (i == 1) {
+			t.Errorf("message %d there: %v", i, x.has("INBOX", b))
+		}
+	}
+	if n := x.restores() - before; n != 3 {
+		t.Errorf("%d read-backs, want one per chunk of 2 (3)", n)
 	}
 }
 

@@ -913,3 +913,42 @@ func TestABatchFromAFileMustBeTheManifestWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// PlanItem finds one item of a plan by its instance key, without walking
+// the plan: only that plan's item, with its GUID.
+func TestPlanItemLookup(t *testing.T) {
+	path := newIndex(t)
+	w := testWriter(path, 1)
+	plan := func(f string, uid uint32, guid string) string {
+		id, err := w.Plan(Plan{Kind: "cleanup", Cutoff: 5000, Mailbox: "alice", Created: 100, Expires: 100 + 86400},
+			func(add func(PlanItem) error) error {
+				return add(PlanItem{FGUID: guidOf(f), UIDValidity: 7, UID: uid, GUID: guid})
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	p1 := plan("F1", 3, "g3")
+	p2 := plan("F1", 4, "g4")
+	if err := w.View(func(r *ReadTx) error {
+		for _, c := range []struct {
+			id   string
+			f    string
+			uidv uint32
+			uid  uint32
+			want string
+		}{
+			{p1, "F1", 7, 3, "g3"}, {p2, "F1", 7, 4, "g4"},
+			{p1, "F1", 7, 4, ""}, {p2, "F1", 7, 3, ""}, {p1, "F2", 7, 3, ""}, {p1, "F1", 8, 3, ""}, {"p0123456789abcdef", "F1", 7, 3, ""},
+		} {
+			got, ok := r.PlanItem(c.id, guidOf(c.f), c.uidv, c.uid)
+			if got != c.want || ok != (c.want != "") {
+				t.Errorf("%s %s %d %d: %q %v, want %q", c.id, c.f, c.uidv, c.uid, got, ok, c.want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

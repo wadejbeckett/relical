@@ -99,7 +99,7 @@ func runArchive(ctx context.Context, env job.Env, invAt time.Time, o options, du
 	sched := archive.SchedEnv{Copy: copyEnv(env), Cfg: env.Cfg, Destinations: destinationsOf(env.Cfg), Clock: clock.Arithmetic(),
 		LoadInventory: func(ctx context.Context) (inventory.Inventory, error) { return inventory.Load(ctx, env.Cfg) },
 		InventoryAt:   invAt,
-		DestTime: func(ctx context.Context, aid, snapshot string) (time.Time, error) {
+		DestTime: func(ctx context.Context, aid string) (time.Time, error) {
 			o, err := keys.ReadOwner(env.Cfg.KeysDir, aid)
 			if err != nil {
 				return time.Time{}, err
@@ -108,7 +108,7 @@ func runArchive(ctx context.Context, env job.Env, invAt time.Time, o options, du
 			if err != nil {
 				return time.Time{}, err
 			}
-			return archive.SnapshotFileTime(ctx, sftpbatch.Runner{Env: fakeEnvFromProcess(), Timeout: 5 * time.Minute}, t.Transport, paths, aid, snapshot)
+			return archive.ProbeTime(ctx, sftpbatch.Runner{Env: fakeEnvFromProcess(), Timeout: 5 * time.Minute}, t.Transport, paths, aid)
 		},
 		Progress: func(r job.Result) {
 			if err := env.Record([]job.Result{r}); err != nil && !saveWarned {
