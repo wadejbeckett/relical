@@ -7,6 +7,10 @@
 # Usage, on the workstation:
 #   panels/plesk/tests/docker/dovecot-forms.sh
 #
+# run.sh copies this script and the checks into its own Plesk container and
+# runs it there with --inside (the subscription example.test exists then);
+# it removes the mailbox afterwards.
+#
 # It starts the official plesk/plesk image as <NAME>-plesk on an internal
 # Docker network <NAME>-net (no published ports, no way out), waits for
 # Plesk, makes the subscription example.test with a throwaway mailbox
@@ -33,9 +37,12 @@ QUOTA_KIB=10240
 if [ "${1:-}" = --inside ]; then
     # Inside the Plesk container.
     command -v plesk >/dev/null || { echo "FAIL --inside runs only in the Plesk container" >&2; exit 2; }
-    IP=$(plesk bin ipmanage --ip_list | awk 'NR==2 {split($3, a, ":"); split(a[2], b, "/"); print b[1]}')
-    plesk bin subscription --create example.test -owner admin -service-plan 'Default Domain' \
-        -ip "$IP" -login exampleuser -passwd 'Ex4mple-Pass-1' >/dev/null
+    # run.sh runs this inside its own container, where example.test exists.
+    if ! plesk bin subscription --info example.test >/dev/null 2>&1; then
+        IP=$(plesk bin ipmanage --ip_list | awk 'NR==2 {split($3, a, ":"); split(a[2], b, "/"); print b[1]}')
+        plesk bin subscription --create example.test -owner admin -service-plan 'Default Domain' \
+            -ip "$IP" -login exampleuser -passwd 'Ex4mple-Pass-1' >/dev/null
+    fi
     plesk bin mail --create "$LOGIN" -passwd 'F0rms-Pass-x9' -mailbox true -mbox_quota 10M >/dev/null
     timeout 300 bash -c "until doveadm user $LOGIN >/dev/null 2>&1; do sleep 2; done" \
         || { echo "FAIL Dovecot does not know $LOGIN" >&2; exit 2; }

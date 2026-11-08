@@ -203,4 +203,47 @@ final class PleskXmlFixturesTest extends TestCase
         self::assertSame("a<b & \"c\" 'd' \u{00DC} \u{2028}", $json['text']);
         self::assertFalse($json['caller']['is_reseller']);
     }
+
+    /**
+     * The control interface of the real package through agent.php, as
+     * tests/docker/run.sh step 14 records it and compares it byte for byte:
+     * Plesk's status, then the operation under the extension id, holding
+     * one JSON string that decodes to the hook's own info answer; and a
+     * customer's call refused before any answer with 1006.
+     */
+    public function testTheRelicalEnvelopeIsOneJsonStringUnderTheOperation(): void
+    {
+        $r = '/packet/extension/call/result';
+        self::assertSame(1, self::nodes('relical-info-request.xml', '/packet/extension/call/relical/info[not(node())]'));
+        self::assertSame(['status', 'relical'], self::children('relical-info-response.xml', $r));
+        self::assertSame('ok', self::text('relical-info-response.xml', $r . '/status'));
+        self::assertSame(['info'], self::children('relical-info-response.xml', $r . '/relical'));
+        self::assertSame(['json'], self::children('relical-info-response.xml', $r . '/relical/info'));
+        $answer = json_decode(self::text('relical-info-response.xml', $r . '/relical/info/json'), true, 512, JSON_THROW_ON_ERROR);
+        $fixture = json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/api/info.json'), true, 512, JSON_THROW_ON_ERROR)['response'];
+        self::assertSame('plesk.example.test', $answer['server_id']);
+        $fixture['server_id'] = $answer['server_id'];
+        self::assertSame($fixture, $answer);
+    }
+
+    public function testACustomersCallOfTheRealPackageIsRefusedWith1006(): void
+    {
+        $r = '/packet/extension/call/result';
+        self::assertSame(1, self::nodes('relical-info-customer-request.xml', '/packet/extension/call/relical/info'));
+        self::assertSame(['status', 'errcode', 'errtext'], self::children('relical-info-customer-response.xml', $r));
+        self::assertSame('error/1006/Permission denied', self::text('relical-info-customer-response.xml', 'concat(' . $r . '/status, "/", ' . $r . '/errcode, "/", ' . $r . '/errtext)'));
+    }
+
+    /**
+     * A site read by parent-id of a webspace without additional domains
+     * (recorded by tests/docker/run.sh's container, task I4) has no result
+     * at all: no "not found" (1013), so PleskSource reads silence for a
+     * parent as "no additional domains".
+     */
+    public function testAWebspaceWithoutAdditionalDomainsGetsNoResultByParentId(): void
+    {
+        self::assertSame(1, self::nodes('inventory-site-get-parent-none-request.xml', '/packet/site/get/filter/parent-id'));
+        self::assertSame(1, self::nodes('inventory-site-get-parent-none-response.xml', '/packet/site/get'));
+        self::assertSame(0, self::nodes('inventory-site-get-parent-none-response.xml', '/packet/site/get/*'));
+    }
 }

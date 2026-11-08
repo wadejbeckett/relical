@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Docker Plesk test for the Relical extension (plan Task 10).
+# Docker Plesk test for the Relical extension (plan Task 10; phase 3 task
+# I4, plan 9.4).
 #
 # Starts the official plesk/plesk image and an atmoz/sftp container that
 # stands in for the Storage Box (user u000000-sub1, port 2222), installs
@@ -8,20 +9,40 @@
 # form, pins the host key, backs up mail, files, a database and the Plesk
 # configuration, deletes the data, restores it the way the customer screens
 # do, and checks the HTTP side with admin and customer sessions made with
-# `plesk login`. Everything uses example.test names; nothing leaves the
-# workstation except the image's own apt request for openssh-client (the
-# image ships without ssh, sftp and ssh-keygen).
+# `plesk login`. Then the email archive (Dovecot 2.4.5): the upgrade from
+# release 0.2.2, archiving through the plan item and "Archive now", copies
+# and restores, removal, the customer's archive screens, suspension, a
+# second mail domain, the control interface through agent.php, the hold
+# after an end, escrow, a rename, SSH sessions and inventory time; then a
+# subscription without web hosting (also archive-only), install edge cases
+# and the rollback to 0.2.2. Every Relical screen and form is checked for
+# new ERR lines in panel.log, and every inventory run for any new line.
+# Everything uses example.test names; nothing leaves the workstation
+# except the image's own apt request for openssh-client (the image ships
+# without ssh, sftp and ssh-keygen).
 #
-# Usage:
-#   make plesk-ext && panels/plesk/tests/docker/run.sh
+# Usage (the default container names are shared by every checkout, so the
+# run takes the lock):
+#   make plesk-ext && flock /tmp/relical-docker-plesk.lock panels/plesk/tests/docker/run.sh
+#
+# Needs docker, curl, openssl and jq on the workstation, and release
+# 0.2.2's package (TEST-PLAN.md, section "0.3.0: email archiving in the
+# Docker Plesk test", says how to build it).
 #
 # Environment:
-#   ZIP=<path>   the package to install (default dist/relical-0.3.0.zip)
-#   KEEP=1       leave the containers running afterwards (removed otherwise)
+#   ZIP=<path>      the package to install (default dist/relical-0.3.0.zip)
+#   OLD_ZIP=<path>  release 0.2.2's package, for the upgrade and the
+#                   rollback (default dist/relical-0.2.2.zip)
+#   KEEP=1          leave the containers running afterwards (removed otherwise)
+#   NAME=<prefix>   containers and network named <prefix>-plesk,
+#                   <prefix>-sftp and <prefix>-net instead of the shared
+#                   names (no lock needed then)
+#   STOP_AFTER=<n>  stop after step n, keeping the containers
 #
-# Re-running is safe: containers and the network from an earlier run are
-# removed first. Exit 0 means every check passed; the first failed check
-# stops the run with "FAIL: ...".
+# No port is published: the panel is reached at the container's address on
+# its network. Re-running is safe: containers and the network from an
+# earlier run are removed first. Exit 0 means every check passed; the
+# first failed check stops the run with "FAIL: ...".
 #
 # systemd: the image boots /sbin/init. On a cgroup v2 host its documented
 # command (-v /sys/fs/cgroup:/sys/fs/cgroup:ro) exits at once, so the
@@ -32,9 +53,16 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
 ZIP=${ZIP:-$ROOT/dist/relical-0.3.0.zip}
-NET=relical-test
-P=relical-plesk
-SFTP=relical-sftp
+OLD_ZIP=${OLD_ZIP:-$ROOT/dist/relical-0.2.2.zip}
+# The administrator's password, set in step 2 for the control interface.
+ADMIN_PASS='Adm1n-Pass-x7'
+# The fixed names are shared by every checkout, so the run is started under
+# flock (see Usage); NAME=<prefix> gives a run names of its own.
+if [ -n "${NAME:-}" ]; then
+    NET=$NAME-net P=$NAME-plesk SFTP=$NAME-sftp
+else
+    NET=relical-test P=relical-plesk SFTP=relical-sftp
+fi
 WORK=$(mktemp -d)
 COOKIES="$WORK/cookies"
 mkdir -p "$COOKIES"
@@ -52,13 +80,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
-say() { printf '\n== %s\n' "$*"; }
-ok() { printf 'ok   %s\n' "$*"; }
+say() {
+    # STOP_AFTER=<n> ends the run (exit 0, containers kept) before step n+1.
+    local n=${1%%.*}
+    if [ -n "${STOP_AFTER:-}" ] && [[ $n =~ ^[0-9]+$ ]] && [ "$n" -gt "$STOP_AFTER" ]; then
+        KEEP=1
+        printf '\nSTOP_AFTER=%s: stopped before step %s\n' "$STOP_AFTER" "$1"
+        exit 0
+    fi
+    printf '\n== %s\n' "$*"
+}
+ok() {
+    if [ -s "$WORK/panel-err.txt" ]; then cat "$WORK/panel-err.txt" >&2; fail "a Relical screen added an ERR line to panel.log"; fi
+    printf 'ok   %s\n' "$*"
+}
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 # px runs a bash snippet as root in the Plesk container.
 px() { docker exec "$P" bash -c "$1"; }
 # The root entry point as the panel user runs it (Plesk's mod_wrapper link).
 RR=/opt/psa/admin/bin/modules/relical/relical-root
+# The core as root runs it, with the server's configuration.
+R='/usr/local/lib/relical/relical -config /etc/relical/config.json'
 asPanel() { docker exec "$P" su -s /bin/sh psaadm -c "$RR $*"; }
 newId() { printf '%s-%s' "$(date -u +%Y%m%d%H%M%S)" "$(openssl rand -hex 12)"; }
 # enc <text>: a value as the screens send it through mod_wrapper, which
@@ -71,6 +113,71 @@ restored() { px "doveadm -f tab mailbox status -u $1 messages -- '$2.*' | tail -
 want() { local t=$1; shift; while [ $# -gt 0 ]; do printf '%s.%s\t%s\n' "$t" "$1" "$2"; shift 2; done | LC_ALL=C sort; }
 
 [ -f "$ZIP" ] || fail "$ZIP is missing; run make plesk-ext first"
+[ -f "$OLD_ZIP" ] || fail "$OLD_ZIP is missing: build release 0.2.2's package (TEST-PLAN, 0.3.0 final run)"
+command -v jq >/dev/null || fail "jq is not installed"
+
+plog_lines() { px 'if [ -f /var/log/plesk/panel.log ]; then wc -l < /var/log/plesk/panel.log; else echo 0; fi'; }
+# plog_same <lines before> <what>: <what> added no line to panel.log (an
+# inventory run from the command line, finding P1 of the 0.2.1 pilot).
+plog_same() {
+    local n
+    n=$(plog_lines)
+    [ "$n" = "$1" ] || fail "$2 added $((n - $1)) lines to panel.log: $(px "tail -n +$(($1 + 1)) /var/log/plesk/panel.log")"
+}
+# plog_screen <lines before> <what>: records how many lines <what> (a
+# Relical screen or form, opened by get, post or postForm) added to
+# panel.log in $WORK/screens.txt, and any ERR line among them, whatever it
+# says, in $WORK/panel-err.txt; the next ok() fails on it (get runs in a
+# command substitution, where fail would end only that subshell).
+# Plesk logs every error message a page shows as an ERR line of the
+# panel, and the extension's refusal of a request the test expects to be
+# refused (REFUSAL=1 get ...) as "Permission denied". Such a line is
+# allowed only when its message is shown, word for word (or HTML-escaped),
+# on the page the request got, or is that refusal. Any other ERR line, a
+# failing hook of another extension (P1) among them, fails the run.
+plog_screen() { # plog_screen <lines before> <what> [<page>]
+    local n line msg esc
+    n=$(plog_lines)
+    printf '%s\t%s\n' "$((n - $1))" "$2" >> "$WORK/screens.txt"
+    [ "$n" -gt "$1" ] || return 0
+    px "tail -n +$(($1 + 1)) /var/log/plesk/panel.log" | grep ' ERR ' | while IFS= read -r line; do
+        if [[ $line =~ \ ERR\ \[panel(\.ui)?\]\ (.*)$ ]]; then
+            msg=${BASH_REMATCH[2]}
+            if [ "${REFUSAL:-0}" = 1 ]; then
+                case $msg in 'pm_Exception: Permission denied' | 'Permission denied' | 'Permission denied.') continue ;; esac
+            fi
+            esc=$(printf '%s' "$msg" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g; s/'"'"'/\&#039;/g')
+            if [ -n "${3:-}" ] && [ -f "$3" ] && { grep -qF -- "$msg" "$3" || grep -qF -- "$esc" "$3"; }; then continue; fi
+        fi
+        printf '%s: %s\n' "$2" "$line"
+    done >> "$WORK/panel-err.txt"
+}
+
+# api <name> <auth> <operation> [<field>=<value>]...: one call of the
+# control interface through Plesk's agent.php, made inside the container
+# (as a billing system on the server's address would). Request and
+# response are kept as $WORK/api-<name>-request.xml and -response.xml and
+# the answer's JSON (the text of <json>) as $WORK/api-<name>.json, empty
+# when the response has none. auth: admin (login and password), cust
+# (the customer's login and password) or key (the secret key $API_KEY).
+api() {
+    local name=$1 auth=$2 op=$3 h1 h2 f body=
+    shift 3
+    for f in "$@"; do body+="<${f%%=*}>${f#*=}</${f%%=*}>"; done
+    case $auth in
+        admin) h1="HTTP_AUTH_LOGIN: admin" h2="HTTP_AUTH_PASSWD: $ADMIN_PASS" ;;
+        cust) h1="HTTP_AUTH_LOGIN: cust1" h2="HTTP_AUTH_PASSWD: Cust1-Pass-x9" ;;
+        key) h1="KEY: $API_KEY" h2="X-Relical-Test: 1" ;;
+        *) fail "api: unknown auth $auth" ;;
+    esac
+    printf '<packet><extension><call><relical><%s>%s</%s></relical></call></extension></packet>' "$op" "$body" "$op" > "$WORK/api-$name-request.xml"
+    docker exec -i -e H1="$h1" -e H2="$h2" "$P" sh -c 'curl -sk -H "$H1" -H "$H2" -H "Content-Type: text/xml" --data-binary @- https://127.0.0.1:8443/enterprise/control/agent.php' \
+        < "$WORK/api-$name-request.xml" > "$WORK/api-$name-response.xml"
+    docker exec -i "$P" /opt/psa/admin/bin/php -r '$d = new DOMDocument(); if (@$d->loadXML(stream_get_contents(STDIN))) { $n = $d->getElementsByTagName("json"); if ($n->length === 1) { echo $n->item(0)->textContent; } }' \
+        < "$WORK/api-$name-response.xml" > "$WORK/api-$name.json"
+}
+# jt <file> <jq filter>: the filter holds for the JSON file.
+jt() { jq -e "$2" "$1" >/dev/null 2>&1; }
 
 # ---------------------------------------------------------------------------
 say "1. containers"
@@ -78,7 +185,6 @@ docker rm -f "$P" "$SFTP" >/dev/null 2>&1 || true
 docker network rm "$NET" >/dev/null 2>&1 || true
 docker network create "$NET" >/dev/null
 docker run -d --name "$P" --network "$NET" --hostname plesk.example.test \
-    -p 127.0.0.1:8880:8880 -p 127.0.0.1:8443:8443 \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:rw,exec,size=2g \
     --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
     plesk/plesk:latest >/dev/null
@@ -93,7 +199,12 @@ docker run -d --name "$SFTP" --network "$NET" --network-alias sftp.example.test 
 ok "started $P and $SFTP"
 
 say "2. Plesk and test data"
-timeout 900 bash -c "until [ \"\$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8880/login_up.php)\" = 200 ]; do sleep 5; done" \
+# No port is published: the panel is reached at the container's address on
+# its network.
+PIP=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$P")
+[ -n "$PIP" ] || fail "the Plesk container has no address on $NET"
+BASE=https://$PIP:8443
+timeout 900 bash -c "until [ \"\$(curl -s -o /dev/null -w '%{http_code}' http://$PIP:8880/login_up.php)\" = 200 ]; do sleep 5; done" \
     || fail "Plesk did not answer on 8880 within 15 minutes"
 timeout 300 bash -c "until docker exec $P plesk bin subscription --list >/dev/null 2>&1; do sleep 5; done" || fail "plesk bin is not ready"
 [ "$(px 'systemctl is-system-running' || true)" != offline ] || fail "systemd is not running in the container"
@@ -130,6 +241,7 @@ INBOX.Projekte.Übersicht|5
 INBOX.R&D|2
 INBOX.Plain Folder|3
 INBOX.Tr&AOQ-ger|6
+INBOX.日本語|3
 LIST
 EOS
 [ "$(px 'doveadm config -h mailbox_list_utf8')" = yes ] || fail "Plesk's Dovecot does not report mailbox_list_utf8 = yes"
@@ -143,7 +255,13 @@ DOM=$(px "plesk db -Ne \"select id from domains where name='example.test'\"")
 SUB=$(px "plesk db -Ne \"select id from domains where name='sub.example.test'\"")
 [ "$(px "plesk db -Ne \"select webspace_id from domains where id=$DOM\"")" = 0 ] || fail "webspace_id of a main domain is not 0"
 [ "$(px "plesk db -Ne \"select webspace_id from domains where id=$SUB\"")" = "$DOM" ] || fail "webspace_id of the subdomain is not its subscription"
-ok "subscription example.test (id $DOM, chroot shell), subdomain (id $SUB), alias, mailbox with folders made by Dovecot (UTF-8 names), database, customer cust1"
+px "PSA_PASSWORD='$ADMIN_PASS' plesk bin admin --set-admin-password -passwd '' >/dev/null"
+# Finding P1: from the command line, a plan-items hook of another
+# extension logs ERR lines to panel.log; WP Toolkit's does in this image
+# (SSL It!, the other one the pilot saw, is not in the image, and adding it
+# would need a download from Plesk's catalogue).
+px 'plesk bin extension --list' | grep -q '^wp-toolkit ' || fail "WP Toolkit is not in the image, so the panel.log checks prove nothing"
+ok "subscription example.test (id $DOM, chroot shell), subdomain (id $SUB), alias, mailbox with folders made by Dovecot (UTF-8 names), database, customer cust1; WP Toolkit installed"
 
 # ---------------------------------------------------------------------------
 say "3. install"
@@ -185,7 +303,6 @@ ok "plesk bin extension --exec relical <script> reaches root"
 # after exit(), which every root script calls.)
 # The probe below calls trigger_error on purpose, and as root that warning
 # lands in panel.log. Step 7 skips exactly the lines written while it ran.
-plog_lines() { px 'if [ -f /var/log/plesk/panel.log ]; then wc -l < /var/log/plesk/panel.log; else echo 0; fi'; }
 PROBE_FROM=$(plog_lines)
 px 'mkdir -p /tmp/relical-ini && printf "%s\n" "log_errors=1" "display_errors=0" "error_log=/tmp/relical-ini/marker" > /tmp/relical-ini/zz.ini && cp /tmp/relical-ini/zz.ini /tmp/relical-ini/php.ini && chmod -R a+rX /tmp/relical-ini && chmod 1777 /tmp/relical-ini'
 OUT=$(docker exec "$P" su -s /bin/sh psaadm -c "PHP_INI_SCAN_DIR=/tmp/relical-ini PHPRC=/tmp/relical-ini $RR running.php" 2>&1 || true)
@@ -221,16 +338,22 @@ login() { # login <plesk user> <cookie name>
     local secret
     secret=$(px "plesk login $1" | head -n 1 | sed 's/.*secret=//')
     rm -f "$COOKIES/$2"
-    curl -sk -c "$COOKIES/$2" -b "$COOKIES/$2" -o /dev/null "https://127.0.0.1:8443/login?secret=$secret"
+    curl -sk -c "$COOKIES/$2" -b "$COOKIES/$2" -o /dev/null "$BASE/login?secret=$secret"
 }
 get() { # get <cookie> <path> <out file>; prints the HTTP code
-    curl -sk -b "$COOKIES/$1" -c "$COOKIES/$1" -o "$3" -w '%{http_code}' "https://127.0.0.1:8443$2"
+    local l
+    l=$(plog_lines)
+    curl -sk -b "$COOKIES/$1" -c "$COOKIES/$1" -o "$3" -w '%{http_code}' "$BASE$2"
+    plog_screen "$l" "GET $2" "$3"
 }
 post() { # post <cookie> <path> <form page> <fields>; prints the JSON answer
     local token
     token=$(grep -o 'name="forgery_protection_token" value="[0-9a-f]*"' "$3" | head -n 1 | grep -o '[0-9a-f]\{32\}')
+    local l
+    l=$(plog_lines)
     curl -sk -b "$COOKIES/$1" -c "$COOKIES/$1" -H 'X-Requested-With: XMLHttpRequest' \
-        --data "forgery_protection_token=$token&$4" "https://127.0.0.1:8443$2"
+        --data "forgery_protection_token=$token&$4" "$BASE$2"
+    plog_screen "$l" "POST $2"
 }
 login admin admin
 [ "$(get admin /modules/relical/index.php "$WORK/admin.html")" = 200 ] || fail "admin settings page"
@@ -239,7 +362,7 @@ grep -q 'No status yet' "$WORK/admin.html" || fail "the status table before conf
 [ "$(get admin /modules/relical/index.php/index/log "$WORK/log.html")" = 200 ] && grep -q 'There is no log yet' "$WORK/log.html" || fail "log screen before the first run"
 ok "settings page shows the key and the unconfigured status; log screen says there is no log yet"
 FORM='scope=all&sftp_host=sftp.example.test&sftp_port=2222&sftp_user=u000000-sub1&sftp_path=relical&retention_daily=14&retention_weekly=8&retention_monthly=12&backup_time=02:15&limit_upload_kib=0&hidden='
-curl -sk -b "$COOKIES/admin" -H 'X-Requested-With: XMLHttpRequest' --data "$FORM" https://127.0.0.1:8443/modules/relical/index.php/index/index \
+curl -sk -b "$COOKIES/admin" -H 'X-Requested-With: XMLHttpRequest' --data "$FORM" $BASE/modules/relical/index.php/index/index \
     | grep -q 'Session token has expired' || fail "a POST without the forgery token was not refused"
 post admin /modules/relical/index.php/index/index "$WORK/admin.html" "${FORM/sftp_port=2222/sftp_port=99999}" \
     | grep -q '"sftp_port":\["Storage Box port must be between 1 and 65535.' || fail "an invalid port did not come back as a field error"
@@ -350,14 +473,14 @@ grep -q "\"restored_to\":\"INBOX.Restored [0-9-]* $MAIL1\"" "$WORK/r-mail.json" 
 px "doveadm fetch -u alice@example.test hdr.subject mailbox 'INBOX.Restored*' ALL" | grep -q 'relical test message' || fail "restored message not found"
 # Every folder, under its exact name and with its exact count (0.2.0 left
 # out the UTF-8 ones and reported the smaller count as success).
-grep -q '"messages":21' "$WORK/r-mail.json" || fail "the whole-mailbox restore did not bring back 21 messages: $(cat "$WORK/r-mail.json")"
+grep -q '"messages":24' "$WORK/r-mail.json" || fail "the whole-mailbox restore did not bring back 24 messages: $(cat "$WORK/r-mail.json")"
 T=$(sed -n 's/.*"restored_to":"\([^"]*\)".*/\1/p' "$WORK/r-mail.json")
-diff <(want "$T" INBOX 1 'Plain Folder' 3 'Projekte.Übersicht' 5 'R&D' 2 'Tr&AOQ-ger' 6 'Träger' 4) <(restored alice@example.test "$T") \
+diff <(want "$T" INBOX 1 'Plain Folder' 3 'Projekte.Übersicht' 5 'R&D' 2 'Tr&AOQ-ger' 6 'Träger' 4 '日本語' 3) <(restored alice@example.test "$T") \
     || fail "the whole-mailbox restore: folders or counts differ"
 ID=$(newId)
 if asPanel "restore-run.php $ID restore --subscription example.test --unit mail --domain example.test --mailbox alice --snapshot $MAIL1 --folder INBOX" >/dev/null 2>&1; then fail "a second mail restore of the same point was not refused"; fi
 asPanel "restore-result.php $ID" | grep -q 'already exists' || fail "mail refusal not recorded"
-ok "mail: whole mailbox into INBOX.Restored <date> $MAIL1, every folder by exact name and count (Träger, Projekte.Übersicht, R&D, Tr&AOQ-ger, Plain Folder); the same point again is refused"
+ok "mail: whole mailbox into INBOX.Restored <date> $MAIL1, every folder by exact name and count (Träger, Projekte.Übersicht, R&D, Tr&AOQ-ger, Plain Folder, 日本語); the same point again is refused"
 
 for args in "--subscription _server --unit panel-config" "--subscription _server --unit files"; do
     if asPanel "restore-run.php $(newId) restore $args" > "$WORK/server.json" 2>&1; then fail "restore-run accepted $args"; fi
@@ -426,7 +549,10 @@ postForm() { # postForm <cookie> <path> <form page> <field=value>...: each field
     token=$(grep -o 'name="forgery_protection_token" value="[0-9a-f]*"' "$page" | head -n 1 | grep -o '[0-9a-f]\{32\}')
     local args=(--data-urlencode "forgery_protection_token=$token")
     for f in "$@"; do args+=(--data-urlencode "$f"); done
-    curl -sk -b "$COOKIES/$c" -c "$COOKIES/$c" -H 'X-Requested-With: XMLHttpRequest' "${args[@]}" "https://127.0.0.1:8443$path"
+    local l
+    l=$(plog_lines)
+    curl -sk -b "$COOKIES/$c" -c "$COOKIES/$c" -H 'X-Requested-With: XMLHttpRequest' "${args[@]}" "$BASE$path"
+    plog_screen "$l" "POST $path"
 }
 [ "$(get admin "/modules/relical/index.php/restore/mail?dom_id=$DOM" "$WORK/a-mail.html")" = 200 ] || fail "the mail restore form"
 FULLB=$(grep -o "option value=\"$MAILB[0-9a-f]*\"" "$WORK/a-mail.html" | head -n 1 | sed 's/.*value="\([0-9a-f]*\)"/\1/')
@@ -486,15 +612,18 @@ say "7. HTTP: admin and customer screens"
 [ "$(get admin "/modules/relical/index.php/restore/index?dom_id=$DOM" "$WORK/a-idx.html")" = 200 ] || fail "admin restore index"
 grep -q 'Restore mail' "$WORK/a-idx.html" && grep -q "$FILES2" "$WORK/a-idx.html" || fail "admin restore index content"
 [ "$(get admin "/modules/relical/index.php/restore/index?site_id=$SUB" "$WORK/a-sub.html")" = 200 ] || fail "restore index for the subdomain (site_id)"
-[ "$(get admin "/modules/relical/index.php/restore/index?alias_id=1" "$WORK/a-alias.html")" = 302 ] || fail "an alias must not open the restore screens"
-[ "$(get admin "/modules/relical/index.php/index/backup?subscription=BAD" "$WORK/a-bad.html")" = 302 ] || fail "an invalid GET backup"
-curl -sk -b "$COOKIES/admin" -D - -o /dev/null "https://127.0.0.1:8443/modules/relical/index.php/index/backup?subscription=BAD" \
-    | grep -qi '^location: https://127.0.0.1:8443/modules/relical/' || fail "invalid backup redirects elsewhere"
+[ "$(REFUSAL=1 get admin "/modules/relical/index.php/restore/index?alias_id=1" "$WORK/a-alias.html")" = 302 ] || fail "an alias must not open the restore screens"
+[ "$(REFUSAL=1 get admin "/modules/relical/index.php/index/backup?subscription=BAD" "$WORK/a-bad.html")" = 302 ] || fail "an invalid GET backup"
+curl -sk -b "$COOKIES/admin" -D - -o /dev/null "$BASE/modules/relical/index.php/index/backup?subscription=BAD" \
+    | grep -qi "^location: $BASE/modules/relical/" || fail "invalid backup redirects elsewhere"
 ok "admin: restore index for dom_id and site_id, alias refused, invalid backup redirects to the settings page"
 
 login cust1 cust
 denied() { # denied <path>: a 302/303 whose target says Permission denied
-    curl -sk -L -b "$COOKIES/cust" -c "$COOKIES/cust" -o "$WORK/denied.html" "https://127.0.0.1:8443$1"
+    local l
+    l=$(plog_lines)
+    curl -sk -L -b "$COOKIES/cust" -c "$COOKIES/cust" -o "$WORK/denied.html" "$BASE$1"
+    REFUSAL=1 plog_screen "$l" "GET $1" "$WORK/denied.html"
     grep -q 'Permission denied' "$WORK/denied.html"
 }
 denied "/modules/relical/index.php/restore/index?dom_id=$DOM" || fail "a customer opened another account's subscription"
@@ -521,7 +650,7 @@ px "mv $SCRIPTS/restore-run.php $SCRIPTS/restore-run.php.aside"
 postForm cust "/modules/relical/index.php/restore/mail?dom_id=$DOM" "$WORK/c-mail.html" mailbox=alice@example.test "snapshot=$FULLB" 'folder=INBOX.Träger' hidden= > "$WORK/c-refused.json"
 px "mv $SCRIPTS/restore-run.php.aside $SCRIPTS/restore-run.php"
 grep -q 'restore\\/index' "$WORK/c-refused.json" && ! grep -q 'restore\\/status' "$WORK/c-refused.json" || fail "a refused start did not go back to the index: $(cat "$WORK/c-refused.json")"
-[ "$(get cust "/modules/relical/index.php/restore/index?dom_id=$DOM" "$WORK/c-refused.html")" = 200 ] || fail "the customer's index after a refused start"
+[ "$(REFUSAL=1 get cust "/modules/relical/index.php/restore/index?dom_id=$DOM" "$WORK/c-refused.html")" = 200 ] || fail "the customer's index after a refused start"
 grep -q 'The restore could not be started: the server refused the request. Nothing was restored.' "$WORK/c-refused.html" || fail "the refused start is not shown on the index"
 grep -q 'is missing\|relical-root' "$WORK/c-refused.html" && fail "the customer reads the root helper's own words"
 [ "$(px "find $STORE -type f | wc -l")" = "$BEFORE" ] || fail "a refused start wrote a restore record"
@@ -544,7 +673,7 @@ grep -q '"name":"example.test","renamed_from":"[^"]*","sys_user":"[^"]*","uid":[
 grep -q '"domains":\[{"id":"'"$DOM"'","guid":"[0-9a-f-]*","name":"example.test","state":"active","enabled_by":\["plan"\],"frozen_by":\[\]}\]' "$WORK/inv-mail-item.json" || fail "a plan with relical-mail must archive the main domain: $(cat "$WORK/inv-mail-item.json")"
 px '/usr/local/lib/relical/relical -config /etc/relical/config.json inventory' > "$WORK/core-mail-item.json" || fail "the core cannot read the archive-only inventory"
 grep -q '"name": "example.test"' "$WORK/core-mail-item.json" || fail "the core left out the archive-only example.test: $(cat "$WORK/core-mail-item.json")"
-[ "$(get cust "/modules/relical/index.php/restore/database?dom_id=$DOM" "$WORK/c-db.html")" = 302 ] || fail "database screen without relical-web"
+[ "$(REFUSAL=1 get cust "/modules/relical/index.php/restore/database?dom_id=$DOM" "$WORK/c-db.html")" = 302 ] || fail "database screen without relical-web"
 px "plesk bin service_plan --remove-custom-plan-item 'Default Domain' -custom-plan-item-name urn:ext:relical:plan-item-sdk:relical-mail >/dev/null && plesk bin subscription --sync-subscription example.test >/dev/null"
 get cust "/modules/relical/index.php/restore/index?dom_id=$DOM" "$WORK/c-nc.html" >/dev/null
 grep -q 'not included in the plan' "$WORK/c-nc.html" || fail "uncovered subscription page"
@@ -650,7 +779,640 @@ px 'systemctl show -p TimeoutStartUSec --value relical-backup.service' | grep -q
 ok "a run past TimeoutStartSec= fails with Result=timeout and starts $NOTIFY"
 
 # ---------------------------------------------------------------------------
-say "9. a subscription without web hosting"
+say "9. upgrade from 0.2.2"
+# A server as release 0.2.2 leaves it: the extension removed with its state
+# kept (keys, host key, repositories), the 0.3.0 configuration, settings
+# mirror, archive directories and run state moved away, then 0.2.2
+# installed and set up through its own settings form, with relical-mail on
+# the service plan, and a backup made. 0.3.0 is then installed over it, as
+# an administrator upgrades.
+ITEM_MAIL=urn:ext:relical:plan-item-sdk:relical-mail
+item() { # item <field>: Item <field> of relical-mail in custom_plan_items --list
+    px "plesk bin custom_plan_items --list" | grep -A6 "^Item name: $ITEM_MAIL\$" | sed -n "s/^Item $1: //p"
+}
+onPlan() { px "plesk bin service_plan --show-custom-plan-items 'Default Domain'" | grep -c "^Item name: $ITEM_MAIL\$" || true; }
+px 'plesk bin extension -u relical' > "$WORK/u9.txt" 2>&1 || { cat "$WORK/u9.txt"; fail "removing 0.3.0 before installing 0.2.2"; }
+px 'rm -rf /root/relical-030 && mkdir -m 700 /root/relical-030 && mv /etc/relical/config.json /etc/relical/panel-settings.json /etc/relical/subscriptions /etc/relical/domains /etc/relical/keys/archive /var/lib/relical /root/relical-030/'
+docker cp "$OLD_ZIP" "$P:/root/relical-0.2.2.zip"
+px 'plesk bin extension -i /root/relical-0.2.2.zip' > "$WORK/i022.txt" 2>&1 || { cat "$WORK/i022.txt"; fail "installing 0.2.2"; }
+px '/usr/local/lib/relical/relical version' | grep -q '"version": "0.2.2"' || fail "the core after installing 0.2.2: $(px '/usr/local/lib/relical/relical version')"
+login admin admin
+[ "$(get admin /modules/relical/index.php "$WORK/admin022.html")" = 200 ] || fail "the 0.2.2 settings page"
+grep -q 'name="relical_form" value="archive"' "$WORK/admin022.html" && fail "the 0.2.2 settings page has the 0.3.0 archive form"
+post admin /modules/relical/index.php/index/index "$WORK/admin022.html" "$FORM" | grep -q '"redirect":"\\/modules\\/relical\\/"' || fail "saving the settings in 0.2.2"
+px 'grep -q "\"archive_repository\"\|\"archive\":" /etc/relical/config.json' && fail "0.2.2 wrote archive settings"
+px "plesk bin service_plan --add-custom-plan-item 'Default Domain' -custom-plan-item-name $ITEM_MAIL >/dev/null && plesk bin subscription --sync-subscription example.test >/dev/null"
+[ "$(item hint)" = 'Mail backup (Relical)' ] || fail "the plan item's label under 0.2.2: $(item hint)"
+UUID022=$(item UUID)
+px 'plesk bin extension --exec relical cli.php backup --subscription example.test' > "$WORK/b022.json" || { cat "$WORK/b022.json"; fail "a backup with 0.2.2"; }
+if grep -q '"ok": false' "$WORK/b022.json"; then cat "$WORK/b022.json"; fail "a unit failed under 0.2.2"; fi
+CFG022=$(px 'sha256sum < /etc/relical/config.json')
+KEYS022=$(px 'cd /etc/relical && find keys ssh -type f -exec sha256sum {} + | LC_ALL=C sort')
+ok "0.2.2 installed over the kept state, set up through its own form, relical-mail on the plan ($(item hint)), backed up"
+
+docker cp "$ZIP" "$P:/root/relical.zip"
+px 'plesk bin extension -i /root/relical.zip' > "$WORK/i030.txt" 2>&1 || { cat "$WORK/i030.txt"; fail "installing 0.3.0 over 0.2.2"; }
+# The control interface answers at once, with the new version (open fact
+# O4: the throwaway extension's first call after an upgrade once answered
+# the old version). Plesk re-reads the other hooks too: the new
+# permissions are offered, and the plan item has the new label.
+api info-upgraded admin info
+jt "$WORK/api-info-upgraded.json" '.ok and (.extension_version | startswith("0.3.0-"))' || fail "the first control call after the upgrade: $(cat "$WORK/api-info-upgraded-response.xml")"
+px 'plesk bin subscription_settings --help' | grep -q -- '-ext_permission_relical_relical_archive_settings' || fail "Plesk does not offer the new permissions after the upgrade"
+px '/usr/local/lib/relical/relical version' | grep -q '"version": "0.3.0"' || fail "the core was not replaced: $(px '/usr/local/lib/relical/relical version')"
+px 'cd /opt/psa/admin/plib/modules/relical/bin && sed "s#  #  /usr/local/lib/relical/#" SHA256SUMS | sha256sum --quiet -c -' || fail "the binaries after the upgrade do not match the package"
+[ "$(px 'stat -c %a:%U /etc/relical/config.json.pre-0.3.0')" = 600:root ] || fail "config.json.pre-0.3.0 is not 0600 root"
+[ "$(px 'sha256sum < /etc/relical/config.json.pre-0.3.0')" = "$CFG022" ] || fail "config.json.pre-0.3.0 is not the 0.2.2 configuration"
+px 'grep -q "\"version\": 2" /etc/relical/config.json && grep -q "\"archive_repository\"" /etc/relical/config.json' || fail "the upgrade did not write the 0.3.0 configuration"
+[ "$(px 'cd /etc/relical && find keys ssh -type f ! -path "keys/archive/*" -exec sha256sum {} + | LC_ALL=C sort')" = "$KEYS022" ] || fail "the upgrade changed a key"
+px 'systemctl is-enabled relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer >/dev/null' || fail "the timers after the upgrade"
+[ "$(px 'stat -c %a:%U /etc/relical/keys/archive /etc/relical/subscriptions /etc/relical/domains /var/lib/relical/archive | sort -u')" = 700:root ] || fail "the archive's directories after the upgrade"
+[ "$(px 'stat -c %a:%U /etc/relical/panel-settings.json')" = 600:root ] || fail "the upgrade did not write the settings mirror"
+[ "$(item hint)" = 'Email archiving and backup (Relical)' ] || fail "the plan item's label after the upgrade: $(item hint)"
+[ "$(item UUID)" = "$UUID022" ] && [ "$(onPlan)" = 1 ] || fail "the plan item lost its UUID or left the plan in the upgrade"
+px 'plesk bin extension --exec relical cli.php backup --subscription example.test' > "$WORK/b030.json" || { cat "$WORK/b030.json"; fail "the first backup after the upgrade"; }
+if grep -q '"ok": false' "$WORK/b030.json"; then cat "$WORK/b030.json"; fail "a unit failed after the upgrade"; fi
+px 'rm -rf /root/relical-030'
+ok "0.3.0 over 0.2.2: binaries replaced, config.json.pre-0.3.0 is the 0.2.2 configuration (0600), keys untouched, four timers, the plan item relabelled with its UUID and still on the plan, the first control call answered 0.3.0, the new permissions offered, a backup runs"
+
+# ---------------------------------------------------------------------------
+say "10. email archiving: the plan item, Archive now, copies and restores on Dovecot 2.4"
+# Archive-wide helpers, as the e2e test of Dovecot 2.3 checks the archive.
+MAILROOT=/var/qmail/mailnames/example.test
+# live: every message of the archived mailboxes ($LOGINS), "<login> <folder>
+# <GUID>", sorted.
+LOGINS=alice@example.test
+live() { px "for u in $LOGINS; do doveadm -f tab fetch -u \$u 'mailbox guid' ALL | tail -n +2 | sed \"s/^/\$u\t/\"; done" | LC_ALL=C sort; }
+# shas: the distinct SHA-256 of every message file of example.test's mailboxes.
+shas() { px "find $MAILROOT/*/Maildir \\( -path '*/cur/*' -o -path '*/new/*' \\) -type f -exec sha256sum {} + | cut -c1-64" | LC_ALL=C sort -u; }
+# ajob <name> <kind> <domain> [<field>=<value>]...: an archive job started
+# from the administrator's subscription page (job page, then its form);
+# waits for it and keeps its record as $WORK/job-<name>.json.
+ajob() {
+    local name=$1 kind=$2 dom=$3 id
+    shift 3
+    [ "$(get admin "/modules/relical/index.php/index/job?id=$DOM&domain=$dom&kind=$kind" "$WORK/job-$name.html")" = 200 ] || fail "the job page of $kind"
+    postForm admin /modules/relical/index.php/index/job "$WORK/job-$name.html" "id=$DOM" "domain=$dom" "kind=$kind" alarm= after= hidden= "$@" > "$WORK/job-$name-post.json"
+    id=$(grep -o 'job=j[0-9TZ-]*[0-9a-f]*' "$WORK/job-$name-post.json" | head -n 1 | cut -d= -f2)
+    [ -n "$id" ] || fail "the $kind job did not start: $(cat "$WORK/job-$name-post.json")"
+    timeout 900 bash -c "until docker exec $P su -s /bin/sh psaadm -c '$RR archive-job.php --result $id' | grep -q '\"state\":\"\(done\|failed\)\"'; do sleep 2; done" \
+        || fail "the $kind job $id did not finish"
+    asPanel "archive-job.php --result $id" | jq '.record' > "$WORK/job-$name.json"
+}
+# arun <name>: "Archive now" for example.test; it must succeed with no alarm.
+arun() {
+    ajob "$1" archive example.test
+    jt "$WORK/job-$1.json" '.state == "done" and ([.result[] | select(.unit == "archive")] | length == 1) and (.result[] | select(.unit == "archive") | .ok and .archive.alarms == [])' \
+        || fail "Archive now ($1): $(cat "$WORK/job-$1.json")"
+}
+afact() { jq -r ".result[] | select(.unit == \"archive\") | .archive.$2" "$WORK/job-$1.json"; }
+# arepo <restic args>: restic on a copy of the archive's repository taken
+# from the SFTP container, with the archive's key, without a cache.
+arepo_copy() {
+    docker exec "$SFTP" tar -C /home/u000000-sub1/relical/_archive -cf - "$AID" | docker exec -i "$P" sh -c 'rm -rf /root/arepo && mkdir -m 700 /root/arepo && tar -C /root/arepo -xf -'
+}
+arepo() { px "RESTIC_REPOSITORY=/root/arepo/$AID RESTIC_PASSWORD_FILE=/etc/relical/keys/archive/$AID.key /usr/local/lib/relical/restic --no-cache $*"; }
+# repo_shas: every content in the archive's repository, dumped straight
+# from restic, must hash to its name; prints the names, sorted.
+repo_shas() {
+    arepo_copy
+    px 'rm -rf /root/adump && mkdir -m 700 /root/adump'
+    local s
+    for s in $(arepo "snapshots --json" | jq -r '.[] | select(.tags | index("kind:content")) | .id'); do
+        arepo "dump --archive tar $s / | tar -x -C /root/adump"
+    done
+    px 'find /root/adump -path "*/stage/c/*/*" -type f -exec sha256sum {} + | while read -r h f; do [ "$h" = "${f##*/}" ] || echo "BAD $f"; done' | grep BAD && fail "a content in the archive's repository does not hash to its name"
+    px 'find /root/adump -path "*/stage/c/*/*" -type f -printf "%f\n"' | LC_ALL=C sort
+}
+
+# Older mail, as a mail client keeps it: files received 800, 500 (flagged),
+# 450 and 400 days ago and 2 days ago, put in place before Dovecot first
+# reads them. Step 11 removes exactly the old unflagged ones.
+docker exec -i "$P" bash -s <<'EOS' || fail "could not put alice's older mail in place"
+set -eu
+doveadm mailbox create -u alice@example.test -- INBOX.Alt
+M=/var/qmail/mailnames/example.test/alice/Maildir
+put() { # put <folder dir> <days> <flags> <subject>
+    local t f
+    t=$(mktemp)
+    # About 20 KB each, so the quota shows what removal frees.
+    { printf 'From: bob@example.test\r\nTo: alice@example.test\r\nSubject: %s\r\nMessage-ID: <%s@example.test>\r\n\r\nA message from %s days ago.\r\n' "$4" "$4" "$2"
+      for _ in $(seq 256); do printf '%076d\r\n' 0; done; } > "$t"
+    f="$M/$1/cur/$(date -d "-$2 days" +%s).M$2P1.plesk.example.test,S=$(stat -c %s "$t"):2,$3"
+    mv "$t" "$f"
+    chown popuser:popuser "$f"
+    chmod 600 "$f"
+    touch -d "-$2 days" "$f"
+}
+put .Alt 800 S old-800
+put .Alt 500 FS old-flagged
+put .Alt 400 S old-400
+put .Alt 2 S young-2
+put . 450 S old-inbox
+EOS
+[ "$(px "doveadm -f tab fetch -u alice@example.test date.received.unixtime mailbox INBOX.Alt subject old-800 | tail -n 1")" -lt "$(date -d '-799 days' +%s)" ] \
+    || fail "Dovecot does not read the old message's received date from its file"
+
+# The plan carries relical-mail (and relical-web, so the website and
+# database stay backed up), and the scope is plan-items: the main domain
+# is archived because of the plan item.
+px "plesk bin service_plan --add-custom-plan-item 'Default Domain' -custom-plan-item-name urn:ext:relical:plan-item-sdk:relical-web >/dev/null"
+px "plesk bin service_plan --show-custom-plan-items 'Default Domain'" | grep -q 'relical-mail$' || fail "relical-mail is not on the plan after the upgrade"
+px "plesk bin subscription --sync-subscription example.test >/dev/null"
+get admin /modules/relical/index.php "$WORK/admin10.html" >/dev/null
+post admin /modules/relical/index.php/index/index "$WORK/admin10.html" "${FORM/scope=all/scope=plan-items}" | grep -q '"redirect"' || fail "saving scope plan-items"
+L=$(plog_lines)
+px "$RR inventory.php" > "$WORK/inv10.json" || fail "inventory: $(cat "$WORK/inv10.json")"
+plog_same "$L" "the plan-items inventory"
+jt "$WORK/inv10.json" '.subscriptions[] | select(.name == "example.test") | .archive.domains == [{"id": "'"$DOM"'", "guid": .archive.domains[0].guid, "name": "example.test", "state": "active", "enabled_by": ["plan"], "frozen_by": []}]' \
+    || fail "relical-mail on the plan does not archive example.test: $(cat "$WORK/inv10.json")"
+GUID=$(jq -r '.subscriptions[] | select(.name == "example.test") | .archive.domains[0].guid' "$WORK/inv10.json")
+ok "relical-mail on the plan, scope plan-items: example.test is archived by the plan (GUID $GUID); the inventory added nothing to panel.log"
+
+# Archive now, from the administrator's subscription page.
+[ "$(get admin "/modules/relical/index.php/index/subscription?id=$DOM" "$WORK/sub10.html")" = 200 ] || fail "the administrator's subscription page"
+grep -q 'kind=archive' "$WORK/sub10.html" || fail "the subscription page offers no Archive now"
+live > "$WORK/live-10a.txt"
+LIVE_N=$(wc -l < "$WORK/live-10a.txt")
+arun run1
+AID=$(afact run1 id)
+[[ $AID =~ ^a[0-9a-f]{16}$ ]] || fail "archive id '$AID'"
+[ "$(afact run1 added)" = "$LIVE_N" ] || fail "the first run added $(afact run1 added) of $LIVE_N messages"
+[ "$(afact run1 'removal.reason')" = "mode is copy" ] || fail "the first run's removal: $(afact run1 removal)"
+live | diff "$WORK/live-10a.txt" - || fail "the first copy changed the live mail"
+repo_shas > "$WORK/repo-10.txt"
+shas | diff - "$WORK/repo-10.txt" || fail "the archive's repository does not hold exactly the live messages"
+[ "$(wc -l < "$WORK/repo-10.txt")" = "$(afact run1 new_contents)" ] || fail "contents in the repository and the run's new_contents differ"
+arun run2
+[ "$(afact run2 new_contents)" = 0 ] && [ "$(afact run2 new_bytes)" = 0 ] || fail "a second run uploaded: $(afact run2 '{new_contents, new_bytes}')"
+live | diff "$WORK/live-10a.txt" - || fail "the second copy changed the live mail"
+ok "Archive now: archive $AID, $LIVE_N messages as $(wc -l < "$WORK/repo-10.txt") contents that hash to their names in the repository; the live mail unchanged; a second run uploads nothing"
+
+# Restores of archived mail on Dovecot 2.4 (UTF-8 folder names on disk):
+# one folder by its GUID as the screens start it (restore-run.php through
+# relical-root), one through the web form, then everything.
+fguid() { px "doveadm -f tab mailbox status -u alice@example.test guid -- '$1' | tail -n 1 | cut -f2"; }
+# arestore <name> <restore-run.php arguments after the id> [--admin]: a
+# restore of archived mail started as the screens start it, a customer's
+# or (with --admin) an administrator's; prints its id.
+arestore() {
+    local id
+    id=$(newId)
+    asPanel "restore-run.php $id ${3:-} archive-restore --subscription example.test --domain example.test --from 1 --into alice@example.test --request $id $2" > "$WORK/ar-$1.json" \
+        || fail "archive restore $1: $(cat "$WORK/ar-$1.json")"
+    jt "$WORK/ar-$1.json" '.state == "done" and .result.not_restored == []' || fail "archive restore $1: $(cat "$WORK/ar-$1.json")"
+    echo "$id"
+}
+# rfolders <restore record>: "<folder below the target><TAB><imported>", sorted.
+rfolders() { jq -r '.result as $r | $r.folders[] | "\(.name | ltrimstr($r.restored_to + "."))\t\(.imported)"' "$1" | LC_ALL=C sort; }
+# The customer's counter allows 3 archive restores a day; this step uses
+# one, and step 12 the other two.
+for f in 'INBOX.Träger|Träger|4|' 'INBOX.日本語|日本語|3|--admin'; do
+    IFS='|' read -r folder leaf n who <<<"$f"
+    id=$(arestore "f-$leaf" "--folder-guid $(fguid "$folder")" "$who")
+    diff <(printf '%s\t%s\n' "$leaf" "$n") <(rfolders "$WORK/ar-f-$leaf.json") || fail "$folder by its GUID: folders or counts differ"
+    T=$(jq -r '.result.restored_to' "$WORK/ar-f-$leaf.json")
+    [[ $T =~ ^INBOX\.Restored\ archive\ [0-9]{4}-[0-9]{2}-[0-9]{2}\ ${id:15:8}$ ]] || fail "the restore folder of $folder is '$T'"
+    px "test -d '$MAILROOT/alice/Maildir/.${T#INBOX.}.$leaf'" || fail "$folder was not restored under its UTF-8 name on disk"
+    [ "$(px "doveadm -f tab mailbox status -u alice@example.test messages -- '$T.$leaf' | tail -n 1 | cut -f2")" = "$n" ] || fail "Dovecot does not count $n messages in $T.$leaf"
+done
+if asPanel "restore-run.php $id --admin archive-restore --subscription example.test --domain example.test --from 1 --into alice@example.test --request $id --folder-guid $(fguid INBOX.Träger)" > "$WORK/ar-again.txt" 2>&1; then
+    fail "a restore with an id already used was accepted: $(cat "$WORK/ar-again.txt")"
+fi
+grep -q 'a restore with this id exists already' "$WORK/ar-again.txt" || fail "a used restore id was refused for another reason: $(cat "$WORK/ar-again.txt")"
+ok "INBOX.Träger (4, a customer's restore) and INBOX.日本語 (3, an administrator's) by folder GUID through relical-root: exact folders and counts, UTF-8 directory names on disk; a restore id cannot be used twice"
+
+[ "$(get admin "/modules/relical/index.php/archive/restore?dom_id=$DOM&domain=example.test&mbx=1" "$WORK/ar-form.html")" = 200 ] || fail "the archive restore form"
+postForm admin "/modules/relical/index.php/archive/restore?dom_id=$DOM&domain=example.test&mbx=1" "$WORK/ar-form.html" domain=example.test mbx=1 what=folder \
+    "folder=$(fguid 'INBOX.R&D')" since= before= into=alice@example.test ignore_quota=0 hidden= > "$WORK/ar-form-post.json"
+ID=$(grep -o '[0-9]\{14\}-[0-9a-f]\{24\}' "$WORK/ar-form-post.json" | head -n 1 || true)
+[ -n "$ID" ] || fail "the archive restore form did not start a restore: $(cat "$WORK/ar-form-post.json")"
+timeout 300 bash -c "until docker exec $P su -s /bin/sh psaadm -c '$RR restore-result.php $ID' | grep -q '\"state\":\"\(done\|failed\)\"'; do sleep 2; done" || fail "the form's archive restore did not finish"
+asPanel "restore-result.php $ID" | jq '.record' > "$WORK/ar-form.json"
+jt "$WORK/ar-form.json" '.state == "done" and .by_admin == true' || fail "the form's archive restore: $(cat "$WORK/ar-form.json")"
+diff <(printf 'R&D\t2\n') <(rfolders "$WORK/ar-form.json") || fail "INBOX.R&D from the form: folders or counts differ"
+[ "$(get admin "/modules/relical/index.php/archive/status?dom_id=$DOM&id=$ID" "$WORK/ar-status.html")" = 200 ] || fail "the archive restore status page"
+grep -q 'finished' "$WORK/ar-status.html" || fail "the archive restore status page does not say the restore finished"
+ok "INBOX.R&D through the web form (folder by GUID): 2 messages; the status page says it finished"
+
+id=$(arestore all "" --admin)
+T=$(jq -r '.result.restored_to' "$WORK/ar-all.json")
+# Everything is every distinct content once, in the folder of its newest
+# instance: exactly the contents of the repository, byte for byte.
+[ "$(jq -r '.result.messages' "$WORK/ar-all.json")" = "$(wc -l < "$WORK/repo-10.txt")" ] || fail "the restore of everything brought $(jq -r '.result.messages' "$WORK/ar-all.json") messages, not one per content"
+px "find '$MAILROOT/alice/Maildir' -path '*/.${T#INBOX.}*' \\( -path '*/cur/*' -o -path '*/new/*' \\) -type f -exec sha256sum {} + | cut -c1-64" | LC_ALL=C sort | diff - "$WORK/repo-10.txt" \
+    || fail "the restore of everything is not the archive's contents"
+ok "everything archived into $T: each of the $(wc -l < "$WORK/repo-10.txt") contents once, byte for byte"
+
+# ---------------------------------------------------------------------------
+say "11. removal on Dovecot 2.4: copy and delete after the grace period"
+# Copy and delete needs an escrow recipient: the contract's test identity
+# (it protects nothing) goes into the global settings, and the subscription
+# gets the administrator's override: copy and delete, 365 days. The grace
+# period (24 hours) is passed with RELICAL_TEST_ENV=1 RELICAL_TEST_NOW, on
+# the core's own command line, the command the hourly unit and Archive now
+# run. A wrapper logs every doveadm call of that run, so the expunge's
+# exact form is read from what the product ran.
+KEYGEN="$ROOT/panels/plesk/tests/fixtures/contract/cli/escrow-keygen.txt"
+ESECRET=$(grep '^AGE-SECRET-KEY-1' "$KEYGEN")
+EPUB=$(sed -n 's/^# public key: //p' "$KEYGEN")
+AFORM2="relical_form=archive&archive_interval_hours=12&archive_mode=copy&archive_age_days=400&archive_keep_flagged=1&client_may%5B%5D=interval&client_may%5B%5D=domain_off&client_intervals%5B%5D=24&client_intervals%5B%5D=12&client_min_age_days=180&backup_last_max=30&archive_hold_days=400&archive_auto_purge=0&escrow_recipients=$EPUB&hidden="
+get admin /modules/relical/index.php "$WORK/admin11.html" >/dev/null
+post admin /modules/relical/index.php/index/index "$WORK/admin11.html" "$AFORM2" | grep -q '"redirect"' || fail "saving the email archiving settings with an escrow recipient"
+[ "$(get admin "/modules/relical/index.php/index/subscription?id=$DOM" "$WORK/sub11.html")" = 200 ] || fail "the subscription page"
+REV=$(grep -o 'name="rev" value="[0-9]*"' "$WORK/sub11.html" | grep -o '[0-9]*')
+postForm admin "/modules/relical/index.php/index/subscription?id=$DOM" "$WORK/sub11.html" relical_form=settings "rev=$REV" override_mode=copy-delete override_age_days=365 \
+    override_interval_hours= override_keep_flagged= retention_daily= retention_weekly= retention_monthly= retention_last= frozen=0 hidden= > "$WORK/sub11-post.json"
+grep -q '"redirect"' "$WORK/sub11-post.json" || fail "the copy and delete override: $(cat "$WORK/sub11-post.json")"
+px "$RR inventory.php" > "$WORK/inv11.json"
+jt "$WORK/inv11.json" '.subscriptions[] | select(.name == "example.test") | .archive | .mode == "copy-delete" and .age_days == 365 and .keep_flagged' \
+    || fail "the override is not in the inventory: $(jq -c '.subscriptions[].archive' "$WORK/inv11.json")"
+px "plesk bin mail --update alice@example.test -mbox_quota 50M >/dev/null"
+ok "escrow recipient saved; the administrator's override puts example.test in copy and delete at 365 days (keep flagged); alice's quota 50 MB"
+
+# Removal needs the archive's key escrowed: Upload now on the settings
+# page (relical-escrow.service). The bundle on the SFTP container is then
+# decrypted with escrow-decrypt and the contract's identity, and holds
+# exactly the server's keys directory.
+get admin /modules/relical/index.php "$WORK/escrow11.html" >/dev/null
+grep -q 'href="/modules/relical/index.php/index/escrow">Upload now</a>' "$WORK/escrow11.html" || fail "the settings page does not offer Upload now"
+[ "$(get admin /modules/relical/index.php/index/escrow "$WORK/escrow11-confirm.html")" = 200 ] || fail "the Upload now page"
+escrow_runs() { px "journalctl -u relical-escrow.service --no-pager -o cat | grep -c '^Finished relical-escrow.service' || true"; }
+E0=$(escrow_runs)
+post admin /modules/relical/index.php/index/escrow "$WORK/escrow11-confirm.html" 'hidden=' | grep -q '"redirect"' || fail "Upload now did not redirect"
+timeout 300 bash -c "until [ \"\$(docker exec $P journalctl -u relical-escrow.service --no-pager -o cat | grep -c '^Finished relical-escrow.service')\" -gt $E0 ]; do sleep 2; done" \
+    || fail "relical-escrow.service did not finish after Upload now"
+px "grep -q '\"archive/$AID.key\"' /var/lib/relical/escrow.json" || fail "Upload now did not escrow the archive key: $(px 'cat /var/lib/relical/escrow.json 2>&1')"
+px 'journalctl -u relical-escrow.service --no-pager | grep -q "Relical key escrow upload"' || fail "Upload now did not start relical-escrow.service"
+ESC=/home/u000000-sub1/relical/_escrow/plesk.example.test/$(px 'cat /var/lib/relical/escrow.json' | jq -r .name)
+docker exec "$SFTP" test -s "$ESC" || fail "the escrow bundle $ESC is not on the SFTP container"
+docker exec "$SFTP" cat "$ESC" | docker exec -i "$P" sh -c 'cat > /root/escrow.age'
+px "umask 077; printf '%s\n' '$ESECRET' > /root/escrow-identity.txt && rm -rf /root/escrow-out && $R escrow-decrypt --identity /root/escrow-identity.txt --in /root/escrow.age --out /root/escrow-out >/dev/null" \
+    || fail "escrow-decrypt of $ESC"
+px 'diff -r /etc/relical/keys /root/escrow-out/keys' || fail "the escrow bundle does not hold exactly /etc/relical/keys"
+px 'test -f /root/escrow-out/keys/archive/'"$AID"'.key' || fail "the escrow bundle lacks the archive key"
+px 'rm -rf /root/escrow-out /root/escrow.age /root/escrow-identity.txt'
+ok "Upload now escrowed the keys to the SFTP container ($(basename "$ESC")); escrow-decrypt with the contract's identity gives exactly /etc/relical/keys, the archive key included"
+
+# The first copy-and-delete run only starts the grace period.
+arun grace
+jt "$WORK/job-grace.json" '.result[] | select(.unit == "archive") | .archive.removal | .state == "grace" and .removed == 0' \
+    || fail "the first run in copy and delete: $(afact grace removal)"
+ok "Archive now in copy and delete: the grace period starts, nothing removed ($(afact grace 'removal | "\(.candidates) candidates, due \(.due)"'))"
+
+# fetchall: every message of alice, "<folder><TAB><GUID><TAB><flags><TAB><size><TAB><subject>".
+fetchall() { px "doveadm -f tab fetch -u alice@example.test 'mailbox guid flags size.physical hdr.subject' ALL | tail -n +2" | LC_ALL=C sort; }
+# quota: "<STORAGE KiB> <MESSAGE count>" as Dovecot's quota answers for alice.
+quota() { px "doveadm -f tab quota get -u alice@example.test" | awk -F'\t' '$2 == "STORAGE" {s = $3} $2 == "MESSAGE" {m = $3} END {print s, m}'; }
+fetchall > "$WORK/mail-11a.txt"
+read -r Q0 M0 <<<"$(quota)"
+# What must go: older than 365 days, not flagged, outside restore folders:
+# old-800, old-400 (INBOX.Alt) and old-inbox (INBOX); old-flagged stays.
+awk -F'\t' '($1 == "INBOX" || $1 == "INBOX.Alt") && $5 ~ /^old-(800|400|inbox)$/' "$WORK/mail-11a.txt" | cut -f1,2 | LC_ALL=C sort > "$WORK/due-11.txt"
+[ "$(wc -l < "$WORK/due-11.txt")" = 3 ] || fail "alice does not hold the three old messages: $(cat "$WORK/mail-11a.txt")"
+px 'printf "%s\n" "#!/bin/sh" "printf \"%s\\n\" \"\$*\" >> /var/log/relical-i4-doveadm.log" "exec /usr/bin/doveadm \"\$@\"" > /usr/local/bin/doveadm-logged && chmod 755 /usr/local/bin/doveadm-logged && : > /var/log/relical-i4-doveadm.log'
+px 'cp -p /etc/relical/config.json /root/config.json.keep && sed -i "s#\"doveadm_bin\": \"/usr/bin/doveadm\"#\"doveadm_bin\": \"/usr/local/bin/doveadm-logged\"#" /etc/relical/config.json'
+AT=$(( $(date +%s) + 25 * 3600 ))
+px "RELICAL_TEST_ENV=1 RELICAL_TEST_NOW=$AT $R archive --domain example.test" > "$WORK/removal.json" || { px 'cp -p /root/config.json.keep /etc/relical/config.json'; cat "$WORK/removal.json"; fail "the removal run"; }
+px 'cp -p /root/config.json.keep /etc/relical/config.json && rm /root/config.json.keep /usr/local/bin/doveadm-logged'
+jt "$WORK/removal.json" '[.[] | select(.unit == "archive")][0] | .ok and .archive.alarms == [] and .archive.warnings == [] and .archive.removal.removed == 3' \
+    || { cat "$WORK/removal.json"; fail "the removal run did not remove exactly three messages"; }
+fetchall > "$WORK/mail-11b.txt"
+diff <(LC_ALL=C comm -23 <(cut -f1,2 "$WORK/mail-11a.txt" | LC_ALL=C sort) <(cut -f1,2 "$WORK/mail-11b.txt" | LC_ALL=C sort)) "$WORK/due-11.txt" \
+    || fail "what went is not exactly old-800, old-400 and old-inbox"
+grep -q $'\told-flagged$' "$WORK/mail-11b.txt" && grep -q $'\tyoung-2$' "$WORK/mail-11b.txt" || fail "the flagged or the young message went"
+px 'cat /var/log/relical-i4-doveadm.log' > "$WORK/doveadm-11.txt"
+grep '^expunge ' "$WORK/doveadm-11.txt" > "$WORK/expunge-11.txt" || fail "the removal ran no expunge"
+# The guarded query pinned by I2 (contract D1): per folder, by folder GUID,
+# each pair of UID and GUID in parentheses, NOT FLAGGED and the cut-off.
+while IFS= read -r line; do
+    [[ $line =~ ^expunge\ -u\ alice@example\.test\ --\ mailbox-guid\ [0-9a-f]{32}\ \(\ \(\ uid\ [0-9]+\ guid\ [^\ ]+\ \)(\ OR\ \(\ uid\ [0-9]+\ guid\ [^\ ]+\ \))*\ \)\ NOT\ FLAGGED\ before\ [0-9]+$ ]] \
+        || fail "an expunge not in the guarded form: $line"
+done < "$WORK/expunge-11.txt"
+[ "$(wc -l < "$WORK/expunge-11.txt")" = 2 ] || fail "expected one expunge per folder (INBOX, INBOX.Alt): $(cat "$WORK/expunge-11.txt")"
+[ "$(grep -o 'uid [0-9]* guid' "$WORK/expunge-11.txt" | wc -l)" = 3 ] || fail "the expunges name $(grep -o 'uid [0-9]* guid' "$WORK/expunge-11.txt" | wc -l) messages, not 3"
+# Each expunge was preceded by a read of the messages it names (the live
+# hash, R6c), in this run.
+first=$(grep -n '^expunge ' "$WORK/doveadm-11.txt" | head -n 1 | cut -d: -f1)
+head -n "$first" "$WORK/doveadm-11.txt" | grep -q 'fetch.*storageid' || fail "no fetch of the storage ids before the first expunge"
+read -r Q1 M1 <<<"$(quota)"
+REMOVED_KIB=$(( $(awk -F'\t' '($1 == "INBOX" || $1 == "INBOX.Alt") && $5 ~ /^old-(800|400|inbox)$/ {s += $4} END {print s}' "$WORK/mail-11a.txt") / 1024 ))
+[ $((M0 - M1)) = 3 ] || fail "the quota's message count went from $M0 to $M1"
+[ $((Q0 - Q1)) -ge $((REMOVED_KIB - 1)) ] && [ $((Q0 - Q1)) -le $((REMOVED_KIB + 1)) ] || fail "the quota went from $Q0 to $Q1 KiB for $REMOVED_KIB KiB removed"
+ok "removal after the grace period: exactly old-800, old-400 and old-inbox went (the flagged and the young stayed); two guarded expunges ($(head -c 120 "$WORK/expunge-11.txt")...); quota $Q0 -> $Q1 KiB, $M0 -> $M1 messages"
+
+# What was removed comes back from the archive.
+id=$(arestore removed "--folder-guid $(fguid INBOX.Alt)" --admin)
+T=$(jq -r '.result.restored_to' "$WORK/ar-removed.json")
+px "doveadm -f tab fetch -u alice@example.test hdr.subject mailbox '$T.Alt' ALL | tail -n +2" | LC_ALL=C sort > "$WORK/back-11.txt"
+printf '%s\n' old-400 old-800 old-flagged young-2 | diff - "$WORK/back-11.txt" || fail "INBOX.Alt from the archive after the removal"
+ok "INBOX.Alt restored from the archive after the removal: old-800 and old-400 are back beside the two that stayed"
+
+# ---------------------------------------------------------------------------
+say "12. customer screens of the email archive"
+# cust1 owns example.test (step 7). The global settings let a client choose
+# 24 or 12 hours and switch a domain off; the mode is the administrator's.
+login cust1 cust
+[ "$(get cust "/modules/relical/index.php/archive/index?dom_id=$DOM" "$WORK/c-ai.html")" = 200 ] || fail "the customer's email archive page"
+grep -q 'alice@example.test' "$WORK/c-ai.html" && grep -q 'Restore archived mail' "$WORK/c-ai.html" || fail "the customer's email archive page does not list alice or offer a restore"
+grep -q 'sftp.example.test\|u000000-sub1\|/etc/relical\|_archive' "$WORK/c-ai.html" && fail "the customer's email archive page names the Storage Box or Relical's paths"
+[ "$(get cust "/modules/relical/index.php/archive/settings?dom_id=$DOM" "$WORK/c-as.html")" = 200 ] || fail "the customer's archive settings page"
+grep -q '<option value="6"' "$WORK/c-as.html" && fail "the customer is offered an interval the administrator does not allow"
+CREV=$(grep -o 'name="rev" value="[0-9]*"' "$WORK/c-as.html" | grep -o '[0-9]*')
+csettings() { postForm cust "/modules/relical/index.php/archive/settings?dom_id=$DOM" "$WORK/c-as.html" "rev=$CREV" "interval_hours=$1" "guid_0=$GUID" rev_0=0 off_0=0 hidden=; }
+csettings 6 > "$WORK/c-as-6.json"
+grep -q '"interval_hours"' "$WORK/c-as-6.json" && ! grep -q '"redirect"' "$WORK/c-as-6.json" || fail "a forged interval of 6 hours was not a field error: $(cat "$WORK/c-as-6.json")"
+csettings 24 | grep -q '"redirect"' || fail "the customer could not choose 24 hours"
+px "$RR inventory.php" | jq -e '.subscriptions[] | select(.name == "example.test") | .archive.interval_hours == 24' >/dev/null || fail "the customer's 24 hours did not reach the inventory"
+SREV=$(asPanel "subscription-settings.php get $DOM" | jq -r '.settings.rev')
+forged() { docker exec "$P" su -s /bin/sh psaadm -c "$RR subscription-settings.php set-client $DOM $1 '{\"rev\":$SREV,\"client\":{\"mode\":$2,\"age_days\":null,\"interval_hours\":$3,\"backup_last\":null,\"single_copy_ack\":false}}'" 2>&1; }
+OUT=$(forged cust1 null 6) && fail "subscription-settings.php accepted 6 hours from the customer: $OUT"
+case $OUT in *'mail can be archived every 24 or 12 hours'*) ;; *) fail "6 hours refused for another reason: $OUT" ;; esac
+OUT=$(forged cust1 '"copy"' null) && fail "subscription-settings.php let the customer change the mode: $OUT"
+case $OUT in *'set by your provider'*) ;; *) fail "the mode refused for another reason: $OUT" ;; esac
+OUT=$(forged bob null 24) && fail "subscription-settings.php accepted another login: $OUT"
+case $OUT in *'you may not change the settings of subscription'*) ;; *) fail "another login refused for another reason: $OUT" ;; esac
+[ "$(asPanel "subscription-settings.php get $DOM" | jq -r '.settings.rev')" = "$SREV" ] || fail "a refused payload changed the settings"
+ok "customer settings: 24 hours saved and in the inventory; a forged 6 hours is a field error; as root, subscription-settings.php refuses 6 hours, a change of mode and another login, and writes nothing"
+
+# Restores by the customer: one folder by its GUID through restore-run.php
+# and one through the web form; the status page. These are the customer's
+# second and third archive restores today, so a fourth is refused.
+id=$(arestore c-plain "--folder-guid $(fguid 'INBOX.Plain Folder')")
+diff <(printf 'Plain Folder\t3\n') <(rfolders "$WORK/ar-c-plain.json") || fail "INBOX.Plain Folder by the customer: folders or counts differ"
+[ "$(get cust "/modules/relical/index.php/archive/restore?dom_id=$DOM&domain=example.test&mbx=1" "$WORK/c-ar.html")" = 200 ] || fail "the customer's archive restore form"
+grep -q 'name="ignore_quota"' "$WORK/c-ar.html" && fail "the customer is offered to ignore the quota"
+postForm cust "/modules/relical/index.php/archive/restore?dom_id=$DOM&domain=example.test&mbx=1" "$WORK/c-ar.html" domain=example.test mbx=1 what=folder \
+    "folder=$(fguid 'INBOX.Tr&AOQ-ger')" since= before= into=alice@example.test hidden= > "$WORK/c-ar-post.json"
+ID=$(grep -o '[0-9]\{14\}-[0-9a-f]\{24\}' "$WORK/c-ar-post.json" | head -n 1 || true)
+[ -n "$ID" ] || fail "the customer's archive restore form did not start a restore: $(cat "$WORK/c-ar-post.json")"
+timeout 300 bash -c "until docker exec $P su -s /bin/sh psaadm -c '$RR restore-result.php $ID' | grep -q '\"state\":\"\(done\|failed\)\"'; do sleep 2; done" || fail "the customer's archive restore did not finish"
+asPanel "restore-result.php $ID" | jq '.record' > "$WORK/c-ar.json"
+jt "$WORK/c-ar.json" '.state == "done" and .by_admin == false' || fail "the customer's archive restore: $(cat "$WORK/c-ar.json")"
+diff <(printf 'Tr&AOQ-ger\t6\n') <(rfolders "$WORK/c-ar.json") || fail "INBOX.Tr&AOQ-ger from the customer's form: folders or counts differ"
+[ "$(get cust "/modules/relical/index.php/archive/status?dom_id=$DOM&id=$ID" "$WORK/c-ar-status.html")" = 200 ] || fail "the customer's archive restore status page"
+grep -q 'finished' "$WORK/c-ar-status.html" && grep -q '6 messages' "$WORK/c-ar-status.html" || fail "the customer's status page does not show the finished restore"
+ID=$(newId)
+if asPanel "restore-run.php $ID archive-restore --subscription example.test --domain example.test --from 1 --into alice@example.test --request $ID --folder-guid $(fguid INBOX.Alt)" > "$WORK/c-fourth.txt" 2>&1; then
+    fail "a fourth customer archive restore in 24 hours was accepted"
+fi
+grep -q 'has had 3 restores from the email archive in the last 24 hours' "$WORK/c-fourth.txt" || fail "the fourth restore was refused for another reason: $(cat "$WORK/c-fourth.txt")"
+ok "customer restores: INBOX.Plain Folder by GUID through relical-root (3), INBOX.Tr&AOQ-ger through the form (6, the status page says so); no quota override offered; a fourth in 24 hours is refused"
+
+# The administrator freezes the subscription: the customer's pages say the
+# archive is not available, offer no form, and a restore is refused as root.
+[ "$(get admin "/modules/relical/index.php/index/subscription?id=$DOM" "$WORK/sub12.html")" = 200 ] || fail "the subscription page"
+freeze() {
+    get admin "/modules/relical/index.php/index/subscription?id=$DOM" "$WORK/sub12.html" >/dev/null
+    postForm admin "/modules/relical/index.php/index/subscription?id=$DOM" "$WORK/sub12.html" relical_form=settings "rev=$(grep -o 'name="rev" value="[0-9]*"' "$WORK/sub12.html" | grep -o '[0-9]*')" \
+        override_mode=copy-delete override_age_days=365 override_interval_hours= override_keep_flagged= retention_daily= retention_weekly= retention_monthly= retention_last= "frozen=$1" hidden= > "$WORK/freeze.json"
+    grep -q '"redirect"' "$WORK/freeze.json" || fail "the administrator's freeze ($1): $(cat "$WORK/freeze.json")"
+}
+freeze 1
+[ "$(get cust "/modules/relical/index.php/archive/settings?dom_id=$DOM" "$WORK/c-frozen.html")" = 200 ] || fail "the customer's settings page while frozen"
+grep -q 'The email archive is not available at the moment.' "$WORK/c-frozen.html" && ! grep -q 'name="interval_hours"' "$WORK/c-frozen.html" || fail "the customer's settings page while frozen"
+ID=$(newId)
+if asPanel "restore-run.php $ID --admin archive-restore --subscription example.test --domain example.test --from 1 --into alice@example.test --request $ID --folder-guid $(fguid INBOX.Alt)" > "$WORK/frozen-restore.txt" 2>&1; then
+    fail "an archive restore ran while the subscription was frozen"
+fi
+grep -q 'not available at the moment' "$WORK/frozen-restore.txt" || fail "the frozen restore was refused for another reason: $(cat "$WORK/frozen-restore.txt")"
+px "$RR inventory.php" | jq -e '.subscriptions[] | select(.name == "example.test") | .archive.domains[0].frozen_by == ["admin"]' >/dev/null || fail "the freeze is not in the inventory"
+freeze 0
+px "$RR inventory.php" | jq -e '.subscriptions[] | select(.name == "example.test") | .archive.domains[0].frozen_by == []' >/dev/null || fail "the freeze was not lifted"
+ok "frozen by the administrator: the customer's settings page says the archive is not available and offers no form; restore-run.php refuses even an administrator's restore; lifted again"
+
+# ---------------------------------------------------------------------------
+say "13. suspension"
+# subscription --suspend suspends the main domain alone (contract A3: the
+# webspace stays 0, the main domain's site status is 16): the archive is
+# frozen by the panel. --webspace-off suspends the whole subscription, and
+# Plesk then also switches its mail service off: the inventory names the
+# domain in a skipped entry (no mail service), so the core leaves the
+# archive's state alone and runs nothing for it. Either way no run, no
+# hold, and restores are refused; site --on and --webspace-on resume.
+inv_now() { px "$RR inventory.php" > "$WORK/inv-susp.json" || fail "inventory: $(cat "$WORK/inv-susp.json")"; }
+frozen_by() { jq -c '.subscriptions[] | select(.name == "example.test") | [.panel_status, (.archive.domains[0].state // null), (.archive.domains[0].frozen_by // null)]' "$WORK/inv-susp.json"; }
+restore_refused() {
+    local id
+    id=$(newId)
+    if asPanel "restore-run.php $id --admin archive-restore --subscription example.test --domain example.test --from 1 --into alice@example.test --request $id --folder-guid $(fguid INBOX.Alt)" > "$WORK/susp-restore.txt" 2>&1; then
+        fail "an archive restore ran while the subscription was suspended ($1)"
+    fi
+    grep -q 'not available at the moment' "$WORK/susp-restore.txt" || fail "the restore while suspended ($1) was refused for another reason: $(cat "$WORK/susp-restore.txt")"
+}
+# The subscription page offers no Archive now while suspended.
+no_archive_now() { [ "$(REFUSAL=1 get admin "/modules/relical/index.php/index/job?id=$DOM&domain=example.test&kind=archive" "$WORK/susp-job.html")" = 302 ] || fail "Archive now is offered while suspended ($1)"; }
+
+px "plesk bin subscription --suspend example.test >/dev/null"
+inv_now
+[ "$(frozen_by)" = '["suspended","frozen",["panel"]]' ] || fail "after subscription --suspend: $(frozen_by)"
+no_archive_now --suspend
+px "$R archive --domain example.test" > "$WORK/susp-run.json" && fail "an archive run succeeded while the main domain was suspended: $(cat "$WORK/susp-run.json")"
+jt "$WORK/susp-run.json" '.[0] | (.ok | not) and .archive.added == 0 and .archive.removal.removed == 0 and (.error | test("frozen"))' \
+    || fail "the archive run while the main domain was suspended: $(cat "$WORK/susp-run.json")"
+restore_refused --suspend
+px "plesk bin site --on example.test >/dev/null"
+inv_now
+[ "$(frozen_by)" = '["active","active",[]]' ] || fail "after site --on: $(frozen_by)"
+ok "subscription --suspend (the main domain alone): frozen by the panel, no Archive now, its run does nothing, restores refused; site --on resumes"
+
+px "plesk bin subscription --webspace-off example.test >/dev/null"
+inv_now
+[ "$(frozen_by)" = '["suspended",null,null]' ] || fail "after --webspace-off: $(frozen_by)"
+jt "$WORK/inv-susp.json" '[.skipped[] | select(.guids == ["'"$GUID"'"] and (.reason | test("no mail service")))] | length == 1' \
+    || fail "after --webspace-off the inventory does not name the domain in a skipped entry: $(jq -c .skipped "$WORK/inv-susp.json")"
+no_archive_now --webspace-off
+# Two hourly runs an hour apart (time injected): nothing runs and the
+# archive is not held, because its domain's state is unknown.
+NOW=$(date +%s)
+for t in 0 3700; do
+    px "RELICAL_TEST_ENV=1 RELICAL_TEST_NOW=$((NOW + t)) $R archive --due" > "$WORK/susp-due.json" || fail "archive --due while suspended: $(cat "$WORK/susp-due.json")"
+    jt "$WORK/susp-due.json" '[.[] | select(.unit == "archive" and .archive.added > 0)] == []' || fail "archive --due copied while suspended: $(cat "$WORK/susp-due.json")"
+done
+px "$R archive-status --domain example.test" | jq -e '.state == "active" and .held_since == null' >/dev/null || fail "the archive moved while the subscription was suspended: $(px "$R archive-status --domain example.test")"
+restore_refused --webspace-off
+px "plesk bin subscription --webspace-on example.test >/dev/null"
+inv_now
+[ "$(frozen_by)" = '["active","active",[]]' ] || fail "after --webspace-on: $(frozen_by)"
+arun resumed
+ok "subscription --webspace-off: Plesk switches mail off too; the inventory names the domain as skipped, two hourly runs an hour apart copy nothing and do not hold the archive, restores refused; --webspace-on resumes and Archive now runs"
+
+# ---------------------------------------------------------------------------
+say "14. a second mail domain, the control interface, end and hold"
+# The trial licence allows one domain, so the second mail domain is the
+# subdomain sub.example.test with its own mail service and mailbox
+# (shop.example.test of plan 9.4 needs a second domain; the move between
+# subscriptions needs a second subscription: both are proved on the pilot,
+# TEST-PLAN). It is switched on by the administrator, then by the control
+# interface, separately.
+px "plesk bin site --update sub.example.test -mail_service true >/dev/null 2>&1"
+px "plesk bin mail --create shopper@sub.example.test -passwd 'Sh0p-Pass-9876' -mailbox true >/dev/null"
+px 'for i in 1 2 3; do printf "From: bob@example.test\r\nTo: shopper@sub.example.test\r\nSubject: order %s\r\n\r\nAn order.\r\n" $i | doveadm save -u shopper@sub.example.test; done'
+SUBGUID=$(px "$RR inventory.php" | jq -r '.domains_off[] | select(.name == "sub.example.test") | .guid')
+[ -n "$SUBGUID" ] || fail "sub.example.test is not a live domain of the inventory"
+# switch <domain GUID> <auto|on|off>: the administrator's switch on the subscription page.
+switch() {
+    local i f=()
+    get admin "/modules/relical/index.php/index/subscription?id=$DOM" "$WORK/sw.html" >/dev/null
+    for i in 0 1; do
+        local g r v
+        g=$(grep -o "name=\"guid_$i\" value=\"[^\"]*\"" "$WORK/sw.html" | cut -d'"' -f4)
+        r=$(grep -o "name=\"rev_$i\" value=\"[^\"]*\"" "$WORK/sw.html" | cut -d'"' -f4)
+        v=$(sed -n "/name=\"switch_$i\"/,/<\/select>/p" "$WORK/sw.html" | grep -o '<option value="[a-z]*" selected' | cut -d'"' -f2)
+        [ "$g" = "$1" ] && v=$2
+        f+=("guid_$i=$g" "rev_$i=$r" "switch_$i=$v")
+    done
+    postForm admin "/modules/relical/index.php/index/subscription?id=$DOM" "$WORK/sw.html" relical_form=switches "${f[@]}" hidden= | grep -q '"redirect"' || fail "the administrator's switch $2 for $1"
+}
+archived_as() { px "$RR inventory.php" | jq -c --arg g "$1" '[.subscriptions[].archive.domains[]? | select(.guid == $g) | [.name, .enabled_by, .frozen_by]][0]'; }
+off_as() { px "$RR inventory.php" | jq -c --arg g "$1" '[.domains_off[] | select(.guid == $g) | .off_by][0]'; }
+switch "$SUBGUID" on
+[ "$(archived_as "$SUBGUID")" = '["sub.example.test",["admin"],[]]' ] || fail "the administrator's On for sub.example.test: $(archived_as "$SUBGUID")"
+ajob sub1 archive sub.example.test
+jt "$WORK/job-sub1.json" '.result[] | select(.unit == "archive") | .ok and .archive.added == 3 and .archive.alarms == []' || fail "Archive now for sub.example.test: $(cat "$WORK/job-sub1.json")"
+AID2=$(jq -r '.result[] | select(.unit == "archive") | .archive.id' "$WORK/job-sub1.json")
+[ "$AID2" != "$AID" ] || fail "sub.example.test got example.test's archive"
+switch "$SUBGUID" auto
+[ "$(off_as "$SUBGUID")" = '[]' ] || fail "Automatic for sub.example.test did not switch it off: $(off_as "$SUBGUID")"
+ok "sub.example.test (mail service on, shopper@ with 3 messages): the administrator's On archives it into its own archive $AID2 (3 messages); Automatic switches it off again"
+
+# The control interface, with a secret key bound to the caller's address.
+API_KEY=$(px 'plesk bin secret_key --create -ip-address 127.0.0.1 -description relical-docker-test')
+SUB=$(px "plesk db -Ne \"select id from domains where name='sub.example.test'\"")
+api info key info
+jt "$WORK/api-info.json" '.ok and .api_version == 1 and .server_id == "plesk.example.test" and .plan_item == "relical-mail"' || fail "info: $(cat "$WORK/api-info-response.xml")"
+# The envelope, byte for byte: the fixture pins it (contract 7b.1).
+X=$ROOT/panels/plesk/tests/fixtures/contract/api/plesk-xml
+diff "$X/relical-info-request.xml" "$WORK/api-info-request.xml" || fail "the info request differs from its fixture"
+diff "$X/relical-info-response.xml" "$WORK/api-info-response.xml" || fail "Plesk's info envelope differs from the fixture"
+api cust-info cust info
+diff "$X/relical-info-customer-response.xml" "$WORK/api-cust-info-response.xml" || fail "a customer's call is not refused with 1006 as the fixture pins it"
+api cust-enable cust archive-enable "subscription_id=$DOM" "domain_id=$SUB"
+grep -q '<errcode>1006</errcode>' "$WORK/api-cust-enable-response.xml" || fail "a customer's archive-enable was not refused with 1006"
+[ "$(off_as "$SUBGUID")" = '[]' ] || fail "a customer's refused call changed the domain"
+api sget key subscription-get "subscription_id=$DOM" request_id=i4-sget
+jt "$WORK/api-sget.json" '.ok and ([.subscription.domains[] | .name] | sort == ["example.test", "sub.example.test"]) and ([.subscription.domains[] | select(.name == "sub.example.test") | .mail and .archive == "off"] == [true])' \
+    || fail "subscription-get: $(cat "$WORK/api-sget.json")"
+LA0=$(px "plesk db -Ne 'select coalesce(max(id), 0) from log_actions'")
+api en1 key archive-enable "subscription_id=$DOM" "domain_id=$SUB" request_id=i4-enable-1
+jt "$WORK/api-en1.json" '.ok and .request.changed and .archive.on and .archive.enabled_by == ["api"] and .archive.archive_id == "'"$AID2"'" and .overridden == false' \
+    || fail "archive-enable: $(cat "$WORK/api-en1.json")"
+api en2 key archive-enable "subscription_id=$DOM" "domain_id=$SUB" request_id=i4-enable-2
+jt "$WORK/api-en2.json" '.ok and (.request.changed | not) and .archive.on' || fail "a repeated archive-enable: $(cat "$WORK/api-en2.json")"
+[ "$(archived_as "$SUBGUID")" = '["sub.example.test",["api"],[]]' ] || fail "archive-enable did not reach the inventory: $(archived_as "$SUBGUID")"
+px "plesk db -Ne \"select count(*) from log_actions where id > $LA0 and action_name = 'ext_relical_relical_archive_enabled' and object_id = $SUB\"" | grep -qx 1 \
+    || fail "archive-enable is not in Plesk's Action Log once"
+ok "control interface with a secret key: info (envelope as the fixture), subscription-get, archive-enable (its own archive $AID2, changed) and again (changed false), in the Action Log once; a customer's login gets 1006 and changes nothing"
+
+# A rename keeps the domain's GUID and id, and its archive.
+px "plesk bin subdomain --update sub -domain example.test -new_name shop >/dev/null"
+[ "$(archived_as "$SUBGUID")" = '["shop.example.test",["api"],[]]' ] || fail "after the rename: $(archived_as "$SUBGUID")"
+[ "$(px "plesk db -Ne \"select id from domains where name='shop.example.test'\"")" = "$SUB" ] || fail "the renamed domain has another id"
+px 'printf "From: bob@example.test\r\nTo: shopper@shop.example.test\r\nSubject: order 4\r\n\r\nAn order after the rename.\r\n" | doveadm save -u shopper@shop.example.test'
+ajob shop1 archive shop.example.test
+jt "$WORK/job-shop1.json" '.result[] | select(.unit == "archive") | .ok and .archive.id == "'"$AID2"'" and .archive.domain == "shop.example.test" and .archive.new_contents == 1' \
+    || fail "Archive now after the rename: $(cat "$WORK/job-shop1.json")"
+api get-renamed key archive-get "subscription_id=$DOM" "domain_id=$SUB"
+jt "$WORK/api-get-renamed.json" '.ok and .domain.name == "shop.example.test" and .domain.guid == "'"$SUBGUID"'" and .archive.archive_id == "'"$AID2"'"' || fail "archive-get after the rename: $(cat "$WORK/api-get-renamed.json")"
+ok "sub.example.test renamed shop.example.test: same GUID and id, still archived by the API, Archive now continues archive $AID2 (1 new message)"
+
+api fr key archive-freeze "subscription_id=$DOM" "domain_id=$SUB"
+jt "$WORK/api-fr.json" '.ok and .request.changed and .archive.frozen_by == ["api"]' || fail "archive-freeze: $(cat "$WORK/api-fr.json")"
+[ "$(archived_as "$SUBGUID")" = '["shop.example.test",["api"],["api"]]' ] || fail "the freeze is not in the inventory: $(archived_as "$SUBGUID")"
+api unfr key archive-unfreeze "subscription_id=$DOM" "domain_id=$SUB"
+jt "$WORK/api-unfr.json" '.ok and .request.changed and .archive.frozen_by == []' || fail "archive-unfreeze: $(cat "$WORK/api-unfr.json")"
+api usage key usage
+jt "$WORK/api-usage.json" '.ok' || fail "usage: $(cat "$WORK/api-usage.json")"
+api usage-sub key usage "subscription_id=$DOM"
+jt "$WORK/api-usage-sub.json" '.ok' || fail "usage of the subscription: $(cat "$WORK/api-usage-sub.json")"
+ok "archive-freeze (frozen by the API in the inventory), archive-unfreeze, usage of the server and of the subscription"
+
+# The mail unit leaves an archived domain to its archive where the scope
+# backs mail up; ended, the domain is backed up again. example.test is
+# switched On by the administrator first, so scope all keeps archiving it.
+switch "$GUID" on
+get admin /modules/relical/index.php "$WORK/admin14.html" >/dev/null
+post admin /modules/relical/index.php/index/index "$WORK/admin14.html" "$FORM" | grep -q '"redirect"' || fail "saving scope all"
+px "$R backup --subscription example.test --unit mail" > "$WORK/b14a.json" || fail "mail backup: $(cat "$WORK/b14a.json")"
+jt "$WORK/b14a.json" '.[0] | .ok and (.mailboxes // 0) == 0 and (.note | test("left to their email archive: example.test, shop.example.test"))' || fail "the mail unit while both domains are archived: $(cat "$WORK/b14a.json")"
+api end key archive-end "subscription_id=$DOM" "domain_id=$SUB" request_id=i4-end
+jt "$WORK/api-end.json" '.ok and .request.changed and (.archive.on | not) and .archive.sources.api == "ended"' || fail "archive-end: $(cat "$WORK/api-end.json")"
+[ "$(off_as "$SUBGUID")" = '["api"]' ] || fail "archive-end is not in the inventory: $(off_as "$SUBGUID")"
+# Held after two validated inventories an hour apart (time injected into
+# the hourly run's own command line).
+NOW=$(date +%s)
+for t in 0 3700; do
+    px "RELICAL_TEST_ENV=1 RELICAL_TEST_NOW=$((NOW + t)) $R archive --due" > "$WORK/due14.json" || fail "archive --due: $(cat "$WORK/due14.json")"
+done
+api held key archive-get "subscription_id=$DOM" "domain_id=$SUB"
+jt "$WORK/api-held.json" '.ok and .archive.core_state == "held" and .held_archive.id == "'"$AID2"'" and .held_archive.purge_due != null' || fail "archive-get after two inventories: $(cat "$WORK/api-held.json")"
+px "$R archive-list --held" | jq -e --arg a "$AID2" '[.[] | select(.archive == $a and .held_reason == "off")] | length == 1' >/dev/null || fail "archive-list --held does not list $AID2"
+px "$R archive-purge --archive $AID2 --dry-run" > "$WORK/purge14.json"
+jt "$WORK/purge14.json" '(.would_purge | not) and ([.guards[] | select(.guard == "held-past-hold" and (.ok | not))] | length == 1)' || fail "the purge dry run before the hold period: $(cat "$WORK/purge14.json")"
+px "$R archive-purge --archive $AID2 --confirm shop.example.test" > "$WORK/purge14-real.json" 2>&1 && fail "a purge before the hold period ran: $(cat "$WORK/purge14-real.json")"
+docker exec "$SFTP" test -d "/home/u000000-sub1/relical/_archive/$AID2" || fail "the refused purge removed the repository"
+px "$R backup --subscription example.test --unit mail" > "$WORK/b14b.json" || fail "mail backup: $(cat "$WORK/b14b.json")"
+jt "$WORK/b14b.json" '.[0] | .ok and .mailboxes == 1 and (.note | test("left to their email archive: example.test$"))' || fail "the mail unit after archive-end does not back shop.example.test up again: $(cat "$WORK/b14b.json")"
+ok "scope all: the mail unit leaves both archived domains to their archives; archive-end, then two hourly runs an hour apart hold $AID2 (archive-get answers held_archive), a purge before the hold period is refused and the repository stays, and the mail unit backs shop.example.test up again"
+
+# ---------------------------------------------------------------------------
+say "15. what only the whole product shows: SSH sessions, inventory time, Dovecot 2.4 forms, an unlimited mailbox"
+# SSH sessions the SFTP container accepted (its sshd logs each one).
+sessions() { docker logs "$SFTP" 2>&1 | grep -c 'Accepted publickey for u000000-sub1' || true; }
+px 'printf "From: bob@example.test\r\nTo: alice@example.test\r\nSubject: one more\r\n\r\nOne more message.\r\n" | doveadm save -u alice@example.test'
+N0=$(sessions)
+arun sessions
+[ "$(afact sessions new_contents)" = 1 ] || fail "the run for the session count uploaded $(afact sessions new_contents) contents, not 1"
+N1=$(sessions)
+id=$(arestore sessions "--folder-guid $(fguid INBOX)" --admin)
+N2=$(sessions)
+[ $((N1 - N0)) -ge 1 ] && [ $((N2 - N1)) -ge 1 ] || fail "no SSH session was counted ($N0, $N1, $N2)"
+ok "SSH sessions on the SFTP container: $((N1 - N0)) for one Archive now with one new message, $((N2 - N1)) for one restore of a folder"
+
+# The inventory's time on this server (one subscription, two mail domains),
+# from the command line as the core runs it; and no line in panel.log.
+T_INV=""
+for _ in 1 2 3; do
+    L=$(plog_lines)
+    t0=$(date +%s%N)
+    px "$RR inventory.php" > /dev/null || fail "inventory.php"
+    t1=$(date +%s%N)
+    plog_same "$L" "an inventory run"
+    T_INV="$T_INV $(( (t1 - t0) / 1000000 ))"
+done
+for ms in $T_INV; do [ "$ms" -lt 30000 ] || fail "an inventory took $ms ms (the plan's ceiling is 30 s)"; done
+ok "inventory.php took$(printf ' %s ms' $T_INV) (three runs) and added nothing to panel.log"
+
+# The doveadm forms of the archive pipeline on Plesk's Dovecot 2.4, with
+# section 9 (a copy keeps the GUID; storageid names the file; open fact
+# O9), on a throwaway mailbox of its own, removed afterwards.
+docker cp "$ROOT/core/tests/e2e/dovecot-forms.sh" "$P:/root/dovecot-forms-checks.sh"
+docker cp "$ROOT/panels/plesk/tests/docker/dovecot-forms.sh" "$P:/root/dovecot-forms.sh"
+px 'bash /root/dovecot-forms.sh --inside' > "$WORK/forms.txt" 2>&1 || { cat "$WORK/forms.txt"; fail "the Dovecot forms on Plesk's Dovecot 2.4"; }
+grep -q '^DOVECOT FORMS PASS on 2\.4\.' "$WORK/forms.txt" || { cat "$WORK/forms.txt"; fail "the Dovecot forms did not pass on 2.4"; }
+grep -qx "ok   the copy keeps the message's GUID" "$WORK/forms.txt" && grep -qx 'ok   storageid names exactly one file of the copy'"'"'s folder' "$WORK/forms.txt" \
+    || { cat "$WORK/forms.txt"; fail "the forms' section 9 did not run"; }
+px "plesk bin mail --remove forms@example.test >/dev/null"
+ok "$(tail -n 1 "$WORK/forms.txt"), section 9 included ($(grep '^obs  copy: guid, storageid:' "$WORK/forms.txt" | cut -c6-)); the throwaway mailbox is removed"
+
+# A Plesk mailbox with an unlimited quota (open fact O6): Dovecot reports
+# the limit as "-", which is no limit, and an archive restore into it runs.
+px "plesk bin subscription_settings --update example.test -mbox_quota -1 >/dev/null && plesk bin mail --update alice@example.test -mbox_quota -1 >/dev/null"
+[ "$(px "doveadm -f tab quota get -u alice@example.test" | awk -F'\t' '$2 == "STORAGE" {print $4}')" = - ] || fail "an unlimited Plesk mailbox: $(px 'doveadm -f tab quota get -u alice@example.test')"
+id=$(arestore unlimited "--folder-guid $(fguid INBOX.Alt)" --admin)
+ok "an unlimited Plesk mailbox: Dovecot's STORAGE limit is '-', and an archive restore into it runs ($(jq -r '.result.messages' "$WORK/ar-unlimited.json") messages)"
+
+# The steps after this one expect example.test archived by the plan item
+# alone, one subdomain named sub and a subscription that follows its plan
+# (switching the subdomain's mail on in step 14 locked it): the
+# administrator's switch goes back to Automatic, the subdomain gets its
+# name back and the subscription is unlocked.
+switch "$GUID" auto
+px "plesk bin subdomain --update shop -domain example.test -new_name sub >/dev/null"
+px "plesk bin subscription --unlock-subscription example.test >/dev/null"
+
+# ---------------------------------------------------------------------------
+say "16. a subscription without web hosting"
 # A mail-only customer: hosting type "none". Plesk throws "Site without
 # PhysicalHosting cannot be Webspace" from pm_Domain::getHomePath() and
 # getSysUserLogin() for such a webspace, which stopped 0.2.0's inventory.
@@ -667,6 +1429,12 @@ for item in relical-mail relical-web; do
 done
 px "plesk bin subscription --sync-subscription example.test >/dev/null"
 px "plesk bin subdomain --remove sub -domain example.test >/dev/null"
+# With web hosting and no additional domain, Plesk answers the inventory's
+# site read by parent-id with no result at all; the subscription is still
+# listed, with its files (task I4 found the inventory leaving it out).
+px "$RR inventory.php" > "$WORK/inv-nosub.json" || fail "inventory without additional domains: $(cat "$WORK/inv-nosub.json")"
+jt "$WORK/inv-nosub.json" '[.subscriptions[] | select(.name == "example.test") | .features | index("files") != null] == [true] and .skipped == []' \
+    || fail "a subscription without additional domains is not listed with its files: $(cat "$WORK/inv-nosub.json")"
 px "plesk bin subscription --update example.test -hosting false >/dev/null"
 [ "$(px "plesk db -Ne \"select htype from domains where id=$DOM\"")" = none ] || fail "web hosting is still on for example.test"
 px 'test ! -e /var/www/vhosts/example.test && ! getent passwd exampleuser >/dev/null' || fail "the webspace or its system user is still there"
@@ -742,8 +1510,26 @@ if px "tail -n +$((L9 + 1)) /var/log/plesk/panel.log | grep -i 'fatal\|warning\|
 fi
 ok "admin and customer: the restore index offers mail and says there is no web hosting; the files and database screens say so plainly; mail screen and settings page open; no PHP error in panel.log"
 
+
+# An archive-only subscription: with relical-web taken off the
+# subscription itself (Plesk will not sync a plan with hosting onto it),
+# only relical-mail is left, so in scope plan-items it has no backup
+# feature and its main domain is archived; Archive now runs for it.
+px "plesk bin subscription --remove-custom-plan-item example.test -custom-plan-item-name urn:ext:relical:plan-item-sdk:relical-web >/dev/null"
+px 'printf "%s\n" "<?php" "pm_Context::init(\"relical\");" "pm_Settings::set(\$argv[1], \$argv[2]);" > /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
+setting scope plan-items
+px "$RR inventory.php" > "$WORK/inv-archive-only.json" || fail "inventory of the archive-only subscription: $(cat "$WORK/inv-archive-only.json")"
+jt "$WORK/inv-archive-only.json" '.subscriptions[] | select(.name == "example.test") | .features == [] and .home == "" and ([.archive.domains[] | [.name, .enabled_by]] == [["example.test", ["plan"]]])' \
+    || fail "the archive-only subscription: $(jq -c '.subscriptions' "$WORK/inv-archive-only.json")"
+px 'printf "From: bob@example.test\r\nTo: alice@example.test\r\nSubject: archive only\r\n\r\nMail of an archive-only subscription.\r\n" | doveadm save -u alice@example.test'
+arun archive-only
+[ "$(afact archive-only new_contents)" = 1 ] || fail "Archive now for the archive-only subscription uploaded $(afact archive-only new_contents) contents, not 1"
+setting scope all
+px 'rm /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
+ok "an archive-only subscription (no web hosting, only relical-mail): no backup feature, its main domain archived by the plan, and Archive now runs for it"
+
 # ---------------------------------------------------------------------------
-say "10. install edge cases"
+say "17. install edge cases"
 px 'printf "%s\n" "<?php" "pm_Context::init(\"relical\");" "pm_Settings::set(\"sftp_port\", \$argv[1]);" > /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
 px '/opt/psa/admin/bin/php -dauto_prepend_file=sdk.php /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php 0'
 before=$(px 'stat -c %Y /etc/relical/config.json')
@@ -751,14 +1537,22 @@ if px 'plesk bin extension --exec relical post-install.php' > "$WORK/bad-install
 grep -q 'installation failed: the saved settings cannot be used: Storage Box port must be between 1 and 65535; nothing was changed' "$WORK/bad-install.txt" || fail "invalid settings: $(cat "$WORK/bad-install.txt")"
 [ "$(px 'stat -c %Y /etc/relical/config.json')" = "$before" ] || fail "config.json changed although post-install stopped"
 px '/opt/psa/admin/bin/php -dauto_prepend_file=sdk.php /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php 2222; rm /opt/psa/admin/plib/modules/relical/scripts/zz-test-set.php'
+PRE=$(px 'sha256sum < /etc/relical/config.json.pre-0.3.0')
 px 'plesk bin extension --exec relical post-install.php upgrade 0.3.0' | grep -q 'Relical: done' || fail "post-install upgrade run"
 [ "$(px 'stat -c %a:%U /etc/relical/panel-settings.json')" = 600:root ] || fail "the settings mirror is not 0600 root"
 px 'grep -q "\"sftp_user\": \"u000000-sub1\"" /etc/relical/panel-settings.json' || fail "the settings mirror does not hold the saved settings"
-px 'test ! -e /etc/relical/config.json.pre-0.3.0' || fail "a configuration written by 0.3.0 was kept as the 0.2.x one"
-ok "invalid saved settings stop post-install before anything changes; a re-run as upgrade finishes and mirrors the settings"
+[ "$(px 'sha256sum < /etc/relical/config.json.pre-0.3.0')" = "$PRE" ] || fail "a re-run of the upgrade replaced the 0.2.x configuration kept by step 9 with one written by 0.3.0"
+ok "invalid saved settings stop post-install before anything changes; a re-run as upgrade finishes, mirrors the settings and keeps config.json.pre-0.3.0"
 
+# Open fact O7: where relical-mail stays when the extension is removed
+# and installed again. It is on the service plan and, since step 16, on
+# the locked subscription itself. (An add-on plan cannot be given a hook
+# plan item without Plesk's own form: TEST-PLAN.)
+places() { printf 'plan %s, subscription %s' "$(px "plesk bin service_plan --show-custom-plan-items 'Default Domain'" | grep -c 'relical-mail$' || true)" "$(px "plesk bin subscription --show-custom-plan-items example.test" | grep -c 'relical-mail$' || true)"; }
+[ "$(places)" = 'plan 1, subscription 1' ] || fail "relical-mail before the removal: $(places)"
 px 'touch /usr/local/lib/relical/local-note.txt'
 px 'plesk bin extension -u relical' > "$WORK/uninstall.txt" 2>&1 || { cat "$WORK/uninstall.txt"; fail "uninstall"; }
+PLACES_REMOVED=$(places)
 px 'test -e /usr/local/lib/relical/local-note.txt && test ! -e /usr/local/lib/relical/relical && test ! -e /etc/systemd/system/relical-backup.timer' \
     || fail "removal did not keep the foreign file or left Relical's files"
 px 'test -d /etc/relical/keys && test -d /var/lib/relical' || fail "removal deleted the keys or state"
@@ -785,6 +1579,56 @@ got=$(settingsNow)
 [ "$got" = "u000000-sub1/2222" ] || fail "the settings after the reinstall are '$got'"
 [ "$(px 'sha256sum /etc/relical/config.json')" = "$config" ] || fail "the reinstall rendered another configuration from the restored settings"
 px 'systemctl is-enabled relical-backup.timer relical-archive.timer relical-escrow.timer >/dev/null' || fail "the timers are not enabled after the reinstall"
+# Pinned (O7): the removal takes relical-mail off the service plan and
+# off the locked subscription, and installing the extension again puts it
+# back on neither (the rollback runbook re-adds it by hand).
+[ "$PLACES_REMOVED" = 'plan 0, subscription 0' ] || fail "relical-mail after the removal: $PLACES_REMOVED"
+[ "$(places)" = 'plan 0, subscription 0' ] || fail "relical-mail after installing again: $(places)"
+px "plesk bin service_plan --add-custom-plan-item 'Default Domain' -custom-plan-item-name urn:ext:relical:plan-item-sdk:relical-mail >/dev/null"
+ok "open fact O7: the removal takes relical-mail off the service plan and off the locked subscription; installing again puts it back on neither (put back on the plan by hand for the rollback)"
 ok "removal drops the settings in Plesk; a reinstall restores them from the mirror, renders the same configuration and enables the timers"
 
+# ---------------------------------------------------------------------------
+say "18. rollback to 0.2.2 (README, Rolling back to 0.2.2)"
+# The runbook's steps in order, then: a 0.2.2 backup runs, the archive
+# repositories under _archive/ are untouched, and the archive's state on
+# the server stays for a return to 0.3.0.
+ARCH0=$(docker exec "$SFTP" sh -c 'cd /home/u000000-sub1/relical/_archive && find . -type f -exec sha256sum {} + | sort')
+[ -n "$ARCH0" ] || fail "there is no archive repository to keep"
+STATE0=$(px 'cd /etc/relical && find keys/archive subscriptions domains -type f -exec sha256sum {} + | sort; find /var/lib/relical/archive -maxdepth 1 | sort')
+# 1. Where the plan item is.
+px "plesk bin service_plan --show-custom-plan-items 'Default Domain'" | grep -q 'relical-mail$' || fail "relical-mail is not on the service plan before the rollback"
+# 2. The archive and escrow timers.
+px 'systemctl disable --now relical-archive.timer relical-escrow.timer' >/dev/null 2>&1
+# 3. 0.2.2 over 0.3.0.
+if px 'plesk bin extension -i /root/relical-0.2.2.zip' > "$WORK/rollback-install.txt" 2>&1; then
+    OVER="installed over 0.3.0"
+else
+    # Plesk refused the lower version: the runbook's other way.
+    OVER="refused over 0.3.0 ($(tr '\n' ' ' < "$WORK/rollback-install.txt" | cut -c1-160)), so removed and installed"
+    px 'plesk bin extension -u relical' >/dev/null 2>&1 || fail "removing 0.3.0 for the rollback"
+    px 'plesk bin extension -i /root/relical-0.2.2.zip' > "$WORK/rollback-install2.txt" 2>&1 || { cat "$WORK/rollback-install2.txt"; fail "installing 0.2.2 after the removal"; }
+    px "plesk bin service_plan --add-custom-plan-item 'Default Domain' -custom-plan-item-name urn:ext:relical:plan-item-sdk:relical-mail >/dev/null"
+fi
+px '/usr/local/lib/relical/relical version' | grep -q '"version": "0.2.2"' || fail "the core after the rollback: $(px '/usr/local/lib/relical/relical version')"
+# 4. The 0.2.x configuration back, then the settings saved once.
+px 'cp /etc/relical/config.json.pre-0.3.0 /etc/relical/config.json'
+login admin admin
+[ "$(get admin /modules/relical/index.php "$WORK/admin-rollback.html")" = 200 ] || fail "the 0.2.2 settings page after the rollback"
+post admin /modules/relical/index.php/index/index "$WORK/admin-rollback.html" "$FORM" | grep -q '"redirect"' || fail "saving the settings in 0.2.2 after the rollback"
+px 'grep -q "\"archive_repository\"\|\"archive\":" /etc/relical/config.json' && fail "the configuration after the rollback is still 0.3.0's"
+# 5. The four units 0.2.2 does not install.
+px 'rm /etc/systemd/system/relical-archive.service /etc/systemd/system/relical-archive.timer /etc/systemd/system/relical-escrow.service /etc/systemd/system/relical-escrow.timer && systemctl daemon-reload'
+px 'systemctl is-enabled relical-backup.timer relical-check.timer >/dev/null' || fail "the backup timers after the rollback"
+[ "$(px "plesk bin custom_plan_items --list" | grep -A6 '^Item name: urn:ext:relical:plan-item-sdk:relical-mail$' | sed -n 's/^Item hint: //p')" = 'Mail backup (Relical)' ] || fail "the plan item's label after the rollback"
+px "plesk bin service_plan --show-custom-plan-items 'Default Domain'" | grep -q 'relical-mail$' || fail "relical-mail left the service plan in the rollback"
+px 'plesk bin extension --exec relical cli.php backup --subscription example.test' > "$WORK/b-rollback.json" || { cat "$WORK/b-rollback.json"; fail "a backup with 0.2.2 after the rollback"; }
+if grep -q '"ok": false' "$WORK/b-rollback.json"; then cat "$WORK/b-rollback.json"; fail "a unit failed after the rollback"; fi
+grep -q '"unit": "mail"' "$WORK/b-rollback.json" || fail "0.2.2 did not back the mail up after the rollback"
+[ "$(docker exec "$SFTP" sh -c 'cd /home/u000000-sub1/relical/_archive && find . -type f -exec sha256sum {} + | sort')" = "$ARCH0" ] || fail "the rollback changed an archive repository"
+[ "$(px 'cd /etc/relical && find keys/archive subscriptions domains -type f -exec sha256sum {} + | sort; find /var/lib/relical/archive -maxdepth 1 | sort')" = "$STATE0" ] || fail "the rollback changed the archive's state on the server"
+ok "rollback: 0.2.2 $OVER; config.json.pre-0.3.0 back and saved once; the four archive units gone; the plan item reads 'Mail backup (Relical)' on its plan; a 0.2.2 backup with mail runs; _archive/ and the archive's state untouched"
+
+say "summary"
+echo "Relical screens and forms opened: $(wc -l < "$WORK/screens.txt"); lines they added to panel.log: $(awk -F'\t' '{s += $1} END {print s + 0}' "$WORK/screens.txt"), none of them an ERR line other than a message the page showed or an expected refusal"
 say "PASS"

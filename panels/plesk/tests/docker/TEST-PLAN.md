@@ -652,6 +652,198 @@ them, with the messages the rules say must go.
       **Result (2026-11-08):** Confirmed; `make e2e-archive` printed
       `E2E ARCHIVE A PASS` and `E2E ARCHIVE B PASS`.
 
+## 0.3.0: email archiving in the Docker Plesk test (task I4, 8 November 2026)
+
+`run.sh` now also runs plan 9.4 on Plesk's Dovecot 2.4.5, through the
+real extension. The new steps come after the eight steps that need web
+hosting and a fresh 0.3.0 install, and before the step that switches
+web hosting off for good, so the steps are now:
+
+1. containers
+2. Plesk and test data (alice also gets `INBOX.日本語`, 3 messages)
+3. install
+4. settings, host key, probe
+5. backup
+6. restores
+7. HTTP: admin and customer screens
+8. a stopped run and a timed-out run
+9. upgrade from 0.2.2
+10. email archiving: the plan item, Archive now, copies and restores
+11. removal on Dovecot 2.4
+12. customer screens of the email archive
+13. suspension
+14. a second mail domain, the control interface, end and hold
+15. SSH sessions, inventory time, the Dovecot 2.4 forms, an unlimited mailbox
+16. a subscription without web hosting (now also archive-only)
+17. install edge cases (now also where the plan item stays)
+18. rollback to 0.2.2
+
+The default container names and ports are shared by every checkout,
+so the run takes the lock; no port is published any more (the panel is
+reached at the container's address), and `NAME=<prefix>` gives a run
+names of its own. Release 0.2.2's package, for steps 9 and 18, is
+built from its own branch outside the worktree:
+
+    R=$PWD    # the repository's main checkout, which holds .tools
+    git clone -q --shared --branch release/0.2.2 "$R" /tmp/relical-022
+    (cd /tmp/relical-022 && RELICAL_TOOLS_DIR="$R/.tools" make plesk-ext)
+    cp /tmp/relical-022/dist/relical-0.2.2.zip dist/
+    make plesk-ext
+    flock /tmp/relical-docker-plesk.lock panels/plesk/tests/docker/run.sh
+
+Every Relical screen and form the run opens counts the lines it adds to
+`panel.log`; an `ERR` line fails the run unless it is an error message
+the page itself shows or the "Permission denied" of a request refused
+on purpose (Plesk logs both as `ERR`). Every inventory run must add no
+line at all (finding P1 of the pilot). WP Toolkit, whose plan-items
+hook writes the P1 lines from the command line, is in the image; SSL
+It! is not, and installing it would download it, so it was not added.
+
+- [x] Upgrade (step 9): with the extension removed (state kept), 0.2.2
+      installed and set up through its own form, `relical-mail` on the
+      plan ("Mail backup (Relical)") and a backup made, installing 0.3.0
+      over it replaces both binaries, writes `config.json.pre-0.3.0`
+      (0600, the 0.2.2 configuration byte for byte), leaves every key
+      alone, enables the four timers, creates the archive's directories
+      and the settings mirror, relabels the plan item ("Email archiving
+      and backup (Relical)") with the same UUID on the same plan; the
+      first control call answers 0.3.0 and Plesk offers the new
+      permissions (open fact O4); a backup runs.
+      **Result (2026-11-08):** Confirmed.
+- [x] Archiving (step 10): `relical-mail` on the plan in scope
+      plan-items archives the main domain (`enabled_by` plan) with no
+      line in `panel.log`; "Archive now" on the administrator's
+      subscription page archives every message once per content, every
+      content dumped straight from restic (a copy of the repository
+      taken from the SFTP container) hashes to its name and the names
+      are exactly the live message files; the live mail is unchanged; a
+      second run uploads nothing. Restores by folder GUID through
+      `relical-root` (`INBOX.Träger` as a customer, `INBOX.日本語` as an
+      administrator) and through the web form (`INBOX.R&D`) arrive with
+      their exact names and counts, the folders stored with UTF-8 names
+      on disk; a restore id cannot be used twice; a restore of
+      everything brings each content back once, byte for byte.
+      **Result (2026-11-08):** Confirmed: 63 messages as 30 contents.
+- [x] Removal (step 11): with an escrow recipient (the contract's test
+      identity) and the administrator's override (copy and delete, 365
+      days), "Upload now" escrows the keys to the SFTP container and
+      `escrow-decrypt` gives exactly `/etc/relical/keys`, the archive key
+      included; "Archive now" starts the grace period; the core's own run
+      with the present moved 25 hours on (`RELICAL_TEST_ENV=1
+      RELICAL_TEST_NOW`) removes exactly the three old unflagged
+      messages outside restore folders, with one guarded expunge per
+      folder in the form I2 pinned (a wrapper logged every doveadm call
+      of that run), each after a fetch of the storage ids; the quota's
+      message count drops by 3 and its storage by the removed size; the
+      removed messages come back from the archive.
+      **Result (2026-11-08):** Confirmed: two expunges naming 3 messages; quota 206 to 147 KiB and 102 to 99 messages.
+- [x] Customer screens (step 12): the archive page lists the mailbox and
+      names no Storage Box or path; the settings page offers only the
+      allowed intervals, saves 24 hours into the inventory and answers
+      a forged 6 hours with a field error; as root,
+      `subscription-settings.php` refuses 6 hours, a change of mode and
+      another login, and writes nothing; restores by folder GUID through
+      `relical-root` and through the customer's form (no quota override
+      offered), with the status page; a fourth archive restore in 24
+      hours is refused; frozen by the administrator, the settings page
+      says the archive is not available and offers no form, and a
+      restore is refused even for an administrator.
+      **Result (2026-11-08):** Confirmed.
+- [x] Suspension (step 13): `subscription --suspend` (the main domain
+      alone, F17) freezes the archive (`frozen_by` panel), the
+      subscription page offers no "Archive now", the run it would start
+      does nothing and restores are refused; `site --on` resumes.
+      `--webspace-off` also switches the mail service off, so the
+      inventory names the domain in a skipped entry: two hourly runs an
+      hour apart (time injected) copy nothing and do not hold the
+      archive, restores are refused; `--webspace-on` resumes and
+      "Archive now" runs.
+      **Result (2026-11-08):** Confirmed. That `--webspace-off` switches the mail service off is a Plesk fact (R10 of `docs/contract/0.3.0-pinned-plesk.md`, section "Through the real extension (task I4)"): the archive is not frozen then but left alone, which is as safe.
+- [x] Second mail domain and the control interface (step 14): the
+      subdomain `sub.example.test` with its own mail service is the
+      second mail domain (the licence allows one domain). The
+      administrator's On archives it into its own archive; Automatic
+      switches it off. With a secret key bound to 127.0.0.1: `info`
+      (its request and response byte for byte as the fixtures
+      `relical-info-{request,response}.xml`), `subscription-get`,
+      `archive-enable` (the same archive, `changed` true) and again
+      (`changed` false), in Plesk's Action Log once; a customer's login
+      gets 1006 (fixture `relical-info-customer-response.xml`) and
+      changes nothing. The rename to `shop.example.test` keeps the
+      domain's GUID and id and its archive. `archive-freeze` and
+      `archive-unfreeze`, `usage`. In scope all the mail unit leaves both
+      archived domains to their archives; `archive-end`, then two hourly
+      runs an hour apart, hold the archive (`archive-get` answers
+      `held_archive`), a purge before the hold period is refused and
+      the repository stays, and the mail unit backs the domain up again.
+      **Result (2026-11-08):** Confirmed. The fixtures were written from this run; the PHPUnit test `PleskXmlFixturesTest` checks that the answer in them is the hook's own `info` answer.
+- [x] What only the whole product shows (step 15): SSH sessions the
+      SFTP container accepted for one "Archive now" with one new message
+      and for one folder restore; three inventory runs' times (no line
+      in `panel.log`); `core/tests/e2e/dovecot-forms.sh` with its
+      section 9 on a throwaway mailbox (open fact O9); an unlimited
+      Plesk mailbox reads `-` as its limit and an archive restore into it
+      runs (open fact O6).
+      **Result (2026-11-08):** Confirmed: 6 sessions for the run, 4 for the restore; inventories of 294, 264 and 252 ms with one subscription; `DOVECOT FORMS PASS on 2.4.5 (42 checks)`, the copy's `storageid` equal to the original's file name.
+- [x] Archive-only (end of step 16): without web hosting and with only
+      `relical-mail` on the subscription itself, scope plan-items gives
+      no backup feature and archives the main domain; "Archive now"
+      runs. Before web hosting goes off, a hosted subscription without
+      a subdomain is listed with its files.
+      **Result (2026-11-08):** Refuted first: the inventory left out
+      every subscription without an additional domain, "Plesk could not
+      report its additional domains". Plesk answers the site read by
+      `parent-id` of such a webspace with no result at all, not with
+      `1013` as the bulk inventory (task E4) assumed and no earlier run
+      showed (every earlier inventory had the subdomain). Fixed in
+      `PleskSource` (commit "List a subscription that has no additional
+      domains"; fact F58, contract amendment A12). Then confirmed.
+- [x] Where the plan item stays (step 17, open fact O7): the removal
+      takes `relical-mail` off the service plan and off the locked
+      subscription that carries it itself; installing again puts it back
+      on neither. `plesk bin service_plan_addon` has no option for a
+      custom plan item.
+      **Result (2026-11-08):** Confirmed (pinned in the step).
+- [x] Rollback (step 18), as `README.md` says: the plan item recorded,
+      the archive and escrow timers disabled, 0.2.2 installed over
+      0.3.0, `config.json.pre-0.3.0` put back and the settings saved
+      once, the four archive units removed: the label is "Mail backup
+      (Relical)" on its plan, a 0.2.2 backup with mail runs, and
+      `_archive/` on the SFTP container and the archive's state on the
+      server are unchanged.
+      **Result (2026-11-08):** Confirmed: Plesk installed 0.2.2 over 0.3.0 without removing it first.
+- [~] Proved on the pilot, not in Docker (the trial licence allows one
+      domain and one customer, ruling 7 of the base delta): a second
+      domain `shop.example.test` (a subdomain stands in for it here), a
+      move to a second subscription of the same customer (archiving
+      stays on the same archive, `archive-get` with the old subscription
+      id answers `moved_from`, a purge of it is refused), the owner
+      fields of a reseller's subscription and an add-on domain suspended
+      on its own (open fact O3). PHPUnit (`ApiOpsTest`, `PleskSourceTest`
+      with the recorded XML) and the core's lifecycle tests cover the
+      move.
+- [~] Not settled here: an add-on plan carrying `relical-mail` (open
+      fact O8). The panel's own form needs the EULA accepted, which this
+      test does not do.
+- [~] Dropped: the plan's step "the 0.2.0 mail restore of
+      `INBOX.Träger` through the web form now succeeds"; step 6 covers
+      it since 0.2.1 (base delta, E3).
+
+### Docker Plesk run of task I4 (final)
+
+On the package built from commit "List a subscription that has no
+additional domains" (the fix above), against `plesk/plesk:latest`
+(Plesk Obsidian 18.0.81.4, Dovecot 2.4.5), with release 0.2.2's package
+built from `release/0.2.2`:
+
+    make plesk-ext
+    flock /tmp/relical-docker-plesk.lock panels/plesk/tests/docker/run.sh
+
+It exited 0 and printed `PASS` after all eighteen steps (68 `ok`
+lines). The run opened 106 Relical screens and forms; they added 61
+lines to `panel.log`, every one an error message its page showed or the
+refusal of a request refused on purpose; no inventory added a line.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
