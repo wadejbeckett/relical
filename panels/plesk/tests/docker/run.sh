@@ -32,7 +32,8 @@
 # Environment:
 #   ZIP=<path>      the package to install (default dist/relical-0.3.0.zip)
 #   OLD_ZIP=<path>  release 0.2.2's package, for the upgrade and the
-#                   rollback (default dist/relical-0.2.2.zip)
+#                   rollback (default dist/relical-0.2.2.zip; not needed
+#                   when STOP_AFTER stops the run before step 9)
 #   KEEP=1          leave the containers running afterwards (removed otherwise)
 #   NAME=<prefix>   containers and network named <prefix>-plesk,
 #                   <prefix>-sftp and <prefix>-net instead of the shared
@@ -113,7 +114,12 @@ restored() { px "doveadm -f tab mailbox status -u $1 messages -- '$2.*' | tail -
 want() { local t=$1; shift; while [ $# -gt 0 ]; do printf '%s.%s\t%s\n' "$t" "$1" "$2"; shift 2; done | LC_ALL=C sort; }
 
 [ -f "$ZIP" ] || fail "$ZIP is missing; run make plesk-ext first"
-[ -f "$OLD_ZIP" ] || fail "$OLD_ZIP is missing: build release 0.2.2's package (TEST-PLAN, 0.3.0 final run)"
+# Release 0.2.2's package is needed from step 9 on; a run that stops
+# before it (STOP_AFTER below 9, as the Relical for WHMCS Docker test sets
+# the panel up) does without it.
+if ! [[ ${STOP_AFTER:-} =~ ^[0-9]+$ ]] || [ "$STOP_AFTER" -ge 9 ]; then
+    [ -f "$OLD_ZIP" ] || fail "$OLD_ZIP is missing: build release 0.2.2's package (TEST-PLAN, 0.3.0 final run)"
+fi
 command -v jq >/dev/null || fail "jq is not installed"
 
 plog_lines() { px 'if [ -f /var/log/plesk/panel.log ]; then wc -l < /var/log/plesk/panel.log; else echo 0; fi'; }
