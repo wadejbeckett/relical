@@ -144,6 +144,9 @@ func (x *Removing) AID() string { return x.c.aid }
 func (x *Removing) Remove(ctx context.Context, o RemovalOptions) job.Removal {
 	rm := &remover{c: x.c, o: o}
 	out := rm.run(ctx)
+	if rm.cleanup {
+		out.Mailboxes = rm.summary(out)
+	}
 	// The skew the clock check measured, also when it refused.
 	x.c.res.ClockSkewSeconds = rm.skew
 	return out
@@ -161,6 +164,12 @@ type remover struct {
 	keepFlagged bool
 	cleanup     bool
 	planMailbox string
+	// planBoxes are the plan's counts by mailbox; perBox what this job
+	// did with each mailbox it came to, by login, and cur the login of
+	// the mailbox it is in.
+	planBoxes []index.PlanMailbox
+	perBox    map[string]*boxState
+	cur       string
 	// listing is the clean snapshot listing read now (R2): id -> its
 	// stage and time.
 	listing map[string]restic.Snapshot
@@ -205,6 +214,116 @@ func (rm *remover) stop(format string, a ...any) {
 }
 
 func (rm *remover) warn(format string, a ...any) { rm.c.res.warn("removal: "+format, a...) }
+
+// boxWarn warns about mailbox login, or its folder when folder is not
+// "", and in a clean-up keeps the first such warning as why the
+// mailbox's planned messages were left.
+func (rm *remover) boxWarn(login, folder, format string, a ...any) {
+	msg := fmt.Sprintf(format, a...)
+	if folder != "" {
+		msg = fmt.Sprintf("folder %q: %s", folder, msg)
+		rm.warn("mailbox %s, %s", login, msg)
+	} else {
+		rm.warn("mailbox %s: %s", login, msg)
+	}
+	if st := rm.perBox[login]; st != nil && st.why == "" {
+		st.why = msg
+	}
+}
+
+// nextRun is what takes up what this job leaves: the next run, or for a
+// clean-up a new dry run (the next run does not carry the plan).
+func (rm *remover) nextRun() string {
+	if rm.cleanup {
+		return "a new dry run and clean-up"
+	}
+	return "the next run"
+}
+
+// boxState is what a clean-up did with one mailbox: the R2 counts of its
+// planned messages when the job came to it, how many went, and the first
+// warning or stop that left any of them.
+type boxState struct {
+	n       counts
+	removed int
+	why     string
+}
+
+// summary is the clean-up's result by mailbox (5.4 step 2): for each
+// mailbox of the plan, what was planned, removed and left, and why.
+func (rm *remover) summary(out job.Removal) []job.RemovalMailbox {
+	listed := map[string]bool{}
+	for _, mb := range rm.c.listedMbx {
+		listed[mb.Login] = true
+	}
+	res := []job.RemovalMailbox{}
+	for _, pm := range rm.planBoxes {
+		e := job.RemovalMailbox{Login: pm.Login, Planned: int(pm.Items)}
+		st := rm.perBox[pm.Login]
+		if st != nil {
+			e.Removed = st.removed
+		}
+		if e.Skipped = e.Planned - e.Removed; e.Skipped < 0 {
+			e.Skipped = 0
+		}
+		if e.Skipped > 0 {
+			e.Reason, e.Failed = rm.whyLeft(pm.Login, listed[pm.Login], st, e, out)
+		}
+		res = append(res, e)
+	}
+	return res
+}
+
+// whyLeft says why mailbox login's planned messages were not all
+// removed, and whether that is a failure: removal skipped, the run did
+// not list the mailbox whole, removal stopped or warned in it, or
+// messages not archived are failures; messages flagged, deleted, moved
+// or changed since the dry run, and a mailbox that no longer exists, are
+// not.
+func (rm *remover) whyLeft(login string, listed bool, st *boxState, e job.RemovalMailbox, out job.Removal) (string, bool) {
+	switch {
+	case out.State == job.RemovalSkipped:
+		return "removal was skipped: " + out.Reason, true
+	case !listed && rm.c.unlisted[login] != "":
+		return "this run did not list the mailbox whole: " + rm.c.unlisted[login], true
+	case !listed && rm.c.liveLogins[login]:
+		why := rm.c.stopped
+		if why == "" {
+			why = "it was not listed whole"
+		}
+		return "this run did not list the mailbox whole: " + why, true
+	case !listed:
+		return "the mailbox no longer exists", false
+	case st == nil:
+		why := out.Reason
+		if why == "" {
+			why = rm.stopped
+		}
+		return "removal stopped before it came to the mailbox: " + why, true
+	case st.why != "":
+		return st.why, true
+	}
+	var parts []string
+	failed := false
+	n := st.n
+	if n.notConfirmed > 0 {
+		parts = append(parts, plural(n.notConfirmed, "message was", "messages were")+" not archived and confirmed")
+		failed = true
+	}
+	if n.keptFlagged > 0 {
+		parts = append(parts, plural(n.keptFlagged, "message was", "messages were")+" flagged since the dry run (keep_flagged)")
+	}
+	if gone := e.Planned - n.candidates - n.keptFlagged - n.notConfirmed; gone > 0 {
+		parts = append(parts, plural(gone, "message was", "messages were")+" deleted, moved or changed since the dry run")
+	}
+	if left := n.candidates - e.Removed; left > 0 {
+		parts = append(parts, plural(left, "message", "messages")+" changed while removal ran (deleted, flagged or changed by a mail client)")
+	}
+	if len(parts) == 0 {
+		return "it was not removed", true
+	}
+	return strings.Join(parts, "; "), failed
+}
 
 func (rm *remover) alarmed(id string) {
 	if id != "" {
@@ -463,7 +582,8 @@ func (rm *remover) loadPlan(now time.Time) string {
 	case !now.Before(time.Unix(p.Expires, 0)):
 		return "plan " + rm.o.Plan + " expired at " + stamp(time.Unix(p.Expires, 0))
 	}
-	rm.cleanup, rm.planMailbox, rm.cutoff = true, p.Mailbox, p.Cutoff
+	rm.cleanup, rm.planMailbox, rm.cutoff, rm.planBoxes = true, p.Mailbox, p.Cutoff, p.Mailboxes
+	rm.perBox = map[string]*boxState{}
 	return ""
 }
 
@@ -827,6 +947,21 @@ func (rm *remover) pick(b box, ru *rules, after *rmCand, limit func(counts) int)
 // removal_cap_percent of the mailbox's live messages when the job came
 // to it), a clean-up through every candidate of its plan.
 func (rm *remover) mailbox(ctx context.Context, b box) {
+	rm.cur = b.mb.Login
+	var st *boxState
+	if rm.cleanup {
+		st = &boxState{}
+		rm.perBox[b.mb.Login] = st
+		defer func() {
+			switch {
+			case st.why != "":
+			case rm.stopped != "":
+				st.why = "removal stopped: " + rm.stopped
+			case ctx.Err() != nil:
+				st.why = "removal stopped: stopped by a signal"
+			}
+		}()
+	}
 	ru, err := rm.rules()
 	if err != nil {
 		rm.stop("%v", err)
@@ -857,6 +992,9 @@ func (rm *remover) mailbox(ctx context.Context, b box) {
 			return
 		}
 		if pass == 0 {
+			if st != nil {
+				st.n = n
+			}
 			rm.out.Candidates += n.candidates
 			if !rm.cleanup && n.candidates > capAt {
 				rm.out.Capped += n.candidates - capAt
@@ -867,7 +1005,7 @@ func (rm *remover) mailbox(ctx context.Context, b box) {
 				// no read-back this run.
 				release, err := job.LockMailbox(ctx, rm.c.env.Paths.State, b.mb.Login, 0)
 				if err != nil {
-					rm.warn("mailbox %s: %v; skipped this run", b.mb.Login, err)
+					rm.boxWarn(b.mb.Login, "", "%v; skipped this run", err)
 					return
 				}
 				release()
@@ -1017,7 +1155,7 @@ func (rm *remover) underLock(ctx context.Context, b box, snap string, cands []rm
 	}
 	release, err := job.LockMailbox(ctx, c.env.Paths.State, b.mb.Login, 0)
 	if err != nil {
-		rm.warn("mailbox %s: %v; the rest of it waits for the next run", b.mb.Login, err)
+		rm.boxWarn(b.mb.Login, "", "%v; the rest of it waits for %s", err, rm.nextRun())
 		return false
 	}
 	defer release()
@@ -1025,14 +1163,14 @@ func (rm *remover) underLock(ctx context.Context, b box, snap string, cands []rm
 	// are the ones Dovecot removes.
 	path, err := c.env.Doveadm.MailboxPath(ctx, b.mb.Login, "INBOX")
 	if err != nil || path != b.mb.Path {
-		rm.warn("mailbox %s: Dovecot keeps it in %q now (%v), not in %s; skipped this run", b.mb.Login, path, err, b.mb.Path)
+		rm.boxWarn(b.mb.Login, "", "Dovecot keeps it in %q now (%v), not in %s; skipped this run", path, err, b.mb.Path)
 		return false
 	}
 	// R6a: each folder still has its GUID and UIDVALIDITY and is not a
 	// restore folder (the exempt files read again now).
 	rows, err := c.env.Doveadm.Status(ctx, b.mb.Login, []string{"guid", "uidvalidity"}, dovecot.Masks(c.env.MailFolderPrefix)...)
 	if err != nil {
-		rm.warn("mailbox %s: its folders could not be listed (%v); skipped this run", b.mb.Login, err)
+		rm.boxWarn(b.mb.Login, "", "its folders could not be listed (%v); skipped this run", err)
 		return false
 	}
 	live := map[string]dovecot.Folder{}
@@ -1074,7 +1212,7 @@ func (rm *remover) underLock(ctx context.Context, b box, snap string, cands []rm
 			}
 		}
 		if !ok || row.UIDValidity != fc[0].uidv || !f.Alive || f.UIDValidity != fc[0].uidv || ru.exemptFolder(f, row.Name) {
-			rm.warn("mailbox %s, folder %q: the folder changed since it was listed; its %s wait", b.mb.Login, fc[0].name, plural(len(fc), "message", "messages"))
+			rm.boxWarn(b.mb.Login, fc[0].name, "the folder changed since it was listed; its %s wait", plural(len(fc), "message", "messages"))
 			continue
 		}
 		if !rm.folder(ctx, b, row, snap, fc) {
@@ -1136,7 +1274,7 @@ func (rm *remover) folder(ctx context.Context, b box, row dovecot.Folder, snap s
 	}
 	l1, err := listFolder(ctx, c.env.Doveadm, login, g, want)
 	if err != nil {
-		rm.warn("mailbox %s, folder %q: it could not be listed (%v); its messages wait", login, row.Name, err)
+		rm.boxWarn(login, row.Name, "it could not be listed (%v); its messages wait", err)
 		return true
 	}
 	var alive []rmCand
@@ -1232,7 +1370,7 @@ func (rm *remover) folder(ctx context.Context, b box, row dovecot.Folder, snap s
 			return false
 		}
 		if stopMailbox {
-			rm.warn("mailbox %s, folder %q: %s outside the expunge went while it ran (a mail client); the mailbox waits for the next run", login, row.Name, plural(outside, "message", "messages"))
+			rm.boxWarn(login, row.Name, "%s outside the expunge went while it ran (a mail client); the mailbox waits for %s", plural(outside, "message", "messages"), rm.nextRun())
 			return false
 		}
 		l1 = l2
@@ -1250,12 +1388,12 @@ func (rm *remover) hashLive(ctx context.Context, b box, row dovecot.Folder, l1 m
 		err = fmt.Errorf("its directory %s is not below the Maildir %s", dir, b.mb.Path)
 	}
 	if err != nil {
-		rm.warn("mailbox %s, folder %q: %v; its messages wait", b.mb.Login, row.Name, err)
+		rm.boxWarn(b.mb.Login, row.Name, "%v; its messages wait", err)
 		return nil
 	}
 	fd, err := openFolderDir(b.mb.Path, dir)
 	if err != nil {
-		rm.warn("mailbox %s, folder %q: %v; its messages wait", b.mb.Login, row.Name, err)
+		rm.boxWarn(b.mb.Login, row.Name, "%v; its messages wait", err)
 		return nil
 	}
 	defer unix.Close(fd)
@@ -1265,7 +1403,7 @@ func (rm *remover) hashLive(ctx context.Context, b box, row dovecot.Folder, l1 m
 	}
 	ff, err := scanFolder(fd, want)
 	if err != nil {
-		rm.warn("mailbox %s, folder %q: %v; its messages wait", b.mb.Login, row.Name, err)
+		rm.boxWarn(b.mb.Login, row.Name, "%v; its messages wait", err)
 		return nil
 	}
 	defer ff.close()
@@ -1287,7 +1425,7 @@ func (rm *remover) hashLive(ctx context.Context, b box, row dovecot.Folder, l1 m
 		out = append(out, cd)
 	}
 	if changedN > 0 {
-		rm.warn("mailbox %s, folder %q: %s did not hash to what was archived (changed since); they wait", b.mb.Login, row.Name, plural(changedN, "message", "messages"))
+		rm.boxWarn(b.mb.Login, row.Name, "%s did not hash to what was archived (changed since); they wait", plural(changedN, "message", "messages"))
 	}
 	return out
 }
@@ -1316,6 +1454,9 @@ func (rm *remover) record(why index.GoneWhy, reason string, g index.GUID, uidv u
 	for _, cd := range gone {
 		rm.out.Removed++
 		rm.out.RemovedBytes += cd.size
+	}
+	if st := rm.perBox[rm.cur]; st != nil {
+		st.removed += len(gone)
 	}
 	rm.c.removed += len(gone)
 	return nil

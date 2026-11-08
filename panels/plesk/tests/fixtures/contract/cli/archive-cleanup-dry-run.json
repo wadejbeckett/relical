@@ -1,4 +1,4 @@
 {"plan": "p7c2e91a0b3d4f5e6", "expires": "2026-11-07T11:00:00Z", "domain": "example.test", "before": 1730851200,
  "mailboxes": [{"login": "alice@example.test", "remove_messages": 30211, "remove_bytes": 2899102720,
-   "archive_first_messages": 12, "archive_first_bytes": 901120, "kept_flagged": 77, "exempt_folders": 1}],
- "total": {"remove_messages": 30211, "remove_bytes": 2899102720}}
+   "archive_first_messages": 12, "archive_first_bytes": 901120, "kept_flagged": 77, "exempt_folders": 1, "skipped_folders": 0}],
+ "total": {"remove_messages": 30211, "remove_bytes": 2899102720}, "warnings": []}

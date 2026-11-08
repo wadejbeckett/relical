@@ -473,6 +473,17 @@ func (r *ReadTx) Plan(id string) (Plan, bool, error) {
 	return p, err == nil, err
 }
 
+// ForEachPlan walks the plans in id order.
+func (r *ReadTx) ForEachPlan(fn func(Plan) error) error {
+	return r.b(bPlans).ForEach(func(k, v []byte) error {
+		p, err := decodePlan(k, v)
+		if err != nil {
+			return err
+		}
+		return fn(p)
+	})
+}
+
 // ForEachPlanItem walks a plan's items in key order.
 func (r *ReadTx) ForEachPlanItem(id string, fn func(PlanItem) error) error {
 	p := []byte(id)

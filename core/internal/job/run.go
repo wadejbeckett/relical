@@ -254,8 +254,9 @@ const (
 
 // Removal is what an archive run's removal did: Reason only with skipped
 // and stopped, Due only with grace. A clean-up's (action cleanup) also
-// names its Plan and how many messages the plan named (Planned); an
-// archive run's leaves both out.
+// names its Plan, how many messages the plan named (Planned) and, by
+// mailbox, what was planned, removed and left (Mailboxes); an archive
+// run's leaves them out.
 type Removal struct {
 	State        string `json:"state"`
 	Reason       string `json:"reason,omitempty"`
@@ -266,6 +267,23 @@ type Removal struct {
 	Removed      int    `json:"removed"`
 	RemovedBytes uint64 `json:"removed_bytes"`
 	Capped       int    `json:"capped"`
+	// Mailboxes is set for a clean-up only, one per mailbox the plan
+	// named messages of.
+	Mailboxes []RemovalMailbox `json:"mailboxes,omitempty"`
+}
+
+// RemovalMailbox is one mailbox of a clean-up: the messages its plan
+// named, those removed, and those left (Skipped = Planned - Removed)
+// with why (Reason, only when Skipped is not 0). Failed, which is not
+// printed, is set when they were left because something failed rather
+// than because the mailbox changed since the dry run.
+type RemovalMailbox struct {
+	Login   string `json:"login"`
+	Planned int    `json:"planned"`
+	Removed int    `json:"removed"`
+	Skipped int    `json:"skipped"`
+	Reason  string `json:"reason,omitempty"`
+	Failed  bool   `json:"-"`
 }
 
 // ArchiveStatePrefix starts the state key of an archive result.

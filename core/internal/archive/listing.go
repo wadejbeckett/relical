@@ -87,6 +87,9 @@ func (c *copier) mailboxes(ctx context.Context) error {
 	})
 	c.runFolders = map[index.GUID]uint32{}
 	for _, mb := range live {
+		c.liveLogins[mb.Login] = true
+	}
+	for _, mb := range live {
 		if c.timeUp || c.pastDeadline() {
 			c.timeUp, c.complete = true, false
 			c.setStopped("the time limit of the run was reached")
@@ -214,6 +217,25 @@ func (c *copier) setStopped(why string) {
 	}
 }
 
+// whyUnlisted is why mailbox login was not listed whole: the first
+// failure or warning this run gave about it since it began (from the
+// counts of each then), else why the run stopped.
+func (c *copier) whyUnlisted(login string, warned, failed int) string {
+	for _, l := range [][]string{c.res.Failures[failed:], c.res.Warnings[warned:]} {
+		for _, w := range l {
+			for _, p := range []string{"mailbox " + login + ": ", "mailbox " + login + ", "} {
+				if rest, ok := strings.CutPrefix(w, p); ok {
+					return rest
+				}
+			}
+		}
+	}
+	if c.stopped != "" {
+		return c.stopped
+	}
+	return "it was not listed whole"
+}
+
 // matchLocal marks the index mailbox with local part local used, so a
 // mailbox that is there but could not be listed is never taken as gone.
 func matchLocal(known []*mailboxRow, local string) *mailboxRow {
@@ -231,9 +253,12 @@ func (c *copier) mailbox(ctx context.Context, mb locator.Mailbox, knownp *[]*mai
 	// R0.5): one whose every folder was fetched or validly skipped.
 	was := c.complete
 	c.complete, c.curMbx = true, 0
+	warned, failed := len(c.res.Warnings), len(c.res.Failures)
 	defer func() {
 		if c.complete && c.curMbx != 0 {
 			c.listedMbx[c.curMbx] = mb
+		} else {
+			c.unlisted[mb.Login] = c.whyUnlisted(mb.Login, warned, failed)
 		}
 		c.complete = c.complete && was
 	}()

@@ -437,7 +437,7 @@ final class ContractFixturesTest extends TestCase
                     $rm = $r['archive']['removal'];
                     self::assertArrayHasKey($rm['state'], $extra, $file);
                     $seen[$rm['state']] = true;
-                    $keys = array_values(array_diff(array_keys($rm), $base, $r['action'] === 'cleanup' ? ['plan', 'planned'] : []));
+                    $keys = array_values(array_diff(array_keys($rm), $base, $r['action'] === 'cleanup' ? ['plan', 'planned', 'mailboxes'] : []));
                     self::assertSame($extra[$rm['state']] === '' ? [] : [$extra[$rm['state']]], $keys, $file . ': the keys of removal state ' . $rm['state']);
                 }
                 continue;

@@ -387,7 +387,8 @@ func Copy(ctx context.Context, env CopyEnv, d CopyDomain) CopyResult {
 	defer lock.Release()
 	res.AID = owner.AID
 	c := &copier{env: &env, d: d, res: &res, aid: owner.AID, owner: owner, lock: lock, createdID: createdID,
-		w: index.NewWriter(env.Paths.Index(owner.AID)), buf: make([]byte, 1<<20), listedMbx: map[uint32]locator.Mailbox{}}
+		w: index.NewWriter(env.Paths.Index(owner.AID)), buf: make([]byte, 1<<20), listedMbx: map[uint32]locator.Mailbox{},
+		unlisted: map[string]string{}, liveLogins: map[string]bool{}}
 	c.run(ctx)
 	if env.After != nil {
 		env.After(ctx, lock, &res)
@@ -446,6 +447,12 @@ type copier struct {
 	// listed. Removal acts on these only (plan 5.3 R0.5).
 	listedMbx map[uint32]locator.Mailbox
 	curMbx    uint32
+	// unlisted says, by login, why a mailbox of the domain was not
+	// listed whole this run; liveLogins are the logins of every mailbox
+	// the domain has now, listed or not (a clean-up names its planned
+	// mailboxes the run left out).
+	unlisted   map[string]string
+	liveLogins map[string]bool
 	// removed counts the instances removal recorded gone this run, which
 	// the run's gone count leaves out.
 	removed int
@@ -566,7 +573,7 @@ func (c *copier) run(ctx context.Context) {
 		c.res.fail(err)
 		return
 	}
-	if c.spool, err = openSpool(filepath.Join(c.env.Paths.Dir(c.aid), "spool")); err != nil {
+	if c.spool, err = openSpool(spoolPath(c.env.Paths, c.aid)); err != nil {
 		c.res.fail(err)
 		return
 	}

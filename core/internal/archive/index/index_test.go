@@ -417,7 +417,29 @@ func TestACrashAtAnyWriteLeavesTheStateBeforeOrAfter(t *testing.T) {
 					t.Fatalf("step %s crashed at %s after its commit", st.name, hit.point)
 				}
 			default:
-				t.Fatalf("step %s crashed at write %d (%s) left a half state:\n%s", st.name, k, hit.point, diff(dumps[i], got))
+				// A plan writes its items before its row: a crash between
+				// leaves items no row holds, which DropPlans deletes, and
+				// nothing else.
+				d := diff(dumps[i], got)
+				orphans := d != ""
+				for _, l := range strings.Split(d, "\n") {
+					orphans = orphans && strings.HasPrefix(l, "+ planitem ")
+				}
+				if !orphans {
+					t.Fatalf("step %s crashed at write %d (%s) left a half state:\n%s", st.name, k, hit.point, d)
+				}
+				if _, err := testWriter(work, int64(i)).DropPlans(0); err != nil {
+					t.Fatal(err)
+				}
+				if got := rawDump(t, work); got != dumps[i] {
+					t.Fatalf("step %s crashed at %d: DropPlans left\n%s", st.name, k, diff(dumps[i], got))
+				}
+				if err := st.do(testWriter(work, int64(i))); err != nil {
+					t.Fatalf("step %s after a crash at %d: %v", st.name, k, err)
+				}
+				if got := rawDump(t, work); got != dumps[i+1] {
+					t.Fatalf("step %s after a crash at %d differs from the uninterrupted run:\n%s", st.name, k, diff(dumps[i+1], got))
+				}
 			}
 			kind := "in the transaction"
 			if strings.HasPrefix(hit.point, "put content") || strings.HasPrefix(hit.point, "delete cnew") {
@@ -920,7 +942,8 @@ func TestPlanItemLookup(t *testing.T) {
 	path := newIndex(t)
 	w := testWriter(path, 1)
 	plan := func(f string, uid uint32, guid string) string {
-		id, err := w.Plan(Plan{Kind: "cleanup", Cutoff: 5000, Mailbox: "alice", Created: 100, Expires: 100 + 86400},
+		id, err := w.Plan(Plan{Kind: "cleanup", Cutoff: 5000, Mailbox: "alice", Created: 100, Expires: 100 + 86400,
+			Mailboxes: []PlanMailbox{{Login: "alice@example.test", Items: 1}}},
 			func(add func(PlanItem) error) error {
 				return add(PlanItem{FGUID: guidOf(f), UIDValidity: 7, UID: uid, GUID: guid})
 			})
@@ -946,6 +969,113 @@ func TestPlanItemLookup(t *testing.T) {
 			if got != c.want || ok != (c.want != "") {
 				t.Errorf("%s %s %d %d: %q %v, want %q", c.id, c.f, c.uidv, c.uid, got, ok, c.want)
 			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A plan keeps its counts by mailbox; a plan whose mailboxes do not
+// count its items is refused and leaves nothing behind.
+func TestPlanMailboxes(t *testing.T) {
+	path := newIndex(t)
+	w := testWriter(path, 1)
+	items := func(n int) func(add func(PlanItem) error) error {
+		return func(add func(PlanItem) error) error {
+			for i := 1; i <= n; i++ {
+				if err := add(PlanItem{FGUID: guidOf("F1"), UIDValidity: 7, UID: uint32(i), GUID: fmt.Sprintf("g%d", i)}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	boxes := []PlanMailbox{{Login: "alice@example.test", Items: 2}, {Login: "bob@example.test", Items: 1}}
+	id, err := w.Plan(Plan{Kind: "cleanup", Cutoff: 5000, Created: 100, Expires: 100 + 86400, Mailboxes: boxes}, items(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Plan(Plan{Kind: "cleanup", Cutoff: 5000, Created: 100, Expires: 100 + 86400, Mailboxes: boxes}, items(4)); err == nil ||
+		!strings.Contains(err.Error(), "has 4 items, its mailboxes count 3") {
+		t.Errorf("a plan its mailboxes do not count: %v", err)
+	}
+	if err := w.View(func(r *ReadTx) error {
+		p, ok, err := r.Plan(id)
+		if err != nil || !ok || p.Items != 3 || fmt.Sprint(p.Mailboxes) != fmt.Sprint(boxes) {
+			t.Errorf("plan %+v %v %v", p, ok, err)
+		}
+		plans, n := 0, 0
+		if err := r.ForEachPlan(func(Plan) error { plans++; return nil }); err != nil {
+			return err
+		}
+		if err := r.b(bPlanItem).ForEach(func(k, v []byte) error { n++; return nil }); err != nil {
+			return err
+		}
+		if plans != 1 || n != 3 {
+			t.Errorf("%d plans, %d items: the refused plan left some", plans, n)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// DropPlans deletes the expired plans with their items and the items no
+// plan row holds, in transactions of at most planChunk items, and keeps
+// the plans still valid with all their items.
+func TestDropPlans(t *testing.T) {
+	defer func(n int) { planChunk = n }(planChunk)
+	planChunk = 2
+	path := newIndex(t)
+	w := testWriter(path, 1)
+	plan := func(expires int64, n int) string {
+		id, err := w.Plan(Plan{Kind: "cleanup", Cutoff: 5000, Created: 100, Expires: expires, Mailboxes: []PlanMailbox{{Login: "alice@example.test", Items: uint32(n)}}},
+			func(add func(PlanItem) error) error {
+				for i := 1; i <= n; i++ {
+					// 0xff first bytes: an item key past the id's own
+					// bytes must not be taken for another plan's.
+					var g GUID
+					for j := range g {
+						g[j] = 0xff
+					}
+					if err := add(PlanItem{FGUID: g, UIDValidity: 7, UID: uint32(i), GUID: fmt.Sprintf("g%d", i)}); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	old1, keep, old2 := plan(1000, 5), plan(5000, 3), plan(2000, 1)
+	// Items a dry run left without their row.
+	if err := w.update(func(t *wtx) error {
+		for uid := uint32(1); uid <= 3; uid++ {
+			if err := t.put(bPlanItem, append([]byte("p00000000000000aa"), instKey(guidOf("F1"), 7, uid)...), []byte("x")); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := w.DropPlans(2000)
+	if err != nil || n != 2 {
+		t.Fatalf("dropped %d: %v", n, err)
+	}
+	if err := w.View(func(r *ReadTx) error {
+		var ids []string
+		r.ForEachPlan(func(p Plan) error { ids = append(ids, p.ID); return nil })
+		if len(ids) != 1 || ids[0] != keep {
+			t.Errorf("plans left %q, want %s (dropped %s %s)", ids, keep, old1, old2)
+		}
+		items := map[string]int{}
+		r.b(bPlanItem).ForEach(func(k, v []byte) error { items[string(k[:planIDLen])]++; return nil })
+		if len(items) != 1 || items[keep] != 3 {
+			t.Errorf("items left %v", items)
 		}
 		return nil
 	}); err != nil {

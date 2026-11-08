@@ -267,3 +267,35 @@ func TestArchiveCleanupRefusals(t *testing.T) {
 		t.Errorf("the run log: %v\n%s", err, raw)
 	}
 }
+
+// A clean-up whose plan is valid but whose removal does not run (here
+// the copy cannot open the archive's repository, so removal is skipped)
+// prints its result with action cleanup and ok false, and exits 1.
+func TestArchiveCleanupThatRemovedNothingExitsOne(t *testing.T) {
+	b, _ := json.Marshal(map[string]any{"version": 2, "subscriptions": []any{archivedSub()}})
+	cfg := cliSetupWith(t, map[string]any{"inventory_command": []string{testutil.FakeInventory(t, string(b))}})
+	placeArchive(t, cfg)
+	t.Setenv("RELICAL_TEST_NOW", "1762398300")
+	root := filepath.Dir(cfg)
+	w := index.NewWriter(archive.Paths{Keys: filepath.Join(root, "keys"), State: filepath.Join(root, "state")}.Index(cliAID))
+	plan, err := w.Plan(index.Plan{Kind: "cleanup", Cutoff: 1730851200, Created: 1762398000, Expires: 1762398000 + 86400,
+		Mailboxes: []index.PlanMailbox{{Login: "alice@example.test", Items: 1}}},
+		func(add func(index.PlanItem) error) error {
+			return add(index.PlanItem{FGUID: index.GUID{1}, UIDValidity: 7, UID: 1, GUID: "g1"})
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := runCLI("-config", cfg, "archive-cleanup", "--domain", "example.test", "--plan", plan, "--confirm", "example.test")
+	var rs []job.Result
+	if code != 1 || json.Unmarshal([]byte(out), &rs) != nil || len(rs) != 1 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	r := rs[0]
+	if r.Action != "cleanup" || r.OK || r.Error == "" || r.Archive == nil || r.Archive.Removal.State != job.RemovalSkipped ||
+		r.Archive.Removal.Plan != plan || r.Archive.Removal.Planned == nil || *r.Archive.Removal.Planned != 1 || r.Archive.Removal.Removed != 0 ||
+		len(r.Archive.Removal.Mailboxes) != 1 || r.Archive.Removal.Mailboxes[0].Skipped != 1 ||
+		!strings.HasPrefix(r.Archive.Removal.Mailboxes[0].Reason, "removal was skipped: ") {
+		t.Errorf("result %s", out)
+	}
+}

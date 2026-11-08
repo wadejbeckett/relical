@@ -548,6 +548,15 @@ type Plan struct {
 	Expires int64
 	Items   uint32
 	Bytes   uint64
+	// Mailboxes are the plan's items by mailbox login, in the dry run's
+	// order; their Items sum to the plan's.
+	Mailboxes []PlanMailbox
+}
+
+// PlanMailbox is how many of a plan's items are one mailbox's.
+type PlanMailbox struct {
+	Login string
+	Items uint32
 }
 
 func (p *Plan) encode() []byte {
@@ -559,6 +568,11 @@ func (p *Plan) encode() []byte {
 	e.i64(p.Expires)
 	e.u32(p.Items)
 	e.u64(p.Bytes)
+	e.u32(uint32(len(p.Mailboxes)))
+	for _, m := range p.Mailboxes {
+		e.str(m.Login)
+		e.u32(m.Items)
+	}
 	return e.b
 }
 
@@ -572,6 +586,12 @@ func decodePlan(k, v []byte) (Plan, error) {
 	p.Expires = d.i64()
 	p.Items = d.u32()
 	p.Bytes = d.u64()
+	n := d.u32()
+	for i := uint32(0); i < n && d.err == nil; i++ {
+		m := PlanMailbox{Login: d.str()}
+		m.Items = d.u32()
+		p.Mailboxes = append(p.Mailboxes, m)
+	}
 	return p, d.done("plans")
 }
 

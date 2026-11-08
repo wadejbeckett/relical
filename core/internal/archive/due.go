@@ -625,7 +625,9 @@ func (s *scheduler) result(res CopyResult, t target, lc Outcome) job.Result {
 	switch {
 	case removal.State == job.RemovalGrace:
 		notes = append(notes, "removal waits for its grace period until "+removal.Due)
-	case removal.State == job.RemovalStopped:
+	case removal.State == job.RemovalStopped && s.plan == "":
+		// A clean-up's stop is its error (RunCleanup): the next run
+		// does not carry its plan.
 		notes = append(notes, fmt.Sprintf("removal stopped after %d of %d messages; the rest waits for the next run", removal.Removed, removal.Candidates))
 	case removal.State == job.RemovalDone && removal.Capped > 0:
 		notes = append(notes, fmt.Sprintf("removal capped: %s wait for the next run", plural(removal.Capped, "message", "messages")))

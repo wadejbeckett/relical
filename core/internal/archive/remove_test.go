@@ -1313,7 +1313,8 @@ func (x *rmFix) plan(cutoff time.Time, expires time.Time, msgs map[string][]stri
 			items = append(items, it)
 		}
 	}
-	id, err := x.writer().Plan(index.Plan{Kind: "cleanup", Cutoff: cutoff.Unix(), Created: x.f.clock.Unix(), Expires: expires.Unix()},
+	id, err := x.writer().Plan(index.Plan{Kind: "cleanup", Cutoff: cutoff.Unix(), Created: x.f.clock.Unix(), Expires: expires.Unix(),
+		Mailboxes: []index.PlanMailbox{{Login: alice, Items: uint32(len(items))}}},
 		func(add func(index.PlanItem) error) error {
 			for _, it := range items {
 				if err := add(it); err != nil {

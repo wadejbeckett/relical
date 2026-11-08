@@ -508,7 +508,7 @@ func TestRemovalDecision(t *testing.T) {
 		{"copy mode, no hook", target{mode: "copy"}, &CopyResult{}, skip("mode is copy")},
 		{"copy-delete, no hook", del, &CopyResult{}, skip("removal did not run")},
 	} {
-		if got := (&scheduler{}).removalFor(c.t, c.res); got != c.want {
+		if got := (&scheduler{}).removalFor(c.t, c.res); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v", c.name, got)
 		}
 	}

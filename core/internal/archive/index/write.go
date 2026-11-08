@@ -1000,38 +1000,174 @@ func (w *Writer) Ack(id, by string, at int64) error {
 	})
 }
 
+// planChunk is the most plan items one transaction writes or deletes, so
+// a plan of every message of a domain never needs one transaction of its
+// size. A variable for tests.
+var planChunk = 50_000
+
+// planIDLen is the length of a plan id: `p` and 16 hex digits.
+const planIDLen = 17
+
 // Plan stores a clean-up plan with its items, which items streams through
-// add, and returns its id (`p` + 16 hex). Items and the plan's item count
-// are written in the same transaction.
+// add, and returns its id (`p` + 16 hex). The items are written in
+// transactions of at most planChunk, the plan row last with the item
+// count, so a plan is only there once all its items are; items a failure
+// leaves without their row are deleted, and DropPlans deletes any a
+// crash leaves. p.Mailboxes must count every item.
 func (w *Writer) Plan(p Plan, items func(add func(PlanItem) error) error) (string, error) {
 	if p.Kind != "cleanup" || p.Expires <= p.Created || p.Cutoff <= 0 {
 		return "", fmt.Errorf("archive index: plan %q expires %d created %d cutoff %d", p.Kind, p.Expires, p.Created, p.Cutoff)
 	}
+	var want uint64
+	for _, m := range p.Mailboxes {
+		want += uint64(m.Items)
+	}
 	var id string
-	err := w.update(func(t *wtx) error {
+	if err := w.View(func(r *ReadTx) error {
 		for {
 			var err error
 			if id, err = w.randomID("p", 8); err != nil {
 				return err
 			}
-			if t.b(bPlans).Get([]byte(id)) == nil {
-				break
+			if r.b(bPlans).Get([]byte(id)) != nil {
+				continue
 			}
+			if k, _ := r.b(bPlanItem).Cursor().Seek([]byte(id)); k != nil && bytes.HasPrefix(k, []byte(id)) {
+				continue
+			}
+			return nil
 		}
-		p.ID, p.Items = id, 0
-		if err := items(func(it PlanItem) error {
-			k := append([]byte(id), instKey(it.FGUID, it.UIDValidity, it.UID)...)
-			if err := t.put(bPlanItem, k, []byte(it.GUID)); err != nil {
+	}); err != nil {
+		return "", err
+	}
+	p.ID, p.Items = id, 0
+	var buf []PlanItem
+	flush := func() error {
+		if len(buf) == 0 {
+			return nil
+		}
+		err := w.update(func(t *wtx) error {
+			for _, it := range buf {
+				if err := t.put(bPlanItem, append([]byte(id), instKey(it.FGUID, it.UIDValidity, it.UID)...), []byte(it.GUID)); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		buf = buf[:0]
+		return err
+	}
+	err := items(func(it PlanItem) error {
+		if p.Items == 1<<32-1 {
+			return fmt.Errorf("archive index: plan %s has too many items", id)
+		}
+		buf = append(buf, it)
+		p.Items++
+		if len(buf) >= planChunk {
+			return flush()
+		}
+		return nil
+	})
+	if err == nil {
+		err = flush()
+	}
+	if err == nil && want != uint64(p.Items) {
+		err = fmt.Errorf("archive index: plan %s has %d items, its mailboxes count %d", id, p.Items, want)
+	}
+	if err == nil {
+		err = w.update(func(t *wtx) error { return t.put(bPlans, []byte(id), p.encode()) })
+	}
+	if err != nil {
+		w.dropPlanItems(func(pid []byte, _ *Plan) bool { return string(pid) == id })
+		return "", err
+	}
+	return id, nil
+}
+
+// DropPlans deletes every plan that expired at or before now, with its
+// items, and items no plan row holds (a dry run that died while it wrote
+// them). It returns how many plan rows it deleted. Items go first, each
+// transaction deleting at most planChunk, then the rows, so a crash
+// between leaves nothing the next call does not delete.
+func (w *Writer) DropPlans(now int64) (int, error) {
+	if err := w.dropPlanItems(func(_ []byte, p *Plan) bool { return p == nil || p.Expires <= now }); err != nil {
+		return 0, err
+	}
+	n := 0
+	err := w.update(func(t *wtx) error {
+		var ids [][]byte
+		if err := t.b(bPlans).ForEach(func(k, v []byte) error {
+			p, err := decodePlan(k, v)
+			if err != nil {
 				return err
 			}
-			p.Items++
+			if p.Expires <= now {
+				ids = append(ids, append([]byte(nil), k...))
+			}
 			return nil
 		}); err != nil {
 			return err
 		}
-		return t.put(bPlans, []byte(id), p.encode())
+		for _, k := range ids {
+			if err := t.del(bPlans, k); err != nil {
+				return err
+			}
+		}
+		n = len(ids)
+		return nil
 	})
-	return id, err
+	return n, err
+}
+
+// dropPlanItems deletes the items of every plan id for which drop is
+// true (p is nil when no plan row holds the id), at most planChunk in
+// each transaction.
+func (w *Writer) dropPlanItems(drop func(id []byte, p *Plan) bool) error {
+	for {
+		more := false
+		err := w.update(func(t *wtx) error {
+			var del [][]byte
+			c := t.b(bPlanItem).Cursor()
+			k, _ := c.First()
+			for k != nil && len(del) < planChunk {
+				if len(k) < planIDLen {
+					del = append(del, append([]byte(nil), k...))
+					k, _ = c.Next()
+					continue
+				}
+				id := k[:planIDLen]
+				var p *Plan
+				if v := t.b(bPlans).Get(id); v != nil {
+					d, err := decodePlan(id, v)
+					if err != nil {
+						return err
+					}
+					p = &d
+				}
+				if !drop(id, p) {
+					// Past this plan's items: an id is ASCII, so the id
+					// with its last byte one higher sorts after them all.
+					next := append([]byte(nil), id...)
+					next[len(next)-1]++
+					k, _ = c.Seek(next)
+					continue
+				}
+				for ; k != nil && bytes.HasPrefix(k, id) && len(del) < planChunk; k, _ = c.Next() {
+					del = append(del, append([]byte(nil), k...))
+				}
+			}
+			more = len(del) >= planChunk
+			for _, d := range del {
+				if err := t.del(bPlanItem, d); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil || !more {
+			return err
+		}
+	}
 }
 
 // ApplyExempt registers a known folder as a restore folder, which removal

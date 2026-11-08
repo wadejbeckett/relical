@@ -189,7 +189,8 @@ func (s *scenario) steps() []step {
 		}},
 		{"ack foreign alarm", func(w *Writer) error { return w.Ack(s.alarmID, "admin", at(14)) }},
 		{"plan", func(w *Writer) error {
-			_, err := w.Plan(Plan{Kind: "cleanup", Cutoff: 5000, Mailbox: "alice", Created: at(15), Expires: at(15) + 86400, Bytes: 300},
+			_, err := w.Plan(Plan{Kind: "cleanup", Cutoff: 5000, Mailbox: "alice", Created: at(15), Expires: at(15) + 86400, Bytes: 300,
+				Mailboxes: []PlanMailbox{{Login: "alice@example.test", Items: 2}}},
 				func(add func(PlanItem) error) error {
 					if err := add(PlanItem{FGUID: g("F2"), UIDValidity: 200, UID: 1, GUID: "g3"}); err != nil {
 						return err

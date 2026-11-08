@@ -3,5 +3,6 @@
   "archive": {"id": "a3f9c2e17b4d5a608", "domain": "example.test", "rid": "r20261106T111500Z-9b4e1d",
     "batches": 1, "added": 12, "new_contents": 12, "new_bytes": 901120, "confirmed": 12,
     "gone": 0, "behind_bytes": 99213004800, "warnings": [],
-    "removal": {"state": "done", "plan": "p7c2e91a0b3d4f5e6", "planned": 30223, "candidates": 30223, "removed": 30223, "removed_bytes": 2900003840, "capped": 0},
+    "removal": {"state": "done", "plan": "p7c2e91a0b3d4f5e6", "planned": 30223, "candidates": 30223, "removed": 30223, "removed_bytes": 2900003840, "capped": 0,
+      "mailboxes": [{"login": "alice@example.test", "planned": 30223, "removed": 30223, "skipped": 0}]},
     "alarms": [], "clock_skew_seconds": 1}}]
