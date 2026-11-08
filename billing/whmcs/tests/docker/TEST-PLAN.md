@@ -13,8 +13,12 @@ gave `logModuleCall`; none passes on an exit code alone.
 Where an answer is compared with a contract fixture
 (`panels/plesk/tests/fixtures/contract/api/<name>.json`, read in place),
 `client.php` lists every field the real answer has that the fixture never
-has, and every field the fixture always has that the real answer lacks;
-both lists must be empty. A difference is settled by changing the fixtures
+has, every field the fixture always has that the real answer lacks, and
+every value whose JSON type (null, bool, int, float, string, list, object)
+no contract fixture has at that path (`tests/Support/AnswerShape.php`: a
+field the fixture shows as null accepts the type other fixtures give it,
+and a field null in every fixture accepts only null); all three lists
+must be empty. A difference is settled by changing the fixtures
 through the phase 3 contract first, then the fake Relical for Plesk and
 the module.
 
@@ -75,10 +79,12 @@ Run it from the repository root:
 11. `archive-end` (as its fixture) and again (changed false); after two
     hourly runs an hour apart (time injected, as in step 14 of the
     extension's test) `archive-get` shows the archive held (as
-    `archive-get-held`), and `usage` lists it among the held archives by
-    the domain's GUID; `archive-enable` resumes it (as
-    `archive-enable-resumed`): after the next hourly run the same archive
-    is active again and no longer held.
+    `archive-get-held`), and `usage` of the subscription and of the server
+    lists it among the held archives by the domain's GUID, the server's
+    answer compared with the `usage` fixture, whose `held_archives` holds a
+    full entry, so the real entry's fields and types are checked;
+    `archive-enable` resumes it (as `archive-enable-resumed`): after the
+    next hourly run the same archive is active again and no longer held.
 12. `plesk bin secret_key --delete -key <key>`: the deleted key is refused
     with 11003 ("key is not found"). None of the three keys is anywhere in
     what the module gave `logModuleCall` or in any answer, every log entry
@@ -124,3 +130,9 @@ What the run settled:
 
 A mutation run in which `Logging` handed the key to `logModuleCall`
 unmasked failed at step 12 ("a secret key reached the module log").
+
+A second run the same day, after the comparison also checked JSON types
+and step 11 compared the server-wide `usage` answer (holding the real held
+archive) with the `usage` fixture, passed end to end as well: every real
+answer, the held archive's entry included, had the fields and types of
+the contract's fixtures.

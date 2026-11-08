@@ -27,9 +27,11 @@
  *
  * --fixture names a file of panels/plesk/tests/fixtures/contract/api/
  * (without .json), read in place. "shape" then lists the fields of the
- * real answer the fixture's response never has ("extra") and the fields
- * the fixture always has that the real answer lacks ("missing"), each only
- * where both answers have the object that would hold it. run.sh requires both
+ * real answer the fixture's response never has ("extra"), the fields the
+ * fixture always has that the real answer lacks ("missing"), each only
+ * where both answers have the object that would hold it, and the values
+ * whose JSON type the contract's fixtures never have at that path
+ * ("types"; tests/Support/AnswerShape.php). run.sh requires all three
  * lists empty: a difference is a change to the fixtures first (plan W23).
  *
  * Every entry the module gave logModuleCall (the double of
@@ -43,6 +45,7 @@ declare(strict_types=1);
 namespace Relical\Whmcs\Tests\Docker;
 
 use Relical\Whmcs\Tests\Stubs\ModuleCallLog;
+use Relical\Whmcs\Tests\Support\AnswerShape;
 use WHMCS\Module\Server\Relical\Api\ControlClient;
 use WHMCS\Module\Server\Relical\Api\Credentials;
 use WHMCS\Module\Server\Relical\Api\CurlTransport;
@@ -54,6 +57,7 @@ use WHMCS\Module\Server\Relical\Api\HttpTransportInterface;
 use WHMCS\Module\Server\Relical\Api\Target;
 
 require_once __DIR__ . '/../stubs/whmcs-functions.php';
+require_once __DIR__ . '/../Support/AnswerShape.php';
 require_once __DIR__ . '/../../modules/servers/relical/lib/autoload.php';
 
 /** The module's own transport, keeping the last body it brought back. */
@@ -91,89 +95,6 @@ function export(mixed $value): mixed
     }
 
     return $value;
-}
-
-/**
- * Counts the field paths of a decoded answer ("archive.held_since",
- * "domains[].domain.guid"): how often each object path was met, and how
- * often each field was met in it. A field met as often as its object is in
- * every one of them; one met less often (blocked_reason, only on a blocked
- * entry of a list) is optional.
- *
- * @param array<string, int> $fields
- * @param array<string, int> $objects
- */
-function paths(mixed $value, string $at, array &$fields, array &$objects): void
-{
-    if (!is_array($value) || $value === []) {
-        return;
-    }
-    if (array_is_list($value)) {
-        foreach ($value as $item) {
-            paths($item, $at . '[]', $fields, $objects);
-        }
-
-        return;
-    }
-    $objects[$at] = ($objects[$at] ?? 0) + 1;
-    foreach ($value as $name => $item) {
-        $path = $at === '' ? (string) $name : $at . '.' . $name;
-        $fields[$path] = ($fields[$path] ?? 0) + 1;
-        paths($item, $path, $fields, $objects);
-    }
-}
-
-/**
- * The fields of $real the fixture never has ("extra"), and the fields the
- * fixture has in every object that holds them but $real does not
- * ("missing"), each only where both answers have that object.
- *
- * @param array<array-key, mixed> $real
- * @param array<array-key, mixed> $fixture
- * @return array{extra: list<string>, missing: list<string>}
- */
-function shape(array $real, array $fixture): array
-{
-    $realFields = $realObjects = $fixtureFields = $fixtureObjects = [];
-    paths($real, '', $realFields, $realObjects);
-    paths($fixture, '', $fixtureFields, $fixtureObjects);
-    $parent = static function (string $path): string {
-        $dot = strrpos($path, '.');
-
-        return $dot === false ? '' : substr($path, 0, $dot);
-    };
-    $extra = [];
-    foreach (array_keys($realFields) as $path) {
-        if (!isset($fixtureFields[$path]) && isset($fixtureObjects[$parent($path)])) {
-            $extra[] = $path;
-        }
-    }
-    $missing = [];
-    foreach ($fixtureFields as $path => $count) {
-        $holder = $parent($path);
-        if ($count === $fixtureObjects[$holder] && isset($realObjects[$holder])
-            && ($realFields[$path] ?? 0) < $realObjects[$holder]) {
-            $missing[] = $path;
-        }
-    }
-
-    return ['extra' => $extra, 'missing' => $missing];
-}
-
-/** @return array<array-key, mixed> the response of a contract fixture, read in place */
-function fixture(string $name): array
-{
-    if (preg_match('/^[a-z0-9-]+$/D', $name) !== 1) {
-        usage('--fixture takes a fixture name such as archive-get-held');
-    }
-    $file = __DIR__ . '/../../../../panels/plesk/tests/fixtures/contract/api/' . $name . '.json';
-    $json = is_file($file) ? file_get_contents($file) : false;
-    $decoded = is_string($json) ? json_decode($json, true) : null;
-    if (!is_array($decoded) || !is_array($decoded['response'] ?? null)) {
-        usage('no contract fixture ' . $name);
-    }
-
-    return $decoded['response'];
 }
 
 function usage(string $why): never
@@ -227,6 +148,17 @@ $target = $domainId !== null || $domainName !== null
 $addon = isset($options['addon']) ? (int) $options['addon'] : null;
 $op = $options['op'];
 
+// The fixture is read before the call, so a wrong name costs no call.
+$fixture = $shape = null;
+if (isset($options['fixture'])) {
+    try {
+        $fixture = AnswerShape::fixture($options['fixture']);
+        $shape = AnswerShape::withContractTypes();
+    } catch (\InvalidArgumentException | \RuntimeException $wrong) {
+        usage('--fixture: ' . $wrong->getMessage());
+    }
+}
+
 $needTarget = static function () use ($target, $op): Target {
     if ($target === null) {
         usage($op . ' needs a subscription');
@@ -274,8 +206,8 @@ if ($transport->lastBody !== null) {
     }
 }
 $out['answer'] = $answer;
-if (isset($options['fixture'])) {
-    $out['shape'] = is_array($answer) ? shape($answer, fixture($options['fixture'])) : null;
+if ($shape !== null && $fixture !== null) {
+    $out['shape'] = is_array($answer) ? $shape->compare($answer, $fixture) : null;
 }
 
 $holdsKey = false;

@@ -81,9 +81,10 @@ call() {
     jq -e 'has("ok") and .replace_vars_hold_key == true and .log_entries >= 1' "$WORK/$name.json" >/dev/null \
         || fail "$name: no answer, or the key was not given to logModuleCall as a value to mask: $(cat "$WORK/$name.json")"
 }
-# shaped <name>: the answer of <name> has exactly the fields of its fixture.
+# shaped <name>: the answer of <name> has exactly the fields of its fixture,
+# each of a JSON type the contract's fixtures have at that path.
 shaped() {
-    jt "$WORK/$1.json" '.shape.extra == [] and .shape.missing == []' \
+    jt "$WORK/$1.json" '.shape.extra == [] and .shape.missing == [] and .shape.types == []' \
         || fail "$1: the real answer differs from its contract fixture: $(jq -c '.shape' "$WORK/$1.json")"
 }
 # res <name> <jq filter>: the filter holds for the typed result of <name>.
@@ -290,6 +291,13 @@ shaped held
 res held '.coreState == "held" and .heldSince != null and .heldArchive.id == "'"$AID"'" and .heldArchive.purgeDue != null and (.on | not)'
 call us-held admin usage --subscription-id "$DOM" --addon 101
 res us-held '[.heldArchives[] | select(.archiveId == "'"$AID"'") | .lastDomain.guid] == ["'"$SUBGUID"'"]'
+# The server-wide usage fixture holds a full held archive, so the real
+# held_archives[] entry is compared with it field by field and type by type.
+call us-held-all admin usage --fixture usage
+shaped us-held-all
+jt "$WORK/us-held-all.json" '[.answer.held_archives[] | select(.archive == "'"$AID"'")] | length == 1' \
+    || fail "the server-wide usage does not list $AID among the held archives: $(jq -c '.answer.held_archives' "$WORK/us-held-all.json")"
+res us-held-all '[.heldArchives[] | select(.archiveId == "'"$AID"'") | .lastDomain.guid] == ["'"$SUBGUID"'"]'
 call res1 admin archive-enable $(SUBT) --addon 101 --fixture archive-enable-resumed
 shaped res1
 res res1 '.changed and .on and .archiveId == "'"$AID"'" and .enabledBy == ["api"]'
@@ -297,7 +305,7 @@ px "$R archive --due" > "$WORK/due-resume.json" || fail "archive --due after arc
 call res2 admin archive-get $(SUBT) --addon 101
 res res2 '.on and .coreState == "active" and .archiveId == "'"$AID"'" and .heldArchive == null and .heldSince == null'
 px "$R archive-list --held" | jq -e --arg a "$AID" '[.[] | select(.archive == $a)] == []' >/dev/null || fail "$AID is still listed as held"
-ok "archive-end (as its fixture) and again (changed false); two hourly runs an hour apart hold $AID (archive-get as its fixture, usage lists the held archive by the domain's GUID); archive-enable resumes it (as its fixture): after the next hourly run it is active again, the same archive, no longer held"
+ok "archive-end (as its fixture) and again (changed false); two hourly runs an hour apart hold $AID (archive-get as its fixture, usage of the subscription and of the server, as its fixture, lists the held archive by the domain's GUID); archive-enable resumes it (as its fixture): after the next hourly run it is active again, the same archive, no longer held"
 
 # ---------------------------------------------------------------------------
 say "12. a deleted key, and the module log"
