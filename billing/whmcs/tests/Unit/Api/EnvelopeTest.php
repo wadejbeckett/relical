@@ -18,8 +18,10 @@ use WHMCS\Module\Server\Relical\Api\Exception\PleskErrorException;
  * contract fixtures (F/*.json), both read in place.
  *
  * The I2b packets were exchanged with a throwaway extension whose id is
- * "relicalfacts"; the real extension's id is "relical". Envelope takes the
- * id as a parameter so the recorded bytes can be compared exactly.
+ * "relicalfacts"; the real extension's id is "relical", and task I4
+ * recorded the relical-info exchanges with the real extension. Envelope
+ * takes the id as a parameter so the recorded bytes can be compared
+ * exactly.
  */
 final class EnvelopeTest extends TestCase
 {
@@ -32,15 +34,21 @@ final class EnvelopeTest extends TestCase
      * matches exactly one pattern, so a new recording fails this test until
      * it is classified.
      *
-     * request: "round-trip" (parsed, rebuilt byte for byte) or "refused"
-     * (not a flat, printable-ASCII extension call: the module never sends it).
+     * request: "round-trip" (parsed, rebuilt byte for byte), "same-call"
+     * (parsed, and the module's own packet for it is the same call: run.sh
+     * of the extension's Docker test writes an operation without fields as
+     * <info></info> where the module writes <info/>, a form the I2b recordings
+     * such as extension-admin-check-admin show Plesk passes on alike) or
+     * "refused" (not a flat, printable-ASCII extension call: the module never
+     * sends it).
      * response: "json" (the one JSON string in <json>), "no-json" (an
      * answer in Plesk's nested mapping, which loses types (F44, F45), so it
      * is refused rather than read field by field), "error" (a result-level
      * Plesk error), "system" (a packet-level error before the hook), or
-     * "not-extension" (another part of the XML API).
+     * "not-extension" (another part of the XML API). extension: the id the
+     * exchange was made with, "relicalfacts" unless named.
      *
-     * @var array<string, array{request: string, response: string, code?: int}>
+     * @var array<string, array{request: string, response: string, code?: int, extension?: string}>
      */
     private const CLASSES = [
         '/^extension-json$/' => ['request' => 'round-trip', 'response' => 'json'],
@@ -57,6 +65,10 @@ final class EnvelopeTest extends TestCase
         // the XML API, never sent by this module.
         '/^inventory-(webspace|site|service-plan|service-plan-addon)-get(-[a-z-]+)?$/' => ['request' => 'refused', 'response' => 'not-extension'],
         '/^inventory-mail-get-prefs$/' => ['request' => 'refused', 'response' => 'not-extension'],
+        // Task I4, through the real extension: info with the
+        // administrator's key, and with a customer's login (1006).
+        '/^relical-info$/' => ['request' => 'same-call', 'response' => 'json', 'extension' => 'relical'],
+        '/^relical-info-customer$/' => ['request' => 'same-call', 'response' => 'error', 'code' => 1006, 'extension' => 'relical'],
     ];
 
     private static function read(string $path): string
@@ -67,7 +79,7 @@ final class EnvelopeTest extends TestCase
         return $bytes;
     }
 
-    /** @return array{request: string, response: string, code?: int} */
+    /** @return array{request: string, response: string, code?: int, extension?: string} */
     private static function classOf(string $name): array
     {
         $found = [];
@@ -121,33 +133,44 @@ final class EnvelopeTest extends TestCase
         }
 
         $parsed = Envelope::parseRequest($bytes);
-        self::assertSame(self::FACTS_EXTENSION, $parsed['extension']);
-        self::assertSame($bytes, Envelope::request($parsed['operation'], $parsed['fields'], $parsed['extension']));
+        self::assertSame($class['extension'] ?? self::FACTS_EXTENSION, $parsed['extension']);
+        $rebuilt = Envelope::request($parsed['operation'], $parsed['fields'], $parsed['extension']);
+        if ($class['request'] === 'same-call') {
+            self::assertSame($parsed, Envelope::parseRequest($rebuilt));
+            $recorded = new \DOMDocument();
+            $built = new \DOMDocument();
+            self::assertTrue($recorded->loadXML($bytes) && $built->loadXML($rebuilt));
+            self::assertSame($recorded->C14N(), $built->C14N());
+
+            return;
+        }
+        self::assertSame($bytes, $rebuilt);
     }
 
     #[DataProvider('recordedExchanges')]
     public function testEveryRecordedResponseIsReadAsPleskMeantIt(string $name): void
     {
         $class = self::classOf($name);
+        $extension = $class['extension'] ?? self::FACTS_EXTENSION;
         $bytes = self::read(self::FIXTURES . '/plesk-xml/' . $name . '-response.xml');
         $request = self::read(self::FIXTURES . '/plesk-xml/' . $name . '-request.xml');
-        $operation = $class['request'] === 'round-trip'
+        $operation = $class['request'] !== 'refused'
             ? Envelope::parseRequest($request)['operation']
             : 'echo';
 
         switch ($class['response']) {
             case 'json':
-                $json = Envelope::parseResponseJson($bytes, $operation, self::FACTS_EXTENSION);
-                self::assertSame($bytes, Envelope::response($operation, $json, self::FACTS_EXTENSION));
+                $json = Envelope::parseResponseJson($bytes, $operation, $extension);
+                self::assertSame($bytes, Envelope::response($operation, $json, $extension));
                 self::assertSame(
                     json_decode($json, true, 512, JSON_THROW_ON_ERROR),
-                    Envelope::parseResponse($bytes, $operation, self::FACTS_EXTENSION)
+                    Envelope::parseResponse($bytes, $operation, $extension)
                 );
                 break;
             case 'no-json':
             case 'not-extension':
                 try {
-                    Envelope::parseResponse($bytes, $operation, self::FACTS_EXTENSION);
+                    Envelope::parseResponse($bytes, $operation, $extension);
                     self::fail($name . ' was read as an answer');
                 } catch (MalformedResponseException $e) {
                     self::assertStringNotContainsString('<', $e->getMessage());
@@ -156,7 +179,7 @@ final class EnvelopeTest extends TestCase
             case 'error':
             case 'system':
                 try {
-                    Envelope::parseResponse($bytes, $operation, self::FACTS_EXTENSION);
+                    Envelope::parseResponse($bytes, $operation, $extension);
                     self::fail($name . ' was read as an answer');
                 } catch (PleskErrorException $e) {
                     self::assertSame($class['code'] ?? 0, $e->pleskCode());
