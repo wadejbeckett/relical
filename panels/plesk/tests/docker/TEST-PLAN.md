@@ -628,11 +628,13 @@ them, with the messages the rules say must go.
       **Result (2026-11-08):** Confirmed.
 - [x] Removal under an open IMAP session, deliveries and flag changes,
       with a message flagged and an unarchived old message delivered
-      while the first expunge is held: exactly the old unflagged mail
-      outside restore folders goes, but the flagged one; the IMAP
-      session sees each expunge; no error.
+      into the held folder while the first expunge is held: exactly the
+      old unflagged mail outside restore folders goes, but the flagged
+      one; the new message stays and the mailbox is not stopped; the
+      IMAP session sees each expunge; no error.
       **Result (2026-11-08):** Confirmed.
-- [x] SIGTERM during the upload, SIGKILL during the confirmation, and
+- [x] SIGTERM while restic uploads (after it wrote a pack, before a
+      snapshot), SIGKILL during the confirmation, and
       SIGKILL right before and right after an expunge: the next run
       completes, nothing is removed twice or recorded twice, and every
       removed message's content is in the repository.

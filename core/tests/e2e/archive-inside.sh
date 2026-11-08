@@ -65,6 +65,7 @@ userdb {
   args = /etc/dovecot/e2e-users
 }
 mail_plugins = $mail_plugins quota
+log_path = /var/log/dovecot.log
 plugin {
   quota = maildir:User quota
   quota_rule = *:storage=1G
@@ -689,17 +690,37 @@ exit $rc
 EOW
 cat > /usr/local/bin/restic-e2e <<'EOW'
 #!/bin/bash
-# Logs every call. /run/e2e/restic, "<signal> <words>", arms it for the
-# first call whose arguments hold <words>: that signal goes to the relical
-# that called, and restic then runs (TERM) or not (KILL).
+# Logs every call. /run/e2e/restic, "<signal> <dir> <words>", arms it for
+# the first call whose arguments hold <words>: that signal goes to the
+# relical that called. With <dir> "-" it goes before restic starts, and
+# restic then runs (TERM) or not (KILL). With a directory it goes once
+# restic, already running, has written a new complete file there (a pack
+# in the repository's data/); /run/e2e/restic-sent records that it went.
 printf '%s\n' "$*" >> /var/log/relical-restic.log
 if [ -f /run/e2e/restic ] && [ "$(cat /proc/$PPID/comm)" = relical ]; then
-  read -r s w < /run/e2e/restic
+  read -r s d w < /run/e2e/restic
   case " $* " in
     *" $w "*)
       rm -f /run/e2e/restic
-      kill -"$s" "$PPID"
-      [ "$s" = KILL ] && exit 137 ;;
+      rel=$PPID
+      if [ "$d" = - ]; then
+        kill -"$s" "$rel"
+        [ "$s" = KILL ] && exit 137
+      else
+        # The watcher outlives this shell, which becomes restic below; it
+        # stops when restic ends without having written a file.
+        n0=$(find "$d" -type f ! -name '*-tmp-*' | wc -l) me=$$
+        (
+          for _ in $(seq 12000); do
+            if [ "$(find "$d" -type f ! -name '*-tmp-*' | wc -l)" -gt "$n0" ]; then
+              kill -"$s" "$rel" && echo "$s" > /run/e2e/restic-sent
+              exit 0
+            fi
+            [ "$(cat /proc/$me/comm 2>/dev/null)" = restic ] || [ "$(cat /proc/$me/comm 2>/dev/null)" = restic-e2e ] || exit 0
+            sleep 0.02
+          done
+        ) < /dev/null > /dev/null 2>&1 &
+      fi ;;
   esac
 fi
 exec /work/restic "$@"
@@ -898,9 +919,10 @@ touch /run/e2e/loop
 LOOP=$!
 # Inside the removal window: the first expunge waits while a message it
 # names is flagged and an old message that was never archived arrives in
-# the same mailbox; then it goes on. Dovecot's own check at the expunge
-# (NOT FLAGGED) must keep the flagged one, and nothing may take the new
-# one.
+# the folder that expunge is for, and Dovecot gives it a UID; then it goes
+# on. Dovecot's own check at the expunge (NOT FLAGGED) must keep the
+# flagged one; nothing may take the new one, and its new UID must not make
+# Relical stop the mailbox.
 echo "pause expunge" > /run/e2e/doveadm
 (
   for _ in $(seq 1200); do [ -e /run/e2e/paused ] && break; sleep 0.1; done
@@ -909,8 +931,21 @@ echo "pause expunge" > /run/e2e/doveadm
     # expunge -u LOGIN -- mailbox-guid G ( ( uid U guid M ) ...
     login=${argv[2]} fg=${argv[5]} uid=${argv[9]} mg=${argv[11]}
     doveadm flags add -u "$login" '\Flagged' mailbox-guid "$fg" uid "$uid"
-    printf '%s\t%s\n' "$login" "$mg" > /run/e2e/raced
-    old "$login" "" 600 S race-1
+    # The held folder's name, and its Maildir++ directory: the one whose
+    # dovecot-uidlist header carries the folder's GUID.
+    fname=$(doveadm -f tab fetch -u "$login" 'mailbox' mailbox-guid "$fg" uid "$uid" | tail -n +2)
+    md=$ROOT/$DOM/${login%@*}/Maildir fdir=-
+    for d in "$md" "$md"/.?*; do
+      if [ -f "$d/dovecot-uidlist" ] && head -n 1 "$d/dovecot-uidlist" | grep -q " G$fg\( \|$\)"; then
+        fdir=${d#"$md"} && fdir=${fdir#/}
+      fi
+    done
+    if [ -n "$fname" ] && [ "$fdir" != - ]; then
+      old "$login" "$fdir" 600 S race-1
+      # Dovecot sees it now, under a UID above the held one.
+      ruid=$(doveadm -f tab fetch -u "$login" 'uid hdr.subject' mailbox-guid "$fg" ALL | awk -F'\t' '$2 == "race-1" {print $1}')
+      printf '%s\t%s\t%s\t%s\t%s\n' "$login" "$mg" "$fname" "$uid" "$ruid" > /run/e2e/raced
+    fi
   fi
   touch /run/e2e/go
 ) &
@@ -927,7 +962,8 @@ exec 7>&-
 wait $IMAP || fail "the IMAP session failed"
 mail /tmp/mail-b3-after.txt
 went /tmp/mail-b3.txt /tmp/mail-b3-after.txt > /tmp/went-b3.txt
-IFS=$'\t' read -r RLOGIN RGUID < /run/e2e/raced
+IFS=$'\t' read -r RLOGIN RGUID RFOLDER RUID RNEW < /run/e2e/raced
+[ -n "$RNEW" ] && [ "$RNEW" -gt "$RUID" ] || fail "b3: the message delivered in the window has no UID above the held one ($RUID) in $RFOLDER"
 RKEY=$(awk -F'\t' -v u="$RLOGIN" -v g="$RGUID" '$1 == u && $3 == g {print $1 "\t" $2 "\t" $3}' /tmp/mail-b3.txt)
 [ -n "$RKEY" ] && grep -qxF "$RKEY" /tmp/due-b3.txt || fail "the message flagged in the window ($RLOGIN $RGUID) was not one removal should take"
 # Exactly the old unflagged mail outside restore folders went, but the
@@ -935,13 +971,14 @@ RKEY=$(awk -F'\t' -v u="$RLOGIN" -v g="$RGUID" '$1 == u && $3 == g {print $1 "\t
 grep -vxF "$RKEY" /tmp/due-b3.txt | diff - /tmp/went-b3.txt || fail "b3 did not remove exactly the old unflagged mail outside restore folders"
 removal b3 ".state == \"done\" and .candidates == $NRACE and .removed == $((NRACE - 1)) and .capped == 0"
 grep -F "$RKEY" /tmp/mail-b3-after.txt | cut -f4 | grep -q Flagged || fail "the message flagged in the window is not there, flagged"
-# What came: the loop's deliveries and the never archived old message,
-# all still there.
+# What came: the loop's deliveries and the never archived old message, in
+# the folder whose expunge was held, all still there.
 NLOOP=$(cat /run/e2e/loop-count)
 came /tmp/mail-b3.txt /tmp/mail-b3-after.txt | pick /tmp/mail-b3-after.txt /dev/stdin | cut -f1,2,7 | LC_ALL=C sort > /tmp/came-b3.txt
-{ for i in $(seq "$NLOOP"); do printf '%s\tINBOX\tloop-%s\n' $A $i; done; printf '%s\tINBOX\trace-1\n' "$RLOGIN"; } | LC_ALL=C sort \
+{ for i in $(seq "$NLOOP"); do printf '%s\tINBOX\tloop-%s\n' $A $i; done; printf '%s\t%s\trace-1\n' "$RLOGIN" "$RFOLDER"; } | LC_ALL=C sort \
   | diff - /tmp/came-b3.txt || fail "b3: what arrived during the run is not all there"
 [ "$NLOOP" -ge 2 ] || fail "the delivery loop ran $NLOOP times"
+has /tmp/mail-b3-after.txt race-1 "$RFOLDER" || fail "the message delivered in the held folder $RFOLDER is not there"
 # The restore folders keep their old mail; the user's folder named
 # "Restored furniture invoices" is an ordinary folder.
 has /tmp/mail-b3-after.txt a-restored-old "INBOX.Restored 2026-01-01 deadbeef" || fail "the generated-name restore folder lost its message"
@@ -986,19 +1023,46 @@ finished() {
 
 # -------------------------------------- B4: SIGTERM during the upload
 step "B4 SIGTERM during the upload"
+REPO=/srv/repo/_archive/$AID
+# huge <login> <folder dir> <age days> <id>: a message of 48 MB of random
+# text, more than one restic pack (16 MiB), so restic writes packs to the
+# repository well before it saves the snapshot.
+huge() {
+  local md=$ROOT/$DOM/${1%@*}/Maildir
+  local d=$md${2:+/$2}
+  SEQ=$((SEQ + 1))
+  local f="$d/cur/$((NOW - $3 * DAY)).M${SEQ}P1.e2e:2,S"
+  { printf 'From: sender@example.test\nMessage-ID: <%s@example.test>\nSubject: %s\n\n' "$4" "$4"; head -c 37748736 /dev/urandom | base64 -w 76; } > "$f"
+  touch -d "@$((NOW - $3 * DAY))" "$f"
+  chown -R popuser:popuser "$md"
+}
+# packs: the complete files in the archive repository's data/.
+packs() { find "$REPO/data" -type f ! -name '*-tmp-*' | wc -l; }
 old $A .Work 500 S b4-1
 old $A .Work 500 S b4-2
 old $B ""    500 S b4-3
+huge $A .Work 500 b4-huge
 mail /tmp/mail-b4.txt
 XN=$(expunges)
-echo "TERM backup --json" > /run/e2e/restic
+P0=$(packs)
+snaps content > /tmp/snaps-b4.txt
+# relical gets SIGTERM once the restic uploading the contents has written
+# a pack, and stops it.
+rm -f /run/e2e/restic-sent
+echo "TERM $REPO/data kind:content" > /run/e2e/restic
 brun b4 $T1 4
 [ ! -e /run/e2e/restic ] || fail "b4: no upload started"
+[ -e /run/e2e/restic-sent ] || fail "b4: restic wrote no pack before it ended, so the SIGTERM did not come during the upload"
+jqt /tmp/b4.json '[.[] | select(.unit == "archive")][0].archive.warnings | any(test("restic backup of batch [0-9]+: restic backup: cancelled"))' || { cat /tmp/b4.json; fail "b4: the run does not say the upload was cancelled"; }
 interrupted b4 /tmp/mail-b4.txt
+# The upload stopped after it wrote packs and before it saved a snapshot.
+[ "$(packs)" -gt "$P0" ] || fail "b4: the interrupted upload left no pack"
+snaps content | diff /tmp/snaps-b4.txt - || fail "b4: the interrupted upload saved a content snapshot"
+echo "b4: $(( $(packs) - P0 )) packs written without a snapshot, $(find "$REPO/locks" -type f | wc -l) locks left"
 # The next run completes. It also takes the old message that arrived
 # inside B3's removal window, now that it is archived.
 brun b4b $T1 0
-finished b4b /tmp/mail-b4.txt "b4-1 b4-2 b4-3 race-1"
+finished b4b /tmp/mail-b4.txt "b4-1 b4-2 b4-3 b4-huge race-1"
 
 # --------------------------------- B5: SIGKILL during the confirmation
 step "B5 SIGKILL during the confirmation"
@@ -1007,7 +1071,7 @@ old $A ""    500 S b5-2
 old $B .Sent 500 S b5-3
 mail /tmp/mail-b5.txt
 XN=$(expunges)
-echo "KILL dump --archive tar" > /run/e2e/restic
+echo "KILL - dump --archive tar" > /run/e2e/restic
 brun b5 $T1 137
 [ ! -e /run/e2e/restic ] || fail "b5: no confirmation started"
 interrupted b5 /tmp/mail-b5.txt
@@ -1121,7 +1185,6 @@ mail /tmp/mail-b7-again.txt
 
 # ------------------------------------ B8: the destination rolled back
 step "B8 the destination rolled back"
-REPO=/srv/repo/_archive/$AID
 rm -rf /srv/repo-aside && cp -a "$REPO" /srv/repo-aside
 old $A .Work 450 S r-1
 old $B ""    450 S r-2
@@ -1208,6 +1271,9 @@ for row in $($R archive-status --archive "$AID" | jq -r '.mailboxes[] | select(.
     || fail "the restore of $login names other contents as not restored than the rollback took"
 done
 [ "$N" -ge 2 ] || fail "the restores covered $N mailboxes"
-# No doveadm command of part B printed an error.
+# No doveadm command of part B printed an error, and neither did the
+# Dovecot daemon (its log_path) in either part.
 if grep 'Error:' /var/log/relical-doveadm-stderr.log; then fail "doveadm printed errors"; fi
+[ -f /var/log/dovecot.log ] || fail "Dovecot wrote no log to its log_path"
+if grep -E 'Error:|Fatal:|Panic:' /var/log/dovecot.log; then fail "the Dovecot daemon logged errors"; fi
 echo "E2E ARCHIVE B PASS"
