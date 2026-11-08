@@ -857,6 +857,56 @@ lines). The run opened 106 Relical screens and forms; they added 61
 lines to `panel.log`, every one an error message its page showed or the
 refusal of a request refused on purpose; no inventory added a line.
 
+## 0.3.0: final run of every suite (task I5, 8 November 2026)
+
+Every suite of the repository ran on branch `p3/I5`, which is `phase3`
+after task I4 plus the commit "Name the extension Relical for Plesk
+instead of Relical Backup" (the extension's displayed name, page titles,
+notices and unit headers) and the documentation of 0.3.0 (README,
+CHANGELOG, the extension's README, `docs/admin-guide.md`,
+`docs/client-guide.md`, this section). The documentation commit changes
+no file that goes into the package or the core, so the package the
+Docker run tested is the release candidate's. Commands, from the
+repository root, in this order:
+
+    make test
+    RELICAL_RESTIC=$PWD/.tools/restic RELICAL_REST_SERVER=$PWD/.tools/rest-server make integration
+    RELICAL_RESTIC=$PWD/.tools/restic RELICAL_DOCKER_ARGS='--network host' make e2e
+    RELICAL_RESTIC=$PWD/.tools/restic RELICAL_DOCKER_ARGS='--network host' make e2e-archive
+    (cd panels/plesk && vendor/bin/phpunit)
+    gofmt -l core
+    make plesk-ext
+    flock /tmp/relical-docker-plesk.lock panels/plesk/tests/docker/run.sh
+
+Results:
+
+- [x] `make test` (go vet and the unit tests, the contract fixtures and
+      the CLI goldens included): 21 packages ok, none failed.
+- [x] `make integration` (real restic 0.19.1 and rest-server 0.14.0):
+      21 packages ok, none failed.
+- [x] `make e2e` (Dovecot 2.3.19.1 and MariaDB in Debian 12): `E2E PASS`,
+      and `DOVECOT FORMS PASS on 2.3.19.1 (42 checks)`.
+- [x] `make e2e-archive` (Dovecot 2.3.19.1 in Debian 12):
+      `E2E ARCHIVE A PASS` (copy, confirmation, restores, rebuild, escrow,
+      retention safety) and `E2E ARCHIVE B PASS` (removal, clean-up,
+      races, interruptions, a rolled-back destination).
+- [x] PHPUnit (`panels/plesk`): OK, 2266 tests, 10780 assertions.
+- [x] `gofmt -l core`: no output.
+- [x] `run.sh` on the package built from the commit "Name the extension
+      Relical for Plesk instead of Relical Backup", against
+      `plesk/plesk:latest` (Plesk Obsidian 18.0.81.4, Dovecot 2.4.5), with
+      release 0.2.2's package from `release/0.2.2` for the upgrade and
+      rollback steps: exit 0 and `PASS` after all eighteen steps, 68 `ok`
+      lines. The run opened 106 Relical screens and forms, which added 61
+      lines to `panel.log`, every one an error message its page showed or
+      an expected refusal; no inventory added a line.
+- [~] Proved on the pilot, not in Docker, as in task I4's section: a
+      second domain, a move between subscriptions, a reseller's
+      subscription and an add-on domain suspended on its own. Open for
+      the production measurements (task I3) and the pilot (task I6): open
+      facts O2, O3, O8 and O10 of `docs/contract/0.3.0.md`, and O5 on the
+      production server.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls

@@ -1,10 +1,20 @@
-# Relical Backup for Plesk
+# Relical for Plesk
 
-Relical Backup is a Plesk extension. It backs up each subscription's mail,
-website files and databases, and the Plesk configuration, into encrypted
-restic repositories on an SFTP Storage Box, and restores them beside the
-live data without overwriting it. The extension bundles the `relical` core
-and a pinned restic release, so the server needs nothing else.
+Relical for Plesk is the Plesk extension of Relical. It backs up each
+subscription's mail, website files and databases, and the Plesk
+configuration, into encrypted restic repositories on an SFTP Storage Box,
+and restores them beside the live data without overwriting it. Its email
+archiving keeps every message of an archived mail domain in an archive of
+its own on the same Storage Box and, where chosen, removes old mail from
+the mailboxes once it is proved to be in the archive. The extension
+bundles the `relical` core and a pinned restic release, so the server
+needs nothing else.
+
+How the core archives, removes, restores, holds and purges is described in
+the [repository's README](../../README.md); this file covers what the
+extension adds. [docs/admin-guide.md](../../docs/admin-guide.md) walks an
+administrator through the daily work, and
+[docs/client-guide.md](../../docs/client-guide.md) is written for clients.
 
 ## Requirements
 
@@ -95,11 +105,47 @@ changed and rewrites the configuration from the settings. It never changes
 the repository keys in `/etc/relical/keys`, the pinned host key in
 `/etc/relical/ssh/known_hosts` or an existing SSH key.
 
-The upgrade from 0.2.x to 0.3.0 keeps the old configuration as
-`/etc/relical/config.json.pre-0.3.0` and adds the archive and escrow
-units and the archive's directories. Nothing is
-archived until a service plan carries the email archive item, an
-administrator switches a domain on, or a billing system enables one.
+### Upgrading from 0.2.x to 0.3.0
+
+The upgrade keeps the old configuration as
+`/etc/relical/config.json.pre-0.3.0`, adds the archive and escrow units
+and the archive's directories, and changes what the plan item
+`relical-mail` means: in 0.2.x it was "Mail backup (Relical)"; in 0.3.0 it
+is "Email archiving and backup (Relical)" and switches email archiving on
+for the main domain of every subscription whose plan carries it. Its mail
+is then backed up by the archive, no longer by the nightly mail backup,
+once the archive's first pass is complete. Nothing else is archived until
+an administrator switches a domain on or a billing system enables one.
+
+1. Keep a copy of `/etc/relical/keys` away from the server, as always
+   before an upgrade.
+2. Write down every place that carries the plan item
+   `urn:ext:relical:plan-item-sdk:relical-mail` (each service plan:
+   `plesk bin service_plan --show-custom-plan-items <plan>`; each add-on
+   plan; each subscription whose plan items were changed by hand). Each of
+   these starts archiving its main domain within the hour after the
+   upgrade, and the first pass copies all of its mail. Take the item off
+   where that is not wanted yet; a rollback needs this list too.
+3. Install the package:
+
+       plesk bin extension -i relical-0.3.0.zip
+
+   or upload it on Extensions > My Extensions. The installer prints each
+   step. A saved setting the new core refuses (a Storage Box host with a
+   trailing dot or a label ending in `-`, a path with an `_archive` or
+   `_escrow` component) stops it before anything changes, naming the
+   field; correct it and install again.
+4. Check that it took: `systemctl list-timers 'relical-*'` lists four
+   timers (backup, check, archive, escrow);
+   `/etc/relical/config.json.pre-0.3.0` exists; Extensions > Relical for
+   Plesk shows the Email archiving section.
+5. Set up key escrow before anyone uses copy and delete: make a key pair
+   on your own computer (`relical escrow-keygen` or `age-keygen`), keep
+   the secret identity in your password manager, paste the public key
+   into "Escrow recipients", save, and click "Upload now". The page then
+   shows the last verified upload.
+6. Choose the email archiving defaults and what clients may change (see
+   Email archiving), and switch archiving on where it is wanted.
 
 ### Rolling back to 0.2.2
 
@@ -138,7 +184,8 @@ plans that carry it, so record those first:
 
        cp /etc/relical/config.json.pre-0.3.0 /etc/relical/config.json
 
-   then save the settings once in Extensions > Relical Backup.
+   then save the settings once in Extensions > Relical Backup (the name
+   0.2.2 shows).
 5. Remove the four units 0.2.2 does not install:
 
        rm /etc/systemd/system/relical-archive.service /etc/systemd/system/relical-archive.timer \
@@ -171,10 +218,14 @@ the extension carries on with the same keys and repositories.
 
 ## Settings and status
 
-Extensions > Relical Backup is for administrators only. It holds:
+Extensions > Relical for Plesk is for administrators only. It holds:
 
-- At the top: the last successful backup, how many units failed or were
-  skipped in the last report, and the last failed run.
+- At the top, when the last report has critical entries for email
+  archiving (an open alarm, lost mail, a domain that two archives claim,
+  an archive owner file that cannot be read), a red box "Email archiving
+  needs attention" that lists them. Then the last successful backup, how
+  many units failed or were skipped in the last report, and the last
+  failed run.
 - The settings: which subscriptions are backed up (every subscription, or
   those whose plan includes a Relical plan item: "Website and database
   backup" backs up the website files and databases, and "Email archiving
@@ -185,6 +236,10 @@ Extensions > Relical Backup is for administrators only. It holds:
   KiB/s, 20 MiB/s, when left blank; 0 for none). Saving
   writes `/etc/relical/config.json`; a new backup time also updates the
   timers.
+- Email archiving: the defaults for a subscription without settings of its
+  own, what clients may change, the hold period, automatic purge and the
+  escrow recipients (see Email archiving), and the key escrow: how many
+  recipients, the last verified upload, the last run and "Upload now".
 - The extension's public key, to add to the Storage Box's
   `authorized_keys`.
 - Check connection: shows the fingerprint of the Storage Box's host key.
@@ -197,10 +252,15 @@ Extensions > Relical Backup is for administrators only. It holds:
   `relical adopt`): records the subscription as the owner, after a
   confirmation.
 - The status of each subscription: the units backed up, the last success,
-  the last error and the space used. "Back up now" backs up one
+  the last error, the space used and, in the Archive column, its archived
+  domains by state with their errors and warnings (and the key escrow's
+  last run on the Plesk configuration's row). "Manage" opens the
+  subscription's email archiving page. "Back up now" backs up one
   subscription and "Run everything now" backs up all of them and the Plesk
   configuration, in the background. Neither starts while another run is in
   progress.
+- "Held email archives" opens the archives that no live domain uses any
+  more (see Email archiving).
 - The last report and the last 200 lines of `/var/lib/relical/relical.log`.
   The key, the status and the report come from one root call
   (`overview.php`), each core call cut off after a few seconds.
@@ -218,6 +278,158 @@ start it as root through its `mod_wrapper` (the mechanism of
 user, so each root script started that way hands itself to
 `relical-root` with the same arguments: the commands in this README work
 either way, and as root `relical-root <script>` runs one directly.
+
+## Email archiving
+
+### Which domains are archived
+
+Archiving is switched on and off per mail domain. For each domain the
+extension works out whether it is archived from four sources, the first
+that applies deciding:
+
+1. The administrator's switch on the subscription page: Off, or On.
+2. The client's switch-off, where the provider lets clients switch a
+   domain off.
+3. The control interface (a billing system): ended, or enabled.
+4. The plan item "Email archiving and backup (Relical)": it switches on
+   the subscription's main domain only.
+
+Further domains of a subscription are switched on by the administrator or
+the control interface; a client can switch a domain off where allowed but
+never switch one on. An archived domain is frozen while Plesk suspends or
+disables its subscription (or the domain), while the administrator freezes
+the subscription, or while the control interface freezes it: nothing is
+copied or removed and clients cannot restore or change settings; backups
+go on. Lifting a freeze lifts only its own source.
+
+The switches are kept per domain GUID in `/etc/relical/domains/<guid>.json`,
+so they go with the domain when Plesk moves it to another subscription of
+the same customer, and its archive carries on. Moved to another customer,
+the switches no longer apply ("switches set under another account") and
+the archive is held until an administrator adopts it. When a plan item is
+removed, the main domain resolves to off at the next inventory and its
+archive is held; when the item comes back before a purge, archiving
+resumes on the same archive.
+
+### Settings
+
+Three levels decide how an archived domain's subscription is archived:
+
+- Global defaults (Extensions > Relical for Plesk, Email archiving):
+  "Archive mail every" 24, 12 or 6 hours; the default mode, "Keep a copy
+  and leave the mail in the mailboxes" or "Keep a copy and remove mail
+  older than the age below from the mailboxes" (this needs at least one
+  escrow recipient); "Age in days" (30 to 36,500); "Keep flagged messages
+  in the mailboxes"; "Clients may change" (how often, copy and delete with
+  the age, how many backup copies are kept, switching archiving off for a
+  domain); the intervals clients may choose; the youngest age a client
+  may choose (90 days by default); the most backup copies a client may
+  keep; the hold period after archiving ends (365 days; 30 to 3,650);
+  "Purge held archives automatically" (off; it deletes every archive whose
+  hold period has ended, with all its mail); and the escrow recipients,
+  one `age1...` public key per line. A secret key pasted there is refused
+  and never stored. The settings are mirrored to
+  `/etc/relical/panel-settings.json` on every save.
+- The administrator's settings per subscription (the subscription page):
+  an override of the mode, age, interval, flagged messages and backup
+  copies kept (daily, weekly, monthly, latest), what the client may not
+  change, and "Freeze archiving of every domain of this subscription".
+- The client's choices (the client's Email archive settings page), where
+  the provider allows them and within its limits. Copy and delete needs
+  the client to tick that removed mail is then kept only in the archive. A
+  client's value outside the limits is ignored, never adjusted, and the
+  pages say which value is in force and why.
+
+For each setting the client's value counts when it is allowed and valid,
+else the administrator's override, else the global default; flagged
+messages are the administrator's alone. Subscription settings are kept in
+`/etc/relical/subscriptions/<subscription id>.json`. Every change takes
+effect at the next archive run, within the hour. A change that makes
+removal take more (copy and delete switched on, a younger age, flagged
+messages no longer kept) waits 24 hours before anything more is removed;
+the subscription page and the client's overview show what will be removed
+and when.
+
+### The subscription page
+
+"Manage" in the status table opens a subscription's page:
+
+- Domains: each domain with mail service, its switch (Automatic, On, Off),
+  the sources that decide it and the result. "Save switches" writes them.
+  Notes say when a domain's switches were set under another account, and
+  when a held archive exists for an earlier domain of the same name (with
+  its previous account).
+- Settings: each setting in force, where it comes from (client,
+  administrator, global default) and whether it is locked for the client;
+  below it the administrator's overrides, locks and the freeze ("Save
+  settings").
+- Archives: per domain the archive's id and state, messages, archived and
+  stored size, oldest and newest message, last run and next due time, how
+  much is confirmed, what was removed in the last 24 hours, open alarms
+  and each mailbox (deleted ones included). Its buttons:
+  - "Archive now": runs the archive at once (`archive --domain`).
+  - "Show what would be removed now": the removal dry run.
+  - "Rebuild index (dry run first)", then "Rebuild index": rebuilds the
+    archive's index from its repository; the real rebuild is offered only
+    after its own finished dry run.
+  - "Repair (dry run first)", then "Repair": for an integrity alarm; the
+    dry run lists the messages in the damaged packs, those still in a
+    mailbox and those that would be lost.
+  - "Acknowledge" on each alarm, with a reason that is kept in the audit:
+    removal from that archive runs again.
+  - "Clean-up": removes the domain's mail received before a date (or older
+    than a number of days) from every mailbox or one, in either mode. The
+    first step is a dry run that shows what would be removed and what must
+    be archived first; the run then needs the domain name typed and
+    carries out exactly that dry run's plan (valid 24 hours).
+  - "Restore archived mail": the restore page of the client, with every
+    mailbox of the subscription and the option to ignore the target's
+    quota.
+  - While a removal waits for its grace period: "Cancel (set the mode back
+    to copy)", which sets the mode to copy as the administrator's override
+    for the whole subscription (and locks it when the client had chosen
+    copy and delete).
+
+Long jobs run in the background through `archive-job.php` and show a
+status page; one archive job per subscription runs at a time. Every change
+is recorded in `/var/lib/relical/panel/audit.jsonl` with the
+administrator's login, an acknowledgement with its reason.
+
+### Held email archives
+
+"Held email archives" lists every held archive (archiving ended for its
+domain, its domain moved to another customer, or it was retired by an
+adoption) and every archive that shares one domain with another, with its
+last domain, subscription, account, state, held since, purge due, size,
+messages and whether it holds mail. The actions:
+
+- "Restore into a mailbox": restores its mail into a new folder of any
+  live mailbox; a mailbox of another customer needs that customer's
+  previous login typed.
+- "Adopt into a domain": gives the archive to a live domain: its own
+  domain under a new customer, a domain whose current archive is empty, or
+  one of several archives that claim a domain. The domain name is typed to
+  confirm.
+- "Purge (dry run first)", then "Purge": the dry run shows every guard
+  (held past its hold period, not archived for any live domain, on the
+  provider's destination, the repository is this archive's, nothing
+  written since the hold began, no live domain with that name or owner
+  account); the purge is offered only after its own finished dry run of
+  the last hour, needs the old domain name typed and, when a live domain
+  matches, a second tick. A purge deletes the archive at the Storage Box
+  for good and is recorded in Plesk's Action Log.
+
+A domain that lost its plan item but is still live has an empty "off"
+source; switch it Off on its subscription page before its archive can be
+purged.
+
+### Notifications
+
+When the archive run or the key escrow upload fails, `relical-notify@`
+mails the Plesk administrator as for backups. A mailbox-level problem
+(one mailbox that cannot be listed) is a warning in the run's result and a
+report warning after three runs in a row, so one odd mailbox does not
+mail every hour; a new critical entry is mailed at once.
 
 ## Restores for customers
 
@@ -316,6 +528,56 @@ the administrator's freeze closes the overview and the restore page at
 once, before the next archive run. Customers may start six removal dry
 runs per subscription per hour (`archive-job.php` counts them as root;
 administrators are exempt).
+
+## The control interface
+
+A billing system (Relical for WHMCS, or any other) reads usage and
+switches archiving through Plesk's own XML API: `POST
+https://<panel>:8443/enterprise/control/agent.php`, authenticated as a
+Plesk administrator, with `HTTP_AUTH_LOGIN` and `HTTP_AUTH_PASSWD` or a
+secret key bound to the caller's address (`plesk bin secret_key --create
+-ip-address <caller ip>`). The extension's `ApiRpc` hook refuses anyone
+who is not an administrator ("Permission denied", 1006). A request is
+
+    <packet><extension><call><relical><OPERATION>flat fields</OPERATION></relical></call></extension></packet>
+
+and the answer is one JSON document in
+`<relical><OPERATION><json>...</json></OPERATION></relical>`. Business
+errors are JSON (`"ok": false, "error": {"code", "message"}`).
+
+| Operation | Does |
+|---|---|
+| `info` | the interface version, the extension version, the server and the operations |
+| `subscription-get` | a subscription's status, account and every domain with its archiving state |
+| `archive-get` | one domain's archiving: state, sources, sizes, last run, a held archive of the same domain |
+| `archive-enable` | switches archiving on for a domain; a held archive of the same domain resumes |
+| `archive-freeze`, `archive-unfreeze` | sets or lifts the control interface's own freeze |
+| `archive-end` | ends archiving; the archive is held as usual, nothing is deleted |
+| `usage` | the usage document, for the server, a subscription or a domain |
+
+A subscription is named by `subscription_id`, `subscription_name` or both,
+a domain by `domain_id`, `domain_name` or both; `request_id` is optional
+and recorded. Every change is idempotent (repeated in the same state it
+answers `"changed": false`), and an administrator's switch On or Off
+decides over it (`"overridden": true`). Nothing in this interface deletes
+an archive or removes mail. A domain moved to another subscription of the
+same customer is still found when both its id and name are sent
+(`moved_from`); moved to another customer, the answer is `moved`. The
+exact fields and answers are in
+[docs/contract/0.3.0.md](../../docs/contract/0.3.0.md), section 7b.
+
+The hook only passes the call on: the root script `control.php` checks and
+answers it, and records every call, refusals included, in
+`/var/lib/relical/panel/audit.jsonl` (calls refused for not being an
+administrator in `audit-denied.jsonl`, with no values). Changes also go to
+Plesk's Action Log. On the server the same operations run as
+
+    plesk bin extension --exec relical control.php <op> [--subscription-id N] [--subscription-name D] [--domain-id N] [--domain-name D] [--request-id R]
+
+The usage document itself is `/var/lib/relical/usage.json` (root only),
+written by the core after every archive run;
+`plesk bin extension --exec relical usage.php [<subscription id> [<domain id>]]`
+prints it, filtered as the `usage` operation filters it.
 
 ## Building
 
