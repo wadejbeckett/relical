@@ -115,6 +115,9 @@ type model struct {
 
 func newModel(t *testing.T, seed int64) *model {
 	x := newRmFix(t)
+	// Expunge batches of two, so a folder's removal takes several, each
+	// with its own second listing and transaction.
+	x.env.Copy.Doveadm.ExpungeBatch = 2
 	x.f.dc.AddUser(bob, -1)
 	m := &model{rmFix: x, rnd: rand.New(rand.NewSource(seed)), dv: &dovecot.Client{Bin: x.f.dc.Bin, Env: x.f.dc.Env()},
 		expunged: map[string]liveMsg{}, damaged: map[string]bool{}}

@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/wadejbeckett/relical/core/internal/archive/index"
 	"github.com/wadejbeckett/relical/core/internal/archive/manifest"
+	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/dovecot"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
 	"github.com/wadejbeckett/relical/core/internal/job"
@@ -473,6 +475,14 @@ func TestRemovalNeverExpunges(t *testing.T) {
 		undo func(x *fix)
 		// warn is a warning the job must give: the guard that kept it.
 		warn string
+		// reason is in the reason of a removal that did not finish.
+		reason string
+		// only, when set, makes do wait for a point at which it holds;
+		// it is given the folder's GUID.
+		only func(x *fix, fguid string) bool
+		// named: an expunge names the message, and Dovecot's own
+		// re-check keeps it.
+		named bool
 	}{
 		{name: "unconfirmed", setup: nil,
 			before: func(x *fix, folder, base string) {
@@ -508,9 +518,51 @@ func TestRemovalNeverExpunges(t *testing.T) {
 		}},
 		{name: "live hash mismatch", at: "start", do: func(x *fix, folder, base string) { rewrite(t, x.f.dc, alice, folder, base) }},
 		{name: "flagged", setup: func(x *fix) (string, string) { return "INBOX.Work", x.deliver("INBOX.Work", body, x.old(), "FS") }},
-		{name: "flagged since the listing", at: "after-journal", do: func(x *fix, folder, base string) {
+		// Flagged between its own folder's listing L1 and the expunge:
+		// the expunge names it, Dovecot's NOT FLAGGED re-check keeps it,
+		// and the second listing takes it as left by the guard, with no
+		// alarm.
+		{name: "flagged since the listing", named: true, at: "after-journal", only: func(x *fix, fguid string) bool {
+			for i := len(x.events) - 1; i >= 0; i-- {
+				if e := x.events[i].e; e.Kind == evHash {
+					return e.FGUID == fguid
+				}
+			}
+			return false
+		}, do: func(x *fix, folder, base string) {
 			x.f.dc.SetFlags(alice, folder, base, "FS")
 		}},
+		// A restore folder's file that cannot be decoded still exempts
+		// the folder its name gives: removal fails closed.
+		{name: "exempt file not valid", setup: func(x *fix) (string, string) {
+			return "INBOX.Kept", x.deliver("INBOX.Kept", body, x.old(), "S")
+		}, at: "start", do: func(x *fix, folder, base string) {
+			g := x.f.dc.FolderGUID(alice, folder)
+			if err := registerExempt(x.f.p, guidA, "alice", reqID, []string{g}, x.f.clock); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(x.f.p.ExemptDir(guidA), g+".json")
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b = append(bytes.TrimSuffix(bytes.TrimSpace(b), []byte("}")), []byte(`,"note":"a later field"}`)...)
+			if err := os.WriteFile(file, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// A directory of restore folders that cannot be read: no removal
+		// from the archive this run.
+		{name: "exempt directory unreadable", state: job.RemovalSkipped, reason: "the restore folders of example.test could not be read",
+			setup: func(x *fix) (string, string) { return "INBOX.Kept", x.deliver("INBOX.Kept", body, x.old(), "S") },
+			at:    "start", do: func(x *fix, folder, base string) {
+				if err := registerExempt(x.f.p, guidA, "alice", reqID, []string{x.f.dc.FolderGUID(alice, folder)}, x.f.clock); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(x.f.p.ExemptDir(guidA), 0); err != nil {
+					t.Fatal(err)
+				}
+			}, undo: func(x *fix) { os.Chmod(x.f.p.ExemptDir(guidA), 0o700) }},
 		{name: "exempt by GUID after a rename", setup: func(x *fix) (string, string) {
 			return "INBOX.Kept", x.deliver("INBOX.Kept", body, x.old(), "S")
 		}, at: "start", do: func(x *fix, folder, base string) {
@@ -578,12 +630,15 @@ func TestRemovalNeverExpunges(t *testing.T) {
 			}
 			fguid := x.f.dc.FolderGUID(alice, folder)
 			x.at = func(p string) {
-				if p == c.at && c.do != nil {
+				if p == c.at && c.do != nil && (c.only == nil || c.only(x, fguid)) {
 					c.do(x, folder, base)
 					c.do = nil
 				}
 			}
 			r := x.one()
+			if c.do != nil {
+				t.Fatalf("the job never reached %s", c.at)
+			}
 			if c.undo != nil {
 				c.undo(x)
 			}
@@ -592,14 +647,21 @@ func TestRemovalNeverExpunges(t *testing.T) {
 			if want == "" {
 				want = job.RemovalDone
 			}
-			if rm.State != want {
+			if rm.State != want || !strings.Contains(rm.Reason, c.reason) {
 				t.Errorf("removal %+v, want %s; warnings %q", rm, want, r.Archive.Warnings)
 			}
+			named := false
 			for _, argv := range x.expunges() {
 				line := strings.Join(argv, " ")
 				if strings.Contains(line, " "+base+" ") || strings.Contains(line, fguid) {
-					t.Errorf("expunge names the message: %q", argv)
+					named = true
+					if !c.named {
+						t.Errorf("expunge names the message: %q", argv)
+					}
 				}
+			}
+			if c.named && !named {
+				t.Errorf("no expunge named the message: %q", x.expunges())
 			}
 			in := folder
 			if c.in != "" {
@@ -787,6 +849,18 @@ func TestRemovalPreconditions(t *testing.T) {
 			// real future.
 			x.env.Clock = func() time.Time { return x.f.clock.Add(40 * 24 * time.Hour) }
 		}, reason: "the cut-off is less than a day in the past"},
+		{name: "client's destination without single_copy_ack", before: func(x *rmFix) {
+			x.env.Destinations = func(name string) (string, string) {
+				n, _ := testDestinations(name)
+				return n, config.OwnerClient
+			}
+		}, reason: "the archive is on the client's own destination and the single copy was not acknowledged"},
+		{name: "destination owner not known", before: func(x *rmFix) {
+			x.env.Destinations = func(name string) (string, string) {
+				n, _ := testDestinations(name)
+				return n, ""
+			}
+		}, reason: "the owner of the archive's destination is not known"},
 		{name: "failed snapshot listing", at: func(x *rmFix) {
 			ids := x.f.rs.SnapshotIDs(x.f.repo())
 			x.f.rs.MakeUnreadable(x.f.repo(), ids[0])
@@ -1353,9 +1427,29 @@ type rmKilled struct{}
 // oneKilled runs archive --domain and dies at point.
 func (x *rmFix) oneKilled(point string) (died bool) {
 	x.t.Helper()
+	return x.oneKilledAt(point, 1, false)
+}
+
+// oneKilledAt runs archive --domain and dies the nth time it reaches
+// point. A test panic still runs the job's deferred calls, which a
+// killed process would not: with keepSpool the removal spool is put back
+// as it was at the kill, undoing what the deferred flush did to it.
+func (x *rmFix) oneKilledAt(point string, nth int, keepSpool bool) (died bool) {
+	x.t.Helper()
+	spool := removalSpoolPath(x.f.p, x.f.aid())
+	var kept []byte
 	x.at = func(p string) {
 		if p == point {
-			panic(rmKilled{})
+			if nth--; nth == 0 {
+				if keepSpool {
+					b, err := os.ReadFile(spool)
+					if err != nil {
+						x.t.Fatalf("no spool at %s: %v", point, err)
+					}
+					kept = b
+				}
+				panic(rmKilled{})
+			}
 		}
 	}
 	defer func() {
@@ -1365,6 +1459,11 @@ func (x *rmFix) oneKilled(point string) (died bool) {
 				panic(v)
 			}
 			died = true
+			if kept != nil {
+				if err := os.WriteFile(spool, kept, 0o600); err != nil {
+					x.t.Fatal(err)
+				}
+			}
 		}
 	}()
 	x.one()
@@ -1399,7 +1498,7 @@ func (x *rmFix) repoRecords() map[string]int {
 // batch, records each removal once in the index and once in the
 // repository, and leaves no journal and no spool.
 func TestRemovalKillPoints(t *testing.T) {
-	for _, point := range []string{"after-readback", "after-journal", "after-expunge", "before-record"} {
+	for _, point := range []string{"after-readback", "after-journal", "after-expunge", "before-record", "after-spool"} {
 		t.Run(point, func(t *testing.T) {
 			x := newRmFix(t)
 			var olds []string
@@ -1409,7 +1508,9 @@ func TestRemovalKillPoints(t *testing.T) {
 			young := x.deliver("INBOX", "young\n", x.young(), "S")
 			flagged := x.deliver("INBOX", "flagged\n", x.old(), "FS")
 			x.ready()
-			if !x.oneKilled(point) {
+			// After the spool and before the index: the spool holds lines
+			// whose removal the index does not record yet.
+			if !x.oneKilledAt(point, 1, point == "after-spool") {
 				t.Fatalf("the run did not reach %s", point)
 			}
 			r := x.one()
@@ -1523,6 +1624,24 @@ func TestRemovalDryRun(t *testing.T) {
 		if jsonOf(d) != jsonOf(want) {
 			t.Errorf("dry run\n%s\nwant\n%s", jsonOf(d), jsonOf(want))
 		}
+	}
+	// A restore folder whose registration cannot be decoded is still
+	// exempt; registrations that cannot be read at all fail the dry run.
+	work := x.f.dc.FolderGUID(alice, "INBOX.Work")
+	if err := registerExempt(x.f.p, guidA, "alice", reqID, []string{work}, x.f.clock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(x.f.p.ExemptDir(guidA), work+".json"), []byte("{\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := RemovalDryRun(env, x.inv, "example.test", ""); err != nil || d.Total.RemoveMessages != 1 || d.Mailboxes[0].ExemptFolders != 2 {
+		t.Errorf("dry run with an undecodable registration %+v %v", d, err)
+	}
+	os.Chmod(x.f.p.ExemptDir(guidA), 0)
+	_, err := RemovalDryRun(env, x.inv, "example.test", "")
+	os.Chmod(x.f.p.ExemptDir(guidA), 0o700)
+	if err == nil || !strings.Contains(err.Error(), "the restore folders of example.test could not be read") {
+		t.Errorf("dry run with unreadable registrations: %v", err)
 	}
 	if len(x.f.rs.Calls()) != resticBefore || len(x.f.dc.Calls()) != doveBefore {
 		t.Error("the dry run ran a command")
@@ -1675,5 +1794,279 @@ func TestRemovalKeepsTheTimeLimit(t *testing.T) {
 	}
 	if r.Note != "removal stopped after 1 of 3 messages; the rest waits for the next run" {
 		t.Errorf("note %q", r.Note)
+	}
+}
+
+// A folder whose removal takes several expunge batches: every batch runs
+// with its own second listing, compared with the listing before it; each
+// batch is recorded in its own transaction, and the journal keeps the
+// pairs not yet recorded until the last.
+func TestRemovalExpungeBatches(t *testing.T) {
+	x := newRmFix(t)
+	x.env.Copy.Doveadm.ExpungeBatch = 2
+	var olds []string
+	for i := 0; i < 5; i++ {
+		olds = append(olds, x.deliver("INBOX", "old "+strconv.Itoa(i)+"\n", x.old(), "S"))
+	}
+	young := x.deliver("INBOX", "young\n", x.young(), "S")
+	x.ready()
+	var journals []int // the journal's pairs at each record point
+	x.at = func(p string) {
+		if p == "before-record" {
+			var j *index.Journal
+			x.f.read(func(r *index.ReadTx) error { j, _ = r.Journal(); return nil })
+			n := -1
+			if j != nil {
+				n = len(j.Pairs)
+			}
+			journals = append(journals, n)
+		}
+	}
+	r := x.one()
+	x.at = nil
+	rm := r.Archive.Removal
+	if rm.State != job.RemovalDone || rm.Removed != 5 || rm.Candidates != 5 {
+		t.Fatalf("removal %+v; warnings %q", rm, r.Archive.Warnings)
+	}
+	if w := strings.Join(r.Archive.Warnings, "\n"); strings.Contains(w, "outside the expunge") {
+		t.Errorf("warnings %q", r.Archive.Warnings)
+	}
+	ex := x.expunges()
+	if len(ex) != 3 {
+		t.Fatalf("expunges %q, want 3 batches", ex)
+	}
+	for i, n := range []int{2, 2, 1} {
+		if got := strings.Count(strings.Join(ex[i], " "), " uid "); got != n {
+			t.Errorf("batch %d names %d pairs, want %d", i, got, n)
+		}
+	}
+	// Each batch's transaction takes its pairs out of the journal, and
+	// the last clears it.
+	if len(journals) != 3 || journals[0] != 5 || journals[1] != 3 || journals[2] != 1 {
+		t.Errorf("journal at each record %v, want the pairs not yet recorded (5, 3, 1)", journals)
+	}
+	for _, b := range olds {
+		if x.has("INBOX", b) {
+			t.Errorf("%s was not removed", b)
+		}
+	}
+	if !x.has("INBOX", young) {
+		t.Error("the young message went")
+	}
+	if g := x.gone(); g[index.GoneRemoved] != 5 || len(g) != 1 {
+		t.Errorf("gone %v", g)
+	}
+	rec := x.repoRecords()
+	for _, b := range olds {
+		if rec[b] != 1 {
+			t.Errorf("the repository records the removal of %s %d times", b, rec[b])
+		}
+	}
+	var j *index.Journal
+	x.f.read(func(r *index.ReadTx) error { j, _ = r.Journal(); return nil })
+	if j != nil {
+		t.Errorf("journal left %+v", j)
+	}
+}
+
+// A kill after the second of three expunge batches: the journal is still
+// there, and the next run records each removal exactly once and clears
+// it.
+func TestRemovalKilledInTheSecondBatch(t *testing.T) {
+	x := newRmFix(t)
+	x.env.Copy.Doveadm.ExpungeBatch = 2
+	var olds []string
+	for i := 0; i < 5; i++ {
+		olds = append(olds, x.deliver("INBOX", "old "+strconv.Itoa(i)+"\n", x.old(), "S"))
+	}
+	x.ready()
+	if !x.oneKilledAt("after-expunge", 2, false) {
+		t.Fatal("the run did not reach the second batch")
+	}
+	var j *index.Journal
+	x.f.read(func(r *index.ReadTx) error { j, _ = r.Journal(); return nil })
+	if j == nil || len(j.Pairs) != 3 {
+		t.Fatalf("journal after the kill %+v, want the 3 pairs not recorded", j)
+	}
+	if g := x.gone(); g[index.GoneRemoved] != 2 {
+		t.Errorf("gone after the kill %v, want the first batch", g)
+	}
+	if r := x.one(); !r.OK {
+		t.Fatalf("the run after the kill %+v %+v", r, r.Archive)
+	}
+	x.one()
+	for _, b := range olds {
+		if x.has("INBOX", b) {
+			t.Errorf("%s was not removed", b)
+		}
+	}
+	if g := x.gone(); g[index.GoneRemoved] != 5 || len(g) != 1 {
+		t.Errorf("gone %v", g)
+	}
+	rec := x.repoRecords()
+	for _, b := range olds {
+		if rec[b] != 1 {
+			t.Errorf("the repository records the removal of %s %d times", b, rec[b])
+		}
+	}
+	x.f.read(func(r *index.ReadTx) error { j, _ = r.Journal(); return nil })
+	if j != nil {
+		t.Errorf("journal left %+v", j)
+	}
+	if _, err := os.Stat(removalSpoolPath(x.f.p, x.f.aid())); !os.IsNotExist(err) {
+		t.Errorf("spool left: %v", err)
+	}
+}
+
+// The spool's directory is synced when the spool is created, before the
+// index records the removal it carries, so a power loss cannot take the
+// spool's entry away while the index keeps the removal; an append to a
+// spool that exists syncs the file alone.
+func TestAppendSpoolSyncsItsDirectoryWhenItCreatesIt(t *testing.T) {
+	defer func(f func(string) error) { spoolSyncDir = f }(spoolSyncDir)
+	var synced []string
+	spoolSyncDir = func(dir string) error {
+		synced = append(synced, dir)
+		return syncDir(dir)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "removal-spool.jsonl")
+	line := func() []*manifest.Removal {
+		return []*manifest.Removal{{FGUID: strings.Repeat("ab", 16), UIDValidity: 1, UID: 1, GUID: "g", SHA: strings.Repeat("0", 64), Job: "j", Reason: manifest.ReasonAge}}
+	}
+	if err := appendSpool(path, line()); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 1 || synced[0] != dir {
+		t.Fatalf("synced %q after the create, want %s", synced, dir)
+	}
+	if err := appendSpool(path, line()); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 1 {
+		t.Errorf("synced %q after an append", synced)
+	}
+	spoolSyncDir = func(string) error { return os.ErrPermission }
+	if err := appendSpool(filepath.Join(dir, "other.jsonl"), line()); err == nil {
+		t.Error("a directory that could not be synced gave no error")
+	}
+}
+
+// On the client's own destination, removal runs once the single copy is
+// acknowledged.
+func TestRemovalClientDestinationAcknowledged(t *testing.T) {
+	x := newRmFix(t)
+	m := x.deliver("INBOX", "old message\n", x.old(), "S")
+	x.ready()
+	x.env.Destinations = func(name string) (string, string) {
+		n, _ := testDestinations(name)
+		return n, config.OwnerClient
+	}
+	x.archive().SingleCopyAck = true
+	if rm := x.removal(); rm.State != job.RemovalDone || rm.Removed != 1 || x.has("INBOX", m) {
+		t.Errorf("removal %+v", rm)
+	}
+}
+
+// The clock check reads the server's real clock, never the arithmetic
+// clock of RELICAL_TEST_NOW (contract 4.3): with the arithmetic clock
+// three days ahead and the destination agreeing with the real clock,
+// removal runs and measures no skew.
+func TestRemovalClockIgnoresTheArithmeticClock(t *testing.T) {
+	x := newRmFix(t)
+	m := x.deliver("INBOX", "old message\n", x.old(), "S")
+	x.ready()
+	x.env.Clock = func() time.Time { return x.f.clock.Add(3 * 24 * time.Hour) }
+	r := x.one()
+	if rm := r.Archive.Removal; rm.State != job.RemovalDone || rm.Removed != 1 || x.has("INBOX", m) {
+		t.Errorf("removal %+v", rm)
+	}
+	if s := r.Archive.ClockSkewSeconds; s == nil || *s != 0 {
+		t.Errorf("skew %v, want 0", s)
+	}
+}
+
+// Read-back faults count in a row: a read-back that brings back every
+// file resets the count, so fault, success, fault, fault for one
+// snapshot raises no alarm.
+func TestRemovalReadBackFaultsCountInARow(t *testing.T) {
+	x := newRmFix(t)
+	x.env.Copy.Archive.RemovalCapMessages, x.env.Copy.Archive.RemovalCapPercent = 1, 1
+	for i := 0; i < 4; i++ {
+		x.deliver("INBOX", "old "+strconv.Itoa(i)+"\n", x.old().Add(time.Duration(i)*time.Hour), "S")
+	}
+	x.ready()
+	snap := x.contentOf("old 0\n").Snap
+	for i := 1; i < 4; i++ {
+		if x.contentOf("old "+strconv.Itoa(i)+"\n").Snap != snap {
+			t.Fatal("the messages are not in one snapshot")
+		}
+	}
+	faults := func() int {
+		var s index.Snapshot
+		x.f.read(func(r *index.ReadTx) error { s, _, _ = r.SnapshotN(snap); return nil })
+		return int(s.DumpFailures)
+	}
+	for i, fault := range []bool{true, false, true, true} {
+		if fault {
+			x.f.rs.Fault(resticmodel.Fault{Command: "restore", Exit: 0, Stdout: "", Times: 1})
+		}
+		rm := x.one().Archive.Removal
+		want := 0
+		if !fault {
+			want = 1
+		}
+		if rm.State != job.RemovalDone || rm.Removed != want {
+			t.Fatalf("run %d: %+v", i+1, rm)
+		}
+		if n, w := faults(), []int{1, 0, 1, 2}[i]; n != w {
+			t.Errorf("run %d: %d faults in a row, want %d", i+1, n, w)
+		}
+	}
+	if a := x.alarms(); len(a) != 0 {
+		t.Errorf("alarms %q", a)
+	}
+}
+
+// Scheduled removal takes a mailbox's candidates in chunks of
+// cleanupChunk too, oldest first across the chunks, up to the cap: a cap
+// of 100 percent never holds every old message of a large mailbox in
+// memory at once.
+func TestRemovalScheduledInChunks(t *testing.T) {
+	defer func(n int) { cleanupChunk = n }(cleanupChunk)
+	cleanupChunk = 2
+	for _, c := range []struct {
+		name                 string
+		capMessages, percent int
+		removed, capped      int
+		readBacks            int
+	}{
+		{"cap of every message", 1, 100, 5, 0, 3},
+		{"cap of three", 3, 1, 3, 2, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newRmFix(t)
+			x.env.Copy.Archive.RemovalCapMessages, x.env.Copy.Archive.RemovalCapPercent = c.capMessages, c.percent
+			// Delivered newest first, so the oldest are not the first
+			// UIDs.
+			bases := make([]string, 5)
+			for i := 4; i >= 0; i-- {
+				bases[i] = x.deliver("INBOX", fmt.Sprintf("message %d\n", i), x.old().Add(time.Duration(i)*time.Hour), "S")
+			}
+			x.ready()
+			before := x.restores()
+			rm := x.one().Archive.Removal
+			if rm.State != job.RemovalDone || rm.Removed != c.removed || rm.Candidates != 5 || rm.Capped != c.capped {
+				t.Errorf("removal %+v", rm)
+			}
+			for i, b := range bases {
+				if x.has("INBOX", b) != (i >= c.removed) {
+					t.Errorf("message %d there: %v", i, x.has("INBOX", b))
+				}
+			}
+			if n := x.restores() - before; n != c.readBacks {
+				t.Errorf("%d read-backs, want one per chunk of 2 (%d)", n, c.readBacks)
+			}
+		})
 	}
 }

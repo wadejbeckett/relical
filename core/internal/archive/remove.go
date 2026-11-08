@@ -109,7 +109,8 @@ type RemovalOptions struct {
 type removalHooks struct {
 	// point is called when the job starts ("start") and at the kill
 	// points of 9.1: "after-readback", "after-journal", "after-expunge",
-	// "before-record".
+	// "before-record", and "after-spool" (the removal lines spooled, the
+	// index not yet told).
 	point func(name string)
 	// event records each read-back, live hash and expunge in order.
 	event func(e removalEvent)
@@ -298,7 +299,11 @@ func (rm *remover) run(ctx context.Context) job.Removal {
 	// told before the other preconditions, so the screens can say what
 	// will go when it ends.
 	boxes := rm.boxes()
-	counts, err := rm.countAll(boxes)
+	ru, err := rm.rules()
+	if err != nil {
+		return rm.skip(err.Error())
+	}
+	counts, err := rm.countAll(boxes, ru)
 	if err != nil {
 		return rm.skip("the index could not be read: " + err.Error())
 	}
@@ -508,7 +513,7 @@ type rules struct {
 	cutoff      int64
 	ageDays     int
 	keepFlagged bool
-	exempt      map[string]string // exempt files of the domain, read now
+	exempt      map[string]bool // folder GUIDs named by the domain's exempt files, read now
 	generated   *regexp.Regexp
 	// plan is the clean-up plan whose items alone may go ("" for
 	// scheduled removal).
@@ -613,8 +618,33 @@ func scanMailbox(r *index.ReadTx, mbx uint32, ru *rules, take func(rmCand)) (cou
 	return n, nil
 }
 
-func (rm *remover) rules() *rules {
-	exempt := readExemptDir(rm.c.env.Paths, rm.c.d.Domain.GUID, rm.c.d.Domain.Name, rm.warn)
+// exemptNames is what removal reads of the restore folders of a domain
+// (R2, R6a): every name "<GUID>.json" in its exempt directory exempts
+// that folder, whatever the file holds, so a file that cannot be opened
+// or decoded still keeps its folder out of removal. A directory that
+// cannot be read is an error, and removal does not run without it.
+func exemptNames(p Paths, domainGUID, domain string) (map[string]bool, error) {
+	out := map[string]bool{}
+	entries, err := os.ReadDir(p.ExemptDir(domainGUID))
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the restore folders of %s could not be read: %w", domain, err)
+	}
+	for _, e := range entries {
+		if g, ok := strings.CutSuffix(e.Name(), ".json"); ok && manifest.ValidGUID(g) {
+			out[g] = true
+		}
+	}
+	return out, nil
+}
+
+func (rm *remover) rules() (*rules, error) {
+	exempt, err := exemptNames(rm.c.env.Paths, rm.c.d.Domain.GUID, rm.c.d.Domain.Name)
+	if err != nil {
+		return nil, err
+	}
 	ru := &rules{cutoff: rm.cutoff, keepFlagged: rm.keepFlagged, exempt: exempt, generated: rm.generated, plan: rm.o.Plan}
 	if rm.listing != nil {
 		ru.listed = func(s index.Snapshot) bool {
@@ -622,12 +652,11 @@ func (rm *remover) rules() *rules {
 			return ok
 		}
 	}
-	return ru
+	return ru, nil
 }
 
 // countAll counts R2's candidates of every mailbox from the index.
-func (rm *remover) countAll(boxes []box) (map[uint32]counts, error) {
-	ru := rm.rules()
+func (rm *remover) countAll(boxes []box, ru *rules) (map[uint32]counts, error) {
 	out := map[uint32]counts{}
 	for _, b := range boxes {
 		var n counts
@@ -692,9 +721,10 @@ func (rm *remover) checkClock(ctx context.Context) string {
 	return ""
 }
 
-// cleanupChunk is the most candidates a clean-up takes from a mailbox at
-// a time: a plan may name every message of a mailbox, and each candidate
-// is held in memory until its group is done. A variable for tests.
+// cleanupChunk is the most candidates removal takes from a mailbox at a
+// time, scheduled or clean-up: a cap or a plan can reach every message
+// of a mailbox, and each candidate is held in memory until its group is
+// done. A variable for tests.
 var cleanupChunk = 50_000
 
 // rmHeap keeps the first candidates of a mailbox by less, up to a limit:
@@ -714,10 +744,9 @@ func (h *rmHeap) Pop() any {
 	return x
 }
 
-// keep offers cd to a heap of at most limit candidates (no limit when
-// negative).
+// keep offers cd to a heap of at most limit candidates.
 func (h *rmHeap) keep(cd rmCand, limit int) {
-	if limit < 0 || len(h.c) < limit {
+	if len(h.c) < limit {
 		heap.Push(h, cd)
 		return
 	}
@@ -728,8 +757,14 @@ func (h *rmHeap) keep(cd rmCand, limit int) {
 }
 
 // olderFirst orders candidates by received date (R3: the oldest go
-// first).
-func olderFirst(a, b rmCand) bool { return a.recv < b.recv }
+// first), then by key, so the chunks of a scheduled run follow one
+// another.
+func olderFirst(a, b rmCand) bool {
+	if a.recv != b.recv {
+		return a.recv < b.recv
+	}
+	return keyFirst(a, b)
+}
 
 // keyFirst orders candidates by folder GUID, UIDVALIDITY and UID: the
 // order in which a clean-up takes them, chunk by chunk.
@@ -743,14 +778,14 @@ func keyFirst(a, b rmCand) bool {
 	return a.uid < b.uid
 }
 
-// pick is R2 and R3 for one mailbox: the candidates this pass takes, with
-// the ids of their snapshots, and the counts of the whole mailbox. A
-// scheduled run takes the oldest, up to the cap; a clean-up the next
-// cleanupChunk after the key after (nil: from the start).
-func (rm *remover) pick(b box, ru *rules, after *rmCand) (cands []rmCand, ids map[uint32]string, n counts, limit int, err error) {
+// pick is R2 and R3 for one mailbox: the next chunk of candidates in
+// order after the candidate after (nil: from the start), with the ids of
+// their snapshots, and the counts of the whole mailbox. A scheduled run
+// takes the oldest first, a clean-up in key order. limit gives the most
+// this chunk may take, from the mailbox's counts.
+func (rm *remover) pick(b box, ru *rules, after *rmCand, limit func(counts) int) (cands []rmCand, ids map[uint32]string, n counts, chunk int, err error) {
 	ids = map[uint32]string{}
 	h := &rmHeap{less: olderFirst}
-	limit = cleanupChunk
 	if rm.cleanup {
 		h.less = keyFirst
 	}
@@ -760,16 +795,12 @@ func (rm *remover) pick(b box, ru *rules, after *rmCand) (cands []rmCand, ids ma
 		if err != nil {
 			return err
 		}
-		if !rm.cleanup {
-			// R3: the cap of a scheduled run.
-			limit = rm.c.env.Archive.RemovalCapMessages
-			if p := n.live * rm.c.env.Archive.RemovalCapPercent / 100; p > limit {
-				limit = p
-			}
+		if chunk = limit(n); chunk <= 0 {
+			return nil
 		}
 		if _, err = scanMailbox(r, b.mbx, ru, func(cd rmCand) {
-			if after == nil || keyFirst(*after, cd) {
-				h.keep(cd, limit)
+			if after == nil || h.less(*after, cd) {
+				h.keep(cd, chunk)
 			}
 		}); err != nil {
 			return err
@@ -788,24 +819,47 @@ func (rm *remover) pick(b box, ru *rules, after *rmCand) (cands []rmCand, ids ma
 		}
 		return nil
 	})
-	return h.c, ids, n, limit, err
+	return h.c, ids, n, chunk, err
 }
 
-// mailbox is R2, R3, R5 and R6 for one mailbox. A clean-up goes through
-// the mailbox's candidates chunk by chunk.
+// mailbox is R2, R3, R5 and R6 for one mailbox, chunk by chunk: a
+// scheduled run up to its cap (R3: max(removal_cap_messages,
+// removal_cap_percent of the mailbox's live messages when the job came
+// to it), a clean-up through every candidate of its plan.
 func (rm *remover) mailbox(ctx context.Context, b box) {
-	ru := rm.rules()
+	ru, err := rm.rules()
+	if err != nil {
+		rm.stop("%v", err)
+		return
+	}
+	capAt, taken := -1, 0
+	limit := func(n counts) int {
+		if rm.cleanup {
+			return cleanupChunk
+		}
+		if capAt < 0 {
+			capAt = rm.c.env.Archive.RemovalCapMessages
+			if p := n.live * rm.c.env.Archive.RemovalCapPercent / 100; p > capAt {
+				capAt = p
+			}
+		}
+		return min(cleanupChunk, capAt-taken)
+	}
+	order := olderFirst
+	if rm.cleanup {
+		order = keyFirst
+	}
 	var after *rmCand
 	for pass := 0; ; pass++ {
-		cands, ids, n, limit, err := rm.pick(b, ru, after)
+		cands, ids, n, chunk, err := rm.pick(b, ru, after, limit)
 		if err != nil {
 			rm.stop("the index could not be read: %v", err)
 			return
 		}
 		if pass == 0 {
 			rm.out.Candidates += n.candidates
-			if !rm.cleanup && n.candidates > limit {
-				rm.out.Capped += n.candidates - limit
+			if !rm.cleanup && n.candidates > capAt {
+				rm.out.Capped += n.candidates - capAt
 			}
 			if len(cands) > 0 {
 				// The mailbox lock is tried before anything is read
@@ -819,12 +873,13 @@ func (rm *remover) mailbox(ctx context.Context, b box) {
 				release()
 			}
 		}
-		if len(cands) == 0 || !rm.groups(ctx, b, cands, ids) || !rm.cleanup || len(cands) < limit {
+		if len(cands) == 0 || !rm.groups(ctx, b, cands, ids) || len(cands) < chunk {
 			return
 		}
+		taken += len(cands)
 		last := cands[0]
 		for _, cd := range cands[1:] {
-			if keyFirst(last, cd) {
+			if order(last, cd) {
 				last = cd
 			}
 		}
@@ -984,7 +1039,11 @@ func (rm *remover) underLock(ctx context.Context, b box, snap string, cands []rm
 	for _, f := range rows {
 		live[f.GUID] = f
 	}
-	ru := rm.rules()
+	ru, err := rm.rules()
+	if err != nil {
+		rm.stop("%v", err)
+		return false
+	}
 	byFolder := map[index.GUID][]rmCand{}
 	var order []index.GUID
 	for _, cd := range cands {
@@ -1249,6 +1308,7 @@ func (rm *remover) record(why index.GoneWhy, reason string, g index.GUID, uidv u
 			return err
 		}
 		rm.spooled += len(lines)
+		rm.point("after-spool")
 	}
 	if err := rm.c.w.RecordRemoval(index.Removal{Rseq: rm.c.r.Rseq, Why: why, FGUID: g, UIDValidity: uidv, Pairs: pairs, Last: last}); err != nil {
 		return err
@@ -1298,9 +1358,20 @@ func removalSpoolPath(p Paths, aid string) string {
 	return filepath.Join(p.Dir(aid), "removal-spool.jsonl")
 }
 
-// appendSpool appends lines to the spool and syncs it.
+// spoolSyncDir syncs the spool's directory after the spool is created.
+// A variable for tests.
+var spoolSyncDir = syncDir
+
+// appendSpool appends lines to the spool and syncs it; a spool it creates
+// also has its directory synced, so its entry is on disk before the index
+// records the removal its lines carry.
 func appendSpool(path string, lines []*manifest.Removal) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|unix.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|unix.O_NOFOLLOW, 0)
+	created := false
+	if errors.Is(err, os.ErrNotExist) {
+		f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW, 0o600)
+		created = true
+	}
 	if err != nil {
 		return err
 	}
@@ -1323,7 +1394,13 @@ func appendSpool(path string, lines []*manifest.Removal) error {
 		f.Close()
 		return err
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if created {
+		return spoolSyncDir(filepath.Dir(path))
+	}
+	return nil
 }
 
 // readSpool reads the spool's lines; a last line a crash cut short is
@@ -1467,8 +1544,11 @@ func RemovalDryRun(env DryRunEnv, inv inventory.Inventory, domain, aid string) (
 		now = env.Clock()
 	}
 	out := DryRun{Domain: t.d.Domain.Name, Archive: t.aid, Cutoff: now.Unix() - int64(a.AgeDays)*86400, Mailboxes: []DryRunMailbox{}}
-	ru := &rules{cutoff: out.Cutoff, keepFlagged: a.KeepFlagged, generated: generatedNames(env.MailFolderPrefix),
-		exempt: readExemptDir(env.Paths, t.d.Domain.GUID, t.d.Domain.Name, func(string, ...any) {})}
+	exempt, err := exemptNames(env.Paths, t.d.Domain.GUID, t.d.Domain.Name)
+	if err != nil {
+		return DryRun{}, err
+	}
+	ru := &rules{cutoff: out.Cutoff, keepFlagged: a.KeepFlagged, generated: generatedNames(env.MailFolderPrefix), exempt: exempt}
 	err = index.Read(env.Paths.Index(t.aid), func(r *index.ReadTx) error {
 		var boxes []index.Mailbox
 		if err := r.ForEachMailbox(func(m index.Mailbox) error {

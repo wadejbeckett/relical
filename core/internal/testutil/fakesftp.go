@@ -20,6 +20,8 @@ import (
 // Before the batch runs it records, for every file in $FAKE_SFTP_WATCH
 // (a local directory), the name and first line in $FAKE_SFTP_LOG.watch,
 // and every file there holding $FAKE_SFTP_PLAIN in $FAKE_SFTP_LOG.plain.
+// FAKE_SFTP_PUT_MTIME=<seconds since the epoch> gives every file put
+// that modification time, as a server whose clock reads it would;
 // FAKE_SFTP_CORRUPT_GET=1 makes get deliver one changed byte;
 // FAKE_SFTP_FAIL=<command> makes that command fail;
 // FAKE_SFTP_FAIL_AFTER=<n> makes every command after the n-th fail (a
@@ -62,7 +64,9 @@ printf '%s\n' "$batch" | while read -r cmd a b c; do
   else
     case "$cmd" in
       mkdir) mkdir "$(r "$a")" 2>/dev/null || ok=1 ;;
-      put) cp "$a" "$(r "$b")" || ok=1 ;;
+      put)
+        cp "$a" "$(r "$b")" || ok=1
+        if [ "$ok" = 0 ] && [ -n "$FAKE_SFTP_PUT_MTIME" ]; then touch -m -d "@$FAKE_SFTP_PUT_MTIME" "$(r "$b")" || ok=1; fi ;;
       rename) [ -e "$(r "$a")" ] && mv "$(r "$a")" "$(r "$b")" || ok=1 ;;
       get)
         if [ -n "$keep" ]; then cp -p "$(r "$a")" "$b" || ok=1; else cp "$(r "$a")" "$b" || ok=1; fi
