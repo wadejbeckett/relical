@@ -411,6 +411,61 @@ final class InventoryArchiveTest extends TestCase
     }
 
     /**
+     * `subscription --webspace-off` (the usual suspension of a whole
+     * subscription) also switches its mail service off (pinned file, R10;
+     * amendment A13). A domain whose archiving is on stays in the archive,
+     * frozen by the panel, while its webspace or its own site is
+     * suspended, and is kept in `mail_domains` for that; a domain whose
+     * archiving is off is not added, and an active subscription's domain
+     * without mail service is still left out with its line.
+     */
+    public function testASuspendedSubscriptionWhoseMailPleskSwitchedOffIsFrozen(): void
+    {
+        $off = self::ws(17, 'example.test', self::G_MAIN, [
+            'status' => 1,
+            'mail_domains' => [],
+            'domains' => [
+                ['id' => 17, 'name' => 'example.test', 'guid' => self::G_MAIN, 'status' => 2, 'main' => true, 'mail' => false],
+                ['id' => 23, 'name' => 'shop.example.test', 'guid' => self::G_SHOP, 'status' => 2, 'main' => false, 'mail' => false],
+                ['id' => 24, 'name' => 'blog.example.test', 'guid' => self::G_OTHER, 'status' => 2, 'main' => false, 'mail' => false],
+            ],
+        ]);
+        $siteOff = self::ws(18, 'other.example.test', self::G_TWIN, [
+            'mail_domains' => ['other.example.test'],
+            'domains' => [
+                ['id' => 18, 'name' => 'other.example.test', 'guid' => self::G_TWIN, 'status' => 0, 'main' => true, 'mail' => true],
+                ['id' => 25, 'name' => 'shop.other.example.test', 'guid' => self::G_OLD, 'status' => 16, 'main' => false, 'mail' => false],
+                ['id' => 26, 'name' => 'blog.other.example.test', 'guid' => self::G_MAILONLY, 'status' => 0, 'main' => false, 'mail' => false],
+            ],
+        ]);
+        $records = [
+            self::G_SHOP => self::record(self::G_SHOP, ['api' => ['archive' => 'on']]),
+            self::G_OLD => self::record(self::G_OLD, ['api' => ['archive' => 'on']]),
+            self::G_MAILONLY => self::record(self::G_MAILONLY, ['api' => ['archive' => 'on']]),
+        ];
+
+        $inventory = Inventory::build([$off, $siteOff], 'plan-items', ['/var/www/vhosts'], self::settings($records));
+
+        $by = array_column($inventory['subscriptions'], null, 'name');
+        self::assertSame('suspended', $by['example.test']['panel_status']);
+        self::assertSame(['example.test', 'shop.example.test'], $by['example.test']['mail_domains']);
+        self::assertSame([
+            ['example.test', 'frozen', ['plan'], ['panel']],
+            ['shop.example.test', 'frozen', ['api'], ['panel']],
+        ], array_map(static fn (array $d): array => [$d['name'], $d['state'], $d['enabled_by'], $d['frozen_by']], $by['example.test']['archive']['domains']));
+        self::assertSame('suspended', $by['other.example.test']['panel_status']);
+        self::assertSame(['other.example.test', 'shop.other.example.test'], $by['other.example.test']['mail_domains']);
+        self::assertSame([
+            ['other.example.test', 'frozen', ['panel']],
+            ['shop.other.example.test', 'frozen', ['panel']],
+        ], array_map(static fn (array $d): array => [$d['name'], $d['state'], $d['frozen_by']], $by['other.example.test']['archive']['domains']));
+        self::assertSame([
+            ['name' => 'blog.other.example.test', 'reason' => 'email archiving: not run: archiving is on but the domain has no mail service', 'id' => '18', 'guids' => [self::G_MAILONLY]],
+        ], $inventory['skipped']);
+        self::assertSame([self::G_OTHER, self::G_MAILONLY], array_column($inventory['domains_off'], 'guid'));
+    }
+
+    /**
      * A3 when the main domain is not archived: its status still decides
      * panel_status, so another archived domain is frozen by the panel.
      */

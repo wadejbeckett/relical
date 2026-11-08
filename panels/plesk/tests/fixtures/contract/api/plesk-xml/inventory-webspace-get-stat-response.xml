@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<packet version="1.6.9.1"><webspace><get><result><status>ok</status><filter-id>1</filter-id><id>1</id><data><stat><traffic>0</traffic><subdom>0</subdom><wu>0</wu><box>1</box><redir>0</redir><mg>0</mg><resp>0</resp><maillists>0</maillists><db>1</db><mssql_db>0</mssql_db><traffic_prevday>0</traffic_prevday><domains>1</domains><sites>0</sites></stat></data></result></get></webspace></packet>

@@ -41,6 +41,9 @@ use Throwable;
  *    domain itself, so the same read <filter><id>…</id></filter> of the
  *    main domains gives their own site status: Plesk can suspend the main
  *    domain alone, and the webspace status then stays 0 (F17, A3);
+ *  - API-RPC <webspace><get> with the <stat/> dataset, only for the
+ *    webspaces the site read by parent-id gave no result for: `subdom`
+ *    and `domains` (silentParents());
  *  - API-RPC <mail><get_prefs><filter><site-id>…</site-id></filter></get_prefs></mail>:
  *    `prefs/mailservice` says whether mail is on for each domain;
  *  - API-RPC <database><get-db><filter><webspace-id>…</webspace-id></filter></get-db></database>:
@@ -62,7 +65,9 @@ use Throwable;
  * failure entry and the others are kept. So is a webspace that one of
  * these reads answers with an error other than "not found" (1013), or
  * that the webspace or plan reads do not answer at all (the site read by
- * parent-id answers nothing for a webspace without additional domains),
+ * parent-id answers nothing for a webspace without additional domains,
+ * which is believed only when that webspace's statistics count no
+ * subdomain and no domain besides the main one: silentParents()),
  * and one whose additional domains cannot be bound to it
  * (bindChildren()): a domain dropped while its webspace is listed would
  * read to the core as no longer live. An entry for a webspace whose
@@ -198,8 +203,9 @@ final class PleskSource
         $failed += $this->bindChildren($results, $parents, $children);
         // A webspace without additional domains gets no result at all in
         // this read (Plesk 18.0.81, with and without web hosting; fixture
-        // inventory-site-get-parent-none-response.xml): it is listed with
-        // its main domain alone.
+        // inventory-site-get-parent-none-response.xml, amendment A12): it
+        // is listed with its main domain alone when its statistics agree.
+        $failed += $this->silentParents(array_values(array_filter($parents, static fn (int $id): bool => !isset($children[$id]) && !isset($failed[$id]))));
         foreach ($brokenInfo as $id => $i) {
             if (!isset($failed[$id])) {
                 $mainName = (string) $this->notes[$broken[$id]]['name'];
@@ -364,6 +370,59 @@ final class PleskSource
         }
 
         return $failed;
+    }
+
+    /**
+     * Checks the webspaces the site read by parent-id gave no result for
+     * against their statistics (a webspace read with the `stat` dataset;
+     * fixture inventory-webspace-get-stat-response.xml): silence is "no
+     * additional domains" only when `subdom` is 0 and `domains`, which
+     * counts the main domain too, is at most 1. Otherwise, or when the
+     * statistics cannot be read, the webspace fails, so a domain Plesk
+     * left out of that answer is never read as no longer live. Read in
+     * bulk, and only for these webspaces.
+     *
+     * @param list<int> $ids
+     * @return array<int, string> webspace id => why its domains are not all known
+     */
+    private function silentParents(array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+        [$results, $failed] = $this->bulk($ids, static fn (array $chunk): string => '<webspace><get><filter>'
+            . implode('', array_map(static fn ($id): string => '<id>' . (int) $id . '</id>', $chunk))
+            . '</filter><dataset><stat/></dataset></get></webspace>', '//webspace/get/result');
+        $out = [];
+        foreach ($failed as $id => $why) {
+            $out[(int) $id] = 'the site read gave none, and its statistics could not be read: ' . $why;
+        }
+        $answered = [];
+        foreach ($results as $result) {
+            $id = (int) ($result->id ?? 0) ?: (int) $result->{'filter-id'};
+            if (!in_array($id, $ids, true) || isset($out[$id])) {
+                continue;
+            }
+            $answered[$id] = true;
+            if ((string) $result->status !== 'ok') {
+                $out[$id] = 'the site read gave none, and its statistics could not be read: ' . trim((string) $result->errtext);
+                continue;
+            }
+            $subdom = trim((string) ($result->data->stat->subdom ?? ''));
+            $domains = trim((string) ($result->data->stat->domains ?? ''));
+            if (!ctype_digit($subdom) || !ctype_digit($domains)) {
+                $out[$id] = 'the site read gave none, and its statistics have no subdom or domains';
+            } elseif ((int) $subdom !== 0 || (int) $domains > 1) {
+                $out[$id] = sprintf('the site read gave none, but Plesk counts %d subdomains and %d domains', (int) $subdom, (int) $domains);
+            }
+        }
+        foreach ($ids as $id) {
+            if (!isset($answered[$id]) && !isset($out[$id])) {
+                $out[$id] = 'the site read gave none, and its statistics are missing from the answer';
+            }
+        }
+
+        return $out;
     }
 
     /**

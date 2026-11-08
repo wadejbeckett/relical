@@ -176,6 +176,19 @@ api() {
     docker exec -i "$P" /opt/psa/admin/bin/php -r '$d = new DOMDocument(); if (@$d->loadXML(stream_get_contents(STDIN))) { $n = $d->getElementsByTagName("json"); if ($n->length === 1) { echo $n->item(0)->textContent; } }' \
         < "$WORK/api-$name-response.xml" > "$WORK/api-$name.json"
 }
+# rpcfix <name> <fixture>: sends the recorded API-RPC request
+# tests/fixtures/contract/api/plesk-xml/<fixture>-request.xml through
+# agent.php as the administrator, keeps the answer as
+# $WORK/rpc-<name>.xml, and fails unless it equals
+# <fixture>-response.xml byte for byte. The recorded requests name the
+# test subscription by id 1.
+rpcfix() {
+    local fx=$ROOT/panels/plesk/tests/fixtures/contract/api/plesk-xml/$2
+    [ "$DOM" = 1 ] || fail "$2: the recorded request names the webspace id 1, example.test is $DOM"
+    docker exec -i -e H1="HTTP_AUTH_LOGIN: admin" -e H2="HTTP_AUTH_PASSWD: $ADMIN_PASS" "$P" sh -c 'curl -sk -H "$H1" -H "$H2" -H "Content-Type: text/xml" --data-binary @- https://127.0.0.1:8443/enterprise/control/agent.php' \
+        < "$fx-request.xml" > "$WORK/rpc-$1.xml"
+    diff "$fx-response.xml" "$WORK/rpc-$1.xml" || fail "$1: Plesk's answer to $2-request.xml differs from the recorded response"
+}
 # jt <file> <jq filter>: the filter holds for the JSON file.
 jt() { jq -e "$2" "$1" >/dev/null 2>&1; }
 
@@ -1186,9 +1199,9 @@ say "13. suspension"
 # subscription --suspend suspends the main domain alone (contract A3: the
 # webspace stays 0, the main domain's site status is 16): the archive is
 # frozen by the panel. --webspace-off suspends the whole subscription, and
-# Plesk then also switches its mail service off: the inventory names the
-# domain in a skipped entry (no mail service), so the core leaves the
-# archive's state alone and runs nothing for it. Either way no run, no
+# Plesk then also switches its mail service off (R10): the inventory keeps
+# the domain in mail_domains and in the archive, frozen by the panel too
+# (amendment A13), with no skipped entry for it. Either way no run, no
 # hold, and restores are refused; site --on and --webspace-on resume.
 inv_now() { px "$RR inventory.php" > "$WORK/inv-susp.json" || fail "inventory: $(cat "$WORK/inv-susp.json")"; }
 frozen_by() { jq -c '.subscriptions[] | select(.name == "example.test") | [.panel_status, (.archive.domains[0].state // null), (.archive.domains[0].frozen_by // null)]' "$WORK/inv-susp.json"; }
@@ -1218,24 +1231,32 @@ ok "subscription --suspend (the main domain alone): frozen by the panel, no Arch
 
 px "plesk bin subscription --webspace-off example.test >/dev/null"
 inv_now
-[ "$(frozen_by)" = '["suspended",null,null]' ] || fail "after --webspace-off: $(frozen_by)"
-jt "$WORK/inv-susp.json" '[.skipped[] | select(.guids == ["'"$GUID"'"] and (.reason | test("no mail service")))] | length == 1' \
-    || fail "after --webspace-off the inventory does not name the domain in a skipped entry: $(jq -c .skipped "$WORK/inv-susp.json")"
+[ "$(px "plesk bin subscription --info example.test" | grep -c 'Disabled for incoming mail')" -ge 1 ] || fail "--webspace-off left the mail service on: the step proves nothing"
+[ "$(frozen_by)" = '["suspended","frozen",["panel"]]' ] || fail "after --webspace-off: $(frozen_by)"
+jt "$WORK/inv-susp.json" '(.subscriptions[] | select(.name == "example.test") | .mail_domains | index("example.test") != null) and ([.skipped[] | select((.guids // []) | index("'"$GUID"'") != null)] == [])' \
+    || fail "after --webspace-off the domain is not in mail_domains, or a skipped entry names it: $(jq -c '[(.subscriptions[] | select(.name == "example.test") | .mail_domains), .skipped]' "$WORK/inv-susp.json")"
 no_archive_now --webspace-off
-# Two hourly runs an hour apart (time injected): nothing runs and the
-# archive is not held, because its domain's state is unknown.
+px "$R archive --domain example.test" > "$WORK/susp-run.json" && fail "an archive run succeeded while the subscription was suspended: $(cat "$WORK/susp-run.json")"
+jt "$WORK/susp-run.json" '.[0] | (.ok | not) and .archive.added == 0 and .archive.removal.removed == 0 and (.error | test("frozen"))' \
+    || fail "the archive run while the subscription was suspended: $(cat "$WORK/susp-run.json")"
+# Two hourly runs an hour apart (time injected): nothing is copied and the
+# archive is frozen, not held.
 NOW=$(date +%s)
 for t in 0 3700; do
     px "RELICAL_TEST_ENV=1 RELICAL_TEST_NOW=$((NOW + t)) $R archive --due" > "$WORK/susp-due.json" || fail "archive --due while suspended: $(cat "$WORK/susp-due.json")"
     jt "$WORK/susp-due.json" '[.[] | select(.unit == "archive" and .archive.added > 0)] == []' || fail "archive --due copied while suspended: $(cat "$WORK/susp-due.json")"
 done
-px "$R archive-status --domain example.test" | jq -e '.state == "active" and .held_since == null' >/dev/null || fail "the archive moved while the subscription was suspended: $(px "$R archive-status --domain example.test")"
+px "$R archive-status --domain example.test" | jq -e '.state == "frozen" and .held_since == null' >/dev/null || fail "the archive is not frozen, or is held, while the subscription was suspended: $(px "$R archive-status --domain example.test")"
 restore_refused --webspace-off
 px "plesk bin subscription --webspace-on example.test >/dev/null"
 inv_now
 [ "$(frozen_by)" = '["active","active",[]]' ] || fail "after --webspace-on: $(frozen_by)"
+# The hourly run evaluates the lifecycle (Archive now does not, 5.8), so
+# the freeze the core recorded is lifted there.
+px "$R archive --due" > "$WORK/susp-due.json" || fail "archive --due after --webspace-on: $(cat "$WORK/susp-due.json")"
+px "$R archive-status --domain example.test" | jq -e '.state == "active" and .held_since == null' >/dev/null || fail "the hourly run after --webspace-on did not lift the freeze: $(px "$R archive-status --domain example.test")"
 arun resumed
-ok "subscription --webspace-off: Plesk switches mail off too; the inventory names the domain as skipped, two hourly runs an hour apart copy nothing and do not hold the archive, restores refused; --webspace-on resumes and Archive now runs"
+ok "subscription --webspace-off: Plesk switches mail off too; the archive is frozen by the panel all the same, its run does nothing, two hourly runs an hour apart copy nothing and leave it frozen, not held, restores refused; --webspace-on and the next hourly run resume it, and Archive now runs"
 
 # ---------------------------------------------------------------------------
 say "14. a second mail domain, the control interface, end and hold"
@@ -1430,18 +1451,23 @@ done
 px "plesk bin subscription --sync-subscription example.test >/dev/null"
 px "plesk bin subdomain --remove sub -domain example.test >/dev/null"
 # With web hosting and no additional domain, Plesk answers the inventory's
-# site read by parent-id with no result at all; the subscription is still
+# site read by parent-id with no result at all (F58), and the webspace's
+# statistics count no subdomain and one domain; the subscription is still
 # listed, with its files (task I4 found the inventory leaving it out).
+rpcfix parent-none-hosted inventory-site-get-parent-none
+rpcfix stat-hosted inventory-webspace-get-stat
 px "$RR inventory.php" > "$WORK/inv-nosub.json" || fail "inventory without additional domains: $(cat "$WORK/inv-nosub.json")"
 jt "$WORK/inv-nosub.json" '[.subscriptions[] | select(.name == "example.test") | .features | index("files") != null] == [true] and .skipped == []' \
     || fail "a subscription without additional domains is not listed with its files: $(cat "$WORK/inv-nosub.json")"
 px "plesk bin subscription --update example.test -hosting false >/dev/null"
 [ "$(px "plesk db -Ne \"select htype from domains where id=$DOM\"")" = none ] || fail "web hosting is still on for example.test"
+rpcfix parent-none-nohost inventory-site-get-parent-none
+rpcfix stat-nohost inventory-webspace-get-stat
 px 'test ! -e /var/www/vhosts/example.test && ! getent passwd exampleuser >/dev/null' || fail "the webspace or its system user is still there"
 px 'printf "%s\n" "<?php" "pm_Loader::registerAutoload();" "try { pm_Domain::getByDomainId((int) \$argv[1])->getHomePath(); echo \"no exception\"; } catch (Throwable \$e) { echo \$e->getMessage(); }" > /tmp/zz-home.php'
 px "/opt/psa/admin/bin/php -dauto_prepend_file=sdk.php /tmp/zz-home.php $DOM; rm /tmp/zz-home.php" | grep -q 'Site without PhysicalHosting cannot be Webspace' || fail "getHomePath() no longer throws for a webspace without hosting: the step proves nothing"
 px "doveadm fetch -u alice@example.test hdr.subject mailbox INBOX ALL" | grep -q 'second message' || fail "mail did not survive switching web hosting off"
-ok "web hosting off for example.test (hosting type none, no webspace or system user, getHomePath() throws); its mail is still there"
+ok "web hosting off for example.test (hosting type none, no webspace or system user, getHomePath() throws); its mail is still there; the site read by parent-id and the webspace statistics answer as recorded, with web hosting and without"
 
 # Plesk keeps the database example_wp when hosting goes off; it is still
 # backed up (a dump needs no home), so example.test is listed for mail and db.

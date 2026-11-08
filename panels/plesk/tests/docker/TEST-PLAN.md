@@ -753,12 +753,15 @@ It! is not, and installing it would download it, so it was not added.
       alone, F17) freezes the archive (`frozen_by` panel), the
       subscription page offers no "Archive now", the run it would start
       does nothing and restores are refused; `site --on` resumes.
-      `--webspace-off` also switches the mail service off, so the
-      inventory names the domain in a skipped entry: two hourly runs an
-      hour apart (time injected) copy nothing and do not hold the
-      archive, restores are refused; `--webspace-on` resumes and
+      `--webspace-off` also switches the mail service off; the archive
+      is frozen by the panel all the same (the domain stays in
+      `mail_domains`, with no skipped entry), the run it would start does
+      nothing, two hourly runs an hour apart (time injected) copy nothing
+      and leave the archive frozen and not held, restores are refused;
+      after `--webspace-on` the next hourly run lifts the freeze the core
+      recorded ("Archive now" evaluates no lifecycle, plan 5.8), and
       "Archive now" runs.
-      **Result (2026-11-08):** Confirmed. That `--webspace-off` switches the mail service off is a Plesk fact (R10 of `docs/contract/0.3.0-pinned-plesk.md`, section "Through the real extension (task I4)"): the archive is not frozen then but left alone, which is as safe.
+      **Result (2026-11-08):** Refuted first: `--webspace-off` switches the mail service off (R10 of `docs/contract/0.3.0-pinned-plesk.md`, section "Through the real extension (task I4)"), and the inventory named the domain in a skipped entry ("no mail service") instead of freezing its archive: nothing was copied or held, but no freeze showed. Fixed in `Inventory` (contract amendment A13). Then confirmed.
 - [x] Second mail domain and the control interface (step 14): the
       subdomain `sub.example.test` with its own mail service is the
       second mail domain (the licence allows one domain). The
@@ -789,7 +792,12 @@ It! is not, and installing it would download it, so it was not added.
       `relical-mail` on the subscription itself, scope plan-items gives
       no backup feature and archives the main domain; "Archive now"
       runs. Before web hosting goes off, a hosted subscription without
-      a subdomain is listed with its files.
+      a subdomain is listed with its files. With web hosting and without,
+      the site read by `parent-id` of that webspace, sent through
+      `agent.php`, answers byte for byte as the fixture
+      `inventory-site-get-parent-none-response.xml`, and the webspace's
+      statistics answer as `inventory-webspace-get-stat-response.xml`
+      (no subdomain, one domain).
       **Result (2026-11-08):** Refuted first: the inventory left out
       every subscription without an additional domain, "Plesk could not
       report its additional domains". Plesk answers the site read by
@@ -797,7 +805,11 @@ It! is not, and installing it would download it, so it was not added.
       `1013` as the bulk inventory (task E4) assumed and no earlier run
       showed (every earlier inventory had the subdomain). Fixed in
       `PleskSource` (commit "List a subscription that has no additional
-      domains"; fact F58, contract amendment A12). Then confirmed.
+      domains"; fact F58, contract amendment A12). Then confirmed. The
+      review of the task found that silence then meant "no additional
+      domains" whatever Plesk dropped; `PleskSource` now believes it only
+      when the statistics agree (F59, A12), and the two reads are
+      checked against their fixtures here. Confirmed.
 - [x] Where the plan item stays (step 17, open fact O7): the removal
       takes `relical-mail` off the service plan and off the locked
       subscription that carries it itself; installing again puts it back

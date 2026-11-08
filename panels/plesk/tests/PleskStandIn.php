@@ -35,7 +35,8 @@ use SimpleXMLElement;
  *   'missing' for no result at all, 'no webspace-id' for results without
  *   `webspace-id`, 'no filter-id' for results without `filter-id`,
  *   'neither' for results without either, or
- *   another webspace id to name in `webspace-id`).
+ *   another webspace id to name in `webspace-id`), stat (how the
+ *   webspace read of the statistics answers it; see rpc()).
  */
 final class PleskStandIn
 {
@@ -107,6 +108,7 @@ final class PleskStandIn
             'error' => null,
             'site_error' => null,
             'site_answer' => null,
+            'stat' => null,
         ];
 
         return $this;
@@ -202,6 +204,36 @@ final class PleskStandIn
             return $m[1];
         };
         $results = '';
+        if (str_starts_with($request, '<webspace><get>') && str_contains($request, '<dataset><stat/></dataset>')) {
+            // The webspace's statistics, as Plesk 18.0.81 gives them
+            // (fixture inventory-webspace-get-stat-response.xml): `subdom`
+            // counts its subdomains and `domains` its domains, the main
+            // one included. `stat` replaces the two counts ([subdom,
+            // domains]), or is 'missing' (no result), 'no stat' (a result
+            // without them) or [errcode, errtext] with a third element
+            // 'error'.
+            foreach ($ids('id') as $id) {
+                $w = $this->webspaces[(int) $id] ?? null;
+                $stat = $w['stat'] ?? null;
+                if ($w === null) {
+                    $results .= '<result><status>error</status><errcode>1013</errcode><errtext>Webspace does not exist</errtext><filter-id>' . $id . '</filter-id><id>' . $id . '</id></result>';
+                    continue;
+                }
+                if ($stat === 'missing') {
+                    continue;
+                }
+                if (is_array($stat) && ($stat[2] ?? null) === 'error') {
+                    $results .= '<result><status>error</status><errcode>' . $stat[0] . '</errcode><errtext>' . htmlspecialchars($stat[1]) . '</errtext><filter-id>' . $id . '</filter-id><id>' . $id . '</id></result>';
+                    continue;
+                }
+                [$subdom, $domains] = is_array($stat) ? $stat : [count($w['children']), 1];
+                $results .= '<result><status>ok</status><filter-id>' . $id . '</filter-id><id>' . $id . '</id><data>'
+                    . ($stat === 'no stat' ? '' : '<stat><traffic>0</traffic><subdom>' . $subdom . '</subdom><wu>0</wu><box>0</box><redir>0</redir><mg>0</mg><resp>0</resp><maillists>0</maillists><db>0</db><mssql_db>0</mssql_db><traffic_prevday>0</traffic_prevday><domains>' . $domains . '</domains><sites>0</sites></stat>')
+                    . '</data></result>';
+            }
+
+            return self::packet('webspace', $results);
+        }
         if (str_starts_with($request, '<webspace><get>')) {
             foreach ($ids('id') as $id) {
                 $w = $this->webspaces[(int) $id] ?? null;

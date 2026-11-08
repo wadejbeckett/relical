@@ -103,8 +103,10 @@ final class PleskSourceTest extends TestCase
 
     /**
      * A few requests per 200 webspaces, whatever the number of webspaces:
-     * one webspace read, two site reads, the plan lists, one mail read
-     * (per 200 domains), one database read and the local server.
+     * one webspace read, two site reads, one read of the statistics of
+     * the webspaces without additional domains (here all of them), the
+     * plan lists, one mail read (per 200 domains), one database read and
+     * the local server.
      */
     public function testTheReadsAreInBulk(): void
     {
@@ -117,7 +119,7 @@ final class PleskSourceTest extends TestCase
 
         self::assertCount(450, $webspaces);
         self::assertSame(0, $plesk->planItemCalls);
-        self::assertSame(3, $plesk->count('webspace'));
+        self::assertSame(6, $plesk->count('webspace'));
         self::assertSame(6, $plesk->count('site'));
         self::assertSame(1, $plesk->count('service-plan'));
         self::assertSame(1, $plesk->count('service-plan-addon'));
@@ -262,7 +264,7 @@ final class PleskSourceTest extends TestCase
         $xml = (string) file_get_contents(__DIR__ . '/fixtures/contract/api/plesk-xml/webspace-get-customised-response.xml');
         $plesk = (new PleskStandIn())->add(1, ['name' => 'example.test', 'owner' => ['id' => '2']]);
         $plesk->accounts['id:2'] = ['id' => '2', 'login' => 'cust1', 'type' => 'customer'];
-        $rpc = static fn (string $request): SimpleXMLElement => str_starts_with($request, '<webspace><get>') ? new SimpleXMLElement($xml) : $plesk->rpc($request);
+        $rpc = static fn (string $request): SimpleXMLElement => str_starts_with($request, '<webspace><get>') && !str_contains($request, '<stat/>') ? new SimpleXMLElement($xml) : $plesk->rpc($request);
         $source = static fn (): PleskSource => new PleskSource(static fn (): array => $plesk->domains(), $rpc, static fn () => false, static fn (string $by, string $v): object => $plesk->client($by, $v));
 
         $all = $source()->webspaces('all')[0];
@@ -387,7 +389,7 @@ final class PleskSourceTest extends TestCase
         for ($id = 1; $id <= 5; $id++) {
             $plesk->add($id, []);
         }
-        $plesk->fail = static fn (string $r): ?string => str_starts_with($r, '<webspace><get>') && (substr_count($r, '<id>') > 1 || str_contains($r, '<id>3</id>')) ? 'internal error' : null;
+        $plesk->fail = static fn (string $r): ?string => str_starts_with($r, '<webspace><get>') && !str_contains($r, '<stat/>') && (substr_count($r, '<id>') > 1 || str_contains($r, '<id>3</id>')) ? 'internal error' : null;
 
         $source = self::source($plesk);
         $webspaces = $source->webspaces('all');
@@ -399,7 +401,8 @@ final class PleskSourceTest extends TestCase
             'invalid' => true,
             'id' => '3',
         ]], $source->notes());
-        self::assertSame(6, $plesk->count('webspace'), 'the chunk, then each of its five ids');
+        $reads = array_filter($plesk->requests, static fn (string $r): bool => str_starts_with($r, '<webspace><get>') && !str_contains($r, '<stat/>'));
+        self::assertCount(6, $reads, 'the chunk, then each of its five ids');
     }
 
     public function testAWebspaceWhoseDomainsCannotBeReadIsLeftOutWithoutGuids(): void
@@ -533,6 +536,79 @@ final class PleskSourceTest extends TestCase
         self::assertSame(['example.test'], array_column($webspaces[17]['domains'], 'name'));
         self::assertSame(['w30.example.test'], array_column($webspaces[30]['domains'], 'name'));
         self::assertSame([], $source->notes());
+    }
+
+    /**
+     * Silence in the site read by parent-id is "no additional domains"
+     * only when the webspace's statistics count no subdomain and no
+     * domain besides the main one. A webspace Plesk leaves out of that
+     * answer while it has a subdomain, or whose statistics cannot be read,
+     * is left out without GUIDs (as before amendment A12), so its
+     * subdomain is never read as no longer live.
+     *
+     * @dataProvider silentParentProvider
+     * @param array<string, mixed> $webspace
+     */
+    public function testSilenceByParentIdIsCheckedAgainstTheWebspaceStatistics(array $webspace, ?string $why): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(17, ['name' => 'example.test', 'site_answer' => 'missing'] + $webspace)
+            ->add(30, []);
+        $source = self::source($plesk);
+
+        $webspaces = array_column($source->webspaces('all'), null, 'id');
+
+        if ($why === null) {
+            self::assertSame([17, 30], array_keys($webspaces));
+            self::assertSame(['example.test'], array_column($webspaces[17]['domains'], 'name'));
+            self::assertSame([], $source->notes());
+
+            return;
+        }
+        self::assertSame([30], array_keys($webspaces));
+        self::assertSame([['name' => 'example.test', 'reason' => 'left out of the backup: Plesk could not report its additional domains (' . $why . ')', 'invalid' => true, 'id' => '17']], $source->notes());
+    }
+
+    /** @return array<string, array{0: array<string, mixed>, 1: ?string}> */
+    public static function silentParentProvider(): array
+    {
+        $sub = [[23, 'sub.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 0]];
+        $silent = 'the site read gave none, but Plesk counts %s';
+
+        return [
+            'no additional domains' => [[], null],
+            'a subdomain left out of the answer' => [['children' => $sub], sprintf($silent, '1 subdomains and 1 domains')],
+            'an add-on domain left out of the answer' => [['stat' => [0, 2]], sprintf($silent, '0 subdomains and 2 domains')],
+            'no domain at all' => [['stat' => [0, 0]], null],
+            'statistics missing from the answer' => [['stat' => 'missing'], 'the site read gave none, and its statistics are missing from the answer'],
+            'a result without statistics' => [['stat' => 'no stat'], 'the site read gave none, and its statistics have no subdom or domains'],
+            'statistics refused' => [['stat' => ['1000', 'Internal error', 'error']], 'the site read gave none, and its statistics could not be read: Internal error'],
+        ];
+    }
+
+    /** The statistics are read in bulk, and only for the webspaces the site read was silent about. */
+    public function testTheStatisticsAreReadOnlyForSilentWebspaces(): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(17, ['children' => [[23, 'sub.w17.example.test', 'aedec7aa-4b4f-4b70-9528-2dd8d530837f', 0]]])
+            ->add(30, [])
+            ->add(31, []);
+
+        self::assertCount(3, self::source($plesk)->webspaces('all'));
+
+        $stats = array_values(array_filter($plesk->requests, static fn (string $r): bool => str_contains($r, '<stat/>')));
+        self::assertSame(['<webspace><get><filter><id>30</id><id>31</id></filter><dataset><stat/></dataset></get></webspace>'], $stats);
+    }
+
+    /** A statistics request that fails as a whole is read again per webspace; one that still fails is left out alone. */
+    public function testAFailedStatisticsReadLeavesOutOnlyItsWebspace(): void
+    {
+        $plesk = (new PleskStandIn())->add(30, [])->add(31, []);
+        $plesk->fail = static fn (string $r): ?string => str_contains($r, '<stat/>') && str_contains($r, '<id>31</id>') ? 'busy' : null;
+        $source = self::source($plesk);
+
+        self::assertSame([30], array_column($source->webspaces('all'), 'id'));
+        self::assertSame([['name' => 'w31.example.test', 'reason' => 'left out of the backup: Plesk could not report its additional domains (the site read gave none, and its statistics could not be read: Plesk API-RPC error: busy)', 'invalid' => true, 'id' => '31']], $source->notes());
     }
 
     public function testAWebspaceDeletedDuringTheReadIsANote(): void

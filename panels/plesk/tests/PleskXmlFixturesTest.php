@@ -236,14 +236,32 @@ final class PleskXmlFixturesTest extends TestCase
 
     /**
      * A site read by parent-id of a webspace without additional domains
-     * (recorded by tests/docker/run.sh's container, task I4) has no result
-     * at all: no "not found" (1013), so PleskSource reads silence for a
-     * parent as "no additional domains".
+     * has no result at all: no "not found" (1013). tests/docker/run.sh
+     * step 16 sends this request through agent.php for such a webspace,
+     * with web hosting and without, and compares the answer with this
+     * response byte for byte. PleskSource reads silence for a parent as
+     * "no additional domains" only when the webspace's statistics agree
+     * (next test).
      */
     public function testAWebspaceWithoutAdditionalDomainsGetsNoResultByParentId(): void
     {
         self::assertSame(1, self::nodes('inventory-site-get-parent-none-request.xml', '/packet/site/get/filter/parent-id'));
         self::assertSame(1, self::nodes('inventory-site-get-parent-none-response.xml', '/packet/site/get'));
         self::assertSame(0, self::nodes('inventory-site-get-parent-none-response.xml', '/packet/site/get/*'));
+    }
+
+    /**
+     * The statistics of that webspace (a webspace read with the `stat`
+     * dataset; step 16 of tests/docker/run.sh compares Plesk's answer
+     * with this response byte for byte, with web hosting and without):
+     * `subdom` counts its subdomains (0) and `domains` its domains, the
+     * main one included (1).
+     */
+    public function testTheStatisticsOfAWebspaceWithoutAdditionalDomainsCountNone(): void
+    {
+        $r = '/packet/webspace/get/result';
+        self::assertSame(1, self::nodes('inventory-webspace-get-stat-request.xml', '/packet/webspace/get/dataset/stat'));
+        self::assertSame('1', self::text('inventory-webspace-get-stat-request.xml', '/packet/webspace/get/filter/id'));
+        self::assertSame('ok/1/0/1', self::text('inventory-webspace-get-stat-response.xml', 'concat(' . $r . '/status, "/", ' . $r . '/id, "/", ' . $r . '/data/stat/subdom, "/", ' . $r . '/data/stat/domains)'));
     }
 }

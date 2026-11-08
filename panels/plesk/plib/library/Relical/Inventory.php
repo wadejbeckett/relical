@@ -50,6 +50,8 @@ namespace Noiz\Relical;
  * empty or its `archive` object lists a domain. A domain that resolves on
  * but cannot be archived (no mail service, a mail domain left out, a record
  * that cannot be read) gets its own skipped line {name, reason, id, guids},
+ * except a domain whose mail Plesk switched off with a suspension, which is
+ * kept in `mail_domains` and archived frozen by the panel (amendment A13),
  * so it is neither archived nor held by mistake, and the subscription's
  * other domains stay valid. Every live domain of the panel that is in no
  * `archive` object is listed in `domains_off` with the sources that
@@ -236,7 +238,7 @@ final class Inventory
                 'gid' => $gid,
                 'home' => $home,
                 'features' => $features,
-                'mail_domains' => self::mailDomains($name, self::stringList($webspace['mail_domains'] ?? [])),
+                'mail_domains' => self::mailDomains($name, array_merge(self::stringList($webspace['mail_domains'] ?? []), self::suspendedMailDomains($state))),
                 'files' => $home === '' ? [] : [$home],
                 'file_excludes' => self::DEFAULT_FILE_EXCLUDES,
                 'databases' => $databases,
@@ -471,6 +473,51 @@ final class Inventory
         return $out;
     }
 
+    /**
+     * Whether Plesk shows the domain without mail service because it
+     * suspended it: `subscription --webspace-off` also switches the
+     * subscription's mail off (pinned file, R10; amendment A13). That is
+     * so while the webspace or the domain's own site is not at status 0
+     * (a status Plesk did not report counts, as in A3). Such a domain
+     * whose archiving is on stays in the archive, frozen by the panel, so
+     * a suspension shows as a freeze (contract 4.6) rather than as a
+     * domain without mail.
+     *
+     * @param array<string, mixed> $webspace
+     * @param array<string, mixed> $domain
+     */
+    private static function mailOffBySuspension(array $webspace, array $domain): bool
+    {
+        return ($domain['mail'] ?? null) === false
+            && (($webspace['status'] ?? null) !== 0 || ($domain['status'] ?? null) !== 0);
+    }
+
+    /**
+     * The names of the domains that resolve on and whose mail Plesk
+     * switched off with a suspension (mailOffBySuspension()). They are
+     * added to the subscription's `mail_domains`, from which its
+     * `archive.domains` are built (contract 4.2); the mail backup finds
+     * their mailboxes where Plesk keeps them.
+     *
+     * @param ?array<string, mixed> $state resolve()
+     * @return list<string>
+     */
+    private static function suspendedMailDomains(?array $state): array
+    {
+        if ($state === null || $state['problem'] !== null) {
+            return [];
+        }
+        $names = [];
+        foreach ($state['on'] as $k) {
+            $domain = $state['domains'][$k]['domain'];
+            if (self::mailOffBySuspension($state['webspace'], $domain)) {
+                $names[] = (string) ($domain['name'] ?? '');
+            }
+        }
+
+        return $names;
+    }
+
     /** @param array<string, mixed> $state resolve() */
     private static function needsArchivePass(array $state): bool
     {
@@ -544,9 +591,10 @@ final class Inventory
             }
             $why = null;
             $failure = false;
-            if (($domain['mail'] ?? null) === false) {
+            $mailUsable = ($domain['mail'] ?? null) === true || self::mailOffBySuspension($webspace, $domain);
+            if (($domain['mail'] ?? null) === false && !$mailUsable) {
                 $why = 'archiving is on but the domain has no mail service';
-            } elseif (($domain['mail'] ?? null) !== true) {
+            } elseif (!$mailUsable) {
                 $why = 'archiving is on but Plesk did not report whether the domain has mail service';
                 $failure = true;
             } elseif (!CoreRules::archiveDomainName($name, $subscription['mail_domains'])) {
