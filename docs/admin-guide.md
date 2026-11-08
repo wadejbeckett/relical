@@ -10,7 +10,7 @@ Archiving works per mail domain. For an archived domain, Relical copies every me
 
 In copy mode the mailboxes are left alone. In copy-and-delete mode, mail older than the chosen age is also removed from the mailboxes, but only after Relical has fetched its copy from the Storage Box again and compared it, in the same run. Flagged messages stay unless you change that, and folders made by restores are never emptied.
 
-Once an archive's first pass is complete, the nightly mail backup leaves that domain out: the archive is its mail backup. The domain is backed up by the mail backup again whenever its archive stops (frozen, held, an open alarm, or no success for twice its interval).
+Once an archive's first pass is complete, the nightly mail backup leaves that domain out: the archive is its mail backup. Where "Back up" on the settings page is "Every subscription", the domain is backed up by the mail backup again whenever its archive stops (frozen, held, an open alarm, or no success for twice its interval). Where it is "Subscriptions whose plan includes a Relical item", no subscription has a mail backup: the plan item "Email archiving and backup (Relical)" gives the archive only, so the nightly mail backup of such a subscription ends with the upgrade to 0.3.0, before the archive's first pass is complete; while its archive is stopped no new copy of its mail is made; and when the item is taken off, its mail has neither an archive nor a backup.
 
 ## Before the first archive
 
@@ -81,7 +81,7 @@ When archiving is no longer on for a domain (the plan item removed, switched off
 
 **Held email archives** on the settings page lists held archives with their last domain, subscription, account, size, held since and purge due (`relical archive-list --held`). For each you can:
 
-- **Restore into a mailbox**: bring its mail back into any live mailbox; a mailbox of another customer needs that customer's previous login typed.
+- **Restore into a mailbox**: bring its mail back into any live mailbox; a mailbox of another customer needs the login of the archive's previous account typed (the account the list shows).
 - **Adopt into a domain**: give the archive to a live domain, for example a domain that was deleted and created again under the same name (`relical archive-adopt`).
 - **Purge (dry run first)**, then **Purge**: delete the archive at the Storage Box for good, once its hold period is over. The dry run lists every guard; the purge needs the old domain name typed. A domain that is still live and only lost its plan item must be switched **Off** on its subscription page before its archive can be purged.
 

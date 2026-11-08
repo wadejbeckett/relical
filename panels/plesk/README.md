@@ -112,10 +112,18 @@ The upgrade keeps the old configuration as
 and the archive's directories, and changes what the plan item
 `relical-mail` means: in 0.2.x it was "Mail backup (Relical)"; in 0.3.0 it
 is "Email archiving and backup (Relical)" and switches email archiving on
-for the main domain of every subscription whose plan carries it. Its mail
-is then backed up by the archive, no longer by the nightly mail backup,
-once the archive's first pass is complete. Nothing else is archived until
-an administrator switches a domain on or a billing system enables one.
+for the main domain of every subscription whose plan carries it. What
+happens to that mail's nightly backup depends on which subscriptions are
+backed up. With every subscription backed up, the domain stays in the
+nightly mail backup until the archive's first pass is complete, and goes
+back into it whenever the archive stops (frozen, held, an open alarm, or
+no success for twice its interval). With only the subscriptions whose
+plan includes a Relical plan item backed up, the item no longer gives a
+mail backup at all: the nightly mail backup of such a subscription ends
+with the upgrade, before the archive's first pass is complete, and the
+archive is that mail's only copy from then on. Nothing else is archived
+until an administrator switches a domain on or a billing system enables
+one.
 
 1. Keep a copy of `/etc/relical/keys` away from the server, as always
    before an upgrade.
@@ -125,7 +133,11 @@ an administrator switches a domain on or a billing system enables one.
    plan; each subscription whose plan items were changed by hand). Each of
    these starts archiving its main domain within the hour after the
    upgrade, and the first pass copies all of its mail. Take the item off
-   where that is not wanted yet; a rollback needs this list too.
+   where that is not wanted yet; a rollback needs this list too. With
+   only the subscriptions whose plan includes a Relical plan item backed
+   up, taking the item off also leaves that subscription's mail with
+   neither an archive nor a backup: set "Back up" to "Every
+   subscription" first, or keep the item.
 3. Install the package:
 
        plesk bin extension -i relical-0.3.0.zip
@@ -230,7 +242,10 @@ Extensions > Relical for Plesk is for administrators only. It holds:
   those whose plan includes a Relical plan item: "Website and database
   backup" backs up the website files and databases, and "Email archiving
   and backup" switches email archiving on for the subscription's main
-  domain, whose archive is that mail's backup), the Storage Box host,
+  domain, whose archive is then that mail's only copy: in this scope no
+  subscription has a nightly mail backup, so mail is not backed up while
+  its archive is stopped, nor once the item is taken off), the Storage
+  Box host,
   SFTP port (23), user and path (`relical`), how many daily, weekly and
   monthly backups are kept, the backup time and an upload limit (20480
   KiB/s, 20 MiB/s, when left blank; 0 for none). Saving
@@ -404,8 +419,8 @@ last domain, subscription, account, state, held since, purge due, size,
 messages and whether it holds mail. The actions:
 
 - "Restore into a mailbox": restores its mail into a new folder of any
-  live mailbox; a mailbox of another customer needs that customer's
-  previous login typed.
+  live mailbox; a mailbox of another customer needs the login of the
+  archive's previous account typed (the account the list shows).
 - "Adopt into a domain": gives the archive to a live domain: its own
   domain under a new customer, a domain whose current archive is empty, or
   one of several archives that claim a domain. The domain name is typed to

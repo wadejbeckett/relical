@@ -276,8 +276,20 @@ func TestExamplePackagingConfigLoads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("packaging/config.example.json does not load: %v", err)
 	}
-	if c.DefaultDestination != "archive" || !c.HasStaticInventory() || !c.HasServer() {
+	if c.DefaultDestination != "storagebox" || !c.HasStaticInventory() || !c.HasServer() {
 		t.Errorf("%+v", c)
+	}
+	// "archive" now names email archiving, so no example destination
+	// carries that name, and the default one can hold archives: a copy of
+	// the example archives without any destination named.
+	if _, ok := c.Destinations["archive"]; ok {
+		t.Error("the example still names a destination \"archive\"")
+	}
+	if _, ok := c.Destinations["restserver"]; !ok {
+		t.Error("the example lacks the append-only rest-server destination \"restserver\"")
+	}
+	if name, _, err := c.ArchiveFor("", "a0123456789abcdef"); err != nil || name != "storagebox" {
+		t.Errorf("the default destination cannot hold archives: %q %v", name, err)
 	}
 	// The Storage Box example bounds a connection that never answers and a
 	// session that stalls, and never waits for a prompt.
@@ -611,7 +623,7 @@ func TestBase(t *testing.T) {
 	if _, err := c.Base("nope"); err == nil || !strings.Contains(err.Error(), "not defined") {
 		t.Errorf("an undefined destination: %v", err)
 	}
-	c2, err := Load(write(t, strings.Replace(mustReadExample(t), `"default_destination": "archive"`, `"default_destination": "storagebox"`, 1), 0o600))
+	c2, err := Load(write(t, mustReadExample(t), 0o600))
 	if err != nil {
 		t.Fatal(err)
 	}

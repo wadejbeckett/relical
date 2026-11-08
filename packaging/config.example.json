@@ -13,14 +13,14 @@
   "mailbox_pattern": "/var/qmail/mailnames/{domain}/{mailbox}/Maildir",
   "mail_folder_prefix": "INBOX.",
   "mysql": {"defaults_file": "/etc/relical/mysql.cnf"},
-  "default_destination": "archive",
+  "default_destination": "storagebox",
   "destinations": {
-    "archive": {
+    "restserver": {
       "repository": "rest:https://backup.example.test:8000/host-example/{subscription}/",
       "env": {
         "RESTIC_REST_USERNAME": "host-example",
         "RESTIC_REST_PASSWORD": "change-me",
-        "RESTIC_CACERT": "/etc/relical/archive-ca.pem"
+        "RESTIC_CACERT": "/etc/relical/restserver-ca.pem"
       },
       "prune": "remote"
     },
