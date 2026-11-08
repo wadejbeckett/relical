@@ -843,8 +843,9 @@ It! is not, and installing it would download it, so it was not added.
 
 ### Docker Plesk run of task I4 (final)
 
-On the package built from commit "List a subscription that has no
-additional domains" (the fix above), against `plesk/plesk:latest`
+On the package built from commit "Freeze a suspended subscription's
+archive and check silent site reads" (the fixes of the task's review:
+amendments A12 and A13), against `plesk/plesk:latest`
 (Plesk Obsidian 18.0.81.4, Dovecot 2.4.5), with release 0.2.2's package
 built from `release/0.2.2`:
 
