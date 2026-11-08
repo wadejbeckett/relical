@@ -31,9 +31,12 @@ import (
 // the contract lacks, none it has left out), every value has the
 // fixture's JSON type, a time is RFC 3339 UTC wherever the fixture has a
 // time, and an id, a hash or a restore folder name has the form the
-// fixture's has. A difference the scenario explains (a key the contract
-// says appears only in another state) is named in allow, with the
-// contract's reason.
+// fixture's has. A value that is a constant of the contract (a unit, an
+// action, a state, a guard, a reason, a cause) must be the fixture's;
+// see contractConstants. A difference the scenario explains (a key the
+// contract says appears only in another state, or another value of a
+// constant's enum) is named in the golden's options, with the contract's
+// reason.
 
 func TestMain(m *testing.M) { os.Exit(testutil.MainWithFakes(m)) }
 
@@ -81,17 +84,25 @@ func decodeNumbers(t *testing.T, b []byte) any {
 	return v
 }
 
-// compareDoc lists where got is not the fixture's document want. Paths
-// are keys joined by "." with "[]" for an element; allow names the paths
-// where got may lack the fixture's key, hold null for its value or hold
-// no element where the fixture has some.
-func compareDoc(path string, got, want any, allow map[string]bool) []string {
+// match says where a document may differ from its fixture. Paths are
+// keys joined by "." with "[]" for an element. allow names the paths
+// where the document may lack the fixture's key, hold null for its value
+// or hold no element where the fixture has some. exact names the paths
+// whose string is a contract constant: the document's must be the
+// fixture's value or one of the alternatives listed with the path.
+type match struct {
+	allow map[string]bool
+	exact map[string][]string
+}
+
+// compareDoc lists where got is not the fixture's document want.
+func compareDoc(path string, got, want any, m match) []string {
 	at := path
 	if at == "" {
 		at = "(document)"
 	}
 	if got == nil && want != nil {
-		if allow[path] {
+		if m.allow[path] {
 			return nil
 		}
 		return []string{fmt.Sprintf("%s: null, the fixture has %v", at, want)}
@@ -125,11 +136,11 @@ func compareDoc(path string, got, want any, allow map[string]bool) []string {
 			case !wok:
 				errs = append(errs, fmt.Sprintf("%s: printed, but the contract has no such key", p))
 			case !gok:
-				if !allow[p] {
+				if !m.allow[p] {
 					errs = append(errs, fmt.Sprintf("%s: in the contract, but not printed", p))
 				}
 			default:
-				errs = append(errs, compareDoc(p, gv, wv, allow)...)
+				errs = append(errs, compareDoc(p, gv, wv, m)...)
 			}
 		}
 		return errs
@@ -139,7 +150,7 @@ func compareDoc(path string, got, want any, allow map[string]bool) []string {
 			return []string{fmt.Sprintf("%s: %T, the fixture has a list", at, got)}
 		}
 		p := path + "[]"
-		if len(g) == 0 && len(w) > 0 && !allow[p] {
+		if len(g) == 0 && len(w) > 0 && !m.allow[p] {
 			return []string{fmt.Sprintf("%s: printed no element to compare with the fixture's %d", p, len(w))}
 		}
 		var errs []string
@@ -151,7 +162,7 @@ func compareDoc(path string, got, want any, allow map[string]bool) []string {
 			// guard with or without detail).
 			var best []string
 			for j, we := range w {
-				e := compareDoc(p, ge, we, allow)
+				e := compareDoc(p, ge, we, m)
 				if len(e) == 0 {
 					best = nil
 					break
@@ -169,6 +180,23 @@ func compareDoc(path string, got, want any, allow map[string]bool) []string {
 		g, ok := got.(string)
 		if !ok {
 			return []string{fmt.Sprintf("%s: %T, the fixture has a string", at, got)}
+		}
+		if alts, ok := m.exact[path]; ok {
+			if g == w {
+				return nil
+			}
+			for _, a := range alts {
+				if g == a {
+					return nil
+				}
+			}
+			msg := fmt.Sprintf("%s: %q, the contract has %q", at, g, w)
+			for _, a := range alts {
+				if a != w {
+					msg += fmt.Sprintf(" or %q", a)
+				}
+			}
+			return []string{msg}
 		}
 		if f := formOf(w); f >= 0 && !valueForms[f].re.MatchString(g) {
 			return []string{fmt.Sprintf("%s: %q is not a %s like the fixture's %q", at, g, valueForms[f].name, w)}
@@ -194,32 +222,63 @@ func compareDoc(path string, got, want any, allow map[string]bool) []string {
 	return []string{fmt.Sprintf("%s: the fixture's %T is not understood", at, want)}
 }
 
-// golden compares what a command printed with the fixture name.
-func golden(t *testing.T, name, out string, allow ...string) {
+// contractConstants are the paths, in the documents the goldens
+// compare, whose fixture value is a constant of the contract (a unit, an
+// action, a state, a guard, a reason or a cause of 4.3 and 4.4) rather
+// than a value of the sample server: the printed value must be the
+// fixture's, or an alternative of the contract's enum that the golden
+// names with the scenario's reason.
+var contractConstants = []string{
+	"[].unit", "[].action", "[].archive.removal.state",
+	"[].state", "[].held_reason", "[].destination_owner", "[].account.type",
+	"unit", "state", "mode", "stored_bytes_method", "alarms[].kind",
+	"guards[].guard", "not_restored[].reason", "mailboxes[].lost[].cause",
+	"format", "domains[].account.type", "domains[].archive.state", "domains[].archive.mode",
+	"domains[].archive.stored_bytes_method", "domains[].archive.destination_owner",
+	"domains[].archive.blocked_reason", "domains[].archive.enabled_by[]", "domains[].archive.frozen_by[]",
+	"held_archives[].state", "held_archives[].held_reason", "held_archives[].destination_owner",
+	"held_archives[].last_account.type", "subscriptions[].account.type", "subscriptions[].panel_status",
+	"subscriptions[].backup.destination_owner", "subscriptions[].backup.units[]", "archives[].state",
+}
+
+// golden compares what a command printed with the fixture name. Each of
+// opts is either a path the document may lack (see match.allow) or
+// "path=value", an alternative value of a contract constant at path.
+func golden(t *testing.T, name, out string, opts ...string) {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(cliFixtureDir, name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	al := map[string]bool{}
-	for _, a := range allow {
-		al[a] = true
+	m := match{allow: map[string]bool{}, exact: map[string][]string{}}
+	for _, c := range contractConstants {
+		m.exact[c] = nil
 	}
-	if errs := compareDoc("", decodeNumbers(t, []byte(out)), decodeNumbers(t, b), al); len(errs) > 0 {
+	for _, o := range opts {
+		if p, v, ok := strings.Cut(o, "="); ok {
+			if _, ok := m.exact[p]; !ok {
+				t.Fatalf("%s: an alternative for %s, which is not a contract constant", name, p)
+			}
+			m.exact[p] = append(m.exact[p], v)
+			continue
+		}
+		m.allow[o] = true
+	}
+	if errs := compareDoc("", decodeNumbers(t, []byte(out)), decodeNumbers(t, b), m); len(errs) > 0 {
 		t.Errorf("%s:\n  %s\nprinted:\n%s", name, strings.Join(errs, "\n  "), out)
 	}
 }
 
 // goldenResults compares each result a command printed with the one
 // result of its fixture, in order.
-func goldenResults(t *testing.T, out string, fixtures []string, allow ...string) {
+func goldenResults(t *testing.T, out string, fixtures []string, opts ...string) {
 	t.Helper()
 	var rs []json.RawMessage
 	if err := json.Unmarshal([]byte(out), &rs); err != nil || len(rs) != len(fixtures) {
 		t.Fatalf("%d results, want %d (%v): %s", len(rs), len(fixtures), err, out)
 	}
 	for i, r := range rs {
-		golden(t, fixtures[i], "["+string(r)+"]", allow...)
+		golden(t, fixtures[i], "["+string(r)+"]", opts...)
 	}
 }
 
@@ -363,6 +422,9 @@ func removalOf(t *testing.T, out string) job.Removal {
 // archive-purge --dry-run, archive-repair (dry run and run), report and
 // usage print is the contract's document.
 func TestGoldenCopyArchive(t *testing.T) {
+	// The archive's first run makes its weekly check, so its stored
+	// size is restic's raw-data statistic (4.4), not the packed sum.
+	const rawData = "stored_bytes_method=raw-data"
 	w := newWorld(t, "copy", nil)
 	old := time.Now().Add(-60 * 24 * time.Hour).Truncate(time.Second)
 	base := map[string]string{}
@@ -394,28 +456,46 @@ func TestGoldenCopyArchive(t *testing.T) {
 
 	golden(t, "cli/archive-status.json", w.want(0, "archive-status", "--domain", "example.test"),
 		// No alarm is open (the fixture's is the integrity alarm).
-		"alarms[]")
+		"alarms[]", rawData)
 	golden(t, "cli/archive-points.json", w.want(0, "archive-points", "--archive", aid, "--from", "1"))
 	// Every archive, not only the held ones: a held archive is made by
 	// the hold debounce of days; its entry is the same document. No
 	// other archive carries this binding.
 	golden(t, "cli/archive-list-held.json", w.want(0, "archive-list"), "[].duplicate_of[]")
-	golden(t, "cli/archive-restore.json", w.want(0, "archive-restore", "--domain", "example.test", "--from", "1", "--into", "bob@example.test",
-		"--request", "20261106091200-4f2a9c1e0b3d5a7c9e1f2a4b"))
+	restoredTo := func(out string) string {
+		var r archive.RestoreResult
+		if err := json.Unmarshal([]byte(out), &r); err != nil || r.RestoredTo == "" {
+			t.Fatalf("no restore folder (%v): %s", err, out)
+		}
+		return r.RestoredTo
+	}
+	out = w.want(0, "archive-restore", "--domain", "example.test", "--from", "1", "--into", "bob@example.test",
+		"--request", "20261106091200-4f2a9c1e0b3d5a7c9e1f2a4b")
+	golden(t, "cli/archive-restore.json", out)
+	toBob := restoredTo(out)
 	inbox := w.dv.FolderGUID("alice@example.test", "INBOX")
-	golden(t, "cli/archive-restore-inbox.json", w.want(0, "archive-restore", "--domain", "example.test", "--from", "1", "--into", "alice@example.test",
-		"--folder-guid", inbox, "--since", strconv.FormatInt(old.Add(-time.Hour).Unix(), 10)))
+	out = w.want(0, "archive-restore", "--domain", "example.test", "--from", "1", "--into", "alice@example.test",
+		"--folder-guid", inbox, "--since", strconv.FormatInt(old.Add(-time.Hour).Unix(), 10))
+	golden(t, "cli/archive-restore-inbox.json", out)
+	toAlice := restoredTo(out)
 	// One run wrote no checkpoint (every checkpoint_every_batches
 	// batches): checkpoint is null (4.3).
 	golden(t, "cli/archive-rebuild-dry-run.json", w.want(0, "archive-rebuild", "--domain", "example.test", "--dry-run"), "checkpoint")
-	// The archive is active: held_since and purge_due are null, and the
-	// first guard refuses.
-	golden(t, "cli/archive-purge-dry-run.json", w.want(0, "archive-purge", "--archive", aid, "--dry-run"), "held_since", "purge_due")
+	// The archive is active: held_since and purge_due are null, and
+	// the guards that need a held archive past its hold fail, each with
+	// its detail (the fixture's only failed guard is
+	// no-live-name-or-account-match).
+	golden(t, "cli/archive-purge-dry-run.json", w.want(0, "archive-purge", "--archive", aid, "--dry-run"), "held_since", "purge_due",
+		"guards[].guard=held-past-hold", "guards[].guard=not-in-inventory", "guards[].guard=no-snapshot-after-hold")
 	// No archive is held.
-	golden(t, "usage.json", w.want(0, "usage"), "held_archives[]")
+	golden(t, "usage.json", w.want(0, "usage"), "held_archives[]", "domains[].archive.stored_bytes_method=raw-data")
 
-	// alice deletes "two": its archived copy becomes the only one.
+	// alice deletes "two", and both mailboxes delete their restore
+	// folders, which hold the restored copies of it: its archived copy
+	// becomes the only one.
 	w.dv.Delete("alice@example.test", "INBOX", base["two\n"])
+	w.dv.DeleteFolder("bob@example.test", toBob)
+	w.dv.DeleteFolder("alice@example.test", toAlice)
 	w.want(0, "archive", "--domain", "example.test")
 
 	// Damage the blobs of "one" and "two" (one pack): a restore of
@@ -431,7 +511,9 @@ func TestGoldenCopyArchive(t *testing.T) {
 		w.rs.CorruptBlob(w.repo(), w.rs.BlobOf(w.repo(), snap.ID, p))
 	}
 	out = w.want(1, "archive-restore", "--domain", "example.test", "--from", "1", "--into", "alice@example.test", "--folder-guid", inbox)
-	golden(t, "cli/archive-restore-partial.json", out)
+	// The fake restic leaves a damaged file out of a restore, so the
+	// reason is the contract's "missing from snapshot".
+	golden(t, "cli/archive-restore-partial.json", out, "not_restored[].reason=missing from snapshot")
 	var partial archive.RestoreResult
 	if err := json.Unmarshal([]byte(out), &partial); err != nil || len(partial.NotRestored) != 2 || partial.Messages != 1 ||
 		partial.NotRestored[0].Reason != "missing from snapshot" || !strings.HasPrefix(partial.Error, "2 of 3 messages were not restored") {
@@ -441,16 +523,30 @@ func TestGoldenCopyArchive(t *testing.T) {
 		Detail: []byte(`{"detail":"the check found 1 damaged pack","packs":["` + pack + `"]}`)}); err != nil {
 		t.Fatal(err)
 	}
-	golden(t, "cli/archive-status.json", w.want(0, "archive-status", "--archive", aid))
+	golden(t, "cli/archive-status.json", w.want(0, "archive-status", "--archive", aid), rawData)
 	// A backup gives the report its rows; the next archive run counts
 	// the open alarm in summary.json, and the report names it critical.
 	// No subscription is skipped.
 	w.want(0, "backup", "--all")
 	w.want(0, "archive", "--domain", "example.test")
 	golden(t, "report.json", w.want(0, "report"), "skipped[]")
-	// bob's mailbox has no damaged content, so no lost one.
-	golden(t, "cli/archive-repair-dry-run.json", w.want(0, "archive-repair", "--archive", aid, "--dry-run"), "mailboxes[].lost[]")
-	golden(t, "cli/archive-repair.json", w.want(0, "archive-repair", "--archive", aid, "--actor", "admin"), "mailboxes[].lost[]")
+	// "two" has no live message left, so it is alice's one lost content
+	// (cause "deleted": she deleted it); bob's mailbox has no lost one.
+	for _, c := range []struct {
+		fixture string
+		mode    []string
+	}{
+		{"cli/archive-repair-dry-run.json", []string{"--dry-run"}},
+		{"cli/archive-repair.json", []string{"--actor", "admin"}},
+	} {
+		out := w.want(0, append([]string{"archive-repair", "--archive", aid}, c.mode...)...)
+		golden(t, c.fixture, out, "mailboxes[].lost[]")
+		var rep archive.RepairResult
+		if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Total.Lost != 1 || len(rep.Mailboxes) != 2 ||
+			len(rep.Mailboxes[0].Lost) != 1 || rep.Mailboxes[0].Lost[0].Cause != "deleted" {
+			t.Errorf("not alice's deleted content as the one lost (%v): %s", err, out)
+		}
+	}
 }
 
 // A copy-and-delete archive of example.test: its first run waits for the
@@ -484,9 +580,7 @@ func TestGoldenCopyDeleteArchive(t *testing.T) {
 		// archive --domain runs no lifecycle evaluation, which records
 		// the interval (4.3); no alarm is open.
 		"interval_hours", "next_due", "alarms[]")
-	golden(t, "cli/archive-dry-run.json", w.want(0, "archive", "--domain", "example.test", "--dry-run"),
-		// capped_at appears only when the removal cap applies.
-		"mailboxes[].capped_at")
+	golden(t, "cli/archive-dry-run.json", w.want(0, "archive", "--domain", "example.test", "--dry-run"))
 
 	// The grace has passed; bob's expunge fails, which stops removal.
 	t.Setenv("RELICAL_TEST_NOW", strconv.FormatInt(now.Add(25*time.Hour).Unix(), 10))
@@ -523,31 +617,39 @@ func TestCompareDocFindsEachDifference(t *testing.T) {
 	for _, c := range []struct {
 		got   string
 		allow []string
+		exact map[string][]string
 		diff  string
 	}{
-		{want, nil, ""},
+		{want, nil, nil, ""},
 		{`{"archive": "a0123456789abcdef", "time": "2026-11-08T13:25:40.682066412Z", "n": 7, "pct": 98.5, "ok": false, "held": "2026-01-01T00:00:00Z",
-			"restored_to": "INBOX.Restored archive 2027-01-02 0a1b2c3d", "list": [{"guard": "a", "ok": true}, {"guard": "b", "ok": true, "detail": "e"}], "empty": ["w"]}`, nil, ""},
+			"restored_to": "INBOX.Restored archive 2027-01-02 0a1b2c3d", "list": [{"guard": "a", "ok": true}, {"guard": "b", "ok": true, "detail": "e"}], "empty": ["w"]}`, nil, nil, ""},
 		{`{"archive": "a0123456789abcdef", "time": "2026-11-06T03:41:12Z", "n": 4, "pct": 100, "ok": true, "held": null,
-			"restored_to": "INBOX.Restored archive 2026-11-06 9c3e5a7b", "list": [], "empty": []}`, []string{"list[]"}, ""},
-		{strings.Replace(want, `"n": 4,`, `"n": 4, "extra": 1,`, 1), nil, "extra: printed, but the contract has no such key"},
-		{strings.Replace(want, `"n": 4,`, ``, 1), nil, "n: in the contract, but not printed"},
-		{strings.Replace(want, `"n": 4,`, ``, 1), []string{"n"}, ""},
-		{strings.Replace(want, `"n": 4,`, `"n": "4",`, 1), nil, "n: string, the fixture has a number"},
-		{strings.Replace(want, `"n": 4,`, `"n": 4.5,`, 1), nil, "n: 4.5, the fixture has an integer"},
-		{strings.Replace(want, `"2026-11-06T03:41:12Z"`, `"2026-11-06 03:41:12"`, 1), nil, `time: "2026-11-06 03:41:12" is not a time`},
-		{strings.Replace(want, `"a3f9c2e17b4d5a608"`, `"a123"`, 1), nil, `archive: "a123" is not a archive id`},
-		{strings.Replace(want, `Restored archive 2026`, `Restored archive of alice 2026`, 1), nil, "restored_to: \"INBOX.Restored archive of alice 2026-11-06 9c3e5a7b\" is not a restore folder of the same mailbox"},
-		{strings.Replace(want, `"ok": true, "held"`, `"ok": null, "held"`, 1), nil, "ok: null, the fixture has true"},
-		{strings.Replace(want, `{"guard": "repo-id", "ok": true}`, `{"guard": "repo-id", "ok": true, "why": 1}`, 1), nil, "list[].why: printed, but the contract has no such key"},
-		{strings.Replace(want, `"list": [{"guard": "repo-id", "ok": true}, {"guard": "x", "ok": false, "detail": "d"}]`, `"list": []`, 1), nil, "list[]: printed no element"},
-		{strings.Replace(want, `"empty": []`, `"empty": null`, 1), nil, "empty: null, the fixture has []"},
+			"restored_to": "INBOX.Restored archive 2026-11-06 9c3e5a7b", "list": [], "empty": []}`, []string{"list[]"}, nil, ""},
+		{strings.Replace(want, `"n": 4,`, `"n": 4, "extra": 1,`, 1), nil, nil, "extra: printed, but the contract has no such key"},
+		{strings.Replace(want, `"n": 4,`, ``, 1), nil, nil, "n: in the contract, but not printed"},
+		{strings.Replace(want, `"n": 4,`, ``, 1), []string{"n"}, nil, ""},
+		{strings.Replace(want, `"n": 4,`, `"n": "4",`, 1), nil, nil, "n: string, the fixture has a number"},
+		{strings.Replace(want, `"n": 4,`, `"n": 4.5,`, 1), nil, nil, "n: 4.5, the fixture has an integer"},
+		{strings.Replace(want, `"2026-11-06T03:41:12Z"`, `"2026-11-06 03:41:12"`, 1), nil, nil, `time: "2026-11-06 03:41:12" is not a time`},
+		{strings.Replace(want, `"a3f9c2e17b4d5a608"`, `"a123"`, 1), nil, nil, `archive: "a123" is not a archive id`},
+		{strings.Replace(want, `Restored archive 2026`, `Restored archive of alice 2026`, 1), nil, nil, "restored_to: \"INBOX.Restored archive of alice 2026-11-06 9c3e5a7b\" is not a restore folder of the same mailbox"},
+		{strings.Replace(want, `"ok": true, "held"`, `"ok": null, "held"`, 1), nil, nil, "ok: null, the fixture has true"},
+		{strings.Replace(want, `{"guard": "repo-id", "ok": true}`, `{"guard": "repo-id", "ok": true, "why": 1}`, 1), nil, nil, "list[].why: printed, but the contract has no such key"},
+		{strings.Replace(want, `"list": [{"guard": "repo-id", "ok": true}, {"guard": "x", "ok": false, "detail": "d"}]`, `"list": []`, 1), nil, nil, "list[]: printed no element"},
+		{strings.Replace(want, `"empty": []`, `"empty": null`, 1), nil, nil, "empty: null, the fixture has []"},
+		// A contract constant must be the fixture's value or a named
+		// alternative of its enum.
+		{strings.Replace(want, `"repo-id"`, `"repo-identity"`, 1), nil, map[string][]string{"list[].guard": nil}, `list[].guard: "repo-identity", the contract has "repo-id"`},
+		{strings.Replace(want, `{"guard": "repo-id", "ok": true}, {"guard": "x", "ok": false, "detail": "d"}`, `{"guard": "x", "ok": false, "detail": "d"}, {"guard": "repo-id", "ok": true}`, 1),
+			nil, map[string][]string{"list[].guard": nil}, ""},
+		{strings.Replace(want, `"repo-id"`, `"not-in-inventory"`, 1), nil, map[string][]string{"list[].guard": {"not-in-inventory"}}, ""},
+		{strings.Replace(want, `"repo-id"`, `"held-past-hold"`, 1), nil, map[string][]string{"list[].guard": {"not-in-inventory"}}, `list[].guard: "held-past-hold", the contract has "repo-id"`},
 	} {
 		al := map[string]bool{}
 		for _, a := range c.allow {
 			al[a] = true
 		}
-		errs := strings.Join(compareDoc("", decodeNumbers(t, []byte(c.got)), decodeNumbers(t, []byte(want)), al), "\n")
+		errs := strings.Join(compareDoc("", decodeNumbers(t, []byte(c.got)), decodeNumbers(t, []byte(want)), match{allow: al, exact: c.exact}), "\n")
 		if (c.diff == "") != (errs == "") || !strings.Contains(errs, c.diff) {
 			t.Errorf("%s\nallow %q: found %q, want %q", c.got, c.allow, errs, c.diff)
 		}
