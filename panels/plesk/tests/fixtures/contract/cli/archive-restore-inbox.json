@@ -1,5 +1,5 @@
 {"domain": "example.test", "unit": "archive", "archive": "a3f9c2e17b4d5a608", "from": ["alice@example.test"],
- "domain_target": "example.test", "mailbox": "alice", "restored_to": "INBOX.Restored archive of alice 2026-11-06 9c3e5a7b",
+ "domain_target": "example.test", "mailbox": "alice", "restored_to": "INBOX.Restored archive 2026-11-06 9c3e5a7b",
  "messages": 1204, "bytes": 98566144, "snapshots": 2,
- "folders": [{"name": "INBOX.Restored archive of alice 2026-11-06 9c3e5a7b.INBOX", "staged": 1204, "imported": 1204}],
+ "folders": [{"name": "INBOX.Restored archive 2026-11-06 9c3e5a7b.INBOX", "staged": 1204, "imported": 1204}],
  "not_restored": []}

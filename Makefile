@@ -14,9 +14,9 @@ test:
 	cd core && go vet -mod=vendor ./... && go test -mod=vendor -count=1 ./...
 
 # The 0.3.0 contract fixtures (docs/contract/0.3.0.md) against the core's
-# structs; -v lists the fixtures still waiting for theirs.
+# structs, alone and verbose; `make test` runs them too.
 contract:
-	cd core && go test -tags contract -count=1 -v ./internal/contract/
+	cd core && go test -mod=vendor -count=1 -v ./internal/contract/
 
 integration:
 	cd core && RELICAL_RESTIC=$(RELICAL_RESTIC) RELICAL_REST_SERVER=$(RELICAL_REST_SERVER) \

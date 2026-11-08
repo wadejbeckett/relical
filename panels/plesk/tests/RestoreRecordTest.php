@@ -458,7 +458,7 @@ final class RestoreRecordTest extends TestCase
 
         self::assertSame('failed', $partial['state']);
         $customer = RestoreRecord::view($partial, 'example.test', null, self::NOW + 61, false)['error'];
-        self::assertSame('Not every message could be restored: 1494 messages are in the new folder Restored archive of alice 2026-11-06 7b1d3e5f of alice@example.test, 3 could not be restored. Contact your hosting provider and quote the reference on this page.', $customer);
+        self::assertSame('Not every message could be restored: 1494 messages are in the new folder Restored archive 2026-11-06 7b1d3e5f of alice@example.test, 3 could not be restored. Contact your hosting provider and quote the reference on this page.', $customer);
         self::assertStringNotContainsString('read-back', $customer, 'nothing of how the archive is checked');
         self::assertStringContainsString('failed read-back', RestoreRecord::view($partial, 'example.test', null, self::NOW + 61, true)['error'], 'the core\'s words for an administrator');
 

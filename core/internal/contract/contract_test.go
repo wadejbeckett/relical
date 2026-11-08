@@ -1,19 +1,13 @@
-//go:build contract
-
 // Package contract checks the core against the shared fixtures of the
 // 0.3.0 contract (docs/contract/0.3.0.md, fixtures in
 // panels/plesk/tests/fixtures/contract/), which the extension's
-// ContractFixturesTest reads as well.
+// ContractFixturesTest reads as well. It runs in `make test`; the golden
+// outputs of the commands are in core/cmd/relical (golden_test.go).
 //
 // Every fixture the core reads or prints is listed in coreFixtures with
-// the task that gives it its struct. While a fixture waits for that task,
-// the test checks that today's struct still refuses it (so the list cannot
-// go stale) and logs it; `go test -tags contract -v` therefore lists
-// exactly the fixtures still waiting. The task that adds the struct sets
-// waiting to "" and decode to the strict decoding of its struct; C22
-// removes the build tag.
+// the strict decoding of the struct the core uses for it.
 //
-//	cd core && go test -tags contract -count=1 -v ./internal/contract/
+//	cd core && go test -count=1 -v ./internal/contract/
 package contract
 
 import (
@@ -43,10 +37,8 @@ import (
 var fixtureDir = filepath.Join("..", "..", "..", "panels", "plesk", "tests", "fixtures", "contract")
 
 type coreFixture struct {
-	// waiting names the task that adds the struct ("" once it decodes).
-	waiting string
 	// decode decodes the fixture strictly into the struct the core uses
-	// for it today; nil when no such struct exists yet.
+	// for it.
 	decode func(t *testing.T, b []byte) error
 }
 
@@ -277,7 +269,6 @@ func TestFixturesDecodeIntoTheCoreStructs(t *testing.T) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	var waiting []string
 	for _, name := range names {
 		f := coreFixtures[name]
 		b := read(t, name)
@@ -285,28 +276,13 @@ func TestFixturesDecodeIntoTheCoreStructs(t *testing.T) {
 			t.Errorf("%s is not valid JSON", name)
 			continue
 		}
-		if f.waiting != "" {
-			waiting = append(waiting, name+" (task "+f.waiting+")")
-			if f.decode != nil {
-				switch err := f.decode(t, b); {
-				case err == nil:
-					t.Errorf("%s now decodes into the core's struct: set its waiting to \"\"", name)
-				case !strings.Contains(err.Error(), "unknown field"):
-					t.Errorf("%s is refused by today's struct for another reason than a field it lacks: %v", name, err)
-				}
-			}
-			continue
-		}
 		if f.decode == nil {
-			t.Errorf("%s: no longer waiting but has no decode", name)
+			t.Errorf("%s has no decode", name)
 			continue
 		}
 		if err := f.decode(t, b); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-	}
-	for _, w := range waiting {
-		t.Logf("waiting for its struct: %s", w)
 	}
 }
 
