@@ -4,4 +4,4 @@
     "batches": 1, "added": 37, "new_contents": 37, "new_bytes": 3145728, "confirmed": 37,
     "gone": 0, "behind_bytes": 0, "warnings": [],
     "removal": {"state": "grace", "due": "2026-11-07T14:05:00Z", "candidates": 9046, "removed": 0, "removed_bytes": 0, "capped": 0},
-    "alarms": [], "clock_skew_seconds": 1}}]
+    "alarms": []}}]

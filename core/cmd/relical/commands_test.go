@@ -297,28 +297,169 @@ func TestCommandsWithoutConfig(t *testing.T) {
 	}
 }
 
-// Every command whose task has not landed exits 1 with the contract's
-// error, whatever valid flags it is given, and before it waits for a
-// panel or a lock.
-func TestNotImplementedCommandsSaySo(t *testing.T) {
+// validInvocations are accepted invocations of every command (no usage
+// error): between them they give each command every flag it takes, so
+// the usage errors below start from each.
+func validInvocations() map[string][][]string {
+	const (
+		aid  = cliAID
+		guid = "d588773410aced6ade0d0000d23dd890"
+		rid  = "r20261106T030500Z-3fa8c2"
+		req  = "20261106091200-4f2a9c1e0b3d5a7c9e1f2a4b"
+		plan = "p7c2e91a0b3d4f5e6"
+	)
+	return map[string][][]string{
+		"version": {{}}, "inventory": {{}}, "status": {{}}, "report": {{}}, "commands": {{}},
+		"mailboxes": {{"--subscription", "example.test"}},
+		"backup":    {{"--subscription", "example.test"}, {"--all", "--unit", "mail", "--no-forget"}},
+		"forget":    {{"--all"}, {"--subscription", "example.test"}},
+		"check":     {{"--subscription", "example.test", "--read-data-subset", "5%"}, {"--all"}},
+		"snapshots": {{"--subscription", "example.test", "--unit", "mail"}},
+		"ls":        {{"--subscription", "example.test", "--snapshot", "latest", "--path", "httpdocs"}},
+		"restore": {{"--domain", "example.test", "--mailbox", "alice", "--folder", "INBOX", "--snapshot", "latest"},
+			{"--subscription", "example.test", "--unit", "files", "--path", "httpdocs"},
+			{"--subscription", "example.test", "--unit", "db", "--database", "exampledb"}},
+		"adopt":          {{"--subscription", "example.test"}},
+		"archive":        {{"--due"}, {"--domain", "example.test", "--no-remove"}, {"--archive", aid, "--dry-run"}},
+		"archive-status": {{"--domain", "example.test"}, {"--archive", aid}},
+		"archive-list":   {{"--held"}},
+		"archive-points": {{"--domain", "example.test", "--from", "4"}, {"--archive", aid, "--from", "4"}},
+		"archive-restore": {{"--domain", "example.test", "--from", "4", "--into", "bob@example.test", "--folder-guid", guid, "--since", "1790812800",
+			"--before", "1793491200", "--request", req, "--ignore-quota", "--other-account-ok", "--confirm-account", "cust1"},
+			{"--archive", aid, "--from", "4", "--into", "bob@example.test", "--as-at", rid}},
+		"archive-cleanup": {{"--domain", "example.test", "--mailbox", "alice", "--before", "1730851200", "--dry-run"},
+			{"--domain", "example.test", "--plan", plan, "--confirm", "example.test"}},
+		"archive-rebuild": {{"--domain", "example.test", "--dry-run"}, {"--archive", aid}},
+		"archive-repair":  {{"--archive", aid, "--dry-run"}, {"--archive", aid, "--actor", "admin"}},
+		"archive-ack":     {{"--archive", aid, "--alarm", "al3f9c2e17b4d5", "--actor", "admin"}},
+		"archive-adopt": {{"--archive", aid, "--domain", "example.test", "--confirm", "example.test", "--actor", "admin",
+			"--other-account-ok", "--confirm-account", "cust1"}},
+		"archive-purge":  {{"--archive", aid, "--dry-run"}, {"--archive", aid, "--confirm", "example.test", "--actor", "admin", "--live-name-ok"}, {"--due"}},
+		"escrow":         {{"--dry-run"}, {}},
+		"escrow-keygen":  {{}},
+		"escrow-decrypt": {{"--identity", "id.txt", "--in", "bundle.tar.age", "--out", "out"}},
+		"usage":          {{"--write"}, {}},
+	}
+}
+
+// badValues are values each validated flag of 4.3 refuses (a usage error
+// on every command of the 4.3 table that takes the flag).
+var badValues = map[string]string{
+	"archive": "a123", "domain": "-example.test", "from": "0", "folder-guid": "D588773410ACED6ADE0D0000D23DD890",
+	"as-at": "r20261106T030500Z", "since": "17908128", "before": "179349120000", "into": "bob",
+	"request": "20261106091200-4F2A9C1E0B3D5A7C9E1F2A4B", "actor": "-admin", "alarm": "al3f9c2e17b4d", "plan": "p7c2e91a0b3d4f5e",
+	"confirm": "-example.test", "confirm-account": "-cust1", "mailbox": "Alice", "identity": "", "in": "", "out": "",
+}
+
+func runCLIErr(args ...string) (int, string, string) {
+	var out, errb bytes.Buffer
+	code := run(context.Background(), args, &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+// Every command of the table is implemented: each valid invocation is
+// accepted (no usage error) and none answers that it is not implemented
+// or has no handler.
+func TestEveryCommandIsImplemented(t *testing.T) {
 	cfg := cliSetup(t)
-	for name := range notImplemented {
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	inv := validInvocations()
+	for name := range commandFlags {
+		if len(inv[name]) == 0 {
+			t.Errorf("%s has no valid invocation here", name)
+		}
+	}
+	for name, list := range inv {
 		if _, ok := commandFlags[name]; !ok {
 			t.Errorf("%s is not a command", name)
 		}
-		code, out := runCLI("-config", cfg, name)
-		var v map[string]string
-		if code != 1 || json.Unmarshal([]byte(out), &v) != nil || len(v) != 1 || v["error"] != "not implemented in this build" {
-			t.Errorf("%s: %d %s", name, code, out)
+		for _, args := range list {
+			c := cfg
+			if noConfig[name] {
+				c = missing
+			}
+			code, out, errs := runCLIErr(append([]string{"-config", c, name}, args...)...)
+			if code == 2 || strings.Contains(out+errs, "not implemented") || strings.Contains(out+errs, "no handler") {
+				t.Errorf("%s %q: exit %d: %s%s", name, args, code, out, errs)
+			}
 		}
 	}
-	// A flag the command does not take is still a usage error.
-	if code, _ := runCLI("-config", cfg, "archive", "--subscription", "example.test"); code != 2 {
-		t.Errorf("archive --subscription: exit %d, want 2", code)
+}
+
+// The usage errors of every command and every flag exit 2 with the
+// usage (or, for a flag the parser refuses, the command's own help) on
+// stderr and nothing on stdout: a flag the command does not
+// take (named), a string flag without its value, a boolean given a value
+// that is not one, an argument after the flags, and, on every command of
+// the 4.3 table, a value its validator refuses (named).
+func TestUsageErrorsOfEveryCommandAndFlag(t *testing.T) {
+	cfg := cliSetup(t)
+	fs, _ := newFlagSet("test", os.Stderr)
+	var every []string
+	fs.VisitAll(func(f *flag.Flag) { every = append(every, f.Name) })
+	table := commandTable(t)
+	inv := validInvocations()
+	usageErr := func(want string, args ...string) {
+		t.Helper()
+		code, out, errs := runCLIErr(append([]string{"-config", cfg}, args...)...)
+		usage := strings.Contains(errs, "usage: relical") || strings.Contains(errs, "Usage of "+args[0]+":")
+		if code != 2 || out != "" || !usage || !strings.Contains(errs, want) {
+			t.Errorf("%q: exit %d, want 2 with %q on stderr: %s%s", args, code, want, out, errs)
+		}
 	}
-	// A string flag given without its value is a usage error too.
-	if code, _ := runCLI("-config", cfg, "archive-status", "--archive"); code != 2 {
-		t.Errorf("archive-status --archive without a value: exit %d, want 2", code)
+	for name, flags := range commandFlags {
+		base := append([]string{name}, inv[name][0]...)
+		takes := map[string]bool{}
+		covered := map[string]bool{}
+		for _, f := range flags {
+			takes[f] = true
+		}
+		for _, args := range inv[name] {
+			for _, a := range args {
+				if strings.HasPrefix(a, "--") {
+					covered[strings.TrimPrefix(a, "--")] = true
+				}
+			}
+		}
+		if !reflect.DeepEqual(sortedKeys(covered), sortedKeys(takes)) {
+			t.Errorf("%s: the valid invocations give %q, the command takes %q", name, sortedKeys(covered), sortedKeys(takes))
+		}
+		for _, f := range every {
+			arg := []string{"--" + f}
+			if !isBoolFlag(fs, f) {
+				arg = append(arg, "x")
+			}
+			if !takes[f] {
+				usageErr(name+" does not take --"+f, append(append([]string{}, base...), arg...)...)
+				continue
+			}
+			if isBoolFlag(fs, f) {
+				usageErr("invalid boolean value", append(append([]string{}, base...), "--"+f+"=maybe")...)
+			} else {
+				usageErr("flag needs an argument", append(append([]string{}, base...), "--"+f)...)
+			}
+		}
+		usageErr("unexpected argument", append(append([]string{}, base...), "extra")...)
+		if _, new := table[name]; !new {
+			continue
+		}
+		for _, args := range inv[name] {
+			for i := 0; i+1 < len(args); i++ {
+				f := strings.TrimPrefix(args[i], "--")
+				bad, ok := badValues[f]
+				if !ok || isBoolFlag(fs, f) {
+					continue
+				}
+				a := append([]string{name}, args...)
+				a[i+2] = bad
+				usageErr(f, a...)
+			}
+		}
+	}
+	for f := range badValues {
+		if fs.Lookup(f) == nil {
+			t.Errorf("--%s is not a flag", f)
+		}
 	}
 }
 

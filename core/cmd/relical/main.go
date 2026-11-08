@@ -102,15 +102,6 @@ var commandFlags = map[string][]string{
 	"usage":           {"write"},
 }
 
-// notImplemented are the commands of the table whose task has not landed
-// in this build: each exits 1 with {"error": "not implemented in this
-// build"} once its flags have been checked. The task that implements a
-// command removes it here.
-var notImplemented = map[string]bool{}
-
-// errNotImplemented is the error of a command in notImplemented.
-const errNotImplemented = "not implemented in this build"
-
 // noConfig are the commands that return before /etc/relical/config.json
 // is loaded, so they run on a computer with no Relical configuration.
 var noConfig = map[string]bool{"version": true, "commands": true, "escrow-keygen": true, "escrow-decrypt": true}
@@ -412,9 +403,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		if msg := checkCleanupFlags(o, set); msg != "" {
 			return usageError(stderr, msg)
 		}
-	}
-	if notImplemented[cmd] {
-		return emit(stdout, nil, errors.New(errNotImplemented))
 	}
 	if noConfig[cmd] {
 		// Every command that needs no configuration has returned above.
