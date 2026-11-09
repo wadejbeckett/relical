@@ -75,6 +75,36 @@ final class PleskXmlFixturesTest extends TestCase
         self::assertSame('admin', self::text('webspace-get-admin-owned-response.xml', $g . '/owner-login'));
     }
 
+    /**
+     * F60, recorded by tests/docker/reseller-plans.sh: a reseller's plan
+     * and add-on plan answer 1013 to the administrator's reads by GUID
+     * and ok, owner named by `<owner-id>`, with the reseller's id; the
+     * reseller list names the reseller by its id and, on a server without
+     * resellers, answers one ok result with neither an id nor data.
+     */
+    public function testAResellersPlansAreReadOnlyWithItsOwnerId(): void
+    {
+        foreach (['service-plan', 'service-plan-addon'] as $list) {
+            $admin = 'reseller-' . $list . '-get-admin-response.xml';
+            self::assertSame(2, self::nodes($admin, '/packet/' . $list . '/get/result'));
+            self::assertSame(2, self::nodes($admin, '/packet/' . $list . '/get/result[errcode = "1013"]'));
+            $owner = 'reseller-' . $list . '-get-owner-response.xml';
+            self::assertStringContainsString('</filter><owner-id>2</owner-id></get>', (string) file_get_contents(self::dir() . '/reseller-' . $list . '-get-owner-request.xml'));
+            self::assertSame(1, self::nodes($owner, '/packet/' . $list . '/get/result[status = "ok"]'));
+            self::assertSame('2', self::text($owner, '/packet/' . $list . '/get/result[status = "ok"]/owner-id'));
+            self::assertSame(0, self::nodes($owner, '/packet/' . $list . '/get/result/owner-login'));
+            self::assertSame(1, self::nodes($owner, '/packet/' . $list . '/get/result[errcode = "1013"]'));
+        }
+        self::assertSame(2, self::nodes('reseller-service-plan-get-owner-response.xml', '//result[status = "ok"]/plan-items/item'));
+        self::assertSame('2', self::text('reseller-get-response.xml', '/packet/reseller/get/result/id'));
+        self::assertSame('res1', self::text('reseller-get-response.xml', '/packet/reseller/get/result/data/gen-info/login'));
+        self::assertSame('2', self::text('reseller-webspace-get-response.xml', '/packet/webspace/get/result/data/gen_info/owner-id'));
+        self::assertSame(1, self::nodes('reseller-get-none-response.xml', '/packet/reseller/get/result'));
+        self::assertSame('ok', self::text('reseller-get-none-response.xml', '/packet/reseller/get/result/status'));
+        self::assertSame(0, self::nodes('reseller-get-none-response.xml', '/packet/reseller/get/result/*[name() != "status"]'));
+        self::assertSame(0, self::nodes('reseller-get-response.xml', '//password[. != "(removed)"]'), 'no password hash in a fixture');
+    }
+
     public function testGuidsKeepAcrossRenamesAndAChangeOfOwner(): void
     {
         $g = '/packet/webspace/get/result/data/gen_info/guid';

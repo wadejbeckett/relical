@@ -918,31 +918,55 @@ production server; amendment A14 of `docs/contract/0.3.0.md`).
 `PleskSource` now lists the resellers and reads the still unread plans
 again for each of them, and only when a plan is still unread.
 
-The Docker run cannot cover this: the image's trial licence allows one
-customer and no reseller, so no reseller-owned plan, and no
-subscription following one, can be made there; `run.sh` is unchanged
-and its servers make no reseller request, since every plan they use is
-the administrator's. What covers it instead:
+`run.sh` is unchanged and its servers make no reseller request, since
+every plan they use is the administrator's. The image can still hold a
+reseller: its trial licence allows one client account, and with no
+customer that account can be a reseller. `reseller-plans.sh` uses that
+configuration (container `relical-p3-e4b-plesk`, network
+`relical-p3-e4b-net`, no published port):
+
+    make plesk-ext
+    panels/plesk/tests/docker/reseller-plans.sh
+
+It records the reseller list of a server without resellers, then makes
+the reseller `res1` with the service plan "Reseller Plan" (relical-mail
+and relical-web) and the add-on plan "Reseller Addon" (no item: an
+add-on plan cannot be given a hook plan item, see `inventory-reads.sh`)
+and the subscription `r.example.test` it owns on both; checks that the
+administrator's two plan reads answer `1013` for both GUIDs, that the
+reads with `<owner-id>` answer `ok` (owner named by `owner-id`), and that
+the reseller list names `res1`; and installs the package and runs the
+plan-items inventory, which must list `r.example.test` with relical-web's
+features, its main domain archived by the plan, and no skipped line.
+With `OUT=<dir>` it writes the exchanged XML (the test password's hash
+replaced); the `reseller-*` fixtures under
+`tests/fixtures/contract/api/plesk-xml/` were made this way. It passed
+on 9 November 2026 (12 checks).
+
+What else covers it:
 
 - `PleskSourceTest` with the stand-in `PleskStandIn`, whose reseller
-  answers are synthesised in the shape of the recorded administrator
-  plan answers and of the image's API schema (`reseller.xsd`,
-  `domain_template.xsd`, `domain_addon_template.xsd`): a reseller's
-  plan and add-on plan are read with its `<owner-id>`; two resellers'
-  plans of the same name each go to their own subscriptions; only
-  reseller ids are named as owners; a server whose plans are all read
-  makes no reseller request and no further plan read; a plan no reseller
-  knows keeps its note; a failed reseller list (request failure, error
-  result, result without an id) and a failed plan read for one reseller
-  leave out only the subscriptions on the plans they left unread, with
-  the failure as the reason.
-- The three new request forms validate against the image's
+  answers have the recorded shape: a reseller's plan and add-on plan are
+  read with its `<owner-id>`; two resellers' plans of the same name each
+  go to their own subscriptions; only reseller ids are named as owners;
+  a server whose plans are all read makes no reseller request and no
+  further plan read; a plan no reseller knows keeps its note, also on a
+  server without resellers answering as recorded; a GUID one reseller's
+  read leaves out is "missing from the answer", not unknown; a failed
+  reseller list (request failure, error result, result without an id)
+  and a failed plan read for one reseller leave out only the
+  subscriptions on the plans they left unread, with the failure as the
+  reason. One test answers the plan and reseller reads with the recorded
+  responses themselves.
+- `PleskXmlFixturesTest` checks the recorded answers for F60.
+- The three request forms validate against the image's
   `agent_input.xsd` (checked once by hand with PHP's
   `DOMDocument::schemaValidate()`; the same read with `<owner-id>`
   before `<filter>` does not).
-- The first production inventory after release (pilot, task I6) shows
-  the subscriptions on reseller plans in the inventory with their plan
-  items, and no "neither plan list knows it" note for them.
+- What the image cannot hold, a reseller's customer's subscription,
+  is left to the first production inventory after release (pilot, task
+  I6): the subscriptions on reseller plans in the inventory with their
+  plan items, and no "neither plan list knows it" note for them.
 
 I3 also closed O10 (the `stat` `domains` count includes add-on domains),
 which needed no code change.

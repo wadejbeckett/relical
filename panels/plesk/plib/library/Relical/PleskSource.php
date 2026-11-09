@@ -655,8 +655,11 @@ final class PleskSource
      * The client ids of every reseller, from one administrator's read
      * (`<reseller><get>` with the filter `<all/>`, "All resellers on
      * server" in the schema). Only these ids are ever named as a plan's
-     * owner: a customer's id is never one. A read that fails, or names
-     * a reseller with an error or without a usable id, gives the reason
+     * owner: a customer's id is never one. A server without resellers
+     * answers one ok result with neither an id nor data (observed, F60),
+     * which is the empty list. A read that fails, or names a reseller
+     * with an error or without a usable id (an ok result with data but no
+     * id, or one without either beside other results), gives the reason
      * as the second value, so that the plans still unread are not taken
      * for plans no reseller owns.
      *
@@ -668,6 +671,9 @@ final class PleskSource
             $results = $this->call('<reseller><get><filter><all/></filter><dataset><gen-info/></dataset></get></reseller>')->xpath('//reseller/get/result') ?: [];
         } catch (Throwable $e) {
             return [[], trim($e->getMessage())];
+        }
+        if (count($results) === 1 && (string) $results[0]->status === 'ok' && !isset($results[0]->id) && !isset($results[0]->data)) {
+            return [[], null];
         }
         $ids = [];
         $why = null;

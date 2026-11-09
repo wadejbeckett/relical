@@ -1027,6 +1027,21 @@ final class PleskSourceTest extends TestCase
         return $plesk;
     }
 
+    /**
+     * The elements at $path of a response real Plesk gave
+     * (fixtures/contract/api/plesk-xml/, recorded by
+     * tests/docker/reseller-plans.sh), each as XML.
+     *
+     * @return list<string>
+     */
+    private static function observedResults(string $file, string $path): array
+    {
+        $xml = simplexml_load_file(__DIR__ . '/fixtures/contract/api/plesk-xml/' . $file);
+        self::assertNotFalse($xml, $file);
+
+        return array_map(static fn (SimpleXMLElement $e): string => (string) $e->asXML(), $xml->xpath($path) ?: []);
+    }
+
     /** @return list<string> the owner-id of every plan read that names one */
     private static function planOwners(PleskStandIn $plesk): array
     {
@@ -1069,6 +1084,52 @@ final class PleskSourceTest extends TestCase
         self::assertSame(['9', '9', '10', '10'], self::planOwners($plesk), 'one read per list and reseller, and no customer named as owner');
     }
 
+    /**
+     * The plan reads and the reseller list answered with what real Plesk
+     * gave for a reseller's service plan (relical-mail and relical-web)
+     * and add-on plan (no item), recorded by tests/docker/reseller-plans.sh:
+     * the subscription that follows both is inventoried with the plan's
+     * items and no note, from exactly the requests recorded there.
+     */
+    public function testTheRecordedAnswersOfARealResellersPlansAreRead(): void
+    {
+        $dir = __DIR__ . '/fixtures/contract/api/plesk-xml/';
+        $plan = '051efb65-0e56-5180-3660-536e5088e83b';
+        $addon = '2e989e41-c5a6-8f93-7b91-ea70dea3ce6f';
+        $plesk = (new PleskStandIn())->add(1, ['plans' => [$plan, $addon], 'owner' => ['id' => '2']]);
+        $plesk->accounts['id:2'] = ['id' => '2', 'login' => 'res1', 'type' => 'reseller'];
+        $recorded = [];
+        foreach (['reseller-get', 'reseller-service-plan-get-admin', 'reseller-service-plan-addon-get-admin', 'reseller-service-plan-get-owner', 'reseller-service-plan-addon-get-owner'] as $name) {
+            $request = (string) preg_replace('#^.*<packet>(.*)</packet>\s*$#s', '$1', (string) file_get_contents($dir . $name . '-request.xml'));
+            $recorded[$request] = $name;
+        }
+        $sent = [];
+        $source = new PleskSource(
+            static fn (): array => $plesk->domains(),
+            static function (string $request) use ($plesk, $recorded, $dir, &$sent): SimpleXMLElement {
+                if (isset($recorded[$request])) {
+                    $sent[] = $recorded[$request];
+                    $xml = simplexml_load_file($dir . $recorded[$request] . '-response.xml');
+                    self::assertNotFalse($xml);
+
+                    return $xml;
+                }
+                self::assertDoesNotMatchRegularExpression('#^<(reseller|service-plan)#', $request, 'a plan or reseller read that was not recorded');
+
+                return $plesk->rpc($request);
+            },
+            static fn (string $login) => ['uid' => 10001, 'gid' => 1004],
+            static fn (string $by, string $value): object => $plesk->client($by, $value)
+        );
+
+        $webspaces = $source->webspaces('plan-items');
+
+        self::assertSame([1], array_column($webspaces, 'id'));
+        self::assertSame([['relical-mail', 'relical-web']], array_column($webspaces, 'plan_items'));
+        self::assertSame([], $source->notes());
+        self::assertSame(['reseller-service-plan-get-admin', 'reseller-service-plan-addon-get-admin', 'reseller-get', 'reseller-service-plan-get-owner', 'reseller-service-plan-addon-get-owner'], $sent);
+    }
+
     /** The plan items each reseller's plan of the same name carries go to its own subscriptions only. */
     public function testTwoResellersPlansOfTheSameNameAreNotConfused(): void
     {
@@ -1103,11 +1164,15 @@ final class PleskSourceTest extends TestCase
 
     /**
      * A plan no reseller knows either keeps the note it had before
-     * resellers were asked; a server without resellers reads none of its
+     * resellers were asked; a server without resellers, whose reseller
+     * list answers one ok result with no id and no data (as real Plesk
+     * does, fixture reseller-get-none-response.xml), reads none of its
      * plans again.
      */
     public function testAPlanNoResellerKnowsKeepsItsNote(): void
     {
+        $observed = self::observedResults('reseller-get-none-response.xml', '//reseller/get/result');
+        self::assertSame([PleskStandIn::NO_RESELLER], $observed, 'the stand-in answers as Plesk did');
         foreach ([[], [9 => ['login' => 'res1', 'plans' => [self::G_R9_PLAN => [self::ITEM_MAIL]]]]] as $resellers) {
             $plesk = (new PleskStandIn())->add(1, ['plans' => [self::G_UNKNOWN_PLAN]])->add(2, []);
             $plesk->resellers = $resellers;
@@ -1122,6 +1187,29 @@ final class PleskSourceTest extends TestCase
         }
     }
 
+    /**
+     * A GUID every reader that answered for it answered 1013 for, but one
+     * reseller's read left out, is "missing from the answer", never
+     * "neither plan list knows it": that reseller never said it does not
+     * know the plan (A14).
+     */
+    public function testAGuidOneResellersReadLeavesOutIsMissingNotUnknown(): void
+    {
+        $plesk = (new PleskStandIn())->add(1, ['plans' => [self::G_UNKNOWN_PLAN]])->add(2, []);
+        $plesk->resellers = [
+            9 => ['login' => 'res1', 'plans' => [self::G_R9_PLAN => [self::ITEM_MAIL]]],
+            10 => ['login' => 'res2', 'plans' => [self::G_R10_PLAN => []]],
+        ];
+        $plesk->resellerErrors = ['service-plan-addon 10 ' . self::G_UNKNOWN_PLAN => 'missing'];
+
+        $source = self::source($plesk);
+
+        self::assertSame([2], array_column($source->webspaces('plan-items'), 'id'));
+        self::assertSame(['left out of the backup: Plesk could not report its plan items (the plan ' . self::G_UNKNOWN_PLAN . ': it is missing from the answer)'], array_column($source->notes(), 'reason'));
+        self::assertSame(3, $plesk->count('service-plan'));
+        self::assertSame(3, $plesk->count('service-plan-addon'));
+    }
+
     /** @return array<string, array{0: callable(PleskStandIn): void, 1: string}> */
     public static function failedResellerListProvider(): array
     {
@@ -1134,6 +1222,9 @@ final class PleskSourceTest extends TestCase
             }, 'the resellers could not be read: Internal error'],
             'a result without an id' => [static function (PleskStandIn $p): void {
                 $p->resellerAnswer = ['<result><status>ok</status><data><gen-info><login>res2</login></gen-info></data></result>'];
+            }, 'the resellers could not be read: Plesk gave a reseller without its id'],
+            'a bare ok result beside a reseller' => [static function (PleskStandIn $p): void {
+                $p->resellerAnswer = ['<result><status>ok</status><id>9</id><data><gen-info><login>res1</login></gen-info></data></result>', PleskStandIn::NO_RESELLER];
             }, 'the resellers could not be read: Plesk gave a reseller without its id'],
         ];
     }
@@ -1161,7 +1252,7 @@ final class PleskSourceTest extends TestCase
             'left out of the backup: Plesk could not report its plan items (the plan ' . self::G_R10_PLAN . ': ' . $why . ')',
         ], array_column($source->notes(), 'reason'));
         self::assertSame(['1', '2'], array_column($source->notes(), 'id'));
-        if (str_contains($why, 'without its id')) {
+        if ($plesk->resellerAnswer !== null && !str_contains(implode('', $plesk->resellerAnswer), '<id>')) {
             self::assertSame([], self::planOwners($plesk), 'no plan read for a reseller whose id is unknown');
         }
     }

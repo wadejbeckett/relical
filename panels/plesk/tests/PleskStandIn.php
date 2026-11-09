@@ -43,6 +43,9 @@ final class PleskStandIn
     public const PLAN = '7d1eb050-d9e7-11f1-9a94-063fd813c4b4';
     public const ADDON = '8c3004b8-63f6-1c70-6e6d-fbaf3634fa67';
 
+    /** The reseller list's whole answer on a server without resellers. */
+    public const NO_RESELLER = '<result><status>ok</status></result>';
+
     /** @var array<int, array<string, mixed>> */
     public array $webspaces = [];
 
@@ -65,10 +68,12 @@ final class PleskStandIn
      * The resellers, by client id, with the service plans and add-on
      * plans each owns (GUID => item names, urn form). A plan read with
      * `<owner-id>R</owner-id>` lists reseller R's plans only, and one
-     * without an owner the administrator's only (F60, observed on a
-     * production server); no reseller can exist in the Docker image, so
-     * these answers are synthesised in the shape of the administrator's
-     * answers and of the reseller schema (reseller.xsd, ResellerGetOutput).
+     * without an owner the administrator's only (F60). The answers have
+     * the shape real Plesk gave in tests/docker/reseller-plans.sh
+     * (fixtures reseller-*-response.xml): a reseller's list result
+     * carries `filter-id`, `id` and `gen-info`, and a plan read for a
+     * reseller names its owner by `<owner-id>`, where the administrator's
+     * names `<owner-login>admin</owner-login>`.
      *
      * @var array<int, array{login: string, plans?: array<string, list<string>>, addons?: array<string, list<string>>}>
      */
@@ -84,9 +89,10 @@ final class PleskStandIn
 
     /**
      * How a plan list read for a reseller answers one GUID instead of its
-     * usual answer: "list R GUID" => [errcode, errtext].
+     * usual answer: "list R GUID" => [errcode, errtext], or 'missing'
+     * for no result at all.
      *
-     * @var array<string, array{0: string, 1: string}>
+     * @var array<string, array{0: string, 1: string}|string>
      */
     public array $resellerErrors = [];
 
@@ -302,22 +308,25 @@ final class PleskStandIn
                 return self::packet('reseller', implode('', $this->resellerAnswer));
             }
             foreach ($this->resellers as $id => $reseller) {
-                $results .= '<result><status>ok</status><id>' . $id . '</id><data><gen-info><cr-date>2026-11-09</cr-date><cname></cname><pname>' . $reseller['login'] . '</pname><login>' . $reseller['login'] . '</login><status>0</status></gen-info></data></result>';
+                $results .= '<result><status>ok</status><filter-id>' . $id . '</filter-id><id>' . $id . '</id><data><gen-info><cr-date>2026-11-09</cr-date><cname></cname><pname>' . $reseller['login'] . '</pname><login>' . $reseller['login'] . '</login><status>0</status></gen-info></data></result>';
             }
 
-            return self::packet('reseller', $results);
+            // A server without resellers answers one ok result with no id
+            // and no data, never an empty <get/> (fixture
+            // reseller-get-none-response.xml).
+            return self::packet('reseller', $results === '' ? self::NO_RESELLER : $results);
         }
         foreach (['service-plan' => [$this->plans, 'plans'], 'service-plan-addon' => [$this->addons, 'addons']] as $list => [$known, $key]) {
             if (str_starts_with($request, '<' . $list . '><get>')) {
                 $owner = $ids('owner-id');
-                $ownerLogin = 'admin';
+                $ownerField = '<owner-login>admin</owner-login>';
                 if ($owner !== []) {
                     $reseller = $this->resellers[(int) $owner[0]] ?? null;
                     if ($reseller === null || count($owner) !== 1 || !str_ends_with($request, '</filter><owner-id>' . $owner[0] . '</owner-id></get></' . $list . '>')) {
                         throw new RuntimeException('the stand-in has no reseller for the request ' . $request);
                     }
                     $known = $reseller[$key] ?? [];
-                    $ownerLogin = $reseller['login'];
+                    $ownerField = '<owner-id>' . $owner[0] . '</owner-id>';
                 }
                 foreach ($ids('guid') as $guid) {
                     $answer = $owner === [] ? ($this->planAnswers[$list . ' ' . $guid] ?? null) : ($this->resellerErrors[$list . ' ' . $owner[0] . ' ' . $guid] ?? null);
@@ -329,7 +338,7 @@ final class PleskStandIn
                         continue;
                     }
                     $results .= isset($known[$guid])
-                        ? '<result><status>ok</status><id>3</id>' . (isset($this->planNames[$guid]) ? '<name>' . $this->planNames[$guid] . '</name>' : '') . '<guid>' . $guid . '</guid><owner-login>' . $ownerLogin . '</owner-login>' . ($known[$guid] === [] ? '' : '<plan-items>' . self::items($known[$guid]) . '</plan-items>') . '</result>'
+                        ? '<result><status>ok</status><id>3</id>' . (isset($this->planNames[$guid]) ? '<name>' . $this->planNames[$guid] . '</name>' : '') . '<guid>' . $guid . '</guid><external-id/>' . $ownerField . ($known[$guid] === [] ? '' : '<plan-items>' . self::items($known[$guid]) . '</plan-items>') . '</result>'
                         : '<result><status>error</status><errcode>1013</errcode><errtext>There is no such a service plan</errtext><guid>' . $guid . '</guid></result>';
                 }
 
