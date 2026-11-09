@@ -109,9 +109,9 @@ final class PinnedFactsTest extends TestCase
     public function testThePinnedFilesHoldTheFactsTheyClaim(): void
     {
         $plesk = self::pleskFacts();
-        self::assertCount(59, $plesk);
+        self::assertCount(60, $plesk);
         self::assertSame('F01', array_key_first($plesk));
-        self::assertSame('F59', array_key_last($plesk));
+        self::assertSame('F60', array_key_last($plesk));
         self::assertSame(['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D9', 'D10', 'D11'], array_keys(self::dovecotFacts()));
     }
 
@@ -147,7 +147,7 @@ final class PinnedFactsTest extends TestCase
                 $differs[] = $id;
             }
         }
-        self::assertSame(['F04', 'F11', 'F17', 'F33', 'F58', 'D2', 'D8', 'D9', 'D10', 'D11'], $differs);
+        self::assertSame(['F04', 'F11', 'F17', 'F33', 'F58', 'F60', 'D2', 'D8', 'D9', 'D10', 'D11'], $differs);
         foreach ($differs as $id) {
             self::assertTrue(self::names($amendments, $id), $id . ' differs from the plan but is no amendment');
         }

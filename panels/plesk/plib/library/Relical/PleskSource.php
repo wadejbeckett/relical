@@ -31,6 +31,11 @@ use Throwable;
  *  - API-RPC <service-plan><get> and <service-plan-addon><get> with a
  *    <guid> filter per plan: each plan's `plan-items` (scope plan-items
  *    only);
+ *  - only when one of those plans is still unread (a reseller's plan,
+ *    which the administrator's reads answer 1013, F60): API-RPC
+ *    <reseller><get><filter><all/></filter><dataset><gen-info/></dataset>
+ *    </get></reseller> once, then the two plan reads again with the
+ *    unread GUIDs and <owner-id> per reseller (plans());
  *  - pm_Client::getByClientId() or pm_Client::getByLogin(), once per
  *    distinct owner: its id, login and type (amendment A1);
  *  - API-RPC <site><get><filter><parent-id>…</parent-id></filter>
@@ -544,6 +549,25 @@ final class PleskSource
      * fails as a whole, so its subscriptions are left out instead of
      * being read as carrying none of its items.
      *
+     * The administrator's reads list the administrator's own plans only:
+     * a plan a reseller owns, which the subscriptions of the reseller's
+     * customers follow, answers 1013 there and is read only with the
+     * reseller's id in `<owner-id>` (F60). So when a GUID is still unread
+     * after the administrator's reads, and only then, the resellers are
+     * listed (resellers()) and both lists are read again by the unread
+     * GUIDs with each reseller's `<owner-id>`. The GUID is the plan's
+     * identity, so a reseller's plan named like another's is never
+     * confused with it, and a list read for the wrong reseller answers
+     * 1013. A GUID still unread then keeps its reason: the first error
+     * any read gave for it (the administrator's first, then the
+     * resellers', a failed reseller list included), "neither plan list
+     * knows it" when every read answered 1013, or "it is missing from
+     * the answer". A GUID whose administrator's read failed as a whole,
+     * even alone, stays unread with that failure whatever the other list
+     * answered, as before resellers were read, and is not read again for
+     * the resellers; a reseller's read that fails leaves unread only the
+     * GUIDs no other read answered ok for.
+     *
      * @param array<int, array<string, mixed>> $info webspaceInfo() by webspace id
      * @return array{0: PlanIndex, 1: array<string, string>} the index, and plan GUID => why its items are unknown
      */
@@ -553,19 +577,58 @@ final class PleskSource
         foreach ($info as $i) {
             if (!$i['customised']) {
                 foreach ($i['plan_guids'] as $guid) {
-                    $guids[$guid] = true;
+                    $guids[(string) $guid] = true;
                 }
             }
         }
         $index = new PlanIndex();
-        $unread = [];
         $read = [];
         $errors = [];
         $unknown = [];
+        $unread = $this->readPlans($index, array_map('strval', array_keys($guids)), null, $read, $errors, $unknown);
+        $readers = 1;
+        $unreadGuids = array_values(array_filter(array_map('strval', array_keys($guids)), static fn (string $guid): bool => !isset($read[$guid]) && !isset($unread[$guid])));
+        if ($unreadGuids !== []) {
+            [$resellers, $resellersFailed] = $this->resellers();
+            foreach ($resellers as $reseller) {
+                $this->readPlans($index, $unreadGuids, $reseller, $read, $errors, $unknown);
+            }
+            $readers += count($resellers);
+            if ($resellersFailed !== null) {
+                foreach ($unreadGuids as $guid) {
+                    $errors[$guid] ??= 'the resellers could not be read: ' . $resellersFailed;
+                }
+            }
+        }
+        foreach ($unreadGuids as $guid) {
+            if (!isset($read[$guid])) {
+                $unread[$guid] = $errors[$guid] ?? (($unknown[$guid] ?? 0) === 2 * $readers ? 'neither plan list knows it' : 'it is missing from the answer');
+            }
+        }
+
+        return [$index, $unread];
+    }
+
+    /**
+     * Reads the plans of the given GUIDs from both plan lists, as the
+     * administrator (no owner) or with one reseller's `<owner-id>`, into
+     * the index; records for each GUID whether a list answered ok, the
+     * first error, and how many lists answered 1013.
+     *
+     * @param list<string>          $guids
+     * @param array<string, true>   $read    GUID => answered ok, filled in
+     * @param array<string, string> $errors  GUID => the first error, filled in
+     * @param array<string, int>    $unknown GUID => how many lists answered 1013, filled in
+     * @return array<string, string> GUID => why, for each GUID a list request failed for as a whole, even alone
+     */
+    private function readPlans(PlanIndex $index, array $guids, ?int $owner, array &$read, array &$errors, array &$unknown): array
+    {
+        $failedAlone = [];
+        $ownerElement = $owner === null ? '' : '<owner-id>' . $owner . '</owner-id>';
         foreach (['service-plan', 'service-plan-addon'] as $list) {
-            [$results, $failed] = $this->bulk(array_map('strval', array_keys($guids)), static fn (array $chunk): string => '<' . $list . '><get><filter>'
+            [$results, $failed] = $this->bulk($guids, static fn (array $chunk): string => '<' . $list . '><get><filter>'
                 . implode('', array_map(static fn ($g): string => '<guid>' . htmlspecialchars((string) $g, ENT_XML1) . '</guid>', $chunk))
-                . '</filter></get></' . $list . '>', '//' . $list . '/get/result');
+                . '</filter>' . $ownerElement . '</get></' . $list . '>', '//' . $list . '/get/result');
             foreach ($results as $result) {
                 $guid = $index->add($result);
                 if ($guid !== null) {
@@ -580,18 +643,48 @@ final class PleskSource
                 }
             }
             foreach ($failed as $guid => $why) {
-                $unread[(string) $guid] = $why;
+                $errors[(string) $guid] ??= $why;
+                $failedAlone[(string) $guid] ??= $why;
             }
-        }
-        foreach (array_keys($guids) as $guid) {
-            $guid = (string) $guid;
-            if (isset($read[$guid]) || isset($unread[$guid])) {
-                continue;
-            }
-            $unread[$guid] = $errors[$guid] ?? (($unknown[$guid] ?? 0) === 2 ? 'neither plan list knows it' : 'it is missing from the answer');
         }
 
-        return [$index, $unread];
+        return $failedAlone;
+    }
+
+    /**
+     * The client ids of every reseller, from one administrator's read
+     * (`<reseller><get>` with the filter `<all/>`, "All resellers on
+     * server" in the schema). Only these ids are ever named as a plan's
+     * owner: a customer's id is never one. A read that fails, or names
+     * a reseller with an error or without a usable id, gives the reason
+     * as the second value, so that the plans still unread are not taken
+     * for plans no reseller owns.
+     *
+     * @return array{0: list<int>, 1: ?string} the reseller ids, and why the list is incomplete (null when it is not)
+     */
+    private function resellers(): array
+    {
+        try {
+            $results = $this->call('<reseller><get><filter><all/></filter><dataset><gen-info/></dataset></get></reseller>')->xpath('//reseller/get/result') ?: [];
+        } catch (Throwable $e) {
+            return [[], trim($e->getMessage())];
+        }
+        $ids = [];
+        $why = null;
+        foreach ($results as $result) {
+            if ((string) $result->status !== 'ok') {
+                $why ??= trim((string) $result->errtext);
+                continue;
+            }
+            $id = trim((string) $result->id);
+            if (preg_match('/^[1-9][0-9]{0,9}$/D', $id) !== 1) {
+                $why ??= 'Plesk gave a reseller without its id';
+                continue;
+            }
+            $ids[(int) $id] = true;
+        }
+
+        return [array_keys($ids), $why];
     }
 
     /**

@@ -907,6 +907,46 @@ Results:
       facts O2, O3, O8 and O10 of `docs/contract/0.3.0.md`, and O5 on the
       production server.
 
+## 0.3.0: plans owned by resellers (task E4b, 9 November 2026)
+
+A subscription of a reseller's customer follows a service plan, and
+perhaps add-on plans, that the reseller owns. The administrator's plan
+reads by GUID answer `1013` for such a plan; the same read with
+`<owner-id>` naming the reseller answers it (fact F60 of
+`docs/contract/0.3.0-pinned-plesk.md`, observed by task I3 on a
+production server; amendment A14 of `docs/contract/0.3.0.md`).
+`PleskSource` now lists the resellers and reads the still unread plans
+again for each of them, and only when a plan is still unread.
+
+The Docker run cannot cover this: the image's trial licence allows one
+customer and no reseller, so no reseller-owned plan, and no
+subscription following one, can be made there; `run.sh` is unchanged
+and its servers make no reseller request, since every plan they use is
+the administrator's. What covers it instead:
+
+- `PleskSourceTest` with the stand-in `PleskStandIn`, whose reseller
+  answers are synthesised in the shape of the recorded administrator
+  plan answers and of the image's API schema (`reseller.xsd`,
+  `domain_template.xsd`, `domain_addon_template.xsd`): a reseller's
+  plan and add-on plan are read with its `<owner-id>`; two resellers'
+  plans of the same name each go to their own subscriptions; only
+  reseller ids are named as owners; a server whose plans are all read
+  makes no reseller request and no further plan read; a plan no reseller
+  knows keeps its note; a failed reseller list (request failure, error
+  result, result without an id) and a failed plan read for one reseller
+  leave out only the subscriptions on the plans they left unread, with
+  the failure as the reason.
+- The three new request forms validate against the image's
+  `agent_input.xsd` (checked once by hand with PHP's
+  `DOMDocument::schemaValidate()`; the same read with `<owner-id>`
+  before `<filter>` does not).
+- The first production inventory after release (pilot, task I6) shows
+  the subscriptions on reseller plans in the inventory with their plan
+  items, and no "neither plan list knows it" note for them.
+
+I3 also closed O10 (the `stat` `domains` count includes add-on domains),
+which needed no code change.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls

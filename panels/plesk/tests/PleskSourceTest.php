@@ -127,6 +127,7 @@ final class PleskSourceTest extends TestCase
         self::assertSame(3, $plesk->count('database'));
         self::assertSame(1, $plesk->count('db_server'));
         self::assertSame(['id:6', 'id:5'], $plesk->lookups, 'one account lookup per distinct owner');
+        self::assertSame(0, $plesk->count('reseller'), 'no reseller read when every plan is read');
     }
 
     public function testEachWebspaceCarriesWhatArchivingNeeds(): void
@@ -996,6 +997,206 @@ final class PleskSourceTest extends TestCase
 
         self::assertSame([['relical-mail']], array_column($source->webspaces('plan-items'), 'plan_items'));
         self::assertSame([], $source->notes());
+    }
+
+    private const G_R9_PLAN = 'a9a9a9a9-0000-4000-8000-0000000000a9';
+    private const G_R9_ADDON = 'a9a9a9a9-0000-4000-8000-0000000009ad';
+    private const G_R10_PLAN = 'b0b0b0b0-0000-4000-8000-0000000000b0';
+    private const RESELLER_LIST = '<reseller><get><filter><all/></filter><dataset><gen-info/></dataset></get></reseller>';
+
+    /**
+     * A server where webspace 1 follows reseller 9's service plan and its
+     * add-on plan, 2 follows reseller 10's service plan of the same name,
+     * and 3 follows the administrator's plan. The subscriptions are owned
+     * by the customers 5 and 6, never by a reseller (F60: a reseller's
+     * customer's subscription follows the reseller's plan).
+     */
+    private static function resold(): PleskStandIn
+    {
+        $plesk = (new PleskStandIn())
+            ->add(1, ['items' => [], 'plans' => [self::G_R9_PLAN, self::G_R9_ADDON]])
+            ->add(2, ['items' => [], 'plans' => [self::G_R10_PLAN], 'owner' => ['id' => '6']])
+            ->add(3, ['items' => []]);
+        $plesk->plans[PleskStandIn::PLAN] = [self::ITEM_WEB];
+        $plesk->resellers = [
+            9 => ['login' => 'res1', 'plans' => [self::G_R9_PLAN => [self::ITEM_MAIL]], 'addons' => [self::G_R9_ADDON => [self::ITEM_WEB]]],
+            10 => ['login' => 'res2', 'plans' => [self::G_R10_PLAN => []]],
+        ];
+        $plesk->planNames = [self::G_R9_PLAN => 'Hosting', self::G_R10_PLAN => 'Hosting'];
+
+        return $plesk;
+    }
+
+    /** @return list<string> the owner-id of every plan read that names one */
+    private static function planOwners(PleskStandIn $plesk): array
+    {
+        $owners = [];
+        foreach ($plesk->requests as $request) {
+            if (str_starts_with($request, '<service-plan') && preg_match('#<owner-id>([^<]*)</owner-id>#', $request, $m) === 1) {
+                $owners[] = $m[1];
+            }
+        }
+
+        return $owners;
+    }
+
+    /**
+     * A plan the administrator's reads do not know (1013 from both lists)
+     * is read again for each reseller with its <owner-id> (F60): every
+     * subscription that follows a reseller's plan is inventoried with that
+     * plan's items. Two resellers' plans of the same name are each read
+     * for their own subscriptions, by GUID, and only resellers are named
+     * as owners, never the customers that own the subscriptions.
+     */
+    public function testResellersPlansAreReadWithTheirOwner(): void
+    {
+        $plesk = self::resold();
+
+        $source = self::source($plesk);
+        $webspaces = $source->webspaces('plan-items');
+
+        self::assertSame([1, 2, 3], array_column($webspaces, 'id'));
+        self::assertSame([['relical-mail', 'relical-web'], [], ['relical-web']], array_column($webspaces, 'plan_items'));
+        self::assertSame([], $source->notes());
+        self::assertSame(1, $plesk->count('reseller'));
+        self::assertContains(self::RESELLER_LIST, $plesk->requests);
+        $unread = '<guid>' . self::G_R9_PLAN . '</guid><guid>' . self::G_R9_ADDON . '</guid><guid>' . self::G_R10_PLAN . '</guid>';
+        foreach (['service-plan', 'service-plan-addon'] as $list) {
+            foreach (['9', '10'] as $reseller) {
+                self::assertContains('<' . $list . '><get><filter>' . $unread . '</filter><owner-id>' . $reseller . '</owner-id></get></' . $list . '>', $plesk->requests);
+            }
+        }
+        self::assertSame(['9', '9', '10', '10'], self::planOwners($plesk), 'one read per list and reseller, and no customer named as owner');
+    }
+
+    /** The plan items each reseller's plan of the same name carries go to its own subscriptions only. */
+    public function testTwoResellersPlansOfTheSameNameAreNotConfused(): void
+    {
+        $plesk = self::resold();
+        $plesk->resellers[10]['plans'][self::G_R10_PLAN] = [self::ITEM_WEB];
+        $plesk->resellers[9]['addons'] = [self::G_R9_ADDON => []];
+
+        $webspaces = self::source($plesk)->webspaces('plan-items');
+
+        self::assertSame([['relical-mail'], ['relical-web'], ['relical-web']], array_column($webspaces, 'plan_items'));
+    }
+
+    /**
+     * A server whose plans the administrator's reads all answer makes no
+     * reseller request and no further plan read, resellers or not: the
+     * request count is what it was before reseller plans were read.
+     *
+     * @dataProvider scopeProvider
+     */
+    public function testNoResellerRequestWhenEveryPlanIsRead(string $scope): void
+    {
+        $plesk = self::mixed();
+        $plesk->resellers = [9 => ['login' => 'res1', 'plans' => [self::G_R9_PLAN => [self::ITEM_MAIL]]]];
+
+        self::source($plesk)->webspaces($scope);
+
+        self::assertSame(0, $plesk->count('reseller'));
+        self::assertSame($scope === 'all' ? 0 : 1, $plesk->count('service-plan'));
+        self::assertSame($scope === 'all' ? 0 : 1, $plesk->count('service-plan-addon'));
+        self::assertSame([], self::planOwners($plesk));
+    }
+
+    /**
+     * A plan no reseller knows either keeps the note it had before
+     * resellers were asked; a server without resellers reads none of its
+     * plans again.
+     */
+    public function testAPlanNoResellerKnowsKeepsItsNote(): void
+    {
+        foreach ([[], [9 => ['login' => 'res1', 'plans' => [self::G_R9_PLAN => [self::ITEM_MAIL]]]]] as $resellers) {
+            $plesk = (new PleskStandIn())->add(1, ['plans' => [self::G_UNKNOWN_PLAN]])->add(2, []);
+            $plesk->resellers = $resellers;
+
+            $source = self::source($plesk);
+
+            self::assertSame([2], array_column($source->webspaces('plan-items'), 'id'));
+            self::assertSame(['left out of the backup: Plesk could not report its plan items (the plan ' . self::G_UNKNOWN_PLAN . ': neither plan list knows it)'], array_column($source->notes(), 'reason'));
+            self::assertSame(1, $plesk->count('reseller'));
+            self::assertSame(1 + count($resellers), $plesk->count('service-plan'));
+            self::assertSame(1 + count($resellers), $plesk->count('service-plan-addon'));
+        }
+    }
+
+    /** @return array<string, array{0: callable(PleskStandIn): void, 1: string}> */
+    public static function failedResellerListProvider(): array
+    {
+        return [
+            'the request fails' => [static function (PleskStandIn $p): void {
+                $p->fail = static fn (string $r): ?string => str_starts_with($r, '<reseller>') ? 'busy' : null;
+            }, 'the resellers could not be read: Plesk API-RPC error: busy'],
+            'an error result' => [static function (PleskStandIn $p): void {
+                $p->resellerAnswer = ['<result><status>ok</status><id>9</id><data><gen-info><login>res1</login></gen-info></data></result>', '<result><status>error</status><errcode>1000</errcode><errtext>Internal error</errtext></result>'];
+            }, 'the resellers could not be read: Internal error'],
+            'a result without an id' => [static function (PleskStandIn $p): void {
+                $p->resellerAnswer = ['<result><status>ok</status><data><gen-info><login>res2</login></gen-info></data></result>'];
+            }, 'the resellers could not be read: Plesk gave a reseller without its id'],
+        ];
+    }
+
+    /**
+     * A reseller list that cannot be read leaves out only the
+     * subscriptions whose plans were still unread, with the reason; the
+     * others stay in the inventory. It is never read as "no plan list
+     * knows it".
+     *
+     * @dataProvider failedResellerListProvider
+     * @param callable(PleskStandIn): void $break
+     */
+    public function testAFailedResellerListLeavesOutOnlyTheSubscriptionsItWasFor(callable $break, string $why): void
+    {
+        $plesk = self::resold();
+        $plesk->webspaces[1]['plans'] = [self::G_R10_PLAN];
+        $break($plesk);
+
+        $source = self::source($plesk);
+
+        self::assertSame([3], array_column($source->webspaces('plan-items'), 'id'));
+        self::assertSame([
+            'left out of the backup: Plesk could not report its plan items (the plan ' . self::G_R10_PLAN . ': ' . $why . ')',
+            'left out of the backup: Plesk could not report its plan items (the plan ' . self::G_R10_PLAN . ': ' . $why . ')',
+        ], array_column($source->notes(), 'reason'));
+        self::assertSame(['1', '2'], array_column($source->notes(), 'id'));
+        if (str_contains($why, 'without its id')) {
+            self::assertSame([], self::planOwners($plesk), 'no plan read for a reseller whose id is unknown');
+        }
+    }
+
+    /**
+     * A plan read for one reseller that fails (the request, even one GUID
+     * at a time) leaves out the subscriptions on the plans no reseller
+     * answered for, with the failure, never as an unknown plan; the
+     * plans another reseller answered for are read.
+     */
+    public function testAFailedPlanReadForOneResellerLeavesOutOnlyItsUnreadPlans(): void
+    {
+        $plesk = self::resold();
+        $plesk->fail = static fn (string $r): ?string => str_contains($r, '<owner-id>9</owner-id>') ? 'busy' : null;
+
+        $source = self::source($plesk);
+
+        self::assertSame([2, 3], array_column($source->webspaces('plan-items'), 'id'));
+        self::assertSame(['left out of the backup: Plesk could not report its plan items (the plan ' . self::G_R9_PLAN . ': Plesk API-RPC error: busy)'], array_column($source->notes(), 'reason'));
+        self::assertSame(['1'], array_column($source->notes(), 'id'));
+    }
+
+    /**
+     * A plan read for a reseller that answers an error result other than
+     * 1013 for a GUID no other reader knows names that error.
+     */
+    public function testAResellersErrorResultIsTheReason(): void
+    {
+        $plesk = self::resold();
+        $plesk->resellerErrors = ['service-plan 9 ' . self::G_R9_PLAN => ['1000', 'Internal error']];
+
+        $source = self::source($plesk);
+
+        self::assertSame([2, 3], array_column($source->webspaces('plan-items'), 'id'));
+        self::assertSame(['left out of the backup: Plesk could not report its plan items (the plan ' . self::G_R9_PLAN . ': Internal error)'], array_column($source->notes(), 'reason'));
     }
 
     /**
