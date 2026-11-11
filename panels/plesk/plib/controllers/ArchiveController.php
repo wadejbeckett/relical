@@ -656,7 +656,7 @@ class ArchiveController extends pm_Controller_Action
         $answer = null;
         $this->view->readError = '';
         try {
-            Command::jobId($job);
+            Command::taskId($job);
             $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, $job], self::SCRIPT_TIMEOUT);
             if ($result['code'] === 0 && is_array($result['data'])) {
                 $answer = $result['data'];

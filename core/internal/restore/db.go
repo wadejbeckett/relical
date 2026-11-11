@@ -78,7 +78,7 @@ func RunDB(ctx context.Context, env job.Env, req DBRequest) (DBResult, error) {
 		return res, err
 	}
 	tag := job.DBTag + ":" + req.Database
-	snaps, err := r.Snapshots(ctx, tag)
+	snaps, err := env.Snapshots(ctx, r, tag)
 	if err != nil {
 		return res, err
 	}

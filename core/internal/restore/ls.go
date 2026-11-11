@@ -65,7 +65,7 @@ func Ls(ctx context.Context, env job.Env, req LsRequest) (LsResult, error) {
 	if err != nil {
 		return res, err
 	}
-	snaps, err := r.Snapshots(ctx, "")
+	snaps, err := env.Snapshots(ctx, r, "")
 	if err != nil {
 		return res, err
 	}

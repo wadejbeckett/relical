@@ -186,7 +186,7 @@ final class SettingsTest extends TestCase
         self::assertSame([], self::stored(['client_intervals' => '12,12'])->clientLimits()['client_intervals']);
         self::assertSame(-1, $settings->archiveHoldDays(), 'the configuration refuses it, so it is not written');
         $this->expectException(\InvalidArgumentException::class);
-        \Noiz\Relical\ConfigWriter::render(['archive_hold_days' => $settings->archiveHoldDays()] + self::configFor(), 'host.example.test');
+        \Noiz\Relical\ConfigWriter::render(\Noiz\Relical\ConfigWriter::input(['archive_hold_days' => $settings->archiveHoldDays()] + self::configFor(), [], []), 'host.example.test');
     }
 
     /** @return array<string, mixed> a valid configInput() without the archive keys */
@@ -235,7 +235,7 @@ final class SettingsTest extends TestCase
     {
         $stored = self::stored(['archive_auto_purge' => '1', 'archive_hold_days' => '400', 'escrow_recipients' => self::AGE1 . "\n" . self::AGE2]
             + ['sftp_host' => 'u000000-sub1.your-storagebox.example', 'sftp_user' => 'u000000-sub1']);
-        $config = \Noiz\Relical\ConfigWriter::render($stored->configInput(), 'host.example.test');
+        $config = \Noiz\Relical\ConfigWriter::render(\Noiz\Relical\ConfigWriter::input($stored->configInput(), [], []), 'host.example.test');
 
         self::assertSame(400, $config['archive']['hold_days']);
         self::assertTrue($config['archive']['auto_purge']);
@@ -362,7 +362,7 @@ final class SettingsTest extends TestCase
         $settings = self::stored(['escrow_recipients' => self::AGE1 . ',' . self::SECRET]
             + ['sftp_host' => 'u000000-sub1.your-storagebox.example', 'sftp_user' => 'u000000-sub1']);
         try {
-            \Noiz\Relical\ConfigWriter::render($settings->configInput(), 'host.example.test');
+            \Noiz\Relical\ConfigWriter::render(\Noiz\Relical\ConfigWriter::input($settings->configInput(), [], []), 'host.example.test');
             self::fail('a stored secret key reached the configuration');
         } catch (\InvalidArgumentException $e) {
             self::assertStringNotContainsStringIgnoringCase(substr(self::SECRET, 16, 20), $e->getMessage());

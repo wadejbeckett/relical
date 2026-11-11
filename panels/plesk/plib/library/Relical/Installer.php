@@ -99,7 +99,7 @@ final class Installer
     /**
      * @param bool                  $upgrade         Plesk passed `upgrade`
      * @param array<string, string> $units           Units::renderAll()
-     * @param array<string, mixed>  $configInput     Settings::configInput() of $settings
+     * @param array<string, mixed>  $configInput     ConfigWriter::input() of $settings and the records (ConfigFiles::input())
      * @param string                $serverId        this server's host name
      * @param array<string, string> $settings        savedSettings()['values']: mirrored to panel-settings.json
      * @param bool                  $restoreSettings savedSettings()['restore']: put $settings back into pm_Settings first
@@ -110,7 +110,10 @@ final class Installer
     public function install(bool $upgrade, array $units, array $configInput, string $serverId, array $settings = [], bool $restoreSettings = false): array
     {
         $binaries = $this->verifiedBinaries();
-        $withDestination = trim((string) ($configInput['sftp_host'] ?? '')) !== '';
+        // config.json is written once the 0.3.0 settings are saved or a
+        // destination record exists; until then the core has nowhere to
+        // write and nothing runs.
+        $withDestination = ConfigWriter::writesConfig($configInput);
         if ($withDestination) {
             // A bad setting stops the install here, before anything changes,
             // rather than after the new binaries are live. The rules are the

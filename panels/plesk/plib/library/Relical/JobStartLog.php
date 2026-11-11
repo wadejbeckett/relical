@@ -49,7 +49,7 @@ final class JobStartLog
 
     public function path(string $id): string
     {
-        return $this->dir . '/' . Command::jobId($id) . '.start';
+        return $this->dir . '/' . Command::taskId($id) . '.start';
     }
 
     /**

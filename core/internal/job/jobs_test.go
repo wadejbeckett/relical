@@ -404,14 +404,6 @@ func TestMissingRepositoryFailsWithoutAJobElsewhere(t *testing.T) {
 	}
 }
 
-// writeKey gives sub a key, as a backup would.
-func writeKey(t *testing.T, e Env, sub string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(e.Cfg.KeysDir, sub+".key"), []byte("k\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // forget --job j1 thins only j1's copies made by this server, in each
 // subscription's repository at the job's destination: --tag job:j1 and
 // --host, with the subscription's own retention for j1 when the

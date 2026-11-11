@@ -146,6 +146,7 @@ final class OverviewTest extends TestCase
             'sftp_host' => 'u000000-sub1.your-storagebox.example', 'sftp_port' => 23, 'sftp_user' => 'u000000-sub1',
             'sftp_path' => 'relical', 'retention' => ['daily' => 14, 'weekly' => 8, 'monthly' => 12],
             'backup_time' => '01:00', 'limit_upload_kib' => 0,
+            'destination_records' => [], 'jobs' => [],
         ], 'host.example.test');
         file_put_contents($this->dir . '/config.json', \Noiz\Relical\ConfigWriter::toJson($config));
 
@@ -155,6 +156,11 @@ final class OverviewTest extends TestCase
         self::assertSame('', Overview::configuredDestination($this->dir . '/bad.json'));
         file_put_contents($this->dir . '/garbage.json', 'not json');
         self::assertSame('', Overview::configuredDestination($this->dir . '/garbage.json'));
+
+        // Written from a destination record and a job alone, without 0.3.0
+        // settings: not a 0.3.0 configuration left from before.
+        copy(__DIR__ . '/fixtures/contract/config-jobs.json', $this->dir . '/jobs.json');
+        self::assertSame('', Overview::configuredDestination($this->dir . '/jobs.json'));
 
         self::assertSame('a@b.example:c (port 22)', Overview::parse(['config_destination' => 'a@b.example:c (port 22)'], 'x')['config_destination']);
         self::assertSame('', Overview::parse(null, 'x')['config_destination']);

@@ -8,7 +8,8 @@ use RuntimeException;
 
 /**
  * Writes /etc/relical/config.json and /etc/relical/mysql.cnf, both 0600 and
- * each atomically. Used by write-config.php (on every settings save) and by
+ * each atomically. Used by write-config.php (on every settings save), by
+ * destinations.php and jobs.php (after each save of a record) and by
  * post-install.php; inventory.php (every run) refreshes mysql.cnf when
  * Plesk's MySQL admin password has changed.
  *
@@ -18,8 +19,29 @@ use RuntimeException;
  */
 final class ConfigFiles
 {
+    /** How long a writer waits for the configuration lock (locked()). */
+    public const LOCK_WAIT = 30.0;
+
     /**
-     * @param array<string, mixed> $input    Settings::configInput()
+     * The input of every configuration this server writes
+     * (ConfigWriter::input()): the 0.3.0 settings with the destination and
+     * job records, read as root. A record that cannot be read fails it, so
+     * a configuration is never written without a job or destination that
+     * is there.
+     *
+     * @return array<string, mixed>
+     */
+    public static function input(Settings $settings, ?DestinationStore $destinations = null, ?BackupJobStore $jobs = null): array
+    {
+        return ConfigWriter::input(
+            $settings->configInput(),
+            ($destinations ?? DestinationStore::fromPlesk())->all(),
+            ($jobs ?? BackupJobStore::fromPlesk())->all()
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $input    ConfigWriter::input(), as input() builds it
      * @param string               $serverId this server's host name
      */
     public static function write(array $input, string $serverId): void
@@ -27,6 +49,98 @@ final class ConfigFiles
         $config = ConfigWriter::render($input, $serverId);
         self::writeMysqlOptionFile();
         RootFile::write(Paths::CONFIG, ConfigWriter::toJson($config));
+    }
+
+    /**
+     * Writes the configuration again from this server's saved settings and
+     * records, as root, after a destination or job record was saved
+     * (destinations.php, jobs.php), so the core runs what the screens show.
+     * Without 0.3.0 settings the records alone give the configuration.
+     *
+     * The input is read and the file written under the configuration lock
+     * (locked()), as write-config.php does, so two saves at the same time
+     * never leave a configuration rendered from records read before the
+     * other save: the last writer read what the first one stored.
+     *
+     * @param ?callable(): array<string, mixed>                $input the input (default: input() of the saved settings)
+     * @param ?callable(array<string, mixed>, string): void   $write the writer (default: write())
+     */
+    public static function writeSaved(string $lock = Paths::CONFIG_LOCK, ?callable $input = null, ?callable $write = null, float $wait = self::LOCK_WAIT): void
+    {
+        self::locked(static function () use ($input, $write): void {
+            $in = $input !== null ? $input() : self::input(Settings::fromPlesk());
+            ($write ?? [self::class, 'write'])($in, (string) gethostname());
+        }, $lock, $wait);
+    }
+
+    /**
+     * Runs $fn holding the configuration lock (flock of $lock,
+     * Paths::CONFIG_LOCK), which every writer of config.json from the
+     * saved settings and records takes around reading its input and
+     * writing the file. A lock that stays busy for $wait seconds fails
+     * with SettingsBusy and runs nothing.
+     *
+     * @template T
+     * @param callable(): T $fn
+     * @return T
+     */
+    public static function locked(callable $fn, string $lock = Paths::CONFIG_LOCK, float $wait = self::LOCK_WAIT): mixed
+    {
+        RootFile::ensureDir(dirname($lock), 0700);
+        if (is_link($lock)) {
+            throw new RuntimeException(sprintf('%s is a symbolic link', $lock));
+        }
+        $previousUmask = umask(0077);
+        try {
+            $handle = @fopen($lock, 'c');
+        } finally {
+            umask($previousUmask);
+        }
+        if ($handle === false) {
+            throw new RuntimeException(sprintf('could not open %s', $lock));
+        }
+        try {
+            $deadline = microtime(true) + $wait;
+            while (!flock($handle, LOCK_EX | LOCK_NB)) {
+                if (microtime(true) >= $deadline) {
+                    throw new SettingsBusy('busy: the configuration is being written by another save; try again in a moment');
+                }
+                usleep(50000);
+            }
+            try {
+                return $fn();
+            } finally {
+                flock($handle, LOCK_UN);
+            }
+        } finally {
+            fclose($handle);
+        }
+    }
+
+    /**
+     * The answer of destinations.php and jobs.php after an add or a set:
+     * when the record was stored ($answer `ok` true), the configuration is
+     * written again; when that fails the script exits 1 with
+     * "<script>: <noun> <id> was saved, but the configuration was not
+     * written: ...", since the record stays saved. A save that stored
+     * nothing writes nothing.
+     *
+     * @param array<string, mixed> $answer {"ok", "message", "record"} or {"ok": false, ...}
+     * @param callable(): void     $writeConfig writeSaved()
+     * @return array{0: int, 1: array<string, mixed>} the exit code and the JSON answer
+     */
+    public static function afterSave(string $script, string $noun, array $answer, callable $writeConfig): array
+    {
+        if (($answer['ok'] ?? false) !== true) {
+            return [0, $answer];
+        }
+        try {
+            $writeConfig();
+        } catch (\Throwable $e) {
+            return [1, ['error' => sprintf('%s: %s %s was saved, but the configuration was not written: %s', $script, $noun, (string) $answer['record']['id'], $e->getMessage())]];
+        }
+
+        return [0, $answer];
     }
 
     public static function writeMysqlOptionFile(): void

@@ -52,6 +52,9 @@ var MailboxLockWait = 2 * time.Minute
 
 var snapshotRE = regexp.MustCompile(`^(latest|[0-9a-f]{8,64})$`)
 
+// pick chooses want among snaps, which are the run's own copies
+// (job.Env.Snapshots: a job's only with --job, none of a job's without),
+// so "latest" is the newest of them and an id outside them is not found.
 func pick(snaps []restic.Snapshot, want string) (restic.Snapshot, error) {
 	if len(snaps) == 0 {
 		return restic.Snapshot{}, errors.New("no backup snapshots")
@@ -145,7 +148,7 @@ func Run(ctx context.Context, env job.Env, req Request) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	snaps, err := r.Snapshots(ctx, job.MailTag)
+	snaps, err := env.Snapshots(ctx, r, job.MailTag)
 	if err != nil {
 		return res, err
 	}

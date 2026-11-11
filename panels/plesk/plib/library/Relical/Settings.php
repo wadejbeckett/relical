@@ -140,7 +140,9 @@ final class Settings
         }
         if ($errors === []) {
             try {
-                ConfigWriter::render($input, 'localhost');
+                // The form's values alone: the records are root's to read,
+                // and a record never makes these values valid or not.
+                ConfigWriter::render(ConfigWriter::input($input, [], []), 'localhost');
             } catch (\InvalidArgumentException $e) {
                 $errors[self::SFTP_HOST] = $e->getMessage();
             }

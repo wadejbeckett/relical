@@ -154,7 +154,7 @@ final class ArchiveJob
                 throw new InvalidArgumentException('archive-job.php --result takes <job id>');
             }
 
-            return ['mode' => 'result', 'id' => Command::jobId($args[1]), 'kind' => '', 'subscription' => '', 'by' => '', 'cli' => [], 'reason' => null];
+            return ['mode' => 'result', 'id' => Command::taskId($args[1]), 'kind' => '', 'subscription' => '', 'by' => '', 'cli' => [], 'reason' => null];
         }
         $mode = 'run';
         if (($args[0] ?? '') === self::CHECK_FLAG) {
@@ -165,7 +165,7 @@ final class ArchiveJob
             throw new InvalidArgumentException('archive-job.php takes [--check] <job id> <kind> <subscription> <by> [<flags>], or --result <job id>');
         }
         [$id, $kind, $subscription, $by] = $args;
-        Command::jobId($id);
+        Command::taskId($id);
         if (!array_key_exists($kind, self::KINDS)) {
             throw new InvalidArgumentException(sprintf('job kind "%s" is not allowed', substr((string) preg_replace('/[^\x20-\x7e]/', '?', $kind), 0, 40)));
         }
@@ -321,14 +321,14 @@ final class ArchiveJob
             throw new InvalidArgumentException('a job id needs 3 random bytes');
         }
 
-        return Command::jobId('j' . gmdate('Ymd\THis\Z', $now) . '-' . bin2hex($random));
+        return Command::taskId('j' . gmdate('Ymd\THis\Z', $now) . '-' . bin2hex($random));
     }
 
     /** When a job was started, from its id (null when not a job id). */
     public static function startedAt(string $id): ?int
     {
         try {
-            Command::jobId($id);
+            Command::taskId($id);
         } catch (InvalidArgumentException $e) {
             return null;
         }

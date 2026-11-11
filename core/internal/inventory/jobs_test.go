@@ -103,3 +103,27 @@ func TestCoveredBy(t *testing.T) {
 		t.Errorf("j9 covers %+v", got)
 	}
 }
+
+// A subscription is job-only when it has no 0.3.0 feature, no archive
+// and a job; the 0.3.0 runs' inventory leaves exactly those out and
+// keeps the rest in order.
+func TestWithout030JobOnly(t *testing.T) {
+	j1 := []SubscriptionJob{{ID: "j1"}}
+	inv := Inventory{Subscriptions: []Subscription{
+		{Name: "a.example.test", Features: []string{"mail"}, Jobs: j1},
+		{Name: "b.example.test", Jobs: j1},
+		{Name: "c.example.test", Archive: &Archive{}, Jobs: j1},
+		{Name: "d.example.test"},
+		{Name: "e.example.test", Features: []string{"files"}},
+	}}
+	var names []string
+	for _, s := range inv.Without030JobOnly().Subscriptions {
+		names = append(names, s.Name)
+	}
+	if strings.Join(names, " ") != "a.example.test c.example.test d.example.test e.example.test" {
+		t.Errorf("kept %q", names)
+	}
+	if len(inv.Subscriptions) != 5 {
+		t.Errorf("the inventory itself changed: %d", len(inv.Subscriptions))
+	}
+}

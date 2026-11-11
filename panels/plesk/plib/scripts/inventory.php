@@ -23,9 +23,12 @@ declare(strict_types=1);
  */
 
 use Noiz\Relical\ArchiveSettings;
+use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\Command;
 use Noiz\Relical\ConfigFiles;
+use Noiz\Relical\ConfigWriter;
 use Noiz\Relical\Coverage;
+use Noiz\Relical\DestinationStore;
 use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\Inventory;
 use Noiz\Relical\Paths;
@@ -102,6 +105,27 @@ try {
     } catch (Throwable $e) {
         $recordsError = $e->getMessage();
     }
+    // The backup jobs. Records that cannot be read give no job this run
+    // and a failure line, so the 0.3.0 backups still run and nothing is
+    // backed up or thinned under a job that could not be read.
+    $jobs = [];
+    $jobsError = null;
+    try {
+        $jobs = BackupJobStore::fromPlesk()->all();
+    } catch (Throwable $e) {
+        $jobsError = $e->getMessage();
+    }
+    // The destination records only decide, with the jobs and the 0.3.0
+    // settings, whether the 0.3.0 scope still applies
+    // (ConfigWriter::usesSettingsScope): without settings and without any
+    // record the config.json in force is the 0.3.0 one.
+    $destinations = [];
+    $destinationsError = null;
+    try {
+        $destinations = DestinationStore::fromPlesk()->all();
+    } catch (Throwable $e) {
+        $destinationsError = $e->getMessage();
+    }
     $effective = EffectiveSettings::fromSettings($settings);
     $inventory = Inventory::build($webspaces, $scope, [Paths::FILES_ROOT], new ArchiveSettings(
         $effective,
@@ -111,7 +135,13 @@ try {
         $records['files'],
         $records['unreadable'],
         $recordsError
-    ));
+    ), $jobs, ConfigWriter::usesSettingsScope($settings->configInput(), $destinationsError === null ? $destinations : null, $jobsError === null ? $jobs : null));
+    if ($jobsError !== null) {
+        $inventory['skipped'][] = Inventory::failure('', 'backup jobs: the job records cannot be read: ' . $jobsError);
+    }
+    if ($destinationsError !== null) {
+        $inventory['skipped'][] = Inventory::failure('', 'destinations: the destination records cannot be read: ' . $destinationsError);
+    }
     $inventory = Inventory::withSettings($inventory, $settingsFiles['files'], $settingsFiles['unreadable'], $settingsError, $effective);
     $inventory = Inventory::withNotes($inventory, $source->notes(), $source->domainNames());
 

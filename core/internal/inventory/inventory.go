@@ -557,6 +557,31 @@ func (inv Inventory) CoveredBy(id string) []Subscription {
 	return out
 }
 
+// JobOnly is whether s is listed only for its jobs: it has no 0.3.0
+// feature and no archive, and a job covers it. 0.3.0 never listed such a
+// subscription (it was outside the scope), so the 0.3.0 runs leave it
+// out (Without030JobOnly).
+func (s Subscription) JobOnly() bool {
+	return len(s.Features) == 0 && s.Archive == nil && len(s.Jobs) > 0
+}
+
+// Without030JobOnly returns the inventory the 0.3.0 runs (backup, forget
+// and check, with --all or --subscription) work on: inv without the
+// subscriptions listed only for their jobs. A subscription that left the
+// 0.3.0 scope may still have a key and a repository at its 0.3.0
+// destination; 0.3.0 kept those copies untouched, and a job that covers
+// it must not make the 0.3.0 retention thin them.
+func (inv Inventory) Without030JobOnly() Inventory {
+	out := inv
+	out.Subscriptions = nil
+	for _, s := range inv.Subscriptions {
+		if !s.JobOnly() {
+			out.Subscriptions = append(out.Subscriptions, s)
+		}
+	}
+	return out
+}
+
 // ByMailDomain returns the subscription that owns mail domain d.
 func (inv Inventory) ByMailDomain(d string) (Subscription, bool) {
 	for _, s := range inv.Subscriptions {

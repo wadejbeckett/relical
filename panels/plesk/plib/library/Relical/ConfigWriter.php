@@ -62,26 +62,110 @@ final class ConfigWriter
     private const TIME = '/^([01][0-9]|2[0-3]):[0-5][0-9]$/D';
 
     /**
-     * $input holds the destination, retention, backup time and upload limit
-     * (Settings::configInput()) and, optionally, the administrator's archive
-     * and escrow settings of 4.6: `archive_hold_days` (int),
-     * `archive_auto_purge` (bool) and `escrow_recipients` (list of age
-     * recipients). Each one left out takes its default (365, false, none);
-     * one that is given is validated as given. `retention` may carry `last`
-     * (default 0).
+     * The one input render() takes, built by every caller the same way
+     * (write-config.php, the installer, the settings check, and
+     * destinations.php and jobs.php after a save, through
+     * ConfigFiles::input()): the 0.3.0 settings (Settings::configInput())
+     * with the destination records (DestinationStore::all()) and the job
+     * records (BackupJobStore::all()).
      *
-     * @param array<string, mixed> $input  Settings::configInput()
+     * When no 0.3.0 settings are saved (no Storage Box host) nothing on a
+     * screen sets an upload limit, so none is rendered; the retention and
+     * backup time keep 0.3.0's defaults, which no job uses.
+     *
+     * @param array<string, mixed>       $settings     Settings::configInput()
+     * @param list<array<string, mixed>> $destinations DestinationStore::all()
+     * @param list<array<string, mixed>> $jobs         BackupJobStore::all()
+     * @return array<string, mixed>
+     */
+    public static function input(array $settings, array $destinations, array $jobs): array
+    {
+        $input = $settings;
+        if (!self::hasSettings($settings)) {
+            $input['limit_upload_kib'] = 0;
+        }
+        $input['destination_records'] = array_values($destinations);
+        $input['jobs'] = array_values($jobs);
+
+        return $input;
+    }
+
+    /** Whether the 0.3.0 settings are saved: their Storage Box host is set. */
+    public static function hasSettings(array $input): bool
+    {
+        return trim((string) ($input['sftp_host'] ?? '')) !== '';
+    }
+
+    /**
+     * Whether the 0.3.0 scope gives the inventory its features and
+     * archiving (Inventory::build()'s $withSettings): the 0.3.0 settings
+     * are saved, or no destination record and no job record exists. With
+     * neither settings nor records config.json is not written, so the one
+     * in force is the 0.3.0 one (its `storagebox`), and its nightly run
+     * keeps backing up and archiving as in 0.3.0, for example after the
+     * extension was installed again without its settings. Records that
+     * cannot be read (null) may exist, so they never count as none.
+     *
+     * @param array<string, mixed>             $settings     Settings::configInput()
+     * @param ?list<array<string, mixed>>      $destinations DestinationStore::all(), null when it cannot be read
+     * @param ?list<array<string, mixed>>      $jobs         BackupJobStore::all(), null when it cannot be read
+     */
+    public static function usesSettingsScope(array $settings, ?array $destinations, ?array $jobs): bool
+    {
+        return self::hasSettings($settings) || ($destinations === [] && $jobs === []);
+    }
+
+    /**
+     * Whether $input (input()) gives a configuration at all: the 0.3.0
+     * settings are saved or a destination record exists. Without either
+     * the core has nowhere to write, and config.json is not written.
+     *
+     * @param array<string, mixed> $input
+     */
+    public static function writesConfig(array $input): bool
+    {
+        return self::hasSettings($input) || ($input['destination_records'] ?? []) !== [];
+    }
+
+    /**
+     * $input is input(): the destination, retention, backup time and
+     * upload limit of the 0.3.0 settings and, optionally, the
+     * administrator's archive and escrow settings of 4.6:
+     * `archive_hold_days` (int), `archive_auto_purge` (bool) and
+     * `escrow_recipients` (list of age recipients). Each one left out takes
+     * its default (365, false, none); one that is given is validated as
+     * given. `retention` may carry `last` (default 0). With the 0.3.0
+     * settings saved, their destination is `storagebox` and the default.
+     *
+     * Each destination record is an entry under its id, and each job an
+     * entry of `jobs` (left out when there is none, so a server without
+     * records gets exactly the 0.3.0 configuration). Without 0.3.0
+     * settings the default destination is the job's (the core requires the
+     * default to exist), else the first record's.
+     *
+     * @param array<string, mixed> $input  input()
      * @param string               $serverId this server's host name
      * @return array<string, mixed>
      * @throws InvalidArgumentException naming the first bad value
      */
     public static function render(array $input, string $serverId): array
     {
-        $host = self::host((string) ($input['sftp_host'] ?? ''), 'Storage Box host');
+        if (!array_key_exists('destination_records', $input) || !array_key_exists('jobs', $input)) {
+            throw new InvalidArgumentException('the configuration is rendered only from ConfigWriter::input()');
+        }
+        $records = self::records($input['destination_records']);
+        // Without records the 0.3.0 settings are the only destination, and
+        // an empty host is refused as in 0.3.0.
+        $withSettings = self::hasSettings($input) || $records === [];
+        $host = $withSettings ? self::host((string) ($input['sftp_host'] ?? ''), 'Storage Box host') : '';
         $serverId = self::host(strtolower($serverId), 'server name');
-        $port = self::port($input['sftp_port'] ?? null);
-        $user = self::user((string) ($input['sftp_user'] ?? ''));
-        $path = self::path((string) ($input['sftp_path'] ?? ''));
+        $destinations = [];
+        if ($withSettings) {
+            $port = self::port($input['sftp_port'] ?? null);
+            $user = self::user((string) ($input['sftp_user'] ?? ''));
+            $path = self::path((string) ($input['sftp_path'] ?? ''));
+            $destinations[self::DESTINATION] = self::destination($user, $host, $path, self::sftpArgs($port));
+        }
         $retention = self::retention($input['retention'] ?? null);
         self::time((string) ($input['backup_time'] ?? ''));
         $limit = $input['limit_upload_kib'] ?? 0;
@@ -94,9 +178,13 @@ final class ConfigWriter
             throw new InvalidArgumentException('automatic purge must be on or off');
         }
         $recipients = self::escrowRecipients($input['escrow_recipients'] ?? []);
-        $base = sprintf('sftp:%s@%s:%s', $user, $host, $path);
+        foreach ($records as $id => $record) {
+            $destinations[$id] = $record;
+        }
+        $jobs = self::jobs($input['jobs'], array_map('strval', array_keys($records)));
+        $default = $withSettings ? self::DESTINATION : ($jobs[0]['destination'] ?? array_key_first($records));
 
-        return [
+        $config = [
             'version' => 2,
             'server_id' => $serverId,
             'restic_bin' => Paths::RESTIC_BIN,
@@ -108,17 +196,8 @@ final class ConfigWriter
             'roots' => ['files' => [Paths::FILES_ROOT], 'mail' => [Paths::MAIL_ROOT]],
             'mysql' => ['defaults_file' => Paths::MYSQL_CNF],
             'inventory_command' => Paths::inventoryCommand(),
-            'default_destination' => self::DESTINATION,
-            'destinations' => [
-                self::DESTINATION => [
-                    'repository' => $base . '/{subscription}',
-                    'archive_repository' => $base . self::ARCHIVE_SUFFIX,
-                    'env' => new \stdClass(),
-                    'sftp_args' => self::sftpArgs($port),
-                    'prune' => 'local',
-                    'owner' => 'provider',
-                ],
-            ],
+            'default_destination' => $default,
+            'destinations' => $destinations,
             'retention' => $retention,
             'limit_upload_kib' => $limit,
             'low_priority' => true,
@@ -147,6 +226,92 @@ final class ConfigWriter
                 'keep_monthly' => 12,
             ],
         ];
+        if ($jobs !== []) {
+            $config['jobs'] = $jobs;
+        }
+
+        return $config;
+    }
+
+    /**
+     * One SFTP destination entry: its repositories below the base
+     * `sftp:<user>@<host>:<path>`, the ssh options and the provider as
+     * owner, pruned here.
+     *
+     * @return array<string, mixed>
+     */
+    private static function destination(string $user, string $host, string $path, string $sftpArgs): array
+    {
+        $base = sprintf('sftp:%s@%s:%s', $user, $host, $path);
+
+        return [
+            'repository' => $base . '/{subscription}',
+            'archive_repository' => $base . self::ARCHIVE_SUFFIX,
+            'env' => new \stdClass(),
+            'sftp_args' => $sftpArgs,
+            'prune' => 'local',
+            'owner' => 'provider',
+        ];
+    }
+
+    /**
+     * The destination records' entries, by id in the order of their
+     * numbers, each checked by the rules of its form.
+     *
+     * @param mixed $records
+     * @return array<string, array<string, mixed>>
+     */
+    private static function records($records): array
+    {
+        if (!is_array($records) || !array_is_list($records)) {
+            throw new InvalidArgumentException('the destination records must be a list');
+        }
+        $out = [];
+        foreach ($records as $record) {
+            if (!is_array($record) || !is_string($record['id'] ?? null) || !is_array($record['sftp'] ?? null)) {
+                throw new InvalidArgumentException('a destination record has no id or no sftp values');
+            }
+            $id = DestinationRecord::id($record['id']);
+            if (isset($out[$id])) {
+                throw new InvalidArgumentException(sprintf('destination %s is listed twice', $id));
+            }
+            $sftp = DestinationRecord::connection($record['sftp']);
+            $out[$id] = self::destination($sftp['user'], $sftp['host'], $sftp['path'], DestinationRecord::sftpArgs($record));
+        }
+        uksort($out, static fn (string $a, string $b): int => (int) substr($a, 1) <=> (int) substr($b, 1));
+
+        return $out;
+    }
+
+    /**
+     * The jobs' entries, by id, each writing to one of the records.
+     *
+     * @param mixed        $jobs
+     * @param list<string> $records the ids of the destination records
+     * @return list<array<string, mixed>>
+     */
+    private static function jobs($jobs, array $records): array
+    {
+        if (!is_array($jobs) || !array_is_list($jobs)) {
+            throw new InvalidArgumentException('the jobs must be a list');
+        }
+        $out = [];
+        foreach ($jobs as $job) {
+            if (!is_array($job)) {
+                throw new InvalidArgumentException('a job record is not a record');
+            }
+            $entry = BackupJobRules::configEntry($job);
+            if (isset($out[$entry['id']])) {
+                throw new InvalidArgumentException(sprintf('job %s is listed twice', $entry['id']));
+            }
+            if (!in_array($entry['destination'], $records, true)) {
+                throw new InvalidArgumentException(sprintf('job %s writes to destination %s, which is not there', $entry['id'], $entry['destination']));
+            }
+            $out[$entry['id']] = $entry;
+        }
+        uksort($out, static fn (string $a, string $b): int => strnatcmp($a, $b));
+
+        return array_values($out);
     }
 
     /** @param array<string, mixed> $config */
