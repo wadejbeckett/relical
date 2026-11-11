@@ -54,6 +54,28 @@ final class InventoryJobsTest extends TestCase
         return [ConfigWriterTest::jobRecord()];
     }
 
+    /**
+     * The jobs a restore may read for a subscription (restore-read.php
+     * `jobs`, restore-run.php's check as root) are exactly those the
+     * inventory lists for it: one rule for both.
+     */
+    public function testTheJobsOfASubscriptionAreTheInventorysJobsForIt(): void
+    {
+        $inventory = Inventory::build(self::webspaces(), 'plan-items', [\Noiz\Relical\Paths::FILES_ROOT], null, self::jobs(), false);
+        foreach ($inventory['subscriptions'] as $subscription) {
+            self::assertSame(
+                array_column($subscription['jobs'], 'id'),
+                array_column(Inventory::jobsOf(self::jobs(), $subscription['name']), 'id'),
+                $subscription['name']
+            );
+        }
+        self::assertSame([['id' => 'j1', 'name' => self::jobs()[0]['name'], 'sources' => ['files', 'db']]], Inventory::jobsOf(self::jobs(), 'example.test'));
+        self::assertSame([], Inventory::jobsOf([], 'example.test'));
+
+        $this->expectException(\InvalidArgumentException::class);
+        Inventory::jobsOf(self::jobs(), '_server');
+    }
+
     public function testWithoutJobsTheInventoryIs030s(): void
     {
         $inventory = Inventory::build(self::webspaces(), 'plan-items', [\Noiz\Relical\Paths::FILES_ROOT], null, [], true);

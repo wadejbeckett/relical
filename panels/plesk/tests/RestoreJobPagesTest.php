@@ -1,0 +1,122 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Noiz\Relical\Tests;
+
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Restore from a chosen job (contract 0.4.0, "Reading a job") as far as it
+ * can be read without Plesk: the controller and the two root scripts are
+ * read as source; RestoreRequestTest, RestoreStoreTest, CommandTest and
+ * RestoreViewTest cover the functions they call.
+ */
+final class RestoreJobPagesTest extends TestCase
+{
+    private const CONTROLLER = __DIR__ . '/../plib/controllers/RestoreController.php';
+    private const SCRIPTS = __DIR__ . '/../plib/scripts/';
+
+    private static function source(string $file): string
+    {
+        return (string) file_get_contents($file);
+    }
+
+    /** The body of one method of the controller. */
+    private static function method(string $signature): string
+    {
+        $source = self::source(self::CONTROLLER);
+        $at = strpos($source, $signature);
+        self::assertIsInt($at, $signature);
+        $end = strpos($source, "\n    }\n", $at);
+
+        return substr($source, $at, (int) $end - $at);
+    }
+
+    public function testTheJobIsTakenOnlyFromTheListTheRootScriptReturns(): void
+    {
+        $source = self::source(self::CONTROLLER);
+        // The request's job is read in one place, and only handed to the choice from the list.
+        self::assertSame(1, substr_count($source, "getParam('job')"));
+        self::assertStringContainsString("\$job = RestoreRequest::job(\$list['jobs'], \$this->getRequest()->getParam('job'), \$this->access->isAdmin());", $source);
+        $choose = self::method('private function chooseJob(string $unit): bool');
+        self::assertStringContainsString('$list = $this->jobList();', $choose);
+        self::assertLessThan(strpos($choose, '$this->job = $job;'), strpos($choose, 'RestoreRequest::job('));
+        self::assertStringContainsString("RestoreRequest::jobUnit(\$list['jobs'], \$job, \$unit);", $choose);
+        // Refused: back to the restore points with the reason, nothing read.
+        self::assertMatchesRegularExpression("/catch \\(InvalidArgumentException \\\$e\\) \\{\\s*\\\$this->_status->addMessage\\('error', \\\$e->getMessage\\(\\)\\);\\s*\\\$this->redirectTo\\(\\\$this->url\\('index'\\)\\);\\s*return false;/", $choose);
+
+        $list = self::method('private function jobList(): array');
+        self::assertMatchesRegularExpression("/^private function jobList\\(\\): array\\s*\\{\\s*if \\(!\\\$this->access->isAdmin\\(\\)\\) \\{\\s*return \\['jobs' => \\[\\], 'error' => ''\\];/", $list, 'a customer reads no job');
+        self::assertStringContainsString("RootScripts::run('restore-read.php', RestoreRequest::jobsRead(\$this->subscription()), self::SCRIPT_TIMEOUT)", $list);
+        self::assertStringContainsString("RestoreRequest::jobs(\$result['data'])", $list);
+    }
+
+    public function testThePagesThatReadAJobChooseItRightAfterTheGateAndTheMailPageNever(): void
+    {
+        foreach (['index' => "''", 'files' => "'files'", 'database' => "'db'"] as $action => $unit) {
+            self::assertMatchesRegularExpression(
+                '/public function ' . $action . 'Action\(\)\s*\{\s*if \(!\$this->gate\(\'' . $action . '\'\)\) \{\s*return;\s*\}\s*if \(!\$this->chooseJob\(' . preg_quote($unit, '/') . '\)\) \{\s*return;\s*\}/',
+                self::source(self::CONTROLLER),
+                $action
+            );
+        }
+        foreach (['public function mailAction()', 'public function statusAction()'] as $signature) {
+            $body = self::method($signature);
+            self::assertStringNotContainsString('chooseJob', $body, $signature);
+            self::assertStringNotContainsString('$this->job', $body, $signature);
+        }
+        self::assertStringContainsString("RestoreRequest::mail(\$this->subscription(), \$form->getValues(), \$mailboxes['mailboxes'], \$points['points'])", self::source(self::CONTROLLER));
+    }
+
+    public function testEveryReadAndRestoreOfTheChosenJobNamesIt(): void
+    {
+        $source = self::source(self::CONTROLLER);
+        self::assertStringContainsString("RootScripts::run('restore-read.php', RestoreRequest::snapshotsRead(\$this->subscription(), \$this->job), self::SCRIPT_TIMEOUT)", $source);
+        self::assertStringContainsString("RootScripts::run('restore-read.php', RestoreRequest::lsRead(\$this->subscription(), \$point['id'], \$path, \$this->job), self::SCRIPT_TIMEOUT)", $source);
+        self::assertStringContainsString("RestoreRequest::files(\$this->subscription(), \$form->getValues(), \$points['points'], \$this->job)", $source);
+        self::assertStringContainsString("RestoreRequest::database(\$this->subscription(), \$form->getValues(), \$points['points'], \$this->job)", $source);
+        // No other read of the subscription's backups.
+        self::assertSame(4, substr_count($source, "RootScripts::run('restore-read.php'"), 'snapshots, mailboxes, ls and jobs');
+        self::assertStringContainsString("RestoreRequest::jobFeatures(\$this->jobs, \$this->job, \$this->access->features())", $source);
+        // Every link and form keeps the job once a list is there, and only then.
+        $url = self::method('private function url(string $action, array $query = []): string');
+        self::assertMatchesRegularExpression("/if \\(\\\$this->jobs !== \\[\\]\\) \\{\\s*\\\$query\\['job'\\] = \\\$this->job;\\s*\\}/", $url);
+    }
+
+    /**
+     * restore-run.php checks as root, for `--check` too and before anything
+     * is recorded or run, that a restore naming a job is an administrator's
+     * and that the job covers the subscription (a crafted POST is refused;
+     * RestoreRequestTest::testAsRootTheJobMustCoverTheSubscription).
+     */
+    public function testRestoreRunChecksTheJobAsRootBeforeAnythingRuns(): void
+    {
+        $run = self::source(self::SCRIPTS . 'restore-run.php');
+        $root = strpos($run, "ScriptIO::requireRoot('restore-run.php');");
+        $check = strpos($run, 'RestoreRequest::rootJobCheck(');
+        $answer = strpos($run, "if (\$check) {\n    ScriptIO::ok(['ok' => true]);");
+        $record = strpos($run, '$store = RestoreStore::fromPlesk();');
+        self::assertTrue(is_int($root) && is_int($check) && is_int($answer) && is_int($record));
+        self::assertTrue($root < $check && $check < $answer && $answer < $record, 'as root, before the check answer and before the record');
+        self::assertStringContainsString("static fn (string \$name): array => array_column(Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), \$name), 'id')", $run);
+        self::assertMatchesRegularExpression("/RestoreRequest::rootJobCheck\\(\\s*\\\$cliArgs,\\s*\\\$admin,/", $run);
+        self::assertMatchesRegularExpression("/catch \\(InvalidArgumentException \\\$e\\) \\{\\s*ScriptIO::fail\\('refused: ' \\. \\\$e->getMessage\\(\\), 2\\);\\s*\\} catch \\(Throwable \\\$e\\) \\{\\s*ScriptIO::fail\\('restore-run: the job records cannot be read: '/", $run);
+    }
+
+    public function testRestoreReadListsTheJobsFromTheRecordsAndChecksAJobsRead(): void
+    {
+        $read = self::source(self::SCRIPTS . 'restore-read.php');
+        $root = strpos($read, "ScriptIO::requireRoot('restore-read.php');");
+        $jobs = strpos($read, "if (\$kind === 'jobs') {");
+        $check = strpos($read, 'RestoreRequest::readJobCheck($subscription, $job,');
+        $cache = strpos($read, '$cached = $store->cached(');
+        self::assertTrue(is_int($root) && is_int($jobs) && is_int($check) && is_int($cache));
+        self::assertTrue($root < $jobs && $jobs < $check && $check < $cache, 'the job is checked before a cached answer is given');
+        self::assertStringContainsString('Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), $name)', $read);
+        self::assertStringContainsString("ScriptIO::ok(['jobs' => \$jobs]);", $read);
+        // The restore points of a job are cached under the job.
+        self::assertStringContainsString("'snapshots' => \$job,", $read);
+        self::assertStringContainsString("'ls' => (\$job === '' ? '' : \$job . \"\\0\") . implode(\"\\0\", array_slice(\$read, 2)),", $read);
+    }
+}

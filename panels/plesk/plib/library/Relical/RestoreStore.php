@@ -25,8 +25,9 @@ use RuntimeException;
  *   archive-read.php (ArchiveRead) about the subscription's archives, and
  *   about the server's held archives.
  * - `cache-<subscription>_<kind>[_<hash>].cache` (0600): the core's last
- *   answer to `snapshots`, `mailboxes` or one `ls` (per restore point and
- *   folder, told apart by a hash of both), or to the archive screens'
+ *   answer to `snapshots` (without a job, or per job: a hash of the job
+ *   id), `mailboxes` or one `ls` (per restore point and folder, and the
+ *   job when one is read, told apart by a hash of them), or to the archive screens'
  *   `archive-status` (per domain) and `archive-points` (per domain and
  *   archive mailbox), reused for CACHE_TTL seconds. The held list
  *   (`archive-list`) and the usage document the customer archive screens
@@ -58,6 +59,9 @@ final class RestoreStore
 
     /** The cached answers that need a key: `ls` the restore point and folder, the archive reads the domain (and mailbox), a held archive's status its archive id. */
     public const KEYED = ['ls', 'archive-status', 'archive-points', 'archive-held-status'];
+
+    /** The cached answers keyed by a job when one is read, and by nothing otherwise: a job's restore points. */
+    public const JOB_KEYED = ['snapshots'];
 
     /** The cached answers that are about the whole server, stored under `_server` and under no subscription. */
     public const SERVER_WIDE = ['archive-list', 'archive-held-status', 'usage'];
@@ -107,14 +111,18 @@ final class RestoreStore
 
     /**
      * @param string $subscription `_server` for a SERVER_WIDE answer, else a subscription
-     * @param string $key what else the answer depends on: '' for snapshots, mailboxes and the held list; the restore point and folder for ls; the domain (and mailbox) for the archive reads
+     * @param string $key what else the answer depends on: '' for mailboxes, the held list and the snapshots without a job; the job id for a job's snapshots; the restore point and folder for ls; the domain (and mailbox) for the archive reads
      */
     public function cachePath(string $subscription, string $kind, string $key = ''): string
     {
         if (!in_array($kind, self::CACHED, true)) {
             throw new \InvalidArgumentException(sprintf('"%s" is not cached', $kind));
         }
-        if (in_array($kind, self::KEYED, true) !== ($key !== '')) {
+        if (in_array($kind, self::JOB_KEYED, true)) {
+            if ($key !== '') {
+                Command::backupJobId($key);
+            }
+        } elseif (in_array($kind, self::KEYED, true) !== ($key !== '')) {
             throw new \InvalidArgumentException($kind === 'ls' ? 'an ls answer is cached per restore point and folder' : sprintf('"%s" %s', $kind, $key === '' ? 'needs a key' : 'takes no key'));
         }
         if (in_array($kind, self::SERVER_WIDE, true)) {

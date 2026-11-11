@@ -275,6 +275,48 @@ final class RestoreStoreTest extends TestCase
         self::assertNull($store->cached('example.test', 'ls', $now, '99999999'));
     }
 
+    /**
+     * The restore points of a job are cached per job: a job's list is never
+     * served for the copies without a job (0.3.0) or for another job, and
+     * the 0.3.0 list keeps its 0.3.0 file name.
+     */
+    public function testSnapshotsAreCachedPerJob(): void
+    {
+        $store = new RestoreStore($this->dir);
+        $store->ensure();
+        $now = 1793275200;
+
+        $store->cache('example.test', 'snapshots', '["0.3.0"]', $now);
+        $store->cache('example.test', 'snapshots', '["j1"]', $now, 'j1');
+
+        self::assertSame($this->dir . '/cache-example.test_snapshots.cache', $store->cachePath('example.test', 'snapshots'));
+        self::assertNotSame($store->cachePath('example.test', 'snapshots'), $store->cachePath('example.test', 'snapshots', 'j1'));
+        self::assertNotSame($store->cachePath('example.test', 'snapshots', 'j1'), $store->cachePath('example.test', 'snapshots', 'j2'));
+        self::assertSame('["0.3.0"]', $store->cached('example.test', 'snapshots', $now + 1));
+        self::assertSame('["j1"]', $store->cached('example.test', 'snapshots', $now + 1, 'j1'));
+        self::assertNull($store->cached('example.test', 'snapshots', $now + 1, 'j2'));
+        self::assertNull($store->cached('other.example.test', 'snapshots', $now + 1, 'j1'));
+
+        // A job's file copied under another job (or under no job) is not returned for it.
+        copy($store->cachePath('example.test', 'snapshots', 'j1'), $store->cachePath('example.test', 'snapshots', 'j2'));
+        self::assertNull($store->cached('example.test', 'snapshots', $now + 1, 'j2'));
+        copy($store->cachePath('example.test', 'snapshots', 'j1'), $store->cachePath('example.test', 'snapshots'));
+        self::assertNull($store->cached('example.test', 'snapshots', $now + 1));
+
+        // Only a job id keys them.
+        foreach (['J1', 'j1/..', "abcdef12\0httpdocs", '-j1'] as $key) {
+            try {
+                $store->cachePath('example.test', 'snapshots', $key);
+                self::fail($key . ' was accepted');
+            } catch (InvalidArgumentException $e) {
+                self::assertNotSame('', $e->getMessage());
+            }
+        }
+
+        // A restore of the subscription forgets every job's list too (and the copy made above).
+        self::assertSame(3, $store->clearCache('example.test'));
+    }
+
     public function testAtMostFourReadsRunOnTheServer(): void
     {
         $store = new RestoreStore($this->dir);

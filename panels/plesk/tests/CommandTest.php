@@ -1091,6 +1091,12 @@ final class CommandTest extends TestCase
         yield 'restore-read mailboxes' => ['restore-read.php', ['mailboxes', 'example.test']];
         yield 'restore-read ls top' => ['restore-read.php', ['ls', 'example.test', 'abcdef12']];
         yield 'restore-read ls path' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', 'httpdocs/fotos/ano']];
+        yield 'restore-read the jobs of a subscription' => ['restore-read.php', ['jobs', 'example.test']];
+        yield 'restore-read snapshots of a job' => ['restore-read.php', ['snapshots', 'example.test', '--job', 'j1']];
+        yield 'restore-read ls top of a job' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', '--job', 'j1']];
+        yield 'restore-read ls path of a job' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', 'httpdocs', '--job', 'j1']];
+        yield 'restore-run files of a job' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12', '--job', 'j1']];
+        yield 'restore-run check of a database of a job' => ['restore-run.php', ['--check', self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'db', '--database', 'example_wp', '--snapshot', 'abcdef12', '--job', 'j1']];
         yield 'restore-run check' => ['restore-run.php', ['--check', self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12']];
         yield 'restore-run check by an administrator' => ['restore-run.php', ['--check', self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12']];
         yield 'cache-clear all' => ['cache-clear.php', []];
@@ -1248,6 +1254,18 @@ final class CommandTest extends TestCase
         yield 'restore-read ls absolute' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', '/etc']];
         yield 'restore-read ls an option' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', '-x']];
         yield 'restore-read ls too much' => ['restore-read.php', ['ls', 'example.test', 'abcdef12', 'a', 'b']];
+        yield 'restore-read the jobs of the server' => ['restore-read.php', ['jobs', '_server']];
+        yield 'restore-read the jobs of nothing' => ['restore-read.php', ['jobs']];
+        yield 'restore-read the jobs and more' => ['restore-read.php', ['jobs', 'example.test', 'j1']];
+        yield 'restore-read the jobs of a job' => ['restore-read.php', ['jobs', 'example.test', '--job', 'j1']];
+        yield 'restore-read mailboxes of a job' => ['restore-read.php', ['mailboxes', 'example.test', '--job', 'j1']];
+        yield 'restore-read snapshots of a bad job' => ['restore-read.php', ['snapshots', 'example.test', '--job', 'J1']];
+        yield 'restore-read snapshots of a task' => ['restore-read.php', ['snapshots', 'example.test', '--job', self::JOB_ID]];
+        yield 'restore-read snapshots, job without its id' => ['restore-read.php', ['snapshots', 'example.test', '--job']];
+        yield 'restore-read snapshots, job twice' => ['restore-read.php', ['snapshots', 'example.test', '--job', 'j1', '--job', 'j1']];
+        yield 'restore-read snapshots, job first' => ['restore-read.php', ['--job', 'j1', 'snapshots', 'example.test']];
+        yield 'restore-read ls, job in the middle' => ['restore-read.php', ['ls', 'example.test', '--job', 'j1', 'abcdef12']];
+        yield 'restore-run files of a bad job' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12', '--job', 'j1/..']];
         yield 'cache-clear the server' => ['cache-clear.php', ['_server']];
         yield 'cache-clear two' => ['cache-clear.php', ['example.test', 'other.example.test']];
         yield 'control nothing' => ['control.php', []];
@@ -1404,6 +1422,32 @@ final class CommandTest extends TestCase
         self::assertStringNotContainsString('RootArgs::decode', $source);
         self::assertStringContainsString("Command::scriptArgs('subscription-settings.php', array_slice(\$argv, 1))", $source);
         self::assertStringContainsString("ScriptIO::requireRoot('subscription-settings.php')", $source);
+    }
+
+    /**
+     * restore-read.php names a job with `--job <id>` last; the core gets it
+     * last as well, and every 0.3.0 read keeps its 0.3.0 arguments.
+     */
+    public function testTheReadsOfAJobCarryTheJob(): void
+    {
+        self::assertSame(['snapshots', '--subscription', 'example.test', '--job', 'j1'], Command::readCliArgs(['snapshots', 'example.test', '--job', 'j1']));
+        self::assertSame(['ls', '--subscription', 'example.test', '--snapshot', 'abcdef12', '--job', 'j1'], Command::readCliArgs(['ls', 'example.test', 'abcdef12', '--job', 'j1']));
+        self::assertSame(['ls', '--subscription', 'example.test', '--snapshot', 'abcdef12', '--path', 'httpdocs/a', '--job', 'j1'], Command::readCliArgs(['ls', 'example.test', 'abcdef12', 'httpdocs/a', '--job', 'j1']));
+        self::assertSame(['snapshots', '--subscription', 'example.test'], Command::readCliArgs(['snapshots', 'example.test']));
+        self::assertSame(['ls', '--subscription', 'example.test', '--snapshot', 'abcdef12', '--path', 'httpdocs'], Command::readCliArgs(['ls', 'example.test', 'abcdef12', 'httpdocs']));
+
+        self::assertSame([['snapshots', 'example.test'], 'j1'], Command::readJob(['snapshots', 'example.test', '--job', 'j1']));
+        self::assertSame([['ls', 'example.test', 'abcdef12', 'httpdocs'], 'j1'], Command::readJob(['ls', 'example.test', 'abcdef12', 'httpdocs', '--job', 'j1']));
+        self::assertSame([['ls', 'example.test', 'abcdef12'], ''], Command::readJob(['ls', 'example.test', 'abcdef12']));
+        self::assertSame([['jobs', 'example.test'], ''], Command::readJob(['jobs', 'example.test']));
+
+        // The job list is answered by restore-read.php itself, never by the core.
+        try {
+            Command::readCliArgs(['jobs', 'example.test']);
+            self::fail('jobs reached the core');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('restore-read.php takes', $e->getMessage());
+        }
     }
 
     public function testEveryScriptOfTheScreensHasItsOwnArgumentRule(): void

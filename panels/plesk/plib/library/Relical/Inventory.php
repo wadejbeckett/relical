@@ -947,6 +947,34 @@ final class Inventory
     }
 
     /**
+     * The jobs that cover one subscription, by the rule that gives the
+     * inventory its `jobs` lists (jobsCovering()), with each job's name and
+     * data sources: what the administrator's restore pages may read
+     * (restore-read.php `jobs`) and what restore-run.php checks as root
+     * before a restore that names a job. Every job of this version covers
+     * the whole server, so the subscription only has to be one.
+     *
+     * @param list<array<string, mixed>> $jobs BackupJobStore::all()
+     * @return list<array{id: string, name: string, sources: list<string>}> by id, as in the inventory
+     * @throws InvalidArgumentException when $subscription is not a subscription name
+     */
+    public static function jobsOf(array $jobs, string $subscription): array
+    {
+        Command::domain($subscription);
+        $byId = [];
+        foreach ($jobs as $job) {
+            $entry = BackupJobRules::configEntry($job);
+            $byId[$entry['id']] = ['id' => $entry['id'], 'name' => $entry['name'], 'sources' => $entry['sources']];
+        }
+        $out = [];
+        foreach (self::jobsCovering($jobs)['jobs'] as $covering) {
+            $out[] = $byId[$covering['id']];
+        }
+
+        return $out;
+    }
+
+    /**
      * What the jobs give each subscription they cover: its `jobs` entries
      * and the data sources they tick together. Every job of this version
      * covers the whole server (BackupJobRules), so it is the same for every

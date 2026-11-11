@@ -41,6 +41,15 @@ declare(strict_types=1);
  * exempt. The subscription's restore lock and the server's slots apply to
  * both kinds.
  *
+ * A restore that names a backup job (`--job <id>`, the administrator's
+ * restore from a job, contract 0.4.0 "Reading a job") is checked as root
+ * the same way, for `--check` too: it must be an administrator's
+ * (customers restore without the copies of a job in this version), and
+ * the job must cover S as the job records say now (Inventory::jobsOf,
+ * RestoreRequest::rootJobCheck), so a crafted request naming another job
+ * is refused before anything runs. A restore without a job reads no job
+ * record.
+ *
  * `restore-run.php --check <id> ...` only answers {"ok": true} when the
  * same start would be accepted, and does nothing else. The screens ask it
  * through relical-root first, because the detached start's own refusal
@@ -50,10 +59,13 @@ declare(strict_types=1);
  */
 
 use Noiz\Relical\ArchiveRequest;
+use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\Command;
+use Noiz\Relical\Inventory;
 use Noiz\Relical\PleskDomains;
 use Noiz\Relical\Process;
 use Noiz\Relical\RestoreRecord;
+use Noiz\Relical\RestoreRequest;
 use Noiz\Relical\RestoreStore;
 use Noiz\Relical\RootArgs;
 use Noiz\Relical\ScriptIO;
@@ -97,6 +109,18 @@ if ($cliArgs[0] === 'archive-restore') {
         ScriptIO::fail('restore-run: ' . $e->getMessage());
     }
     $coreArgs = $archive['cli'];
+} else {
+    try {
+        RestoreRequest::rootJobCheck(
+            $cliArgs,
+            $admin,
+            static fn (string $name): array => array_column(Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), $name), 'id')
+        );
+    } catch (InvalidArgumentException $e) {
+        ScriptIO::fail('refused: ' . $e->getMessage(), 2);
+    } catch (Throwable $e) {
+        ScriptIO::fail('restore-run: the job records cannot be read: ' . $e->getMessage());
+    }
 }
 if ($check) {
     ScriptIO::ok(['ok' => true]);
