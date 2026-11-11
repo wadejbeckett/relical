@@ -6,6 +6,7 @@ namespace Noiz\Relical;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use InvalidArgumentException;
 use Throwable;
 
 /**
@@ -191,6 +192,28 @@ final class DestinationsView
         $payload = ($rev === null ? [] : ['rev' => $rev]) + $values + ['fingerprint' => $fingerprint];
 
         return (string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * The JSON destinations.php gets for a button of the page script
+     * (destination-check): `scan` (Check host key) needs only the host and
+     * port, as the page sends them before User and Path are typed; `test`
+     * (Test connection) every connection field and the checked key.
+     *
+     * @param array<string, mixed> $post the posted fields (`id`, `host`, `port`, `user`, `path`, `fingerprint`)
+     * @throws InvalidArgumentException with the first refused field's message, or "Unknown request"
+     */
+    public static function checkPayload(string $op, array $post): string
+    {
+        $text = static fn (string $key): string => is_string($post[$key] ?? null) ? trim($post[$key]) : '';
+        $id = $text('id');
+        if ($op === 'scan') {
+            return (string) json_encode(['id' => $id] + DestinationRecord::hostAndPort($post), JSON_UNESCAPED_SLASHES);
+        }
+        if ($op === 'test') {
+            return (string) json_encode(['id' => $id] + DestinationRecord::connection($post) + ['fingerprint' => $text('fingerprint')], JSON_UNESCAPED_SLASHES);
+        }
+        throw new InvalidArgumentException('Unknown request');
     }
 
     /** The message after a save: CONTENT's words. */

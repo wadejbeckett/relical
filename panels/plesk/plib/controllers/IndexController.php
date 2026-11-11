@@ -405,19 +405,9 @@ class IndexController extends pm_Controller_Action
                     throw new InvalidArgumentException('Test connection needs a saved destination');
                 }
                 $result = RootScripts::run('probe.php', [$id], self::SCRIPT_TIMEOUT);
-            } elseif ($op === 'scan' || $op === 'test') {
-                $input = ['host' => $text('host'), 'port' => $text('port'), 'user' => $text('user'), 'path' => $text('path')];
-                $errors = array_intersect_key(DestinationRecord::errors($input), $op === 'scan' ? ['host' => 1, 'port' => 1] : $input);
-                if ($errors !== []) {
-                    throw new InvalidArgumentException((string) reset($errors));
-                }
-                $connection = DestinationRecord::connection($input);
-                $payload = $op === 'scan'
-                    ? ['id' => $id, 'host' => $connection['host'], 'port' => $connection['port']]
-                    : ['id' => $id] + $connection + ['fingerprint' => $text('fingerprint')];
-                $result = RootScripts::run('destinations.php', [$op, (string) json_encode($payload, JSON_UNESCAPED_SLASHES)], self::SCRIPT_TIMEOUT);
             } else {
-                throw new InvalidArgumentException('Unknown request');
+                // Check host key needs only the host and port (DestinationsView::checkPayload).
+                $result = RootScripts::run('destinations.php', [$op, DestinationsView::checkPayload($op, $post)], self::SCRIPT_TIMEOUT);
             }
         } catch (InvalidArgumentException $e) {
             $this->_helper->json(['ok' => false, 'message' => ucfirst($e->getMessage()) . '.']);

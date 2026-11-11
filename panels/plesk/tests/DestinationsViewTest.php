@@ -266,6 +266,45 @@ final class DestinationsViewTest extends TestCase
     }
 
     /**
+     * The page script's buttons (destination-check). Check host key sends
+     * only the host and port, as the page does before User and Path are
+     * typed; Test connection sends every connection field and the key.
+     * Found in the lab: Check host key answered "User is required." on an
+     * empty User, so a key could never be checked before it was typed.
+     */
+    public function testTheButtonsPayloadsTakeWhatThePageSends(): void
+    {
+        $scan = DestinationsView::checkPayload('scan', ['op' => 'scan', 'id' => '', 'host' => ' sftp.example.test ', 'port' => '2222']);
+        self::assertSame('{"id":"","host":"sftp.example.test","port":2222}', $scan);
+        self::assertSame(['id' => null, 'host' => 'sftp.example.test', 'port' => 2222], DestinationRecord::scanPayload($scan), 'what the page sends is what the script reads');
+        self::assertSame(
+            '{"id":"d1","host":"sftp.example.test","port":22}',
+            DestinationsView::checkPayload('scan', ['id' => 'd1', 'host' => 'sftp.example.test', 'port' => '22', 'user' => '', 'path' => '']),
+            'an empty User or Path does not stop Check host key'
+        );
+
+        $test = DestinationsView::checkPayload('test', ['id' => '', 'host' => 'sftp.example.test', 'port' => '2222', 'user' => 'u000000-sub1', 'path' => 'relical', 'fingerprint' => DestinationFakes::FINGERPRINT]);
+        self::assertSame(
+            ['id' => null, 'connection' => ['host' => 'sftp.example.test', 'port' => 2222, 'user' => 'u000000-sub1', 'path' => 'relical'], 'fingerprint' => DestinationFakes::FINGERPRINT],
+            DestinationRecord::testPayload($test)
+        );
+
+        foreach ([
+            ['scan', ['host' => '', 'port' => '22'], 'Host is required'],
+            ['scan', ['host' => 'sftp.example.test', 'port' => '70000'], 'Port'],
+            ['test', ['host' => 'sftp.example.test', 'port' => '22', 'user' => '', 'path' => 'relical'], 'User is required'],
+            ['probe', ['host' => 'sftp.example.test'], 'Unknown request'],
+        ] as [$op, $post, $message]) {
+            try {
+                DestinationsView::checkPayload($op, $post);
+                self::fail("$op with " . json_encode($post) . ' was not refused');
+            } catch (\InvalidArgumentException $e) {
+                self::assertStringStartsWith($message, $e->getMessage());
+            }
+        }
+    }
+
+    /**
      * Relical for Plesk is standalone: the destination code and pages never
      * name a storage company, apart from the Hetzner Storage Box preset.
      */

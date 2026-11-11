@@ -126,6 +126,18 @@ final class DestinationRecord
     }
 
     /**
+     * The fields a host key check needs (host, port), validated.
+     *
+     * @param array<string, mixed> $input
+     * @return array{host: string, port: int}
+     */
+    public static function hostAndPort(array $input): array
+    {
+        /** @var array{host: string, port: int} */
+        return ['host' => self::field('host', $input['host'] ?? null), 'port' => self::field('port', $input['port'] ?? null)];
+    }
+
+    /**
      * A save's payload: `{"name", "preset", "host", "port", "user", "path",
      * "fingerprint"}` and, for a change of a saved record, `rev`, the
      * revision the page was built from. `fingerprint` is the host key the
