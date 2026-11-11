@@ -3,17 +3,21 @@
 declare(strict_types=1);
 
 /**
- * Reads and pins the Storage Box's SSH host key.
+ * Reads and pins a destination's SSH host key.
  *
- *     plesk bin extension --exec relical hostkey.php scan
- *     plesk bin extension --exec relical hostkey.php trust SHA256:<fingerprint>
+ *     plesk bin extension --exec relical hostkey.php scan [<destination id>]
+ *     plesk bin extension --exec relical hostkey.php trust SHA256:<fingerprint> [<destination id>]
  *
- * The host and port come from the saved settings, never from the arguments.
- * `scan` runs `ssh-keyscan -p <port> -t ed25519 <host>` (argv, no shell,
- * killed after 15 seconds) and prints the key's fingerprint. `trust` scans
- * again and writes /etc/relical/ssh/known_hosts (0600, atomically) only if
- * the key the host offers now has the fingerprint the administrator
- * confirmed; otherwise nothing is written.
+ * Without a destination id it works on the 0.3.0 destination: the host and
+ * port come from the saved settings and the key is pinned in
+ * /etc/relical/ssh/known_hosts. With one, they come from that destination
+ * record and the key is pinned in the record's own
+ * /etc/relical/ssh/known_hosts.<id>; no other file is touched. Never from
+ * the arguments. `scan` runs `ssh-keyscan -p <port> -t ed25519 <host>`
+ * (argv, no shell, killed after 15 seconds) and prints the key's
+ * fingerprint. `trust` scans again and writes the file (0600, atomically)
+ * only if the key the host offers now has the fingerprint the
+ * administrator confirmed; otherwise nothing is written.
  *
  * Prints {"host", "port", "fingerprint", "pinned"} for scan,
  * {"ok": true, "fingerprint"} for trust, or {"error": ...}.
@@ -21,12 +25,13 @@ declare(strict_types=1);
 
 use Noiz\Relical\Command;
 use Noiz\Relical\Destination;
+use Noiz\Relical\DestinationStore;
 use Noiz\Relical\HostKey;
 use Noiz\Relical\Installer;
+use Noiz\Relical\KnownHosts;
 use Noiz\Relical\LocalProbe;
 use Noiz\Relical\Paths;
 use Noiz\Relical\Process;
-use Noiz\Relical\RootFile;
 use Noiz\Relical\ScriptIO;
 use Noiz\Relical\Settings;
 
@@ -62,13 +67,15 @@ function relical_scan(Destination $destination): string
 }
 
 try {
-    $destination = Destination::fromInput(Settings::fromPlesk()->configInput());
+    $id = $args[0] === 'trust' ? ($args[2] ?? null) : ($args[1] ?? null);
+    $destination = $id === null
+        ? Destination::fromInput(Settings::fromPlesk()->configInput())
+        : DestinationStore::fromPlesk()->destination($id);
     $scan = relical_scan($destination);
 
     if ($args[0] === 'scan') {
         $key = HostKey::fromKeyscan($scan, $destination);
-        $line = $key->knownHostsLine($destination);
-        $pinned = !is_link(Paths::KNOWN_HOSTS) && is_file(Paths::KNOWN_HOSTS) && @file_get_contents(Paths::KNOWN_HOSTS) === $line;
+        $pinned = KnownHosts::pinned($destination, $key->knownHostsLine($destination));
         ScriptIO::ok([
             'host' => $destination->host,
             'port' => $destination->port,
@@ -77,10 +84,9 @@ try {
         ]);
     }
 
-    // Throws, and nothing is written, unless the fresh scan has the confirmed key.
-    $line = HostKey::trustedLine($scan, $destination, $args[1]);
-    RootFile::ensureDir(Paths::SSH_DIR, 0700);
-    RootFile::write(Paths::KNOWN_HOSTS, $line, 0600);
+    // Throws, and nothing is written, unless the fresh scan has the confirmed
+    // key; writes the destination's own file only.
+    KnownHosts::pin($destination, $scan, $args[1]);
     ScriptIO::ok(['ok' => true, 'fingerprint' => $args[1]]);
 } catch (Throwable $e) {
     ScriptIO::fail('hostkey: ' . $e->getMessage());

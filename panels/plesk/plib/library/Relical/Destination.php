@@ -7,11 +7,14 @@ namespace Noiz\Relical;
 use InvalidArgumentException;
 
 /**
- * The Storage Box the backups go to: host, SFTP port, user and base path,
- * validated with ConfigWriter's rules. It builds the argv arrays of the
+ * An SFTP destination the backups go to: host, SFTP port, user and base
+ * path, validated with ConfigWriter's rules, and the known_hosts file that
+ * pins its host key. It is the 0.3.0 destination of the saved settings
+ * (fromInput(), pinned in Paths::KNOWN_HOSTS) or a destination record
+ * (fromRecord(), pinned in its own file). It builds the argv arrays of the
  * connection checks (ssh-keyscan and an sftp probe), which root scripts run
- * without a shell; nothing here comes from a request, only from saved
- * settings.
+ * without a shell; nothing here comes from a request without being
+ * validated first.
  */
 final class Destination
 {
@@ -19,8 +22,31 @@ final class Destination
         public readonly string $host,
         public readonly int $port,
         public readonly string $user,
-        public readonly string $path
+        public readonly string $path,
+        public readonly string $knownHosts = Paths::KNOWN_HOSTS
     ) {
+    }
+
+    /**
+     * A destination record's SFTP values (DestinationRecord::values()), with
+     * the known_hosts file that pins (or will pin) its host key.
+     *
+     * @param array{host: string, port: int, user: string, path: string} $values
+     * @throws InvalidArgumentException naming the first bad value
+     */
+    public static function fromRecord(array $values, string $knownHosts): self
+    {
+        if ($knownHosts === '' || $knownHosts[0] !== '/') {
+            throw new InvalidArgumentException('the known_hosts file must be an absolute path');
+        }
+
+        return new self(
+            ConfigWriter::host((string) ($values['host'] ?? ''), 'Host'),
+            ConfigWriter::port($values['port'] ?? null, 'Port'),
+            ConfigWriter::user((string) ($values['user'] ?? ''), 'User'),
+            ConfigWriter::path((string) ($values['path'] ?? ''), 'Path'),
+            $knownHosts
+        );
     }
 
     /**
@@ -80,7 +106,7 @@ final class Destination
             $sftp, '-F', '/dev/null', '-b', '-', '-P', (string) $this->port,
             '-i', Paths::SSH_KEY,
             '-o', 'IdentitiesOnly=yes',
-            '-o', 'UserKnownHostsFile=' . Paths::KNOWN_HOSTS,
+            '-o', 'UserKnownHostsFile=' . $this->knownHosts,
             '-o', 'StrictHostKeyChecking=yes',
             '-o', 'BatchMode=yes',
             '-o', 'ConnectTimeout=' . $connectTimeout,

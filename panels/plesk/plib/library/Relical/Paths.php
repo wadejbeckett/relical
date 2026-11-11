@@ -52,6 +52,8 @@ final class Paths
     public const SUBSCRIPTION_SETTINGS_DIR = self::ETC_DIR . '/subscriptions';
     /** The per-domain records (DomainSettings), `<domain GUID>.json`. */
     public const DOMAIN_SETTINGS_DIR = self::ETC_DIR . '/domains';
+    /** The destination records (DestinationStore), `<destination id>.json`. */
+    public const DESTINATIONS_DIR = self::ETC_DIR . '/destinations';
 
     public const STATE_DIR = '/var/lib/relical';
     /**
@@ -100,6 +102,16 @@ final class Paths
 
     /** The name the core reserves for the Plesk configuration repository. */
     public const SERVER_REPO = '_server';
+
+    /**
+     * The pinned host key of one destination record: its own known_hosts
+     * file beside the 0.3.0 destination's KNOWN_HOSTS, so pinning one
+     * destination never rewrites another's.
+     */
+    public static function destinationKnownHosts(string $id): string
+    {
+        return self::SSH_DIR . '/known_hosts.' . DestinationRecord::id($id);
+    }
 
     /**
      * Plesk's install root: PRODUCT_ROOT_D when it is a plain absolute path

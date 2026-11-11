@@ -12,6 +12,8 @@ use Noiz\Relical\Command;
 use Noiz\Relical\CoreRules;
 use Noiz\Relical\Coverage;
 use Noiz\Relical\Destination;
+use Noiz\Relical\DestinationRecord;
+use Noiz\Relical\DestinationsView;
 use Noiz\Relical\DomainSettings;
 use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\EscrowUpload;
@@ -26,6 +28,7 @@ use Noiz\Relical\RootScripts;
 use Noiz\Relical\Settings;
 use Noiz\Relical\Status;
 use Noiz\Relical\SubscriptionSettings;
+use Noiz\Relical\Tabs;
 
 /**
  * The administrator's screens: settings, the Storage Box connection, the
@@ -102,6 +105,7 @@ class IndexController extends pm_Controller_Action
             $destination = null;
         }
 
+        $this->view->tabs = $this->tabs('overview');
         $this->view->settingsForm = $form;
         $this->view->form = $posted ?? $form;
         $this->view->destination = $destination?->display();
@@ -232,6 +236,236 @@ class IndexController extends pm_Controller_Action
 
         $this->view->pageTitle = 'Relical for Plesk: test connection';
         $this->view->form = $form;
+    }
+
+    // ----- destinations (CONTENT s-destinations, s-destination-add, s-destination-storagebox) -----
+
+    /** The Destinations tab: the list of destination records. */
+    public function destinationsAction()
+    {
+        $this->view->tabs = $this->tabs('destinations');
+        $this->view->zone = DestinationsView::zoneLine(self::zone(), new DateTimeImmutable('now'));
+        $this->view->addUrl = pm_Context::getActionUrl('index', 'destination-add');
+        $this->view->rows = [];
+        $this->view->error = '';
+        $result = RootScripts::run('destinations.php', ['list'], self::SCRIPT_TIMEOUT);
+        if ($result['code'] !== 0 || !is_array($result['data']['destinations'] ?? null)) {
+            $this->view->error = 'The destinations could not be read: ' . RootScripts::error($result);
+            return;
+        }
+        $this->view->rows = DestinationsView::rows($result['data']['destinations'], [$this, 'destinationUrl'], self::zone());
+    }
+
+    /**
+     * Add destination. GET: the empty form. POST: Save runs the connection
+     * test as root and stores the destination only when it passes; a
+     * failed test keeps the form as typed and stores nothing.
+     */
+    public function destinationAddAction()
+    {
+        $form = $this->destinationForm(null);
+        if ($this->getRequest()->isPost()) {
+            if ($form->isValid($this->getRequest()->getPost()) && $this->saveDestination($form, null)) {
+                $this->_helper->json(['redirect' => pm_Context::getActionUrl('index', 'destinations')]);
+                return;
+            }
+        }
+        $this->view->pageTitle = 'Add destination';
+        $this->view->zone = DestinationsView::zoneLine(self::zone(), new DateTimeImmutable('now'));
+        $this->view->form = $form;
+        $this->view->checkUrl = pm_Context::getActionUrl('index', 'destination-check');
+        $result = RootScripts::run('destinations.php', ['list'], self::SCRIPT_TIMEOUT);
+        $this->view->publicKey = $this->publicKey(is_array($result['data']['public_key'] ?? null)
+            ? $result['data']['public_key'] + ['key' => '', 'error' => '']
+            : ['key' => '', 'error' => RootScripts::error($result)]);
+    }
+
+    /**
+     * One destination's page (`?id=d1`): its facts, the form (Save runs the
+     * test, as on Add destination), Test connection and Check host key.
+     */
+    public function destinationAction()
+    {
+        $id = (string) $this->getRequest()->getParam('id');
+        try {
+            DestinationRecord::id($id);
+        } catch (InvalidArgumentException $e) {
+            throw new pm_Exception('There is no such destination.');
+        }
+        $result = RootScripts::run('destinations.php', ['get', $id], self::SCRIPT_TIMEOUT);
+        if ($result['code'] !== 0 || !is_array($result['data']['record'] ?? null)) {
+            throw new pm_Exception('The destination could not be read: ' . RootScripts::error($result));
+        }
+        $record = $result['data']['record'];
+        $form = $this->destinationForm($record);
+        if ($this->getRequest()->isPost()) {
+            if ($form->isValid($this->getRequest()->getPost()) && $this->saveDestination($form, $record)) {
+                $this->_helper->json(['redirect' => $this->destinationUrl($id)]);
+                return;
+            }
+        }
+        // The name holds no "<" or ">" (DestinationRecord), so it is safe whether Plesk escapes the title or not.
+        $this->view->pageTitle = (string) $record['name'];
+        $this->view->zone = DestinationsView::zoneLine(self::zone(), new DateTimeImmutable('now'));
+        $this->view->destinationId = $id;
+        $this->view->facts = DestinationsView::facts($record, is_string($result['data']['host_key'] ?? null) ? $result['data']['host_key'] : null, self::zone());
+        $this->view->form = $form;
+        $this->view->checkUrl = pm_Context::getActionUrl('index', 'destination-check');
+        $this->view->publicKey = $this->publicKey(is_array($result['data']['public_key'] ?? null)
+            ? $result['data']['public_key'] + ['key' => '', 'error' => '']
+            : ['key' => '', 'error' => RootScripts::error($result)]);
+    }
+
+    /**
+     * The page script's buttons, POST only (Plesk's forgery token), each
+     * answered as JSON: `op=scan` (Check host key: the host key the typed
+     * host offers now), `op=test` (Test connection of the values as typed,
+     * on Add destination; stores nothing) and `op=probe` (Test connection
+     * of a saved destination, `id`; kept as its last test).
+     */
+    public function destinationCheckAction()
+    {
+        $request = $this->getRequest();
+        if (!$request->isPost()) {
+            $this->_helper->json(['ok' => false, 'message' => 'Use the buttons of the destination page.']);
+            return;
+        }
+        $post = $request->getPost();
+        $text = static fn (string $key): string => is_string($post[$key] ?? null) ? trim($post[$key]) : '';
+        $id = $text('id');
+        $op = $text('op');
+        try {
+            if ($id !== '') {
+                DestinationRecord::id($id);
+            }
+            if ($op === 'probe') {
+                if ($id === '') {
+                    throw new InvalidArgumentException('Test connection needs a saved destination');
+                }
+                $result = RootScripts::run('probe.php', [$id], self::SCRIPT_TIMEOUT);
+            } elseif ($op === 'scan' || $op === 'test') {
+                $input = ['host' => $text('host'), 'port' => $text('port'), 'user' => $text('user'), 'path' => $text('path')];
+                $errors = array_intersect_key(DestinationRecord::errors($input), $op === 'scan' ? ['host' => 1, 'port' => 1] : $input);
+                if ($errors !== []) {
+                    throw new InvalidArgumentException((string) reset($errors));
+                }
+                $connection = DestinationRecord::connection($input);
+                $payload = $op === 'scan'
+                    ? ['id' => $id, 'host' => $connection['host'], 'port' => $connection['port']]
+                    : ['id' => $id] + $connection + ['fingerprint' => $text('fingerprint')];
+                $result = RootScripts::run('destinations.php', [$op, (string) json_encode($payload, JSON_UNESCAPED_SLASHES)], self::SCRIPT_TIMEOUT);
+            } else {
+                throw new InvalidArgumentException('Unknown request');
+            }
+        } catch (InvalidArgumentException $e) {
+            $this->_helper->json(['ok' => false, 'message' => ucfirst($e->getMessage()) . '.']);
+            return;
+        }
+        $data = $result['data'];
+        if ($result['code'] !== 0 || !is_array($data)) {
+            $this->_helper->json(['ok' => false, 'message' => DestinationsView::refusal(RootScripts::error($result))]);
+            return;
+        }
+        if ($op === 'scan') {
+            $this->_helper->json(['ok' => true, 'fingerprint' => (string) ($data['fingerprint'] ?? ''), 'pinned' => ($data['pinned'] ?? false) === true]);
+            return;
+        }
+        $this->_helper->json(['ok' => ($data['ok'] ?? false) === true, 'message' => (string) ($data['message'] ?? '')]);
+    }
+
+    /** A destination's page. Public for DestinationsView::rows(). */
+    public function destinationUrl(string $id): string
+    {
+        return pm_Context::getActionUrl('index', 'destination') . '?' . http_build_query(['id' => $id], '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /** @param ?array<string, mixed> $record the saved record, null on Add destination */
+    private function destinationForm(?array $record): pm_Form_Simple
+    {
+        $form = new pm_Form_Simple();
+        foreach (DestinationsView::formFields($record) as $field) {
+            $options = ['label' => $field['label'], 'value' => $field['value'], 'required' => $field['required']];
+            if ($field['options'] !== []) {
+                $options['multiOptions'] = $field['options'];
+            }
+            if ($field['description'] !== '') {
+                $options['description'] = $field['description'];
+            }
+            $form->addElement($field['type'], $field['name'], $options);
+        }
+        $form->addElement('hidden', DestinationsView::FINGERPRINT_ELEMENT, ['value' => '']);
+        if ($record !== null) {
+            $form->addElement('hidden', DestinationsView::REV_ELEMENT, ['value' => (string) $record['rev']]);
+        }
+        $form->addControlButtons([
+            'sendTitle' => 'Save',
+            'cancelLink' => pm_Context::getActionUrl('index', 'destinations'),
+        ]);
+
+        return $form;
+    }
+
+    /**
+     * Has root test and store the form's destination (destinations.php add
+     * or set). A refused value goes under its field; a failed test under
+     * Host, with the form kept as typed and nothing stored.
+     *
+     * @param ?array<string, mixed> $record the saved record, null for a new one
+     * @return bool whether it was stored
+     */
+    private function saveDestination(pm_Form_Simple $form, ?array $record): bool
+    {
+        $input = DestinationsView::posted([$form, 'getValue']);
+        $errors = DestinationRecord::errors($input);
+        foreach ($errors as $field => $message) {
+            $form->getElement(DestinationsView::ELEMENTS[$field])->addError($message . '.');
+        }
+        if ($errors !== []) {
+            return false;
+        }
+        $values = DestinationRecord::values($input);
+        $fingerprint = trim((string) $form->getValue(DestinationsView::FINGERPRINT_ELEMENT));
+        $rev = $record === null ? null : (int) $form->getValue(DestinationsView::REV_ELEMENT);
+        try {
+            $payload = DestinationsView::savePayload($values, $fingerprint, $rev);
+            $args = $record === null ? ['add', $this->actor(), $payload] : ['set', (string) $record['id'], $this->actor(), $payload];
+        } catch (Throwable $e) {
+            $form->getElement(DestinationsView::ELEMENTS['host'])->addError(ucfirst($e->getMessage()) . '.');
+            return false;
+        }
+        $result = RootScripts::run('destinations.php', $args, self::SCRIPT_TIMEOUT);
+        $data = $result['data'];
+        if ($result['code'] !== 0 || !is_array($data)) {
+            $message = DestinationsView::refusal(RootScripts::error($result));
+            $field = str_starts_with($message, 'Name ') ? 'name' : 'host';
+            $form->getElement(DestinationsView::ELEMENTS[$field])->addError($message . '.');
+            $this->_status->addMessage('error', $message . '.');
+            return false;
+        }
+        if (($data['ok'] ?? false) !== true) {
+            $message = DestinationsView::notSaved((string) ($data['message'] ?? ''));
+            $form->getElement(DestinationsView::ELEMENTS['host'])->addError($message);
+            $this->_status->addMessage('error', $message);
+            return false;
+        }
+        $this->_status->addMessage('info', DestinationsView::saved($values['name'], $record === null));
+
+        return true;
+    }
+
+    /**
+     * The administrator's tabs with $current marked (Tabs).
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function tabs(string $current): array
+    {
+        return Tabs::admin($current, static fn (string $controller, string $action): string => pm_Context::getActionUrl($controller, $action));
+    }
+
+    private static function zone(): DateTimeZone
+    {
+        return new DateTimeZone(date_default_timezone_get());
     }
 
     /**

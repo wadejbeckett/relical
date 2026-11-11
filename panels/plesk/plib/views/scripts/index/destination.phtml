@@ -1,0 +1,38 @@
+<?php
+/**
+ * One destination's page (CONTENT s-destination-storagebox, as built for an
+ * SFTP destination): the facts (Last test, Host key), Test connection, and
+ * the form with the saved values; Save runs the test, as on Add
+ * destination. Facts and actions not built in this version (Stored, Used
+ * by, Held copies, Recovery file, Restore only, Remove) are left off. No tab
+ * bar (an inner page).
+ *
+ * @var pm_View $this
+ */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$relicalMode = 'edit';
+$facts = $this->facts;
+?>
+<?php include __DIR__ . '/_destination-style.phtml'; ?>
+<div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
+
+<table class="relical-table relical-facts">
+    <tbody>
+        <tr>
+            <td>Last test</td>
+            <td><?php if ($facts['test'] === null): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $facts['test']['word'] === 'OK' ? 'relical-pill-ok' : 'relical-pill-fail'; ?>"><?php echo $e($facts['test']['word']); ?></span> <?php echo $e($facts['test']['time']); ?><?php if ($facts['test']['word'] !== 'OK' && $facts['test']['message'] !== ''): ?> &middot; <?php echo $e($facts['test']['message']); ?><?php endif; ?><?php endif; ?></td>
+        </tr>
+        <tr>
+            <td>Host key</td>
+            <td><?php if ($facts['host_key'] === null): ?>not trusted yet<?php else: ?>trusted, <span class="relical-code"><?php echo $e($facts['host_key']); ?></span><?php endif; ?></td>
+        </tr>
+    </tbody>
+</table>
+
+<div class="relical-toolbar">
+    <button type="button" class="relical-button" id="relical-probe">Test connection</button>
+    <span class="relical-result" id="relical-probe-result" role="status"></span>
+</div>
+
+<?php include __DIR__ . '/_destination-tools.phtml'; ?>
+<?php echo $this->form; ?>

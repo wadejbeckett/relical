@@ -1,0 +1,141 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Noiz\Relical\Tests;
+
+use Noiz\Relical\Destination;
+use Noiz\Relical\DestinationSave;
+use Noiz\Relical\DestinationStore;
+use Noiz\Relical\PanelAudit;
+
+/**
+ * A destination store in a temporary directory, with a host that answers
+ * ssh-keyscan with a made-up key and a connection test whose answer the
+ * test sets, for DestinationStoreTest and DestinationSaveTest.
+ */
+final class DestinationFakes
+{
+    /** A made-up ed25519 key (bytes 1..32) and its fingerprint (as HostKeyTest). */
+    public const KEY = 'AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g';
+    public const FINGERPRINT = 'SHA256:mKqU+0K8OhKmA8bBQi9Rz0Q5l7/g160hIP+rJYSTNj4';
+    /** Another made-up key (32 bytes of 7). */
+    public const OTHER_KEY = 'AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH';
+    public const OTHER_FINGERPRINT = 'SHA256:gNSIRW+2Iyiuvsdp/bgjy38bvWHw6wQm3tuoXrl3WjQ';
+
+    public const NOW = '2026-11-11T09:00:00Z';
+
+    public const VALUES = [
+        'name' => 'Backup host', 'preset' => 'none', 'host' => 'backup.example.test',
+        'port' => 22, 'user' => 'relical', 'path' => 'relical',
+    ];
+
+    public const BOX = [
+        'name' => 'Storage two', 'preset' => 'hetzner', 'host' => 'u000000-sub1.your-storagebox.example',
+        'port' => 23, 'user' => 'u000000-sub1', 'path' => 'relical',
+    ];
+
+    public string $dir;
+    public bool $root = true;
+
+    /** @var array<string, string> host => the base64 key it offers */
+    public array $keys = [];
+
+    /** @var array{ok: bool, message: string} what the connection test answers */
+    public array $answer = ['ok' => true, 'message' => 'Connected.'];
+
+    /** @var list<array{host: string, known_hosts: string, content: string}> every test run, with the file it was given */
+    public array $tests = [];
+
+    public function __construct()
+    {
+        $this->dir = sys_get_temp_dir() . '/relical-destinations-' . bin2hex(random_bytes(6));
+        mkdir($this->dir, 0700);
+    }
+
+    public function store(): DestinationStore
+    {
+        return new DestinationStore(
+            $this->dir . '/etc/destinations',
+            $this->dir . '/etc/ssh',
+            new PanelAudit($this->audit(), static fn (): string => self::NOW),
+            static fn (): string => self::NOW,
+            0.3,
+            fn (): bool => $this->root
+        );
+    }
+
+    public function save(): DestinationSave
+    {
+        return new DestinationSave(
+            $this->store(),
+            function (Destination $destination): string {
+                $key = $this->keys[$destination->host] ?? null;
+
+                return $key === null ? '' : $destination->knownHostsName() . ' ssh-ed25519 ' . $key . "\n";
+            },
+            function (Destination $destination): array {
+                $this->tests[] = [
+                    'host' => $destination->host,
+                    'known_hosts' => $destination->knownHosts,
+                    'content' => (string) @file_get_contents($destination->knownHosts),
+                ];
+
+                return $this->answer;
+            }
+        );
+    }
+
+    public function audit(): string
+    {
+        return $this->dir . '/var/panel/audit.jsonl';
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function auditLines(): array
+    {
+        if (!is_file($this->audit())) {
+            return [];
+        }
+
+        return array_values(array_map(
+            static fn (string $line): array => json_decode($line, true, 512, JSON_THROW_ON_ERROR),
+            array_filter(explode("\n", (string) file_get_contents($this->audit())), 'strlen')
+        ));
+    }
+
+    /** Every file under the ssh directory and the records' directory, relative, sorted. */
+    public function files(): array
+    {
+        $out = [];
+        foreach (['etc/ssh', 'etc/destinations'] as $sub) {
+            foreach (glob($this->dir . '/' . $sub . '/{,.}*', GLOB_BRACE) ?: [] as $file) {
+                if (is_file($file)) {
+                    $out[] = $sub . '/' . basename($file);
+                }
+            }
+        }
+        sort($out);
+
+        return $out;
+    }
+
+    public function remove(): void
+    {
+        self::rmTree($this->dir);
+    }
+
+    private static function rmTree(string $path): void
+    {
+        if (is_dir($path) && !is_link($path)) {
+            foreach (scandir($path) ?: [] as $entry) {
+                if ($entry !== '.' && $entry !== '..') {
+                    self::rmTree($path . '/' . $entry);
+                }
+            }
+            @rmdir($path);
+            return;
+        }
+        @unlink($path);
+    }
+}
