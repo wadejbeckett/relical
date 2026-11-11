@@ -28,9 +28,6 @@ class JobsController extends pm_Controller_Action
     /** How long the screens wait for a root script. */
     private const SCRIPT_TIMEOUT = 60.0;
 
-    /** How long the report may take: it loads the inventory (Overview::REPORT_TIMEOUT) and starts PHP first. */
-    private const REPORT_TIMEOUT = Overview::REPORT_TIMEOUT + 8.0;
-
     /** After Run now, how often and how long the page waits to see the run hold its lock. */
     private const START_POLLS = 6;
     private const START_POLL_MICROSECONDS = 500000;
@@ -377,7 +374,7 @@ class JobsController extends pm_Controller_Action
     /** @return array{available: bool, message: string, jobs: array<string, array<string, mixed>>} */
     private function results(): array
     {
-        $result = RootScripts::run('cli.php', ['report'], self::REPORT_TIMEOUT);
+        $result = RootScripts::run('cli.php', ['report'], self::reportTimeout());
 
         return BackupJobsView::results($result['code'], $result['stdout'], $result['timed_out']);
     }
@@ -437,5 +434,15 @@ class JobsController extends pm_Controller_Action
     private static function zoneLine(): string
     {
         return DestinationsView::zoneLine(self::zone(), new DateTimeImmutable('now'));
+    }
+
+    /**
+     * How long the report may take: it loads the inventory (Overview::REPORT_TIMEOUT) and starts PHP first.
+     * A method, not a constant: a controller's constants are evaluated
+     * when Plesk creates it, before init() loads the autoloader.
+     */
+    private static function reportTimeout(): float
+    {
+        return Overview::REPORT_TIMEOUT + 8.0;
     }
 }

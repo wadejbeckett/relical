@@ -52,9 +52,6 @@ class IndexController extends pm_Controller_Action
     /** How long the screens wait for a root script (keyscan 15 s, probe 20 s inside). */
     private const SCRIPT_TIMEOUT = 60.0;
 
-    /** How long Overview waits for the report: it loads the inventory (Overview::REPORT_TIMEOUT) and starts PHP first. */
-    private const REPORT_TIMEOUT = Overview::REPORT_TIMEOUT + 8.0;
-
     /** The hidden field that tells the email archiving form's POST from the main settings form's. */
     private const FORM_FIELD = 'relical_form';
     private const ARCHIVE_FORM = 'archive';
@@ -111,7 +108,7 @@ class IndexController extends pm_Controller_Action
             $this->view->nothingSetUp = true;
             return;
         }
-        $report = RootScripts::run('cli.php', ['report'], self::REPORT_TIMEOUT);
+        $report = RootScripts::run('cli.php', ['report'], self::reportTimeout());
         $results = BackupJobsView::results($report['code'], $report['stdout'], $report['timed_out']);
         $this->view->resultsMessage = $results['message'];
         $this->view->tile = Overview::jobsTile($records, $results, self::zone(), new DateTimeImmutable('now'));
@@ -2047,5 +2044,15 @@ class IndexController extends pm_Controller_Action
         }
         $this->_helper->viewRenderer->setNoRender(true);
         $this->_redirect($url, ['prependBase' => false]);
+    }
+
+    /**
+     * How long Overview waits for the report: it loads the inventory (Overview::REPORT_TIMEOUT) and starts PHP first.
+     * A method, not a constant: a controller's constants are evaluated
+     * when Plesk creates it, before init() loads the autoloader.
+     */
+    private static function reportTimeout(): float
+    {
+        return Overview::REPORT_TIMEOUT + 8.0;
     }
 }
