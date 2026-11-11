@@ -286,7 +286,7 @@ func TestJobLock(t *testing.T) {
 // A job covers subscriptions outside the 0.3.0 scope (features []) and
 // gives them a key, at the job's destination. The 0.3.0 forget and check
 // then find a key but no repository at the subscription's 0.3.0
-// destination: that is "no repository yet", with no forget, prune or
+// destination: that is the note JobDestinationNote, with no forget, prune or
 // check run there (only the unlock, which finds no repository), never a
 // failure of the nightly run.
 func TestJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
@@ -305,11 +305,11 @@ func TestJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
 	before := len(logLines(log()))
 	e.Job = nil
 	rs = e.ForgetAll(context.Background(), []inventory.Subscription{e.Inv.Subscriptions[2]})
-	if len(rs) != 1 || !rs[0].OK || rs[0].Error != "" || rs[0].Note != NoRepositoryNote {
+	if len(rs) != 1 || !rs[0].OK || rs[0].Error != "" || rs[0].Note != JobDestinationNote {
 		t.Fatalf("forget: %+v", rs)
 	}
 	c := e.Check(context.Background(), e.Inv.Subscriptions[0], "")
-	if !c.OK || c.Error != "" || c.Note != NoRepositoryNote {
+	if !c.OK || c.Error != "" || c.Note != JobDestinationNote {
 		t.Fatalf("check: %+v", c)
 	}
 	for _, l := range logLines(log())[before:] {
@@ -343,5 +343,33 @@ func TestJobRunKeepsThe030ForgetWhenItsRepositoryExists(t *testing.T) {
 	got := strings.Join(logLines(log())[before:], "\n")
 	if !strings.Contains(got, "unlock\nforget --group-by tags") || !strings.Contains(got, "\ncheck") {
 		t.Errorf("%s", got)
+	}
+}
+
+// On a server with jobs, a missing repository is a note only for a
+// subscription whose copies are at a job's other destination. One that no
+// job covers (third.example.test), or whose job writes to its own
+// destination (other.example.test, j2 at "d"), keeps 0.3.0: restic's exit
+// 10 on the unlock fails forget and check.
+func TestMissingRepositoryFailsWithoutAJobElsewhere(t *testing.T) {
+	e, env, _ := jobEnv(t)
+	e.Job = nil
+	env["FAKE_UNLOCK_EXIT"] = "10"
+	for _, name := range []string{"other.example.test", "third.example.test"} {
+		sub := mustSub(t, e, name)
+		if err := os.WriteFile(filepath.Join(e.Cfg.KeysDir, sub.Name+".key"), []byte("k\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []Result{e.Forget(context.Background(), sub), e.Check(context.Background(), sub, "")} {
+			if r.OK || !strings.Contains(r.Error, "restic unlock: exit 10") || r.Note != "" {
+				t.Errorf("%s: %+v", name, r)
+			}
+		}
+	}
+	// A job naming an id that is not in the config does not count.
+	sub := mustSub(t, e, "third.example.test")
+	sub.Jobs = []inventory.SubscriptionJob{{ID: "j9"}}
+	if r := e.Forget(context.Background(), sub); r.OK {
+		t.Errorf("unknown job: %+v", r)
 	}
 }

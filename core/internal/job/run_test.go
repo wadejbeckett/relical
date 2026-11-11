@@ -321,6 +321,24 @@ func TestUnlockFailureFailsForgetAndCheck(t *testing.T) {
 	}
 }
 
+// A config without jobs keeps 0.3.0: a subscription with a key whose
+// repository restic does not find (exit 10 on the unlock: a wiped or
+// remounted destination path, a repository deleted by hand) fails forget
+// and check, so the alarm is raised; it is never "no repository yet".
+func TestMissingRepositoryWithoutJobsFailsForgetAndCheck(t *testing.T) {
+	e, env, log := setup(t, "local")
+	keysEnsure(t, e)
+	env["FAKE_UNLOCK_EXIT"] = "10"
+	for _, r := range []Result{e.Forget(context.Background(), mustSub(t, e, "example.test")), e.Check(context.Background(), mustSub(t, e, "example.test"), "")} {
+		if r.OK || !strings.Contains(r.Error, "restic unlock: exit 10") || r.Note != "" {
+			t.Errorf("%+v", r)
+		}
+	}
+	if strings.Contains(log(), "forget") || strings.Contains(log(), "check") {
+		t.Errorf("ran forget or check after unlock failed:\n%s", log())
+	}
+}
+
 func TestLockIsExclusive(t *testing.T) {
 	e, _, _ := setup(t, "local")
 	unlock, err := Lock(e.Cfg.StateDir)

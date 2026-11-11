@@ -138,7 +138,7 @@ func TestRealUnreachableDestinationIsGivenUp(t *testing.T) {
 // restic over a subscription outside the 0.3.0 scope (features []), at a
 // destination other than the default. The job gives the subscription a
 // key, but its 0.3.0 repository was never made: the nightly forget and
-// the weekly check then report "no repository yet" instead of failing,
+// the weekly check then report JobDestinationNote instead of failing,
 // and create nothing there; the job's repository keeps its snapshot.
 func TestRealJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
 	bin := os.Getenv("RELICAL_RESTIC")
@@ -174,10 +174,10 @@ func TestRealJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
 	// Check of a subscription without units runs nothing; with a unit it
 	// reaches restic, which finds no repository.
 	sub.Features = []string{"db"}
-	if r := e.Check(ctx, sub, ""); !r.OK || r.Note != NoRepositoryNote {
+	if r := e.Check(ctx, sub, ""); !r.OK || r.Note != JobDestinationNote {
 		t.Errorf("check: %+v", r)
 	}
-	if r := e.Forget(ctx, sub); !r.OK || r.Note != NoRepositoryNote {
+	if r := e.Forget(ctx, sub); !r.OK || r.Note != JobDestinationNote {
 		t.Errorf("forget with units: %+v", r)
 	}
 	if _, err := os.Stat(filepath.Join(old, "third.example.test")); !os.IsNotExist(err) {

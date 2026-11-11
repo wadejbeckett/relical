@@ -733,8 +733,8 @@ const NoUnitsRetentionNote = "no backup unit; retention still applies to existin
 // A subscription without units is forgotten too once its key exists and
 // its repository does (a subscription that became archive-only keeps old
 // mail snapshots, which are thinned to its retention); without a key, or
-// without a repository at its destination (missingRepository), there is
-// nothing to forget. The keep-daily, keep-weekly and keep-monthly rules count the
+// without a repository at its destination while a job covers it at
+// another (missingRepository), there is nothing to forget. The keep-daily, keep-weekly and keep-monthly rules count the
 // last days, weeks and months that have a snapshot, not time back from
 // now, so once no new snapshots arrive the newest of them are kept and
 // never age out entirely.
@@ -768,7 +768,7 @@ func (e Env) Forget(ctx context.Context, sub inventory.Subscription) Result {
 	// A restic killed mid-run (SIGKILL, OOM, power loss) leaves a stale lock
 	// that would make forget --prune and check fail until it is removed.
 	if err := r.Unlock(ctx); err != nil {
-		return missingRepository(res, err)
+		return e.missingRepository(res, sub, err)
 	}
 	if err := r.Forget(ctx, GroupBy, e.RetentionFor(sub), true); err != nil {
 		return failed(res, err)
@@ -804,23 +804,48 @@ func (e Env) noRepository(res Result, sub inventory.Subscription, err error) Res
 }
 
 // missingRepository turns the error of the unlock that starts forget and
-// check into the result. restic's exit 10 (the repository does not exist)
-// is the note NoRepositoryNote: a job's run gives a key to every
-// subscription it covers, also one outside the 0.3.0 scope, whose
-// repository is then only at the job's destination, so a key no longer
-// means a repository at the subscription's own destination. restic
-// creates nothing on that exit. Any other error fails.
-func missingRepository(res Result, err error) Result {
-	if restic.ExitCode(err) != restic.ExitNoRepository {
+// check into the result. Any error fails, as in 0.3.0, with one
+// exception: restic's exit 10 (the repository does not exist) for a
+// subscription that a job of the config covers at another destination
+// is the note JobDestinationNote. A job's run gives a key to every
+// subscription it covers, also one outside the 0.3.0 scope, while its
+// repository is made only at the job's destination, so for that
+// subscription a key does not mean a repository at its own destination.
+// restic creates nothing on that exit. A config without jobs, or a
+// subscription no job covers elsewhere, keeps the 0.3.0 failure: a
+// repository missing behind its key is lost or unreachable.
+func (e Env) missingRepository(res Result, sub inventory.Subscription, err error) Result {
+	if restic.ExitCode(err) != restic.ExitNoRepository || !e.coveredElsewhere(sub) {
 		return failed(res, err)
 	}
 	res.OK = true
-	res.Note = NoRepositoryNote
+	res.Note = JobDestinationNote
 	return res
 }
 
-// NoRepositoryNote is the note of forget and check for a repository that
-// does not exist yet.
+// coveredElsewhere is whether a job of the config covers sub and writes
+// to a destination other than sub's own (by name and by repository).
+func (e Env) coveredElsewhere(sub inventory.Subscription) bool {
+	own := e.Cfg.DefaultDestination
+	if sub.Destination != "" {
+		own = sub.Destination
+	}
+	for _, j := range e.Cfg.Jobs {
+		if _, ok := sub.Job(j.ID); !ok || j.Destination == own {
+			continue
+		}
+		if e.Cfg.Destinations[j.Destination].Repository != e.Cfg.Destinations[own].Repository {
+			return true
+		}
+	}
+	return false
+}
+
+// JobDestinationNote is the note of the 0.3.0 forget and check for a
+// subscription whose repository is missing at its own destination while
+// a job covers it at another.
+const JobDestinationNote = "no repository at this destination; this subscription's copies are at its job's destination"
+
 const NoRepositoryNote = "no repository yet (nothing has been backed up)"
 
 func (e Env) Check(ctx context.Context, sub inventory.Subscription, subset string) Result {
@@ -835,7 +860,7 @@ func (e Env) Check(ctx context.Context, sub inventory.Subscription, subset strin
 		return e.noRepository(res, sub, err)
 	}
 	if err := r.Unlock(ctx); err != nil {
-		return missingRepository(res, err)
+		return e.missingRepository(res, sub, err)
 	}
 	if err := r.Check(ctx, subset); err != nil {
 		return failed(res, err)
