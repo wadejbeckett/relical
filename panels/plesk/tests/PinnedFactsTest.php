@@ -7,7 +7,7 @@ namespace Noiz\Relical\Tests;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The contract (docs/contract/0.3.0.md) accounts for every fact that tasks
+ * The contract (docs/contract/0.4.0.md) accounts for every fact that tasks
  * I2 and I2b observed on real Dovecot and Plesk
  * (docs/contract/0.3.0-pinned-dovecot.md and 0.3.0-pinned-plesk.md):
  * each one is listed in the contract's "Pinned Dovecot behaviour" or
@@ -43,7 +43,7 @@ final class PinnedFactsTest extends TestCase
     /** The text of the contract's section `## $title`, up to the next `## ` heading. */
     private static function section(string $title): string
     {
-        $doc = self::read('0.3.0.md');
+        $doc = self::read('0.4.0.md');
         $start = strpos($doc, "\n## " . $title . "\n");
         self::assertNotFalse($start, 'the contract has no section "' . $title . '"');
         $end = strpos($doc, "\n## ", $start + 1);
@@ -192,7 +192,7 @@ final class PinnedFactsTest extends TestCase
         self::assertStringNotContainsString('Unconfirmed', $pinned);
         self::assertStringNotContainsString('not yet confirmed', $pinned);
 
-        $doc = self::read('0.3.0.md');
+        $doc = self::read('0.4.0.md');
         self::assertStringNotContainsString('open (O1)', $doc);
         self::assertStringNotContainsString('not yet observed', $doc);
         self::assertStringNotContainsString('until O1 is settled', $doc);
@@ -294,7 +294,7 @@ final class PinnedFactsTest extends TestCase
     /** The row of 4.2's inventory table whose first cell is `$field`. */
     private static function inventoryRow(string $field): string
     {
-        $doc = self::read('0.3.0.md');
+        $doc = self::read('0.4.0.md');
         self::assertSame(1, preg_match('/^\| `' . preg_quote($field, '/') . '` \|(.*)$/m', $doc, $m), 'the 4.2 row of ' . $field);
 
         return $m[1];
@@ -303,7 +303,7 @@ final class PinnedFactsTest extends TestCase
     /** The text of a `### ` subsection of the contract, up to the next heading of level 2 or 3. */
     private static function subsection(string $title): string
     {
-        $doc = self::read('0.3.0.md');
+        $doc = self::read('0.4.0.md');
         $start = strpos($doc, "\n### " . $title);
         self::assertNotFalse($start, 'the contract has no subsection "' . $title . '"');
         self::assertSame(1, preg_match('/\n#{2,3} /', $doc, $m, PREG_OFFSET_CAPTURE, $start + 1));
@@ -366,7 +366,7 @@ final class PinnedFactsTest extends TestCase
 
     public function testTheContractHasNoUnreconciledMark(): void
     {
-        $doc = self::read('0.3.0.md');
+        $doc = self::read('0.4.0.md');
         self::assertStringNotContainsString('to confirm', $doc);
         self::assertStringNotContainsString('A later task folds', self::read('0.3.0-pinned-plesk.md'));
         self::assertStringNotContainsString('A later task moves', self::read('0.3.0-pinned-dovecot.md'));

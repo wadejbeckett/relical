@@ -1,4 +1,4 @@
-VERSION ?= 0.3.0
+VERSION ?= 0.4.0
 RELICAL_RESTIC ?= $(CURDIR)/.tools/restic
 RELICAL_REST_SERVER ?= $(CURDIR)/.tools/rest-server
 .PHONY: tools test contract integration e2e e2e-archive build plesk-ext whmcs-test whmcs-module
@@ -13,7 +13,7 @@ tools:
 test:
 	cd core && go vet -mod=vendor ./... && go test -mod=vendor -count=1 ./...
 
-# The 0.3.0 contract fixtures (docs/contract/0.3.0.md) against the core's
+# The contract fixtures (docs/contract/0.4.0.md) against the core's
 # structs, alone and verbose; `make test` runs them too.
 contract:
 	cd core && go test -mod=vendor -count=1 -v ./internal/contract/

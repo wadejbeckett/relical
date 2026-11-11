@@ -17,7 +17,7 @@ import (
 var (
 	repoRoot        = filepath.Join("..", "..", "..")
 	commandsFixture = filepath.Join(repoRoot, "panels", "plesk", "tests", "fixtures", "core-commands.json")
-	contractDoc     = filepath.Join(repoRoot, "docs", "contract", "0.3.0.md")
+	contractDoc     = filepath.Join(repoRoot, "docs", "contract", "0.4.0.md")
 	contractCLI     = filepath.Join(repoRoot, "panels", "plesk", "tests", "fixtures", "contract", "cli", "commands.json")
 )
 

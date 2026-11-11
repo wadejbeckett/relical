@@ -50,7 +50,15 @@ final class ApiOpsTest extends TestCase
         $out = $this->world->call($f['operation'], $f['request']);
 
         self::assertSame(0, $out['code']);
-        self::assertSame(self::json($f['response']), self::json($out['answer']), $file);
+        $want = $f['response'];
+        if ($file === 'info.json') {
+            // The fixture is the 0.3.0 sample server's answer, which the
+            // billing module's tests replay as well; info reports this
+            // package's own version (testTheVersionInInfoIsThePackages).
+            self::assertSame('0.3.0-1', $want['extension_version']);
+            $want['extension_version'] = ApiOps::EXTENSION_VERSION;
+        }
+        self::assertSame(self::json($want), self::json($out['answer']), $file);
     }
 
     public function testEveryFixtureIsArranged(): void

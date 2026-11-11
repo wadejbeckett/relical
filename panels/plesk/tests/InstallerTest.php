@@ -633,11 +633,15 @@ final class InstallerTest extends TestCase
         }
     }
 
-    /** Every place the release's version is written says 0.3.0. */
-    public function testEveryVersionStringIs030(): void
+    /**
+     * Every place the version under construction is written says 0.4.0;
+     * run.sh stays the 0.3.0 regression and keeps 0.3.0 as its default.
+     */
+    public function testEveryVersionStringIs040(): void
     {
         $root = dirname(__DIR__, 3);
-        $want = '0.3.0';
+        $want = '0.4.0';
+        $regression = '0.3.0';
 
         self::assertSame(1, preg_match('#<version>([^<]*)</version>\s*<release>([^<]*)</release>#', (string) file_get_contents($root . '/panels/plesk/meta.xml'), $m));
         self::assertSame([$want, '1'], [$m[1], $m[2]], 'meta.xml');
@@ -645,11 +649,12 @@ final class InstallerTest extends TestCase
         self::assertSame($want, $m[1], 'Makefile');
         self::assertSame(1, preg_match('/^var version = "([^"]+)"$/m', (string) file_get_contents($root . '/core/cmd/relical/main.go'), $m));
         self::assertSame($want . '-dev', $m[1], 'core/cmd/relical/main.go');
+        self::assertStringContainsString("\n## " . $want . " (unreleased)\n", (string) file_get_contents($root . '/CHANGELOG.md'), 'CHANGELOG.md');
 
         $runSh = (string) file_get_contents($root . '/panels/plesk/tests/docker/run.sh');
-        self::assertStringContainsString('ZIP=${ZIP:-$ROOT/dist/relical-' . $want . '.zip}', $runSh);
-        self::assertStringContainsString('(default dist/relical-' . $want . '.zip)', $runSh);
-        self::assertStringContainsString('post-install.php upgrade ' . $want . "'", $runSh);
+        self::assertStringContainsString('ZIP=${ZIP:-$ROOT/dist/relical-' . $regression . '.zip}', $runSh);
+        self::assertStringContainsString('(default dist/relical-' . $regression . '.zip)', $runSh);
+        self::assertStringContainsString('post-install.php upgrade ' . $regression . "'", $runSh);
         self::assertStringContainsString('build/build-panel.sh plesk ' . $want . '   ->  dist/relical-' . $want . '.zip', (string) file_get_contents($root . '/build/build-panel.sh'));
         $readme = (string) file_get_contents($root . '/panels/plesk/README.md');
         self::assertStringContainsString('build/build-panel.sh plesk ' . $want, $readme);

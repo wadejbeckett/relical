@@ -2,6 +2,10 @@
 
 All notable changes to Relical. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.4.0 (unreleased)
+
+Relical for Plesk becomes a general backup suite: any number of jobs, each with its own data sources, coverage, destination, runs and retention. A configuration without jobs behaves exactly as 0.3.0. The contract between the core and the extension is `docs/contract/0.4.0.md`, which starts as a copy of `0.3.0.md` and gains a section per step of the build.
+
 ## 0.3.0 (unreleased)
 
 Email archiving: every message of an archived mail domain is kept in an archive of its own, read back before it counts, and can be restored into a new folder. Where chosen, old mail is removed from the mailboxes once it is proved to be in the archive. The products are now named Relical (the core), Relical for Plesk (the extension) and Relical for WHMCS (the billing module, in `billing/whmcs/` with its own changelog).

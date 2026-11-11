@@ -1,5 +1,5 @@
 // Package contract checks the core against the shared fixtures of the
-// 0.3.0 contract (docs/contract/0.3.0.md, fixtures in
+// contract (docs/contract/0.4.0.md, fixtures in
 // panels/plesk/tests/fixtures/contract/), which the extension's
 // ContractFixturesTest reads as well. It runs in `make test`; the golden
 // outputs of the commands are in core/cmd/relical (golden_test.go).

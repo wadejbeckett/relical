@@ -7,8 +7,8 @@ namespace Noiz\Relical\Tests;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The 0.3.0 contract between the core and the extension
- * (docs/contract/0.3.0.md) and its fixtures (tests/fixtures/contract/).
+ * The contract between the core and the extension
+ * (docs/contract/0.4.0.md) and its fixtures (tests/fixtures/contract/).
  *
  * The document marks every example it pins with a line
  * `<!-- fixture: FILE [path=A.B.0] [subset] -->` right before the code
@@ -45,7 +45,7 @@ final class ContractFixturesTest extends TestCase
 
     private static function document(): string
     {
-        $path = dirname(__DIR__, 3) . '/docs/contract/0.3.0.md';
+        $path = dirname(__DIR__, 3) . '/docs/contract/0.4.0.md';
         self::assertFileExists($path);
 
         return (string) file_get_contents($path);
@@ -698,7 +698,7 @@ final class ContractFixturesTest extends TestCase
         foreach (self::fixtureFiles() as $file) {
             $texts[$file] = (string) file_get_contents(self::dir() . '/' . $file);
         }
-        $texts['0.3.0.md'] = self::document();
+        $texts['0.4.0.md'] = self::document();
         $n = 0;
         foreach ($texts as $where => $text) {
             foreach ($shapes as $find => $rule) {

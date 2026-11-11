@@ -28,7 +28,7 @@ import (
 )
 
 // version is set by the Makefile (-X main.version).
-var version = "0.3.0-dev"
+var version = "0.4.0-dev"
 
 const usage = `usage: relical [-config PATH] COMMAND [flags]
 commands:

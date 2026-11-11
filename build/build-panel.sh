@@ -21,7 +21,7 @@
 # Usage:
 #   build/build-panel.sh <panel> <version>
 # Example:
-#   build/build-panel.sh plesk 0.3.0   ->  dist/relical-0.3.0.zip and dist/relical.zip
+#   build/build-panel.sh plesk 0.4.0   ->  dist/relical-0.4.0.zip and dist/relical.zip
 #
 # Environment:
 #   BUILD_REF          the commit or tag to build (default: HEAD)
