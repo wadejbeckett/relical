@@ -175,6 +175,13 @@ func TestRecordJobResultsInTheirOwnFile(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(dir, JobStateFile)); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("state-jobs.json: %v %v", fi, err)
 	}
+	copies, err := ReadJobCopies(dir)
+	if err != nil || len(copies) != 1 || !copies["j1"]["example.test"].Equal(e.Now()) || len(copies["j1"]) != 1 {
+		t.Errorf("jobs-copied.json: %+v %v", copies, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, JobCopiesFile)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("jobs-copied.json: %v %v", fi, err)
+	}
 
 	// A later 0.3.0 result goes to state.json only, byte for byte as 0.3.0
 	// wrote it, and leaves state-jobs.json as it was.
@@ -205,7 +212,7 @@ func TestRecordJobResultsInTheirOwnFile(t *testing.T) {
 	}
 }
 
-// A config without jobs never creates state-jobs.json.
+// A config without jobs never creates state-jobs.json or jobs-copied.json.
 func TestRecordWithoutJobsWritesNoJobState(t *testing.T) {
 	e, _, _ := setup(t, "local")
 	rs := e.BackupSubscription(context.Background(), mustSub(t, e, "example.test"), "")
@@ -214,6 +221,9 @@ func TestRecordWithoutJobsWritesNoJobState(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(e.Cfg.StateDir, JobStateFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("state-jobs.json written without jobs: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.Cfg.StateDir, JobCopiesFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("jobs-copied.json written without jobs: %v", err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(e.Cfg.StateDir, "state.json")); strings.Contains(string(b), `"job"`) {
 		t.Errorf("%s", b)
@@ -249,6 +259,26 @@ func TestReadJobStateMissingAndBroken(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, JobStateFile), []byte("{"), 0o600)
 	if _, err := ReadJobState(dir); err == nil || !strings.Contains(err.Error(), JobStateFile) {
 		t.Fatalf("%v", err)
+	}
+	if c, err := ReadJobCopies(dir); err != nil || len(c) != 0 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	os.WriteFile(filepath.Join(dir, JobCopiesFile), []byte("{"), 0o600)
+	if _, err := ReadJobCopies(dir); err == nil || !strings.Contains(err.Error(), JobCopiesFile) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// A jobs-copied.json that cannot be read counts as a recorded copy, so a
+// missing repository fails rather than passing as never made.
+func TestForgetJobMissingRepositoryWithABrokenCopyRecord(t *testing.T) {
+	e, env, _ := jobEnv(t)
+	writeKey(t, e, "example.test")
+	env["FAKE_UNLOCK_EXIT"] = "10"
+	os.WriteFile(filepath.Join(e.Cfg.StateDir, JobCopiesFile), []byte("{"), 0o600)
+	rs := e.ForgetJob(context.Background())
+	if len(rs) != 1 || rs[0].OK || !strings.Contains(rs[0].Error, "restic unlock: exit 10") {
+		t.Fatalf("%+v", rs)
 	}
 }
 
@@ -505,6 +535,44 @@ func TestForgetJobMissingRepository(t *testing.T) {
 	}
 	if strings.Contains(log(), "forget") {
 		t.Errorf("%s", log())
+	}
+}
+
+// state-jobs.json keeps only the last result of each action, so a failed
+// backup overwrites the result that held the job's copy. The copy still
+// counts: once the job has recorded a copy of the subscription, exit 10
+// on the unlock fails, however its later backups went, and a 0.3.0
+// result or another job's failure does not clear it.
+func TestForgetJobMissingRepositoryAfterAFailedBackup(t *testing.T) {
+	e, env, _ := jobEnv(t)
+	writeKey(t, e, "example.test")
+	env["FAKE_UNLOCK_EXIT"] = "10"
+	copied := Result{Job: "j1", Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), OK: true, Snapshot: "abc"}
+	if err := e.Record([]Result{copied}); err != nil {
+		t.Fatal(err)
+	}
+	failedRun := Result{Job: "j1", Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), Error: "restic backup: exit 1"}
+	plain := Result{Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), Error: "x"}
+	other := Result{Job: "j2", Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), Error: "x"}
+	if err := e.Record([]Result{failedRun, plain, other}); err != nil {
+		t.Fatal(err)
+	}
+	js, err := ReadJobState(e.Cfg.StateDir)
+	if err != nil || js["j1"]["example.test"][FilesTag]["backup"].Snapshot != "" {
+		t.Fatalf("the failed backup is not the last result: %+v %v", js, err)
+	}
+	rs := e.ForgetJob(context.Background())
+	if len(rs) != 1 || rs[0].OK || rs[0].Note != "" || !strings.Contains(rs[0].Error, "restic unlock: exit 10") {
+		t.Fatalf("a lost repository was reported as: %+v", rs)
+	}
+	// The record of the copy is the job's and the subscription's own.
+	if !e.jobHasCopied(inventory.Subscription{Name: "example.test"}) || e.jobHasCopied(inventory.Subscription{Name: "other.example.test"}) {
+		t.Errorf("jobHasCopied is not per subscription")
+	}
+	j2 := e.Cfg.Jobs[1]
+	e.Job = &j2
+	if e.jobHasCopied(inventory.Subscription{Name: "example.test"}) {
+		t.Errorf("j1's copy counts for j2")
 	}
 }
 

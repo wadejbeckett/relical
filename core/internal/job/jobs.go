@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
@@ -28,6 +29,13 @@ const (
 // JobStateFile holds the results of job runs (JobState), beside
 // state.json, which keeps its 0.3.0 shape and only results without a job.
 const JobStateFile = "state-jobs.json"
+
+// JobCopiesFile records, per job and subscription, the time of the last
+// copy the job recorded (JobCopies). state-jobs.json keeps only the last
+// result of each action, so a failed backup overwrites the one that held
+// a snapshot; this record is never cleared, so a job's forget can tell a
+// repository that was never made from one that is lost.
+const JobCopiesFile = "jobs-copied.json"
 
 // LogExcludes are the patterns of DefaultFileExcludes that leave out a
 // subscription's log files: a job with Leave out log files unticked drops
@@ -185,10 +193,18 @@ func (e Env) forgetJob(ctx context.Context, sub inventory.Subscription) Result {
 	return res
 }
 
-// jobHasCopied is whether state-jobs.json holds a snapshot of the run's
-// job for sub (an unreadable state counts as holding one, so a missing
-// repository then fails).
+// jobHasCopied is whether the run's job has ever recorded a copy of sub:
+// an entry in jobs-copied.json (JobCopies), which a failed backup never
+// clears, or a snapshot in state-jobs.json. An unreadable file counts as
+// holding one, so a missing repository then fails.
 func (e Env) jobHasCopied(sub inventory.Subscription) bool {
+	copies, err := ReadJobCopies(e.Cfg.StateDir)
+	if err != nil {
+		return true
+	}
+	if _, ok := copies[e.Job.ID][sub.Name]; ok {
+		return true
+	}
 	js, err := ReadJobState(e.Cfg.StateDir)
 	if err != nil {
 		return true
@@ -286,9 +302,52 @@ func writeAtomic(stateDir, name string, v any) error {
 	return os.Rename(tmp.Name(), filepath.Join(stateDir, name))
 }
 
-// recordJobs merges results of job runs into state-jobs.json. The caller
-// holds state.lock.
+// JobCopies is jobs-copied.json: job id -> subscription -> the time of
+// the last recorded backup of the job that made a snapshot.
+type JobCopies map[string]map[string]time.Time
+
+// ReadJobCopies reads jobs-copied.json; a missing file is no copies.
+func ReadJobCopies(stateDir string) (JobCopies, error) {
+	c := JobCopies{}
+	b, err := os.ReadFile(filepath.Join(stateDir, JobCopiesFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, fmt.Errorf("%s: %w", JobCopiesFile, err)
+	}
+	return c, nil
+}
+
+// recordJobs merges results of job runs into state-jobs.json, and adds
+// every backup that made a snapshot to jobs-copied.json first (written
+// only when it changes). The caller holds state.lock.
 func (e Env) recordJobs(results []Result) error {
+	copies, err := ReadJobCopies(e.Cfg.StateDir)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, r := range results {
+		if r.Action != "backup" || r.Snapshot == "" {
+			continue
+		}
+		if copies[r.Job] == nil {
+			copies[r.Job] = map[string]time.Time{}
+		}
+		if t, ok := copies[r.Job][r.Subscription]; !ok || r.Time.After(t) {
+			copies[r.Job][r.Subscription] = r.Time
+			changed = true
+		}
+	}
+	if changed {
+		if err := writeAtomic(e.Cfg.StateDir, JobCopiesFile, copies); err != nil {
+			return err
+		}
+	}
 	js, err := ReadJobState(e.Cfg.StateDir)
 	if err != nil {
 		return err
