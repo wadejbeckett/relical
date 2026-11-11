@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Noiz\Relical\Tests;
 
 use Noiz\Relical\ArchiveSettings;
+use Noiz\Relical\ConfigWriter;
 use Noiz\Relical\DomainSettings;
 use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\Inventory;
@@ -14,8 +15,9 @@ use PHPUnit\Framework\TestCase;
 /**
  * The inventory's job lists (contract 0.4.0, "Jobs per subscription in the
  * inventory"): every subscription the job covers lists it, with or without
- * 0.3.0 settings; without them the 0.3.0 scope covers nothing, so the
- * always-enabled 0.3.0 timers back up nothing.
+ * 0.3.0 settings; without them, once a record exists, the 0.3.0 scope
+ * covers nothing, so the always-enabled 0.3.0 timers back up nothing.
+ * Without settings and without any record the inventory stays 0.3.0's.
  */
 final class InventoryJobsTest extends TestCase
 {
@@ -90,12 +92,69 @@ final class InventoryJobsTest extends TestCase
         self::assertSame([['type' => 'mysql', 'name' => 'db_' . substr(md5('example.test'), 0, 8)]], $inventory['subscriptions'][0]['databases']);
     }
 
-    public function testWithoutSettingsAndWithoutJobsNothingIsBackedUp(): void
+    public function testWithoutSettingsWithADestinationRecordAndNoJobNothingIsBackedUp(): void
     {
-        $inventory = Inventory::build(self::webspaces(), 'all', [\Noiz\Relical\Paths::FILES_ROOT], null, [], false);
+        $withSettings = ConfigWriter::usesSettingsScope([], [ConfigWriterTest::destinationRecord()], []);
+        self::assertFalse($withSettings, 'the records give the configuration, which has no storagebox');
+        $inventory = Inventory::build(self::webspaces(), 'all', [\Noiz\Relical\Paths::FILES_ROOT], null, [], $withSettings);
 
         self::assertSame([], $inventory['subscriptions']);
         self::assertSame([], $inventory['server']['features']);
+    }
+
+    /**
+     * No 0.3.0 settings in Plesk and no record at all (the extension was
+     * installed again and its settings mirror is missing): the config.json
+     * in force is still the 0.3.0 one, so the inventory stays 0.3.0's and
+     * the nightly run keeps backing up and archiving as before.
+     */
+    public function testWithoutSettingsAndWithoutAnyRecordTheInventoryIs030s(): void
+    {
+        $withSettings = ConfigWriter::usesSettingsScope(['sftp_host' => ''], [], []);
+        self::assertTrue($withSettings);
+
+        $inventory = Inventory::build(self::webspaces(), 'all', [\Noiz\Relical\Paths::FILES_ROOT], null, [], $withSettings);
+        self::assertSame(Inventory::build(self::webspaces(), 'all'), $inventory);
+        self::assertSame(['example.test', 'cust1.example.test'], array_column($inventory['subscriptions'], 'name'));
+        self::assertNotSame([], $inventory['subscriptions'][0]['features']);
+        self::assertSame(['panel-config'], $inventory['server']['features']);
+    }
+
+    public function testTheScopeSettingFollowsTheSettingsAndTheRecords(): void
+    {
+        $settings = ['sftp_host' => 'u000000.example.test'];
+        $destination = [ConfigWriterTest::destinationRecord()];
+        $job = [ConfigWriterTest::jobRecord()];
+
+        self::assertTrue(ConfigWriter::usesSettingsScope($settings, $destination, $job), 'saved settings always count');
+        self::assertTrue(ConfigWriter::usesSettingsScope($settings, null, null), 'saved settings count when the records cannot be read');
+        self::assertTrue(ConfigWriter::usesSettingsScope([], [], []), 'no settings and no record: 0.3.0');
+        self::assertFalse(ConfigWriter::usesSettingsScope([], $destination, []));
+        self::assertFalse(ConfigWriter::usesSettingsScope([], [], $job));
+        self::assertFalse(ConfigWriter::usesSettingsScope([], $destination, $job));
+        self::assertFalse(ConfigWriter::usesSettingsScope([], null, []), 'destination records that cannot be read may exist');
+        self::assertFalse(ConfigWriter::usesSettingsScope([], [], null), 'job records that cannot be read may exist');
+    }
+
+    public function testArchivingWithoutSettingsAndWithoutAnyRecordIs030s(): void
+    {
+        $guid = '6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f';
+        $webspace = self::webspace([
+            'guid' => $guid,
+            'status' => 0,
+            'owner' => ['id' => '5', 'login' => 'cust1', 'type' => 'customer'],
+            'owner_error' => '',
+            'domains' => [['id' => 17, 'name' => 'example.test', 'guid' => $guid, 'status' => 0, 'main' => true, 'mail' => true]],
+        ]);
+        $record = DomainSettings::blank($guid);
+        $record['rev'] = 1;
+        $record['account_id'] = '5';
+        $record['admin']['archive'] = 'on';
+        $archive = new ArchiveSettings(EffectiveSettings::fromSettings(new Settings(static fn (string $name, ?string $default): ?string => $default)), [], [], null, [$guid => $record]);
+
+        $inventory = Inventory::build([$webspace], 'all', [\Noiz\Relical\Paths::FILES_ROOT], $archive, [], ConfigWriter::usesSettingsScope([], [], []));
+        self::assertNotNull($inventory['subscriptions'][0]['archive'], 'the domain is archived as in 0.3.0');
+        self::assertSame([], $inventory['domains_off']);
     }
 
     public function testASubscriptionWithoutHostingIsListedForTheJob(): void
@@ -139,7 +198,7 @@ final class InventoryJobsTest extends TestCase
     }
 
     /**
-     * Without 0.3.0 settings nothing archives: a domain switched on (by
+     * Without 0.3.0 settings, once a record exists, nothing archives: a domain switched on (by
      * the administrator or through the control interface) gets no archive
      * object, so no mail is archived to the job's destination and none is
      * removed from a mailbox; the domain is listed in domains_off with no
@@ -189,7 +248,9 @@ final class InventoryJobsTest extends TestCase
         $script = (string) file_get_contents(__DIR__ . '/../plib/scripts/inventory.php');
 
         self::assertStringContainsString('$jobs = BackupJobStore::fromPlesk()->all();', $script);
-        self::assertStringContainsString('), $jobs, ConfigWriter::hasSettings($settings->configInput()));', $script);
+        self::assertStringContainsString('$destinations = DestinationStore::fromPlesk()->all();', $script);
+        self::assertStringContainsString('), $jobs, ConfigWriter::usesSettingsScope($settings->configInput(), $destinationsError === null ? $destinations : null, $jobsError === null ? $jobs : null));', $script);
+        self::assertStringContainsString("Inventory::failure('', 'destinations: the destination records cannot be read: ' . \$destinationsError)", $script);
         self::assertStringContainsString("Inventory::failure('', 'backup jobs: the job records cannot be read: ' . \$jobsError)", $script);
     }
 }

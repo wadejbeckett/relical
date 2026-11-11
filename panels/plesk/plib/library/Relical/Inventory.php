@@ -87,8 +87,9 @@ final class Inventory
      * also one the 0.3.0 scope leaves out or one without hosting. Without
      * jobs no subscription has `jobs`, and the inventory is 0.3.0's.
      *
-     * Without 0.3.0 settings ($withSettings false) the 0.3.0 scope covers
-     * nothing: every subscription's `features` and the server's are `[]`,
+     * When the 0.3.0 scope does not apply ($withSettings false: no 0.3.0
+     * settings, and a destination or job record exists; see
+     * ConfigWriter::usesSettingsScope()) it covers nothing: every subscription's `features` and the server's are `[]`,
      * so the 0.3.0 timers, enabled on every install, back up nothing; only
      * the jobs back up. Nothing archives either: every domain is off with
      * no source (allOff()), whatever its record says.
@@ -97,7 +98,7 @@ final class Inventory
      * @param list<string>               $filesRoots   the core's roots.files
      * @param ?ArchiveSettings           $archive      null: the 0.2.x inventory, without email archiving
      * @param list<array<string, mixed>> $jobs         BackupJobStore::all()
-     * @param bool                       $withSettings whether the 0.3.0 settings are saved (ConfigWriter::hasSettings())
+     * @param bool                       $withSettings whether the 0.3.0 scope applies (ConfigWriter::usesSettingsScope())
      * @return array<string, mixed> version, subscriptions, server, skipped and, with $archive, domains_off
      */
     public static function build(array $webspaces, string $scope, array $filesRoots = [Paths::FILES_ROOT], ?ArchiveSettings $archive = null, array $jobs = [], bool $withSettings = true): array

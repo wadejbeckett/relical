@@ -97,6 +97,25 @@ final class ConfigWriter
     }
 
     /**
+     * Whether the 0.3.0 scope gives the inventory its features and
+     * archiving (Inventory::build()'s $withSettings): the 0.3.0 settings
+     * are saved, or no destination record and no job record exists. With
+     * neither settings nor records config.json is not written, so the one
+     * in force is the 0.3.0 one (its `storagebox`), and its nightly run
+     * keeps backing up and archiving as in 0.3.0, for example after the
+     * extension was installed again without its settings. Records that
+     * cannot be read (null) may exist, so they never count as none.
+     *
+     * @param array<string, mixed>             $settings     Settings::configInput()
+     * @param ?list<array<string, mixed>>      $destinations DestinationStore::all(), null when it cannot be read
+     * @param ?list<array<string, mixed>>      $jobs         BackupJobStore::all(), null when it cannot be read
+     */
+    public static function usesSettingsScope(array $settings, ?array $destinations, ?array $jobs): bool
+    {
+        return self::hasSettings($settings) || ($destinations === [] && $jobs === []);
+    }
+
+    /**
      * Whether $input (input()) gives a configuration at all: the 0.3.0
      * settings are saved or a destination record exists. Without either
      * the core has nowhere to write, and config.json is not written.
