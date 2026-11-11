@@ -182,6 +182,7 @@
     "forget": {
       "flags": [
         "all",
+        "job",
         "subscription"
       ],
       "bool": [

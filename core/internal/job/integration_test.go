@@ -15,6 +15,7 @@ import (
 
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
+	"github.com/wadejbeckett/relical/core/internal/restic"
 )
 
 // TestRealPanelConfigRoundTrip backs up the panel configuration with the
@@ -190,5 +191,142 @@ func TestRealJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
 	}
 	if snaps, err := run.Snapshots(ctx, DBTag); err != nil || len(snaps) != 1 || snaps[0].ID != rs[0].Snapshot {
 		t.Fatalf("job snapshots %+v %v", snaps, err)
+	}
+}
+
+// TestRealForgetKeepsEachOthersCopies proves the two forget guards and
+// the host filter with the real restic, in one repository that holds
+// 0.3.0 snapshots, j1's and j2's snapshots of this server, and j1's
+// snapshots made under another server id: the 0.3.0 forget removes no
+// job snapshot (--keep-tag relical-job), and forget --job removes none
+// of the 0.3.0 snapshots, none of the other job's and none of the other
+// host's (--tag job:<id> --host <server_id>). The 0.3.0 forget still
+// considers every host's 0.3.0 snapshots, as it always has.
+func TestRealForgetKeepsEachOthersCopies(t *testing.T) {
+	bin := os.Getenv("RELICAL_RESTIC")
+	if bin == "" {
+		t.Skip("RELICAL_RESTIC not set (run make tools, then make integration)")
+	}
+	ctx := context.Background()
+	e, _, _ := jobEnv(t)
+	e.Cfg.ResticBin = bin
+	e.ExtraEnv = nil
+	// One repository for every run: the 0.3.0 destination and both jobs'.
+	repos := t.TempDir()
+	for _, d := range []string{"d", "other"} {
+		e.Cfg.Destinations[d] = config.Destination{Repository: repos + "/{subscription}", Prune: "local"}
+	}
+	keepLast := config.Keep{Last: 1}
+	e.Cfg.Jobs[0].Keep, e.Cfg.Jobs[1].Keep = keepLast, keepLast
+	e.Cfg.Retention = config.Retention{Last: 1}
+	sub := &e.Inv.Subscriptions[0]
+	sub.Jobs = []inventory.SubscriptionJob{{ID: "j1"}, {ID: "j2"}}
+	e.Inv.Subscriptions = e.Inv.Subscriptions[:1]
+
+	e.Job = nil
+	run, err := e.openRepo(ctx, *sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "index.html"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other := run
+	other.Host = "other-host.example.test"
+	kinds := []struct {
+		name string
+		r    restic.Runner
+		tags []string
+	}{
+		{"0.3.0", run, []string{FilesTag}},
+		{"0.3.0 other host", other, []string{FilesTag}},
+		{"j1", run, []string{FilesTag, "job:j1", JobTag}},
+		{"j2", run, []string{FilesTag, "job:j2", JobTag}},
+		{"j1 other host", other, []string{FilesTag, "job:j1", JobTag}},
+	}
+	// Each kind on its own days, so the newest of a group is never a tie:
+	// the 0.3.0 snapshots of the other host are the newest 0.3.0 ones, and
+	// j1's of the other host newer than j1's of this one.
+	for i, k := range kinds {
+		for day := 1; day <= 3; day++ {
+			at := fmt.Sprintf("2026-10-%02d 02:00:00", 3*i+day)
+			if _, err := k.r.Backup(ctx, []string{src}, k.tags, nil, "--time", at); err != nil {
+				t.Fatalf("%s %s: %v", k.name, at, err)
+			}
+		}
+	}
+	count := func() map[string]int {
+		t.Helper()
+		snaps, err := run.Snapshots(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := map[string]int{}
+		for _, s := range snaps {
+			kind := "0.3.0"
+			for _, tag := range s.Tags {
+				if strings.HasPrefix(tag, JobTagPrefix) {
+					kind = strings.TrimPrefix(tag, JobTagPrefix)
+				}
+			}
+			if s.Hostname != e.Cfg.ServerID {
+				kind += " other host"
+			}
+			n[kind]++
+		}
+		return n
+	}
+	want := func(step string, w map[string]int) {
+		t.Helper()
+		got := count()
+		for _, k := range []string{"0.3.0", "0.3.0 other host", "j1", "j2", "j1 other host"} {
+			if got[k] != w[k] {
+				t.Errorf("%s: %s has %d snapshots, want %d (%v)", step, k, got[k], w[k], got)
+			}
+		}
+	}
+	want("before", map[string]int{"0.3.0": 3, "0.3.0 other host": 3, "j1": 3, "j2": 3, "j1 other host": 3})
+
+	// The nightly 0.3.0 forget (Last 1, every host, grouped by tags)
+	// thins its own group and keeps every job snapshot.
+	if r := e.Forget(ctx, *sub); !r.OK {
+		t.Fatalf("0.3.0 forget: %+v", r)
+	}
+	want("after the 0.3.0 forget", map[string]int{"0.3.0": 0, "0.3.0 other host": 1, "j1": 3, "j2": 3, "j1 other host": 3})
+
+	// j1 with a subscription retention of Inventory::KEEP_EVERYTHING
+	// removes nothing.
+	j1, j2 := e.Cfg.Jobs[0], e.Cfg.Jobs[1]
+	e.Job = &j1
+	everything := config.Retention{Hourly: 10000, Daily: 10000, Weekly: 10000, Monthly: 10000, Last: 10000}
+	sub.Jobs[0].Retention = &everything
+	if rs := e.ForgetJob(ctx); len(rs) != 1 || !rs[0].OK || rs[0].Note != "" {
+		t.Fatalf("j1 keep everything: %+v", rs)
+	}
+	want("after j1 with keep everything", map[string]int{"0.3.0 other host": 1, "j1": 3, "j2": 3, "j1 other host": 3})
+
+	// j1 with its Keep (Last 1) thins only its own snapshots of this host.
+	sub.Jobs[0].Retention = nil
+	if rs := e.ForgetJob(ctx); len(rs) != 1 || !rs[0].OK || rs[0].Note != "" {
+		t.Fatalf("j1: %+v", rs)
+	}
+	want("after j1's forget", map[string]int{"0.3.0 other host": 1, "j1": 1, "j2": 3, "j1 other host": 3})
+
+	// j2 likewise; j1's remaining copy and the other host's stay.
+	e.Job = &j2
+	if rs := e.ForgetJob(ctx); len(rs) != 1 || !rs[0].OK || rs[0].Note != "" {
+		t.Fatalf("j2: %+v", rs)
+	}
+	want("after j2's forget", map[string]int{"0.3.0 other host": 1, "j1": 1, "j2": 1, "j1 other host": 3})
+
+	// The 0.3.0 forget again: still no job snapshot goes.
+	e.Job = nil
+	if r := e.Forget(ctx, *sub); !r.OK {
+		t.Fatalf("0.3.0 forget: %+v", r)
+	}
+	want("after the second 0.3.0 forget", map[string]int{"0.3.0 other host": 1, "j1": 1, "j2": 1, "j1 other host": 3})
+	if r := e.Check(ctx, *sub, ""); !r.OK {
+		t.Fatalf("check: %+v", r)
 	}
 }

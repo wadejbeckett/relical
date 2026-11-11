@@ -8,10 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
+	"github.com/wadejbeckett/relical/core/internal/restic"
 )
 
 // The tags of a job's snapshots, besides the unit's own: JobTagPrefix and
@@ -19,8 +21,8 @@ import (
 // filter on), and JobTag on every job snapshot, which the 0.3.0 forget
 // keeps (--keep-tag) so it never thins a job's copies.
 const (
-	JobTagPrefix = "job:"
-	JobTag       = "relical-job"
+	JobTagPrefix = restic.JobTagPrefix
+	JobTag       = restic.JobTag
 )
 
 // JobStateFile holds the results of job runs (JobState), beside
@@ -118,6 +120,85 @@ func (e Env) BackupJob(ctx context.Context) []Result {
 		results = append(results, rs...)
 	}
 	return results
+}
+
+// JobRetentionFor is what the run's job keeps of sub: the subscription's
+// own retention for the job when the inventory gives one (the
+// extension's Inventory::KEEP_EVERYTHING among them), else the job's
+// Keep table. It needs e.Job.
+func (e Env) JobRetentionFor(sub inventory.Subscription) config.Retention {
+	if sj, ok := sub.Job(e.Job.ID); ok && sj.Retention != nil {
+		return *sj.Retention
+	}
+	return e.Job.Keep.Retention()
+}
+
+// ForgetJob runs forgetJob for every subscription the run's job covers
+// (in inventory order), with the breaker. Without e.Job it forgets
+// nothing.
+func (e Env) ForgetJob(ctx context.Context) []Result {
+	if e.Job == nil {
+		return []Result{}
+	}
+	return e.eachRepository(ctx, e.JobSubscriptions(), "forget", func(s inventory.Subscription) Result { return e.forgetJob(ctx, s) })
+}
+
+// forgetJob thins the job's copies of sub in its repository at the job's
+// destination to JobRetentionFor: restic forget --tag job:<id> --host
+// <server_id> (restic.ForgetJobArgs), so no snapshot of the 0.3.0 runs,
+// of another job or of another host is ever considered, and prunes. A
+// subscription without a key has nothing stored anywhere (a note). Its
+// key may be the 0.3.0 one, so restic's exit 10 on the unlock (no
+// repository at the job's destination) is the note NoRepositoryNote
+// while the job has never recorded a copy of sub, and fails once it has.
+func (e Env) forgetJob(ctx context.Context, sub inventory.Subscription) Result {
+	res := e.result(sub.Name, "", "forget")
+	keep := e.JobRetentionFor(sub)
+	tag := JobTagPrefix + e.Job.ID
+	args, err := restic.ForgetJobArgs(GroupBy, tag, e.Cfg.ServerID, keep, true)
+	if err != nil {
+		return failed(res, err)
+	}
+	r, dst, err := e.Runner(sub)
+	if err != nil {
+		return e.noRepository(res, sub, err)
+	}
+	if dst.Prune == "remote" {
+		res.OK = true
+		repo, _ := config.RedactRepository(dst.Repository)
+		res.Note = fmt.Sprintf("pruning runs on the destination host (prune: remote); it must run, for the repository %s: restic %s",
+			repo, strings.Join(args, " "))
+		return res
+	}
+	if err := r.Unlock(ctx); err != nil {
+		if restic.ExitCode(err) == restic.ExitNoRepository && !e.jobHasCopied(sub) {
+			res.OK = true
+			res.Note = NoRepositoryNote
+			return res
+		}
+		return failed(res, err)
+	}
+	if err := r.ForgetJob(ctx, GroupBy, tag, keep, true); err != nil {
+		return failed(res, err)
+	}
+	res.OK = true
+	return res
+}
+
+// jobHasCopied is whether state-jobs.json holds a snapshot of the run's
+// job for sub (an unreadable state counts as holding one, so a missing
+// repository then fails).
+func (e Env) jobHasCopied(sub inventory.Subscription) bool {
+	js, err := ReadJobState(e.Cfg.StateDir)
+	if err != nil {
+		return true
+	}
+	for _, actions := range js[e.Job.ID][sub.Name] {
+		if r, ok := actions["backup"]; ok && r.Snapshot != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // JobLock takes locks/job-<id>.lock, exclusive and non-blocking, so that

@@ -97,16 +97,16 @@ func TestForgetArgs(t *testing.T) {
 	if err := r.Forget(context.Background(), "tags", config.Retention{Daily: 14, Weekly: 8, Monthly: 12}, true); err != nil {
 		t.Fatal(err)
 	}
-	want := "--retry-lock 30m forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune\n"
+	want := "--retry-lock 30m forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --keep-tag relical-job --prune\n"
 	if !strings.HasSuffix(log(), want) {
 		t.Errorf("%s\nwant %s", log(), want)
 	}
-	// keep-last only when it is above 0; keep-tag archive always, also
-	// without prune.
+	// keep-last only when it is above 0; keep-tag archive and
+	// relical-job always, also without prune.
 	if err := r.Forget(context.Background(), "tags", config.Retention{Last: 40}, false); err != nil {
 		t.Fatal(err)
 	}
-	want = "--retry-lock 30m forget --group-by tags --keep-daily 0 --keep-weekly 0 --keep-monthly 0 --keep-last 40 --keep-tag archive\n"
+	want = "--retry-lock 30m forget --group-by tags --keep-daily 0 --keep-weekly 0 --keep-monthly 0 --keep-last 40 --keep-tag archive --keep-tag relical-job\n"
 	if !strings.HasSuffix(log(), want) {
 		t.Errorf("%s\nwant %s", log(), want)
 	}
@@ -116,12 +116,65 @@ func TestForgetArgs(t *testing.T) {
 // (every 0.3.0 one) gives exactly the 0.3.0 arguments.
 func TestForgetArgsKeepHourly(t *testing.T) {
 	got := strings.Join(ForgetArgs("tags", config.Retention{Hourly: 24, Daily: 14, Weekly: 8, Monthly: 12}, true), " ")
-	if want := "forget --group-by tags --keep-hourly 24 --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune"; got != want {
+	if want := "forget --group-by tags --keep-hourly 24 --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --keep-tag relical-job --prune"; got != want {
 		t.Errorf("%s\nwant %s", got, want)
 	}
 	got = strings.Join(ForgetArgs("tags", config.Retention{Hourly: 0, Daily: 14, Weekly: 8, Monthly: 12, Last: 2}, false), " ")
-	if want := "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-last 2 --keep-tag archive"; got != want {
+	if want := "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-last 2 --keep-tag archive --keep-tag relical-job"; got != want {
 		t.Errorf("%s\nwant %s", got, want)
+	}
+}
+
+// A job's forget considers only that job's snapshots made by this server:
+// --tag job:<id> and --host, before the group and keep arguments, which
+// are the 0.3.0 ones less --keep-tag relical-job (every snapshot it sees
+// carries that tag, so keeping it would keep everything).
+func TestForgetJobArgs(t *testing.T) {
+	r, _, log := fake(t)
+	if err := r.ForgetJob(context.Background(), "tags", "job:j1", config.Retention{Daily: 14, Weekly: 8, Monthly: 12}, true); err != nil {
+		t.Fatal(err)
+	}
+	want := "--retry-lock 30m forget --tag job:j1 --host host.example.test --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune\n"
+	if !strings.HasSuffix(log(), want) {
+		t.Errorf("%s\nwant %s", log(), want)
+	}
+	// The extension's Inventory::KEEP_EVERYTHING (10000 of each) passes as
+	// it is, hourly included.
+	all := config.Retention{Hourly: 10000, Daily: 10000, Weekly: 10000, Monthly: 10000, Last: 10000}
+	args, err := ForgetJobArgs("tags", "job:j2", "host.example.test", all, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(args, " "), "forget --tag job:j2 --host host.example.test --group-by tags --keep-hourly 10000 --keep-daily 10000 --keep-weekly 10000 --keep-monthly 10000 --keep-last 10000 --keep-tag archive"; got != want {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+}
+
+// The guards of a job's forget: without its job tag or its host, or with
+// a retention that keeps nothing, no restic runs at all.
+func TestForgetJobRefusesWithoutItsFilters(t *testing.T) {
+	keep := config.Retention{Daily: 14}
+	for name, c := range map[string]struct {
+		tag, host string
+		keep      config.Retention
+	}{
+		"no tag":           {"", "host.example.test", keep},
+		"not a job tag":    {"files", "host.example.test", keep},
+		"the prefix only":  {"job:", "host.example.test", keep},
+		"two tags":         {"job:j1,files", "host.example.test", keep},
+		"the shared tag":   {"relical-job", "host.example.test", keep},
+		"no host":          {"job:j1", "", keep},
+		"keeps nothing":    {"job:j1", "host.example.test", config.Retention{}},
+		"a negative count": {"job:j1", "host.example.test", config.Retention{Daily: 3, Weekly: -1}},
+	} {
+		if args, err := ForgetJobArgs("tags", c.tag, c.host, c.keep, true); err == nil {
+			t.Errorf("%s: %q", name, args)
+		}
+		r, _, log := fake(t)
+		r.Host = c.host
+		if err := r.ForgetJob(context.Background(), "tags", c.tag, c.keep, true); err == nil || log() != "" {
+			t.Errorf("%s: %v ran:\n%s", name, err, log())
+		}
 	}
 }
 
@@ -136,17 +189,17 @@ func TestForgetArgsMatchTheRun(t *testing.T) {
 			if args[0] != "forget" || !strings.HasSuffix(log(), " "+strings.Join(args, " ")+"\n") {
 				t.Errorf("%+v %v: ran\n%s\nForgetArgs %q", k, prune, log(), args)
 			}
-			n := 0
+			var kept []string
 			for i, a := range args {
-				if a == "--keep-tag" {
-					n++
-					if i+1 >= len(args) || args[i+1] != ArchiveTag {
-						t.Errorf("%q: --keep-tag without %s", args, ArchiveTag)
-					}
+				if a == "--keep-tag" && i+1 < len(args) {
+					kept = append(kept, args[i+1])
+				}
+				if a == "--tag" || a == "--host" {
+					t.Errorf("%q: the 0.3.0 forget filters snapshots", args)
 				}
 			}
-			if n != 1 || ArchiveTag != "archive" {
-				t.Errorf("%q: %d --keep-tag", args, n)
+			if strings.Join(kept, " ") != "archive relical-job" || ArchiveTag != "archive" || JobTag != "relical-job" {
+				t.Errorf("%q: --keep-tag %q", args, kept)
 			}
 			if got := strings.Contains(strings.Join(args, " "), "--keep-last"); got != (k.Last > 0) {
 				t.Errorf("%q: --keep-last present %v with last %d", args, got, k.Last)

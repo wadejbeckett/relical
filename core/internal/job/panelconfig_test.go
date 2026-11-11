@@ -383,7 +383,7 @@ func TestForgetAndCheckServerRepository(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	l := strings.TrimPrefix(log(), before)
-	if !strings.Contains(l, "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune") || !strings.Contains(l, "check") {
+	if !strings.Contains(l, "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --keep-tag relical-job --prune") || !strings.Contains(l, "check") {
 		t.Errorf("%s", l)
 	}
 }

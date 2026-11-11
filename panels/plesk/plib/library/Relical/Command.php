@@ -102,7 +102,7 @@ final class Command
         'commands' => [],
         'mailboxes' => ['subscription'],
         'backup' => ['subscription', 'all', 'unit', 'no-forget', 'job'],
-        'forget' => ['subscription', 'all'],
+        'forget' => ['subscription', 'all', 'job'],
         'check' => ['subscription', 'all', 'read-data-subset'],
         'snapshots' => ['subscription', 'unit'],
         'ls' => ['subscription', 'snapshot', 'path'],
@@ -146,7 +146,8 @@ final class Command
 
     /**
      * The validator of each value flag of the archive, escrow and usage
-     * commands (design 4.3) and of `backup --job` (contract 0.4.0); the
+     * commands (design 4.3) and of `backup --job` and `forget --job`
+     * (contract 0.4.0); the
      * core checks the same patterns. Every pattern is ASCII, and none lets
      * a value start with "-".
      */
@@ -215,9 +216,13 @@ final class Command
         switch ($command) {
             case 'backup':
                 if (array_key_exists('job', $flags)) {
-                    // A job's run, on its own, as the core takes it.
+                    // A job's run, on its own, as the core takes it: its
+                    // forget follows unless --no-forget is given.
                     $out = self::emit('job', self::required($flags, 'job', [self::class, self::VALIDATORS['job']]));
-                    self::only($flags, ['job']);
+                    if (array_key_exists('no-forget', $flags)) {
+                        $out[] = '--no-forget';
+                    }
+                    self::only($flags, ['job', 'no-forget']);
                     break;
                 }
                 $out = self::target($flags);
@@ -235,6 +240,12 @@ final class Command
                 break;
 
             case 'forget':
+                if (array_key_exists('job', $flags)) {
+                    // One job's forget, on its own, as the core takes it.
+                    $out = self::emit('job', self::required($flags, 'job', [self::class, self::VALIDATORS['job']]));
+                    self::only($flags, ['job']);
+                    break;
+                }
                 $out = self::target($flags);
                 self::only($flags, ['subscription', 'all']);
                 break;

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/job"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
@@ -56,22 +59,25 @@ func fakeLog() string {
 
 // backup --job j1 backs up the job's sources of the subscriptions it
 // covers, at its destination, tagged files (or db), job:j1 and
-// relical-job, and records the results in state-jobs.json, not
-// state.json.
+// relical-job, then thins the job's copies to its Keep (forget --job),
+// and records the results in state-jobs.json, not state.json.
 func TestBackupJob(t *testing.T) {
 	cfg, state := jobConfig(t)
 	code, out := runCLI("-config", cfg, "backup", "--job", "j1")
 	var rs []job.Result
-	if code != 0 || json.Unmarshal([]byte(out), &rs) != nil || len(rs) != 2 {
+	if code != 0 || json.Unmarshal([]byte(out), &rs) != nil || len(rs) != 3 {
 		t.Fatalf("%d %s", code, out)
 	}
-	for _, r := range rs {
+	for _, r := range rs[:2] {
 		if !r.OK || r.Job != "j1" || r.Subscription != "example.test" || r.Snapshot == "" {
 			t.Errorf("%+v", r)
 		}
 	}
 	if rs[0].Unit != "files" || rs[1].Unit != "db" || rs[1].Database != "example_wp" {
 		t.Errorf("%s", out)
+	}
+	if r := rs[2]; !r.OK || r.Job != "j1" || r.Subscription != "example.test" || r.Action != "forget" || r.Note != "" {
+		t.Errorf("forget: %+v", r)
 	}
 	log := fakeLog()
 	for _, want := range []string{
@@ -82,8 +88,22 @@ func TestBackupJob(t *testing.T) {
 			t.Errorf("no backup with%s:\n%s", want, log)
 		}
 	}
-	if strings.Contains(log, "--tag mail") || strings.Contains(log, "other.example.test") || strings.Contains(log, "forget") {
+	if strings.Contains(log, "--tag mail") || strings.Contains(log, "other.example.test") {
 		t.Errorf("ran more than the job's backups:\n%s", log)
+	}
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(log), "\n") {
+		if l != "cat config" {
+			lines = append(lines, l)
+		}
+	}
+	wantForget := "forget --tag job:j1 --host h --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune"
+	if n := len(lines); n != 4 || !strings.Contains(lines[0], " backup ") || !strings.Contains(lines[1], " backup ") ||
+		strings.TrimPrefix(lines[2], "--retry-lock 30m ") != "unlock" || !strings.HasSuffix(lines[3], " "+wantForget) {
+		t.Errorf("not the backups, then the job's forget:\n%s", log)
+	}
+	if js, _ := job.ReadJobState(state); !js["j1"]["example.test"]["repository"]["forget"].OK {
+		t.Errorf("the forget is not in state-jobs.json: %+v", js)
 	}
 	env, _ := os.ReadFile(os.Getenv("FAKE_LOG") + ".env")
 	if !strings.Contains(string(env), "RESTIC_REPOSITORY=/jobrepo/example.test\n") || strings.Contains(string(env), "RESTIC_REPOSITORY=/repo/") {
@@ -100,25 +120,33 @@ func TestBackupJob(t *testing.T) {
 
 func TestBackupJobRefusals(t *testing.T) {
 	plain := cliSetup(t)
-	if code, out := runCLI("-config", plain, "backup", "--job", "j1"); code != 1 || !strings.Contains(out, "the configuration has no jobs") {
+	if code, out := runCLI("-config", plain, "backup", "--job", "j1"); code != 1 || !strings.Contains(out, "backup --job: the configuration has no jobs") {
 		t.Errorf("no jobs: %d %s", code, out)
+	}
+	if code, out := runCLI("-config", plain, "forget", "--job", "j1"); code != 1 || !strings.Contains(out, "forget --job: the configuration has no jobs") {
+		t.Errorf("forget, no jobs: %d %s", code, out)
 	}
 	if fakeLog() != "" {
 		t.Errorf("ran restic: %s", fakeLog())
 	}
 	cfg, _ := jobConfig(t)
-	if code, out := runCLI("-config", cfg, "backup", "--job", "j9"); code != 1 || !strings.Contains(out, "job j9 is not in the configuration") {
-		t.Errorf("unknown job: %d %s", code, out)
+	for _, cmd := range []string{"backup", "forget"} {
+		if code, out := runCLI("-config", cfg, cmd, "--job", "j9"); code != 1 || !strings.Contains(out, "job j9 is not in the configuration") {
+			t.Errorf("%s, unknown job: %d %s", cmd, code, out)
+		}
 	}
 	for _, args := range [][]string{
 		{"backup", "--job", "j1", "--all"},
 		{"backup", "--job", "j1", "--subscription", "example.test"},
 		{"backup", "--job", "j1", "--unit", "files"},
-		{"backup", "--job", "j1", "--no-forget"},
+		{"backup", "--job", "j1", "--no-forget", "--all"},
 		{"backup", "--job", "J1"},
 		{"backup", "--job", "x1"},
 		{"backup", "--job", ""},
-		{"forget", "--job", "j1"},
+		{"forget", "--job", "j1", "--all"},
+		{"forget", "--job", "j1", "--subscription", "example.test"},
+		{"forget", "--job", "J1"},
+		{"check", "--job", "j1"},
 	} {
 		if code, _, _ := runCLIErr(append([]string{"-config", cfg}, args...)...); code != 2 {
 			t.Errorf("%q: exit %d, want 2", args, code)
@@ -204,5 +232,111 @@ func TestBackupAllWithJobsIsTheNightlyRun(t *testing.T) {
 	}
 	if st, err := job.ReadState(state); err != nil || !st["example.test"]["mail"]["backup"].OK {
 		t.Errorf("%+v %v", st, err)
+	}
+}
+
+// backup --job --no-forget backs up and forgets nothing.
+func TestBackupJobNoForget(t *testing.T) {
+	cfg, _ := jobConfig(t)
+	code, out := runCLI("-config", cfg, "backup", "--job", "j1", "--no-forget")
+	var rs []job.Result
+	if code != 0 || json.Unmarshal([]byte(out), &rs) != nil || len(rs) != 2 || rs[0].Action != "backup" || rs[1].Action != "backup" {
+		t.Fatalf("%d %s", code, out)
+	}
+	if strings.Contains(fakeLog(), "forget") || strings.Contains(fakeLog(), "unlock") {
+		t.Errorf("forgot with --no-forget:\n%s", fakeLog())
+	}
+}
+
+// A job's run stopped by SIGTERM exits 4 and forgets nothing afterwards.
+func TestBackupJobInterruptedSkipsForget(t *testing.T) {
+	cfg, _ := jobConfig(t)
+	t.Setenv("FAKE_HANG", "1")
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
+	var out, errb bytes.Buffer
+	if code := run(ctx, []string{"-config", cfg, "backup", "--job", "j1"}, &out, &errb); code != exitInterrupted {
+		t.Fatalf("exit %d %s %s", code, out.String(), errb.String())
+	}
+	if strings.Contains(fakeLog(), "forget") || strings.Contains(fakeLog(), "unlock") {
+		t.Errorf("forgot after an interrupted run:\n%s", fakeLog())
+	}
+}
+
+// forget --job j1 on its own: the job's forget of every subscription it
+// covers, with the subscription's own retention for j1 from the
+// inventory, under the job's lock and relical.lock, recorded in
+// state-jobs.json; the 0.3.0 forget --all of the same server keeps every
+// job copy (--keep-tag relical-job) and filters nothing.
+func TestForgetJob(t *testing.T) {
+	cfg, state := jobConfig(t)
+	var c map[string]any
+	b, _ := os.ReadFile(cfg)
+	json.Unmarshal(b, &c)
+	c["subscriptions"].([]any)[0].(map[string]any)["jobs"] = []any{map[string]any{"id": "j1",
+		"retention": map[string]any{"hourly": 10000, "daily": 10000, "weekly": 10000, "monthly": 10000, "last": 10000}}}
+	b, _ = json.Marshal(c)
+	os.WriteFile(cfg, b, 0o600)
+	keys := c["keys_dir"].(string)
+	os.MkdirAll(keys, 0o700)
+	os.WriteFile(filepath.Join(keys, "example.test.key"), []byte("k\n"), 0o600)
+
+	code, out := runCLI("-config", cfg, "forget", "--job", "j1")
+	var rs []job.Result
+	if code != 0 || json.Unmarshal([]byte(out), &rs) != nil || len(rs) != 1 || !rs[0].OK || rs[0].Job != "j1" || rs[0].Subscription != "example.test" {
+		t.Fatalf("%d %s", code, out)
+	}
+	want := " forget --tag job:j1 --host h --group-by tags --keep-hourly 10000 --keep-daily 10000 --keep-weekly 10000 --keep-monthly 10000 --keep-last 10000 --keep-tag archive --prune\n"
+	if !strings.HasSuffix(fakeLog(), want) || strings.Count(fakeLog(), "forget") != 1 {
+		t.Errorf("%s", fakeLog())
+	}
+	env, _ := os.ReadFile(os.Getenv("FAKE_LOG") + ".env")
+	if strings.Contains(string(env), "RESTIC_REPOSITORY=/repo/") {
+		t.Errorf("a 0.3.0 repository was touched:\n%s", env)
+	}
+	if js, _ := job.ReadJobState(state); !js["j1"]["example.test"]["repository"]["forget"].OK {
+		t.Errorf("%+v", js)
+	}
+	if _, err := os.Stat(filepath.Join(state, "state.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("state.json written by a job's forget: %v", err)
+	}
+	b, _ = os.ReadFile(filepath.Join(state, "relical.log"))
+	if !strings.Contains(string(b), `"forget"`) {
+		t.Errorf("not in the run log:\n%s", b)
+	}
+
+	// relical.lock held: refused, nothing runs.
+	before := fakeLog()
+	unlock, err := job.Lock(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runCLI("-config", cfg, "forget", "--job", "j1"); code != 1 || !strings.Contains(out, "another relical run holds the lock") {
+		t.Errorf("%d %s", code, out)
+	}
+	unlock()
+	// The job running: skipped with a note.
+	unlockJob, err := job.JobLock(state, "j1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out = runCLI("-config", cfg, "forget", "--job", "j1")
+	unlockJob()
+	if code != 0 || !strings.Contains(out, "job j1 is already running; this start was skipped") || !strings.Contains(out, `"action":"forget"`) && !strings.Contains(out, `"action": "forget"`) {
+		t.Errorf("%d %s", code, out)
+	}
+	if fakeLog() != before {
+		t.Errorf("ran restic:\n%s", strings.TrimPrefix(fakeLog(), before))
+	}
+
+	// The 0.3.0 forget --all keeps the job's copies and filters nothing.
+	os.WriteFile(filepath.Join(keys, "other.example.test.key"), []byte("k\n"), 0o600)
+	if code, out := runCLI("-config", cfg, "forget", "--all"); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	after := strings.TrimPrefix(fakeLog(), before)
+	if n := strings.Count(after, " forget "); n != 2 || strings.Count(after, " forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --keep-tag relical-job --prune\n") != 2 ||
+		strings.Contains(after, "--tag job:") || strings.Contains(after, "--host") {
+		t.Errorf("the 0.3.0 forget:\n%s", after)
 	}
 }

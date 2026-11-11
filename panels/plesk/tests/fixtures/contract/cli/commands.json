@@ -17,7 +17,7 @@
   "escrow": {"flags": ["dry-run"], "bool": ["dry-run"]},
   "escrow-decrypt": {"flags": ["identity", "in", "out"], "bool": []},
   "escrow-keygen": {"flags": [], "bool": []},
-  "forget": {"flags": ["all", "subscription"], "bool": ["all"]},
+  "forget": {"flags": ["all", "job", "subscription"], "bool": ["all"]},
   "inventory": {"flags": [], "bool": []},
   "ls": {"flags": ["path", "snapshot", "subscription"], "bool": []},
   "mailboxes": {"flags": ["subscription"], "bool": []},
