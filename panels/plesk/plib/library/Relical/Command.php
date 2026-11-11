@@ -37,7 +37,20 @@ final class Command
         'restore-run.php', 'restore-result.php', 'restore-running.php',
         'restore-read.php', 'cache-clear.php', 'run-all.php',
         'subscription-settings.php', 'archive-job.php', 'archive-read.php',
-        'escrow-run.php', 'control.php', 'usage.php',
+        'escrow-run.php', 'control.php', 'usage.php', 'destinations.php',
+    ];
+
+    /**
+     * destinations.php's operations and what each takes after the
+     * operation (Command::destinationsArgs()).
+     */
+    public const DESTINATION_OPERATIONS = [
+        'list' => [],
+        'get' => ['id'],
+        'scan' => ['json'],
+        'test' => ['json'],
+        'add' => ['login', 'json'],
+        'set' => ['id', 'login', 'json'],
     ];
 
     /**
@@ -283,7 +296,10 @@ final class Command
     /**
      * Validates a root script's arguments (each script calls this on its own
      * argv as well, after RootArgs::decode()): cli.php as parse() does,
-     * hostkey.php `scan` or `trust <SHA256 fingerprint>`,
+     * hostkey.php `scan` or `trust <SHA256 fingerprint>`, each with an
+     * optional destination id last (without one, the 0.3.0 destination),
+     * probe.php nothing or a destination id, destinations.php one of
+     * DESTINATION_OPERATIONS (see destinationsArgs()),
      * restore-run.php `[--check] <id> [--admin] restore ...` (a customer
      * restore, see customerRestore(); `--admin` when an administrator
      * started it; `--check` to ask only whether it would start) or
@@ -312,14 +328,29 @@ final class Command
                 self::parse($args);
                 return $args;
             case 'hostkey.php':
-                if ($args === ['scan']) {
-                    return $args;
+                $action = $args[0] ?? '';
+                $rest = array_slice($args, $action === 'trust' ? 2 : 1);
+                if (($action !== 'scan' && ($action !== 'trust' || count($args) < 2)) || count($rest) > 1) {
+                    throw new InvalidArgumentException('hostkey.php takes "scan [<destination id>]" or "trust <fingerprint> [<destination id>]"');
                 }
-                if (count($args) === 2 && $args[0] === 'trust') {
+                if ($action === 'trust') {
                     HostKey::fingerprintArg($args[1]);
-                    return $args;
                 }
-                throw new InvalidArgumentException('hostkey.php takes "scan" or "trust <fingerprint>"');
+                if ($rest !== []) {
+                    DestinationRecord::id($rest[0]);
+                }
+                return $args;
+            case 'probe.php':
+                if (count($args) > 1) {
+                    throw new InvalidArgumentException('probe.php takes at most a destination id');
+                }
+                if ($args !== []) {
+                    DestinationRecord::id($args[0]);
+                }
+                return $args;
+            case 'destinations.php':
+                self::destinationsArgs($args);
+                return $args;
             case 'restore-run.php':
                 $run = array_slice($args, ($args[0] ?? '') === self::CHECK_FLAG ? 1 : 0);
                 $admin = ($run[1] ?? '') === self::ADMIN_FLAG;
@@ -757,6 +788,46 @@ final class Command
                 'set-client' => SubscriptionSettings::clientPayload($args[3]),
                 'set-admin-domain' => DomainSettings::adminPayload($args[3]),
                 default => DomainSettings::clientPayload($args[3]),
+            };
+        }
+
+        return $args;
+    }
+
+    /**
+     * destinations.php's arguments: one of DESTINATION_OPERATIONS and what
+     * it takes, a destination id, the panel login acting and the JSON
+     * payload (DestinationRecord::savePayload(), testPayload(),
+     * scanPayload()), decoded as strictly as the script decodes it again
+     * as root. Every argument is ASCII by its pattern (a payload writes
+     * anything else as a JSON \u escape): the script does not decode
+     * RootArgs.
+     *
+     * @param list<string> $args
+     * @return list<string> the arguments, unchanged
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function destinationsArgs(array $args): array
+    {
+        $args = array_values(array_map('strval', $args));
+        $op = $args[0] ?? '';
+        if (!array_key_exists($op, self::DESTINATION_OPERATIONS)) {
+            throw new InvalidArgumentException('destinations.php takes ' . implode(', ', array_keys(self::DESTINATION_OPERATIONS)));
+        }
+        $takes = self::DESTINATION_OPERATIONS[$op];
+        if (count($args) !== count($takes) + 1) {
+            throw new InvalidArgumentException(sprintf('destinations.php %s takes %s', $op, $takes === [] ? 'nothing more' : '<' . implode('> <', $takes) . '>'));
+        }
+        foreach ($takes as $i => $kind) {
+            $value = $args[$i + 1];
+            match ($kind) {
+                'id' => DestinationRecord::id($value),
+                'login' => self::actor($value),
+                default => match ($op) {
+                    'scan' => DestinationRecord::scanPayload($value),
+                    'test' => DestinationRecord::testPayload($value),
+                    default => DestinationRecord::savePayload($value, $op === 'set'),
+                },
             };
         }
 

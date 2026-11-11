@@ -1,0 +1,44 @@
+<?php
+/**
+ * The Destinations tab (CONTENT s-destinations): Add destination and the
+ * list of destination records. Columns not built in this version (Restore
+ * only, Recovery file, Used by, Stored) are left off.
+ *
+ * @var pm_View $this
+ */
+use Noiz\Relical\DestinationsView;
+
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+?>
+<?php echo $this->renderTabs($this->tabs); ?>
+<?php include __DIR__ . '/_destination-style.phtml'; ?>
+<div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
+
+<div class="relical-toolbar">
+    <a class="relical-button relical-primary" href="<?php echo $e($this->addUrl); ?>">Add destination</a>
+</div>
+
+<?php if ($this->error !== ''): ?>
+<p class="relical-error"><?php echo $e($this->error); ?></p>
+<?php elseif ($this->rows === []): ?>
+<p><?php echo $e(DestinationsView::EMPTY); ?></p>
+<?php else: ?>
+<table class="relical-table">
+    <thead>
+        <tr><?php foreach (DestinationsView::COLUMNS as $column): ?><th><?php echo $e($column); ?></th><?php endforeach; ?></tr>
+    </thead>
+    <tbody>
+        <?php foreach ($this->rows as $row): ?>
+        <tr>
+            <td><a href="<?php echo $e($row['url']); ?>"><?php echo $e($row['name']); ?></a></td>
+            <td><?php echo $e($row['type']); ?></td>
+            <td><?php echo $e($row['owner']); ?></td>
+            <td><?php if ($row['test'] === null): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $row['test']['word'] === 'OK' ? 'relical-pill-ok' : 'relical-pill-fail'; ?>"><?php echo $e($row['test']['word']); ?></span> <?php echo $e($row['test']['time']); ?><?php endif; ?></td>
+        </tr>
+        <?php endforeach; ?>
+    </tbody>
+</table>
+<?php endif; ?>
+<?php if ($this->error === ''): ?>
+<p class="relical-muted"><?php echo $e(DestinationsView::itemsTotal(count($this->rows))); ?></p>
+<?php endif; ?>
