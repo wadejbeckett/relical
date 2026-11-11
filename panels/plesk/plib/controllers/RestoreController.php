@@ -39,8 +39,10 @@ use Noiz\Relical\Status;
  * (`restore-read.php jobs`), and the job is taken only from that list
  * (RestoreRequest::job), never as the request names it; every read and
  * restore of the page then names it, and restore-run.php checks it again
- * as root. A customer, and every viewer of a server without jobs, gets
- * the 0.3.0 pages: no job is read, offered or passed on.
+ * as root. A customer gets the 0.3.0 pages: no job is read, offered or
+ * passed on. An administrator's pages always read the job list; with no
+ * job covering the subscription they are the 0.3.0 pages, unless that
+ * read fails and the restore points page says so.
  */
 class RestoreController extends pm_Controller_Action
 {
@@ -346,8 +348,8 @@ class RestoreController extends pm_Controller_Action
     /**
      * Chooses the job whose copies the page reads (index, files and
      * database): only from the list restore-read.php returns, and only
-     * for an administrator; a customer and a server without jobs get ''
-     * and the 0.3.0 page. A job that is not in the list, or one that does
+     * for an administrator; a customer, and a subscription no job covers,
+     * get '' and the 0.3.0 page. A job that is not in the list, or one that does
      * not back up $unit, goes back to the restore points with the reason.
      *
      * @param string $unit the unit the page restores ('' for the restore points)
