@@ -24,12 +24,15 @@ declare(strict_types=1);
  * offers now: {"host", "port", "fingerprint", "pinned"}. `test` tests the
  * values as typed and stores nothing: {"ok", "message"}. `add` and `set`
  * run the same test and store the record and its own known_hosts file only
- * when it passes (DestinationSave): {"ok": true, "message", "record"}, or
+ * when it passes (DestinationSave), then write the configuration again
+ * (ConfigFiles::writeSaved()): {"ok": true, "message", "record"}, or
  * {"ok": false, "message"} with nothing stored. Exit 2 when the arguments
- * or the change are refused, 1 when the work failed.
+ * or the change are refused, 1 when the work failed, including a
+ * configuration that could not be written after the record was stored.
  */
 
 use Noiz\Relical\Command;
+use Noiz\Relical\ConfigFiles;
 use Noiz\Relical\DestinationRecord;
 use Noiz\Relical\DestinationSave;
 use Noiz\Relical\DestinationStore;
@@ -77,13 +80,24 @@ try {
             ScriptIO::ok($save->test(DestinationRecord::testPayload($args[1])));
             // no break: ok() exits
         case 'add':
-            ScriptIO::ok($save->add($args[1], DestinationRecord::savePayload($args[2], false)));
-            // no break: ok() exits
+            $out = $save->add($args[1], DestinationRecord::savePayload($args[2], false));
+            break;
         default: // set, the last of Command::DESTINATION_OPERATIONS
-            ScriptIO::ok($save->set($args[1], $args[2], DestinationRecord::savePayload($args[3], true)));
+            $out = $save->set($args[1], $args[2], DestinationRecord::savePayload($args[3], true));
     }
 } catch (InvalidArgumentException $e) {
     ScriptIO::fail('refused: ' . $e->getMessage(), 2);
 } catch (Throwable $e) {
     ScriptIO::fail('destinations: ' . $e->getMessage());
 }
+
+if ($out['ok'] === true) {
+    // The configuration follows the saved record, so the core writes where
+    // the screens say.
+    try {
+        ConfigFiles::writeSaved();
+    } catch (Throwable $e) {
+        ScriptIO::fail(sprintf('destinations: destination %s was saved, but the configuration was not written: %s', $out['record']['id'], $e->getMessage()));
+    }
+}
+ScriptIO::ok($out);

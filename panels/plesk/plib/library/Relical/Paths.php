@@ -54,6 +54,8 @@ final class Paths
     public const DOMAIN_SETTINGS_DIR = self::ETC_DIR . '/domains';
     /** The destination records (DestinationStore), `<destination id>.json`. */
     public const DESTINATIONS_DIR = self::ETC_DIR . '/destinations';
+    /** The backup job records (BackupJobStore), `<job id>.json`. */
+    public const BACKUP_JOBS_DIR = self::ETC_DIR . '/jobs';
 
     public const STATE_DIR = '/var/lib/relical';
     /**

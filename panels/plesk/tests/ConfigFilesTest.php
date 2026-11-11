@@ -4,8 +4,14 @@ declare(strict_types=1);
 
 namespace Noiz\Relical\Tests;
 
+use Noiz\Relical\BackupJobRules;
+use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\ConfigFiles;
 use Noiz\Relical\ConfigWriter;
+use Noiz\Relical\DestinationRecord;
+use Noiz\Relical\DestinationStore;
+use Noiz\Relical\PanelAudit;
+use Noiz\Relical\Settings;
 use PHPUnit\Framework\TestCase;
 
 final class ConfigFilesTest extends TestCase
@@ -20,12 +26,120 @@ final class ConfigFilesTest extends TestCase
 
     protected function tearDown(): void
     {
+        foreach (['destinations', 'jobs'] as $sub) {
+            foreach (glob($this->dir . '/' . $sub . '/*') ?: [] as $file) {
+                unlink($file);
+            }
+            if (is_dir($this->dir . '/' . $sub)) {
+                rmdir($this->dir . '/' . $sub);
+            }
+        }
         foreach (glob($this->dir . '/{,.}*', GLOB_BRACE) ?: [] as $file) {
             if (is_file($file) || is_link($file)) {
                 unlink($file);
             }
         }
         rmdir($this->dir);
+    }
+
+    /** Stores holding the destination and the job of config-jobs.json, as root wrote them. */
+    private function records(bool $withJob = true): array
+    {
+        mkdir($this->dir . '/destinations', 0700);
+        mkdir($this->dir . '/jobs', 0700);
+        file_put_contents($this->dir . '/destinations/d1.json', DestinationRecord::encode(ConfigWriterTest::destinationRecord()));
+        if ($withJob) {
+            file_put_contents($this->dir . '/jobs/j1.json', BackupJobRules::encode(ConfigWriterTest::jobRecord()));
+        }
+        $audit = new PanelAudit($this->dir . '/audit.jsonl');
+
+        return [new DestinationStore($this->dir . '/destinations', $this->dir . '/ssh', $audit), new BackupJobStore($this->dir . '/jobs', $audit)];
+    }
+
+    /** @param array<string, string> $values the saved pm_Settings */
+    private static function settings(array $values): Settings
+    {
+        return new Settings(static fn (string $name, ?string $default): ?string => $values[$name] ?? $default);
+    }
+
+    public function testTheInputOfAFreshInstallIsItsRecordsAndRendersTheJobsFixture(): void
+    {
+        [$destinations, $jobs] = $this->records();
+        $input = ConfigFiles::input(self::settings([]), $destinations, $jobs);
+
+        self::assertTrue(ConfigWriter::writesConfig($input));
+        self::assertSame(
+            (string) file_get_contents(__DIR__ . '/fixtures/contract/config-jobs.json'),
+            ConfigWriter::toJson(ConfigWriter::render($input, 'host.example.test'))
+        );
+    }
+
+    /**
+     * A save of the 0.3.0 settings page (write-config.php renders
+     * ConfigFiles::input()) keeps the destination records and the job.
+     */
+    public function testASaveOfThe030SettingsKeepsTheJobs(): void
+    {
+        [$destinations, $jobs] = $this->records();
+        $settings = self::settings([
+            Settings::SFTP_HOST => 'u000000-sub1.your-storagebox.example', Settings::SFTP_USER => 'u000000-sub1',
+            Settings::SFTP_PORT => '23', Settings::BACKUP_TIME => '02:30',
+        ]);
+        $config = ConfigWriter::render(ConfigFiles::input($settings, $destinations, $jobs), 'host.example.test');
+
+        self::assertSame('storagebox', $config['default_destination']);
+        self::assertSame(['storagebox', 'd1'], array_keys($config['destinations']));
+        self::assertSame(json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/config-jobs.json'), true, 32, JSON_THROW_ON_ERROR)['jobs'], $config['jobs']);
+        self::assertSame(20480, $config['limit_upload_kib'], 'the saved settings keep their limit');
+
+        $script = (string) file_get_contents(__DIR__ . '/../plib/scripts/write-config.php');
+        self::assertStringContainsString('$input = ConfigFiles::input($settings);', $script);
+        self::assertStringContainsString('ConfigFiles::write($input, $serverId);', $script);
+    }
+
+    public function testADestinationWithoutAJobStillGivesAConfiguration(): void
+    {
+        [$destinations, $jobs] = $this->records(false);
+        $config = ConfigWriter::render(ConfigFiles::input(self::settings([]), $destinations, $jobs), 'host.example.test');
+
+        self::assertSame('d1', $config['default_destination']);
+        self::assertArrayNotHasKey('jobs', $config);
+    }
+
+    public function testAJobRecordThatCannotBeReadWritesNoConfiguration(): void
+    {
+        [$destinations, $jobs] = $this->records();
+        file_put_contents($this->dir . '/jobs/j1.json', "{}\n");
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('cannot be read');
+        ConfigFiles::input(self::settings([]), $destinations, $jobs);
+    }
+
+    /**
+     * Every caller of ConfigWriter::render builds its input with the one
+     * function (render refuses anything else): the settings check with
+     * ConfigWriter::input(), the rest through ConfigFiles::input().
+     */
+    public function testEveryCallerOfRenderUsesTheOneInput(): void
+    {
+        $root = __DIR__ . '/../plib';
+        $callers = [];
+        $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
+        foreach ($files as $file) {
+            $source = (string) file_get_contents((string) $file);
+            if (str_ends_with((string) $file, '.php') && str_contains($source, 'ConfigWriter::render(')) {
+                $callers[] = substr((string) $file, strlen($root) + 1);
+            }
+        }
+        sort($callers);
+        self::assertSame(['library/Relical/ConfigFiles.php', 'library/Relical/Installer.php', 'library/Relical/Settings.php', 'scripts/write-config.php'], $callers);
+        self::assertStringContainsString('ConfigWriter::render(ConfigWriter::input($input, [], []), \'localhost\')', (string) file_get_contents($root . '/library/Relical/Settings.php'));
+        self::assertStringContainsString('$installer->install($isUpgrade, $units, ConfigFiles::input($settings),', (string) file_get_contents($root . '/scripts/post-install.php'));
+        foreach (['destinations.php', 'jobs.php'] as $script) {
+            self::assertStringContainsString('ConfigFiles::writeSaved();', (string) file_get_contents($root . '/scripts/' . $script), $script . ' writes the configuration after a save');
+        }
+        self::assertStringContainsString('self::write(self::input(Settings::fromPlesk()), (string) gethostname());', (string) file_get_contents($root . '/library/Relical/ConfigFiles.php'));
     }
 
     public function testTheOptionFileFollowsAChangedPassword(): void

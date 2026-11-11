@@ -78,13 +78,30 @@ final class Inventory
     public const MAX_SECONDS = 50;
 
     /**
+     * Backup jobs (contract 0.4.0, "Jobs per subscription in the
+     * inventory"): each subscription a job covers lists it in `jobs`, as
+     * `{"id", "retention": null}` (the job's own Keep table; withSettings()
+     * puts KEEP_EVERYTHING there while the subscription's settings cannot
+     * be read). This version's jobs cover the whole server, so every
+     * subscription that passes the checks below is listed with every job,
+     * also one the 0.3.0 scope leaves out or one without hosting. Without
+     * jobs no subscription has `jobs`, and the inventory is 0.3.0's.
+     *
+     * Without 0.3.0 settings ($withSettings false) the 0.3.0 scope covers
+     * nothing: every subscription's `features` and the server's are `[]`,
+     * so the 0.3.0 timers, enabled on every install, back up nothing; only
+     * the jobs back up.
+     *
      * @param list<array<string, mixed>> $webspaces
-     * @param list<string>               $filesRoots the core's roots.files
-     * @param ?ArchiveSettings           $archive    null: the 0.2.x inventory, without email archiving
+     * @param list<string>               $filesRoots   the core's roots.files
+     * @param ?ArchiveSettings           $archive      null: the 0.2.x inventory, without email archiving
+     * @param list<array<string, mixed>> $jobs         BackupJobStore::all()
+     * @param bool                       $withSettings whether the 0.3.0 settings are saved (ConfigWriter::hasSettings())
      * @return array<string, mixed> version, subscriptions, server, skipped and, with $archive, domains_off
      */
-    public static function build(array $webspaces, string $scope, array $filesRoots = [Paths::FILES_ROOT], ?ArchiveSettings $archive = null): array
+    public static function build(array $webspaces, string $scope, array $filesRoots = [Paths::FILES_ROOT], ?ArchiveSettings $archive = null, array $jobs = [], bool $withSettings = true): array
     {
+        $covering = self::jobsCovering($jobs);
         $subscriptions = [];
         $skipped = [];
         $names = [];
@@ -138,8 +155,8 @@ final class Inventory
             // archived, the second gets its line there.
             $anyOn = $state !== null && self::needsArchivePass($state);
 
-            $features = Coverage::features($scope, self::stringList($webspace['plan_items'] ?? []));
-            if ($features === [] && !$anyOn) {
+            $features = $withSettings ? Coverage::features($scope, self::stringList($webspace['plan_items'] ?? [])) : [];
+            if ($features === [] && !$anyOn && $covering['jobs'] === []) {
                 // Not covered and nothing archived: nothing to back up,
                 // nothing to report.
                 continue;
@@ -163,7 +180,8 @@ final class Inventory
 
             if ($webProblem !== null) {
                 $noted = false;
-                if (in_array(Coverage::FEATURE_FILES, $features, true) && ($sysUser !== '' || $webError !== '')) {
+                $wantsFiles = in_array(Coverage::FEATURE_FILES, $features, true) || in_array(Coverage::FEATURE_FILES, $covering['sources'], true);
+                if ($wantsFiles && ($sysUser !== '' || $webError !== '')) {
                     // No hosting at all is normal (a mail-only customer); a
                     // hosted webspace whose files cannot be backed up is a
                     // failure, so it is not quietly left out every night.
@@ -174,7 +192,7 @@ final class Inventory
                 if ($rawDatabases === []) {
                     $features = array_values(array_diff($features, [Coverage::FEATURE_DB]));
                 }
-                if ($features === [] && !$anyOn) {
+                if ($features === [] && !$anyOn && $covering['jobs'] === []) {
                     if (!$noted) {
                         // Every domain's state is known here (nothing is
                         // on), so the line names none of them.
@@ -245,6 +263,9 @@ final class Inventory
                 'destination' => '',
                 'retention' => null,
             ];
+            if ($jobs !== []) {
+                $subscriptions[count($subscriptions) - 1]['jobs'] = $covering['jobs'];
+            }
         }
 
         // Mail domains, once every subscription's name is known. The core
@@ -311,14 +332,14 @@ final class Inventory
             }
             // An archive-only subscription none of whose domains could be
             // archived after all has nothing to do; its lines stay.
-            $subscriptions = array_values(array_filter($subscriptions, static fn (array $s): bool => $s['features'] !== [] || $s['archive'] !== null));
+            $subscriptions = array_values(array_filter($subscriptions, static fn (array $s): bool => $s['features'] !== [] || $s['archive'] !== null || ($s['jobs'] ?? []) !== []));
         }
 
         $inventory = [
             'version' => self::VERSION,
             'subscriptions' => $subscriptions,
             'server' => [
-                'features' => ['panel-config'],
+                'features' => $withSettings ? ['panel-config'] : [],
                 'config_command' => Paths::panelConfigCommand(),
                 'config_ext' => 'tar',
             ],
@@ -893,6 +914,32 @@ final class Inventory
     }
 
     /**
+     * What the jobs give each subscription they cover: its `jobs` entries
+     * and the data sources they tick together. Every job of this version
+     * covers the whole server (BackupJobRules), so it is the same for every
+     * subscription.
+     *
+     * @param list<array<string, mixed>> $jobs BackupJobStore::all()
+     * @return array{jobs: list<array{id: string, retention: null}>, sources: list<string>}
+     */
+    private static function jobsCovering(array $jobs): array
+    {
+        $entries = [];
+        $sources = [];
+        foreach ($jobs as $job) {
+            $entry = BackupJobRules::configEntry($job);
+            if ($entry['covers']['kind'] !== 'server' || $entry['enabled'] !== true) {
+                continue;
+            }
+            $entries[$entry['id']] = ['id' => $entry['id'], 'retention' => null];
+            $sources = array_merge($sources, $entry['sources']);
+        }
+        uksort($entries, static fn (string $a, string $b): int => strnatcmp($a, $b));
+
+        return ['jobs' => array_values($entries), 'sources' => array_values(array_unique($sources))];
+    }
+
+    /**
      * The retention a subscription's backups keep while its settings file
      * cannot be read: every snapshot, so a file that is broken never makes
      * the core forget snapshots its administrator or client chose to keep.
@@ -903,9 +950,10 @@ final class Inventory
      * Puts each subscription's backup retention from its settings file
      * (design 4.6, through EffectiveSettings: the client's backup copies,
      * else the administrator's override, else null for the server's).
-     * A subscription whose file cannot be read keeps every snapshot and
-     * gets a failure entry, so the run fails and the administrator is told;
-     * its backups still run.
+     * A subscription whose file cannot be read keeps every snapshot, in
+     * the 0.3.0 backups and in each job that covers it, and gets a failure
+     * entry, so the run fails and the administrator is told; its backups
+     * still run.
      *
      * @param array{subscriptions: list<array<string, mixed>>, skipped: list<array<string, mixed>>}&array<string, mixed> $inventory from build()
      * @param array<string, array<string, mixed>> $files      SettingsFiles::subscriptions()['files']
@@ -920,6 +968,10 @@ final class Inventory
             $why = $dirError ?? $unreadable[$id] ?? null;
             if ($why !== null) {
                 $inventory['subscriptions'][$i]['retention'] = self::KEEP_EVERYTHING;
+                // Its jobs keep every copy too, whatever their Keep tables.
+                foreach ($subscription['jobs'] ?? [] as $j => $job) {
+                    $inventory['subscriptions'][$i]['jobs'][$j]['retention'] = self::KEEP_EVERYTHING;
+                }
                 $inventory['skipped'][] = self::failure($subscription['name'], sprintf(
                     'the email archiving and backup settings of %s cannot be read: %s; its backups keep every snapshot until they can',
                     $subscription['name'],

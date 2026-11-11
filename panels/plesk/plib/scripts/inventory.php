@@ -23,8 +23,10 @@ declare(strict_types=1);
  */
 
 use Noiz\Relical\ArchiveSettings;
+use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\Command;
 use Noiz\Relical\ConfigFiles;
+use Noiz\Relical\ConfigWriter;
 use Noiz\Relical\Coverage;
 use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\Inventory;
@@ -102,6 +104,16 @@ try {
     } catch (Throwable $e) {
         $recordsError = $e->getMessage();
     }
+    // The backup jobs. Records that cannot be read give no job this run
+    // and a failure line, so the 0.3.0 backups still run and nothing is
+    // backed up or thinned under a job that could not be read.
+    $jobs = [];
+    $jobsError = null;
+    try {
+        $jobs = BackupJobStore::fromPlesk()->all();
+    } catch (Throwable $e) {
+        $jobsError = $e->getMessage();
+    }
     $effective = EffectiveSettings::fromSettings($settings);
     $inventory = Inventory::build($webspaces, $scope, [Paths::FILES_ROOT], new ArchiveSettings(
         $effective,
@@ -111,7 +123,10 @@ try {
         $records['files'],
         $records['unreadable'],
         $recordsError
-    ));
+    ), $jobs, ConfigWriter::hasSettings($settings->configInput()));
+    if ($jobsError !== null) {
+        $inventory['skipped'][] = Inventory::failure('', 'backup jobs: the job records cannot be read: ' . $jobsError);
+    }
     $inventory = Inventory::withSettings($inventory, $settingsFiles['files'], $settingsFiles['unreadable'], $settingsError, $effective);
     $inventory = Inventory::withNotes($inventory, $source->notes(), $source->domainNames());
 

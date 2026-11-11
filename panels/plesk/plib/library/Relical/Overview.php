@@ -203,10 +203,14 @@ final class Overview
     }
 
     /**
-     * The destination config.json sends backups to, as Destination::display()
-     * shows it, or '' when there is no configuration or it cannot be read.
-     * After a reinstall Plesk's settings are empty while the old config.json
-     * is still in force; the settings page says so.
+     * The 0.3.0 destination config.json sends backups to, as
+     * Destination::display() shows it, or '' when there is no
+     * configuration, it cannot be read or its default destination is not
+     * the 0.3.0 one. After a reinstall Plesk's settings are empty while the
+     * old config.json is still in force; the settings page says so. A
+     * configuration written from destination and job records alone (no
+     * 0.3.0 settings saved) has a record as its default, which is not
+     * that case.
      */
     public static function configuredDestination(string $path): string
     {
@@ -218,7 +222,7 @@ final class Overview
             return '';
         }
         $name = $config['default_destination'] ?? null;
-        $destination = is_string($name) ? ($config['destinations'][$name] ?? null) : null;
+        $destination = $name === ConfigWriter::DESTINATION ? ($config['destinations'][$name] ?? null) : null;
         if (!is_array($destination) || !is_string($destination['repository'] ?? null)
             || preg_match('#^sftp:([^@/\s]+)@([^:/\s]+):(\S*?)/\{subscription\}$#D', $destination['repository'], $m) !== 1) {
             return '';

@@ -38,6 +38,18 @@ final class Command
         'restore-read.php', 'cache-clear.php', 'run-all.php',
         'subscription-settings.php', 'archive-job.php', 'archive-read.php',
         'escrow-run.php', 'control.php', 'usage.php', 'destinations.php',
+        'jobs.php',
+    ];
+
+    /**
+     * jobs.php's operations and what each takes after the operation
+     * (Command::jobsArgs()).
+     */
+    public const JOB_OPERATIONS = [
+        'list' => [],
+        'get' => ['id'],
+        'add' => ['login', 'json'],
+        'set' => ['id', 'login', 'json'],
     ];
 
     /**
@@ -178,8 +190,8 @@ final class Command
     private const ALARM_ID = '/^al[0-9a-f]{12}$/D';
     /** A panel login: the actor of an archive command, and the previous owner account typed again. */
     private const ACCOUNT = '/^[A-Za-z0-9][A-Za-z0-9._@+-]{0,99}$/D';
-    /** A long job of the panel (archive-job.php). */
-    private const JOB_ID = '/^j[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$/D';
+    /** A long task of the panel (archive-job.php), see taskId(). */
+    private const TASK_ID = '/^j[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$/D';
     /** A backup job's id (the config's jobs[].id, `backup --job`), as the core's config.ValidJobID. */
     private const BACKUP_JOB_ID = '/^j[a-z0-9-]{1,31}$/D';
 
@@ -309,7 +321,8 @@ final class Command
      * hostkey.php `scan` or `trust <SHA256 fingerprint>`, each with an
      * optional destination id last (without one, the 0.3.0 destination),
      * probe.php nothing or a destination id, destinations.php one of
-     * DESTINATION_OPERATIONS (see destinationsArgs()),
+     * DESTINATION_OPERATIONS (see destinationsArgs()), jobs.php one of
+     * JOB_OPERATIONS (see jobsArgs()),
      * restore-run.php `[--check] <id> [--admin] restore ...` (a customer
      * restore, see customerRestore(); `--admin` when an administrator
      * started it; `--check` to ask only whether it would start) or
@@ -360,6 +373,9 @@ final class Command
                 return $args;
             case 'destinations.php':
                 self::destinationsArgs($args);
+                return $args;
+            case 'jobs.php':
+                self::jobsArgs($args);
                 return $args;
             case 'restore-run.php':
                 $run = array_slice($args, ($args[0] ?? '') === self::CHECK_FLAG ? 1 : 0);
@@ -845,6 +861,41 @@ final class Command
     }
 
     /**
+     * jobs.php's arguments: one of JOB_OPERATIONS and what it takes, a job
+     * id, the panel login acting and the JSON payload
+     * (BackupJobRules::addPayload(), setPayload()), decoded as strictly as
+     * the script decodes it again as root. Every argument is ASCII by its
+     * pattern (a payload writes anything else as a JSON \u escape): the
+     * script does not decode RootArgs.
+     *
+     * @param list<string> $args
+     * @return list<string> the arguments, unchanged
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function jobsArgs(array $args): array
+    {
+        $args = array_values(array_map('strval', $args));
+        $op = $args[0] ?? '';
+        if (!array_key_exists($op, self::JOB_OPERATIONS)) {
+            throw new InvalidArgumentException('jobs.php takes ' . implode(', ', array_keys(self::JOB_OPERATIONS)));
+        }
+        $takes = self::JOB_OPERATIONS[$op];
+        if (count($args) !== count($takes) + 1) {
+            throw new InvalidArgumentException(sprintf('jobs.php %s takes %s', $op, $takes === [] ? 'nothing more' : '<' . implode('> <', $takes) . '>'));
+        }
+        foreach ($takes as $i => $kind) {
+            $value = $args[$i + 1];
+            match ($kind) {
+                'id' => BackupJobRules::id($value),
+                'login' => self::actor($value),
+                default => $op === 'add' ? BackupJobRules::addPayload($value) : BackupJobRules::setPayload($value),
+            };
+        }
+
+        return $args;
+    }
+
+    /**
      * The table the panel allows, in the shape of `relical commands`: flags
      * and booleans sorted.
      *
@@ -935,10 +986,14 @@ final class Command
         return self::match(self::ACCOUNT, $value, 'confirm-account must be a panel login (letters, digits, ".", "_", "@", "+", "-"; at most 100)');
     }
 
-    /** A long job of the panel (archive-job.php). */
-    public static function jobId(string $value): string
+    /**
+     * A long task of the panel (archive-job.php: archive now, purge and
+     * the like). Named a task so that "job" means a backup job only
+     * (backupJobId(), `--job`); its id keeps its 0.3.0 form.
+     */
+    public static function taskId(string $value): string
     {
-        return self::match(self::JOB_ID, $value, 'job id must be jYYYYmmddTHHMMSSZ-<6 hexadecimal digits>');
+        return self::match(self::TASK_ID, $value, 'job id must be jYYYYmmddTHHMMSSZ-<6 hexadecimal digits>');
     }
 
     /** A backup job's id: "j" and 1 to 31 of a-z, 0-9 and "-". */

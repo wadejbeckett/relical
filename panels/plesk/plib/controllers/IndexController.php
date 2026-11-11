@@ -706,7 +706,7 @@ class IndexController extends pm_Controller_Action
         $dryRun = null;
         if ($after !== '') {
             try {
-                $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, Command::jobId($after)], self::SCRIPT_TIMEOUT);
+                $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, Command::taskId($after)], self::SCRIPT_TIMEOUT);
                 $dryRun = ($result['data']['found'] ?? false) === true && is_array($result['data']['record'] ?? null) ? $result['data']['record'] : null;
             } catch (InvalidArgumentException $e) {
                 $dryRun = null;
@@ -775,7 +775,7 @@ class IndexController extends pm_Controller_Action
         $answer = null;
         $this->view->readError = '';
         try {
-            Command::jobId($job);
+            Command::taskId($job);
             $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, $job], self::SCRIPT_TIMEOUT);
             if ($result['code'] === 0 && is_array($result['data'])) {
                 $answer = $result['data'];
@@ -864,7 +864,7 @@ class IndexController extends pm_Controller_Action
         $dryRun = null;
         if ($after !== '') {
             try {
-                $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, Command::jobId($after)], self::SCRIPT_TIMEOUT);
+                $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, Command::taskId($after)], self::SCRIPT_TIMEOUT);
                 $dryRun = ($result['data']['found'] ?? false) === true && is_array($result['data']['record'] ?? null) ? $result['data']['record'] : null;
             } catch (InvalidArgumentException $e) {
                 $dryRun = null;
@@ -1087,7 +1087,7 @@ class IndexController extends pm_Controller_Action
         $after = (string) $this->getRequest()->getParam('after');
         $dryRun = null;
         try {
-            $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, Command::jobId($after)], self::SCRIPT_TIMEOUT);
+            $result = RootScripts::run('archive-job.php', [ArchiveJob::RESULT_FLAG, Command::taskId($after)], self::SCRIPT_TIMEOUT);
             $dryRun = ($result['data']['found'] ?? false) === true && is_array($result['data']['record'] ?? null) ? $result['data']['record'] : null;
         } catch (InvalidArgumentException $e) {
             $dryRun = null;

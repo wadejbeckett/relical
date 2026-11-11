@@ -54,7 +54,7 @@ final class JobStore
 
     public function recordPath(string $id): string
     {
-        return $this->dir . '/' . Command::jobId($id) . '.json';
+        return $this->dir . '/' . Command::taskId($id) . '.json';
     }
 
     public function lockPath(string $subscription): string

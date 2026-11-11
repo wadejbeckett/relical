@@ -8,7 +8,8 @@ use RuntimeException;
 
 /**
  * Writes /etc/relical/config.json and /etc/relical/mysql.cnf, both 0600 and
- * each atomically. Used by write-config.php (on every settings save) and by
+ * each atomically. Used by write-config.php (on every settings save), by
+ * destinations.php and jobs.php (after each save of a record) and by
  * post-install.php; inventory.php (every run) refreshes mysql.cnf when
  * Plesk's MySQL admin password has changed.
  *
@@ -19,7 +20,25 @@ use RuntimeException;
 final class ConfigFiles
 {
     /**
-     * @param array<string, mixed> $input    Settings::configInput()
+     * The input of every configuration this server writes
+     * (ConfigWriter::input()): the 0.3.0 settings with the destination and
+     * job records, read as root. A record that cannot be read fails it, so
+     * a configuration is never written without a job or destination that
+     * is there.
+     *
+     * @return array<string, mixed>
+     */
+    public static function input(Settings $settings, ?DestinationStore $destinations = null, ?BackupJobStore $jobs = null): array
+    {
+        return ConfigWriter::input(
+            $settings->configInput(),
+            ($destinations ?? DestinationStore::fromPlesk())->all(),
+            ($jobs ?? BackupJobStore::fromPlesk())->all()
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $input    ConfigWriter::input(), as input() builds it
      * @param string               $serverId this server's host name
      */
     public static function write(array $input, string $serverId): void
@@ -27,6 +46,17 @@ final class ConfigFiles
         $config = ConfigWriter::render($input, $serverId);
         self::writeMysqlOptionFile();
         RootFile::write(Paths::CONFIG, ConfigWriter::toJson($config));
+    }
+
+    /**
+     * Writes the configuration again from this server's saved settings and
+     * records, as root, after a destination or job record was saved
+     * (destinations.php, jobs.php), so the core runs what the screens show.
+     * Without 0.3.0 settings the records alone give the configuration.
+     */
+    public static function writeSaved(): void
+    {
+        self::write(self::input(Settings::fromPlesk()), (string) gethostname());
     }
 
     public static function writeMysqlOptionFile(): void

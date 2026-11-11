@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Noiz\Relical\Tests;
 
 use InvalidArgumentException;
+use Noiz\Relical\BackupJobRules;
 use Noiz\Relical\ConfigWriter;
+use Noiz\Relical\DestinationRecord;
 use Noiz\Relical\Paths;
+use Noiz\Relical\Settings;
 use PHPUnit\Framework\TestCase;
 
 final class ConfigWriterTest extends TestCase
@@ -27,7 +30,7 @@ final class ConfigWriterTest extends TestCase
 
     private static function render(array $override = []): array
     {
-        return ConfigWriter::render(self::input($override), 'plesk.example.test');
+        return ConfigWriter::render(ConfigWriter::input(self::input($override), [], []), 'plesk.example.test');
     }
 
     public function testRendersTheVersion2Configuration(): void
@@ -83,13 +86,13 @@ final class ConfigWriterTest extends TestCase
     public function testRendersTheContractConfigFixture(): void
     {
         $fixture = json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/config.json'), true, 32, JSON_THROW_ON_ERROR);
-        $config = ConfigWriter::render(self::input([
+        $config = ConfigWriter::render(ConfigWriter::input(self::input([
             'limit_upload_kib' => 0,
             'retention' => ['daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0],
             'archive_hold_days' => 365,
             'archive_auto_purge' => false,
             'escrow_recipients' => $fixture['escrow']['recipients'],
-        ]), 'host.example.test');
+        ]), [], []), 'host.example.test');
 
         self::assertSame($fixture, json_decode(ConfigWriter::toJson($config), true, 32, JSON_THROW_ON_ERROR));
     }
@@ -230,7 +233,138 @@ final class ConfigWriterTest extends TestCase
     public function testRefusesABadServerName(): void
     {
         $this->expectException(InvalidArgumentException::class);
-        ConfigWriter::render(self::input(), 'bad host name');
+        $this->expectExceptionMessage('server name');
+        ConfigWriter::render(ConfigWriter::input(self::input(), [], []), 'bad host name');
+    }
+
+    // ----- one input: the 0.3.0 settings with the destination and job records -----
+
+    private const NOW = '2026-11-11T09:00:00Z';
+
+    /** The destination record of the contract fixture config-jobs.json. */
+    public static function destinationRecord(string $id = 'd1', string $host = 'backup.example.test'): array
+    {
+        return DestinationRecord::create(
+            $id,
+            ['name' => 'Backup host ' . $id, 'preset' => 'none', 'host' => $host, 'port' => 22, 'user' => 'backup', 'path' => 'relical'],
+            ['time' => self::NOW, 'ok' => true, 'message' => 'Connected.'],
+            'admin',
+            self::NOW
+        );
+    }
+
+    /** The job of the contract fixture config-jobs.json. */
+    public static function jobRecord(string $destination = 'd1'): array
+    {
+        return BackupJobRules::create('j1', BackupJobRules::values(['destination' => $destination] + BackupJobStoreTest::FORM, [$destination]), 'admin', self::NOW);
+    }
+
+    /** What Settings::configInput() gives on a server where no 0.3.0 setting was ever saved. */
+    private static function unsavedSettings(): array
+    {
+        return (new Settings(static fn (string $name, ?string $default): ?string => $default))->configInput();
+    }
+
+    public function testRenderTakesOnlyTheOneInput(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('ConfigWriter::input()');
+        ConfigWriter::render(self::input(), 'plesk.example.test');
+    }
+
+    /**
+     * With no records the configuration is today's, byte for byte:
+     * fixtures/config-written-by-0.3.0.json is the text the 0.3.0
+     * ConfigWriter (3d96470) wrote for these settings, and it is the
+     * contract's 0.3.0 config fixture.
+     */
+    public function testWithoutRecordsTheConfigurationIs030sByteForByte(): void
+    {
+        $written = (string) file_get_contents(__DIR__ . '/fixtures/config-written-by-0.3.0.json');
+        $fixture = json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/config.json'), true, 32, JSON_THROW_ON_ERROR);
+        self::assertSame($fixture, json_decode($written, true, 32, JSON_THROW_ON_ERROR));
+        $input = ConfigWriter::input(self::input([
+            'limit_upload_kib' => 0,
+            'retention' => ['daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0],
+            'archive_hold_days' => 365,
+            'archive_auto_purge' => false,
+            'escrow_recipients' => $fixture['escrow']['recipients'],
+        ]), [], []);
+
+        self::assertSame($written, ConfigWriter::toJson(ConfigWriter::render($input, 'host.example.test')));
+        self::assertArrayNotHasKey('jobs', ConfigWriter::render($input, 'host.example.test'));
+        self::assertTrue(ConfigWriter::writesConfig($input));
+    }
+
+    /**
+     * A fresh install with one destination and one job and no 0.3.0
+     * settings renders the contract fixture config-jobs.json, which the
+     * core's contract test loads through config.Load.
+     */
+    public function testAFreshInstallWithOneDestinationAndOneJobRendersTheJobsFixture(): void
+    {
+        $input = ConfigWriter::input(self::unsavedSettings(), [self::destinationRecord()], [self::jobRecord()]);
+        $config = ConfigWriter::render($input, 'host.example.test');
+
+        self::assertSame((string) file_get_contents(__DIR__ . '/fixtures/contract/config-jobs.json'), ConfigWriter::toJson($config));
+        self::assertSame('d1', $config['default_destination'], 'the core requires the default destination to exist');
+        self::assertSame(['d1'], array_keys($config['destinations']), 'no 0.3.0 destination without 0.3.0 settings');
+        self::assertSame(0, $config['limit_upload_kib'], 'nothing on a screen sets a limit without 0.3.0 settings');
+        self::assertSame(20480, self::unsavedSettings()['limit_upload_kib']);
+    }
+
+    public function testWithoutSettingsAndWithoutRecordsThereIsNoConfiguration(): void
+    {
+        $input = ConfigWriter::input(self::unsavedSettings(), [], []);
+
+        self::assertFalse(ConfigWriter::writesConfig($input));
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Storage Box host');
+        ConfigWriter::render($input, 'host.example.test');
+    }
+
+    public function testADestinationWithoutAJobIsTheDefaultWithoutSettings(): void
+    {
+        $input = ConfigWriter::input(self::unsavedSettings(), [self::destinationRecord('d10', 'other.example.test'), self::destinationRecord('d2')], []);
+        $config = ConfigWriter::render($input, 'host.example.test');
+
+        self::assertTrue(ConfigWriter::writesConfig($input));
+        self::assertSame(['d2', 'd10'], array_keys($config['destinations']), 'by the numbers of their ids');
+        self::assertSame('d2', $config['default_destination']);
+        self::assertArrayNotHasKey('jobs', $config);
+        self::assertSame('sftp:backup@other.example.test:relical/_archive/{archive}', $config['destinations']['d10']['archive_repository']);
+        self::assertStringContainsString('UserKnownHostsFile=/etc/relical/ssh/known_hosts.d10 ', $config['destinations']['d10']['sftp_args']);
+    }
+
+    public function testWithTheSettingsSavedTheRecordsAndTheJobAreAddedAndTheRestStays(): void
+    {
+        $settings = self::input(['limit_upload_kib' => 20480]);
+        $without = ConfigWriter::render(ConfigWriter::input($settings, [], []), 'host.example.test');
+        $with = ConfigWriter::render(ConfigWriter::input($settings, [self::destinationRecord()], [self::jobRecord()]), 'host.example.test');
+
+        self::assertSame('storagebox', $with['default_destination']);
+        self::assertSame(['storagebox', 'd1'], array_keys($with['destinations']));
+        self::assertSame(ConfigWriter::toJson($without['destinations']['storagebox']), ConfigWriter::toJson($with['destinations']['storagebox']));
+        self::assertSame(20480, $with['limit_upload_kib']);
+        self::assertSame([BackupJobRules::configEntry(self::jobRecord())], $with['jobs']);
+        unset($with['destinations']['d1'], $with['jobs']);
+        self::assertSame(ConfigWriter::toJson($without), ConfigWriter::toJson($with));
+    }
+
+    public function testAJobWhoseDestinationIsNotThereIsRefused(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('job j1 writes to destination d2, which is not there');
+        ConfigWriter::render(ConfigWriter::input(self::input(), [self::destinationRecord()], [self::jobRecord('d2')]), 'host.example.test');
+    }
+
+    public function testARecordIsCheckedByTheRulesOfItsForm(): void
+    {
+        $record = self::destinationRecord();
+        $record['sftp']['host'] = '-oProxyCommand=id';
+
+        $this->expectException(InvalidArgumentException::class);
+        ConfigWriter::render(ConfigWriter::input(self::unsavedSettings(), [$record], []), 'host.example.test');
     }
 
     public function testMysqlOptionFileQuotesThePassword(): void

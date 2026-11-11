@@ -26,6 +26,8 @@ final class InstallerTest extends TestCase
         'retention' => ['daily' => 14, 'weekly' => 8, 'monthly' => 12],
         'backup_time' => '01:00',
         'limit_upload_kib' => 0,
+        'destination_records' => [],
+        'jobs' => [],
     ];
 
     /** @return array<string, ?string> a package with matching checksums */
@@ -235,6 +237,41 @@ final class InstallerTest extends TestCase
         $config = array_values(array_filter($plan, static fn (Action $a): bool => $a->type === Action::WRITE_CONFIG));
         self::assertCount(1, $config);
         self::assertFalse($config[0]->params['with_destination']);
+    }
+
+    /**
+     * A destination record (or a job with it) gives a configuration
+     * without 0.3.0 settings: the install writes config.json, from the
+     * same input the screens use.
+     */
+    public function testTheInstallerWritesTheConfigurationWhenARecordExists(): void
+    {
+        $settings = (new \Noiz\Relical\Settings(static fn (string $name, ?string $default): ?string => $default))->configInput();
+        $input = \Noiz\Relical\ConfigWriter::input($settings, [ConfigWriterTest::destinationRecord()], [ConfigWriterTest::jobRecord()]);
+        $plan = self::installer(new FakeProbe(self::package()))->install(false, self::units(), $input, 'host.example.test');
+
+        $config = array_values(array_filter($plan, static fn (Action $a): bool => $a->type === Action::WRITE_CONFIG));
+        self::assertCount(1, $config);
+        self::assertTrue($config[0]->params['with_destination']);
+        self::assertSame($input, $config[0]->params['input']);
+        self::assertSame(
+            (string) file_get_contents(__DIR__ . '/fixtures/contract/config-jobs.json'),
+            \Noiz\Relical\ConfigWriter::toJson(\Noiz\Relical\ConfigWriter::render($config[0]->params['input'], 'host.example.test'))
+        );
+
+        $destinationOnly = \Noiz\Relical\ConfigWriter::input($settings, [ConfigWriterTest::destinationRecord()], []);
+        $plan = self::installer(new FakeProbe(self::package()))->install(false, self::units(), $destinationOnly, 'host.example.test');
+        self::assertTrue(array_values(array_filter($plan, static fn (Action $a): bool => $a->type === Action::WRITE_CONFIG))[0]->params['with_destination']);
+    }
+
+    public function testARecordTheConfigurationRefusesStopsTheInstallBeforeAnythingChanges(): void
+    {
+        $settings = (new \Noiz\Relical\Settings(static fn (string $name, ?string $default): ?string => $default))->configInput();
+        $input = \Noiz\Relical\ConfigWriter::input($settings, [ConfigWriterTest::destinationRecord()], [ConfigWriterTest::jobRecord('d2')]);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('job j1 writes to destination d2, which is not there');
+        self::installer(new FakeProbe(self::package()))->install(false, self::units(), $input, 'host.example.test');
     }
 
     public function testBothBinariesAreStagedBeforeEitherIsRenamedIntoPlace(): void
@@ -678,7 +715,7 @@ final class InstallerTest extends TestCase
         $script = (string) file_get_contents(__DIR__ . '/../plib/scripts/post-install.php');
 
         self::assertStringContainsString('$installer->savedSettings(PanelSettingsMirror::stored(', $script);
-        self::assertStringContainsString("\$settings->configInput(), (string) gethostname(), \$values, \$saved['restore'])", $script);
+        self::assertStringContainsString("ConfigFiles::input(\$settings), (string) gethostname(), \$values, \$saved['restore'])", $script);
         self::assertStringContainsString('pm_Settings::set($key, $value);', $script);
         self::assertStringNotContainsString('Settings::fromPlesk()', $script, 'the configuration comes from the values the plan mirrors or restores');
     }

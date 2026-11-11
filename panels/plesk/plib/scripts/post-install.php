@@ -37,6 +37,7 @@ declare(strict_types=1);
 
 use Noiz\Relical\Command;
 use Noiz\Relical\InstallRunner;
+use Noiz\Relical\ConfigFiles;
 use Noiz\Relical\Installer;
 use Noiz\Relical\LocalProbe;
 use Noiz\Relical\PanelSettingsMirror;
@@ -104,8 +105,10 @@ try {
     $units = Units::renderAll(Units::loadTemplates(__DIR__ . '/../resources/systemd'), $settings->backupTime(), Paths::rootScript());
 
     // Plans every step, verifies both binaries and renders the configuration
-    // before changing anything.
-    $plan = $installer->install($isUpgrade, $units, $settings->configInput(), (string) gethostname(), $values, $saved['restore']);
+    // before changing anything. Its input is these settings with the
+    // destination and job records, which outlive an uninstall as the
+    // mirror does.
+    $plan = $installer->install($isUpgrade, $units, ConfigFiles::input($settings), (string) gethostname(), $values, $saved['restore']);
 
     (new InstallRunner(STDOUT, STDERR, 'Relical: ', static function (string $key, string $value): void {
         pm_Settings::set($key, $value);

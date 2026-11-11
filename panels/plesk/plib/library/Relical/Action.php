@@ -71,14 +71,14 @@ final class Action
         return new self(self::WRITE_FILE, sprintf('write %s (%04o)', $path, $mode), ['path' => $path, 'content' => $content, 'mode' => $mode]);
     }
 
-    /** @param array<string, mixed> $configInput Settings::configInput() */
+    /** @param array<string, mixed> $configInput ConfigWriter::input() (ConfigFiles::input()) */
     public static function writeConfig(array $configInput, string $serverId, bool $withDestination): self
     {
         return new self(
             self::WRITE_CONFIG,
             $withDestination
                 ? sprintf('write %s and %s', Paths::CONFIG, Paths::MYSQL_CNF)
-                : sprintf('write %s (%s waits until the Storage Box destination is saved in the settings)', Paths::MYSQL_CNF, Paths::CONFIG),
+                : sprintf('write %s (%s waits until a destination is saved)', Paths::MYSQL_CNF, Paths::CONFIG),
             ['input' => $configInput, 'server_id' => $serverId, 'with_destination' => $withDestination]
         );
     }

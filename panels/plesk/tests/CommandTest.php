@@ -837,14 +837,14 @@ final class CommandTest extends TestCase
         yield ['confirmAccount', '-cust0', false];
         yield ['confirmAccount', 'cüst0', false];
         yield ['confirmAccount', 'cust 0', false];
-        yield ['jobId', 'j20261106T030500Z-3fa8c2', true];
-        yield ['jobId', 'r20261106T030500Z-3fa8c2', false];
-        yield ['jobId', 'j20261106T030500Z-3FA8C2', false];
-        yield ['jobId', 'j20261106T030500Z-3fa8c', false];
-        yield ['jobId', '-20261106T030500Z-3fa8c2', false];
-        yield ['jobId', '../j20261106T030500Z-3fa8c2', false];
-        yield ['jobId', "j20261106T030500Z-3fa8c2\n", false];
-        yield ['jobId', 'j20261106T030500Z-3fa8c2a', false];
+        yield ['taskId', 'j20261106T030500Z-3fa8c2', true];
+        yield ['taskId', 'r20261106T030500Z-3fa8c2', false];
+        yield ['taskId', 'j20261106T030500Z-3FA8C2', false];
+        yield ['taskId', 'j20261106T030500Z-3fa8c', false];
+        yield ['taskId', '-20261106T030500Z-3fa8c2', false];
+        yield ['taskId', '../j20261106T030500Z-3fa8c2', false];
+        yield ['taskId', "j20261106T030500Z-3fa8c2\n", false];
+        yield ['taskId', 'j20261106T030500Z-3fa8c2a', false];
         yield ['restoreId', self::RESTORE_ID, true];
         yield ['restoreId', '-0261029120000-0123456789abcdef01234567', false];
     }
@@ -969,6 +969,11 @@ final class CommandTest extends TestCase
         yield 'destinations test' => ['destinations.php', ['test', '{"id":"d1","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
         yield 'destinations add' => ['destinations.php', ['add', 'admin', '{"name":"B\u00fcro","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"' . self::FINGERPRINT . '"}']];
         yield 'destinations set' => ['destinations.php', ['set', 'd1', 'admin', '{"rev":2,"name":"Box","preset":"hetzner","host":"u000000-sub1.your-storagebox.example","port":23,"user":"u000000-sub1","path":"relical","fingerprint":""}']];
+        yield 'jobs list' => ['jobs.php', ['list']];
+        yield 'jobs get' => ['jobs.php', ['get', 'j1']];
+        yield 'jobs add' => ['jobs.php', ['add', 'admin', '{"name":"Website backup","sources":["files","db"],"leave_out_logs":true,"destination":"d1","keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0}}']];
+        yield 'jobs add with a refusal for the form' => ['jobs.php', ['add', 'admin', '{"name":"","sources":[],"leave_out_logs":true,"destination":"","keep":{"hourly":0,"daily":0,"weekly":0,"monthly":0,"last":0}}']];
+        yield 'jobs set' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":3,"name":"Nightly sites"}']];
         yield 'cli status' => ['cli.php', ['status']];
         yield 'cli backup one' => ['cli.php', ['backup', '--subscription', 'example.test']];
         yield 'cli mailboxes' => ['cli.php', ['mailboxes', '--subscription', 'example.test']];
@@ -1061,6 +1066,16 @@ final class CommandTest extends TestCase
         yield 'hostkey trust for two destinations' => ['hostkey.php', ['trust', self::FINGERPRINT, 'd1', 'd2']];
         yield 'probe of a host' => ['probe.php', ['backup.example.test']];
         yield 'probe of two destinations' => ['probe.php', ['d1', 'd2']];
+        yield 'jobs without an operation' => ['jobs.php', []];
+        yield 'jobs delete' => ['jobs.php', ['delete', 'j1']];
+        yield 'jobs run' => ['jobs.php', ['run', 'j1']];
+        yield 'jobs get of a path' => ['jobs.php', ['get', '../j1']];
+        yield 'jobs get of an id the extension never gives' => ['jobs.php', ['get', 'jx']];
+        yield 'jobs add with a bad login' => ['jobs.php', ['add', '-x', '{"name":"Website backup","sources":["files","db"],"leave_out_logs":true,"destination":"d1","keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0}}']];
+        yield 'jobs add with mail' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["mail"],"leave_out_logs":true,"destination":"d1","keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0}}']];
+        yield 'jobs add with runs' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["files"],"leave_out_logs":true,"destination":"d1","keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0},"runs":null}']];
+        yield 'jobs set of the destination' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":1,"name":"N","destination":"d2"}']];
+        yield 'jobs set without an id' => ['jobs.php', ['set', 'admin', '{"rev":1,"name":"N"}']];
         yield 'destinations without an operation' => ['destinations.php', []];
         yield 'destinations remove' => ['destinations.php', ['remove', 'd1']];
         yield 'destinations get without an id' => ['destinations.php', ['get']];
@@ -1298,6 +1313,50 @@ final class CommandTest extends TestCase
         }
         self::assertContains('subscription-settings.php', Command::SCRIPTS);
         self::assertContains('destinations.php', Command::SCRIPTS);
+        self::assertContains('jobs.php', Command::SCRIPTS);
+    }
+
+    public function testTheJobsScriptChecksItsArgumentsBeforeRootAndWritesTheConfigurationAfterASave(): void
+    {
+        $jobs = (string) file_get_contents(__DIR__ . '/../plib/scripts/jobs.php');
+        self::assertStringNotContainsString('RootArgs::decode', $jobs);
+        self::assertLessThan(
+            strpos($jobs, "ScriptIO::requireRoot('jobs.php')"),
+            strpos($jobs, "Command::scriptArgs('jobs.php', array_slice(\$argv, 1))")
+        );
+        self::assertLessThan(strpos($jobs, 'ConfigFiles::writeSaved();'), strpos($jobs, '$store->add('));
+        self::assertLessThan(strpos($jobs, 'ConfigFiles::writeSaved();'), strpos($jobs, '$store->rename('));
+        $destinations = (string) file_get_contents(__DIR__ . '/../plib/scripts/destinations.php');
+        self::assertLessThan(strpos($destinations, 'ConfigFiles::writeSaved();'), strpos($destinations, '$save->set('));
+        self::assertStringContainsString("if (\$out['ok'] === true) {", $destinations, 'only a stored destination rewrites the configuration');
+
+        $result = Process::capture([PHP_BINARY, __DIR__ . '/../plib/scripts/jobs.php', 'delete', 'j1'], 10);
+        self::assertSame(2, $result['code']);
+        self::assertStringContainsString('refused: jobs.php takes list, get, add, set', $result['stdout']);
+    }
+
+    /**
+     * "job" means a backup job in Command.php: the long archive operations'
+     * id is a task id (Command::taskId), and the old name is gone.
+     */
+    public function testTheArchiveOperationsIdIsATaskIdEverywhere(): void
+    {
+        $root = dirname(__DIR__);
+        $hits = [];
+        foreach (['plib', 'tests', 'htdocs'] as $dir) {
+            if (!is_dir($root . '/' . $dir)) {
+                continue;
+            }
+            $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root . '/' . $dir, \FilesystemIterator::SKIP_DOTS));
+            foreach ($files as $file) {
+                $source = (string) file_get_contents((string) $file);
+                if (str_contains($source, 'Command::' . 'jobId(') || str_contains($source, 'function ' . 'jobId(')) {
+                    $hits[] = (string) $file;
+                }
+            }
+        }
+        self::assertSame([], $hits);
+        self::assertSame('j20261106T030500Z-3fa8c2', Command::taskId('j20261106T030500Z-3fa8c2'));
     }
 
     public function testTheDestinationScriptsKeepTheir030CallWithoutADestinationId(): void
