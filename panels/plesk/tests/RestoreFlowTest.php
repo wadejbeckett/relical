@@ -59,10 +59,13 @@ final class RestoreFlowTest extends TestCase
         }
     }
 
+    /** The administrator's controllers: init() refuses everybody else. */
+    private const ADMIN_CONTROLLERS = ['IndexController.php', 'JobsController.php'];
+
     /**
      * The customer controllers and the flow class whose ACTIONS list their
      * actions. A controller in plib/controllers/ that is neither here nor
-     * the administrators' IndexController fails the gate test below.
+     * one of ADMIN_CONTROLLERS fails the gate test below.
      */
     private const CUSTOMER_CONTROLLERS = [
         'RestoreController.php' => [RestoreFlow::class, 'PleskDomains::access'],
@@ -114,8 +117,8 @@ final class RestoreFlowTest extends TestCase
      * read. Every customer controller: each action's first statement is the
      * gate for that action, init() runs no root script and builds the
      * access from the request, and the actions are exactly its flow's.
-     * IndexController: init() refuses every viewer who is not an
-     * administrator before anything else.
+     * IndexController and JobsController: init() refuses every viewer who
+     * is not an administrator before anything else.
      *
      * @dataProvider controllers
      */
@@ -126,7 +129,7 @@ final class RestoreFlowTest extends TestCase
         self::assertSame(1, preg_match('/public function init\(\)\s*\{(.*?)\n    \}/s', $source, $init), $name . ' has an init()');
         self::assertStringNotContainsString('RootScripts', $init[1], $name . ': init() runs no root script');
 
-        if ($name === 'IndexController.php') {
+        if (in_array($name, self::ADMIN_CONTROLLERS, true)) {
             self::assertMatchesRegularExpression('/^\s*parent::init\(\);\s*if \(!pm_Session::getClient\(\)->isAdmin\(\)\) \{\s*throw new pm_Exception\(\'Permission denied\'\);/', $init[1]);
             return;
         }
@@ -154,7 +157,7 @@ final class RestoreFlowTest extends TestCase
     {
         $names = array_map('basename', glob(__DIR__ . '/../plib/controllers/*.php') ?: []);
         sort($names);
-        $known = array_merge(array_keys(self::CUSTOMER_CONTROLLERS), ['IndexController.php']);
+        $known = array_merge(array_keys(self::CUSTOMER_CONTROLLERS), self::ADMIN_CONTROLLERS);
         sort($known);
         self::assertSame($known, $names);
     }

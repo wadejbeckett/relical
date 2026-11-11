@@ -1,0 +1,56 @@
+<?php
+/**
+ * The page of one job (CONTENT "The page of one job"): the facts (Status
+ * with its pill, last run, reason and the Log; Newest good backup; Next
+ * run), Run now, and the form of Add job with this job's values. In this
+ * version only the name can change: Back up, Covers, Backup type,
+ * Destination, Runs and Keep are text, so no change thins the copies
+ * already stored. Check now, Turn off, Duplicate, Delete and "What it
+ * covers" are not built and left off. While the job runs, the page reloads
+ * itself. No tab bar (an inner page).
+ *
+ * @var pm_View $this
+ */
+use Noiz\Relical\BackupJobsView;
+
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$facts = $this->facts;
+$status = $facts['status'];
+?>
+<?php include __DIR__ . '/_style.phtml'; ?>
+<?php if ($this->refreshSeconds > 0): ?>
+<meta http-equiv="refresh" content="<?php echo $e($this->refreshSeconds); ?>;url=<?php echo $e($this->refreshUrl); ?>">
+<?php endif; ?>
+<div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
+
+<table class="relical-table relical-facts">
+    <tbody>
+        <tr>
+            <td>Status</td>
+            <td><?php if ($status['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $e($status['class']); ?>"><?php echo $e($status['word']); ?></span><?php if ($status['time'] !== ''): ?> last run <?php echo $e($status['time']); ?><?php endif; ?><?php endif; ?><?php if ($status['reason'] !== ''): ?> &middot; <?php echo $e($status['reason']); ?><?php endif; ?> &middot; <a href="<?php echo $e($this->logUrl); ?>"><?php echo $e(BackupJobsView::LOG); ?></a></td>
+        </tr>
+        <tr><td>Newest good backup</td><td><?php echo $e($facts['newest_good']); ?></td></tr>
+        <tr><td>Next run</td><td><?php echo $e($facts['next_run']); ?></td></tr>
+    </tbody>
+</table>
+<?php if ($this->resultsMessage !== ''): ?><p class="relical-muted"><?php echo $e($this->resultsMessage); ?></p><?php endif; ?>
+
+<div class="relical-toolbar relical-run-now">
+<?php echo $this->runForm; ?>
+</div>
+
+<?php echo $this->form; ?>
+<div class="relical-dest-rows relical-job-plain" id="relical-job-saved">
+    <?php foreach ($this->savedRows as $row): ?>
+    <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php if ($row['hint'] !== ''): ?><span class="relical-hint"><?php echo $e($row['hint']); ?></span><?php endif; ?></div></div>
+    <?php endforeach; ?>
+</div>
+<script type="text/javascript">
+(function () {
+    // The saved values stand after Name, inside the form, as in CONTENT.
+    var rows = document.getElementById('relical-job-saved');
+    var name = document.querySelector('[name="<?php echo $e(BackupJobsView::ELEMENTS['name']); ?>"]');
+    var row = name && name.closest ? name.closest('.form-row') : null;
+    if (rows && row && row.parentNode) { row.parentNode.insertBefore(rows, row.nextSibling); }
+})();
+</script>

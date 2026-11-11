@@ -64,6 +64,46 @@ final class RootScripts
     }
 
     /**
+     * Run now of backup job $id: the core's `backup --job <id>` started
+     * detached as root through cli.php, as Back up now starts a backup,
+     * returning at once. The run takes the job's lock and relical.lock
+     * itself and records its results in state-jobs.json; running.php shows
+     * it. Never relical-backup.service: that unit is the 0.3.0 nightly run
+     * of every subscription.
+     *
+     * @return bool false when the background job could not be started
+     */
+    public static function startBackupJob(string $id): bool
+    {
+        try {
+            $command = self::backupJobCommand($id);
+        } catch (Throwable $e) {
+            return false;
+        }
+        // As startScriptInBackground(): 0 once the shell has put the run in
+        // the background; a run that fails later says so in its results.
+        $output = [];
+        $code = -1;
+        $ran = @exec($command, $output, $code);
+
+        return $ran !== false && $code === 0;
+    }
+
+    /**
+     * The shell command startBackupJob() runs: `cli.php backup --job <id>`
+     * through relical-root, every word quoted, detached (Command::detached).
+     *
+     * @throws \InvalidArgumentException when $id is not a job id
+     */
+    public static function backupJobCommand(string $id): string
+    {
+        $args = ['backup', '--job', $id];
+        Command::parse($args);
+
+        return Command::detached($args);
+    }
+
+    /**
      * Starts a root script detached (restore-run.php for a customer
      * restore); its outcome lands in the script's own record.
      *

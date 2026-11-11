@@ -1,0 +1,27 @@
+<?php
+/**
+ * Add job (CONTENT s-job-add), as built in this version: Name, Back up
+ * (Website files with Leave out log files, Databases), Covers (the whole
+ * server, with the count), Backup type, Destination, Runs ("When you press
+ * Run now") and the Keep table, then Save and Cancel. Start from, Mail,
+ * Plesk configuration, the Server sources, Except, Keep everything, Warn,
+ * Customers may restore and Mail failures to are not built and left off.
+ * With the one job this version runs, the page says so instead of the
+ * form. No tab bar (an inner page).
+ *
+ * @var pm_View $this
+ */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+?>
+<?php include __DIR__ . '/_style.phtml'; ?>
+<div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
+<?php if ($this->error !== ''): ?>
+<p class="relical-error"><?php echo $e($this->error); ?></p>
+<?php endif; ?>
+<?php if ($this->oneJob !== ''): ?>
+<p><?php echo $e($this->oneJob); ?></p>
+<p><a class="relical-button" href="<?php echo $e($this->backUrl); ?>">Back to Jobs</a></p>
+<?php else: ?>
+<?php include __DIR__ . '/_form-tools.phtml'; ?>
+<?php echo $this->form; ?>
+<?php endif; ?>

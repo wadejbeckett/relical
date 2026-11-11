@@ -27,4 +27,28 @@ final class ControllerRedirectTest extends TestCase
         }
         self::assertGreaterThan(0, $calls);
     }
+
+    /**
+     * Every POST of the Jobs pages (Add job, a job's Save, Run now) is
+     * answered with Plesk's JSON redirect, to an absolute action URL, and
+     * Run now's GET only redirects to the job's page.
+     */
+    public function testEveryPostOfTheJobsPagesAnswersWithAJsonRedirect(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
+        preg_match_all('/public function (\w+)Action\(\)\s*\{(.*?)\n    \}/s', $source, $m, PREG_SET_ORDER);
+        $posts = [];
+        foreach ($m as [, $action, $body]) {
+            if (!str_contains($body, 'isPost()')) {
+                self::assertStringNotContainsString('RootScripts::start', $body, $action . ' starts nothing on a GET');
+                continue;
+            }
+            $posts[] = $action;
+            self::assertMatchesRegularExpression("/\\\$this->_helper->json\(\['redirect' => (pm_Context::getActionUrl\('jobs', '\w+'\)|\\\$this->jobUrl\(\\\$id\))\]\);/", $body, $action);
+        }
+        self::assertSame(['add', 'edit', 'run'], $posts);
+        self::assertSame(1, preg_match('/public function runAction\(\)\s*\{(.*?)\n    \}/s', $source, $run));
+        self::assertMatchesRegularExpression("/if \(!\\\$request->isPost\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(\\\$this->jobUrl\(\\\$id\), \['prependBase' => false\]\);\s*return;/", $run[1]);
+        self::assertSame(1, substr_count($source, 'RootScripts::startBackupJob('), 'Run now is the only start');
+    }
 }

@@ -85,8 +85,11 @@ final class Paths
     public const ARCHIVE_STATE_DIR = self::STATE_DIR . '/archive';
     /** Restored folders the archive leaves alone, written by restores. */
     public const EXEMPT_DIR = self::ARCHIVE_STATE_DIR . '/exempt';
-    /** The per-mailbox locks of removal and mail restores. */
+    /** The per-mailbox locks of removal and mail restores, and each backup job's run lock (jobLock()). */
     public const LOCKS_DIR = self::STATE_DIR . '/locks';
+    /** A backup job's run lock is LOCKS_DIR/job-<job id>.lock (core/internal/job/jobs.go JobLock). */
+    public const JOB_LOCK_PREFIX = 'job-';
+    public const JOB_LOCK_SUFFIX = '.lock';
     /** The extension's own state: the audit of settings changes and control calls. */
     public const PANEL_STATE_DIR = self::STATE_DIR . '/panel';
 
@@ -115,6 +118,21 @@ final class Paths
     public static function destinationKnownHosts(string $id): string
     {
         return self::SSH_DIR . '/known_hosts.' . DestinationRecord::id($id);
+    }
+
+    /**
+     * The lock a run of backup job $id holds while it runs (the core takes
+     * it before relical.lock; running.php reads it).
+     *
+     * @throws \InvalidArgumentException when $id is not a job id
+     */
+    public static function jobLock(string $id): string
+    {
+        if (preg_match(BackupJobRules::ID, $id) !== 1) {
+            throw new \InvalidArgumentException('a job id is "j" and 1 to 31 of a-z, 0-9 and "-"');
+        }
+
+        return self::LOCKS_DIR . '/' . self::JOB_LOCK_PREFIX . $id . self::JOB_LOCK_SUFFIX;
     }
 
     /**

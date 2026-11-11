@@ -1,0 +1,56 @@
+<?php
+/**
+ * The Jobs tab (CONTENT s-jobs): Add job and the list of jobs, sorted by
+ * name, or the line of a server with no job. No lead line, no Type, no
+ * actions column; a choice with one built option (Covers, Runs) is the
+ * same text in every row.
+ *
+ * @var pm_View $this
+ */
+use Noiz\Relical\BackupJobsView;
+use Noiz\Relical\DestinationsView;
+
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$emptyLink = BackupJobsView::EMPTY_LINK;
+?>
+<?php echo $this->renderTabs($this->tabs); ?>
+<?php include __DIR__ . '/_style.phtml'; ?>
+<div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
+
+<div class="relical-toolbar">
+    <a class="relical-button relical-primary" href="<?php echo $e($this->addUrl); ?>"><?php echo $e(BackupJobsView::ADD_JOB); ?></a>
+</div>
+
+<?php if ($this->error !== ''): ?>
+<p class="relical-error"><?php echo $e($this->error); ?></p>
+<?php elseif ($this->rows === []): ?>
+<p><?php
+    // "Add a destination" is a link to Add destination.
+    $at = strpos(BackupJobsView::EMPTY, $emptyLink);
+    echo $e(substr(BackupJobsView::EMPTY, 0, (int) $at)), '<a href="', $e($this->destinationAddUrl), '">', $e($emptyLink), '</a>', $e(substr(BackupJobsView::EMPTY, (int) $at + strlen($emptyLink)));
+?></p>
+<?php else: ?>
+<?php if ($this->resultsMessage !== ''): ?><p class="relical-muted"><?php echo $e($this->resultsMessage); ?></p><?php endif; ?>
+<table class="relical-table">
+    <thead>
+        <tr><?php foreach (BackupJobsView::COLUMNS as $column): ?><th><?php echo $e($column); ?></th><?php endforeach; ?></tr>
+    </thead>
+    <tbody>
+        <?php foreach ($this->rows as $row): ?>
+        <tr>
+            <td><a href="<?php echo $e($row['url']); ?>"><?php echo $e($row['name']); ?></a></td>
+            <td><?php echo $e($row['backs_up']); ?></td>
+            <td><?php echo $e($row['covers']); ?></td>
+            <td><?php echo $e($row['destination']); ?></td>
+            <td><?php echo $e($row['runs']); ?></td>
+            <td><?php echo $e($row['keep']); ?></td>
+            <td><?php $last = $row['last_run']; ?><?php if ($last['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?><?php endif; ?><?php if ($last['reason'] !== ''): ?><br><span class="relical-muted"><?php echo $e($last['reason']); ?></span><?php endif; ?></td>
+            <td><span class="relical-pill <?php echo $e($row['status']['class']); ?>"><?php echo $e($row['status']['word']); ?></span></td>
+        </tr>
+        <?php endforeach; ?>
+    </tbody>
+</table>
+<?php endif; ?>
+<?php if ($this->error === '' && $this->rows !== []): ?>
+<p class="relical-muted"><?php echo $e(DestinationsView::itemsTotal(count($this->rows))); ?></p>
+<?php endif; ?>
