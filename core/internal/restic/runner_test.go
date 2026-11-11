@@ -112,8 +112,21 @@ func TestForgetArgs(t *testing.T) {
 	}
 }
 
+// --keep-hourly only when hourly is above 0, so a retention without it
+// (every 0.3.0 one) gives exactly the 0.3.0 arguments.
+func TestForgetArgsKeepHourly(t *testing.T) {
+	got := strings.Join(ForgetArgs("tags", config.Retention{Hourly: 24, Daily: 14, Weekly: 8, Monthly: 12}, true), " ")
+	if want := "forget --group-by tags --keep-hourly 24 --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune"; got != want {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+	got = strings.Join(ForgetArgs("tags", config.Retention{Hourly: 0, Daily: 14, Weekly: 8, Monthly: 12, Last: 2}, false), " ")
+	if want := "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-last 2 --keep-tag archive"; got != want {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+}
+
 func TestForgetArgsMatchTheRun(t *testing.T) {
-	for _, k := range []config.Retention{{Daily: 14, Weekly: 8, Monthly: 12}, {Daily: 1, Last: 3}, {Last: 10000}} {
+	for _, k := range []config.Retention{{Daily: 14, Weekly: 8, Monthly: 12}, {Daily: 1, Last: 3}, {Last: 10000}, {Hourly: 5, Daily: 1}} {
 		for _, prune := range []bool{true, false} {
 			r, _, log := fake(t)
 			if err := r.Forget(context.Background(), "tags", k, prune); err != nil {
@@ -137,6 +150,9 @@ func TestForgetArgsMatchTheRun(t *testing.T) {
 			}
 			if got := strings.Contains(strings.Join(args, " "), "--keep-last"); got != (k.Last > 0) {
 				t.Errorf("%q: --keep-last present %v with last %d", args, got, k.Last)
+			}
+			if got := strings.Contains(strings.Join(args, " "), "--keep-hourly"); got != (k.Hourly > 0) {
+				t.Errorf("%q: --keep-hourly present %v with hourly %d", args, got, k.Hourly)
 			}
 		}
 	}

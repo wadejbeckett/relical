@@ -418,14 +418,20 @@ const ArchiveTag = "archive"
 
 // ForgetArgs is the restic forget command line (without the global
 // flags the runner adds) that Forget runs: keep applied to every group
-// of snapshots, --keep-last only when keep.Last is above 0, --keep-tag
-// archive always, and --prune when prune is set. The note for a
-// destination that prunes on its own host prints the same arguments.
+// of snapshots, --keep-hourly only when keep.Hourly is above 0 (so a
+// retention without it gives the arguments of 0.3.0), --keep-last only
+// when keep.Last is above 0, --keep-tag archive always, and --prune when
+// prune is set. The note for a destination that prunes on its own host
+// prints the same arguments.
 func ForgetArgs(groupBy string, keep config.Retention, prune bool) []string {
-	args := []string{"forget", "--group-by", groupBy,
+	args := []string{"forget", "--group-by", groupBy}
+	if keep.Hourly > 0 {
+		args = append(args, "--keep-hourly", strconv.Itoa(keep.Hourly))
+	}
+	args = append(args,
 		"--keep-daily", strconv.Itoa(keep.Daily),
 		"--keep-weekly", strconv.Itoa(keep.Weekly),
-		"--keep-monthly", strconv.Itoa(keep.Monthly)}
+		"--keep-monthly", strconv.Itoa(keep.Monthly))
 	if keep.Last > 0 {
 		args = append(args, "--keep-last", strconv.Itoa(keep.Last))
 	}

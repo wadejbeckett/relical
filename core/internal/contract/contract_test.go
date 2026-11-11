@@ -47,6 +47,7 @@ type coreFixture struct {
 // never reads them) and are checked by ContractFixturesTest only.
 var coreFixtures = map[string]coreFixture{
 	"config.json":                      {decode: loadConfig},
+	"config-jobs.json":                 {decode: loadConfigWithJobs},
 	"inventory.json":                   {decode: loadInventory},
 	"report.json":                      {decode: decodeInto[job.Report]},
 	"usage.json":                       {decode: decodeInto[job.Usage]},
@@ -140,6 +141,20 @@ func decodeInto[T any](_ *testing.T, b []byte) error {
 func loadConfig(t *testing.T, b []byte) error {
 	_, err := loadConfigFile(t, b)
 	return err
+}
+
+// loadConfigWithJobs loads b through config.Load and requires its jobs:
+// the config of a server with one destination record and one job, which
+// the extension renders exactly (S1-E2).
+func loadConfigWithJobs(t *testing.T, b []byte) error {
+	cfg, err := loadConfigFile(t, b)
+	if err != nil {
+		return err
+	}
+	if len(cfg.Jobs) == 0 {
+		return errors.New("the config has no jobs")
+	}
+	return nil
 }
 
 func loadConfigFile(t *testing.T, b []byte) (*config.Config, error) {
