@@ -39,13 +39,13 @@ commands:
   backup    --job J
   forget    --subscription S | --all
   check     --subscription S | --all [--read-data-subset 5%]
-  snapshots --subscription S [--unit mail|files|db|panel-config]
-  ls        --subscription S --snapshot ID [--path P]
-  restore   [--subscription S] [--unit mail] --domain D --mailbox M [--snapshot ID] [--folder F]
-  restore   --subscription S --unit files [--snapshot ID] [--path P]
-  restore   --subscription S --unit db --database D [--snapshot ID]
-  restore   --subscription _server --unit panel-config [--snapshot ID]
-  status
+  snapshots --subscription S [--unit mail|files|db|panel-config] [--job J]
+  ls        --subscription S --snapshot ID [--path P] [--job J]
+  restore   [--subscription S] [--unit mail] --domain D --mailbox M [--snapshot ID] [--folder F] [--job J]
+  restore   --subscription S --unit files [--snapshot ID] [--path P] [--job J]
+  restore   --subscription S --unit db --database D [--snapshot ID] [--job J]
+  restore   --subscription _server --unit panel-config [--snapshot ID] [--job J]
+  status    [--job J]
   report
   adopt     --subscription S
   commands
@@ -75,16 +75,16 @@ commands:
 var commandFlags = map[string][]string{
 	"version":   {},
 	"inventory": {},
-	"status":    {},
+	"status":    {"job"},
 	"report":    {},
 	"commands":  {},
 	"mailboxes": {"subscription"},
 	"backup":    {"subscription", "all", "unit", "no-forget", "job"},
 	"forget":    {"subscription", "all"},
 	"check":     {"subscription", "all", "read-data-subset"},
-	"snapshots": {"subscription", "unit"},
-	"ls":        {"subscription", "snapshot", "path"},
-	"restore":   {"subscription", "unit", "domain", "mailbox", "snapshot", "folder", "path", "database"},
+	"snapshots": {"subscription", "unit", "job"},
+	"ls":        {"subscription", "snapshot", "path", "job"},
+	"restore":   {"subscription", "unit", "domain", "mailbox", "snapshot", "folder", "path", "database", "job"},
 	"adopt":     {"subscription"},
 
 	"archive":         {"due", "domain", "archive", "no-remove", "dry-run"},
@@ -145,7 +145,7 @@ func newFlagSet(cmd string, stderr io.Writer) (*flag.FlagSet, options) {
 		path:         fs.String("path", "", "path relative to the webspace root (restore --unit files, ls)"),
 		database:     fs.String("database", "", "database name (restore --unit db)"),
 		noForget:     fs.Bool("no-forget", false, "backup --all: do not apply retention afterwards"),
-		job:          fs.String("job", "", "job id: backup the job's sources of every subscription it covers"),
+		job:          fs.String("job", "", "job id: backup runs the job; snapshots, ls, restore and status read only its copies and results"),
 
 		archive:        fs.String("archive", "", "archive id"),
 		from:           fs.String("from", "", "archive mailbox number"),
@@ -341,6 +341,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	if *unit != "" && !units[*unit] {
 		return usageError(stderr, fmt.Sprintf("unknown unit %q", *unit))
 	}
+	if set["job"] && !config.ValidJobID(*o.job) {
+		return usageError(stderr, fmt.Sprintf("--job %q is not a job id (j and 1 to 31 of a-z, 0-9 and -)", *o.job))
+	}
 	switch cmd {
 	case "version":
 		return emit(stdout, map[string]string{"version": version}, nil)
@@ -361,9 +364,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	case "backup", "forget", "check":
 		if set["job"] {
 			// backup --job J: the job's run, on its own.
-			if !config.ValidJobID(*o.job) {
-				return usageError(stderr, fmt.Sprintf("--job %q is not a job id (j and 1 to 31 of a-z, 0-9 and -)", *o.job))
-			}
 			for _, f := range []string{"subscription", "all", "unit", "no-forget"} {
 				if set[f] {
 					return usageError(stderr, fmt.Sprintf("backup --job does not take --%s", f))
@@ -469,6 +469,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	if cmd == "report" {
 		return report(ctx, env, stdout)
 	}
+	// snapshots, ls and restore --job J read only J's copies, at J's
+	// destination; without --job they leave out every job's copies.
+	env.Job = runJob
 	// archive --due holds archive.lock from before the inventory is
 	// loaded: a second --due process does nothing and succeeds (4.3).
 	var due *archive.DueLock
@@ -499,7 +502,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	if cmd == "inventory" {
 		return emit(stdout, env.Inv, nil)
 	}
-	if lg != nil && (*all || runJob != nil) && len(env.Inv.Skipped) > 0 {
+	if lg != nil && (*all || runJob != nil && cmd == "backup") && len(env.Inv.Skipped) > 0 {
 		lg.Skipped(env.Inv.Skipped)
 	}
 	if err := env.Prepare(); err != nil {
@@ -543,9 +546,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		if err != nil {
 			return emit(stdout, nil, err)
 		}
-		snaps, err := r.Snapshots(ctx, *unit)
+		snaps, err := env.Snapshots(ctx, r, *unit)
 		return emit(stdout, snaps, err)
 	case "status":
+		if runJob != nil {
+			// The job's part of state-jobs.json: subscription, unit
+			// key, action, as status prints state.json.
+			js, err := job.ReadJobState(cfg.StateDir)
+			if err != nil {
+				return emit(stdout, nil, err)
+			}
+			st := js[runJob.ID]
+			if st == nil {
+				st = job.State{}
+			}
+			return emit(stdout, st, nil)
+		}
 		st, err := job.ReadState(cfg.StateDir)
 		return emit(stdout, st, err)
 	case "escrow":
@@ -853,5 +869,11 @@ func report(ctx context.Context, env job.Env, stdout io.Writer) int {
 	}
 	rep := job.BuildReport(st, inv, invErr, env.Now())
 	rep.AddArchives(archive.ArchiveReportOf(archive.PathsOf(env.Cfg), env.Cfg, st, inv, env.Now()))
+	if len(env.Cfg.Jobs) > 0 {
+		// The jobs, from state-jobs.json; a file that cannot be read is
+		// each job's warning, so the 0.3.0 report still renders.
+		js, jsErr := job.ReadJobState(env.Cfg.StateDir)
+		rep.Jobs = job.BuildJobReport(env.Cfg.Jobs, js, jsErr, inv, env.Now())
+	}
 	return emitJSON(stdout, rep, nil)
 }

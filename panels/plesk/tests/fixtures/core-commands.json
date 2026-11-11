@@ -194,6 +194,7 @@
     },
     "ls": {
       "flags": [
+        "job",
         "path",
         "snapshot",
         "subscription"
@@ -215,6 +216,7 @@
         "database",
         "domain",
         "folder",
+        "job",
         "mailbox",
         "path",
         "snapshot",
@@ -225,13 +227,16 @@
     },
     "snapshots": {
       "flags": [
+        "job",
         "subscription",
         "unit"
       ],
       "bool": []
     },
     "status": {
-      "flags": [],
+      "flags": [
+        "job"
+      ],
       "bool": []
     },
     "usage": {

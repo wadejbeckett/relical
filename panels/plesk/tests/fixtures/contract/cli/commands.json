@@ -19,12 +19,12 @@
   "escrow-keygen": {"flags": [], "bool": []},
   "forget": {"flags": ["all", "subscription"], "bool": ["all"]},
   "inventory": {"flags": [], "bool": []},
-  "ls": {"flags": ["path", "snapshot", "subscription"], "bool": []},
+  "ls": {"flags": ["job", "path", "snapshot", "subscription"], "bool": []},
   "mailboxes": {"flags": ["subscription"], "bool": []},
   "report": {"flags": [], "bool": []},
-  "restore": {"flags": ["database", "domain", "folder", "mailbox", "path", "snapshot", "subscription", "unit"], "bool": []},
-  "snapshots": {"flags": ["subscription", "unit"], "bool": []},
-  "status": {"flags": [], "bool": []},
+  "restore": {"flags": ["database", "domain", "folder", "job", "mailbox", "path", "snapshot", "subscription", "unit"], "bool": []},
+  "snapshots": {"flags": ["job", "subscription", "unit"], "bool": []},
+  "status": {"flags": ["job"], "bool": []},
   "usage": {"flags": ["write"], "bool": ["write"]},
   "version": {"flags": [], "bool": []}
 }}

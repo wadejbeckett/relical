@@ -35,6 +35,10 @@ type Report struct {
 	// duplicate bindings.
 	Archives []ReportArchive `json:"archives"`
 	Critical []string        `json:"critical"`
+	// Jobs has one entry per job of the configuration (0.4.0,
+	// BuildJobReport). It is left out for a configuration without jobs,
+	// so that report prints what 0.3.0 printed.
+	Jobs []ReportJob `json:"jobs,omitempty"`
 }
 
 // ReportArchive is one archive in the report.
