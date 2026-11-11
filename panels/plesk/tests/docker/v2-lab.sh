@@ -38,7 +38,12 @@
 #                  part and <prefix>-* in the fresh part, all labelled
 #                  relical.lab=<prefix>. Must match
 #                  relical-v2-[a-z0-9-]+, so it never meets run.sh's
-#                  relical-plesk and relical-sftp.
+#                  relical-plesk and relical-sftp, and must not end in
+#                  -reg (that would name another lab's regression set).
+#                  A part whose names are already taken (a lab of that
+#                  name still there, held for the owner or still running)
+#                  stops before it makes or removes anything; the run
+#                  removes only the containers and network it made.
 #   PARTS=<list>   which parts run, "regression fresh" by default
 #   HOLD=1         keep the fresh part's containers running for the owner
 #                  and print the administrator's login link; needs NAME;
@@ -70,7 +75,7 @@ if [ "${HOLD:-0}" = 1 ]; then
     PARTS=${PARTS:-fresh}
 fi
 NAME=${NAME:-relical-v2-$SLICE}
-[[ $NAME =~ $LAB_NAME_RE ]] || fail "NAME '$NAME' is not relical-v2-<lower-case letters, digits, dashes>"
+lab_name_ok "$NAME"
 PARTS=${PARTS:-regression fresh}
 for part in $PARTS; do
     case $part in regression | fresh) ;; *) fail "PARTS: unknown part '$part' (regression, fresh)" ;; esac
@@ -200,8 +205,14 @@ regression() {
     px 'plesk bin extension --exec relical cli.php backup --all' > "$WORK/backup030.json" || { cat "$WORK/backup030.json"; fail "backup --all with 0.3.0"; }
     for u in mail files db panel-config; do grep -q "\"unit\": \"$u\"" "$WORK/backup030.json" || fail "no $u result from 0.3.0"; done
     if grep -q '"ok": false' "$WORK/backup030.json"; then cat "$WORK/backup030.json"; fail "a unit failed under 0.3.0"; fi
-    FILES1=$(snap files "$WORK/backup030.json"); DB1=$(snap db "$WORK/backup030.json"); MAIL1=$(snap mail "$WORK/backup030.json")
+    # snap_id fails unless each is a short id: an empty one would match
+    # every listed snapshot in the checks below and in upgrade_check.
+    FILES1=$(snap_id files "$WORK/backup030.json")
+    DB1=$(snap_id db "$WORK/backup030.json")
+    MAIL1=$(snap_id mail "$WORK/backup030.json")
     listed files | grep -q "^$FILES1" || fail "0.3.0 does not list its own files backup $FILES1"
+    listed db | grep -q "^$DB1" || fail "0.3.0 does not list its own db backup $DB1"
+    listed mail | grep -q "^$MAIL1" || fail "0.3.0 does not list its own mail backup $MAIL1"
     KEPT030=$(kept030)
     ok "0.3.0 backed up mail $MAIL1, files $FILES1, db $DB1 and the Plesk configuration"
 

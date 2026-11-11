@@ -27,15 +27,25 @@ LAB_SFTP_IMAGE=atmoz/sftp:alpine
 # A lab's name: relical-v2- and then lower-case letters, digits and dashes.
 LAB_NAME_RE='^relical-v2-[a-z0-9][a-z0-9-]*$'
 
+# lab_name_ok <lab>: fails unless <lab> can be a lab's name. A name
+# ending in -reg is refused: the lab <x>-reg's own set would carry the
+# names of the lab <x>'s regression set (<x>-reg-plesk, ...).
+lab_name_ok() {
+    [[ $1 =~ $LAB_NAME_RE ]] || fail "lab name '$1' is not relical-v2-<lower-case letters, digits, dashes>"
+    case $1 in *-reg) fail "lab name '$1' ends in -reg, which names the regression set of the lab '${1%-reg}'" ;; esac
+}
+
 # lab_names <prefix> [<lab>]: the names of one container set, <prefix>-net,
 # <prefix>-plesk and <prefix>-sftp, labelled relical.lab=<lab> (default
 # <prefix>; a set of a lab is named <lab>-<something>). Sets LAB (the
-# label), NET, P (Plesk) and SFTP.
+# label), NET, P (Plesk) and SFTP, and forgets the objects of an earlier
+# set (lab_remove removes only what this set made).
 lab_names() {
     local lab=${2:-$1}
-    [[ $lab =~ $LAB_NAME_RE ]] || fail "lab name '$lab' is not relical-v2-<lower-case letters, digits, dashes>"
+    lab_name_ok "$lab"
     case $1 in "$lab" | "$lab"-*) ;; *) fail "the set '$1' is not named after its lab '$lab'" ;; esac
     LAB=$lab NET=$1-net P=$1-plesk SFTP=$1-sftp
+    LAB_MADE_C= LAB_MADE_N=
 }
 
 # ---------------------------------------------------------------------------
@@ -149,34 +159,77 @@ api() {
 # ---------------------------------------------------------------------------
 # Boot, test data and install.
 
-# lab_remove: removes this set's containers and network (and nothing else).
+# Ids of the containers and the network this run made for the current
+# set, in the order made. lab_remove removes these and nothing else.
+LAB_MADE_C=
+LAB_MADE_N=
+
+# lab_remove: removes the containers (with their anonymous volumes) and
+# the network this run made for the current set, and nothing else: not a
+# container or network that has the set's name but was there before (an
+# earlier run's held lab, the owner's lab, another lab's set), which only
+# v2-lab-down.sh removes.
 lab_remove() {
-    docker rm -f -v "$P" "$SFTP" >/dev/null 2>&1 || true
-    docker network rm "$NET" >/dev/null 2>&1 || true
+    local id
+    for id in $LAB_MADE_C; do docker rm -f -v "$id" >/dev/null 2>&1 || true; done
+    for id in $LAB_MADE_N; do docker network rm "$id" >/dev/null 2>&1 || true; done
+    LAB_MADE_C= LAB_MADE_N=
 }
 
-# lab_boot: starts the Plesk container and the SFTP container that stands
-# in for the destination (user u000000-sub1, port 2222), waits for Plesk
-# and installs openssh-client (the image ships without it). Sets PIP and
-# BASE.
-lab_boot() {
-    lab_remove
-    docker network create --label "relical.lab=$LAB" "$NET" >/dev/null
-    # systemd: on a cgroup v2 host the image's documented command exits at
-    # once, so the container gets the host's cgroup namespace and a
-    # writable /sys/fs/cgroup.
-    docker run -d --name "$P" --label "relical.lab=$LAB" --network "$NET" --hostname plesk.example.test \
-        --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:rw,exec,size=2g \
-        --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-        "$LAB_IMAGE" >/dev/null
-    cat > "$WORK/port.sh" <<'EOS'
+# lab_free: fails, removing nothing, when a container or network named
+# like the current set already exists.
+lab_free() {
+    local n taken=
+    for n in "$P" "$SFTP"; do
+        if docker container inspect "$n" >/dev/null 2>&1; then taken+=" $n"; fi
+    done
+    if docker network inspect "$NET" >/dev/null 2>&1; then taken+=" $NET"; fi
+    [ -z "$taken" ] || fail "already there:$taken. A lab of that name is running (an earlier run's, maybe held for the owner) or another run uses the name; remove it with v2-lab-down.sh NAME=$LAB (the owner's lab only once he is done, with OWNER_DONE=1), or choose another NAME"
+}
+
+# lab_network: makes the set's network.
+lab_network() {
+    local id
+    id=$(docker network create --label "relical.lab=$LAB" "$NET")
+    LAB_MADE_N+=" $id"
+}
+
+# lab_sftp: the SFTP container that stands in for the destination (user
+# u000000-sub1, port 2222). Its port script is copied into the container
+# before it starts, not mounted from WORK, so a held lab still starts on
+# 2222 after a restart once the run that made it has deleted WORK.
+lab_sftp() {
+    local id
+    mkdir -p "$WORK/sftp.d"
+    cat > "$WORK/sftp.d/port.sh" <<'EOS'
 #!/bin/sh
 sed -i 's/^#\{0,1\}Port .*/Port 2222/' /etc/ssh/sshd_config
 grep -q '^Port 2222' /etc/ssh/sshd_config || echo 'Port 2222' >> /etc/ssh/sshd_config
 EOS
-    chmod 755 "$WORK/port.sh"
-    docker run -d --name "$SFTP" --label "relical.lab=$LAB" --network "$NET" --network-alias sftp.example.test \
-        -v "$WORK/port.sh:/etc/sftp.d/port.sh:ro" "$LAB_SFTP_IMAGE" 'u000000-sub1::1001:1001:relical' >/dev/null
+    chmod 755 "$WORK/sftp.d/port.sh"
+    id=$(docker create --name "$SFTP" --label "relical.lab=$LAB" --network "$NET" --network-alias sftp.example.test \
+        "$LAB_SFTP_IMAGE" 'u000000-sub1::1001:1001:relical')
+    LAB_MADE_C+=" $id"
+    docker cp "$WORK/sftp.d" "$id:/etc/sftp.d"
+    docker start "$id" >/dev/null
+}
+
+# lab_boot: refuses a set whose names are taken (lab_free), then starts
+# the Plesk container and the SFTP container, waits for Plesk and installs
+# openssh-client (the image ships without it). Sets PIP and BASE.
+lab_boot() {
+    local id
+    lab_free
+    lab_network
+    # systemd: on a cgroup v2 host the image's documented command exits at
+    # once, so the container gets the host's cgroup namespace and a
+    # writable /sys/fs/cgroup.
+    id=$(docker run -d --name "$P" --label "relical.lab=$LAB" --network "$NET" --hostname plesk.example.test \
+        --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:rw,exec,size=2g \
+        --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+        "$LAB_IMAGE")
+    LAB_MADE_C+=" $id"
+    lab_sftp
     PIP=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$P")
     [ -n "$PIP" ] || fail "the Plesk container has no address on $NET"
     BASE=https://$PIP:8443
@@ -293,6 +346,14 @@ lab_destination_030() {
 
 # snap <unit> <backup output>: the short id of the unit's snapshot.
 snap() { sed -n "/\"unit\": \"$1\"/,/\"snapshot\"/s/.*\"snapshot\": \"\([0-9a-f]*\)\".*/\1/p" "$2" | head -n 1 | cut -c1-8; }
+# snap_id <unit> <backup output>: snap, failing unless it is a short id
+# (eight hex digits): an empty id would match every line of `listed`.
+snap_id() {
+    local id
+    id=$(snap "$1" "$2")
+    [[ $id =~ ^[0-9a-f]{8}$ ]] || fail "no snapshot id for the unit $1 in $(basename "$2") ('$id')"
+    printf '%s\n' "$id"
+}
 # listed <unit>: the full ids `snapshots --subscription example.test
 # --unit <unit>` lists, one per line.
 listed() { px "$R snapshots --subscription example.test --unit $1" | grep -o '"id": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{8,\}'; }

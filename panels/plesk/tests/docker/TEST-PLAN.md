@@ -1010,11 +1010,31 @@ keeps its own copies. `v2-lab-down.sh` removes one v2 lab.
     NAME=<lab> panels/plesk/tests/docker/v2-lab-down.sh
 
 - Names. A lab is `NAME` (default `relical-v2-<SLICE>`, always
-  `relical-v2-[a-z0-9-]+`): the regression part runs as
+  `relical-v2-[a-z0-9-]+` and never ending in `-reg`, which would name
+  another lab's regression set): the regression part runs as
   `<NAME>-reg-plesk`, `-reg-sftp` and `-reg-net`, the fresh part as
   `<NAME>-plesk`, `-sftp` and `-net`, one set at a time, each labelled
-  `relical.lab=<NAME>`. So no lock is needed and `run.sh`'s
-  `relical-plesk`, `relical-sftp` and `relical-test` are never named.
+  `relical.lab=<NAME>`. `run.sh`'s `relical-plesk`, `relical-sftp` and
+  `relical-test` are never named.
+- One run per name. A part whose container or network names already
+  exist stops before it makes or removes anything and names
+  `v2-lab-down.sh`: a held lab (the owner's included) or a run still
+  going under the same `NAME` is never removed by a new run. A run
+  removes only the containers and network it made itself (by id), when
+  it ends or fails, and never once it has handed a held lab over. So two
+  runs need different names (the default `relical-v2-<SLICE>` is shared
+  by every run of a slice), not a lock; labs of different names run side
+  by side, though each Plesk container is heavy.
+- The SFTP container's port script (port 2222) is copied into the
+  container before it starts, not mounted from the run's temporary
+  folder, so a held lab still starts on 2222 after `docker restart` or a
+  reboot of the workstation.
+- `lab-lib-test.sh` checks this with alpine and atmoz/sftp only (no
+  Plesk): a boot over another lab's container, over a container of the
+  same lab and over a network alone is refused and leaves each one (by
+  id); `lab_remove` leaves containers it did not make; `-reg` names are
+  refused; `snap_id` refuses a missing unit or an empty id; the SFTP
+  container restarts on 2222 after the run's folder is deleted.
 - Regression part: boot, the test data (example.test with a file, the
   database example_wp, alice@example.test with one message, cust1),
   install `BASE_ZIP`, save the destination through the 0.3.0 settings
@@ -1023,7 +1043,9 @@ keeps its own copies. `v2-lab-down.sh` removes one v2 lab.
   (`Modules`: same id, the package's version and release), the
   configuration, settings mirror, host key and keys byte-identical, the
   four timers enabled and the backup timer's calendar unchanged, every
-  0.3.0 snapshot still listed, the first page 200 with no new `ERR` line,
+  0.3.0 snapshot still listed (the files, db and mail ids taken from the
+  0.3.0 backup must each be eight hex digits, or the run stops, since an
+  empty id would match any listed snapshot), the first page 200 with no new `ERR` line,
   `backup --all` runs, a file restores from the 0.3.0 copy. Then the same
   package with `<release>` raised by one is installed over it and the
   same checks run again. `regression_<n>` runs for every slice n that has
