@@ -61,18 +61,23 @@ try {
 ScriptIO::requireRoot('write-config.php');
 
 try {
-    $settings = Settings::fromPlesk();
-    $input = ConfigFiles::input($settings);
-    $serverId = (string) gethostname();
-    ConfigWriter::render($input, $serverId);
-    if (!ConfigWriter::hasSettings($input)) {
-        // The destination and job records alone render a configuration;
-        // the mirror keeps saved settings only, never none.
-        throw new RuntimeException('there are no saved settings to write');
-    }
-    RootFile::ensureDir(Paths::ETC_DIR);
-    RootFile::write(Paths::PANEL_SETTINGS, PanelSettingsMirror::encode(PanelSettingsMirror::stored(static fn (string $key): ?string => pm_Settings::get($key, null))));
-    ConfigFiles::write($input, $serverId);
+    // Under the configuration lock, as destinations.php and jobs.php
+    // write it (ConfigFiles::writeSaved()), so a record saved at the same
+    // time is never written over with what was read before it.
+    ConfigFiles::locked(static function (): void {
+        $settings = Settings::fromPlesk();
+        $input = ConfigFiles::input($settings);
+        $serverId = (string) gethostname();
+        ConfigWriter::render($input, $serverId);
+        if (!ConfigWriter::hasSettings($input)) {
+            // The destination and job records alone render a configuration;
+            // the mirror keeps saved settings only, never none.
+            throw new RuntimeException('there are no saved settings to write');
+        }
+        RootFile::ensureDir(Paths::ETC_DIR);
+        RootFile::write(Paths::PANEL_SETTINGS, PanelSettingsMirror::encode(PanelSettingsMirror::stored(static fn (string $key): ?string => pm_Settings::get($key, null))));
+        ConfigFiles::write($input, $serverId);
+    });
 
     echo json_encode(['ok' => true, 'config' => Paths::CONFIG, 'mysql_defaults_file' => Paths::MYSQL_CNF, 'mirror' => Paths::PANEL_SETTINGS], JSON_UNESCAPED_SLASHES), "\n";
     exit(0);

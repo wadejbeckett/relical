@@ -90,7 +90,8 @@ final class Inventory
      * Without 0.3.0 settings ($withSettings false) the 0.3.0 scope covers
      * nothing: every subscription's `features` and the server's are `[]`,
      * so the 0.3.0 timers, enabled on every install, back up nothing; only
-     * the jobs back up.
+     * the jobs back up. Nothing archives either: every domain is off with
+     * no source (allOff()), whatever its record says.
      *
      * @param list<array<string, mixed>> $webspaces
      * @param list<string>               $filesRoots   the core's roots.files
@@ -148,7 +149,10 @@ final class Inventory
                 continue;
             }
 
-            $state = $archive !== null ? self::resolve($webspace, $scope, $archive) : null;
+            // Without 0.3.0 settings nothing archives: every domain is off
+            // with no source, whatever its record says, so no mail is
+            // archived to a job's destination and none is removed.
+            $state = $archive === null ? null : ($withSettings ? self::resolve($webspace, $scope, $archive) : self::allOff($webspace));
             self::offDomains($state, $live);
             // A domain that resolves on, or one whose state cannot be known,
             // keeps the subscription in the archive pass: the first is
@@ -537,6 +541,34 @@ final class Inventory
         }
 
         return $names;
+    }
+
+    /**
+     * The state of a webspace while nothing archives (no 0.3.0 settings):
+     * as resolve() gives it for a webspace none of whose domains is on,
+     * with each live domain off and no source named (`off_by` []), so no
+     * archive of one of its domains can be purged on its strength. A
+     * domain without a usable GUID keeps its line, which blocks every hold.
+     *
+     * @param array<string, mixed> $webspace
+     * @return array<string, mixed>
+     */
+    private static function allOff(array $webspace): array
+    {
+        $domains = [];
+        $unusable = [];
+        foreach (is_array($webspace['domains'] ?? null) ? $webspace['domains'] : [] as $domain) {
+            if (!is_array($domain)) {
+                continue;
+            }
+            if (!CoreRules::validGuid((string) ($domain['guid'] ?? ''))) {
+                $unusable[] = $domain;
+                continue;
+            }
+            $domains[] = ['domain' => $domain, 'record' => null, 'res' => null, 'unread' => null];
+        }
+
+        return ['webspace' => $webspace, 'problem' => null, 'domains' => $domains, 'unusable' => $unusable, 'on' => [], 'doc' => null, 'facts' => []];
     }
 
     /** @param array<string, mixed> $state resolve() */

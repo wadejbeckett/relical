@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Noiz\Relical\Tests;
 
+use Noiz\Relical\ArchiveSettings;
+use Noiz\Relical\DomainSettings;
 use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\Inventory;
 use Noiz\Relical\Settings;
@@ -134,6 +136,52 @@ final class InventoryJobsTest extends TestCase
 
         $all = Inventory::withSettings(Inventory::build(self::webspaces(), 'all', [\Noiz\Relical\Paths::FILES_ROOT], null, self::jobs(), false), [], [], 'the directory cannot be read', $effective);
         self::assertSame([[['id' => 'j1', 'retention' => Inventory::KEEP_EVERYTHING]], [['id' => 'j1', 'retention' => Inventory::KEEP_EVERYTHING]]], array_column($all['subscriptions'], 'jobs'));
+    }
+
+    /**
+     * Without 0.3.0 settings nothing archives: a domain switched on (by
+     * the administrator or through the control interface) gets no archive
+     * object, so no mail is archived to the job's destination and none is
+     * removed from a mailbox; the domain is listed in domains_off with no
+     * source, as every live domain is while archiving is off for it. With
+     * 0.3.0 settings the same domain is archived, as in 0.3.0.
+     */
+    public function testWithoutSettingsASwitchedOnDomainIsNotArchived(): void
+    {
+        $guid = '6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f';
+        $webspace = self::webspace([
+            'guid' => $guid,
+            'status' => 0,
+            'owner' => ['id' => '5', 'login' => 'cust1', 'type' => 'customer'],
+            'owner_error' => '',
+            'domains' => [['id' => 17, 'name' => 'example.test', 'guid' => $guid, 'status' => 0, 'main' => true, 'mail' => true]],
+        ]);
+        $record = DomainSettings::blank($guid);
+        $record['rev'] = 1;
+        $record['account_id'] = '5';
+        foreach (['admin', 'api'] as $source) {
+            $on = $record;
+            $on[$source]['archive'] = 'on';
+            $archive = new ArchiveSettings(EffectiveSettings::fromSettings(new Settings(static fn (string $name, ?string $default): ?string => $default)), [], [], null, [$guid => $on]);
+
+            $with = Inventory::build([$webspace], 'all', [\Noiz\Relical\Paths::FILES_ROOT], $archive, self::jobs(), true);
+            self::assertNotNull($with['subscriptions'][0]['archive'], $source . ': with 0.3.0 settings the domain is archived');
+
+            foreach ([self::jobs(), []] as $jobs) {
+                $without = Inventory::build([$webspace], 'all', [\Noiz\Relical\Paths::FILES_ROOT], $archive, $jobs, false);
+                self::assertSame([['guid' => $guid, 'name' => 'example.test', 'off_by' => []]], $without['domains_off'], $source);
+                self::assertSame([], $without['skipped'], $source);
+                if ($jobs === []) {
+                    self::assertSame([], $without['subscriptions'], $source . ': nothing to back up and nothing archived');
+                    continue;
+                }
+                self::assertCount(1, $without['subscriptions']);
+                self::assertNull($without['subscriptions'][0]['archive'], $source);
+                self::assertSame([], $without['subscriptions'][0]['features'], $source);
+                self::assertSame([['id' => 'j1', 'retention' => null]], $without['subscriptions'][0]['jobs'], $source);
+                self::assertSame('active', $without['subscriptions'][0]['panel_status'], $source);
+            }
+        }
     }
 
     public function testInventoryPhpReadsTheJobsAndWhetherThe030SettingsAreSaved(): void

@@ -336,6 +336,20 @@ final class ConfigWriterTest extends TestCase
         self::assertStringContainsString('UserKnownHostsFile=/etc/relical/ssh/known_hosts.d10 ', $config['destinations']['d10']['sftp_args']);
     }
 
+    /**
+     * Without 0.3.0 settings the default destination is the job's, also
+     * when it is not the record with the lowest id.
+     */
+    public function testTheJobsDestinationIsTheDefaultWithoutSettings(): void
+    {
+        $input = ConfigWriter::input(self::unsavedSettings(), [self::destinationRecord('d1'), self::destinationRecord('d2', 'other.example.test')], [self::jobRecord('d2')]);
+        $config = ConfigWriter::render($input, 'host.example.test');
+
+        self::assertSame(['d1', 'd2'], array_keys($config['destinations']));
+        self::assertSame('d2', $config['jobs'][0]['destination']);
+        self::assertSame('d2', $config['default_destination']);
+    }
+
     public function testWithTheSettingsSavedTheRecordsAndTheJobAreAddedAndTheRestStays(): void
     {
         $settings = self::input(['limit_upload_kib' => 20480]);

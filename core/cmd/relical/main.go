@@ -606,8 +606,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return runBackupJob(ctx, env, runJob, lg, stdout, stderr)
 	}
 
-	// backup, forget, check. forget and check --all also cover the panel
-	// configuration's repository when the server backs it up.
+	// backup, forget, check: the 0.3.0 runs. They leave out a subscription
+	// listed only for its jobs, as 0.3.0 left it out of the inventory, so
+	// its 0.3.0 copies are never thinned because a job now covers it.
+	env.Inv = env.Inv.Without030JobOnly()
+	// forget and check --all also cover the panel configuration's
+	// repository when the server backs it up.
 	subs := env.Inv.Subscriptions
 	if *all && env.Inv.Server.Has(job.PanelConfigTag) {
 		subs = append(append([]inventory.Subscription{}, subs...), job.ServerSubscription())

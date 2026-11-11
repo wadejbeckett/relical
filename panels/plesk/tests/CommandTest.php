@@ -1324,11 +1324,8 @@ final class CommandTest extends TestCase
             strpos($jobs, "ScriptIO::requireRoot('jobs.php')"),
             strpos($jobs, "Command::scriptArgs('jobs.php', array_slice(\$argv, 1))")
         );
-        self::assertLessThan(strpos($jobs, 'ConfigFiles::writeSaved();'), strpos($jobs, '$store->add('));
-        self::assertLessThan(strpos($jobs, 'ConfigFiles::writeSaved();'), strpos($jobs, '$store->rename('));
-        $destinations = (string) file_get_contents(__DIR__ . '/../plib/scripts/destinations.php');
-        self::assertLessThan(strpos($destinations, 'ConfigFiles::writeSaved();'), strpos($destinations, '$save->set('));
-        self::assertStringContainsString("if (\$out['ok'] === true) {", $destinations, 'only a stored destination rewrites the configuration');
+        // What it answers after a save, and that only a stored record
+        // writes the configuration: JobsScriptTest.
 
         $result = Process::capture([PHP_BINARY, __DIR__ . '/../plib/scripts/jobs.php', 'delete', 'j1'], 10);
         self::assertSame(2, $result['code']);

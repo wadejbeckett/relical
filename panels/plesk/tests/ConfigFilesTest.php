@@ -137,9 +137,77 @@ final class ConfigFilesTest extends TestCase
         self::assertStringContainsString('ConfigWriter::render(ConfigWriter::input($input, [], []), \'localhost\')', (string) file_get_contents($root . '/library/Relical/Settings.php'));
         self::assertStringContainsString('$installer->install($isUpgrade, $units, ConfigFiles::input($settings),', (string) file_get_contents($root . '/scripts/post-install.php'));
         foreach (['destinations.php', 'jobs.php'] as $script) {
-            self::assertStringContainsString('ConfigFiles::writeSaved();', (string) file_get_contents($root . '/scripts/' . $script), $script . ' writes the configuration after a save');
+            self::assertStringContainsString("[ConfigFiles::class, 'writeSaved']", (string) file_get_contents($root . '/scripts/' . $script), $script . ' writes the configuration after a save');
         }
-        self::assertStringContainsString('self::write(self::input(Settings::fromPlesk()), (string) gethostname());', (string) file_get_contents($root . '/library/Relical/ConfigFiles.php'));
+        self::assertStringContainsString('$in = $input !== null ? $input() : self::input(Settings::fromPlesk());', (string) file_get_contents($root . '/library/Relical/ConfigFiles.php'));
+    }
+
+    /**
+     * writeSaved() reads its input and writes config.json holding the
+     * configuration lock, so a save that runs at the same time (another
+     * record, the 0.3.0 settings page) cannot write over it with records
+     * read before this save.
+     */
+    public function testWriteSavedReadsAndWritesUnderTheConfigurationLock(): void
+    {
+        $lock = $this->dir . '/config.lock';
+        $held = [];
+        $probe = static function () use ($lock): bool {
+            $h = fopen($lock, 'c');
+            $free = flock($h, LOCK_EX | LOCK_NB);
+            if ($free) {
+                flock($h, LOCK_UN);
+            }
+            fclose($h);
+
+            return !$free;
+        };
+        ConfigFiles::writeSaved($lock, static function () use (&$held, $probe): array {
+            $held[] = $probe();
+
+            return ['input'];
+        }, static function (array $input, string $serverId) use (&$held, $probe): void {
+            self::assertSame(['input'], $input);
+            $held[] = $probe();
+        }, 1.0);
+
+        self::assertSame([true, true], $held, 'the input is read and the file written under the lock');
+        self::assertFalse($probe(), 'and the lock is released');
+        self::assertSame(0600, fileperms($lock) & 0777);
+    }
+
+    public function testWriteSavedWaitsForTheLockAndThenGivesUp(): void
+    {
+        $lock = $this->dir . '/config.lock';
+        $h = fopen($lock, 'c');
+        self::assertTrue(flock($h, LOCK_EX));
+        $read = false;
+        try {
+            ConfigFiles::writeSaved($lock, static function () use (&$read): array {
+                $read = true;
+
+                return [];
+            }, static function (): void {
+            }, 0.2);
+            self::fail('written while another save held the lock');
+        } catch (\Noiz\Relical\SettingsBusy $e) {
+            self::assertSame('busy: the configuration is being written by another save; try again in a moment', $e->getMessage());
+        } finally {
+            flock($h, LOCK_UN);
+            fclose($h);
+        }
+        self::assertFalse($read, 'nothing was read while the lock was held');
+    }
+
+    /** write-config.php (the 0.3.0 settings page) takes the same lock around its input and write. */
+    public function testWriteConfigTakesTheConfigurationLock(): void
+    {
+        $script = (string) file_get_contents(__DIR__ . '/../plib/scripts/write-config.php');
+        $locked = strpos($script, 'ConfigFiles::locked(static function (): void {');
+
+        self::assertNotFalse($locked);
+        self::assertGreaterThan($locked, strpos($script, '$input = ConfigFiles::input($settings);'));
+        self::assertGreaterThan(strpos($script, 'ConfigFiles::write($input, $serverId);'), strpos($script, '    });', $locked));
     }
 
     public function testTheOptionFileFollowsAChangedPassword(): void

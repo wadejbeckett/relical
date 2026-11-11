@@ -91,13 +91,10 @@ try {
     ScriptIO::fail('destinations: ' . $e->getMessage());
 }
 
-if ($out['ok'] === true) {
-    // The configuration follows the saved record, so the core writes where
-    // the screens say.
-    try {
-        ConfigFiles::writeSaved();
-    } catch (Throwable $e) {
-        ScriptIO::fail(sprintf('destinations: destination %s was saved, but the configuration was not written: %s', $out['record']['id'], $e->getMessage()));
-    }
+// The configuration follows the saved record, so the core writes where
+// the screens say.
+[$code, $answer] = ConfigFiles::afterSave('destinations', 'destination', $out, [ConfigFiles::class, 'writeSaved']);
+if ($code !== 0) {
+    ScriptIO::fail($answer['error'], $code);
 }
-ScriptIO::ok($out);
+ScriptIO::ok($answer);

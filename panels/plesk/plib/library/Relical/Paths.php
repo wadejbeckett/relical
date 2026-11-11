@@ -42,6 +42,8 @@ final class Paths
     public const SSH_KEY = self::SSH_DIR . '/id_ed25519';
     public const KNOWN_HOSTS = self::SSH_DIR . '/known_hosts';
     public const MYSQL_CNF = self::ETC_DIR . '/mysql.cnf';
+    /** Held around reading the input of config.json and writing it (ConfigFiles::locked()). */
+    public const CONFIG_LOCK = self::ETC_DIR . '/config.lock';
     /** The 0.2.x configuration, kept once by the upgrade to 0.3.0 for a rollback. */
     public const CONFIG_PRE_030 = self::CONFIG . '.pre-0.3.0';
     /** The mirror of pm_Settings, which outlives an uninstall (PanelSettingsMirror). */

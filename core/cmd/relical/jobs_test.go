@@ -206,3 +206,79 @@ func TestBackupAllWithJobsIsTheNightlyRun(t *testing.T) {
 		t.Errorf("%+v %v", st, err)
 	}
 }
+
+// jobOnlyConfig is jobConfig with a second subscription that is listed
+// only for j1: features [], no archive, jobs [j1]. Its key exists, as it
+// does for a subscription that left the 0.3.0 scope after it was backed
+// up there, so its 0.3.0 repository may still hold copies.
+func jobOnlyConfig(t *testing.T) (cfgPath, stateDir string) {
+	t.Helper()
+	cfgPath, stateDir = jobConfig(t)
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	subs := cfg["subscriptions"].([]any)
+	other := subs[1].(map[string]any)
+	other["features"] = []string{}
+	other["jobs"] = []any{map[string]any{"id": "j1", "retention": nil}}
+	b, _ = json.Marshal(cfg)
+	if err := os.WriteFile(cfgPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"example.test", "other.example.test"} {
+		key := filepath.Join(filepath.Dir(cfgPath), "keys", name+".key")
+		if err := os.WriteFile(key, []byte("k\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cfgPath, stateDir
+}
+
+// A subscription listed only for its jobs is no part of a 0.3.0 run:
+// backup --all, forget --all and check --all leave it out, as 0.3.0 did
+// while it was outside the scope. Its old 0.3.0 copies are never thinned
+// by the 0.3.0 retention just because a job now covers it.
+func TestJobOnlySubscriptionIsLeftOutOfThe030Runs(t *testing.T) {
+	for _, args := range [][]string{
+		{"forget", "--all"},
+		{"backup", "--all"},
+		{"check", "--all"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cfg, state := jobOnlyConfig(t)
+			code, out := runCLI(append([]string{"-config", cfg}, args...)...)
+			if code != 0 || strings.Contains(out, "other.example.test") {
+				t.Fatalf("%d %s", code, out)
+			}
+			env, _ := os.ReadFile(os.Getenv("FAKE_LOG") + ".env")
+			if strings.Contains(fakeLog(), "other.example.test") || strings.Contains(string(env), "other.example.test") {
+				t.Errorf("restic ran for the job-only subscription:\n%s\n%s", fakeLog(), env)
+			}
+			if !strings.Contains(string(env), "RESTIC_REPOSITORY=/repo/example.test\n") {
+				t.Errorf("the 0.3.0 run did not run for example.test:\n%s", env)
+			}
+			if args[0] != "check" && !strings.Contains(fakeLog(), "forget") {
+				t.Errorf("no forget for example.test:\n%s", fakeLog())
+			}
+			if st, err := job.ReadState(state); err == nil {
+				if _, ok := st["other.example.test"]; ok {
+					t.Errorf("recorded in state.json: %+v", st["other.example.test"])
+				}
+			}
+		})
+	}
+	// The job's own run still covers it.
+	cfg, _ := jobOnlyConfig(t)
+	if code, out := runCLI("-config", cfg, "backup", "--job", "j1"); code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	env, _ := os.ReadFile(os.Getenv("FAKE_LOG") + ".env")
+	if !strings.Contains(string(env), "RESTIC_REPOSITORY=/jobrepo/other.example.test\n") {
+		t.Errorf("the job left out other.example.test:\n%s", env)
+	}
+}
