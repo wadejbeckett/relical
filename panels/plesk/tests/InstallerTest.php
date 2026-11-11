@@ -655,6 +655,13 @@ final class InstallerTest extends TestCase
         self::assertStringContainsString('ZIP=${ZIP:-$ROOT/dist/relical-' . $regression . '.zip}', $runSh);
         self::assertStringContainsString('(default dist/relical-' . $regression . '.zip)', $runSh);
         self::assertStringContainsString('post-install.php upgrade ' . $regression . "'", $runSh);
+        // Step 9 checks the stamps of the package under test, read from its
+        // own meta.xml, so run.sh passes against 0.3.0 and every slice package.
+        self::assertStringContainsString('PKG_META=$(unzip -p "$ZIP" meta.xml)', $runSh);
+        self::assertStringContainsString('.extension_version == "\'"$PKG_VERSION-$PKG_RELEASE"\'"', $runSh);
+        self::assertStringContainsString('grep -qF "\"version\": \"$PKG_VERSION\""', $runSh);
+        self::assertDoesNotMatchRegularExpression('/startswith\("[0-9]+\.[0-9]+\.[0-9]+-"\)/', $runSh, 'run.sh hard-codes the extension version step 9 expects');
+        self::assertDoesNotMatchRegularExpression('/"version": "[0-9]+\.[0-9]+\.[0-9]+".*the core was not replaced/', $runSh, 'run.sh hard-codes the core version step 9 expects');
         self::assertStringContainsString('build/build-panel.sh plesk ' . $want . '   ->  dist/relical-' . $want . '.zip', (string) file_get_contents($root . '/build/build-panel.sh'));
         $readme = (string) file_get_contents($root . '/panels/plesk/README.md');
         self::assertStringContainsString('build/build-panel.sh plesk ' . $want, $readme);

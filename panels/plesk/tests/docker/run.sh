@@ -121,6 +121,14 @@ if ! [[ ${STOP_AFTER:-} =~ ^[0-9]+$ ]] || [ "$STOP_AFTER" -ge 9 ]; then
     [ -f "$OLD_ZIP" ] || fail "$OLD_ZIP is missing: build release 0.2.2's package (TEST-PLAN, 0.3.0 final run)"
 fi
 command -v jq >/dev/null || fail "jq is not installed"
+command -v unzip >/dev/null || fail "unzip is not installed"
+# The version and release of the package under test, from its own
+# meta.xml: step 9 checks that the upgrade installed these stamps, so the
+# run holds for the 0.3.0 package and for every later one.
+PKG_META=$(unzip -p "$ZIP" meta.xml) || fail "$ZIP has no meta.xml"
+PKG_VERSION=$(sed -n 's#.*<version>\([^<]*\)</version>.*#\1#p' <<<"$PKG_META" | head -n 1)
+PKG_RELEASE=$(sed -n 's#.*<release>\([^<]*\)</release>.*#\1#p' <<<"$PKG_META" | head -n 1)
+[[ $PKG_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $PKG_RELEASE =~ ^[0-9]+$ ]] || fail "$ZIP's meta.xml names no version and release ('$PKG_VERSION', '$PKG_RELEASE')"
 
 plog_lines() { px 'if [ -f /var/log/plesk/panel.log ]; then wc -l < /var/log/plesk/panel.log; else echo 0; fi'; }
 # plog_same <lines before> <what>: <what> added no line to panel.log (an
@@ -830,15 +838,15 @@ KEYS022=$(px 'cd /etc/relical && find keys ssh -type f -exec sha256sum {} + | LC
 ok "0.2.2 installed over the kept state, set up through its own form, relical-mail on the plan ($(item hint)), backed up"
 
 docker cp "$ZIP" "$P:/root/relical.zip"
-px 'plesk bin extension -i /root/relical.zip' > "$WORK/i030.txt" 2>&1 || { cat "$WORK/i030.txt"; fail "installing 0.3.0 over 0.2.2"; }
+px 'plesk bin extension -i /root/relical.zip' > "$WORK/i030.txt" 2>&1 || { cat "$WORK/i030.txt"; fail "installing $PKG_VERSION over 0.2.2"; }
 # The control interface answers at once, with the new version (open fact
 # O4: the throwaway extension's first call after an upgrade once answered
 # the old version). Plesk re-reads the other hooks too: the new
 # permissions are offered, and the plan item has the new label.
 api info-upgraded admin info
-jt "$WORK/api-info-upgraded.json" '.ok and (.extension_version | startswith("0.3.0-"))' || fail "the first control call after the upgrade: $(cat "$WORK/api-info-upgraded-response.xml")"
+jt "$WORK/api-info-upgraded.json" '.ok and .extension_version == "'"$PKG_VERSION-$PKG_RELEASE"'"' || fail "the first control call after the upgrade: $(cat "$WORK/api-info-upgraded-response.xml")"
 px 'plesk bin subscription_settings --help' | grep -q -- '-ext_permission_relical_relical_archive_settings' || fail "Plesk does not offer the new permissions after the upgrade"
-px '/usr/local/lib/relical/relical version' | grep -q '"version": "0.3.0"' || fail "the core was not replaced: $(px '/usr/local/lib/relical/relical version')"
+px '/usr/local/lib/relical/relical version' | grep -qF "\"version\": \"$PKG_VERSION\"" || fail "the core was not replaced: $(px '/usr/local/lib/relical/relical version')"
 px 'cd /opt/psa/admin/plib/modules/relical/bin && sed "s#  #  /usr/local/lib/relical/#" SHA256SUMS | sha256sum --quiet -c -' || fail "the binaries after the upgrade do not match the package"
 [ "$(px 'stat -c %a:%U /etc/relical/config.json.pre-0.3.0')" = 600:root ] || fail "config.json.pre-0.3.0 is not 0600 root"
 [ "$(px 'sha256sum < /etc/relical/config.json.pre-0.3.0')" = "$CFG022" ] || fail "config.json.pre-0.3.0 is not the 0.2.2 configuration"
@@ -852,7 +860,7 @@ px 'systemctl is-enabled relical-backup.timer relical-check.timer relical-archiv
 px 'plesk bin extension --exec relical cli.php backup --subscription example.test' > "$WORK/b030.json" || { cat "$WORK/b030.json"; fail "the first backup after the upgrade"; }
 if grep -q '"ok": false' "$WORK/b030.json"; then cat "$WORK/b030.json"; fail "a unit failed after the upgrade"; fi
 px 'rm -rf /root/relical-030'
-ok "0.3.0 over 0.2.2: binaries replaced, config.json.pre-0.3.0 is the 0.2.2 configuration (0600), keys untouched, four timers, the plan item relabelled with its UUID and still on the plan, the first control call answered 0.3.0, the new permissions offered, a backup runs"
+ok "$PKG_VERSION over 0.2.2: binaries replaced, config.json.pre-0.3.0 is the 0.2.2 configuration (0600), keys untouched, four timers, the plan item relabelled with its UUID and still on the plan, the first control call answered $PKG_VERSION-$PKG_RELEASE, the new permissions offered, a backup runs"
 
 # ---------------------------------------------------------------------------
 say "10. email archiving: the plan item, Archive now, copies and restores on Dovecot 2.4"

@@ -971,6 +971,31 @@ What else covers it:
 I3 also closed O10 (the `stat` `domains` count includes add-on domains),
 which needed no code change.
 
+## 0.4.0: run.sh checks the package's own version (task S1-L1, 11 November 2026)
+
+Version 2 is built on its own trunk at 0.4.0, and every slice package is
+run through `run.sh` with `ZIP` set to it. Step 9 used to check that the
+upgrade from 0.2.2 left version 0.3.0 behind: the control interface's
+`extension_version` had to start with `0.3.0-` and `relical version` had
+to print `"version": "0.3.0"`. Against a 0.4.0 package both checks would
+fail although the upgrade worked.
+
+`run.sh` now reads `<version>` and `<release>` from the package's own
+`meta.xml` (`unzip -p "$ZIP" meta.xml`) before step 1 and stops if they
+are missing; it needs `unzip` on the workstation. Step 9 then requires
+`extension_version` to equal `<version>-<release>` and the core to print
+`"version": "<version>"`. The 0.3.0 package passes as before (0.3.0-1,
+0.3.0); a slice package passes with its own stamps (0.4.0-1, 0.4.0).
+The checks of 0.2.2 itself (after installing it, and after the rollback)
+still name 0.2.2. `InstallerTest::testEveryVersionStringIs040` fails if
+either step 9 check names a version again.
+
+- [x] The preflight read of `meta.xml`, run by itself against the 0.3.0
+      and the S1-L1 0.4.0 package, gave 0.3.0-1 and 0.4.0-1, and each
+      package's core printed the version the check expects.
+- [ ] A full `run.sh` against a slice package (the first slice task that
+      runs the lab).
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
