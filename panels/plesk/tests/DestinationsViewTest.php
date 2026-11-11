@@ -115,10 +115,11 @@ final class DestinationsViewTest extends TestCase
         Tabs::admin('settings', [self::class, 'url']);
     }
 
-    public function testTheOverviewPageDrawsTheTabBarWhenItHasOne(): void
+    public function testTheOverviewDrawsTheTabBarAndTheSettingsPageNone(): void
     {
-        $source = (string) file_get_contents(self::VIEWS . 'index.phtml');
-        self::assertStringContainsString('<?php if (isset($this->tabs)): ?><?php echo $this->renderTabs($this->tabs); ?><?php endif; ?>', $source);
+        self::assertStringContainsString("?>\n<?php echo \$this->renderTabs(\$this->tabs); ?>\n", (string) file_get_contents(self::VIEWS . 'index.phtml'), 'always, outside any condition');
+        // The 0.3.0 page at index/settings is an inner page, unchanged: no tab bar.
+        self::assertStringNotContainsString('renderTabs', (string) file_get_contents(self::VIEWS . 'settings.phtml'));
     }
 
     public function testTheDestinationsTabListsTheRecords(): void

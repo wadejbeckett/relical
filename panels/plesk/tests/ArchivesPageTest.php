@@ -232,10 +232,10 @@ final class ArchivesPageTest extends TestCase
         self::assertArrayNotHasKey('purge', AdminSubscriptionView::JOB_LABELS, 'nor a purge');
     }
 
-    public function testTheMainPageLinksTheArchivesPage(): void
+    public function testTheSettingsPageLinksTheArchivesPage(): void
     {
-        self::assertStringContainsString('Held email archives</a>', (string) file_get_contents(__DIR__ . '/../plib/views/scripts/index/index.phtml'));
-        self::assertStringContainsString("\$this->view->archivesUrl = pm_Context::getActionUrl('index', 'archives');", self::methods()['indexAction']);
+        self::assertStringContainsString('Held email archives</a>', (string) file_get_contents(__DIR__ . '/../plib/views/scripts/index/settings.phtml'));
+        self::assertStringContainsString("\$this->view->archivesUrl = pm_Context::getActionUrl('index', 'archives');", self::methods()['settingsAction']);
         foreach (['archives', 'cleanup'] as $view) {
             self::assertFileExists(__DIR__ . '/../plib/views/scripts/index/' . $view . '.phtml');
         }

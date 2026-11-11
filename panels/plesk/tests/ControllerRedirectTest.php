@@ -29,6 +29,32 @@ final class ControllerRedirectTest extends TestCase
     }
 
     /**
+     * Overview (index/index) only reads; the 0.3.0 settings page lives at
+     * index/settings with its two forms, and its saves, like every 0.3.0
+     * screen's back link, Cancel and redirect, go back to it rather than
+     * to Overview (pm_Context::getBaseUrl(), which opens index/index).
+     */
+    public function testTheSettingsPageKeepsItsFormsAndItsScreensReturnToIt(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/IndexController.php');
+        preg_match_all('/public function (\w+)Action\(\)\s*\{(.*?)\n    \}/s', $source, $m, PREG_SET_ORDER);
+        $bodies = [];
+        foreach ($m as [, $action, $body]) {
+            $bodies[$action] = $body;
+        }
+
+        self::assertArrayHasKey('index', $bodies);
+        self::assertArrayHasKey('settings', $bodies);
+        self::assertStringNotContainsString('isPost()', $bodies['index'], 'Overview takes no POST');
+        self::assertStringNotContainsString('settingsForm()', $bodies['index']);
+        self::assertStringContainsString('$this->settingsForm()', $bodies['settings']);
+        self::assertStringContainsString('$this->archiveForm()', $bodies['settings']);
+        self::assertStringContainsString("\$this->_helper->json(['redirect' => self::settingsUrl()]);", $bodies['settings']);
+        self::assertStringNotContainsString('getBaseUrl()', $source, 'every 0.3.0 screen returns to index/settings');
+        self::assertSame(1, preg_match("/private static function settingsUrl\(\): string\s*\{\s*return pm_Context::getActionUrl\('index', 'settings'\);/", $source));
+    }
+
+    /**
      * Every POST of the Jobs pages (Add job, a job's Save, Run now) is
      * answered with Plesk's JSON redirect, to an absolute action URL, and
      * Run now's GET only redirects to the job's page.

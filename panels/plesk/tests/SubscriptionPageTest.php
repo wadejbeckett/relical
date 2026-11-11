@@ -291,7 +291,7 @@ final class SubscriptionPageTest extends TestCase
         $body = self::methods()['statusRows'];
         self::assertStringContainsString("pm_Context::getActionUrl('index', 'subscription') . '?name=' . rawurlencode(\$row['subscription'])", $body);
         self::assertStringContainsString('Paths::SERVER_REPO', $body);
-        self::assertStringContainsString('>Manage</a>', (string) file_get_contents(self::VIEWS . 'index/index.phtml'));
+        self::assertStringContainsString('>Manage</a>', (string) file_get_contents(self::VIEWS . 'index/settings.phtml'));
     }
 
     public function testEveryViewOfThePageExists(): void

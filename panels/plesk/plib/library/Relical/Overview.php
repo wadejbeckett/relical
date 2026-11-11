@@ -8,14 +8,203 @@ use RuntimeException;
 use Throwable;
 
 /**
- * The settings page's read-only data in one root call (overview.php): the
- * extension's public key, `relical status`, `relical report`, the last
- * failure notify.php recorded and the last verified key escrow upload. One
- * `extension --exec` instead of three in a row, each core call cut short
- * (timeout()) so a slow or hung core cannot hold the page.
+ * Two things share this class.
+ *
+ * The Overview tab (CONTENT s-overview, index/index): "Nothing set up"
+ * while no job exists, else the Jobs tile (jobsTile()) and the
+ * Subscriptions table (subscriptionRows()), both from the job records and
+ * the `jobs` of the core's report, which the core builds from
+ * state-jobs.json (contract 0.4.0 "Reading a job").
+ *
+ * The 0.3.0 settings page's read-only data (index/settings) in one root
+ * call (overview.php): the extension's public key, `relical status`,
+ * `relical report`, the last failure notify.php recorded and the last
+ * verified key escrow upload. One `extension --exec` instead of three in a
+ * row, each core call cut short (timeout()) so a slow or hung core cannot
+ * hold the page.
  */
 final class Overview
 {
+    /** "Nothing set up" (CONTENT s-overview, A52): the line, then the first two steps of this version. */
+    public const NOTHING_SET_UP = 'Relical is installed. Add a destination, then a job.';
+    public const STEP_DESTINATION = 'Add a destination';
+    public const STEP_JOB = 'Add a job';
+
+    /** The link to the 0.3.0 settings page (index/settings), on Overview in both states. */
+    public const SETTINGS_LINK = '0.3.0 settings, status and email archiving';
+
+    public const JOBS_TILE = 'Jobs';
+    public const SUBSCRIPTIONS = 'Subscriptions';
+    /** The Subscriptions table's columns; the last holds the Restore link. */
+    public const SUBSCRIPTION_COLUMNS = ['Subscription', 'Last backup', 'Jobs', ''];
+    public const RESTORE = 'Restore';
+    public const NOT_BACKED_UP = 'Not backed up';
+    public const LAST_RUN = 'last run';
+    public const NO_RUN_YET = 'no run yet';
+
+    /** The Jobs column names the jobs up to this many, else counts them ("3 jobs"). */
+    private const JOBS_NAMED = 2;
+
+    /**
+     * The Jobs tile: "n OK · n failed" over the jobs that exist, a note
+     * of the warned ones, and the newest run of any job ("today 14:15",
+     * with the full time for the hover). A job counts as failed when its
+     * last run has a failed row, as warned when it is OK with the report's
+     * warning (its newest good backup is older than 48 hours), and not at
+     * all before its first run. A report that cannot be read leaves the
+     * line empty and gives its message.
+     *
+     * @param list<array<string, mixed>> $records jobs.php list
+     * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results BackupJobsView::results()
+     * @return array{line: string, notes: list<string>, last_run: string, last_run_full: string, message: string}
+     */
+    public static function jobsTile(array $records, array $results, \DateTimeZone $zone, \DateTimeImmutable $now): array
+    {
+        if (!$results['available']) {
+            return ['line' => '', 'notes' => [], 'last_run' => '', 'last_run_full' => '', 'message' => $results['message']];
+        }
+        $ok = 0;
+        $failed = 0;
+        $warned = 0;
+        $last = null;
+        foreach ($records as $record) {
+            $result = $results['jobs'][(string) $record['id']] ?? null;
+            if (!is_array($result) || $result['last_run'] === null) {
+                continue;
+            }
+            if (!$result['ok']) {
+                $failed++;
+            } elseif ($result['warning'] !== '') {
+                $warned++;
+            } else {
+                $ok++;
+            }
+            $time = self::instant($result['last_run']);
+            if ($time !== null && ($last === null || $time > $last)) {
+                $last = $time;
+            }
+        }
+        $tile = [
+            'line' => sprintf('%d OK · %d failed', $ok, $failed),
+            'notes' => $warned > 0 ? [sprintf('%d %s', $warned, $warned === 1 ? 'warning' : 'warnings')] : [],
+            'last_run' => '',
+            'last_run_full' => '',
+            'message' => '',
+        ];
+        if ($last !== null) {
+            $local = $last->setTimezone($zone);
+            $tile['last_run_full'] = $local->format('j M Y H:i');
+            $tile['last_run'] = $local->format('Y-m-d') === $now->setTimezone($zone)->format('Y-m-d')
+                ? 'today ' . $local->format('H:i')
+                : $tile['last_run_full'];
+        }
+
+        return $tile;
+    }
+
+    /**
+     * The Subscriptions table: one row per subscription, by name, with its
+     * Last backup, the jobs that cover it and its Restore link.
+     *
+     * Last backup is the newest good run of any job that covers the
+     * subscription: a job's last results for it (one per data source,
+     * from state-jobs.json through the report) make a good run when none
+     * failed, at the time of the newest. Without a good run the newest
+     * run shows as Failed; covered by no job, or no run yet, it is "Not
+     * backed up". When the report cannot be read it is left empty (the
+     * page says why). Jobs names the covering jobs, sorted, or counts them
+     * when there are more than two.
+     *
+     * @param list<array{id: int, name: string}> $subscriptions the subscriptions (Plesk's webspaces)
+     * @param list<array<string, mixed>> $records jobs.php list
+     * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results BackupJobsView::results()
+     * @param callable(int): string $restoreUrl the restore pages of a subscription id
+     * @return list<array{name: string, last_backup: array{word: string, class: string, time: string}, jobs: string, restore_url: string}>
+     */
+    public static function subscriptionRows(array $subscriptions, array $records, array $results, callable $restoreUrl, \DateTimeZone $zone): array
+    {
+        usort($subscriptions, static fn (array $a, array $b): int => strnatcasecmp($a['name'], $b['name']) ?: $a['id'] <=> $b['id']);
+        $rows = [];
+        foreach ($subscriptions as $subscription) {
+            $covering = array_values(array_filter($records, static fn (array $record): bool => self::covers($record, $subscription['name'])));
+            $names = array_map(static fn (array $record): string => (string) $record['name'], $covering);
+            usort($names, 'strnatcasecmp');
+            $rows[] = [
+                'name' => $subscription['name'],
+                'last_backup' => self::lastBackup($subscription['name'], $covering, $results, $zone),
+                'jobs' => count($names) > self::JOBS_NAMED ? sprintf('%d jobs', count($names)) : implode(', ', $names),
+                'restore_url' => $restoreUrl($subscription['id']),
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Whether job $record covers $subscription. This version builds one
+     * Covers, the whole server (BackupJobRules refuses any other in a
+     * record); anything else covers nothing here.
+     *
+     * @param array<string, mixed> $record
+     */
+    public static function covers(array $record, string $subscription): bool
+    {
+        return is_array($record['covers'] ?? null) && ($record['covers']['kind'] ?? null) === 'server';
+    }
+
+    /**
+     * @param list<array<string, mixed>> $covering the jobs that cover $subscription
+     * @return array{word: string, class: string, time: string}
+     */
+    private static function lastBackup(string $subscription, array $covering, array $results, \DateTimeZone $zone): array
+    {
+        if ($covering !== [] && !$results['available']) {
+            return ['word' => '', 'class' => '', 'time' => ''];
+        }
+        $good = null;
+        $newest = null;
+        foreach ($covering as $record) {
+            $run = null;
+            $ok = true;
+            foreach ($results['jobs'][(string) $record['id']]['rows'] ?? [] as $row) {
+                if (($row['subscription'] ?? null) !== $subscription) {
+                    continue;
+                }
+                $time = is_string($row['time'] ?? null) ? self::instant($row['time']) : null;
+                $ok = $ok && ($row['ok'] ?? false) === true;
+                if ($time !== null && ($run === null || $time > $run)) {
+                    $run = $time;
+                }
+            }
+            if ($run === null) {
+                continue;
+            }
+            if ($ok && ($good === null || $run > $good)) {
+                $good = $run;
+            }
+            if ($newest === null || $run > $newest) {
+                $newest = $run;
+            }
+        }
+        if ($good !== null) {
+            return BackupJobsView::pill('OK') + ['time' => $good->setTimezone($zone)->format('j M Y H:i')];
+        }
+        if ($newest !== null) {
+            return BackupJobsView::pill('Failed') + ['time' => $newest->setTimezone($zone)->format('j M Y H:i')];
+        }
+
+        return BackupJobsView::pill(self::NOT_BACKED_UP) + ['time' => ''];
+    }
+
+    private static function instant(string $time): ?\DateTimeImmutable
+    {
+        try {
+            return new \DateTimeImmutable($time);
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
     /** `relical status` inside overview.php: it reads only the state file. */
     public const CORE_TIMEOUT = 6.0;
 

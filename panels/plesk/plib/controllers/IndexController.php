@@ -7,6 +7,7 @@ use Noiz\Relical\AdminSubscriptionView;
 use Noiz\Relical\ArchiveJob;
 use Noiz\Relical\ArchiveRequest;
 use Noiz\Relical\ArchivesView;
+use Noiz\Relical\BackupJobsView;
 use Noiz\Relical\Cleanup;
 use Noiz\Relical\Command;
 use Noiz\Relical\CoreRules;
@@ -31,7 +32,9 @@ use Noiz\Relical\SubscriptionSettings;
 use Noiz\Relical\Tabs;
 
 /**
- * The administrator's screens: settings, the Storage Box connection, the
+ * The administrator's screens: the Overview tab (index/index), the
+ * Destinations tab and its pages, and the 0.3.0 screens: settings (at
+ * index/settings since 0.4.0), the Storage Box connection, the
  * status of every subscription's backups and email archives (with a banner
  * for the report's critical entries), "Back up now", the log, each
  * subscription's archiving page with its long archive jobs and the
@@ -48,6 +51,9 @@ class IndexController extends pm_Controller_Action
 {
     /** How long the screens wait for a root script (keyscan 15 s, probe 20 s inside). */
     private const SCRIPT_TIMEOUT = 60.0;
+
+    /** How long Overview waits for the report: it loads the inventory (Overview::REPORT_TIMEOUT) and starts PHP first. */
+    private const REPORT_TIMEOUT = Overview::REPORT_TIMEOUT + 8.0;
 
     /** The hidden field that tells the email archiving form's POST from the main settings form's. */
     private const FORM_FIELD = 'relical_form';
@@ -72,8 +78,68 @@ class IndexController extends pm_Controller_Action
         $this->view->pageTitle = 'Relical for Plesk';
     }
 
-    /** Settings, email archiving, the public key, the connection, the status table and the last report. */
+    /**
+     * The Overview tab (CONTENT s-overview): "Nothing set up" while no job
+     * exists, else the Jobs tile and the Subscriptions table (Overview).
+     * It only reads: the job records (jobs.php), the core's report for the
+     * job results (cli.php report, from state-jobs.json) and Plesk's
+     * subscriptions. The 0.3.0 settings page is at index/settings, linked
+     * from here in both states.
+     */
     public function indexAction()
+    {
+        $this->view->tabs = $this->tabs('overview');
+        $this->view->zone = DestinationsView::zoneLine(self::zone(), new DateTimeImmutable('now'));
+        $this->view->settingsUrl = self::settingsUrl();
+        $this->view->destinationAddUrl = pm_Context::getActionUrl('index', 'destination-add');
+        $this->view->jobAddUrl = pm_Context::getActionUrl('jobs', 'add');
+        $this->view->jobsUrl = pm_Context::getActionUrl('jobs', 'index');
+        $this->view->error = '';
+        $this->view->nothingSetUp = false;
+        $this->view->tile = null;
+        $this->view->rows = [];
+        $this->view->subscriptionsError = '';
+        $this->view->resultsMessage = '';
+
+        $jobs = RootScripts::run('jobs.php', ['list'], self::SCRIPT_TIMEOUT);
+        if ($jobs['code'] !== 0 || !is_array($jobs['data']['jobs'] ?? null)) {
+            $this->view->error = 'The jobs could not be read: ' . RootScripts::error($jobs);
+            return;
+        }
+        $records = array_values(array_filter($jobs['data']['jobs'], 'is_array'));
+        if ($records === []) {
+            $this->view->nothingSetUp = true;
+            return;
+        }
+        $report = RootScripts::run('cli.php', ['report'], self::REPORT_TIMEOUT);
+        $results = BackupJobsView::results($report['code'], $report['stdout'], $report['timed_out']);
+        $this->view->resultsMessage = $results['message'];
+        $this->view->tile = Overview::jobsTile($records, $results, self::zone(), new DateTimeImmutable('now'));
+        try {
+            $subscriptions = [];
+            foreach (pm_Domain::getAllDomains(true) as $domain) {
+                $subscriptions[] = ['id' => (int) $domain->getId(), 'name' => (string) $domain->getName()];
+            }
+        } catch (Throwable $e) {
+            $this->view->subscriptionsError = 'The subscriptions could not be read: ' . $e->getMessage();
+            return;
+        }
+        $this->view->rows = Overview::subscriptionRows(
+            $subscriptions,
+            $records,
+            $results,
+            static fn (int $id): string => pm_Context::getActionUrl('restore', 'index') . '?' . http_build_query(['dom_id' => $id], '', '&', PHP_QUERY_RFC3986),
+            self::zone()
+        );
+    }
+
+    /**
+     * The 0.3.0 settings page, unchanged at its own address since 0.4.0
+     * (Overview took index/index): settings, email archiving, the public
+     * key, the connection, the status table and the last report. Its saves
+     * come back to it, as every 0.3.0 screen does (settingsUrl()).
+     */
+    public function settingsAction()
     {
         $form = $this->settingsForm();
         $archiveForm = $this->archiveForm();
@@ -85,7 +151,7 @@ class IndexController extends pm_Controller_Action
                 ? $archiveForm->isValid($post) && $this->saveArchiveSettings($archiveForm)
                 : $form->isValid($post) && $this->saveSettings($form);
             if ($saved) {
-                $this->_helper->json(['redirect' => pm_Context::getBaseUrl()]);
+                $this->_helper->json(['redirect' => self::settingsUrl()]);
                 return;
             }
             // Invalid: Plesk answers the AJAX POST with the field errors of
@@ -105,7 +171,6 @@ class IndexController extends pm_Controller_Action
             $destination = null;
         }
 
-        $this->view->tabs = $this->tabs('overview');
         $this->view->settingsForm = $form;
         $this->view->form = $posted ?? $form;
         $this->view->destination = $destination?->display();
@@ -147,12 +212,12 @@ class IndexController extends pm_Controller_Action
         $trust = new pm_Form_Simple();
         $trust->setAction($url);
         $trust->addElement('hidden', 'fingerprint', ['required' => true]);
-        $trust->addControlButtons(['sendTitle' => 'Trust this host key', 'cancelLink' => pm_Context::getBaseUrl()]);
+        $trust->addControlButtons(['sendTitle' => 'Trust this host key', 'cancelLink' => self::settingsUrl()]);
 
         $check = new pm_Form_Simple();
         $check->setAction($url);
         $check->addElement('hidden', 'scan', ['value' => '1']);
-        $check->addControlButtons(['sendTitle' => 'Check connection', 'cancelLink' => pm_Context::getBaseUrl()]);
+        $check->addControlButtons(['sendTitle' => 'Check connection', 'cancelLink' => self::settingsUrl()]);
 
         if ($request->isPost()) {
             $post = $request->getPost();
@@ -160,7 +225,7 @@ class IndexController extends pm_Controller_Action
                 if ($trust->isValid($post)) {
                     $this->trustHostKey((string) $trust->getValue('fingerprint'));
                 }
-                $this->_helper->json(['redirect' => pm_Context::getBaseUrl()]);
+                $this->_helper->json(['redirect' => self::settingsUrl()]);
                 return;
             }
             $this->_helper->json(['redirect' => $check->isValid($post) ? $this->scanHostKey($url) : $url]);
@@ -168,7 +233,7 @@ class IndexController extends pm_Controller_Action
         }
 
         $this->view->pageTitle = 'Relical for Plesk: Storage Box connection';
-        $this->view->backUrl = pm_Context::getBaseUrl();
+        $this->view->backUrl = self::settingsUrl();
         $this->view->scan = null;
         $this->view->form = $check;
 
@@ -223,14 +288,14 @@ class IndexController extends pm_Controller_Action
         $form->setAction(pm_Context::getActionUrl('index', 'probe'));
         $form->addControlButtons([
             'sendTitle' => 'Test connection',
-            'cancelLink' => pm_Context::getBaseUrl(),
+            'cancelLink' => self::settingsUrl(),
         ]);
 
         if ($this->getRequest()->isPost()) {
             if ($form->isValid($this->getRequest()->getPost())) {
                 $this->reportProbe();
             }
-            $this->_helper->json(['redirect' => pm_Context::getBaseUrl()]);
+            $this->_helper->json(['redirect' => self::settingsUrl()]);
             return;
         }
 
@@ -463,6 +528,12 @@ class IndexController extends pm_Controller_Action
         return Tabs::admin($current, static fn (string $controller, string $action): string => pm_Context::getActionUrl($controller, $action));
     }
 
+    /** The 0.3.0 settings page, where every 0.3.0 screen's back link, Cancel and redirect lead. */
+    private static function settingsUrl(): string
+    {
+        return pm_Context::getActionUrl('index', 'settings');
+    }
+
     private static function zone(): DateTimeZone
     {
         return new DateTimeZone(date_default_timezone_get());
@@ -484,7 +555,7 @@ class IndexController extends pm_Controller_Action
         } catch (InvalidArgumentException $e) {
             $this->_status->addMessage('error', 'Back up now: ' . $e->getMessage());
             $this->_helper->viewRenderer->setNoRender(true);
-            $this->_redirect(pm_Context::getBaseUrl(), ['prependBase' => false]);
+            $this->_redirect(self::settingsUrl(), ['prependBase' => false]);
             return;
         }
 
@@ -497,7 +568,7 @@ class IndexController extends pm_Controller_Action
         }
         $form->addControlButtons([
             'sendTitle' => $all ? 'Run everything now' : 'Back up now',
-            'cancelLink' => pm_Context::getBaseUrl(),
+            'cancelLink' => self::settingsUrl(),
         ]);
 
         if ($request->isPost()) {
@@ -518,7 +589,7 @@ class IndexController extends pm_Controller_Action
                         . ' has started in the background. The status table shows the result when it has finished.');
                 }
             }
-            $this->_helper->json(['redirect' => pm_Context::getBaseUrl()]);
+            $this->_helper->json(['redirect' => self::settingsUrl()]);
             return;
         }
 
@@ -526,7 +597,7 @@ class IndexController extends pm_Controller_Action
         $this->view->what = $all ? 'every subscription, then the Plesk configuration' : $subscription;
         $this->view->running = $this->runInProgress();
         $this->view->form = $form;
-        $this->view->backUrl = pm_Context::getBaseUrl();
+        $this->view->backUrl = self::settingsUrl();
     }
 
     /**
@@ -542,7 +613,7 @@ class IndexController extends pm_Controller_Action
         $form->setAction(pm_Context::getActionUrl('index', 'escrow'));
         $form->addControlButtons([
             'sendTitle' => 'Upload now',
-            'cancelLink' => pm_Context::getBaseUrl(),
+            'cancelLink' => self::settingsUrl(),
         ]);
 
         if ($this->getRequest()->isPost()) {
@@ -553,14 +624,14 @@ class IndexController extends pm_Controller_Action
                 );
                 $this->_status->addMessage($message['level'], $message['message']);
             }
-            $this->_helper->json(['redirect' => pm_Context::getBaseUrl()]);
+            $this->_helper->json(['redirect' => self::settingsUrl()]);
             return;
         }
 
         $this->view->pageTitle = 'Relical for Plesk: key escrow upload';
         $this->view->recipients = $recipients;
         $this->view->form = $form;
-        $this->view->backUrl = pm_Context::getBaseUrl();
+        $this->view->backUrl = self::settingsUrl();
     }
 
     /**
@@ -580,7 +651,7 @@ class IndexController extends pm_Controller_Action
         } catch (InvalidArgumentException $e) {
             $this->_status->addMessage('error', 'Adopt repository: ' . $e->getMessage());
             $this->_helper->viewRenderer->setNoRender(true);
-            $this->_redirect(pm_Context::getBaseUrl(), ['prependBase' => false]);
+            $this->_redirect(self::settingsUrl(), ['prependBase' => false]);
             return;
         }
 
@@ -589,7 +660,7 @@ class IndexController extends pm_Controller_Action
         $form->addElement('hidden', 'subscription', ['value' => $subscription]);
         $form->addControlButtons([
             'sendTitle' => 'Adopt repository',
-            'cancelLink' => pm_Context::getBaseUrl(),
+            'cancelLink' => self::settingsUrl(),
         ]);
 
         if ($request->isPost()) {
@@ -600,14 +671,14 @@ class IndexController extends pm_Controller_Action
                     $this->reportAdopt($subscription, RootScripts::run('cli.php', $args, self::SCRIPT_TIMEOUT));
                 }
             }
-            $this->_helper->json(['redirect' => pm_Context::getBaseUrl()]);
+            $this->_helper->json(['redirect' => self::settingsUrl()]);
             return;
         }
 
         $this->view->pageTitle = 'Relical for Plesk: adopt repository';
         $this->view->subscription = $subscription;
         $this->view->form = $form;
-        $this->view->backUrl = pm_Context::getBaseUrl();
+        $this->view->backUrl = self::settingsUrl();
     }
 
     /**
@@ -668,7 +739,7 @@ class IndexController extends pm_Controller_Action
         $this->view->archiveRestoreUrl = pm_Context::getActionUrl('archive', 'restore') . '?dom_id=' . rawurlencode($id);
         $this->view->cleanupUrl = pm_Context::getActionUrl('index', 'cleanup') . '?id=' . rawurlencode($id);
         $this->view->archivesUrl = pm_Context::getActionUrl('index', 'archives');
-        $this->view->backUrl = pm_Context::getBaseUrl();
+        $this->view->backUrl = self::settingsUrl();
     }
 
     /**
@@ -824,7 +895,7 @@ class IndexController extends pm_Controller_Action
         } else {
             $this->view->backUrl = $subscription !== ''
                 ? pm_Context::getActionUrl('index', 'subscription') . '?name=' . rawurlencode($subscription)
-                : pm_Context::getBaseUrl();
+                : self::settingsUrl();
         }
     }
 
@@ -947,7 +1018,7 @@ class IndexController extends pm_Controller_Action
         $this->view->pageTitle = 'Relical for Plesk: email archives';
         $this->view->page = $page;
         $this->view->url = pm_Context::getActionUrl('index', 'archives');
-        $this->view->backUrl = pm_Context::getBaseUrl();
+        $this->view->backUrl = self::settingsUrl();
         $this->view->mode = 'list';
         $this->view->readError = '';
         $this->view->targets = [];
@@ -1246,7 +1317,7 @@ class IndexController extends pm_Controller_Action
     public function logAction()
     {
         $this->view->pageTitle = 'Relical for Plesk: log';
-        $this->view->backUrl = pm_Context::getBaseUrl();
+        $this->view->backUrl = self::settingsUrl();
         $this->view->logPath = Paths::LOG;
         $this->view->lines = [];
         $this->view->logError = '';
@@ -1618,7 +1689,7 @@ class IndexController extends pm_Controller_Action
 
     /**
      * The subscription the request names: `id`, or `name` (resolved by
-     * Plesk). Null after an error message and a redirect to the main page.
+     * Plesk). Null after an error message and a redirect to the settings page.
      */
     private function subscriptionId(): ?string
     {
@@ -1636,7 +1707,7 @@ class IndexController extends pm_Controller_Action
             return SubscriptionSettings::id($id);
         } catch (InvalidArgumentException $e) {
             $this->_status->addMessage('error', 'Subscription: there is no subscription ' . ($name !== '' ? $name : 'with this id') . '.');
-            $this->redirectTo(pm_Context::getBaseUrl());
+            $this->redirectTo(self::settingsUrl());
 
             return null;
         }
@@ -1652,7 +1723,7 @@ class IndexController extends pm_Controller_Action
      * file, each mail domain's record, and (when $archives) each mail
      * domain's archive status, or only $onlyDomain's, with the last
      * report for the whole page. Null after an error message and a
-     * redirect to the main page.
+     * redirect to the settings page.
      *
      * @return ?array{facts: array<string, mixed>, doc: array<string, mixed>, view: array<string, mixed>, settings: Settings, statuses: array<string, array{data: ?array<mixed>, error: string}>}
      */
@@ -1666,7 +1737,7 @@ class IndexController extends pm_Controller_Action
             $doc = $this->settingsDoc($id);
         } catch (RuntimeException $e) {
             $this->_status->addMessage('error', 'Subscription: ' . $e->getMessage());
-            $this->redirectTo(pm_Context::getBaseUrl());
+            $this->redirectTo(self::settingsUrl());
 
             return null;
         }
@@ -1760,7 +1831,7 @@ class IndexController extends pm_Controller_Action
         if (!$any) {
             return null;
         }
-        $form->addControlButtons(['sendTitle' => 'Save switches', 'cancelLink' => pm_Context::getBaseUrl()]);
+        $form->addControlButtons(['sendTitle' => 'Save switches', 'cancelLink' => self::settingsUrl()]);
 
         return $form;
     }
@@ -1811,7 +1882,7 @@ class IndexController extends pm_Controller_Action
             'value' => $admin['frozen'] ? '1' : '0',
             'description' => 'A frozen archive copies and removes nothing; archiving resumes where it stopped when the freeze is lifted.',
         ]);
-        $form->addControlButtons(['sendTitle' => 'Save settings', 'cancelLink' => pm_Context::getBaseUrl()]);
+        $form->addControlButtons(['sendTitle' => 'Save settings', 'cancelLink' => self::settingsUrl()]);
 
         return $form;
     }

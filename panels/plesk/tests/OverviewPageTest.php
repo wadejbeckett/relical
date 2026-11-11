@@ -1,0 +1,361 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Noiz\Relical\Tests;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use Noiz\Relical\BackupJobRules;
+use Noiz\Relical\BackupJobsView;
+use Noiz\Relical\Overview;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The Overview tab (CONTENT s-overview) in its two states: "Nothing set
+ * up" while no job exists, else the Jobs tile and the Subscriptions table
+ * (Subscription, Last backup, Jobs, Restore), whose results come from the
+ * core's report (`jobs`, built from state-jobs.json; contract 0.4.0
+ * "Reading a job"). Both states link to the 0.3.0 page, now at
+ * index/settings.
+ */
+final class OverviewPageTest extends TestCase
+{
+    private const NOW = '2026-11-11T12:00:00Z';
+
+    private const VIEW = __DIR__ . '/../plib/views/scripts/index/index.phtml';
+
+    /** @return array<string, mixed> a saved job, as jobs.php returns it */
+    private static function job(string $id = 'j1', string $name = 'Website backup'): array
+    {
+        return BackupJobRules::create($id, BackupJobRules::values([
+            'name' => $name, 'sources' => ['files', 'db'], 'leave_out_logs' => true, 'destination' => 'd1', 'keep' => BackupJobRules::DEFAULT_KEEP,
+        ], ['d1']), 'admin', self::NOW);
+    }
+
+    /** The core's report from the contract fixture. */
+    private static function fixtureResults(): array
+    {
+        return BackupJobsView::results(0, (string) file_get_contents(__DIR__ . '/fixtures/contract/report-jobs.json'), false);
+    }
+
+    /** @param list<array<string, mixed>> $entries the report's `jobs` */
+    private static function results(array $entries): array
+    {
+        return BackupJobsView::results(0, (string) json_encode(['jobs' => $entries]), false);
+    }
+
+    private static function utc(): DateTimeZone
+    {
+        return new DateTimeZone('UTC');
+    }
+
+    private static function now(): DateTimeImmutable
+    {
+        return new DateTimeImmutable(self::NOW);
+    }
+
+    public static function restoreUrl(int $id): string
+    {
+        return '/modules/relical/index.php/restore/index?dom_id=' . $id;
+    }
+
+    // ----- the Jobs tile -----
+
+    public function testTheJobsTileCountsTheFixturesJobAsOkWithItsLastRunToday(): void
+    {
+        $tile = Overview::jobsTile([self::job()], self::fixtureResults(), self::utc(), self::now());
+
+        self::assertSame('1 OK · 0 failed', $tile['line']);
+        self::assertSame([], $tile['notes']);
+        self::assertSame('today 02:00', $tile['last_run']);
+        self::assertSame('11 Nov 2026 02:00', $tile['last_run_full']);
+        self::assertSame('', $tile['message']);
+    }
+
+    public function testTheJobsTileCountsFailedAndWarnedJobsAndTakesTheNewestRun(): void
+    {
+        $results = self::results([
+            ['job' => 'j1', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-09T01:00:00Z', 'last_success' => '2026-11-09T01:00:00Z', 'warning' => 'the newest good backup (2026-11-09T01:00:00Z) is older than 48 hours', 'rows' => []],
+            ['job' => 'j2', 'ok' => false, 'failed' => 1, 'last_run' => '2026-11-10T22:15:00Z', 'last_success' => null, 'warning' => 'no good backup yet', 'rows' => []],
+            ['job' => 'j3', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-10T03:00:00Z', 'last_success' => '2026-11-10T03:00:00Z', 'warning' => '', 'rows' => []],
+            ['job' => 'j4', 'ok' => false, 'failed' => 0, 'last_run' => null, 'last_success' => null, 'warning' => 'never run', 'rows' => []],
+        ]);
+        $records = [self::job('j1', 'A'), self::job('j2', 'B'), self::job('j3', 'C'), self::job('j4', 'D')];
+
+        $tile = Overview::jobsTile($records, $results, self::utc(), self::now());
+
+        self::assertSame('1 OK · 1 failed', $tile['line']);
+        self::assertSame(['1 warning'], $tile['notes']);
+        self::assertSame('10 Nov 2026 22:15', $tile['last_run']);
+        self::assertSame('10 Nov 2026 22:15', $tile['last_run_full']);
+    }
+
+    public function testTheJobsTileOnlyCountsJobsThatExist(): void
+    {
+        // A report entry of a job whose record is gone is not counted.
+        $results = self::results([
+            ['job' => 'j9', 'ok' => false, 'failed' => 2, 'last_run' => '2026-11-11T01:00:00Z', 'last_success' => null, 'warning' => 'no good backup yet', 'rows' => []],
+        ]);
+
+        $tile = Overview::jobsTile([self::job()], $results, self::utc(), self::now());
+
+        self::assertSame('0 OK · 0 failed', $tile['line']);
+        self::assertSame('', $tile['last_run'], 'no run yet');
+    }
+
+    public function testWarningsArePlural(): void
+    {
+        $warned = ['ok' => true, 'failed' => 0, 'last_run' => '2026-11-01T01:00:00Z', 'last_success' => '2026-11-01T01:00:00Z', 'warning' => 'the newest good backup (2026-11-01T01:00:00Z) is older than 48 hours', 'rows' => []];
+        $results = self::results([['job' => 'j1'] + $warned, ['job' => 'j2'] + $warned]);
+
+        self::assertSame(['2 warnings'], Overview::jobsTile([self::job('j1'), self::job('j2', 'B')], $results, self::utc(), self::now())['notes']);
+    }
+
+    public function testTheJobsTileSaysWhyWhenTheReportCannotBeRead(): void
+    {
+        $tile = Overview::jobsTile([self::job()], BackupJobsView::results(-1, '', true), self::utc(), self::now());
+
+        self::assertSame('', $tile['line']);
+        self::assertSame('The results of the job runs could not be read: the report did not finish in time.', $tile['message']);
+    }
+
+    public function testTodayIsTheServersDay(): void
+    {
+        // 23:30 UTC on the 10th is 01:30 on the 11th in Johannesburg: today there.
+        $results = self::results([['job' => 'j1', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-10T23:30:00Z', 'last_success' => '2026-11-10T23:30:00Z', 'warning' => '', 'rows' => []]]);
+
+        $tile = Overview::jobsTile([self::job()], $results, new DateTimeZone('Africa/Johannesburg'), self::now());
+        self::assertSame('today 01:30', $tile['last_run']);
+        self::assertSame('11 Nov 2026 01:30', $tile['last_run_full']);
+
+        $tile = Overview::jobsTile([self::job()], $results, self::utc(), self::now());
+        self::assertSame('10 Nov 2026 23:30', $tile['last_run']);
+    }
+
+    // ----- the Subscriptions table -----
+
+    public function testEverySubscriptionHasARowByNameWithItsLastBackupJobsAndRestoreLink(): void
+    {
+        $rows = Overview::subscriptionRows(
+            [['id' => 7, 'name' => 'shop.example.test'], ['id' => 3, 'name' => 'example.test']],
+            [self::job()],
+            self::fixtureResults(),
+            [self::class, 'restoreUrl'],
+            self::utc()
+        );
+
+        self::assertSame([
+            [
+                'name' => 'example.test',
+                'last_backup' => ['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => '11 Nov 2026 02:00'],
+                'jobs' => 'Website backup',
+                'restore_url' => '/modules/relical/index.php/restore/index?dom_id=3',
+            ],
+            [
+                // Covered by the whole-server job, but no run of it yet.
+                'name' => 'shop.example.test',
+                'last_backup' => ['word' => 'Not backed up', 'class' => 'relical-pill-off', 'time' => ''],
+                'jobs' => 'Website backup',
+                'restore_url' => '/modules/relical/index.php/restore/index?dom_id=7',
+            ],
+        ], $rows);
+    }
+
+    public function testTheNewestGoodRunOfAnyJobIsTheLastBackup(): void
+    {
+        $rows = static fn (string $subscription, string $unit, bool $ok, string $time): array => ['subscription' => $subscription, 'unit' => $unit, 'ok' => $ok, 'time' => $time, 'error' => $ok ? '' : 'restic backup: exit 1'];
+        $results = self::results([
+            // j1's newest run of example.test failed for its database: not a good run.
+            ['job' => 'j1', 'ok' => false, 'failed' => 1, 'last_run' => '2026-11-11T03:00:00Z', 'last_success' => '2026-11-11T03:00:00Z', 'warning' => '', 'rows' => [
+                $rows('example.test', 'db:example_wp', false, '2026-11-11T03:00:05Z'),
+                $rows('example.test', 'files', true, '2026-11-11T03:00:00Z'),
+                $rows('failed.example.test', 'files', false, '2026-11-11T03:01:00Z'),
+            ]],
+            // j2's run of example.test was good, though older.
+            ['job' => 'j2', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-10T01:00:09Z', 'last_success' => '2026-11-10T01:00:09Z', 'warning' => '', 'rows' => [
+                $rows('example.test', 'files', true, '2026-11-10T01:00:00Z'),
+                $rows('example.test', 'db:example_wp', true, '2026-11-10T01:00:09Z'),
+            ]],
+        ]);
+
+        $out = Overview::subscriptionRows(
+            [['id' => 1, 'name' => 'example.test'], ['id' => 2, 'name' => 'failed.example.test']],
+            [self::job('j2', 'Second'), self::job('j1', 'First')],
+            $results,
+            [self::class, 'restoreUrl'],
+            self::utc()
+        );
+
+        self::assertSame(['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => '10 Nov 2026 01:00'], $out[0]['last_backup']);
+        self::assertSame('First, Second', $out[0]['jobs'], 'the names, sorted');
+        // No good run: the newest run, failed.
+        self::assertSame(['word' => 'Failed', 'class' => 'relical-pill-fail', 'time' => '11 Nov 2026 03:01'], $out[1]['last_backup']);
+    }
+
+    public function testMoreThanTwoJobsAreCounted(): void
+    {
+        $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [self::job('j1', 'A'), self::job('j2', 'B'), self::job('j3', 'C')], self::results([]), [self::class, 'restoreUrl'], self::utc());
+
+        self::assertSame('3 jobs', $out[0]['jobs']);
+    }
+
+    public function testASubscriptionNoJobCoversIsNotBackedUp(): void
+    {
+        $other = self::job();
+        $other['covers'] = ['kind' => 'plans', 'items' => ['Business']];
+
+        $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [$other], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc());
+
+        self::assertSame(['word' => 'Not backed up', 'class' => 'relical-pill-off', 'time' => ''], $out[0]['last_backup']);
+        self::assertSame('', $out[0]['jobs']);
+    }
+
+    public function testWithoutAReportTheLastBackupIsUnknown(): void
+    {
+        $out = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [self::job()], BackupJobsView::results(1, 'not json', false), [self::class, 'restoreUrl'], self::utc());
+
+        self::assertSame(['word' => '', 'class' => '', 'time' => ''], $out[0]['last_backup']);
+        self::assertSame('Website backup', $out[0]['jobs']);
+    }
+
+    // ----- the page -----
+
+    /** @param array<string, mixed> $vars */
+    private static function render(array $vars): string
+    {
+        $view = new class ($vars) {
+            /** @param array<string, mixed> $vars */
+            public function __construct(array $vars)
+            {
+                foreach ($vars as $name => $value) {
+                    $this->{$name} = $value;
+                }
+            }
+
+            /** pm_View_Helper_RenderTabs: the tab titles, as the test sees them. */
+            public function renderTabs(array $tabs): string
+            {
+                return '<div class="tabs">' . implode(' ', array_map(static fn (array $tab): string => $tab['title'] . ($tab['active'] ? '*' : ''), $tabs)) . '</div>';
+            }
+        };
+        $file = self::VIEW;
+        $render = function () use ($file): void {
+            include $file;
+        };
+        ob_start();
+        try {
+            \Closure::bind($render, $view, null)();
+        } finally {
+            $html = (string) ob_get_clean();
+        }
+
+        return $html;
+    }
+
+    /** @return array<string, mixed> what IndexController::indexAction hands the view */
+    private static function vars(array $set = []): array
+    {
+        return $set + [
+            'tabs' => [
+                ['title' => 'Overview', 'active' => true],
+                ['title' => 'Jobs', 'active' => false],
+                ['title' => 'Destinations', 'active' => false],
+            ],
+            'zone' => 'Server time: UTC',
+            'error' => '',
+            'nothingSetUp' => false,
+            'destinationAddUrl' => '/modules/relical/index.php/index/destination-add',
+            'jobAddUrl' => '/modules/relical/index.php/jobs/add',
+            'jobsUrl' => '/modules/relical/index.php/jobs/index',
+            'settingsUrl' => '/modules/relical/index.php/index/settings',
+            'tile' => Overview::jobsTile([self::job()], self::fixtureResults(), self::utc(), self::now()),
+            'rows' => Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [self::job()], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc()),
+            'subscriptionsError' => '',
+            'resultsMessage' => '',
+        ];
+    }
+
+    public function testNothingSetUpShowsTheLineAndTwoStepsWithLinks(): void
+    {
+        $html = self::render(self::vars(['nothingSetUp' => true, 'tile' => null, 'rows' => []]));
+
+        self::assertStringContainsString('<div class="tabs">Overview* Jobs Destinations</div>', $html);
+        self::assertStringContainsString('Server time: UTC', $html);
+        self::assertStringContainsString('<p>Relical is installed. Add a destination, then a job.</p>', $html);
+        self::assertMatchesRegularExpression('#<ol class="relical-steps">\s*<li><a href="/modules/relical/index.php/index/destination-add">Add a destination</a></li>\s*<li><a href="/modules/relical/index.php/jobs/add">Add a job</a></li>\s*</ol>#', $html);
+        self::assertSame(2, substr_count($html, '<li>'), 'two steps');
+        self::assertStringNotContainsString('class="relical-tile', $html, 'no tiles');
+        self::assertStringNotContainsString('Subscriptions</h3>', $html, 'no subscription list');
+        self::assertStringNotContainsString('Run all jobs now', $html);
+        self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);
+    }
+
+    public function testNormalShowsTheJobsTileAndTheSubscriptionsTable(): void
+    {
+        $html = self::render(self::vars());
+
+        self::assertStringNotContainsString('Relical is installed.', $html);
+        self::assertMatchesRegularExpression('#<div class="relical-tile">\s*<div class="relical-tile-title"><a href="/modules/relical/index.php/jobs/index">Jobs</a></div>\s*<div class="relical-tile-value">1 OK · 0 failed</div>\s*<div class="relical-tile-note">last run <span title="11 Nov 2026 02:00">today 02:00</span></div>#', $html);
+        self::assertStringContainsString('Subscriptions</h3>', $html);
+        self::assertMatchesRegularExpression('#<tr><th>Subscription</th><th>Last backup</th><th>Jobs</th><th></th></tr>#', $html);
+        self::assertMatchesRegularExpression('#<td>example.test</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 02:00</td>\s*<td>Website backup</td>\s*<td><a href="/modules/relical/index.php/restore/index\?dom_id=3">Restore</a></td>#', $html);
+        self::assertStringContainsString('1 item total', $html);
+        self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);
+        self::assertStringNotContainsString('Run all jobs now', $html, 'slice 2');
+    }
+
+    public function testNormalWithNoRunYetAndWarnings(): void
+    {
+        $results = self::results([
+            ['job' => 'j1', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-01T01:00:00Z', 'last_success' => '2026-11-01T01:00:00Z', 'warning' => 'older', 'rows' => []],
+        ]);
+        $html = self::render(self::vars(['tile' => Overview::jobsTile([self::job()], $results, self::utc(), self::now())]));
+        self::assertStringContainsString('<div class="relical-tile-note">1 warning · last run <span title="1 Nov 2026 01:00">1 Nov 2026 01:00</span></div>', $html);
+
+        $html = self::render(self::vars(['tile' => Overview::jobsTile([self::job()], self::results([]), self::utc(), self::now())]));
+        self::assertStringContainsString('<div class="relical-tile-note">no run yet</div>', $html);
+    }
+
+    public function testNormalSaysWhatCouldNotBeRead(): void
+    {
+        $html = self::render(self::vars([
+            'tile' => Overview::jobsTile([self::job()], BackupJobsView::results(-1, '', true), self::utc(), self::now()),
+            'resultsMessage' => 'The results of the job runs could not be read: the report did not finish in time.',
+            'subscriptionsError' => 'The subscriptions could not be read: Plesk is busy',
+            'rows' => [],
+        ]));
+
+        self::assertStringContainsString('<div class="relical-tile-value relical-muted">The results of the job runs could not be read: the report did not finish in time.</div>', $html);
+        self::assertStringContainsString('<p class="relical-error">The subscriptions could not be read: Plesk is busy</p>', $html);
+        self::assertStringContainsString(Overview::SETTINGS_LINK, $html);
+    }
+
+    public function testAJobsReadErrorStillLinksTheSettingsPage(): void
+    {
+        $html = self::render(self::vars(['error' => 'The jobs could not be read: busy', 'tile' => null, 'rows' => []]));
+
+        self::assertStringContainsString('<p class="relical-error">The jobs could not be read: busy</p>', $html);
+        self::assertStringNotContainsString('Relical is installed.', $html);
+        self::assertStringNotContainsString('class="relical-tile', $html);
+        self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);
+    }
+
+    public function testThePageEscapesNames(): void
+    {
+        $rows = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [self::job('j1', 'Sites & <b>more</b>')], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc());
+        $html = self::render(self::vars(['rows' => $rows]));
+
+        self::assertStringContainsString('Sites &amp; &lt;b&gt;more&lt;/b&gt;', $html);
+        self::assertStringNotContainsString('<b>more</b>', $html);
+    }
+
+    public function testTheOverviewNamesNoProviderOrBillingSystem(): void
+    {
+        $text = (string) file_get_contents(self::VIEW) . implode("\n", [Overview::NOTHING_SET_UP, Overview::SETTINGS_LINK, Overview::STEP_DESTINATION, Overview::STEP_JOB]);
+
+        foreach (['Storage Box', 'Hetzner', 'WHMCS', 'billing'] as $name) {
+            self::assertStringNotContainsStringIgnoringCase($name, $text);
+        }
+    }
+}

@@ -12,8 +12,9 @@ use Noiz\Relical\Status;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The administrator's main page (views/scripts/index/index.phtml) rendered
- * with what IndexController::indexAction hands it, built from the contract
+ * The 0.3.0 settings page (views/scripts/index/settings.phtml, the action
+ * index/settings since 0.4.0, unchanged) rendered with what
+ * IndexController::settingsAction hands it, built from the contract
  * fixtures: the critical banner and the Archive column.
  */
 final class IndexViewTest extends TestCase
@@ -44,7 +45,7 @@ final class IndexViewTest extends TestCase
             'escrowRecipients' => $recipients,
             'escrowUrl' => '/e',
         ];
-        $file = __DIR__ . '/../plib/views/scripts/index/index.phtml';
+        $file = __DIR__ . '/../plib/views/scripts/index/settings.phtml';
         $render = function () use ($file): void {
             include $file;
         };

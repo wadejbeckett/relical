@@ -1,229 +1,80 @@
 <?php
-/** @var pm_View $this */
+/**
+ * The Overview tab (CONTENT s-overview), in its two states. Nothing set up
+ * (no job yet): the line and the first two steps, each a link. Normal: the
+ * Jobs tile and the Subscriptions table (Subscription, Last backup, Jobs,
+ * Restore). Tiles, warnings, the toolbar and the Server block that this
+ * version does not build are left off. Both states link to the 0.3.0
+ * settings page (index/settings).
+ *
+ * @var pm_View $this
+ */
+use Noiz\Relical\DestinationsView;
+use Noiz\Relical\Overview;
+
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 ?>
-<?php if (isset($this->tabs)): ?><?php echo $this->renderTabs($this->tabs); ?><?php endif; ?>
+<?php echo $this->renderTabs($this->tabs); ?>
+<?php include __DIR__ . '/_destination-style.phtml'; ?>
 <style type="text/css">
+.relical-pill-off { background: #eee; color: #666; }
+.relical-tiles { display: flex; gap: 12px; margin: 0 0 18px; }
+.relical-tile { border: 1px solid #ddd; border-radius: 4px; padding: 10px 14px; min-width: 200px; }
+.relical-tile-title { color: #777; font-size: 0.9em; margin-bottom: 4px; }
+.relical-tile-value { font-size: 1.3em; font-weight: 600; }
+.relical-tile-value.relical-muted { font-size: 1em; font-weight: normal; }
+.relical-tile-note { color: #777; font-size: 0.9em; margin-top: 4px; }
+.relical-steps { margin: 6px 0 18px; padding-left: 22px; }
+.relical-steps li { margin: 4px 0; }
 .relical-section { margin-top: 24px; }
-.relical-key { font-family: monospace; word-break: break-all; background: #f6f6f6; border: 1px solid #e0e0e0; padding: 8px 10px; }
-.relical-table { border-collapse: collapse; margin: 6px 0 12px; }
-.relical-table th { padding: 4px 18px 6px 0; text-align: left; font-size: 0.85em; color: #777; font-weight: 600; border-bottom: 1px solid #ddd; }
-.relical-table td { padding: 8px 18px 8px 0; border-bottom: 1px solid #ececec; vertical-align: top; }
-.relical-ok { color: #3a9c3a; }
-.relical-error { color: #d44; }
-.relical-muted { color: #999; }
-.relical-unit { display: inline-block; margin-right: 10px; white-space: nowrap; }
-.relical-button { display: inline-block; padding: 6px 12px; border: 1px solid #c0c0c0; background: #fafafa; border-radius: 4px; text-decoration: none; color: #333; }
-.relical-button:hover { background: #f0f0f0; text-decoration: none; }
-.relical-critical { margin: 0 0 18px; padding: 10px 14px; border: 1px solid #d44; border-left-width: 6px; background: #fdf0f0; }
-.relical-critical p { margin: 0 0 6px; font-weight: 600; color: #b22; }
-.relical-critical ul { margin: 0; padding-left: 18px; }
 </style>
+<div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
 
-<?php if ($this->report['critical'] !== []): ?>
-<div class="relical-critical" role="alert">
-    <p>Email archiving needs attention (<?php echo $e(count($this->report['critical'])); ?>):</p>
-    <ul>
-        <?php foreach ($this->report['critical'] as $critical): ?><li><?php echo $e($critical); ?></li><?php endforeach; ?>
-    </ul>
+<?php if ($this->error !== ''): ?>
+<p class="relical-error"><?php echo $e($this->error); ?></p>
+<?php elseif ($this->nothingSetUp): ?>
+<p><?php echo $e(Overview::NOTHING_SET_UP); ?></p>
+<ol class="relical-steps">
+    <li><a href="<?php echo $e($this->destinationAddUrl); ?>"><?php echo $e(Overview::STEP_DESTINATION); ?></a></li>
+    <li><a href="<?php echo $e($this->jobAddUrl); ?>"><?php echo $e(Overview::STEP_JOB); ?></a></li>
+</ol>
+<?php else: ?>
+<?php $t = $this->tile; ?>
+<div class="relical-tiles">
+    <div class="relical-tile">
+        <div class="relical-tile-title"><a href="<?php echo $e($this->jobsUrl); ?>"><?php echo $e(Overview::JOBS_TILE); ?></a></div>
+        <?php if ($t['message'] !== ''): ?>
+        <div class="relical-tile-value relical-muted"><?php echo $e($t['message']); ?></div>
+        <?php else: ?>
+        <div class="relical-tile-value"><?php echo $e($t['line']); ?></div>
+        <div class="relical-tile-note"><?php foreach ($t['notes'] as $note): ?><?php echo $e($note); ?> · <?php endforeach; ?><?php if ($t['last_run'] !== ''): ?><?php echo $e(Overview::LAST_RUN); ?> <span title="<?php echo $e($t['last_run_full']); ?>"><?php echo $e($t['last_run']); ?></span><?php else: ?><?php echo $e(Overview::NO_RUN_YET); ?><?php endif; ?></div>
+        <?php endif; ?>
+    </div>
 </div>
-<?php endif; ?>
 
-<?php $h = $this->headline; ?>
-<table class="relical-table">
-    <tbody>
-        <tr><td>Last successful backup</td><td class="<?php echo $h['last_success'] === '' ? 'relical-error' : ''; ?>"><?php echo $e($h['last_success'] !== '' ? $h['last_success'] : 'none yet'); ?></td></tr>
-        <?php if ($h['failed'] !== null): ?><tr><td>Failed in the last report</td><td class="<?php echo $h['failed'] > 0 ? 'relical-error' : ''; ?>"><?php echo $e($h['failed']); ?></td></tr><?php endif; ?>
-        <?php if ($h['skipped'] !== null): ?><tr><td>Skipped in the last report</td><td class="<?php echo $h['skipped'] > 0 ? 'relical-error' : ''; ?>"><?php echo $e($h['skipped']); ?></td></tr><?php endif; ?>
-        <?php if ($h['last_failure'] !== ''): ?><tr><td>Last failed run</td><td class="relical-error"><?php echo $e($h['last_failure']); ?></td></tr><?php endif; ?>
-    </tbody>
-</table>
-
-<p>
-    Relical backs up each subscription's mail, website files and databases,
-    and the Plesk configuration, into encrypted repositories on the Storage
-    Box every night. Restores go beside the live data and never overwrite it.
-</p>
-
-<h3 class="relical-section">Settings</h3>
-<p class="relical-muted">Start with a few subscriptions or an upload limit; the first run copies everything.</p>
-<?php echo $this->settingsForm; ?>
-
-<h3 class="relical-section">Email archiving</h3>
-<p>
-    Email archiving keeps a copy of every message in every mailbox of an
-    archived domain, including messages deleted later. A domain is archived
-    when its subscription's plan includes the Relical email archiving item,
-    or when an administrator or a billing system switches it on.
-</p>
-<?php $d = $this->archiveDefaults; ?>
-<p class="relical-muted">
-    A subscription without settings of its own archives mail every <?php echo $e($d['interval_hours']['value']); ?> hours
-    and <?php if ($d['mode']['value'] === 'copy-delete'): ?>removes mail older than <?php echo $e($d['age_days']['value']); ?> days from the mailboxes once it is archived<?php if ($d['keep_flagged']['value']): ?>, except flagged messages<?php endif; ?><?php else: ?>leaves the mail in the mailboxes<?php endif; ?>.
-</p>
-<?php echo $this->archiveForm; ?>
-
-<h4 class="relical-section">Key escrow</h4>
-<p class="relical-muted">
-    Every day at 05:30 the archive keys are encrypted to the escrow recipients
-    above and uploaded beside the archives, so the archives can still be
-    opened with your secret key if this server is lost.
-</p>
-<?php $k = $this->escrow; ?>
-<?php if ($this->escrowRecipients === 0): ?>
-<p class="relical-error">Key escrow is not configured: add at least one escrow recipient above.</p>
+<h3 class="relical-section"><?php echo $e(Overview::SUBSCRIPTIONS); ?></h3>
+<?php if ($this->subscriptionsError !== ''): ?>
+<p class="relical-error"><?php echo $e($this->subscriptionsError); ?></p>
 <?php else: ?>
-<table class="relical-table">
-    <tbody>
-        <tr><td>Recipients</td><td><?php echo $e($this->escrowRecipients === 1 ? '1 public key' : $this->escrowRecipients . ' public keys'); ?></td></tr>
-        <?php if ($k['last_verified'] !== null): ?>
-        <tr><td>Last verified upload</td><td class="relical-ok"><?php echo $e($k['last_verified']['time'] . ($k['last_verified']['name'] !== '' ? ' (' . $k['last_verified']['name'] . ')' : '')); ?></td></tr>
-        <?php else: ?>
-        <tr><td>Last verified upload</td><td class="relical-error">none yet</td></tr>
-        <?php endif; ?>
-        <?php if ($k['last'] !== null): ?>
-        <?php if ($k['last']['ok']): ?>
-        <tr><td>Last run</td><td class="relical-ok"><?php echo $e($k['last']['time'] . ': ' . ($k['last']['note'] !== '' ? $k['last']['note'] : 'OK')); ?></td></tr>
-        <?php else: ?>
-        <tr><td>Last run</td><td class="relical-error"><?php echo $e($k['last']['time'] . ': failed: ' . $k['last']['error']); ?></td></tr>
-        <?php endif; ?>
-        <?php endif; ?>
-    </tbody>
-</table>
-<p>
-    <a class="relical-button" href="<?php echo $e($this->escrowUrl); ?>">Upload now</a>
-</p>
-<?php endif; ?>
-
-<h3 class="relical-section">Storage Box access</h3>
-<?php if ($this->publicKey['key'] !== ''): ?>
-<p>Add this public key to the Storage Box's <code>authorized_keys</code> (for the user above):</p>
-<p class="relical-key"><?php echo $e($this->publicKey['key']); ?></p>
-<?php else: ?>
-<p class="relical-error">The public key could not be shown: <?php echo $e($this->publicKey['error']); ?></p>
-<?php endif; ?>
-
-<?php if ($this->destination !== null): ?>
-<p>Destination: <code><?php echo $e($this->destination); ?></code></p>
-<p>
-    <a class="relical-button" href="<?php echo $e($this->connectionUrl); ?>">Check connection</a>
-    <a class="relical-button" href="<?php echo $e($this->probeUrl); ?>">Test connection</a>
-</p>
-<p class="relical-muted">
-    "Check connection" reads the Storage Box's host key so you can compare
-    its fingerprint and trust it. "Test connection" logs in with the key
-    above and the trusted host key, lists the backup path, and changes
-    nothing.
-</p>
-<?php elseif ($this->configDestination !== ''): ?>
-<p class="relical-error">
-    The settings above are empty, but backups still go to
-    <code><?php echo $e($this->configDestination); ?></code>, from the
-    configuration written before (for example before the extension was
-    reinstalled). Save the settings to keep that destination or change it.
-</p>
-<?php else: ?>
-<p class="relical-muted">Save the Storage Box host, user and path above to check the connection.</p>
-<?php endif; ?>
-
-<h3 class="relical-section">Status</h3>
-<?php if ($this->status['error'] !== ''): ?>
-<p class="relical-muted">No status yet: <?php echo $e($this->status['error']); ?></p>
-<?php elseif ($this->status['rows'] === []): ?>
-<p class="relical-muted">No backup has run yet.</p>
-<?php else: ?>
+<?php if ($this->resultsMessage !== ''): ?><p class="relical-muted"><?php echo $e($this->resultsMessage); ?></p><?php endif; ?>
 <table class="relical-table">
     <thead>
-        <tr>
-            <th>Subscription</th>
-            <th>Units</th>
-            <th>Last success</th>
-            <th>Last error</th>
-            <th>Stored</th>
-            <th>Archive</th>
-            <th></th>
-        </tr>
+        <tr><?php foreach (Overview::SUBSCRIPTION_COLUMNS as $column): ?><th><?php echo $e($column); ?></th><?php endforeach; ?></tr>
     </thead>
     <tbody>
-    <?php foreach ($this->status['rows'] as $row): ?>
+        <?php foreach ($this->rows as $row): ?>
+        <?php $last = $row['last_backup']; ?>
         <tr>
-            <td><?php echo $e($row['subscription'] === '_server' ? 'Plesk configuration' : $row['subscription']); ?></td>
-            <td>
-                <?php foreach ($row['units'] as $unit): ?>
-                <span class="relical-unit <?php echo $unit['ok'] ? 'relical-ok' : 'relical-error'; ?>" title="<?php echo $e($unit['time']); ?>"><?php echo $e($unit['unit']); ?> <?php echo $unit['ok'] ? 'OK' : 'failed'; ?></span>
-                <?php endforeach; ?>
-            </td>
-            <td><?php echo $e($row['last_success'] !== '' ? $row['last_success'] : 'never'); ?></td>
-            <td class="<?php echo $row['last_error'] !== '' ? 'relical-error' : ''; ?>"><?php echo $e($row['last_error']); ?></td>
-            <td><?php echo $e($row['stored']); ?></td>
-            <td>
-                <?php $a = $row['archive']; ?>
-                <?php if ($a['domains'] > 0 || $a['states'] !== []): ?>
-                <?php echo $e($a['domains'] === 0 ? 'no archived domain' : ($a['domains'] === 1 ? '1 domain' : $a['domains'] . ' domains')); ?><?php if ($a['states'] !== []): ?>: <?php echo implode(', ', array_map(static fn (array $s): string => $s['bad'] ? '<span class="relical-error">' . $e($s['count'] . ' ' . strtolower($s['label'])) . '</span>' : $e($s['count'] . ' ' . strtolower($s['label'])), $a['states'])); ?><?php endif; ?>
-                <?php endif; ?>
-                <?php foreach ($a['errors'] as $error): ?><br><span class="relical-error"><?php echo $e($error); ?></span><?php endforeach; ?>
-                <?php foreach ($a['warnings'] as $warning): ?><br><span class="relical-muted"><?php echo $e($warning); ?></span><?php endforeach; ?>
-                <?php if ($a['escrow'] !== null): ?>
-                <?php if ($a['escrow']['ok']): ?><span class="relical-ok" title="<?php echo $e($a['escrow']['time']); ?>">key escrow OK</span>
-                <?php else: ?><span class="relical-error">key escrow failed: <?php echo $e($a['escrow']['error']); ?> (<?php echo $e($a['escrow']['time']); ?>)</span><?php endif; ?>
-                <?php endif; ?>
-            </td>
-            <td>
-                <?php if ($row['backup_url'] !== ''): ?><a href="<?php echo $e($row['backup_url']); ?>">Back up now</a><?php endif; ?>
-                <?php if ($row['adopt_url'] !== ''): ?><br><a href="<?php echo $e($row['adopt_url']); ?>">Adopt repository</a><?php endif; ?>
-                <?php if (($row['manage_url'] ?? '') !== ''): ?><br><a href="<?php echo $e($row['manage_url']); ?>">Manage</a><?php endif; ?>
-            </td>
+            <td><?php echo $e($row['name']); ?></td>
+            <td><?php if ($last['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?><?php endif; ?></td>
+            <td><?php echo $row['jobs'] === '' ? '&ndash;' : $e($row['jobs']); ?></td>
+            <td><a href="<?php echo $e($row['restore_url']); ?>"><?php echo $e(Overview::RESTORE); ?></a></td>
         </tr>
-    <?php endforeach; ?>
+        <?php endforeach; ?>
     </tbody>
 </table>
+<p class="relical-muted"><?php echo $e(DestinationsView::itemsTotal(count($this->rows))); ?></p>
 <?php endif; ?>
-<p>
-    <a class="relical-button" href="<?php echo $e($this->backupUrl . '?all=1'); ?>">Run everything now</a>
-    <a class="relical-button" href="<?php echo $e($this->logUrl); ?>">Show the log</a>
-    <?php if (($this->archivesUrl ?? '') !== ''): ?><a class="relical-button" href="<?php echo $e($this->archivesUrl); ?>">Held email archives</a><?php endif; ?>
-</p>
+<?php endif; ?>
 
-<h3 class="relical-section">Last report<?php if ($this->report['skipped_count'] > 0): ?> <span class="relical-error">(<?php echo $e($this->report['skipped_count']); ?> skipped)</span><?php endif; ?></h3>
-<?php if (!$this->report['available']): ?>
-<p class="relical-muted"><?php echo $e($this->report['message']); ?></p>
-<?php else: ?>
-<?php if ($this->report['generated'] !== ''): ?><p class="relical-muted">Made <?php echo $e($this->report['generated']); ?></p><?php endif; ?>
-<table class="relical-table">
-    <tbody>
-    <?php foreach ($this->report['summary'] as $item): ?>
-        <tr><td><?php echo $e($item['label']); ?></td><td><?php echo $e($item['value']); ?></td></tr>
-    <?php endforeach; ?>
-    </tbody>
-</table>
-<?php if ($this->report['warnings'] !== []): ?>
-<p>Warnings:</p>
-<ul>
-    <?php foreach ($this->report['warnings'] as $warning): ?><li class="relical-error"><?php echo $e($warning); ?></li><?php endforeach; ?>
-</ul>
-<?php endif; ?>
-<?php if ($this->report['failures'] !== []): ?>
-<p>Failures:</p>
-<ul>
-    <?php foreach ($this->report['failures'] as $failure): ?><li class="relical-error"><?php echo $e($failure); ?></li><?php endforeach; ?>
-</ul>
-<?php endif; ?>
-<?php if ($this->report['skipped'] !== []): ?>
-<p>Left out of the backup (<?php echo $e(count($this->report['skipped'])); ?>):</p>
-<ul>
-    <?php foreach ($this->report['skipped'] as $skipped): ?><li class="relical-error"><?php echo $e($skipped); ?></li><?php endforeach; ?>
-</ul>
-<?php endif; ?>
-<?php if ($this->report['archives_unreadable'] > 0): ?>
-<p class="relical-error"><?php echo $e($this->report['archives_unreadable'] === 1 ? '1 archive entry of the report could not be read.' : $this->report['archives_unreadable'] . ' archive entries of the report could not be read.'); ?></p>
-<?php endif; ?>
-<?php if ($this->report['unknown'] !== []): ?>
-<p class="relical-muted">The report has parts this version of Relical for Plesk does not show: <?php echo $e(implode(', ', $this->report['unknown'])); ?>. Update the extension to see them.</p>
-<?php endif; ?>
-<?php if ($this->report['renamed'] !== []): ?>
-<p>Renamed subscriptions:</p>
-<ul>
-    <?php foreach ($this->report['renamed'] as $renamed): ?><li><?php echo $e($renamed); ?></li><?php endforeach; ?>
-</ul>
-<?php endif; ?>
-<?php endif; ?>
+<p class="relical-section"><a href="<?php echo $e($this->settingsUrl); ?>"><?php echo $e(Overview::SETTINGS_LINK); ?></a></p>

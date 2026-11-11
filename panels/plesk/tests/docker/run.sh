@@ -383,17 +383,26 @@ post() { # post <cookie> <path> <form page> <fields>; prints the JSON answer
     plog_screen "$l" "POST $2"
 }
 login admin admin
-[ "$(get admin /modules/relical/index.php "$WORK/admin.html")" = 200 ] || fail "admin settings page"
+# Since 0.4.0 the extension opens on Overview (index/index), and the 0.3.0
+# settings page, unchanged, is at index/settings; its saves and every
+# 0.3.0 screen lead back there (task S1-E4). Before any job, Overview says
+# "Nothing set up" and links the settings page.
+SETTINGS=/modules/relical/index.php/index/settings
+SAVED='"redirect":"\\/modules\\/relical\\/index.php\\/index\\/settings"'
+[ "$(get admin /modules/relical/index.php "$WORK/overview.html")" = 200 ] || fail "the Overview"
+grep -q 'Relical is installed. Add a destination, then a job.' "$WORK/overview.html" || fail "Overview before any job does not say Nothing set up"
+grep -q 'href="/modules/relical/index.php/index/settings"' "$WORK/overview.html" || fail "Overview does not link the 0.3.0 settings page"
+[ "$(get admin "$SETTINGS" "$WORK/admin.html")" = 200 ] || fail "admin settings page"
 grep -q "$(px 'cut -d" " -f2 /etc/relical/ssh/id_ed25519.pub')" "$WORK/admin.html" || fail "the settings page does not show the public key"
 grep -q 'No status yet' "$WORK/admin.html" || fail "the status table before configuration does not show the core's error"
 [ "$(get admin /modules/relical/index.php/index/log "$WORK/log.html")" = 200 ] && grep -q 'There is no log yet' "$WORK/log.html" || fail "log screen before the first run"
-ok "settings page shows the key and the unconfigured status; log screen says there is no log yet"
+ok "Overview says Nothing set up and links the settings page; settings page shows the key and the unconfigured status; log screen says there is no log yet"
 FORM='scope=all&sftp_host=sftp.example.test&sftp_port=2222&sftp_user=u000000-sub1&sftp_path=relical&retention_daily=14&retention_weekly=8&retention_monthly=12&backup_time=02:15&limit_upload_kib=0&hidden='
-curl -sk -b "$COOKIES/admin" -H 'X-Requested-With: XMLHttpRequest' --data "$FORM" $BASE/modules/relical/index.php/index/index \
+curl -sk -b "$COOKIES/admin" -H 'X-Requested-With: XMLHttpRequest' --data "$FORM" $BASE$SETTINGS \
     | grep -q 'Session token has expired' || fail "a POST without the forgery token was not refused"
-post admin /modules/relical/index.php/index/index "$WORK/admin.html" "${FORM/sftp_port=2222/sftp_port=99999}" \
+post admin $SETTINGS "$WORK/admin.html" "${FORM/sftp_port=2222/sftp_port=99999}" \
     | grep -q '"sftp_port":\["Storage Box port must be between 1 and 65535.' || fail "an invalid port did not come back as a field error"
-post admin /modules/relical/index.php/index/index "$WORK/admin.html" "$FORM" | grep -q '"redirect":"\\/modules\\/relical\\/"' || fail "a valid save did not redirect"
+post admin $SETTINGS "$WORK/admin.html" "$FORM" | grep -q "$SAVED" || fail "a valid save did not redirect"
 [ "$(px 'stat -c %a:%U /etc/relical/config.json')" = 600:root ] || fail "config.json is not 0600 root"
 px '/usr/local/lib/relical/relical -config /etc/relical/config.json inventory' > "$WORK/inventory.json" || fail "the core cannot read the inventory"
 grep -q '"name": "example.test"' "$WORK/inventory.json" || fail "example.test is not in the inventory"
@@ -406,18 +415,18 @@ ok "forgery token required, field errors, save writes config.json 0600, inventor
 grep -q 'name="relical_form" value="archive"' "$WORK/admin.html" || fail "the settings page has no email archiving form"
 grep -q 'name="client_may\[\]"' "$WORK/admin.html" || fail "the email archiving form has no client_may check boxes"
 AFORM='relical_form=archive&archive_interval_hours=12&archive_mode=copy-delete&archive_age_days=400&archive_keep_flagged=1&client_may%5B%5D=interval&client_may%5B%5D=domain_off&client_intervals%5B%5D=24&client_intervals%5B%5D=12&client_min_age_days=180&backup_last_max=30&archive_hold_days=400&archive_auto_purge=0&escrow_recipients=&hidden='
-post admin /modules/relical/index.php/index/index "$WORK/admin.html" "$AFORM" > "$WORK/archive-refused.json"
+post admin $SETTINGS "$WORK/admin.html" "$AFORM" > "$WORK/archive-refused.json"
 grep -q '"archive_mode":\["Copy and delete can be the default only once an escrow recipient' "$WORK/archive-refused.json" \
     || fail "copy and delete without an escrow recipient was not a field error: $(head -c 600 "$WORK/archive-refused.json")"
-post admin /modules/relical/index.php/index/index "$WORK/admin.html" "${AFORM/archive_mode=copy-delete/archive_mode=copy}" > "$WORK/archive-saved.json"
-grep -q '"redirect":"\\/modules\\/relical\\/"' "$WORK/archive-saved.json" || fail "a valid email archiving save did not redirect: $(head -c 600 "$WORK/archive-saved.json")"
+post admin $SETTINGS "$WORK/admin.html" "${AFORM/archive_mode=copy-delete/archive_mode=copy}" > "$WORK/archive-saved.json"
+grep -q "$SAVED" "$WORK/archive-saved.json" || fail "a valid email archiving save did not redirect: $(head -c 600 "$WORK/archive-saved.json")"
 [ "$(px 'stat -c %a:%U /etc/relical/panel-settings.json')" = 600:root ] || fail "panel-settings.json is not 0600 root"
 px 'cat /etc/relical/panel-settings.json' > "$WORK/mirror.json"
 for kv in '"sftp_host": "sftp.example.test"' '"backup_time": "02:15"' '"archive_interval_hours": "12"' '"archive_mode": "copy"' '"client_may": "interval,domain_off"' '"client_intervals": "24,12"' '"archive_hold_days": "400"'; do
     grep -qF "$kv" "$WORK/mirror.json" || fail "the settings mirror lacks $kv"
 done
 px "grep -q '\"hold_days\": 400' /etc/relical/config.json" || fail "the hold period did not reach config.json"
-[ "$(get admin /modules/relical/index.php "$WORK/admin.html")" = 200 ] || fail "the settings page after the email archiving save"
+[ "$(get admin "$SETTINGS" "$WORK/admin.html")" = 200 ] || fail "the settings page after the email archiving save"
 grep -q 'archives mail every 12 hours' "$WORK/admin.html" || fail "the settings page does not show what a subscription without settings gets"
 ok "email archiving form: copy and delete needs an escrow recipient, save writes the 0600 mirror and the hold period"
 
@@ -465,7 +474,7 @@ px 'systemctl cat relical-backup.service | grep -q "^ExecStart=/usr/local/lib/re
 px 'grep -q "\"unit\":\"relical-backup.service\"" /var/lib/relical/last-failure.json' || fail "last-failure.json does not name relical-backup.service"
 px "journalctl -u $NOTIFY --no-pager -n 20" | tee "$WORK/notify.txt" | grep -q '"logged":true' || fail "notify.php did not log: $(cat "$WORK/notify.txt")"
 grep -o '"mailed":[a-z]*,"to":"[^"]*"' "$WORK/notify.txt" || true   # mail delivery is reported, not required here
-get admin /modules/relical/index.php "$WORK/admin-failed.html" >/dev/null
+get admin "$SETTINGS" "$WORK/admin-failed.html" >/dev/null
 grep -q 'Last failed run' "$WORK/admin-failed.html" && grep -q 'Last successful backup' "$WORK/admin-failed.html" || fail "the settings page does not show the last failure and success"
 ok "a failing run starts $NOTIFY, which logs it and writes last-failure.json (0600 root); the settings page shows it"
 
@@ -655,15 +664,17 @@ denied() { # denied <path>: a 302/303 whose target says Permission denied
 }
 denied "/modules/relical/index.php/restore/index?dom_id=$DOM" || fail "a customer opened another account's subscription"
 denied "/modules/relical/index.php/index/index" || fail "a customer opened the administrator screens"
+denied "$SETTINGS" || fail "a customer opened the 0.3.0 settings page"
 px "plesk bin subscription --change-owner example.test -owner cust1 >/dev/null"
 [ "$(get cust "/modules/relical/index.php/restore/index?dom_id=$DOM" "$WORK/c-idx.html")" = 200 ] || fail "customer restore index"
 grep -q 'Restore mail' "$WORK/c-idx.html" || fail "customer restore index content"
 grep -q 'sftp.example.test\|u000000-sub1\|/etc/relical' "$WORK/c-idx.html" && fail "the customer page names the Storage Box or /etc/relical"
 denied "/modules/relical/index.php/index/index" || fail "the owning customer opened the administrator screens"
+denied "$SETTINGS" || fail "the owning customer opened the 0.3.0 settings page"
 px "plesk bin subscription_settings --update example.test -ext_permission_relical_relical_restore false >/dev/null"
 denied "/modules/relical/index.php/restore/index?dom_id=$DOM" || fail "relical_restore switched off still lets the customer in"
 px "plesk bin subscription_settings --update example.test -ext_permission_relical_relical_restore true >/dev/null"
-ok "customer: foreign subscription and admin screens refused; own subscription opens; relical_restore off refuses"
+ok "customer: foreign subscription, admin screens and the settings page refused; own subscription opens; relical_restore off refuses"
 
 # A start the root helper refuses is shown at once, not as "running": with
 # restore-run.php moved aside relical-root refuses (" ... is missing"), and
@@ -713,7 +724,7 @@ get admin "/modules/relical/index.php/index/backup?all=1" "$WORK/run.html" >/dev
 post admin "/modules/relical/index.php/index/backup?all=1" "$WORK/run.html" 'all=1&hidden=' >/dev/null
 sleep 2
 post admin "/modules/relical/index.php/index/backup?all=1" "$WORK/run.html" 'all=1&hidden=' >/dev/null
-get admin /modules/relical/index.php "$WORK/after-run.html" >/dev/null
+get admin "$SETTINGS" "$WORK/after-run.html" >/dev/null
 grep -q 'already in progress' "$WORK/after-run.html" || fail "a second Run everything now while one runs"
 timeout 600 bash -c "while docker exec $P pgrep -f 'relical -config /etc/relical/config.json backup' >/dev/null; do sleep 3; done" || fail "the background run did not finish"
 px 'journalctl -u relical-backup.service --no-pager | grep -q "Relical nightly backup"' || fail "Run everything now did not start relical-backup.service"
@@ -730,28 +741,28 @@ KEYGEN="$ROOT/panels/plesk/tests/fixtures/contract/cli/escrow-keygen.txt"
 ESECRET=$(grep '^AGE-SECRET-KEY-1' "$KEYGEN")
 EPUB=$(sed -n 's/^# public key: //p' "$KEYGEN")
 EFORM=${AFORM/archive_mode=copy-delete/archive_mode=copy}
-post admin /modules/relical/index.php/index/index "$WORK/after-run.html" "${EFORM/escrow_recipients=/escrow_recipients=$ESECRET}" > "$WORK/escrow-secret.json"
+post admin $SETTINGS "$WORK/after-run.html" "${EFORM/escrow_recipients=/escrow_recipients=$ESECRET}" > "$WORK/escrow-secret.json"
 grep -q '"escrow_recipients":\["This is a secret key' "$WORK/escrow-secret.json" || fail "a pasted secret key was not a field error: $(head -c 600 "$WORK/escrow-secret.json")"
 grep -qi "${ESECRET:16:20}" "$WORK/escrow-secret.json" && fail "the answer to a pasted secret key repeats it"
 px "grep -qi '${ESECRET:16:20}' /etc/relical/panel-settings.json /etc/relical/config.json" && fail "a pasted secret key reached the settings"
-post admin /modules/relical/index.php/index/index "$WORK/after-run.html" "${EFORM/escrow_recipients=/escrow_recipients=$EPUB}" \
-    | grep -q '"redirect":"\\/modules\\/relical\\/"' || fail "saving an escrow recipient did not redirect"
+post admin $SETTINGS "$WORK/after-run.html" "${EFORM/escrow_recipients=/escrow_recipients=$EPUB}" \
+    | grep -q "$SAVED" || fail "saving an escrow recipient did not redirect"
 px "grep -q '$EPUB' /etc/relical/config.json" || fail "the escrow recipient did not reach config.json"
-get admin /modules/relical/index.php "$WORK/escrow.html" >/dev/null
+get admin "$SETTINGS" "$WORK/escrow.html" >/dev/null
 grep -q '<tr><td>Recipients</td><td>1 public key</td></tr>' "$WORK/escrow.html" || fail "the settings page does not count the escrow recipient"
 grep -q 'Last verified upload</td><td class="relical-error">none yet' "$WORK/escrow.html" || fail "the settings page shows a verified escrow upload before any"
 grep -q 'href="/modules/relical/index.php/index/escrow">Upload now</a>' "$WORK/escrow.html" || fail "the settings page does not offer Upload now"
 [ "$(get admin /modules/relical/index.php/index/escrow "$WORK/escrow-confirm.html")" = 200 ] || fail "the Upload now page"
 post admin /modules/relical/index.php/index/escrow "$WORK/escrow-confirm.html" 'hidden=' \
-    | grep -q '"redirect":"\\/modules\\/relical\\/"' || fail "Upload now did not redirect"
+    | grep -q "$SAVED" || fail "Upload now did not redirect"
 timeout 180 bash -c "until docker exec $P /usr/local/lib/relical/relical -config /etc/relical/config.json status | grep -q '\"escrow\"'; do sleep 2; done" \
     || fail "Upload now recorded no escrow result"
 px 'journalctl -u relical-escrow.service --no-pager | grep -q "Relical key escrow upload"' || fail "Upload now did not start relical-escrow.service"
-get admin /modules/relical/index.php "$WORK/escrow-after.html" >/dev/null
+get admin "$SETTINGS" "$WORK/escrow-after.html" >/dev/null
 grep -q 'Last verified upload</td><td class="relical-ok">[0-9-]* [0-9:]* (relical-keys-' "$WORK/escrow-after.html" \
     || fail "the settings page does not show the verified escrow upload: $(grep -o 'Last run</td><td[^<]*' "$WORK/escrow-after.html")"
 grep -q 'Last run</td><td class="relical-ok">' "$WORK/escrow-after.html" || fail "the settings page does not show the escrow run"
-post admin /modules/relical/index.php/index/index "$WORK/escrow-after.html" "$EFORM" | grep -q '"redirect":"\\/modules\\/relical\\/"' \
+post admin $SETTINGS "$WORK/escrow-after.html" "$EFORM" | grep -q "$SAVED" \
     || fail "emptying the escrow recipients again did not redirect"
 ok "key escrow: a pasted secret key is a field error and is not repeated; with a recipient Upload now starts relical-escrow.service and the page shows the verified upload"
 
@@ -946,8 +957,8 @@ EOS
 px "plesk bin service_plan --add-custom-plan-item 'Default Domain' -custom-plan-item-name urn:ext:relical:plan-item-sdk:relical-web >/dev/null"
 px "plesk bin service_plan --show-custom-plan-items 'Default Domain'" | grep -q 'relical-mail$' || fail "relical-mail is not on the plan after the upgrade"
 px "plesk bin subscription --sync-subscription example.test >/dev/null"
-get admin /modules/relical/index.php "$WORK/admin10.html" >/dev/null
-post admin /modules/relical/index.php/index/index "$WORK/admin10.html" "${FORM/scope=all/scope=plan-items}" | grep -q '"redirect"' || fail "saving scope plan-items"
+get admin "$SETTINGS" "$WORK/admin10.html" >/dev/null
+post admin $SETTINGS "$WORK/admin10.html" "${FORM/scope=all/scope=plan-items}" | grep -q '"redirect"' || fail "saving scope plan-items"
 L=$(plog_lines)
 px "$RR inventory.php" > "$WORK/inv10.json" || fail "inventory: $(cat "$WORK/inv10.json")"
 plog_same "$L" "the plan-items inventory"
@@ -1044,8 +1055,8 @@ KEYGEN="$ROOT/panels/plesk/tests/fixtures/contract/cli/escrow-keygen.txt"
 ESECRET=$(grep '^AGE-SECRET-KEY-1' "$KEYGEN")
 EPUB=$(sed -n 's/^# public key: //p' "$KEYGEN")
 AFORM2="relical_form=archive&archive_interval_hours=12&archive_mode=copy&archive_age_days=400&archive_keep_flagged=1&client_may%5B%5D=interval&client_may%5B%5D=domain_off&client_intervals%5B%5D=24&client_intervals%5B%5D=12&client_min_age_days=180&backup_last_max=30&archive_hold_days=400&archive_auto_purge=0&escrow_recipients=$EPUB&hidden="
-get admin /modules/relical/index.php "$WORK/admin11.html" >/dev/null
-post admin /modules/relical/index.php/index/index "$WORK/admin11.html" "$AFORM2" | grep -q '"redirect"' || fail "saving the email archiving settings with an escrow recipient"
+get admin "$SETTINGS" "$WORK/admin11.html" >/dev/null
+post admin $SETTINGS "$WORK/admin11.html" "$AFORM2" | grep -q '"redirect"' || fail "saving the email archiving settings with an escrow recipient"
 [ "$(get admin "/modules/relical/index.php/index/subscription?id=$DOM" "$WORK/sub11.html")" = 200 ] || fail "the subscription page"
 REV=$(grep -o 'name="rev" value="[0-9]*"' "$WORK/sub11.html" | grep -o '[0-9]*')
 postForm admin "/modules/relical/index.php/index/subscription?id=$DOM" "$WORK/sub11.html" relical_form=settings "rev=$REV" override_mode=copy-delete override_age_days=365 \
@@ -1061,7 +1072,7 @@ ok "escrow recipient saved; the administrator's override puts example.test in co
 # page (relical-escrow.service). The bundle on the SFTP container is then
 # decrypted with escrow-decrypt and the contract's identity, and holds
 # exactly the server's keys directory.
-get admin /modules/relical/index.php "$WORK/escrow11.html" >/dev/null
+get admin "$SETTINGS" "$WORK/escrow11.html" >/dev/null
 grep -q 'href="/modules/relical/index.php/index/escrow">Upload now</a>' "$WORK/escrow11.html" || fail "the settings page does not offer Upload now"
 [ "$(get admin /modules/relical/index.php/index/escrow "$WORK/escrow11-confirm.html")" = 200 ] || fail "the Upload now page"
 escrow_runs() { px "journalctl -u relical-escrow.service --no-pager -o cat | grep -c '^Finished relical-escrow.service' || true"; }
@@ -1366,8 +1377,8 @@ ok "archive-freeze (frozen by the API in the inventory), archive-unfreeze, usage
 # backs mail up; ended, the domain is backed up again. example.test is
 # switched On by the administrator first, so scope all keeps archiving it.
 switch "$GUID" on
-get admin /modules/relical/index.php "$WORK/admin14.html" >/dev/null
-post admin /modules/relical/index.php/index/index "$WORK/admin14.html" "$FORM" | grep -q '"redirect"' || fail "saving scope all"
+get admin "$SETTINGS" "$WORK/admin14.html" >/dev/null
+post admin $SETTINGS "$WORK/admin14.html" "$FORM" | grep -q '"redirect"' || fail "saving scope all"
 px "$R backup --subscription example.test --unit mail" > "$WORK/b14a.json" || fail "mail backup: $(cat "$WORK/b14a.json")"
 jt "$WORK/b14a.json" '.[0] | .ok and (.mailboxes // 0) == 0 and (.note | test("left to their email archive: example.test, shop.example.test"))' || fail "the mail unit while both domains are archived: $(cat "$WORK/b14a.json")"
 api end key archive-end "subscription_id=$DOM" "domain_id=$SUB" request_id=i4-end
@@ -1544,7 +1555,7 @@ for who in admin cust; do
     done
     [ "$(get $who "/modules/relical/index.php/restore/mail?dom_id=$DOM" "$WORK/$who-mail.html")" = 200 ] && grep -q 'alice@example.test' "$WORK/$who-mail.html" || fail "$who: the mail screen without web hosting"
 done
-[ "$(get admin /modules/relical/index.php "$WORK/admin-nohost.html")" = 200 ] && grep -q 'example.test' "$WORK/admin-nohost.html" || fail "the settings page without web hosting"
+[ "$(get admin "$SETTINGS" "$WORK/admin-nohost.html")" = 200 ] && grep -q 'example.test' "$WORK/admin-nohost.html" || fail "the settings page without web hosting"
 if px "tail -n +$((L9 + 1)) /var/log/plesk/panel.log | grep -i 'fatal\|warning\|exception' | grep -i relical | grep -v 'Permission denied'" > "$WORK/panel-errors9.txt"; then
     cat "$WORK/panel-errors9.txt"; fail "panel.log has PHP errors from the extension in step 9"
 fi
