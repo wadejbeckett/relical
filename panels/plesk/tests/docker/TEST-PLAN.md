@@ -996,6 +996,164 @@ either step 9 check names a version again.
 - [ ] A full `run.sh` against a slice package (the first slice task that
       runs the lab).
 
+## v2 slice 1: the lab harness and four lab facts (task S1-L2, 11 November 2026)
+
+`run.sh` stays the 0.3.0 regression and is unchanged. The v2 slices are
+proved by `v2-lab.sh`, whose boot and helpers are taken from `run.sh`
+(lines 84-232 and 356-375, with `postForm`) into `lab-lib.sh`; `run.sh`
+keeps its own copies. `v2-lab-down.sh` removes one v2 lab.
+
+    ZIP=<slice package> BASE_ZIP=<0.3.0 package> SLICE=<n> \
+        panels/plesk/tests/docker/v2-lab.sh
+    SLICE=<n> HOLD=1 NAME=relical-v2-demo-<n> ZIP=<slice package> \
+        panels/plesk/tests/docker/v2-lab.sh
+    NAME=<lab> panels/plesk/tests/docker/v2-lab-down.sh
+
+- Names. A lab is `NAME` (default `relical-v2-<SLICE>`, always
+  `relical-v2-[a-z0-9-]+` and never ending in `-reg`, which would name
+  another lab's regression set): the regression part runs as
+  `<NAME>-reg-plesk`, `-reg-sftp` and `-reg-net`, the fresh part as
+  `<NAME>-plesk`, `-sftp` and `-net`, one set at a time, each labelled
+  `relical.lab=<NAME>`. `run.sh`'s `relical-plesk`, `relical-sftp` and
+  `relical-test` are never named.
+- One run per name. A part whose container or network names already
+  exist stops before it makes or removes anything and names
+  `v2-lab-down.sh`: a held lab (the owner's included) or a run still
+  going under the same `NAME` is never removed by a new run. A run
+  removes only the containers and network it made itself (by id), when
+  it ends or fails, and never once it has handed a held lab over. So two
+  runs need different names (the default `relical-v2-<SLICE>` is shared
+  by every run of a slice), not a lock; labs of different names run side
+  by side, though each Plesk container is heavy.
+- The SFTP container's port script (port 2222) is copied into the
+  container before it starts, not mounted from the run's temporary
+  folder, so a held lab still starts on 2222 after `docker restart` or a
+  reboot of the workstation.
+- `lab-lib-test.sh` checks this with alpine and atmoz/sftp only (no
+  Plesk): a boot over another lab's container, over a container of the
+  same lab and over a network alone is refused and leaves each one (by
+  id); `lab_remove` leaves containers it did not make; `-reg` names are
+  refused; `snap_id` refuses a missing unit or an empty id; the SFTP
+  container restarts on 2222 after the run's folder is deleted.
+- Regression part: boot, the test data (example.test with a file, the
+  database example_wp, alice@example.test with one message, cust1),
+  install `BASE_ZIP`, save the destination through the 0.3.0 settings
+  form, pin the host key, back up everything; then install `ZIP` over it.
+  Checked after the upgrade: Plesk's own record of the extension
+  (`Modules`: same id, the package's version and release), the
+  configuration, settings mirror, host key and keys byte-identical, the
+  four timers enabled and the backup timer's calendar unchanged, every
+  0.3.0 snapshot still listed (the files, db and mail ids taken from the
+  0.3.0 backup must each be eight hex digits, or the run stops, since an
+  empty id would match any listed snapshot), the first page 200 with no new `ERR` line,
+  `backup --all` runs, a file restores from the 0.3.0 copy. Then the same
+  package with `<release>` raised by one is installed over it and the
+  same checks run again. `regression_<n>` runs for every slice n that has
+  one.
+- Fresh part: boot, the same data, install `ZIP`, the login check below,
+  then `slice_<n>` for slices 1 to `SLICE` (the script stops if one is
+  missing; `SLICE=0` runs none). `FACTS=1` adds the licence and tabs
+  facts.
+- `HOLD=1` (needs `NAME`; runs the fresh part only unless `PARTS` says
+  otherwise) keeps the fresh containers and prints the administrator's
+  link with "The browser will warn about the self-signed certificate."
+- Each step prints its time and the run ends with every step's time.
+- The packages are copied into the run's temporary folder first, and
+  `ZIP` is not exported to child processes: `zip` reads its options from
+  an environment variable of that name, and an early draft of this script
+  wrote into the slice package through it.
+- `v2-lab-down.sh NAME=<lab>` removes the containers (with `-v`) and
+  networks that carry the label `relical.lab=<lab>` and are named
+  `<lab>-*`, and nothing else; the backups are inside the SFTP container
+  (the lab mounts no volume). A name starting `relical-v2-demo` (the
+  owner's lab) also needs `OWNER_DONE=1`, given only after he has said he
+  is done. Checked with decoys: `relical-v2-s1-l2-dnx-plesk` (another
+  lab's label), `relical-v2-s1-l2-dn-nolabel` (the name without the
+  label) and `relical-v2-s1-l2-other` (the label without the name) were
+  left; `NAME=relical-plesk` and an empty name are refused.
+
+Run: `SLICE=0 FACTS=1 HOLD=1 PARTS="regression fresh"
+NAME=relical-v2-s1-l2` with `BASE_ZIP` the 0.3.0 production package
+(SHA256 90d9c1eb...1a34) and `ZIP` the S1-L1 package (0.4.0 release 1,
+SHA256 b74a8bba...36e8), on `plesk/plesk@sha256:9af0b58c074560557120858846302094dc9bc416851e01544f3f2d995b61bbbd`
+(Plesk Obsidian 18.0.81.4): PASS in 995 s (regression boot 210 s, 0.3.0
+backup 95 s, each upgrade with its checks about 103 s, fresh boot 370 s).
+Both packages' SHA256 were the same after the run.
+
+### Lab fact 1: in-place upgrade from one release to the next
+
+Plesk upgrades 0.4.0 release 1 to 0.4.0 release 2 in place with
+`plesk bin extension -i`: the extension keeps its row in `Modules` (the
+same id), the row then reads version 0.4.0 release 2, the configuration,
+keys and timers are untouched, the 0.3.0 copies stay listed and a backup
+runs. So each slice's lab package can be installed over the last one;
+the regression part proves it on every run. `plesk bin extension --list`
+shows only `relical - Relical for Plesk`, without a version, so the
+script reads `Modules` (`release` is a reserved word in SQL and is
+quoted).
+
+The control interface's `info` names `ApiOps::EXTENSION_VERSION` from the
+code, not `meta.xml`, so a package with a raised `<release>` and the same
+code still answers the old release; `run.sh` step 9 compares that answer
+with the package's `meta.xml`, so a slice package must raise both
+together. On a fresh install before a destination is saved, `info`
+answers `internal`, "the server name could not be read" (0.3.0 behaves
+the same), so the fresh part reads the stamps from `Modules`.
+
+### Lab fact 2: what a fresh administrator sees after the login link
+
+`plesk login admin` prints a link at the container's address. Followed
+with a cookie jar, it redirects `/` to `/admin/` to `/admin/home/` to
+`/cp/home` (200). With `&success_redirect_url=/modules/relical/index.php`
+it lands on the extension's first page (200, "Relical for Plesk"), and
+the session holds for later pages. The secret works once: a second use
+stays on the login page. Plesk is initially configured
+(`init_conf --check-configured`) and does not ask for the
+administrator's contact details (`admin_info_not_required` is true), so
+no setup page comes first. What it does show is its End-User License
+Agreement: every page, the extension's included, carries it as a modal
+(`"showModal":{"name":"app\/eula"`) until a person accepts it. The script
+reads the pages with the modal in them and accepts nothing; HTTP checks
+do not need it. `plesk bin init_conf --update -license_agreed true`
+exists, but accepting the agreement is for the person who uses the lab,
+so the hand-over link says the agreement comes first. Whether anything
+else appears once it is accepted needs a browser (the coordinating
+session's Chromium); curl cannot run the page's JavaScript.
+
+### Lab fact 3: what the trial licence allows
+
+The image's trial key limits domains to 1 and customers to 1, with
+domain aliases unlimited. Checked with `plesk bin`: a second subscription
+and an additional domain in example.test are both refused ("There are no
+available resources of this type (domains) left"); a subdomain of
+example.test is allowed; a second customer is refused (clients). So the
+lab has one subscription with its subdomains and aliases, and one
+customer; several subscriptions (Covers, Except, jobs over many
+subscriptions) are proved with `PleskStandIn` and the core's tests, and
+each slice's section says what the lab could not show.
+
+### Lab fact 4: how Plesk draws tabs on an extension page
+
+A throwaway extension (`relicaltabs`, written and removed by
+`FACTS=1`) sets `$this->view->tabs` in `init()` to Overview, Jobs and
+Destinations (each a title and an action) and calls
+`$this->renderTabs($this->tabs)` in the view. Plesk then writes an empty
+`<div id="pm-bar-..." class="tabs"></div>` and a script that fills it
+with `new Jsw.bar.Tabs({cls: 'tabs', items: [...]})`; each item carries
+its `href` (`/modules/<id>/index.php/index/<action>`), its title, and
+`"containerCls":"active"` for the tab of the current action (`""` for the
+others). The tab labels are therefore not HTML text: a view test or a
+curl check finds them in that JSON, not between tags. A page that sets
+the tabs but does not call `renderTabs` draws no tabs (no `div.tabs`, no
+`Jsw.bar.Tabs`); the list appears only in the page's data
+(`"tabs":[...]`). The script pins all of this.
+
+- [x] `v2-lab.sh SLICE=0` with the regression and fresh parts, `FACTS=1`
+      and `HOLD=1`: PASS; the held link opened the extension's first page
+      with curl; `v2-lab-down.sh` removed the lab.
+- [ ] The held link opened in the shared Chromium (the coordinating
+      session).
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
