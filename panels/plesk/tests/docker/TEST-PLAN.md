@@ -993,8 +993,10 @@ either step 9 check names a version again.
 - [x] The preflight read of `meta.xml`, run by itself against the 0.3.0
       and the S1-L1 0.4.0 package, gave 0.3.0-1 and 0.4.0-1, and each
       package's core printed the version the check expects.
-- [ ] A full `run.sh` against a slice package (the first slice task that
-      runs the lab).
+- [x] A full `run.sh` against a slice package (the first slice task that
+      runs the lab): passed in task S1-E4 once step 14 compared the info
+      envelope with the package's own stamp (section "v2 slice 1:
+      Overview first" below).
 
 ## v2 slice 1: the lab harness and four lab facts (task S1-L2, 11 November 2026)
 
@@ -1153,6 +1155,63 @@ the tabs but does not call `renderTabs` draws no tabs (no `div.tabs`, no
       with curl; `v2-lab-down.sh` removed the lab.
 - [ ] The held link opened in the shared Chromium (the coordinating
       session).
+
+## v2 slice 1: Overview first, the 0.3.0 page at `index/settings` (task S1-E4, 12 November 2026)
+
+From 0.4.0 the extension opens on the Overview tab (`index/index`). With
+no job it reads "Relical is installed. Add a destination, then a job."
+with the steps Add a destination and Add a job as links; with a job it
+shows the Jobs tile and the Subscriptions table, from the job records
+and the `jobs` of the core's report. The 0.3.0 settings page moved,
+unchanged, to its own action `index/settings`, which Overview links in
+both states. Its two forms post there and a valid save answers
+`{"redirect":"/modules/relical/index.php/index/settings"}` instead of
+`/modules/relical/`; every other 0.3.0 screen (connection, probe, Back up
+now, key escrow, adopt, the subscription and archives pages, the log)
+leads back there too.
+
+This changes 0.3.0 behaviour on purpose, so `run.sh` changes with it:
+
+- `SETTINGS` (`/modules/relical/index.php/index/settings`) replaces
+  `/modules/relical/index.php` and `/modules/relical/index.php/index/index`
+  in every GET and POST of the settings page made against `ZIP`, and
+  `SAVED` (the redirect to it) replaces the redirect to `/modules/relical/`.
+  The checks of 0.2.2 itself (step 9 before the upgrade, step 18 after the
+  rollback) keep the old addresses, since 0.2.2 has no `index/settings`.
+- Step 4 first opens `/modules/relical/index.php` and checks that
+  Overview says "Relical is installed. Add a destination, then a job."
+  and links `index/settings`.
+- Step 7's customer-denial checks cover `index/index` and `index/settings`,
+  for a customer of another account and for the owning customer.
+- Step 14 compares the control interface's info envelope with its
+  fixture after putting the package's own `extension_version`
+  (`<version>-<release>` from its `meta.xml`) in place of the fixture's
+  `0.3.0-1`; the fixture itself is unchanged. Compared as it was, the
+  first full run against a 0.4.0 package stopped there although the
+  rest of the envelope matched.
+
+`run.sh` therefore no longer passes against the 0.3.0 package; it is run
+against slice packages. The Overview with a job (Jobs tile, Subscriptions
+table) is checked by view tests (`OverviewPageTest`) here and in the lab
+by `v2-lab.sh SLICE=1` (task S1-L3).
+
+The first lab run also showed that the Overview and Jobs controllers held
+the report timeout in a class constant read from `Overview`: PHP
+evaluates a class's constants when Plesk creates the controller, before
+`init()` loads the autoloader, so every action of both answered 500
+(`Class "Noiz\Relical\Overview" not found` in `panel.log`). The value is
+now a method, and `ControllerConstantsTest` refuses a controller constant
+that reads another class.
+
+- [x] `run.sh` passed (exit 0, `== PASS`, all 18 steps) against the
+      package built from `a56ea96` on branch `v2-task/S1-E4`, run as
+      `NAME=relical-v2-s1-e4 ZIP=<that package> OLD_ZIP=<0.2.2 package>
+      flock /tmp/relical-docker-plesk.lock panels/plesk/tests/docker/run.sh`
+      (12 November 2026). Step 4 found Overview's "Nothing set up" and its
+      link to `index/settings`; step 7 found both pages refused to a
+      customer; step 9 found the control interface answering 0.4.0-1.
+      109 Relical screens and forms opened, none with an unexplained
+      `ERR` line in `panel.log`.
 
 ## Docker Plesk run, 29 October 2026 (final)
 
