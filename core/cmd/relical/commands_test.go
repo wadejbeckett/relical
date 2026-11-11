@@ -156,6 +156,35 @@ func newFlagTypes(t *testing.T) map[string]bool {
 	return types
 }
 
+// addedFlags reads the flags 0.4.0 adds to commands of 0.3.0 and
+// earlier: every line of the contract document that starts "Flags added
+// in 0.4.0" names them as `command --flag`, marked " (bool)" when
+// boolean. It returns the flags of each command and the type of each
+// flag.
+func addedFlags(t *testing.T) (map[string][]string, map[string]bool) {
+	t.Helper()
+	b, err := os.ReadFile(contractDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := map[string][]string{}
+	types := map[string]bool{}
+	re := regexp.MustCompile("`([a-z-]+) --([a-z-]+)`( \\(bool\\))?")
+	for _, line := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(line, "Flags added in 0.4.0") {
+			continue
+		}
+		for _, m := range re.FindAllStringSubmatch(line, -1) {
+			flags[m[1]] = append(flags[m[1]], m[2])
+			types[m[2]] = m[3] != ""
+		}
+	}
+	if len(flags) == 0 {
+		t.Fatal("no line \"Flags added in 0.4.0\" in the contract document")
+	}
+	return flags, types
+}
+
 func sortedKeys(m map[string]bool) []string {
 	out := []string{}
 	for k := range m {
@@ -193,6 +222,14 @@ func TestCommandsFixtureIsTheContractTable(t *testing.T) {
 		"restore": {"database", "domain", "folder", "mailbox", "path", "snapshot", "subscription", "unit"},
 	}
 	oldBool := map[string]bool{"all": true, "no-forget": true}
+	added, addedTypes := addedFlags(t)
+	for name, flags := range added {
+		if old[name] == nil {
+			t.Errorf("0.4.0 adds flags to %s, which is not a 0.2.x command", name)
+		}
+		old[name] = append(old[name], flags...)
+		sort.Strings(old[name])
+	}
 	for name, flags := range old {
 		if got := doc.Commands[name]; !reflect.DeepEqual(got.Flags, flags) {
 			t.Errorf("0.2.x command %s: flags %q, want %q", name, got.Flags, flags)
@@ -204,6 +241,12 @@ func TestCommandsFixtureIsTheContractTable(t *testing.T) {
 		}
 	}
 	types := newFlagTypes(t)
+	for f, isBool := range addedTypes {
+		if _, ok := types[f]; ok {
+			t.Errorf("--%s is listed as new in 0.3.0 and as added in 0.4.0", f)
+		}
+		types[f] = isBool
+	}
 	for f, isBool := range oldBool {
 		if _, ok := types[f]; ok {
 			t.Errorf("--%s is listed as new", f)
@@ -311,7 +354,7 @@ func validInvocations() map[string][][]string {
 	return map[string][][]string{
 		"version": {{}}, "inventory": {{}}, "status": {{}}, "report": {{}}, "commands": {{}},
 		"mailboxes": {{"--subscription", "example.test"}},
-		"backup":    {{"--subscription", "example.test"}, {"--all", "--unit", "mail", "--no-forget"}},
+		"backup":    {{"--subscription", "example.test"}, {"--all", "--unit", "mail", "--no-forget"}, {"--job", "j1"}},
 		"forget":    {{"--all"}, {"--subscription", "example.test"}},
 		"check":     {{"--subscription", "example.test", "--read-data-subset", "5%"}, {"--all"}},
 		"snapshots": {{"--subscription", "example.test", "--unit", "mail"}},
@@ -479,7 +522,7 @@ func TestEveryTableFlagIsDefined(t *testing.T) {
 			t.Errorf("--%s is not a boolean", f)
 		}
 	}
-	for _, f := range []string{"archive", "from", "folder-guid", "as-at", "since", "before", "into", "request", "actor", "alarm", "confirm", "confirm-account", "plan", "identity", "in", "out", "domain", "mailbox"} {
+	for _, f := range []string{"archive", "from", "folder-guid", "as-at", "since", "before", "into", "request", "actor", "alarm", "confirm", "confirm-account", "plan", "identity", "in", "out", "domain", "mailbox", "job"} {
 		if isBoolFlag(fs, f) {
 			t.Errorf("--%s is a boolean", f)
 		}

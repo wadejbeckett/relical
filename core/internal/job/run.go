@@ -54,6 +54,11 @@ type Env struct {
 	// the server, each stats call and each forget or check) as soon as
 	// they are known, so that the caller can record them during the run.
 	Progress func([]Result)
+	// Job, when set, makes this a run of that job (backup --job): its
+	// sources instead of each subscription's features, its destination,
+	// its tags on every snapshot, and Job on every result, so the results
+	// go to state-jobs.json. nil is the 0.3.0 run.
+	Job *config.Job
 }
 
 func (e Env) progress(rs []Result) {
@@ -114,8 +119,12 @@ func (b *Breaker) observe(dest string, rs []Result) {
 	}
 }
 
-// destinationName is the name of the destination sub's repository is on.
+// destinationName is the name of the destination sub's repository is on:
+// in a job's run, the job's.
 func (e Env) destinationName(sub inventory.Subscription) string {
+	if e.Job != nil {
+		return e.Job.Destination
+	}
 	if sub.Destination != "" {
 		return sub.Destination
 	}
@@ -136,13 +145,13 @@ func (e Env) guarded(sub inventory.Subscription, fn func() []Result, notTried fu
 
 // plannedUnits lists the results a backup of sub (restricted to unit when
 // not empty) would give, as unit and database, for "not tried" results.
-func plannedUnits(sub inventory.Subscription, unit string) [][2]string {
+func (e Env) plannedUnits(sub inventory.Subscription, unit string) [][2]string {
 	if sub.Name == config.ServerName {
 		return [][2]string{{PanelConfigTag, ""}}
 	}
 	var out [][2]string
 	for _, u := range unitOrder {
-		if (unit != "" && u != unit) || !sub.Has(u) {
+		if (unit != "" && u != unit) || !e.has(sub, u) {
 			continue
 		}
 		if u == DBTag && len(sub.Databases) > 0 {
@@ -216,6 +225,10 @@ type Result struct {
 	Seconds      float64   `json:"seconds,omitempty"`
 	Note         string    `json:"note,omitempty"`
 	Error        string    `json:"error,omitempty"`
+	// Job is the id of the job whose run gave the result (new in 0.4.0;
+	// left out of a 0.3.0 run's results). Record keeps such results in
+	// state-jobs.json, never in state.json.
+	Job string `json:"job,omitempty"`
 	// Archive is the archive run's own facts (unit ArchiveUnit).
 	Archive *ArchiveFacts `json:"archive,omitempty"`
 }
@@ -352,9 +365,11 @@ func (e Env) Subscription(name string) (inventory.Subscription, error) {
 }
 
 // DestinationFor returns the subscription's destination (its own when set,
-// else the default) with the repository named after the subscription.
+// else the default; in a job's run, the job's) with the repository named
+// after the subscription. The key is the subscription's at every
+// destination.
 func (e Env) DestinationFor(sub inventory.Subscription) (string, config.Destination, error) {
-	return e.Cfg.DestinationFor(sub.Destination, sub.Name)
+	return e.Cfg.DestinationFor(e.destinationName(sub), sub.Name)
 }
 
 // RetentionFor returns the subscription's retention, else the default.
@@ -507,7 +522,11 @@ func (e Env) Adopt(ctx context.Context, sub inventory.Subscription) Result {
 }
 
 func (e Env) result(sub, unit, action string) Result {
-	return Result{Subscription: sub, Unit: unit, Action: action, Time: e.Now().UTC()}
+	r := Result{Subscription: sub, Unit: unit, Action: action, Time: e.Now().UTC()}
+	if e.Job != nil {
+		r.Job = e.Job.ID
+	}
+	return r
 }
 
 func failed(r Result, err error) Result {
@@ -558,21 +577,22 @@ func hasUnits(sub inventory.Subscription) bool {
 const noUnits = "the subscription has none of the features mail, files or db; nothing to do"
 
 // BackupSubscription backs up the subscription's units in order (mail,
-// files, db), each only when it is among the subscription's features.
-// unit, when not empty, restricts the run to that unit.
+// files, db), each only when it is among the subscription's features (in
+// a job's run, among the job's sources). unit, when not empty, restricts
+// the run to that unit.
 //
 // config.ServerName backs up the server's units instead (BackupServer).
 func (e Env) BackupSubscription(ctx context.Context, sub inventory.Subscription, unit string) []Result {
 	if sub.Name == config.ServerName {
 		return e.BackupServer(ctx, unit)
 	}
-	if unit != "" && !sub.Has(unit) {
+	if unit != "" && !e.has(sub, unit) {
 		res := e.result(sub.Name, unit, "backup")
 		res.OK = true
 		res.Note = unit + " is not among the subscription's features; nothing to back up"
 		return []Result{res}
 	}
-	if unit == "" && !hasUnits(sub) {
+	if unit == "" && !e.hasAny(sub) {
 		res := e.result(sub.Name, "", "backup")
 		res.OK = true
 		res.Note = noUnits
@@ -580,7 +600,7 @@ func (e Env) BackupSubscription(ctx context.Context, sub inventory.Subscription,
 	}
 	var out []Result
 	for _, u := range unitOrder {
-		if (unit != "" && u != unit) || !sub.Has(u) {
+		if (unit != "" && u != unit) || !e.has(sub, u) {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -655,7 +675,7 @@ func (e Env) BackupAll(ctx context.Context, unit string) []Result {
 func (e Env) notTried(sub inventory.Subscription, unit string) func(msg string) []Result {
 	return func(msg string) []Result {
 		var out []Result
-		for _, u := range plannedUnits(sub, unit) {
+		for _, u := range e.plannedUnits(sub, unit) {
 			r := e.result(sub.Name, u[0], "backup")
 			r.Database = u[1]
 			out = append(out, failed(r, errors.New(msg)))
@@ -881,49 +901,39 @@ func ReadState(stateDir string) (State, error) {
 	return st, nil
 }
 
-// Record merges results into state.json, written atomically. The read,
-// the merge and the write run under state.lock (LockState), so two
-// processes recording at the same time never drop each other's results.
-// Record is the only writer of state.json.
+// Record merges results into state.json, written atomically: results of
+// a job's run (Job set) into state-jobs.json instead (JobState), so
+// state.json keeps its 0.3.0 shape and a run without jobs writes it
+// exactly as 0.3.0 did. The reads, the merges and the writes run under
+// state.lock (LockState), so two processes recording at the same time
+// never drop each other's results. Record is the only writer of both
+// files.
 func (e Env) Record(results []Result) error {
 	unlock, err := LockState(e.Cfg.StateDir, StateLockWait)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	var plain, jobs []Result
+	for _, r := range results {
+		if r.Job != "" {
+			jobs = append(jobs, r)
+		} else {
+			plain = append(plain, r)
+		}
+	}
+	if len(jobs) > 0 {
+		if err := e.recordJobs(jobs); err != nil {
+			return err
+		}
+		if len(plain) == 0 {
+			return nil
+		}
+	}
 	st, err := ReadState(e.Cfg.StateDir)
 	if err != nil {
 		return err
 	}
-	for _, r := range results {
-		k := r.StateKey()
-		if st[r.Subscription] == nil {
-			st[r.Subscription] = map[string]map[string]Result{}
-		}
-		if st[r.Subscription][k] == nil {
-			st[r.Subscription][k] = map[string]Result{}
-		}
-		st[r.Subscription][k][r.Action] = r
-	}
-	b, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(e.Cfg.StateDir, "state-*.json")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), filepath.Join(e.Cfg.StateDir, "state.json"))
+	st.merge(plain)
+	return writeAtomic(e.Cfg.StateDir, "state.json", st)
 }

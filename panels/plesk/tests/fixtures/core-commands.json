@@ -135,6 +135,7 @@
     "backup": {
       "flags": [
         "all",
+        "job",
         "no-forget",
         "subscription",
         "unit"

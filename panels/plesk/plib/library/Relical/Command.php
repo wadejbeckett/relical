@@ -101,7 +101,7 @@ final class Command
         'report' => [],
         'commands' => [],
         'mailboxes' => ['subscription'],
-        'backup' => ['subscription', 'all', 'unit', 'no-forget'],
+        'backup' => ['subscription', 'all', 'unit', 'no-forget', 'job'],
         'forget' => ['subscription', 'all'],
         'check' => ['subscription', 'all', 'read-data-subset'],
         'snapshots' => ['subscription', 'unit'],
@@ -146,8 +146,9 @@ final class Command
 
     /**
      * The validator of each value flag of the archive, escrow and usage
-     * commands (design 4.3; the core checks the same patterns). Every
-     * pattern is ASCII, and none lets a value start with "-".
+     * commands (design 4.3) and of `backup --job` (contract 0.4.0); the
+     * core checks the same patterns. Every pattern is ASCII, and none lets
+     * a value start with "-".
      */
     private const VALIDATORS = [
         'archive' => 'archiveId',
@@ -165,6 +166,7 @@ final class Command
         'confirm' => 'domain',
         'confirm-account' => 'confirmAccount',
         'mailbox' => 'mailbox',
+        'job' => 'backupJobId',
     ];
 
     private const ARCHIVE_ID = '/^a[0-9a-f]{16}$/D';
@@ -178,6 +180,8 @@ final class Command
     private const ACCOUNT = '/^[A-Za-z0-9][A-Za-z0-9._@+-]{0,99}$/D';
     /** A long job of the panel (archive-job.php). */
     private const JOB_ID = '/^j[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$/D';
+    /** A backup job's id (the config's jobs[].id, `backup --job`), as the core's config.ValidJobID. */
+    private const BACKUP_JOB_ID = '/^j[a-z0-9-]{1,31}$/D';
 
     /** @var list<string> */
     private array $argv;
@@ -210,6 +214,12 @@ final class Command
 
         switch ($command) {
             case 'backup':
+                if (array_key_exists('job', $flags)) {
+                    // A job's run, on its own, as the core takes it.
+                    $out = self::emit('job', self::required($flags, 'job', [self::class, self::VALIDATORS['job']]));
+                    self::only($flags, ['job']);
+                    break;
+                }
                 $out = self::target($flags);
                 $unit = self::optional($flags, 'unit', [self::class, 'unit']);
                 self::unitFitsTarget($flags, $unit);
@@ -929,6 +939,12 @@ final class Command
     public static function jobId(string $value): string
     {
         return self::match(self::JOB_ID, $value, 'job id must be jYYYYmmddTHHMMSSZ-<6 hexadecimal digits>');
+    }
+
+    /** A backup job's id: "j" and 1 to 31 of a-z, 0-9 and "-". */
+    public static function backupJobId(string $value): string
+    {
+        return self::match(self::BACKUP_JOB_ID, $value, 'backup job id must be "j" and 1 to 31 of a-z, 0-9 and "-"');
     }
 
     public static function subscription(string $value): string

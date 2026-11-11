@@ -36,6 +36,7 @@ commands:
   inventory
   mailboxes --subscription S
   backup    --subscription S | --all [--unit mail|files|db|panel-config] [--no-forget]
+  backup    --job J
   forget    --subscription S | --all
   check     --subscription S | --all [--read-data-subset 5%]
   snapshots --subscription S [--unit mail|files|db|panel-config]
@@ -67,7 +68,8 @@ commands:
   usage            [--write]`
 
 // commandFlags lists the flags each command accepts: the whole table of
-// the 0.3.0 contract (docs/contract/0.3.0.md, 4.3). `relical commands`
+// the 0.3.0 contract (docs/contract/0.3.0.md, 4.3) and the flags 0.4.0
+// adds (docs/contract/0.4.0.md, slice sections). `relical commands`
 // prints it, and the extension's allow-list is built from that output
 // (panels/plesk/tests/fixtures/core-commands.json).
 var commandFlags = map[string][]string{
@@ -77,7 +79,7 @@ var commandFlags = map[string][]string{
 	"report":    {},
 	"commands":  {},
 	"mailboxes": {"subscription"},
-	"backup":    {"subscription", "all", "unit", "no-forget"},
+	"backup":    {"subscription", "all", "unit", "no-forget", "job"},
 	"forget":    {"subscription", "all"},
 	"check":     {"subscription", "all", "read-data-subset"},
 	"snapshots": {"subscription", "unit"},
@@ -119,8 +121,8 @@ var noInventory = map[string]bool{
 // options are the values of every flag; one FlagSet defines them all, so
 // each flag name has one type whatever the command.
 type options struct {
-	subscription, unit, domain, mailbox, snapshot, folder, subset, path, database *string
-	all, noForget                                                                 *bool
+	subscription, unit, domain, mailbox, snapshot, folder, subset, path, database, job *string
+	all, noForget                                                                      *bool
 
 	archive, from, folderGUID, asAt, since, before, into, request, actor, alarm *string
 	plan, confirm, confirmAccount, identity, in, out                            *string
@@ -143,6 +145,7 @@ func newFlagSet(cmd string, stderr io.Writer) (*flag.FlagSet, options) {
 		path:         fs.String("path", "", "path relative to the webspace root (restore --unit files, ls)"),
 		database:     fs.String("database", "", "database name (restore --unit db)"),
 		noForget:     fs.Bool("no-forget", false, "backup --all: do not apply retention afterwards"),
+		job:          fs.String("job", "", "job id: backup the job's sources of every subscription it covers"),
 
 		archive:        fs.String("archive", "", "archive id"),
 		from:           fs.String("from", "", "archive mailbox number"),
@@ -356,6 +359,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		d, err := escrow.Decrypt(*o.identity, *o.in, *o.out)
 		return emit(stdout, d, err)
 	case "backup", "forget", "check":
+		if set["job"] {
+			// backup --job J: the job's run, on its own.
+			if !config.ValidJobID(*o.job) {
+				return usageError(stderr, fmt.Sprintf("--job %q is not a job id (j and 1 to 31 of a-z, 0-9 and -)", *o.job))
+			}
+			for _, f := range []string{"subscription", "all", "unit", "no-forget"} {
+				if set[f] {
+					return usageError(stderr, fmt.Sprintf("backup --job does not take --%s", f))
+				}
+			}
+			break
+		}
 		if (*subName == "") == !*all {
 			return usageError(stderr, "give exactly one of --subscription or --all")
 		}
@@ -412,6 +427,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		return emit(stdout, nil, err)
+	}
+	var runJob *config.Job
+	if set["job"] {
+		if len(cfg.Jobs) == 0 {
+			return emit(stdout, nil, fmt.Errorf("%s --job: the configuration has no jobs", cmd))
+		}
+		j, ok := cfg.Job(*o.job)
+		if !ok {
+			return emit(stdout, nil, fmt.Errorf("job %s is not in the configuration", *o.job))
+		}
+		runJob = &j
 	}
 	if impl, ok := implemented[cmd]; ok && *unit != "" && !impl[*unit] {
 		return emit(stdout, nil, fmt.Errorf("unit %s is not supported by this version of relical", *unit))
@@ -473,7 +499,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	if cmd == "inventory" {
 		return emit(stdout, env.Inv, nil)
 	}
-	if lg != nil && *all && len(env.Inv.Skipped) > 0 {
+	if lg != nil && (*all || runJob != nil) && len(env.Inv.Skipped) > 0 {
 		lg.Skipped(env.Inv.Skipped)
 	}
 	if err := env.Prepare(); err != nil {
@@ -575,6 +601,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return emit(stdout, res, err)
 	}
 
+	// backup --job: the job's lock, then the run lock, then the job's run.
+	if runJob != nil {
+		return runBackupJob(ctx, env, runJob, lg, stdout, stderr)
+	}
+
 	// backup, forget, check. forget and check --all also cover the panel
 	// configuration's repository when the server backs it up.
 	subs := env.Inv.Subscriptions
@@ -669,6 +700,81 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		}
 	}
 	return code
+}
+
+// runBackupJob runs backup --job: every subscription the job covers,
+// the job's sources, at its destination, recorded in state-jobs.json.
+//
+// It takes locks/job-<id>.lock first: a second start of a job that is
+// running is skipped with a note (exit 0) and takes nothing else. Then it
+// takes relical.lock like every 0.3.0 run, so a job's run never overlaps
+// the nightly backup or its forget --prune (refused with "another relical
+// run holds the lock").
+func runBackupJob(ctx context.Context, env job.Env, j *config.Job, lg *job.Log, stdout, stderr io.Writer) int {
+	cfg := env.Cfg
+	unlockJob, err := job.JobLock(cfg.StateDir, j.ID)
+	if errors.Is(err, job.ErrJobRunning) {
+		note := fmt.Sprintf("job %s is already running; this start was skipped", j.ID)
+		if lg != nil {
+			lg.Note(note)
+		}
+		return emitJSON(stdout, []job.Result{{Job: j.ID, Action: "backup", Time: env.Now().UTC(), OK: true, Note: note}}, nil)
+	}
+	if err != nil {
+		return emitJSON(stdout, nil, logError(lg, err))
+	}
+	defer unlockJob()
+	unlock, err := job.Lock(cfg.StateDir)
+	if err != nil {
+		return emitJSON(stdout, nil, logError(lg, err))
+	}
+	defer unlock()
+	if err := env.CleanStaging(); err != nil {
+		return emitJSON(stdout, nil, logError(lg, err))
+	}
+	env.Job = j
+	env.Breaker = job.NewBreaker()
+	// Invalid inventory entries were left out: the job covers the whole
+	// server, so they fail its run, as they fail backup --all; they are
+	// logged but not recorded.
+	invalid := env.InvalidResults("backup")
+	for _, r := range invalid {
+		if lg != nil {
+			lg.Result(r)
+		}
+	}
+	saveWarned := false
+	env.Progress = func(rs []job.Result) {
+		if err := env.Record(rs); err != nil && !saveWarned {
+			saveWarned = true
+			fmt.Fprintln(stderr, "warning: state not saved:", err)
+		}
+		if lg != nil {
+			for _, r := range rs {
+				lg.Result(r)
+			}
+		}
+	}
+	results := env.BackupJob(ctx)
+	if len(results) == 0 && lg != nil {
+		lg.Note(fmt.Sprintf("job %s covers no subscription in the inventory; nothing was backed up", j.ID))
+	}
+	results = append(invalid, results...)
+	code := emitJSON(stdout, results, nil) // already logged as they came
+	for _, r := range results {
+		if !r.OK {
+			code = 1
+		}
+	}
+	return code
+}
+
+// logError writes err to the run log, when there is one, and returns it.
+func logError(lg *job.Log, err error) error {
+	if lg != nil {
+		lg.Error(err)
+	}
+	return err
 }
 
 // runEscrow runs one key escrow: to the escrow destination's Target,

@@ -545,6 +545,18 @@ func (inv Inventory) Find(name string) (Subscription, bool) {
 	return Subscription{}, false
 }
 
+// CoveredBy returns, in inventory order, the subscriptions whose jobs
+// name the job id: those the adapter resolved its Covers and Except to.
+func (inv Inventory) CoveredBy(id string) []Subscription {
+	var out []Subscription
+	for _, s := range inv.Subscriptions {
+		if _, ok := s.Job(id); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // ByMailDomain returns the subscription that owns mail domain d.
 func (inv Inventory) ByMailDomain(d string) (Subscription, bool) {
 	for _, s := range inv.Subscriptions {

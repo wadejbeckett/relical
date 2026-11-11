@@ -66,14 +66,18 @@ func (e Env) checkDefaultsFile() error {
 }
 
 // BackupDatabases backs up each of the subscription's databases into its
-// own snapshot tagged db and db:<name>. The dump is streamed from
+// own snapshot tagged db and db:<name> (and, in a job's run, job:<id> and
+// relical-job). The dump is streamed from
 // mysqldump into restic and never written to disk. A failing dump fails
 // that database only. Database types other than mysql are skipped.
 func (e Env) BackupDatabases(ctx context.Context, sub inventory.Subscription) []Result {
-	if !sub.Has(DBTag) {
+	if !e.has(sub, DBTag) {
 		res := e.result(sub.Name, DBTag, "backup")
 		res.OK = true
 		res.Note = "db is not among the subscription's features; nothing to back up"
+		if e.Job != nil {
+			res.Note = "db is not among the job's sources; nothing to back up"
+		}
 		return []Result{res}
 	}
 	if len(sub.Databases) == 0 {
@@ -128,7 +132,7 @@ func (e Env) backupDatabase(ctx context.Context, r restic.Runner, sub inventory.
 	if strings.HasPrefix(db, "-") {
 		return failed(res, fmt.Errorf("database name %q starts with -; refused", db))
 	}
-	sum, err := r.BackupStdin(ctx, e.MysqldumpCommand(db), DumpFilename(db), []string{DBTag, DBTag + ":" + db})
+	sum, err := r.BackupStdin(ctx, e.MysqldumpCommand(db), DumpFilename(db), e.tags(DBTag, DBTag+":"+db))
 	if err != nil {
 		return failed(res, err)
 	}

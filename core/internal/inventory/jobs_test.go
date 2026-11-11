@@ -78,3 +78,28 @@ func TestSubscriptionJobRefusals(t *testing.T) {
 		t.Errorf("unknown key: %v", err)
 	}
 }
+
+// CoveredBy lists, in inventory order, the subscriptions whose jobs name
+// the job; none for a job no entry names.
+func TestCoveredBy(t *testing.T) {
+	inv, err := load(context.Background(), cfgWith(list(
+		sub(map[string]any{"jobs": []map[string]any{{"id": "j1", "retention": nil}}}),
+		sub(map[string]any{"id": "18", "name": "other.example.test", "mail_domains": []string{"other.example.test"},
+			"databases": []map[string]string{}, "jobs": []map[string]any{{"id": "j2", "retention": nil}}}),
+		sub(map[string]any{"id": "19", "name": "third.example.test", "mail_domains": []string{"third.example.test"},
+			"databases": []map[string]string{}, "jobs": []map[string]any{{"id": "j2", "retention": nil}, {"id": "j1", "retention": nil}}}),
+	)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, s := range inv.CoveredBy("j1") {
+		names = append(names, s.Name)
+	}
+	if strings.Join(names, " ") != "example.test third.example.test" {
+		t.Errorf("j1 covers %q", names)
+	}
+	if got := inv.CoveredBy("j9"); len(got) != 0 {
+		t.Errorf("j9 covers %+v", got)
+	}
+}
