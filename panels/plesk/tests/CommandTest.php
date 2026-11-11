@@ -226,6 +226,8 @@ final class CommandTest extends TestCase
         yield 'backup panel config' => [['backup', '--subscription', '_server', '--unit', 'panel-config'], ['backup', '--subscription', '_server', '--unit', 'panel-config']];
         yield 'backup a job' => [['backup', '--job', 'j1'], ['backup', '--job', 'j1']];
         yield 'backup a job with a long id' => [['backup', '--job', 'jweb-backup-2'], ['backup', '--job', 'jweb-backup-2']];
+        yield 'backup a job without forget' => [['backup', '--no-forget', '--job', 'j1'], ['backup', '--job', 'j1', '--no-forget']];
+        yield 'forget a job' => [['forget', '--job', 'j1'], ['forget', '--job', 'j1']];
         yield 'snapshots of a job' => [['snapshots', '--job', 'j1', '--subscription', 'example.test', '--unit', 'files'], ['snapshots', '--subscription', 'example.test', '--unit', 'files', '--job', 'j1']];
         yield 'snapshots of a job, every unit' => [['snapshots', '--subscription', 'example.test', '--job', 'j1'], ['snapshots', '--subscription', 'example.test', '--job', 'j1']];
         yield 'ls of a job' => [['ls', '--job', 'j1', '--subscription', 'example.test', '--snapshot', 'abcdef12'], ['ls', '--subscription', 'example.test', '--snapshot', 'abcdef12', '--job', 'j1']];
@@ -327,7 +329,8 @@ final class CommandTest extends TestCase
         yield 'job with all' => [['backup', '--job', 'j1', '--all']];
         yield 'job with a subscription' => [['backup', '--job', 'j1', '--subscription', 'example.test']];
         yield 'job with a unit' => [['backup', '--job', 'j1', '--unit', 'files']];
-        yield 'job without forget' => [['backup', '--job', 'j1', '--no-forget']];
+        yield 'job without forget with all' => [['backup', '--job', 'j1', '--no-forget', '--all']];
+        yield 'job without forget given a value' => [['backup', '--job', 'j1', '--no-forget', 'true']];
         yield 'job without a value' => [['backup', '--job']];
         yield 'job id upper case' => [['backup', '--job', 'J1']];
         yield 'job id without the j' => [['backup', '--job', 'x1']];
@@ -335,7 +338,12 @@ final class CommandTest extends TestCase
         yield 'job id too long' => [['backup', '--job', 'j' . str_repeat('a', 32)]];
         yield 'job id with a colon' => [['backup', '--job', 'j1:x']];
         yield 'job id of a panel task' => [['backup', '--job', 'j20261106T030500Z-3fa8c2']];
-        yield 'job on forget' => [['forget', '--job', 'j1']];
+        yield 'forget a job with all' => [['forget', '--job', 'j1', '--all']];
+        yield 'forget a job with a subscription' => [['forget', '--job', 'j1', '--subscription', 'example.test']];
+        yield 'forget a job without a value' => [['forget', '--job']];
+        yield 'forget a job id upper case' => [['forget', '--job', 'J1']];
+        yield 'forget a job id of a panel task' => [['forget', '--job', 'j20261106T030500Z-3fa8c2']];
+        yield 'forget a job without forget' => [['forget', '--job', 'j1', '--no-forget']];
         yield 'job on report' => [['report', '--job', 'j1']];
         yield 'job on check' => [['check', '--all', '--job', 'j1']];
         yield 'job on snapshots, upper case' => [['snapshots', '--subscription', 'example.test', '--job', 'J1']];

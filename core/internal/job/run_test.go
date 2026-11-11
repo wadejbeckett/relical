@@ -104,7 +104,7 @@ func TestDestinationOverrideAndRetention(t *testing.T) {
 	if r := e.Forget(context.Background(), sub); !r.OK {
 		t.Fatalf("%+v", r)
 	}
-	if !strings.Contains(repoEnv(env), "RESTIC_REPOSITORY=/other/example.test") || !strings.Contains(log(), "forget --group-by tags --keep-daily 3 --keep-weekly 0 --keep-monthly 0 --keep-tag archive --prune\n") {
+	if !strings.Contains(repoEnv(env), "RESTIC_REPOSITORY=/other/example.test") || !strings.Contains(log(), "forget --group-by tags --keep-daily 3 --keep-weekly 0 --keep-monthly 0 --keep-tag archive --keep-tag relical-job --prune\n") {
 		t.Errorf("%s", log())
 	}
 }
@@ -114,13 +114,13 @@ func TestForgetRemoteSkips(t *testing.T) {
 	keysEnsure(t, e)
 	sub := mustSub(t, e, "example.test")
 	r := e.Forget(context.Background(), sub)
-	want := "for the repository /repo/example.test: restic forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune"
+	want := "for the repository /repo/example.test: restic forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --keep-tag relical-job --prune"
 	if !r.OK || !strings.Contains(r.Note, "prune: remote") || !strings.HasSuffix(r.Note, want) || log() != "" {
 		t.Fatalf("%+v\n%s", r, log())
 	}
 	// A subscription's own retention is the one reported, keep-last too.
 	sub.Retention = &config.Retention{Daily: 3, Last: 40}
-	if r := e.Forget(context.Background(), sub); !strings.HasSuffix(r.Note, ": restic forget --group-by tags --keep-daily 3 --keep-weekly 0 --keep-monthly 0 --keep-last 40 --keep-tag archive --prune") {
+	if r := e.Forget(context.Background(), sub); !strings.HasSuffix(r.Note, ": restic forget --group-by tags --keep-daily 3 --keep-weekly 0 --keep-monthly 0 --keep-last 40 --keep-tag archive --keep-tag relical-job --prune") {
 		t.Errorf("%+v", r)
 	}
 	// The note prints exactly what a local forget runs.
@@ -172,7 +172,7 @@ func TestForgetLocalRunsPrune(t *testing.T) {
 	e, _, log := setup(t, "local")
 	keysEnsure(t, e)
 	r := e.Forget(context.Background(), mustSub(t, e, "example.test"))
-	if !r.OK || r.Note != "" || !strings.Contains(log(), "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune\n") {
+	if !r.OK || r.Note != "" || !strings.Contains(log(), "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --keep-tag relical-job --prune\n") {
 		t.Fatalf("%+v\n%s", r, log())
 	}
 }
@@ -193,7 +193,7 @@ func TestForgetWithoutUnitsRunsWhenKeyExists(t *testing.T) {
 		if !r.OK || r.Error != "" || !strings.HasPrefix(r.Note, NoUnitsRetentionNote) {
 			t.Fatalf("%s: %+v", prune, r)
 		}
-		argv := "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune"
+		argv := "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --keep-tag relical-job --prune"
 		switch prune {
 		case "local":
 			if r.Note != NoUnitsRetentionNote || !strings.Contains(log(), argv+"\n") || !strings.Contains(log(), "unlock") {

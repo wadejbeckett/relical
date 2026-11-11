@@ -416,15 +416,37 @@ func (r Runner) Snapshots(ctx context.Context, tag string) ([]Snapshot, error) {
 // snapshot written into a backup repository by mistake is never pruned.
 const ArchiveTag = "archive"
 
+// JobTag is on every snapshot of a job's run (new in 0.4.0). The 0.3.0
+// forget keeps every snapshot that carries it (--keep-tag), so it never
+// thins a job's copies; a job thins its own with ForgetJob.
+//
+// JobTagPrefix and the job's id form the other tag of a job's snapshot,
+// job:<id>, which a job's forget filters on.
+const (
+	JobTag       = "relical-job"
+	JobTagPrefix = "job:"
+)
+
 // ForgetArgs is the restic forget command line (without the global
 // flags the runner adds) that Forget runs: keep applied to every group
 // of snapshots, --keep-hourly only when keep.Hourly is above 0 (so a
 // retention without it gives the arguments of 0.3.0), --keep-last only
-// when keep.Last is above 0, --keep-tag archive always, and --prune when
-// prune is set. The note for a destination that prunes on its own host
-// prints the same arguments.
+// when keep.Last is above 0, --keep-tag archive and --keep-tag
+// relical-job always, and --prune when prune is set. The note for a
+// destination that prunes on its own host prints the same arguments.
 func ForgetArgs(groupBy string, keep config.Retention, prune bool) []string {
 	args := []string{"forget", "--group-by", groupBy}
+	args = append(args, keepArgs(keep)...)
+	args = append(args, "--keep-tag", ArchiveTag, "--keep-tag", JobTag)
+	if prune {
+		args = append(args, "--prune")
+	}
+	return args
+}
+
+// keepArgs are the keep counts of ForgetArgs and ForgetJobArgs.
+func keepArgs(keep config.Retention) []string {
+	var args []string
 	if keep.Hourly > 0 {
 		args = append(args, "--keep-hourly", strconv.Itoa(keep.Hourly))
 	}
@@ -435,20 +457,55 @@ func ForgetArgs(groupBy string, keep config.Retention, prune bool) []string {
 	if keep.Last > 0 {
 		args = append(args, "--keep-last", strconv.Itoa(keep.Last))
 	}
+	return args
+}
+
+// ForgetJobArgs is the restic forget command line of one job's forget:
+// only the snapshots tagged jobTag (job:<id>) that host made (--tag and
+// --host, which restic applies before grouping), then the group and keep
+// arguments of ForgetArgs less --keep-tag relical-job, which every such
+// snapshot carries. Its guards: it refuses a jobTag that is not one
+// job:<id> tag, an empty host and a keep that would keep nothing, so a
+// job's forget never runs without its filters.
+func ForgetJobArgs(groupBy, jobTag, host string, keep config.Retention, prune bool) ([]string, error) {
+	id := strings.TrimPrefix(jobTag, JobTagPrefix)
+	if id == jobTag || !config.ValidJobID(id) {
+		return nil, fmt.Errorf("restic forget: %q is not a job's tag; nothing was forgotten", jobTag)
+	}
+	if host == "" {
+		return nil, errors.New("restic forget: a job's forget needs the server's host; nothing was forgotten")
+	}
+	if err := keep.Validate(); err != nil {
+		return nil, fmt.Errorf("restic forget: %w; nothing was forgotten", err)
+	}
+	args := []string{"forget", "--tag", jobTag, "--host", host, "--group-by", groupBy}
+	args = append(args, keepArgs(keep)...)
 	args = append(args, "--keep-tag", ArchiveTag)
 	if prune {
 		args = append(args, "--prune")
 	}
-	return args
+	return args, nil
 }
 
 // Forget applies keep to every group of snapshots (groupBy, for example
 // "tags", so mail, files and each database are kept apart) and prunes
 // when prune is set (ForgetArgs). It considers every snapshot in the
 // repository, whichever host made it: the runner sets no RESTIC_HOST,
-// which restic would take as a host filter.
+// which restic would take as a host filter. Job snapshots are kept.
 func (r Runner) Forget(ctx context.Context, groupBy string, keep config.Retention, prune bool) error {
 	_, err := r.run(ctx, ForgetArgs(groupBy, keep, prune)...)
+	return err
+}
+
+// ForgetJob applies keep to the snapshots of one job (jobTag, job:<id>)
+// that this runner's host made, and prunes when prune is set
+// (ForgetJobArgs, whose refusals run no restic).
+func (r Runner) ForgetJob(ctx context.Context, groupBy, jobTag string, keep config.Retention, prune bool) error {
+	args, err := ForgetJobArgs(groupBy, jobTag, r.Host, keep, prune)
+	if err != nil {
+		return err
+	}
+	_, err = r.run(ctx, args...)
 	return err
 }
 

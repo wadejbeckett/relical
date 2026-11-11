@@ -36,8 +36,9 @@ commands:
   inventory
   mailboxes --subscription S
   backup    --subscription S | --all [--unit mail|files|db|panel-config] [--no-forget]
-  backup    --job J
+  backup    --job J [--no-forget]
   forget    --subscription S | --all
+  forget    --job J
   check     --subscription S | --all [--read-data-subset 5%]
   snapshots --subscription S [--unit mail|files|db|panel-config] [--job J]
   ls        --subscription S --snapshot ID [--path P] [--job J]
@@ -80,7 +81,7 @@ var commandFlags = map[string][]string{
 	"commands":  {},
 	"mailboxes": {"subscription"},
 	"backup":    {"subscription", "all", "unit", "no-forget", "job"},
-	"forget":    {"subscription", "all"},
+	"forget":    {"subscription", "all", "job"},
 	"check":     {"subscription", "all", "read-data-subset"},
 	"snapshots": {"subscription", "unit", "job"},
 	"ls":        {"subscription", "snapshot", "path", "job"},
@@ -144,8 +145,8 @@ func newFlagSet(cmd string, stderr io.Writer) (*flag.FlagSet, options) {
 		subset:       fs.String("read-data-subset", "", "check: also read this share of the data, e.g. 5%"),
 		path:         fs.String("path", "", "path relative to the webspace root (restore --unit files, ls)"),
 		database:     fs.String("database", "", "database name (restore --unit db)"),
-		noForget:     fs.Bool("no-forget", false, "backup --all: do not apply retention afterwards"),
-		job:          fs.String("job", "", "job id: backup runs the job; snapshots, ls, restore and status read only its copies and results"),
+		noForget:     fs.Bool("no-forget", false, "backup --all and backup --job: do not apply retention afterwards"),
+		job:          fs.String("job", "", "job id: backup and forget run the job; snapshots, ls, restore and status read only its copies and results"),
 
 		archive:        fs.String("archive", "", "archive id"),
 		from:           fs.String("from", "", "archive mailbox number"),
@@ -363,10 +364,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return emit(stdout, d, err)
 	case "backup", "forget", "check":
 		if set["job"] {
-			// backup --job J: the job's run, on its own.
-			for _, f := range []string{"subscription", "all", "unit", "no-forget"} {
+			// backup --job J (with --no-forget or not) and forget --job J:
+			// the job's run, on its own.
+			for _, f := range []string{"subscription", "all", "unit"} {
 				if set[f] {
-					return usageError(stderr, fmt.Sprintf("backup --job does not take --%s", f))
+					return usageError(stderr, fmt.Sprintf("%s --job does not take --%s", cmd, f))
 				}
 			}
 			break
@@ -617,9 +619,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return emit(stdout, res, err)
 	}
 
-	// backup --job: the job's lock, then the run lock, then the job's run.
+	// backup --job and forget --job: the job's lock, then the run lock,
+	// then the job's run.
 	if runJob != nil {
-		return runBackupJob(ctx, env, runJob, lg, stdout, stderr)
+		return runJobCommand(ctx, cmd, env, runJob, *noForget, lg, stdout, stderr)
 	}
 
 	// backup, forget, check: the 0.3.0 runs. They leave out a subscription
@@ -722,15 +725,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	return code
 }
 
-// runBackupJob runs backup --job: every subscription the job covers,
-// the job's sources, at its destination, recorded in state-jobs.json.
+// runJobCommand runs backup --job and forget --job, recorded in
+// state-jobs.json. backup --job backs up the job's sources of every
+// subscription the job covers, at its destination, then, unless the run
+// was interrupted or noForget is set, thins the job's copies to its Keep
+// as forget --job does (job.Env.ForgetJob: only snapshots tagged
+// job:<id> made by this server).
 //
 // It takes locks/job-<id>.lock first: a second start of a job that is
 // running is skipped with a note (exit 0) and takes nothing else. Then it
 // takes relical.lock like every 0.3.0 run, so a job's run never overlaps
 // the nightly backup or its forget --prune (refused with "another relical
 // run holds the lock").
-func runBackupJob(ctx context.Context, env job.Env, j *config.Job, lg *job.Log, stdout, stderr io.Writer) int {
+func runJobCommand(ctx context.Context, cmd string, env job.Env, j *config.Job, noForget bool, lg *job.Log, stdout, stderr io.Writer) int {
 	cfg := env.Cfg
 	unlockJob, err := job.JobLock(cfg.StateDir, j.ID)
 	if errors.Is(err, job.ErrJobRunning) {
@@ -738,7 +745,7 @@ func runBackupJob(ctx context.Context, env job.Env, j *config.Job, lg *job.Log, 
 		if lg != nil {
 			lg.Note(note)
 		}
-		return emitJSON(stdout, []job.Result{{Job: j.ID, Action: "backup", Time: env.Now().UTC(), OK: true, Note: note}}, nil)
+		return emitJSON(stdout, []job.Result{{Job: j.ID, Action: cmd, Time: env.Now().UTC(), OK: true, Note: note}}, nil)
 	}
 	if err != nil {
 		return emitJSON(stdout, nil, logError(lg, err))
@@ -757,7 +764,7 @@ func runBackupJob(ctx context.Context, env job.Env, j *config.Job, lg *job.Log, 
 	// Invalid inventory entries were left out: the job covers the whole
 	// server, so they fail its run, as they fail backup --all; they are
 	// logged but not recorded.
-	invalid := env.InvalidResults("backup")
+	invalid := env.InvalidResults(cmd)
 	for _, r := range invalid {
 		if lg != nil {
 			lg.Result(r)
@@ -775,9 +782,22 @@ func runBackupJob(ctx context.Context, env job.Env, j *config.Job, lg *job.Log, 
 			}
 		}
 	}
-	results := env.BackupJob(ctx)
-	if len(results) == 0 && lg != nil {
-		lg.Note(fmt.Sprintf("job %s covers no subscription in the inventory; nothing was backed up", j.ID))
+	var results []job.Result
+	if cmd == "backup" {
+		results = env.BackupJob(ctx)
+		if len(results) == 0 && lg != nil {
+			lg.Note(fmt.Sprintf("job %s covers no subscription in the inventory; nothing was backed up", j.ID))
+		}
+		// As after backup --all: never after an interrupted run (a stop
+		// or a reboot must not start a prune).
+		if ctx.Err() == nil && !noForget {
+			results = append(results, env.ForgetJob(ctx)...)
+		}
+	} else {
+		results = env.ForgetJob(ctx)
+		if len(results) == 0 && lg != nil {
+			lg.Note(fmt.Sprintf("job %s covers no subscription in the inventory; nothing was forgotten", j.ID))
+		}
 	}
 	results = append(invalid, results...)
 	code := emitJSON(stdout, results, nil) // already logged as they came

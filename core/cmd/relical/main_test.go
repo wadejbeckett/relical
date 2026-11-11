@@ -466,7 +466,7 @@ func TestBackupAllRunsRetentionUnlessInterrupted(t *testing.T) {
 	forgets := func() int {
 		b, _ := os.ReadFile(os.Getenv("FAKE_LOG"))
 		// Every forget the run makes keeps the archive tag.
-		if n := strings.Count(string(b), "forget --group-by"); n != strings.Count(string(b), "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune\n") {
+		if n := strings.Count(string(b), "forget --group-by"); n != strings.Count(string(b), "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --keep-tag relical-job --prune\n") {
 			t.Fatalf("a forget with other arguments:\n%s", b)
 		}
 		return strings.Count(string(b), "forget --group-by tags")

@@ -354,8 +354,8 @@ func validInvocations() map[string][][]string {
 	return map[string][][]string{
 		"version": {{}}, "inventory": {{}}, "status": {{}, {"--job", "j1"}}, "report": {{}}, "commands": {{}},
 		"mailboxes": {{"--subscription", "example.test"}},
-		"backup":    {{"--subscription", "example.test"}, {"--all", "--unit", "mail", "--no-forget"}, {"--job", "j1"}},
-		"forget":    {{"--all"}, {"--subscription", "example.test"}},
+		"backup":    {{"--subscription", "example.test"}, {"--all", "--unit", "mail", "--no-forget"}, {"--job", "j1"}, {"--job", "j1", "--no-forget"}},
+		"forget":    {{"--all"}, {"--subscription", "example.test"}, {"--job", "j1"}},
 		"check":     {{"--subscription", "example.test", "--read-data-subset", "5%"}, {"--all"}},
 		"snapshots": {{"--subscription", "example.test", "--unit", "mail"}, {"--subscription", "example.test", "--job", "j1"}},
 		"ls":        {{"--subscription", "example.test", "--snapshot", "latest", "--path", "httpdocs"}, {"--subscription", "example.test", "--snapshot", "0123abcd", "--job", "j1"}},
