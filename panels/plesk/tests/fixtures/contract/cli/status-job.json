@@ -7,6 +7,9 @@
     "files": {
       "backup": {"subscription": "example.test", "unit": "files", "action": "backup", "time": "2026-11-11T02:00:00Z", "ok": true,
         "snapshot": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "files_new": 3, "data_added": 1024, "seconds": 1.5, "job": "j1"}
+    },
+    "repository": {
+      "forget": {"subscription": "example.test", "action": "forget", "time": "2026-11-11T02:00:05Z", "ok": true, "job": "j1"}
     }
   }
 }

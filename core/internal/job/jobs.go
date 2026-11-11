@@ -8,10 +8,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
+	"github.com/wadejbeckett/relical/core/internal/restic"
 )
 
 // The tags of a job's snapshots, besides the unit's own: JobTagPrefix and
@@ -19,13 +22,20 @@ import (
 // filter on), and JobTag on every job snapshot, which the 0.3.0 forget
 // keeps (--keep-tag) so it never thins a job's copies.
 const (
-	JobTagPrefix = "job:"
-	JobTag       = "relical-job"
+	JobTagPrefix = restic.JobTagPrefix
+	JobTag       = restic.JobTag
 )
 
 // JobStateFile holds the results of job runs (JobState), beside
 // state.json, which keeps its 0.3.0 shape and only results without a job.
 const JobStateFile = "state-jobs.json"
+
+// JobCopiesFile records, per job and subscription, the time of the last
+// copy the job recorded (JobCopies). state-jobs.json keeps only the last
+// result of each action, so a failed backup overwrites the one that held
+// a snapshot; this record is never cleared, so a job's forget can tell a
+// repository that was never made from one that is lost.
+const JobCopiesFile = "jobs-copied.json"
 
 // LogExcludes are the patterns of DefaultFileExcludes that leave out a
 // subscription's log files: a job with Leave out log files unticked drops
@@ -120,6 +130,93 @@ func (e Env) BackupJob(ctx context.Context) []Result {
 	return results
 }
 
+// JobRetentionFor is what the run's job keeps of sub: the subscription's
+// own retention for the job when the inventory gives one (the
+// extension's Inventory::KEEP_EVERYTHING among them), else the job's
+// Keep table. It needs e.Job.
+func (e Env) JobRetentionFor(sub inventory.Subscription) config.Retention {
+	if sj, ok := sub.Job(e.Job.ID); ok && sj.Retention != nil {
+		return *sj.Retention
+	}
+	return e.Job.Keep.Retention()
+}
+
+// ForgetJob runs forgetJob for every subscription the run's job covers
+// (in inventory order), with the breaker. Without e.Job it forgets
+// nothing.
+func (e Env) ForgetJob(ctx context.Context) []Result {
+	if e.Job == nil {
+		return []Result{}
+	}
+	return e.eachRepository(ctx, e.JobSubscriptions(), "forget", func(s inventory.Subscription) Result { return e.forgetJob(ctx, s) })
+}
+
+// forgetJob thins the job's copies of sub in its repository at the job's
+// destination to JobRetentionFor: restic forget --tag job:<id> --host
+// <server_id> (restic.ForgetJobArgs), so no snapshot of the 0.3.0 runs,
+// of another job or of another host is ever considered, and prunes. A
+// subscription without a key has nothing stored anywhere (a note). Its
+// key may be the 0.3.0 one, so restic's exit 10 on the unlock (no
+// repository at the job's destination) is the note NoRepositoryNote
+// while the job has never recorded a copy of sub, and fails once it has.
+func (e Env) forgetJob(ctx context.Context, sub inventory.Subscription) Result {
+	res := e.result(sub.Name, "", "forget")
+	keep := e.JobRetentionFor(sub)
+	tag := JobTagPrefix + e.Job.ID
+	args, err := restic.ForgetJobArgs(GroupBy, tag, e.Cfg.ServerID, keep, true)
+	if err != nil {
+		return failed(res, err)
+	}
+	r, dst, err := e.Runner(sub)
+	if err != nil {
+		return e.noRepository(res, sub, err)
+	}
+	if dst.Prune == "remote" {
+		res.OK = true
+		repo, _ := config.RedactRepository(dst.Repository)
+		res.Note = fmt.Sprintf("pruning runs on the destination host (prune: remote); it must run, for the repository %s: restic %s",
+			repo, strings.Join(args, " "))
+		return res
+	}
+	if err := r.Unlock(ctx); err != nil {
+		if restic.ExitCode(err) == restic.ExitNoRepository && !e.jobHasCopied(sub) {
+			res.OK = true
+			res.Note = NoRepositoryNote
+			return res
+		}
+		return failed(res, err)
+	}
+	if err := r.ForgetJob(ctx, GroupBy, tag, keep, true); err != nil {
+		return failed(res, err)
+	}
+	res.OK = true
+	return res
+}
+
+// jobHasCopied is whether the run's job has ever recorded a copy of sub:
+// an entry in jobs-copied.json (JobCopies), which a failed backup never
+// clears, or a snapshot in state-jobs.json. An unreadable file counts as
+// holding one, so a missing repository then fails.
+func (e Env) jobHasCopied(sub inventory.Subscription) bool {
+	copies, err := ReadJobCopies(e.Cfg.StateDir)
+	if err != nil {
+		return true
+	}
+	if _, ok := copies[e.Job.ID][sub.Name]; ok {
+		return true
+	}
+	js, err := ReadJobState(e.Cfg.StateDir)
+	if err != nil {
+		return true
+	}
+	for _, actions := range js[e.Job.ID][sub.Name] {
+		if r, ok := actions["backup"]; ok && r.Snapshot != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // JobLock takes locks/job-<id>.lock, exclusive and non-blocking, so that
 // two runs of one job never overlap; ErrJobRunning when another run holds
 // it. The state directory's locks/ must exist (Prepare).
@@ -205,9 +302,52 @@ func writeAtomic(stateDir, name string, v any) error {
 	return os.Rename(tmp.Name(), filepath.Join(stateDir, name))
 }
 
-// recordJobs merges results of job runs into state-jobs.json. The caller
-// holds state.lock.
+// JobCopies is jobs-copied.json: job id -> subscription -> the time of
+// the last recorded backup of the job that made a snapshot.
+type JobCopies map[string]map[string]time.Time
+
+// ReadJobCopies reads jobs-copied.json; a missing file is no copies.
+func ReadJobCopies(stateDir string) (JobCopies, error) {
+	c := JobCopies{}
+	b, err := os.ReadFile(filepath.Join(stateDir, JobCopiesFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, fmt.Errorf("%s: %w", JobCopiesFile, err)
+	}
+	return c, nil
+}
+
+// recordJobs merges results of job runs into state-jobs.json, and adds
+// every backup that made a snapshot to jobs-copied.json first (written
+// only when it changes). The caller holds state.lock.
 func (e Env) recordJobs(results []Result) error {
+	copies, err := ReadJobCopies(e.Cfg.StateDir)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, r := range results {
+		if r.Action != "backup" || r.Snapshot == "" {
+			continue
+		}
+		if copies[r.Job] == nil {
+			copies[r.Job] = map[string]time.Time{}
+		}
+		if t, ok := copies[r.Job][r.Subscription]; !ok || r.Time.After(t) {
+			copies[r.Job][r.Subscription] = r.Time
+			changed = true
+		}
+	}
+	if changed {
+		if err := writeAtomic(e.Cfg.StateDir, JobCopiesFile, copies); err != nil {
+			return err
+		}
+	}
 	js, err := ReadJobState(e.Cfg.StateDir)
 	if err != nil {
 		return err

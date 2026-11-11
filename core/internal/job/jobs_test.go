@@ -175,6 +175,13 @@ func TestRecordJobResultsInTheirOwnFile(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(dir, JobStateFile)); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("state-jobs.json: %v %v", fi, err)
 	}
+	copies, err := ReadJobCopies(dir)
+	if err != nil || len(copies) != 1 || !copies["j1"]["example.test"].Equal(e.Now()) || len(copies["j1"]) != 1 {
+		t.Errorf("jobs-copied.json: %+v %v", copies, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, JobCopiesFile)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("jobs-copied.json: %v %v", fi, err)
+	}
 
 	// A later 0.3.0 result goes to state.json only, byte for byte as 0.3.0
 	// wrote it, and leaves state-jobs.json as it was.
@@ -205,7 +212,7 @@ func TestRecordJobResultsInTheirOwnFile(t *testing.T) {
 	}
 }
 
-// A config without jobs never creates state-jobs.json.
+// A config without jobs never creates state-jobs.json or jobs-copied.json.
 func TestRecordWithoutJobsWritesNoJobState(t *testing.T) {
 	e, _, _ := setup(t, "local")
 	rs := e.BackupSubscription(context.Background(), mustSub(t, e, "example.test"), "")
@@ -214,6 +221,9 @@ func TestRecordWithoutJobsWritesNoJobState(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(e.Cfg.StateDir, JobStateFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("state-jobs.json written without jobs: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.Cfg.StateDir, JobCopiesFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("jobs-copied.json written without jobs: %v", err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(e.Cfg.StateDir, "state.json")); strings.Contains(string(b), `"job"`) {
 		t.Errorf("%s", b)
@@ -249,6 +259,26 @@ func TestReadJobStateMissingAndBroken(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, JobStateFile), []byte("{"), 0o600)
 	if _, err := ReadJobState(dir); err == nil || !strings.Contains(err.Error(), JobStateFile) {
 		t.Fatalf("%v", err)
+	}
+	if c, err := ReadJobCopies(dir); err != nil || len(c) != 0 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	os.WriteFile(filepath.Join(dir, JobCopiesFile), []byte("{"), 0o600)
+	if _, err := ReadJobCopies(dir); err == nil || !strings.Contains(err.Error(), JobCopiesFile) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// A jobs-copied.json that cannot be read counts as a recorded copy, so a
+// missing repository fails rather than passing as never made.
+func TestForgetJobMissingRepositoryWithABrokenCopyRecord(t *testing.T) {
+	e, env, _ := jobEnv(t)
+	writeKey(t, e, "example.test")
+	env["FAKE_UNLOCK_EXIT"] = "10"
+	os.WriteFile(filepath.Join(e.Cfg.StateDir, JobCopiesFile), []byte("{"), 0o600)
+	rs := e.ForgetJob(context.Background())
+	if len(rs) != 1 || rs[0].OK || !strings.Contains(rs[0].Error, "restic unlock: exit 10") {
+		t.Fatalf("%+v", rs)
 	}
 }
 
@@ -371,5 +401,201 @@ func TestMissingRepositoryFailsWithoutAJobElsewhere(t *testing.T) {
 	sub.Jobs = []inventory.SubscriptionJob{{ID: "j9"}}
 	if r := e.Forget(context.Background(), sub); r.OK {
 		t.Errorf("unknown job: %+v", r)
+	}
+}
+
+// forget --job j1 thins only j1's copies made by this server, in each
+// subscription's repository at the job's destination: --tag job:j1 and
+// --host, with the subscription's own retention for j1 when the
+// inventory gives one (Inventory::KEEP_EVERYTHING included), else the
+// job's Keep. A subscription j1 does not cover is not touched.
+func TestForgetJobUsesItsFiltersAndEachSubscriptionsKeep(t *testing.T) {
+	e, env, log := jobEnv(t)
+	e.Job.Keep = config.Keep{Hourly: 6, Daily: 7, Weekly: 4, Monthly: 3, Last: 1}
+	everything := config.Retention{Hourly: 10000, Daily: 10000, Weekly: 10000, Monthly: 10000, Last: 10000}
+	e.Inv.Subscriptions[1].Jobs = append(e.Inv.Subscriptions[1].Jobs, inventory.SubscriptionJob{ID: "j1", Retention: &config.Retention{Daily: 3}})
+	e.Inv.Subscriptions[2].Jobs = []inventory.SubscriptionJob{{ID: "j1", Retention: &everything}}
+	for _, s := range []string{"example.test", "other.example.test", "third.example.test"} {
+		writeKey(t, e, s)
+	}
+	rs := e.ForgetJob(context.Background())
+	if len(rs) != 3 {
+		t.Fatalf("%+v", rs)
+	}
+	for i, name := range []string{"example.test", "other.example.test", "third.example.test"} {
+		if r := rs[i]; !r.OK || r.Error != "" || r.Note != "" || r.Subscription != name || r.Action != "forget" || r.Job != "j1" || r.Unit != "" {
+			t.Errorf("%d: %+v", i, r)
+		}
+	}
+	got := strings.Join(logLines(log()), "\n")
+	want := strings.Join([]string{
+		"unlock",
+		"forget --tag job:j1 --host host.example.test --group-by tags --keep-hourly 6 --keep-daily 7 --keep-weekly 4 --keep-monthly 3 --keep-last 1 --keep-tag archive --prune",
+		"unlock",
+		"forget --tag job:j1 --host host.example.test --group-by tags --keep-daily 3 --keep-weekly 0 --keep-monthly 0 --keep-tag archive --prune",
+		"unlock",
+		"forget --tag job:j1 --host host.example.test --group-by tags --keep-hourly 10000 --keep-daily 10000 --keep-weekly 10000 --keep-monthly 10000 --keep-last 10000 --keep-tag archive --prune",
+	}, "\n")
+	if got != want {
+		t.Errorf("ran\n%s\nwant\n%s", got, want)
+	}
+	repos := repoEnv(env)
+	for _, s := range []string{"example.test", "other.example.test", "third.example.test"} {
+		if !strings.Contains(repos, "RESTIC_REPOSITORY=/other/"+s+"\n") {
+			t.Errorf("%s not at the job's destination:\n%s", s, repos)
+		}
+	}
+	if strings.Contains(repos, "RESTIC_REPOSITORY=/repo/") {
+		t.Errorf("a 0.3.0 repository was touched:\n%s", repos)
+	}
+	if strings.Contains(log(), "relical-job") {
+		t.Errorf("a job's forget keeps relical-job, so it would keep everything:\n%s", log())
+	}
+}
+
+// j2's forget filters on job:j2 and touches only the subscription j2
+// covers, at j2's destination.
+func TestForgetJobOfAnotherJob(t *testing.T) {
+	e, env, log := jobEnv(t)
+	j2 := e.Cfg.Jobs[1]
+	e.Job = &j2
+	writeKey(t, e, "example.test")
+	writeKey(t, e, "other.example.test")
+	rs := e.ForgetJob(context.Background())
+	if len(rs) != 1 || !rs[0].OK || rs[0].Subscription != "other.example.test" || rs[0].Job != "j2" {
+		t.Fatalf("%+v", rs)
+	}
+	if got := strings.Join(logLines(log()), "\n"); got != "unlock\nforget --tag job:j2 --host host.example.test --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune" {
+		t.Errorf("%s", got)
+	}
+	if repos := repoEnv(env); !strings.Contains(repos, "RESTIC_REPOSITORY=/repo/other.example.test\n") || strings.Contains(repos, "/other/") || strings.Contains(repos, "/repo/example.test") {
+		t.Errorf("%s", repos)
+	}
+}
+
+// A covered subscription without a key was never backed up by anything:
+// a note, and no restic. A run without a job forgets nothing.
+func TestForgetJobWithoutAKey(t *testing.T) {
+	e, _, log := jobEnv(t)
+	rs := e.ForgetJob(context.Background())
+	if len(rs) != 1 || !rs[0].OK || rs[0].Note != NoRepositoryNote || log() != "" {
+		t.Fatalf("%+v\n%s", rs, log())
+	}
+	e.Job = nil
+	if rs := e.ForgetJob(context.Background()); len(rs) != 0 || log() != "" {
+		t.Fatalf("%+v", rs)
+	}
+}
+
+// The subscription's key may be its 0.3.0 one, so a key alone does not
+// mean a repository at the job's destination. restic's exit 10 on the
+// unlock (no repository there) is the note NoRepositoryNote while the
+// job has never recorded a copy of the subscription, and fails once it
+// has: then the job's repository is lost or unreachable.
+func TestForgetJobMissingRepository(t *testing.T) {
+	e, env, log := jobEnv(t)
+	writeKey(t, e, "example.test")
+	env["FAKE_UNLOCK_EXIT"] = "10"
+	rs := e.ForgetJob(context.Background())
+	if len(rs) != 1 || !rs[0].OK || rs[0].Note != NoRepositoryNote || rs[0].Error != "" {
+		t.Fatalf("%+v", rs)
+	}
+	if got := strings.Join(logLines(log()), "\n"); got != "unlock" {
+		t.Errorf("ran %s", got)
+	}
+	// Another job's copy, or a failed backup, does not count.
+	failedRun := Result{Job: "j1", Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), Error: "x"}
+	j2copy := Result{Job: "j2", Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), OK: true, Snapshot: "abc"}
+	if err := e.Record([]Result{failedRun, j2copy}); err != nil {
+		t.Fatal(err)
+	}
+	if rs := e.ForgetJob(context.Background()); len(rs) != 1 || !rs[0].OK || rs[0].Note != NoRepositoryNote {
+		t.Fatalf("%+v", rs)
+	}
+	copied := Result{Job: "j1", Subscription: "example.test", Unit: DBTag, Database: "example_wp", Action: "backup", Time: e.Now(), OK: true, Snapshot: "abc"}
+	if err := e.Record([]Result{copied}); err != nil {
+		t.Fatal(err)
+	}
+	rs = e.ForgetJob(context.Background())
+	if len(rs) != 1 || rs[0].OK || !strings.Contains(rs[0].Error, "restic unlock: exit 10") {
+		t.Fatalf("%+v", rs)
+	}
+	// Any other unlock error fails, and forget is never reached.
+	env["FAKE_UNLOCK_EXIT"] = "1"
+	if rs := e.ForgetJob(context.Background()); len(rs) != 1 || rs[0].OK {
+		t.Fatalf("%+v", rs)
+	}
+	if strings.Contains(log(), "forget") {
+		t.Errorf("%s", log())
+	}
+}
+
+// state-jobs.json keeps only the last result of each action, so a failed
+// backup overwrites the result that held the job's copy. The copy still
+// counts: once the job has recorded a copy of the subscription, exit 10
+// on the unlock fails, however its later backups went, and a 0.3.0
+// result or another job's failure does not clear it.
+func TestForgetJobMissingRepositoryAfterAFailedBackup(t *testing.T) {
+	e, env, _ := jobEnv(t)
+	writeKey(t, e, "example.test")
+	env["FAKE_UNLOCK_EXIT"] = "10"
+	copied := Result{Job: "j1", Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), OK: true, Snapshot: "abc"}
+	if err := e.Record([]Result{copied}); err != nil {
+		t.Fatal(err)
+	}
+	failedRun := Result{Job: "j1", Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), Error: "restic backup: exit 1"}
+	plain := Result{Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), Error: "x"}
+	other := Result{Job: "j2", Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), Error: "x"}
+	if err := e.Record([]Result{failedRun, plain, other}); err != nil {
+		t.Fatal(err)
+	}
+	js, err := ReadJobState(e.Cfg.StateDir)
+	if err != nil || js["j1"]["example.test"][FilesTag]["backup"].Snapshot != "" {
+		t.Fatalf("the failed backup is not the last result: %+v %v", js, err)
+	}
+	rs := e.ForgetJob(context.Background())
+	if len(rs) != 1 || rs[0].OK || rs[0].Note != "" || !strings.Contains(rs[0].Error, "restic unlock: exit 10") {
+		t.Fatalf("a lost repository was reported as: %+v", rs)
+	}
+	// The record of the copy is the job's and the subscription's own.
+	if !e.jobHasCopied(inventory.Subscription{Name: "example.test"}) || e.jobHasCopied(inventory.Subscription{Name: "other.example.test"}) {
+		t.Errorf("jobHasCopied is not per subscription")
+	}
+	j2 := e.Cfg.Jobs[1]
+	e.Job = &j2
+	if e.jobHasCopied(inventory.Subscription{Name: "example.test"}) {
+		t.Errorf("j1's copy counts for j2")
+	}
+}
+
+// The guards hold in the job's forget: a retention that keeps nothing,
+// or no server id to filter on, fails without running restic.
+func TestForgetJobGuards(t *testing.T) {
+	e, _, log := jobEnv(t)
+	writeKey(t, e, "example.test")
+	e.Job.Keep = config.Keep{}
+	if rs := e.ForgetJob(context.Background()); len(rs) != 1 || rs[0].OK || !strings.Contains(rs[0].Error, "keep at least one") {
+		t.Fatalf("%+v", rs)
+	}
+	e.Job.Keep = config.Keep{Daily: 1}
+	e.Cfg.ServerID = ""
+	if rs := e.ForgetJob(context.Background()); len(rs) != 1 || rs[0].OK || !strings.Contains(rs[0].Error, "host") {
+		t.Fatalf("%+v", rs)
+	}
+	if strings.Contains(log(), "forget") {
+		t.Errorf("forget ran:\n%s", log())
+	}
+}
+
+// A destination that prunes on its own host gets the note with the
+// job's forget, as for the 0.3.0 forget, and nothing runs here.
+func TestForgetJobRemotePrune(t *testing.T) {
+	e, _, log := jobEnv(t)
+	writeKey(t, e, "example.test")
+	e.Cfg.Destinations["other"] = config.Destination{Repository: "/other/{subscription}", Prune: "remote"}
+	rs := e.ForgetJob(context.Background())
+	want := "pruning runs on the destination host (prune: remote); it must run, for the repository /other/example.test: restic forget --tag job:j1 --host host.example.test --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune"
+	if len(rs) != 1 || !rs[0].OK || rs[0].Note != want || log() != "" {
+		t.Fatalf("%+v\n%s", rs, log())
 	}
 }
