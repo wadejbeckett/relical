@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
+	"github.com/wadejbeckett/relical/core/internal/inventory"
 )
 
 // TestRealPanelConfigRoundTrip backs up the panel configuration with the
@@ -130,5 +131,64 @@ func TestRealUnreachableDestinationIsGivenUp(t *testing.T) {
 	}
 	if !strings.Contains(rs[0].Error, "timed out") {
 		t.Errorf("first error: %s", rs[0].Error)
+	}
+}
+
+// TestRealJobRunLeavesThe030ForgetAndCheckAlone runs a job with the real
+// restic over a subscription outside the 0.3.0 scope (features []), at a
+// destination other than the default. The job gives the subscription a
+// key, but its 0.3.0 repository was never made: the nightly forget and
+// the weekly check then report "no repository yet" instead of failing,
+// and create nothing there; the job's repository keeps its snapshot.
+func TestRealJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
+	bin := os.Getenv("RELICAL_RESTIC")
+	if bin == "" {
+		t.Skip("RELICAL_RESTIC not set (run make tools, then make integration)")
+	}
+	ctx := context.Background()
+	e, _, _ := jobEnv(t)
+	e.Cfg.ResticBin = bin
+	// The fake mysqldump still logs, so its log stays in a temporary
+	// directory; the real restic ignores FAKE_LOG.
+	e.ExtraEnv = map[string]string{"FAKE_LOG": filepath.Join(t.TempDir(), "log")}
+	old, jobs := t.TempDir(), t.TempDir()
+	e.Cfg.Destinations["d"] = config.Destination{Repository: old + "/{subscription}", Prune: "local"}
+	e.Cfg.Destinations["other"] = config.Destination{Repository: jobs + "/{subscription}", Prune: "local"}
+	e.Job.Sources = []string{"db"}
+	third := &e.Inv.Subscriptions[2]
+	third.Features = []string{}
+	third.Databases = []inventory.Database{{Type: "mysql", Name: "third_db"}}
+	third.Jobs = []inventory.SubscriptionJob{{ID: "j1"}}
+	e.Inv.Subscriptions[0].Jobs = nil
+	rs := e.BackupJob(ctx)
+	if len(rs) != 1 || !rs[0].OK || rs[0].Snapshot == "" {
+		t.Fatalf("%+v", rs)
+	}
+	e.Job = nil
+	sub := e.Inv.Subscriptions[2]
+	for _, r := range append(e.ForgetAll(ctx, []inventory.Subscription{sub}), e.Check(ctx, sub, "")) {
+		if !r.OK || r.Error != "" {
+			t.Errorf("%+v", r)
+		}
+	}
+	// Check of a subscription without units runs nothing; with a unit it
+	// reaches restic, which finds no repository.
+	sub.Features = []string{"db"}
+	if r := e.Check(ctx, sub, ""); !r.OK || r.Note != NoRepositoryNote {
+		t.Errorf("check: %+v", r)
+	}
+	if r := e.Forget(ctx, sub); !r.OK || r.Note != NoRepositoryNote {
+		t.Errorf("forget with units: %+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(old, "third.example.test")); !os.IsNotExist(err) {
+		t.Errorf("a 0.3.0 repository was made: %v", err)
+	}
+	e.Job = &e.Cfg.Jobs[0]
+	run, _, err := e.Runner(e.Inv.Subscriptions[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snaps, err := run.Snapshots(ctx, DBTag); err != nil || len(snaps) != 1 || snaps[0].ID != rs[0].Snapshot {
+		t.Fatalf("job snapshots %+v %v", snaps, err)
 	}
 }

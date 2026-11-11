@@ -282,3 +282,66 @@ func TestJobLock(t *testing.T) {
 		t.Fatal("a job id that is not one was taken")
 	}
 }
+
+// A job covers subscriptions outside the 0.3.0 scope (features []) and
+// gives them a key, at the job's destination. The 0.3.0 forget and check
+// then find a key but no repository at the subscription's 0.3.0
+// destination: that is "no repository yet", with no forget, prune or
+// check run there (only the unlock, which finds no repository), never a
+// failure of the nightly run.
+func TestJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
+	e, env, log := jobEnv(t)
+	third := &e.Inv.Subscriptions[2]
+	third.Features = []string{}
+	third.Jobs = []inventory.SubscriptionJob{{ID: "j1"}}
+	rs := e.BackupJob(context.Background())
+	if len(rs) != 4 || rs[2].Subscription != "third.example.test" || rs[2].Snapshot == "" {
+		t.Fatalf("%+v", rs)
+	}
+	// Only the job's repositories (at "other") exist; every 0.3.0
+	// repository (at "d") is missing, which restic's unlock answers with
+	// exit 10 (the repository does not exist).
+	env["FAKE_UNLOCK_EXIT"] = "10"
+	before := len(logLines(log()))
+	e.Job = nil
+	rs = e.ForgetAll(context.Background(), []inventory.Subscription{e.Inv.Subscriptions[2]})
+	if len(rs) != 1 || !rs[0].OK || rs[0].Error != "" || rs[0].Note != NoRepositoryNote {
+		t.Fatalf("forget: %+v", rs)
+	}
+	c := e.Check(context.Background(), e.Inv.Subscriptions[0], "")
+	if !c.OK || c.Error != "" || c.Note != NoRepositoryNote {
+		t.Fatalf("check: %+v", c)
+	}
+	for _, l := range logLines(log())[before:] {
+		if l != "unlock" {
+			t.Errorf("ran %q on a missing 0.3.0 repository", l)
+		}
+	}
+	if repos := repoEnv(env); !strings.Contains(repos, "RESTIC_REPOSITORY=/repo/third.example.test\n") {
+		t.Errorf("the 0.3.0 repository was not looked at:\n%s", repos)
+	}
+}
+
+// When the 0.3.0 repository exists, the 0.3.0 forget of a subscription
+// without units still thins it, and check still checks it.
+func TestJobRunKeepsThe030ForgetWhenItsRepositoryExists(t *testing.T) {
+	e, _, log := jobEnv(t)
+	third := &e.Inv.Subscriptions[2]
+	third.Features = []string{}
+	third.Jobs = []inventory.SubscriptionJob{{ID: "j1"}}
+	e.BackupJob(context.Background())
+	before := len(logLines(log()))
+	e.Job = nil
+	r := e.Forget(context.Background(), e.Inv.Subscriptions[2])
+	if !r.OK || r.Note != NoUnitsRetentionNote {
+		t.Fatalf("forget: %+v", r)
+	}
+	c := e.Check(context.Background(), e.Inv.Subscriptions[0], "")
+	if !c.OK || c.Note != "" {
+		t.Fatalf("check: %+v", c)
+	}
+	got := strings.Join(logLines(log())[before:], "\n")
+	if !strings.Contains(got, "unlock\nforget --group-by tags") || !strings.Contains(got, "\ncheck") {
+		t.Errorf("%s", got)
+	}
+}

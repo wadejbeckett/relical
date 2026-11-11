@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -145,8 +146,18 @@ func TestBackupJobTakesTheRunLock(t *testing.T) {
 }
 
 // A second start of a running job is skipped with a note: nothing runs,
-// nothing is recorded, and it exits 0.
+// nothing is recorded, and it exits 0. A running job holds relical.lock
+// as well as its own lock, so the second start must look at the job lock
+// first: taking relical.lock first would fail it with "another relical
+// run holds the lock" instead. The job lock alone (a job that has not yet
+// reached relical.lock) is skipped the same way.
 func TestBackupJobSecondStartIsSkipped(t *testing.T) {
+	for _, both := range []bool{true, false} {
+		t.Run(fmt.Sprintf("relical.lock held %v", both), func(t *testing.T) { secondStartIsSkipped(t, both) })
+	}
+}
+
+func secondStartIsSkipped(t *testing.T, both bool) {
 	cfg, state := jobConfig(t)
 	os.MkdirAll(filepath.Join(state, "locks"), 0o700)
 	unlock, err := job.JobLock(state, "j1")
@@ -154,6 +165,13 @@ func TestBackupJobSecondStartIsSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
+	if both {
+		u, err := job.Lock(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer u()
+	}
 	code, out := runCLI("-config", cfg, "backup", "--job", "j1")
 	var rs []job.Result
 	if code != 0 || json.Unmarshal([]byte(out), &rs) != nil || len(rs) != 1 || !rs[0].OK || rs[0].Job != "j1" ||
@@ -167,12 +185,6 @@ func TestBackupJobSecondStartIsSkipped(t *testing.T) {
 	if !strings.Contains(string(b), "job j1 is already running") {
 		t.Errorf("the run log does not say why:\n%s", b)
 	}
-	// relical.lock was not taken: a 0.3.0 run is not held up by it.
-	u2, err := job.Lock(state)
-	if err != nil {
-		t.Fatalf("relical.lock: %v", err)
-	}
-	u2()
 }
 
 // The nightly backup --all of a server with jobs leaves the job's copies

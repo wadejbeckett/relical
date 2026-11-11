@@ -730,10 +730,11 @@ const NoUnitsRetentionNote = "no backup unit; retention still applies to existin
 
 // Forget applies the subscription's retention to every tag group of its
 // repository (one call per repository) and prunes when prune is local.
-// A subscription without units is forgotten too once its key exists (a
-// subscription that became archive-only keeps old mail snapshots, which
-// are thinned to its retention); without a key there is nothing to
-// forget. The keep-daily, keep-weekly and keep-monthly rules count the
+// A subscription without units is forgotten too once its key exists and
+// its repository does (a subscription that became archive-only keeps old
+// mail snapshots, which are thinned to its retention); without a key, or
+// without a repository at its destination (missingRepository), there is
+// nothing to forget. The keep-daily, keep-weekly and keep-monthly rules count the
 // last days, weeks and months that have a snapshot, not time back from
 // now, so once no new snapshots arrive the newest of them are kept and
 // never age out entirely.
@@ -767,7 +768,7 @@ func (e Env) Forget(ctx context.Context, sub inventory.Subscription) Result {
 	// A restic killed mid-run (SIGKILL, OOM, power loss) leaves a stale lock
 	// that would make forget --prune and check fail until it is removed.
 	if err := r.Unlock(ctx); err != nil {
-		return failed(res, err)
+		return missingRepository(res, err)
 	}
 	if err := r.Forget(ctx, GroupBy, e.RetentionFor(sub), true); err != nil {
 		return failed(res, err)
@@ -802,6 +803,22 @@ func (e Env) noRepository(res Result, sub inventory.Subscription, err error) Res
 	return res
 }
 
+// missingRepository turns the error of the unlock that starts forget and
+// check into the result. restic's exit 10 (the repository does not exist)
+// is the note NoRepositoryNote: a job's run gives a key to every
+// subscription it covers, also one outside the 0.3.0 scope, whose
+// repository is then only at the job's destination, so a key no longer
+// means a repository at the subscription's own destination. restic
+// creates nothing on that exit. Any other error fails.
+func missingRepository(res Result, err error) Result {
+	if restic.ExitCode(err) != restic.ExitNoRepository {
+		return failed(res, err)
+	}
+	res.OK = true
+	res.Note = NoRepositoryNote
+	return res
+}
+
 // NoRepositoryNote is the note of forget and check for a repository that
 // does not exist yet.
 const NoRepositoryNote = "no repository yet (nothing has been backed up)"
@@ -818,7 +835,7 @@ func (e Env) Check(ctx context.Context, sub inventory.Subscription, subset strin
 		return e.noRepository(res, sub, err)
 	}
 	if err := r.Unlock(ctx); err != nil {
-		return failed(res, err)
+		return missingRepository(res, err)
 	}
 	if err := r.Check(ctx, subset); err != nil {
 		return failed(res, err)
