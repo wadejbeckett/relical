@@ -3,6 +3,9 @@
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 echo $this->render('restore/_style.phtml');
 ?>
+<?php if (($this->jobName ?? '') !== ''): ?>
+<p>Job: <strong><?php echo $e($this->jobName); ?></strong></p>
+<?php endif; ?>
 <p>
     The database is restored as an SQL file, <code>&lt;database&gt;.sql</code>,
     in a new folder <code>restored-&lt;date&gt;-&lt;reference&gt;</code> in

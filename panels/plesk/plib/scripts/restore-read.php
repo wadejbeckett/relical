@@ -3,11 +3,18 @@
 declare(strict_types=1);
 
 /**
- * Asks the core about a subscription's backups for the customer screens:
+ * Asks the core about a subscription's backups for the restore screens:
  *
- *     plesk bin extension --exec relical restore-read.php snapshots <subscription>
+ *     plesk bin extension --exec relical restore-read.php snapshots <subscription> [--job <id>]
  *     plesk bin extension --exec relical restore-read.php mailboxes <subscription>
- *     plesk bin extension --exec relical restore-read.php ls <subscription> <snapshot> [<path>]
+ *     plesk bin extension --exec relical restore-read.php ls <subscription> <snapshot> [<path>] [--job <id>]
+ *     plesk bin extension --exec relical restore-read.php jobs <subscription>
+ *
+ * `jobs` lists the backup jobs that cover the subscription, from the job
+ * records as the inventory resolves them (Inventory::jobsOf), as
+ * {"jobs": [{"id", "name", "sources"}]}; the administrator's restore pages
+ * take a job only from this list. A read that names a job is refused
+ * unless that job covers the subscription as the records say now.
  *
  * Each read of the Storage Box opens an SFTP session as root, and a page
  * reloaded in a loop must not use up the Storage Box's connections. So the
@@ -22,9 +29,12 @@ declare(strict_types=1);
  * Prints the core's JSON as `cli.php` would, with its exit code.
  */
 
+use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\Command;
+use Noiz\Relical\Inventory;
 use Noiz\Relical\Process;
 use Noiz\Relical\RestoreRecord;
+use Noiz\Relical\RestoreRequest;
 use Noiz\Relical\RestoreStore;
 use Noiz\Relical\RootArgs;
 use Noiz\Relical\ScriptIO;
@@ -45,16 +55,43 @@ const READ_TIMEOUT = 50.0;
 try {
     // Free text (a path) crosses Plesk's mod_wrapper encoded (RootArgs).
     $args = Command::scriptArgs('restore-read.php', RootArgs::decode(array_slice($argv, 1)));
-    $cli = Command::readCliArgs($args);
+    // `jobs` is answered here, from the records; everything else by the core.
+    $cli = $args[0] === 'jobs' ? [] : Command::readCliArgs($args);
+    [$read, $job] = Command::readJob($args);
 } catch (InvalidArgumentException $e) {
     ScriptIO::fail('refused: ' . $e->getMessage(), 2);
 }
 ScriptIO::requireRoot('restore-read.php');
 
-[$kind, $subscription] = [$args[0], $args[1]];
+[$kind, $subscription] = [$read[0], $read[1]];
+
+/** @return list<array{id: string, name: string, sources: list<string>}> the jobs that cover $name now */
+$jobsOf = static fn (string $name): array => Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), $name);
+
+if ($kind === 'jobs') {
+    try {
+        $jobs = $jobsOf($subscription);
+    } catch (Throwable $e) {
+        ScriptIO::fail('restore-read: the job records cannot be read: ' . $e->getMessage());
+    }
+    ScriptIO::ok(['jobs' => $jobs]);
+}
+try {
+    RestoreRequest::readJobCheck($subscription, $job, static fn (string $name): array => array_column($jobsOf($name), 'id'));
+} catch (InvalidArgumentException $e) {
+    ScriptIO::fail('refused: ' . $e->getMessage(), 2);
+} catch (Throwable $e) {
+    ScriptIO::fail('restore-read: the job records cannot be read: ' . $e->getMessage());
+}
+
 $cacheable = in_array($kind, RestoreStore::CACHED, true);
-// ls: the restore point and the folder ("" for the top), NUL-separated.
-$cacheKey = $kind === 'ls' ? implode("\0", array_slice($args, 2)) : '';
+// snapshots: the job ("" without one). ls: the job when one is read, then
+// the restore point and the folder ("" for the top), NUL-separated.
+$cacheKey = match ($kind) {
+    'snapshots' => $job,
+    'ls' => ($job === '' ? '' : $job . "\0") . implode("\0", array_slice($read, 2)),
+    default => '',
+};
 
 try {
     $store = RestoreStore::fromPlesk();

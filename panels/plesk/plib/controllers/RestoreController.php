@@ -32,6 +32,15 @@ use Noiz\Relical\Status;
  * records the outcome; the status page
  * reads that record (`restore-result.php`) and reloads itself with a meta
  * refresh until the restore has finished. No JavaScript of its own.
+ *
+ * An administrator also restores website files and databases from a
+ * backup job (contract 0.4.0, "Reading a job"): the restore points page
+ * offers the jobs that cover the subscription, read as root
+ * (`restore-read.php jobs`), and the job is taken only from that list
+ * (RestoreRequest::job), never as the request names it; every read and
+ * restore of the page then names it, and restore-run.php checks it again
+ * as root. A customer, and every viewer of a server without jobs, gets
+ * the 0.3.0 pages: no job is read, offered or passed on.
  */
 class RestoreController extends pm_Controller_Action
 {
@@ -43,6 +52,12 @@ class RestoreController extends pm_Controller_Action
 
     private RestoreAccess $access;
     private int $domainId = 0;
+
+    /** The jobs that cover the subscription, as restore-read.php listed them (an administrator's only). @var array<string, array{name: string, sources: list<string>}> */
+    private array $jobs = [];
+
+    /** The job whose copies the page reads, from $jobs; '' for the copies without a job. */
+    private string $job = '';
 
     public function init()
     {
@@ -68,11 +83,14 @@ class RestoreController extends pm_Controller_Action
         if (!$this->gate('index')) {
             return;
         }
+        if (!$this->chooseJob('')) {
+            return;
+        }
         $points = $this->restorePoints();
         $this->view->error = $points['error'];
         $this->view->points = $points['points'];
-        $this->view->features = $this->access->features();
-        $this->view->withoutHosting = $this->access->withoutHosting();
+        $this->view->features = RestoreRequest::jobFeatures($this->jobs, $this->job, $this->access->features());
+        $this->view->withoutHosting = RestoreRequest::jobFeatures($this->jobs, $this->job, $this->access->withoutHosting());
         $this->view->running = $this->restoreRunning();
         $this->view->mailUrl = $this->url('mail');
         $this->view->databaseUrl = $this->url('database');
@@ -142,6 +160,9 @@ class RestoreController extends pm_Controller_Action
         if (!$this->gate('files')) {
             return;
         }
+        if (!$this->chooseJob('files')) {
+            return;
+        }
         $request = $this->getRequest();
         $this->view->pageTitle = 'Restore website files: ' . $this->access->subscription();
         $this->view->form = null;
@@ -190,15 +211,15 @@ class RestoreController extends pm_Controller_Action
 
         if ($request->isPost() && $form->isValid($request->getPost())) {
             try {
-                $this->start(RestoreRequest::files($this->subscription(), $form->getValues(), $points['points']));
+                $this->start(RestoreRequest::files($this->subscription(), $form->getValues(), $points['points'], $this->job));
                 return;
             } catch (InvalidArgumentException $e) {
                 $this->_status->addMessage('error', $e->getMessage());
             }
         }
 
-        RestoreRequest::lsArgs($this->subscription(), $point['id'], $path); // validates, as restore-read.php does again
-        $result = RootScripts::run('restore-read.php', array_values(array_filter(['ls', $this->subscription(), $point['id'], $path], 'strlen')), self::SCRIPT_TIMEOUT);
+        // Validated here, as restore-read.php does again.
+        $result = RootScripts::run('restore-read.php', RestoreRequest::lsRead($this->subscription(), $point['id'], $path, $this->job), self::SCRIPT_TIMEOUT);
         try {
             $listing = RestoreRequest::listing($result['data'], $path);
         } catch (RuntimeException $e) {
@@ -220,6 +241,9 @@ class RestoreController extends pm_Controller_Action
     public function databaseAction()
     {
         if (!$this->gate('database')) {
+            return;
+        }
+        if (!$this->chooseJob('db')) {
             return;
         }
         $this->view->pageTitle = 'Restore a database: ' . $this->access->subscription();
@@ -247,7 +271,7 @@ class RestoreController extends pm_Controller_Action
 
         if ($this->getRequest()->isPost() && $form->isValid($this->getRequest()->getPost())) {
             try {
-                $this->start(RestoreRequest::database($this->subscription(), $form->getValues(), $points['points']));
+                $this->start(RestoreRequest::database($this->subscription(), $form->getValues(), $points['points'], $this->job));
                 return;
             } catch (InvalidArgumentException $e) {
                 $form->getElement('snapshot')->addError($e->getMessage());
@@ -320,6 +344,60 @@ class RestoreController extends pm_Controller_Action
     }
 
     /**
+     * Chooses the job whose copies the page reads (index, files and
+     * database): only from the list restore-read.php returns, and only
+     * for an administrator; a customer and a server without jobs get ''
+     * and the 0.3.0 page. A job that is not in the list, or one that does
+     * not back up $unit, goes back to the restore points with the reason.
+     *
+     * @param string $unit the unit the page restores ('' for the restore points)
+     */
+    private function chooseJob(string $unit): bool
+    {
+        $list = $this->jobList();
+        try {
+            $job = RestoreRequest::job($list['jobs'], $this->getRequest()->getParam('job'), $this->access->isAdmin());
+            if ($unit !== '') {
+                RestoreRequest::jobUnit($list['jobs'], $job, $unit);
+            }
+        } catch (InvalidArgumentException $e) {
+            $this->_status->addMessage('error', $e->getMessage());
+            $this->redirectTo($this->url('index'));
+            return false;
+        }
+        $this->jobs = $list['jobs'];
+        $this->job = $job;
+        $this->view->jobs = $this->jobs;
+        $this->view->job = $this->job;
+        $this->view->jobName = $this->job === '' ? '' : $this->jobs[$this->job]['name'];
+        $this->view->jobsError = $list['error'];
+        $this->view->jobFormUrl = pm_Context::getActionUrl('restore', 'index');
+        $this->view->domainId = $this->domainId;
+        $this->view->backUrl = $this->url('index');
+
+        return true;
+    }
+
+    /**
+     * The jobs that cover the subscription, read as root; none for a
+     * customer, who restores without job copies in this version.
+     *
+     * @return array{jobs: array<string, array{name: string, sources: list<string>}>, error: string}
+     */
+    private function jobList(): array
+    {
+        if (!$this->access->isAdmin()) {
+            return ['jobs' => [], 'error' => ''];
+        }
+        $result = RootScripts::run('restore-read.php', RestoreRequest::jobsRead($this->subscription()), self::SCRIPT_TIMEOUT);
+        try {
+            return ['jobs' => RestoreRequest::jobs($result['data']), 'error' => ''];
+        } catch (RuntimeException $e) {
+            return ['jobs' => [], 'error' => $result['data'] !== null ? $e->getMessage() : RootScripts::error($result)];
+        }
+    }
+
+    /**
      * Starts a restore detached and goes to its status page; refuses while
      * another restore of the subscription runs.
      *
@@ -364,7 +442,7 @@ class RestoreController extends pm_Controller_Action
     /** @return array{points: array<string, list<array<string, string>>>, error: string} */
     private function restorePoints(): array
     {
-        $result = RootScripts::run('restore-read.php', ['snapshots', $this->subscription()], self::SCRIPT_TIMEOUT);
+        $result = RootScripts::run('restore-read.php', RestoreRequest::snapshotsRead($this->subscription(), $this->job), self::SCRIPT_TIMEOUT);
         try {
             return ['points' => RestoreRequest::restorePoints($result['data']), 'error' => ''];
         } catch (RuntimeException $e) {
@@ -408,13 +486,20 @@ class RestoreController extends pm_Controller_Action
     }
 
     /**
-     * A URL of this controller for the viewer's domain.
+     * A URL of this controller for the viewer's domain; once a job list is
+     * there, with the chosen job ('' for the copies without a job), so
+     * every link and form of the page keeps reading the same copies.
      *
      * @param array<string, string> $query
      */
     private function url(string $action, array $query = []): string
     {
-        return pm_Context::getActionUrl('restore', $action) . '?' . http_build_query(['dom_id' => $this->domainId] + $query, '', '&', PHP_QUERY_RFC3986);
+        $query = ['dom_id' => $this->domainId] + $query;
+        if ($this->jobs !== []) {
+            $query['job'] = $this->job;
+        }
+
+        return pm_Context::getActionUrl('restore', $action) . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
     }
 
     private function redirectTo(string $url): void

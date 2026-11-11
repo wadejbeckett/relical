@@ -20,17 +20,36 @@ use RuntimeException;
  * that restore point's `db:<name>` tag, and a path must pass the core's rule
  * for paths inside the webspace. Every list ends in
  * Command::customerRestore(), so the allowlist checks it once more.
+ *
+ * An administrator may restore from a backup job (contract 0.4.0, "Reading
+ * a job"): the job comes only from the list restore-read.php returns for
+ * the subscription (jobs(), job()), and its reads and restores end in
+ * `--job <id>`. Without a job, and for every customer, the arguments are
+ * the 0.3.0 ones; restore-run.php checks the job again as root
+ * (rootJobCheck()).
  */
 final class RestoreRequest
 {
     private const SNAPSHOT_ID = '/^[0-9a-f]{8,64}$/D';
 
+    /** The administrator's choice of the copies that no job made (the 0.3.0 nightly backup). */
+    public const NO_JOB_LABEL = 'No job (the nightly backup)';
+
+    /** A job that is not in the list restore-read.php returned. */
+    public const CHOOSE_JOB = 'Choose one of the jobs in the list.';
+
+    /** restore-run.php's refusal of a customer restore that names a job. */
+    public const CUSTOMER_JOB = 'a customer restores without the copies of a job in this version';
+
+    /** How each unit is named in a refusal. */
+    private const UNIT_WORDS = ['files' => 'website files', 'db' => 'databases', 'mail' => 'mail'];
+
     // ----- reading the screens' data -----
 
     /** @return list<string> */
-    public static function snapshotsArgs(string $subscription): array
+    public static function snapshotsArgs(string $subscription, string $job = ''): array
     {
-        return ['snapshots', '--subscription', Command::domain($subscription)];
+        return array_merge(['snapshots', '--subscription', Command::domain($subscription)], self::jobArgs($job));
     }
 
     /** @return list<string> */
@@ -40,7 +59,7 @@ final class RestoreRequest
     }
 
     /** @return list<string> */
-    public static function lsArgs(string $subscription, string $snapshot, string $path): array
+    public static function lsArgs(string $subscription, string $snapshot, string $path, string $job = ''): array
     {
         $args = ['ls', '--subscription', Command::domain($subscription), '--snapshot', self::snapshotId($snapshot)];
         $path = self::path($path);
@@ -48,9 +67,183 @@ final class RestoreRequest
             $args[] = '--path';
             $args[] = $path;
         }
+        $args = array_merge($args, self::jobArgs($job));
         Command::parse($args);
 
         return $args;
+    }
+
+    /**
+     * restore-read.php's arguments for the restore points (of a job, or
+     * without one).
+     *
+     * @return list<string>
+     */
+    public static function snapshotsRead(string $subscription, string $job): array
+    {
+        $args = array_merge(['snapshots', $subscription], self::jobArgs($job));
+        Command::readCliArgs($args);
+
+        return $args;
+    }
+
+    /**
+     * restore-read.php's arguments for one folder of a files restore point.
+     *
+     * @return list<string>
+     */
+    public static function lsRead(string $subscription, string $snapshot, string $path, string $job): array
+    {
+        $args = array_merge(
+            array_values(array_filter(['ls', $subscription, self::snapshotId($snapshot), self::path($path)], 'strlen')),
+            self::jobArgs($job)
+        );
+        Command::readCliArgs($args);
+
+        return $args;
+    }
+
+    /**
+     * restore-read.php's arguments for the jobs that cover a subscription.
+     *
+     * @return list<string>
+     */
+    public static function jobsRead(string $subscription): array
+    {
+        return Command::scriptArgs('restore-read.php', ['jobs', $subscription]);
+    }
+
+    /**
+     * The jobs restore-read.php listed for the subscription, keyed by id in
+     * its order.
+     *
+     * @param mixed $data the decoded output of `restore-read.php jobs`
+     * @return array<string, array{name: string, sources: list<string>}>
+     * @throws RuntimeException when the output is not a list of jobs
+     */
+    public static function jobs($data): array
+    {
+        if (!is_array($data) || !is_array($data['jobs'] ?? null) || !array_is_list($data['jobs'])) {
+            throw new RuntimeException(is_array($data) && is_string($data['error'] ?? null) ? $data['error'] : 'the list of backup jobs could not be read');
+        }
+        $out = [];
+        foreach ($data['jobs'] as $job) {
+            if (!is_array($job) || !is_string($job['id'] ?? null) || !is_string($job['name'] ?? null)
+                || !is_array($job['sources'] ?? null) || !array_is_list($job['sources'])) {
+                throw new RuntimeException('the list of backup jobs could not be read');
+            }
+            try {
+                $id = Command::backupJobId($job['id']);
+            } catch (InvalidArgumentException $e) {
+                throw new RuntimeException('the list of backup jobs could not be read: ' . $e->getMessage());
+            }
+            if (isset($out[$id])) {
+                throw new RuntimeException(sprintf('the list of backup jobs names %s twice', $id));
+            }
+            $out[$id] = ['name' => $job['name'], 'sources' => array_values(array_filter($job['sources'], 'is_string'))];
+        }
+
+        return $out;
+    }
+
+    /**
+     * The job whose copies the pages read: for an administrator the one the
+     * request names, which must be in $jobs ('' for the copies without a
+     * job), or the first of $jobs when the request names none; '' when
+     * there is no job, and always '' for a customer, who restores exactly
+     * as in 0.3.0.
+     *
+     * @param array<string, array{name: string, sources: list<string>}> $jobs from jobs()
+     * @param mixed $requested the request's `job` (null when it has none)
+     * @throws InvalidArgumentException (CHOOSE_JOB) for a job that is not in $jobs
+     */
+    public static function job(array $jobs, $requested, bool $admin): string
+    {
+        if (!$admin) {
+            return '';
+        }
+        if ($requested === null) {
+            return $jobs === [] ? '' : (string) array_key_first($jobs);
+        }
+        if ($requested === '') {
+            return '';
+        }
+        if (!is_string($requested) || !array_key_exists($requested, $jobs)) {
+            throw new InvalidArgumentException(self::CHOOSE_JOB);
+        }
+
+        return $requested;
+    }
+
+    /**
+     * Refuses a unit the chosen job does not back up.
+     *
+     * @param array<string, array{name: string, sources: list<string>}> $jobs from jobs()
+     * @throws InvalidArgumentException naming the job and the unit
+     */
+    public static function jobUnit(array $jobs, string $job, string $unit): void
+    {
+        if ($job !== '' && !in_array($unit, $jobs[$job]['sources'] ?? [], true)) {
+            throw new InvalidArgumentException(sprintf('The job %s does not back up %s.', $jobs[$job]['name'] ?? $job, self::UNIT_WORDS[$unit] ?? $unit));
+        }
+    }
+
+    /**
+     * The units of $units the chosen job backs up, in their order; $units
+     * as they are without a job.
+     *
+     * @param array<string, array{name: string, sources: list<string>}> $jobs from jobs()
+     * @param list<string> $units
+     * @return list<string>
+     */
+    public static function jobFeatures(array $jobs, string $job, array $units): array
+    {
+        if ($job === '') {
+            return $units;
+        }
+
+        return array_values(array_intersect($units, $jobs[$job]['sources'] ?? []));
+    }
+
+    /**
+     * restore-run.php's check as root, before the check answer and before
+     * anything runs: a restore that names a job is an administrator's
+     * (customers restore without job copies in this version), and the job
+     * must cover the subscription as the job records say now. A restore
+     * without a job is not asked about and reads no record.
+     *
+     * @param list<string> $cliArgs a restore (Command::customerRestore())
+     * @param callable(string): list<string> $covering the ids of the jobs that cover a subscription
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function rootJobCheck(array $cliArgs, bool $admin, callable $covering): void
+    {
+        $flags = self::restoreFlags($cliArgs);
+        if (!isset($flags['job'])) {
+            return;
+        }
+        if (!$admin) {
+            throw new InvalidArgumentException(self::CUSTOMER_JOB);
+        }
+        self::readJobCheck($flags['subscription'] ?? '', $flags['job'], $covering);
+    }
+
+    /**
+     * restore-read.php's check as root of a read that names a job: the job
+     * must cover the subscription. '' (no job) is not asked about.
+     *
+     * @param callable(string): list<string> $covering the ids of the jobs that cover a subscription
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function readJobCheck(string $subscription, string $job, callable $covering): void
+    {
+        if ($job === '') {
+            return;
+        }
+        Command::backupJobId($job);
+        if (!in_array($job, $covering(Command::domain($subscription)), true)) {
+            throw new InvalidArgumentException(sprintf('job %s does not cover %s', $job, $subscription));
+        }
     }
 
     /**
@@ -232,7 +425,7 @@ final class RestoreRequest
      * @param array{files: list<array<string, string>>} $points from restorePoints()
      * @return list<string>
      */
-    public static function files(string $subscription, array $input, array $points): array
+    public static function files(string $subscription, array $input, array $points, string $job = ''): array
     {
         $point = self::point($points['files'] ?? [], self::field($input, 'snapshot'));
         $args = ['restore', '--subscription', Command::domain($subscription), '--unit', 'files', '--snapshot', $point['id']];
@@ -244,7 +437,7 @@ final class RestoreRequest
             }
         }
 
-        return Command::customerRestore($args);
+        return Command::customerRestore(array_merge($args, self::jobArgs($job)));
     }
 
     /**
@@ -255,14 +448,14 @@ final class RestoreRequest
      * @param array{db: list<array<string, string>>} $points from restorePoints()
      * @return list<string>
      */
-    public static function database(string $subscription, array $input, array $points): array
+    public static function database(string $subscription, array $input, array $points, string $job = ''): array
     {
         $point = self::point($points['db'] ?? [], self::field($input, 'snapshot'));
 
-        return Command::customerRestore([
+        return Command::customerRestore(array_merge([
             'restore', '--subscription', Command::domain($subscription), '--unit', 'db',
             '--database', $point['database'], '--snapshot', $point['id'],
-        ]);
+        ], self::jobArgs($job)));
     }
 
     // ----- paths and references -----
@@ -338,6 +531,29 @@ final class RestoreRequest
     }
 
     // ----- helpers -----
+
+    /** @return list<string> `--job <id>`, or nothing without a job */
+    private static function jobArgs(string $job): array
+    {
+        return $job === '' ? [] : ['--job', Command::backupJobId($job)];
+    }
+
+    /**
+     * A restore's flags by name (Command::customerRestore() checked them).
+     *
+     * @param list<string> $cliArgs
+     * @return array<string, string>
+     */
+    private static function restoreFlags(array $cliArgs): array
+    {
+        $cliArgs = Command::customerRestore($cliArgs);
+        $flags = [];
+        for ($i = 1, $n = count($cliArgs); $i + 1 < $n; $i += 2) {
+            $flags[substr($cliArgs[$i], 2)] = $cliArgs[$i + 1];
+        }
+
+        return $flags;
+    }
 
     /**
      * @param list<array<string, string>> $points

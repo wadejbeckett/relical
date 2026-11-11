@@ -3,6 +3,9 @@
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 echo $this->render('restore/_style.phtml');
 ?>
+<?php if (($this->jobName ?? '') !== ''): ?>
+<p>Job: <strong><?php echo $e($this->jobName); ?></strong></p>
+<?php endif; ?>
 <?php if ($this->error !== ''): ?>
 <p class="relical-error"><?php echo $e($this->error); ?></p>
 <p><a href="<?php echo $e($this->backUrl); ?>">Back to the backups</a></p>

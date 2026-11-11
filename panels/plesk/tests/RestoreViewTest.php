@@ -1,0 +1,217 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Noiz\Relical\Tests;
+
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The administrator's and the customer's restore pages
+ * (views/scripts/restore/) rendered with what RestoreController hands
+ * them. Without a job (a customer, or a server without jobs) each page is
+ * the 0.3.0 page byte for byte: fixtures/restore-views-0.3.0/ holds what
+ * the 0.3.0 views (3d96470) render for the same values. With a job the
+ * administrator chooses it on the restore points page, and every page
+ * names it (contract 0.4.0, "Reading a job").
+ */
+final class RestoreViewTest extends TestCase
+{
+    public const VIEWS = __DIR__ . '/../plib/views/scripts';
+    private const GOLDEN = __DIR__ . '/fixtures/restore-views-0.3.0/';
+
+    private const FILES = 'aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff0000000011111111';
+    private const DB = 'dddddddd00000000000000000000000000000000000000000000000000000001';
+
+    /**
+     * Renders one view as Plesk would: `$this` is the view, and
+     * `$this->render()` includes a partial from the same directory.
+     *
+     * @param string               $dir  the views directory (its `restore/` holds the pages)
+     * @param array<string, mixed> $vars what the controller sets on the view
+     */
+    public static function render(string $dir, string $view, array $vars): string
+    {
+        $object = new #[\AllowDynamicProperties] class ($dir) extends \stdClass {
+            public function __construct(private string $viewsDir)
+            {
+            }
+
+            public function render(string $name): string
+            {
+                $file = $this->viewsDir . '/' . $name;
+                ob_start();
+                try {
+                    include $file;
+                } finally {
+                    $html = (string) ob_get_clean();
+                }
+
+                return $html;
+            }
+        };
+        foreach ($vars as $name => $value) {
+            $object->{$name} = $value;
+        }
+
+        return $object->render('restore/' . $view . '.phtml');
+    }
+
+    /**
+     * The values of each 0.3.0 page the goldens hold: what the controller
+     * sets without a job.
+     *
+     * @return array<string, array{view: string, vars: array<string, mixed>}>
+     */
+    public static function cases(): array
+    {
+        $point = static fn (string $id, string $label, string $database = ''): array => [
+            'id' => $id, 'short' => substr($id, 0, 8), 'time' => '2026-10-28T01:02:00+00:00', 'label' => $label, 'database' => $database,
+        ];
+        $points = [
+            'mail' => [$point('2222222222222222', '2026-10-28 01:00')],
+            'files' => [$point(self::FILES, '2026-10-28 01:02'), $point('aaaaaaaa00000000', '2026-10-27 01:02')],
+            'db' => [$point(self::DB, '2026-10-28 01:03', 'example_wp')],
+        ];
+        $index = [
+            'error' => '',
+            'points' => $points,
+            'features' => ['mail', 'files', 'db'],
+            'withoutHosting' => [],
+            'running' => false,
+            'mailUrl' => '/modules/relical/index.php/restore/mail?dom_id=17',
+            'databaseUrl' => '/modules/relical/index.php/restore/database?dom_id=17',
+            'browseUrls' => [
+                self::FILES => '/modules/relical/index.php/restore/files?dom_id=17&snapshot=' . self::FILES,
+                'aaaaaaaa00000000' => '/modules/relical/index.php/restore/files?dom_id=17&snapshot=aaaaaaaa00000000',
+            ],
+        ];
+
+        return [
+            'index' => ['view' => 'index', 'vars' => $index],
+            'index-empty' => ['view' => 'index', 'vars' => ['points' => ['mail' => [], 'files' => [], 'db' => []], 'running' => true, 'withoutHosting' => ['files', 'db'], 'features' => ['mail']] + $index],
+            'index-error' => ['view' => 'index', 'vars' => ['error' => 'the list of backups could not be read', 'points' => ['mail' => [], 'files' => [], 'db' => []]] + $index],
+            'files' => ['view' => 'files', 'vars' => [
+                'backUrl' => '/modules/relical/index.php/index',
+                'error' => '',
+                'point' => $points['files'][0],
+                'path' => 'httpdocs',
+                'crumbs' => [
+                    ['name' => '', 'path' => '', 'url' => '/modules/relical/index.php/restore/files?dom_id=17&snapshot=' . self::FILES . '&path='],
+                    ['name' => 'httpdocs', 'path' => 'httpdocs', 'url' => '/modules/relical/index.php/restore/files?dom_id=17&snapshot=' . self::FILES . '&path=httpdocs'],
+                ],
+                'entries' => [
+                    ['name' => 'assets', 'type' => 'dir', 'size' => 0, 'mtime' => '2026-10-20T10:00:00Z', 'browse' => 'httpdocs/assets', 'url' => '/modules/relical/index.php/restore/files?dom_id=17&snapshot=' . self::FILES . '&path=httpdocs%2Fassets', 'size_label' => ''],
+                    ['name' => 'index.html', 'type' => 'file', 'size' => 2048, 'mtime' => '2026-10-21T10:00:00Z', 'browse' => '', 'url' => '', 'size_label' => '2.0 KiB'],
+                ],
+                'truncated' => false,
+                'form' => '<form id="restore-files"></form>',
+            ]],
+            'files-error' => ['view' => 'files', 'vars' => [
+                'backUrl' => '/modules/relical/index.php/index', 'error' => 'snapshot not found', 'form' => null, 'entries' => [], 'truncated' => false, 'crumbs' => [],
+            ]],
+            'database' => ['view' => 'database', 'vars' => [
+                'backUrl' => '/modules/relical/index.php/index', 'error' => '', 'empty' => false, 'form' => '<form id="restore-database"></form>',
+            ]],
+            'database-empty' => ['view' => 'database', 'vars' => [
+                'backUrl' => '/modules/relical/index.php/index', 'error' => '', 'empty' => true, 'form' => null,
+            ]],
+        ];
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function goldens(): iterable
+    {
+        foreach (array_keys(self::cases()) as $name) {
+            yield $name => [$name];
+        }
+    }
+
+    /**
+     * Without a job the controller sets none of the job values, and each
+     * page is the 0.3.0 page byte for byte; so is a page given an empty
+     * job list and no job, as a customer's and a server's without jobs.
+     *
+     * @dataProvider goldens
+     */
+    public function testWithoutAJobEveryPageIsThe030PageByteForByte(string $name): void
+    {
+        $case = self::cases()[$name];
+        $golden = (string) file_get_contents(self::GOLDEN . $name . '.html');
+        self::assertNotSame('', $golden);
+        self::assertSame($golden, self::render(self::VIEWS, $case['view'], $case['vars']), $name);
+        self::assertSame($golden, self::render(self::VIEWS, $case['view'], $case['vars'] + self::noJob()), $name . ', with an empty job list');
+    }
+
+    /** @return array<string, mixed> what the controller sets when there is no job to choose */
+    private static function noJob(): array
+    {
+        return ['jobs' => [], 'job' => '', 'jobName' => '', 'jobsError' => '', 'jobFormUrl' => '', 'domainId' => 17];
+    }
+
+    /** @return array<string, mixed> */
+    private static function withJob(string $job): array
+    {
+        return [
+            'jobs' => ['j1' => ['name' => 'Website <backup>', 'sources' => ['files', 'db']]],
+            'job' => $job,
+            'jobName' => $job === 'j1' ? 'Website <backup>' : '',
+            'jobsError' => '',
+            'jobFormUrl' => '/modules/relical/index.php/restore/index',
+            'domainId' => 17,
+        ];
+    }
+
+    public function testAnAdministratorChoosesTheJobOnTheRestorePointsPage(): void
+    {
+        $case = self::cases()['index'];
+        $html = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob('j1'), ['features' => ['files', 'db']]));
+
+        self::assertStringContainsString('<form method="get" action="/modules/relical/index.php/restore/index"', $html);
+        self::assertStringContainsString('<input type="hidden" name="dom_id" value="17">', $html);
+        self::assertStringContainsString('<label for="relical-job">Job</label>', $html);
+        self::assertStringContainsString('<option value="j1" selected>Website &lt;backup&gt;</option>', $html);
+        self::assertStringContainsString('<option value="">' . \Noiz\Relical\RestoreRequest::NO_JOB_LABEL . '</option>', $html);
+        self::assertStringContainsString('<button type="submit" class="relical-button">Show</button>', $html);
+        self::assertStringContainsString('These are the copies of the job <strong>Website &lt;backup&gt;</strong>.', $html);
+        self::assertStringNotContainsString('every night', $html, 'a job runs when Run now is pressed');
+        self::assertStringNotContainsString('<h3 class="relical-section">Mail</h3>', $html);
+        self::assertStringContainsString('<h3 class="relical-section">Website files</h3>', $html);
+        self::assertStringContainsString('<h3 class="relical-section">Databases</h3>', $html);
+        self::assertLessThan(strpos($html, 'Website files</h3>'), strpos($html, '<select'), 'the choice comes first');
+    }
+
+    public function testTheCopiesWithoutAJobStayChoosable(): void
+    {
+        $case = self::cases()['index'];
+        $html = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob('')));
+
+        self::assertStringContainsString('<option value="j1">Website &lt;backup&gt;</option>', $html);
+        self::assertStringContainsString('<option value="" selected>' . \Noiz\Relical\RestoreRequest::NO_JOB_LABEL . '</option>', $html);
+        // Below the choice the page is the 0.3.0 one.
+        $golden = (string) file_get_contents(self::GOLDEN . 'index.html');
+        self::assertStringEndsWith(substr($golden, (int) strpos($golden, '<p>')), $html);
+    }
+
+    public function testAJobListThatCannotBeReadIsSaidAndThe030PageStays(): void
+    {
+        $case = self::cases()['index'];
+        $html = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::noJob(), ['jobsError' => 'the job records cannot be read']));
+
+        self::assertStringContainsString('<p class="relical-error">The backup jobs could not be read: the job records cannot be read</p>', $html);
+        self::assertStringNotContainsString('<select', $html);
+        $golden = (string) file_get_contents(self::GOLDEN . 'index.html');
+        self::assertStringEndsWith(substr($golden, (int) strpos($golden, '<p>')), $html);
+    }
+
+    public function testTheFilesAndDatabasePagesNameTheJob(): void
+    {
+        foreach (['files', 'database'] as $name) {
+            $case = self::cases()[$name];
+            $html = self::render(self::VIEWS, $case['view'], array_merge($case['vars'], self::withJob('j1')));
+            self::assertStringContainsString('<p>Job: <strong>Website &lt;backup&gt;</strong></p>', $html, $name);
+            $golden = (string) file_get_contents(self::GOLDEN . $name . '.html');
+            self::assertSame($golden, str_replace("<p>Job: <strong>Website &lt;backup&gt;</strong></p>\n", '', $html), $name . ': nothing else changes');
+        }
+    }
+}

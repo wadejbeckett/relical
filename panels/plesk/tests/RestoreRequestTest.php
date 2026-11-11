@@ -276,4 +276,178 @@ final class RestoreRequestTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         RestoreRequest::newId(0, 'short');
     }
+
+    // ----- restoring from a chosen job (contract 0.4.0, "Reading a job") -----
+
+    /** @return array<string, array{name: string, sources: list<string>}> */
+    private static function jobs(): array
+    {
+        return RestoreRequest::jobs(['jobs' => [
+            ['id' => 'j1', 'name' => 'Website backup', 'sources' => ['files', 'db']],
+            ['id' => 'j2', 'name' => 'Databases only', 'sources' => ['db']],
+        ]]);
+    }
+
+    public function testTheJobListIsReadFromTheRootScriptsAnswer(): void
+    {
+        self::assertSame([
+            'j1' => ['name' => 'Website backup', 'sources' => ['files', 'db']],
+            'j2' => ['name' => 'Databases only', 'sources' => ['db']],
+        ], self::jobs());
+        self::assertSame([], RestoreRequest::jobs(['jobs' => []]));
+        self::assertSame(['jobs', 'example.test'], RestoreRequest::jobsRead('example.test'));
+    }
+
+    /** @return iterable<string, array{mixed}> */
+    public static function unreadableJobLists(): iterable
+    {
+        yield 'an error' => [['error' => 'restore-read: the job records cannot be read']];
+        yield 'nothing' => [null];
+        yield 'a list' => [[['id' => 'j1']]];
+        yield 'a bad id' => [['jobs' => [['id' => 'J1', 'name' => 'x', 'sources' => []]]]];
+        yield 'an id twice' => [['jobs' => [['id' => 'j1', 'name' => 'a', 'sources' => []], ['id' => 'j1', 'name' => 'b', 'sources' => []]]]];
+        yield 'no name' => [['jobs' => [['id' => 'j1', 'sources' => []]]]];
+        yield 'sources not a list' => [['jobs' => [['id' => 'j1', 'name' => 'a', 'sources' => 'files']]]];
+    }
+
+    /**
+     * @dataProvider unreadableJobLists
+     * @param mixed $data
+     */
+    public function testAJobListThatCannotBeReadIsAnError($data): void
+    {
+        $this->expectException(RuntimeException::class);
+        RestoreRequest::jobs($data);
+    }
+
+    public function testTheErrorOfTheJobListIsPassedOn(): void
+    {
+        $this->expectExceptionMessage('restore-read: the job records cannot be read');
+        RestoreRequest::jobs(['error' => 'restore-read: the job records cannot be read']);
+    }
+
+    public function testTheJobIsTakenOnlyFromTheList(): void
+    {
+        // An administrator: the job asked for, the first by default, or the copies without a job.
+        self::assertSame('j2', RestoreRequest::job(self::jobs(), 'j2', true));
+        self::assertSame('j1', RestoreRequest::job(self::jobs(), null, true));
+        self::assertSame('', RestoreRequest::job(self::jobs(), '', true));
+        // No job configured: the 0.3.0 pages.
+        self::assertSame('', RestoreRequest::job([], null, true));
+        self::assertSame('', RestoreRequest::job([], '', true));
+        // A customer restores without job copies, whatever the request says.
+        self::assertSame('', RestoreRequest::job([], 'j1', false));
+        self::assertSame('', RestoreRequest::job(self::jobs(), 'j1', false));
+        self::assertSame('', RestoreRequest::job(self::jobs(), null, false));
+
+        foreach ([[self::jobs(), 'j3'], [self::jobs(), 'J1'], [self::jobs(), '../j1'], [[], 'j1']] as [$jobs, $param]) {
+            try {
+                RestoreRequest::job($jobs, $param, true);
+                self::fail($param . ' was accepted');
+            } catch (InvalidArgumentException $e) {
+                self::assertSame(RestoreRequest::CHOOSE_JOB, $e->getMessage());
+            }
+        }
+    }
+
+    public function testAJobOffersOnlyWhatItBacksUp(): void
+    {
+        RestoreRequest::jobUnit(self::jobs(), 'j1', 'files');
+        RestoreRequest::jobUnit(self::jobs(), 'j2', 'db');
+        RestoreRequest::jobUnit(self::jobs(), '', 'mail');
+        self::assertSame(['files', 'db'], RestoreRequest::jobFeatures(self::jobs(), 'j1', ['mail', 'files', 'db']));
+        self::assertSame(['db'], RestoreRequest::jobFeatures(self::jobs(), 'j2', ['mail', 'files', 'db']));
+        self::assertSame(['mail'], RestoreRequest::jobFeatures(self::jobs(), '', ['mail']));
+        self::assertSame([], RestoreRequest::jobFeatures(self::jobs(), 'j1', ['mail']));
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('The job Databases only does not back up website files.');
+        RestoreRequest::jobUnit(self::jobs(), 'j2', 'files');
+    }
+
+    public function testAJobsReadsAndRestoresNameIt(): void
+    {
+        self::assertSame(['snapshots', '--subscription', 'example.test', '--job', 'j1'], RestoreRequest::snapshotsArgs('example.test', 'j1'));
+        self::assertSame(['ls', '--subscription', 'example.test', '--snapshot', self::FILES, '--path', 'httpdocs', '--job', 'j1'], RestoreRequest::lsArgs('example.test', self::FILES, 'httpdocs', 'j1'));
+        self::assertSame(['snapshots', 'example.test', '--job', 'j1'], RestoreRequest::snapshotsRead('example.test', 'j1'));
+        self::assertSame(['snapshots', 'example.test'], RestoreRequest::snapshotsRead('example.test', ''));
+        self::assertSame(['ls', 'example.test', self::FILES, 'httpdocs/a b', '--job', 'j1'], RestoreRequest::lsRead('example.test', self::FILES, '/httpdocs/a b/', 'j1'));
+        self::assertSame(['ls', 'example.test', self::FILES, '--job', 'j1'], RestoreRequest::lsRead('example.test', self::FILES, '', 'j1'));
+        self::assertSame(['ls', 'example.test', self::FILES], RestoreRequest::lsRead('example.test', self::FILES, '', ''));
+
+        self::assertSame(
+            ['restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', self::FILES, '--path', 'httpdocs', '--job', 'j1'],
+            RestoreRequest::files('example.test', ['snapshot' => self::FILES, 'path' => 'httpdocs', 'what' => 'folder'], self::points(), 'j1')
+        );
+        self::assertSame(
+            ['restore', '--subscription', 'example.test', '--unit', 'db', '--database', 'shop', '--snapshot', self::DB_SHOP, '--job', 'j1'],
+            RestoreRequest::database('example.test', ['snapshot' => self::DB_SHOP], self::points(), 'j1')
+        );
+        // Without a job, exactly the 0.3.0 arguments.
+        self::assertSame(
+            ['restore', '--subscription', 'example.test', '--unit', 'db', '--database', 'shop', '--snapshot', self::DB_SHOP],
+            RestoreRequest::database('example.test', ['snapshot' => self::DB_SHOP], self::points(), '')
+        );
+        foreach ([
+            static fn () => RestoreRequest::snapshotsArgs('example.test', 'J1'),
+            static fn () => RestoreRequest::snapshotsRead('example.test', '--all'),
+            static fn () => RestoreRequest::lsRead('example.test', self::FILES, '', 'j 1'),
+            static fn () => RestoreRequest::files('example.test', ['snapshot' => self::FILES, 'what' => 'all'], self::points(), '-j1'),
+        ] as $build) {
+            try {
+                $build();
+                self::fail('a bad job id was accepted');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('job id', $e->getMessage());
+            }
+        }
+    }
+
+    /**
+     * restore-run.php's check as root: a restore that names a job is an
+     * administrator's, and the job must cover the subscription as the
+     * records say now. A crafted request naming another job is refused
+     * before anything runs; a restore without a job is not asked about.
+     */
+    public function testAsRootTheJobMustCoverTheSubscription(): void
+    {
+        $asked = [];
+        $covering = static function (string $subscription) use (&$asked): array {
+            $asked[] = $subscription;
+            return $subscription === 'example.test' ? ['j1'] : [];
+        };
+        $files = ['restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', self::FILES];
+
+        RestoreRequest::rootJobCheck($files, false, $covering);
+        RestoreRequest::rootJobCheck($files, true, $covering);
+        self::assertSame([], $asked, 'a restore without a job reads no job record');
+
+        RestoreRequest::rootJobCheck(array_merge($files, ['--job', 'j1']), true, $covering);
+        self::assertSame(['example.test'], $asked);
+
+        $refusals = [
+            [array_merge($files, ['--job', 'j2']), true, 'job j2 does not cover example.test'],
+            [['restore', '--subscription', 'other.example.test', '--unit', 'db', '--database', 'x', '--job', 'j1'], true, 'job j1 does not cover other.example.test'],
+            [array_merge($files, ['--job', 'j1']), false, RestoreRequest::CUSTOMER_JOB],
+        ];
+        foreach ($refusals as [$args, $admin, $message]) {
+            try {
+                RestoreRequest::rootJobCheck($args, $admin, $covering);
+                self::fail($message);
+            } catch (InvalidArgumentException $e) {
+                self::assertSame($message, $e->getMessage());
+            }
+        }
+    }
+
+    public function testAsRootAJobsReadMustCoverTheSubscription(): void
+    {
+        $covering = static fn (string $subscription): array => $subscription === 'example.test' ? ['j1'] : [];
+        RestoreRequest::readJobCheck('example.test', 'j1', $covering);
+        RestoreRequest::readJobCheck('other.example.test', '', static fn (): array => throw new \LogicException('no job, no records read'));
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('job j1 does not cover other.example.test');
+        RestoreRequest::readJobCheck('other.example.test', 'j1', $covering);
+    }
 }

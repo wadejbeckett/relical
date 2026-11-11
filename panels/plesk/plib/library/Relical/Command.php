@@ -412,6 +412,14 @@ final class Command
                 self::domain($args[0]);
                 return $args;
             case 'restore-read.php':
+                if (($args[0] ?? '') === 'jobs') {
+                    // The jobs that cover a subscription, from the records.
+                    if (count($args) !== 2) {
+                        throw new InvalidArgumentException('restore-read.php jobs takes <subscription>');
+                    }
+                    self::domain($args[1]);
+                    return $args;
+                }
                 self::readCliArgs($args);
                 return $args;
             case 'subscription-settings.php':
@@ -740,10 +748,14 @@ final class Command
     }
 
     /**
-     * What restore-read.php asks the core, for the customer screens:
+     * What restore-read.php asks the core, for the restore screens:
      * `snapshots <subscription>`, `mailboxes <subscription>` or
      * `ls <subscription> <snapshot id> [<path>]` (an id, never "latest"; a
-     * relative path). Never `_server`.
+     * relative path). Never `_server`. `snapshots` and `ls` may end in
+     * `--job <id>` (an administrator's restore from a job, contract 0.4.0
+     * "Reading a job"), which the core gets last as well. restore-read.php
+     * answers `jobs <subscription>` itself (scriptArgs()); it never reaches
+     * the core.
      *
      * @param list<string> $args restore-read.php's arguments
      * @return list<string> the arguments for cli.php
@@ -751,10 +763,10 @@ final class Command
      */
     public static function readCliArgs(array $args): array
     {
-        $args = array_values(array_map('strval', $args));
+        [$args, $job] = self::readJob($args);
         $kind = $args[0] ?? '';
         $count = count($args);
-        if (($kind === 'snapshots' || $kind === 'mailboxes') && $count === 2) {
+        if (($kind === 'snapshots' || ($kind === 'mailboxes' && $job === '')) && $count === 2) {
             $cli = [$kind, '--subscription', self::domain($args[1])];
         } elseif ($kind === 'ls' && ($count === 3 || $count === 4)) {
             if (preg_match(self::SNAPSHOT_ID, $args[2]) !== 1) {
@@ -770,11 +782,35 @@ final class Command
                 $cli[] = $path;
             }
         } else {
-            throw new InvalidArgumentException('restore-read.php takes "snapshots <subscription>", "mailboxes <subscription>" or "ls <subscription> <snapshot> [<path>]"');
+            throw new InvalidArgumentException('restore-read.php takes "snapshots <subscription> [--job <id>]", "mailboxes <subscription>", "ls <subscription> <snapshot> [<path>] [--job <id>]" or "jobs <subscription>"');
+        }
+        if ($job !== '') {
+            $cli[] = '--job';
+            $cli[] = $job;
         }
         self::parse($cli);
 
         return $cli;
+    }
+
+    /**
+     * restore-read.php's arguments without a trailing `--job <id>`, and
+     * that job ('' without one). Only the last two arguments can name a
+     * job: no other value restore-read.php takes starts with "-".
+     *
+     * @param list<string> $args
+     * @return array{0: list<string>, 1: string}
+     * @throws InvalidArgumentException when the job is not a job id
+     */
+    public static function readJob(array $args): array
+    {
+        $args = array_values(array_map('strval', $args));
+        $count = count($args);
+        if ($count >= 2 && $args[$count - 2] === '--job') {
+            return [array_slice($args, 0, $count - 2), self::backupJobId($args[$count - 1])];
+        }
+
+        return [$args, ''];
     }
 
     /**
