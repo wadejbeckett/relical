@@ -163,16 +163,18 @@ final class ConfigWriter
      * administrator confirmed, and timeouts, so an unreachable or stalled
      * Storage Box fails the call instead of hanging the night (core review
      * finding 3; the core's runner adds the same options when they are
-     * missing, and ssh keeps the first of a repeated option).
+     * missing, and ssh keeps the first of a repeated option). $knownHosts
+     * is the 0.3.0 destination's file, or a destination record's own
+     * (Paths::destinationKnownHosts()).
      */
-    public static function sftpArgs(int $port): string
+    public static function sftpArgs(int $port, string $knownHosts = Paths::KNOWN_HOSTS): string
     {
         return sprintf(
             '-F /dev/null -p %d -i %s -o IdentitiesOnly=yes -o UserKnownHostsFile=%s -o StrictHostKeyChecking=yes'
             . ' -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes',
             $port,
             Paths::SSH_KEY,
-            Paths::KNOWN_HOSTS
+            $knownHosts
         );
     }
 
@@ -190,7 +192,8 @@ final class ConfigWriter
         return "[client]\nuser=admin\npassword=" . $quoted . "\n";
     }
 
-    // ----- validators, public so the settings screen and Destination use the same rules -----
+    // ----- validators, public so the settings screen, Destination and DestinationRecord use the same rules -----
+    // ($what names the field in the message: the 0.3.0 screen's words by default)
 
     /**
      * The core's sftp host rule exactly (CoreRules::SFTP_HOST, checked
@@ -206,20 +209,20 @@ final class ConfigWriter
         return $host;
     }
 
-    public static function user(string $user): string
+    public static function user(string $user, string $what = 'Storage Box user'): string
     {
         if (preg_match(self::USER, $user) !== 1) {
-            throw new InvalidArgumentException('Storage Box user must be lower-case letters, digits, "_" or "-"');
+            throw new InvalidArgumentException(sprintf('%s must be lower-case letters, digits, "_" or "-"', $what));
         }
 
         return $user;
     }
 
     /** @param mixed $port */
-    public static function port($port): int
+    public static function port($port, string $what = 'Storage Box port'): int
     {
         if (!is_int($port) || $port < 1 || $port > 65535) {
-            throw new InvalidArgumentException('Storage Box port must be between 1 and 65535');
+            throw new InvalidArgumentException(sprintf('%s must be between 1 and 65535', $what));
         }
 
         return $port;
@@ -232,15 +235,16 @@ final class ConfigWriter
      * named _archive or _escrow, where the archive repositories and the key
      * escrow live.
      */
-    public static function path(string $path): string
+    public static function path(string $path, string $what = 'Storage Box path'): string
     {
         $path = rtrim($path, '/');
         if (preg_match(self::PATH, $path) !== 1) {
-            throw new InvalidArgumentException('Storage Box path may hold only letters, digits, "_", ".", "/" and "-"');
+            throw new InvalidArgumentException(sprintf('%s may hold only letters, digits, "_", ".", "/" and "-"', $what));
         }
         if (!CoreRules::plainRepositoryPath($path)) {
             throw new InvalidArgumentException(sprintf(
-                'Storage Box path must not have an empty, "." or ".." part, or a part named %s',
+                '%s must not have an empty, "." or ".." part, or a part named %s',
+                $what,
                 implode(' or ', CoreRules::RESERVED_COMPONENTS)
             ));
         }

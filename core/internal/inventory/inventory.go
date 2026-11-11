@@ -58,6 +58,31 @@ type Subscription struct {
 	// LiveDomain). It is the core's finding, never the adapter's, so it is
 	// not part of the JSON.
 	ArchiveInvalid string `json:"-"`
+	// Jobs are the config's jobs that cover this subscription, as the
+	// adapter resolved Covers and Except, each with this subscription's
+	// own retention for it (new in 0.4.0; absent or empty: no job covers
+	// it). An id the config does not list covers nothing.
+	Jobs []SubscriptionJob `json:"jobs"`
+}
+
+// SubscriptionJob is one job that covers a subscription. Retention, when
+// set, is what that job keeps of this subscription instead of the job's
+// Keep table. It is a Retention, not a job's Keep, so it accepts the
+// extension's KEEP_EVERYTHING (10000 of each count), the retention of a
+// subscription whose settings cannot be read.
+type SubscriptionJob struct {
+	ID        string            `json:"id"`
+	Retention *config.Retention `json:"retention"`
+}
+
+// Job returns the entry of the job with id, when it covers s.
+func (s Subscription) Job(id string) (SubscriptionJob, bool) {
+	for _, j := range s.Jobs {
+		if j.ID == id {
+			return j, true
+		}
+	}
+	return SubscriptionJob{}, false
 }
 
 // The panel statuses of a subscription.
@@ -886,6 +911,21 @@ func validateSubscription(cfg *config.Config, s *Subscription, requireID bool) [
 	if s.Retention != nil {
 		if err := s.Retention.Validate(); err != nil {
 			add("retention", err)
+		}
+	}
+	jobs := map[string]bool{}
+	for i, j := range s.Jobs {
+		switch {
+		case !config.ValidJobID(j.ID):
+			add(fmt.Sprintf("jobs[%d].id", i), fmt.Errorf("%q must match ^j[a-z0-9-]{1,31}$", j.ID))
+		case jobs[j.ID]:
+			add(fmt.Sprintf("jobs[%d].id", i), fmt.Errorf("%q is listed twice", j.ID))
+		}
+		jobs[j.ID] = true
+		if j.Retention != nil {
+			if err := j.Retention.Validate(); err != nil {
+				add(fmt.Sprintf("jobs[%d].retention", i), err)
+			}
 		}
 	}
 	return errs

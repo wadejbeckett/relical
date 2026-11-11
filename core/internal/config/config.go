@@ -25,6 +25,11 @@ const ServerName = "_server"
 
 // Retention is how many snapshots of a tag group to keep.
 type Retention struct {
+	// Hourly keeps the newest snapshot of each of the last Hourly hours
+	// that have one (0: none beyond the others). It is new in 0.4.0 and
+	// left out of the JSON when 0, so every document that carries a
+	// 0.3.0 retention is written as before.
+	Hourly  int `json:"hourly,omitempty"`
 	Daily   int `json:"daily"`
 	Weekly  int `json:"weekly"`
 	Monthly int `json:"monthly"`
@@ -33,7 +38,9 @@ type Retention struct {
 	Last int `json:"last"`
 }
 
-// MaxRetentionLast bounds Retention.Last.
+// MaxRetentionLast bounds Retention.Last and Retention.Hourly. The
+// extension's Inventory::KEEP_EVERYTHING (10000 of each count) is the
+// largest retention it writes.
 const MaxRetentionLast = 10000
 
 // Validate refuses a policy that would keep nothing.
@@ -41,7 +48,10 @@ func (r Retention) Validate() error {
 	if r.Last < 0 || r.Last > MaxRetentionLast {
 		return fmt.Errorf("retention.last %d must be 0-%d", r.Last, MaxRetentionLast)
 	}
-	if r.Daily < 0 || r.Weekly < 0 || r.Monthly < 0 || r.Daily+r.Weekly+r.Monthly+r.Last == 0 {
+	if r.Hourly < 0 || r.Hourly > MaxRetentionLast {
+		return fmt.Errorf("retention.hourly %d must be 0-%d", r.Hourly, MaxRetentionLast)
+	}
+	if r.Daily < 0 || r.Weekly < 0 || r.Monthly < 0 || r.Hourly+r.Daily+r.Weekly+r.Monthly+r.Last == 0 {
 		return errors.New("retention must keep at least one snapshot")
 	}
 	return nil
@@ -177,6 +187,9 @@ type Config struct {
 	LowPriority        bool                   `json:"low_priority"`
 	Archive            Archive                `json:"archive"`
 	Escrow             Escrow                 `json:"escrow"`
+	// Jobs are the backup jobs (jobs.go), new in 0.4.0. A config without
+	// jobs (absent, null or []) runs exactly as 0.3.0.
+	Jobs []Job `json:"jobs"`
 
 	// The inventory: either static (subscriptions, and optionally server)
 	// or produced by inventory_command. Package inventory parses and
@@ -320,6 +333,11 @@ func (c *Config) applyDefaults() {
 			c.Destinations[name] = d
 		}
 	}
+	for i := range c.Jobs {
+		if c.Jobs[i].BackupType == "" {
+			c.Jobs[i].BackupType = BackupIncremental
+		}
+	}
 }
 
 var folderPrefixRE = regexp.MustCompile(`^([A-Za-z0-9_-]{1,63}[./])?$`)
@@ -435,6 +453,7 @@ func (c *Config) Validate() error {
 	}
 	errs = append(errs, c.validArchive()...)
 	errs = append(errs, c.validEscrow()...)
+	errs = append(errs, c.validJobs()...)
 	return errors.Join(errs...)
 }
 

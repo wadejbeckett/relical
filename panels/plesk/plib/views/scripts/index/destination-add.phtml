@@ -1,0 +1,17 @@
+<?php
+/**
+ * Add destination (CONTENT s-destination-add), SFTP only: Name, Destination
+ * type (plain text), Preset, Host, Port, User, Path, Authentication, This
+ * server's public key, Host key, Owner (plain text), Connection, then Save
+ * and Cancel. Save runs the test; a failed test keeps the form as typed and
+ * stores nothing. No tab bar (an inner page).
+ *
+ * @var pm_View $this
+ */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$relicalMode = 'add';
+?>
+<?php include __DIR__ . '/_destination-style.phtml'; ?>
+<div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
+<?php include __DIR__ . '/_destination-tools.phtml'; ?>
+<?php echo $this->form; ?>

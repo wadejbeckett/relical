@@ -1,0 +1,200 @@
+<?php
+/**
+ * The parts of the destination form that are not fields of Plesk's form
+ * (CONTENT s-destination-add and s-destination-storagebox): Destination
+ * type, Authentication and Owner as plain text (one built option each),
+ * "This server's public key" with Copy, Check host key and its fingerprint
+ * line, and on Add destination Test connection with "Save also runs the
+ * test". Included by destination-add.phtml ($relicalMode 'add') and
+ * destination.phtml ('edit').
+ *
+ * The page script fills in a preset, copies the key, and asks
+ * index/destination-check (POST, with the form's forgery token) for the
+ * host key and the test; a checked fingerprint goes into the form's hidden
+ * field, so Save trusts that key. It also moves the plain rows into the
+ * form, after Name and after Path, as in CONTENT; without it they stand
+ * above the form and the page works apart from those buttons.
+ *
+ * @var pm_View $this
+ * @var string $relicalMode
+ */
+use Noiz\Relical\DestinationsView;
+
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$relicalConfig = [
+    'mode' => $relicalMode,
+    'id' => $relicalMode === 'edit' ? (string) $this->destinationId : '',
+    'checkUrl' => (string) $this->checkUrl,
+    'names' => DestinationsView::ELEMENTS + ['fingerprint' => DestinationsView::FINGERPRINT_ELEMENT],
+    'presets' => DestinationsView::presetScript(),
+    'words' => [
+        'fingerprint' => 'Host key fingerprint:',
+        'trusts' => DestinationsView::SAVING_TRUSTS,
+        'matches' => DestinationsView::MATCHES_TRUSTED,
+        'checking' => 'Checking…',
+        'testing' => 'Testing…',
+        'noAnswer' => 'The server did not answer.',
+        'copied' => 'Copied',
+    ],
+];
+$key = $this->publicKey;
+?>
+<div id="relical-dest" data-config="<?php echo $e(json_encode($relicalConfig, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
+    <div class="relical-dest-rows" id="relical-dest-plain">
+        <div class="relical-row"><span class="relical-label">Destination type</span><span><?php echo $e(DestinationsView::TYPE); ?></span></div>
+    </div>
+    <div class="relical-dest-rows" id="relical-dest-tools">
+        <div class="relical-row"><span class="relical-label">Authentication</span><span><?php echo $e(DestinationsView::AUTHENTICATION); ?></span></div>
+        <div class="relical-row">
+            <label class="relical-label" for="relical-public-key"><?php echo $e(DestinationsView::PUBLIC_KEY); ?></label>
+            <div>
+                <?php if ($key['key'] !== ''): ?>
+                <div class="relical-copy-row">
+                    <input type="text" id="relical-public-key" class="relical-key" readonly spellcheck="false" value="<?php echo $e($key['key']); ?>">
+                    <button type="button" class="relical-button" id="relical-copy">Copy</button>
+                </div>
+                <span class="relical-hint">Add it to <span class="relical-code">authorized_keys</span> of the SFTP user</span>
+                <?php else: ?>
+                <span class="relical-error">The public key could not be read: <?php echo $e($key['error']); ?></span>
+                <?php endif; ?>
+            </div>
+        </div>
+        <div class="relical-row">
+            <span class="relical-label">Host key</span>
+            <div>
+                <button type="button" class="relical-button" id="relical-check-host-key"><?php echo $e(DestinationsView::CHECK_HOST_KEY); ?></button>
+                <span class="relical-result" id="relical-host-key" role="status"></span>
+            </div>
+        </div>
+        <div class="relical-row"><span class="relical-label">Owner</span><span><?php echo $e(DestinationsView::OWNER); ?></span></div>
+        <?php if ($relicalMode === 'add'): ?>
+        <div class="relical-row">
+            <span class="relical-label">Connection</span>
+            <div>
+                <button type="button" class="relical-button" id="relical-test"><?php echo $e(DestinationsView::TEST_CONNECTION); ?></button>
+                <span class="relical-result" id="relical-test-result" role="status"></span>
+                <span class="relical-hint"><?php echo $e(DestinationsView::SAVE_ALSO_TESTS); ?></span>
+            </div>
+        </div>
+        <?php endif; ?>
+    </div>
+</div>
+<script type="text/javascript">
+(function () {
+    var box = document.getElementById('relical-dest');
+    if (!box) { return; }
+    var cfg = JSON.parse(box.getAttribute('data-config'));
+    function field(key) { return document.querySelector('[name="' + cfg.names[key] + '"]'); }
+    function text(node, value) { node.textContent = value; }
+    function token() {
+        var input = document.querySelector('input[name="forgery_protection_token"]');
+        if (input) { return input.value; }
+        var meta = document.querySelector('meta[name="forgery_protection_token"]');
+        return meta ? meta.getAttribute('content') : '';
+    }
+    function value(key) { var input = field(key); return input ? input.value.trim() : ''; }
+    function pill(node, ok, message) {
+        node.textContent = '';
+        var word = document.createElement('span');
+        word.className = 'relical-pill ' + (ok ? 'relical-pill-ok' : 'relical-pill-fail');
+        word.textContent = ok ? 'OK' : 'Failed';
+        node.appendChild(word);
+        node.appendChild(document.createTextNode(' ' + message));
+    }
+    function post(params, done) {
+        var body = new URLSearchParams(params);
+        body.append('forgery_protection_token', token());
+        fetch(cfg.checkUrl, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body.toString()
+        }).then(function (r) { return r.json(); }).then(done, function () { done({ ok: false, message: cfg.words.noAnswer }); });
+    }
+    function rowOf(key) { var input = field(key); return input && input.closest ? input.closest('.form-row') : null; }
+    function after(row, node) { if (row && node && row.parentNode) { row.parentNode.insertBefore(node, row.nextSibling); } }
+
+    after(rowOf('name'), document.getElementById('relical-dest-plain'));
+    after(rowOf('path'), document.getElementById('relical-dest-tools'));
+
+    var help = document.createElement('span');
+    help.className = 'relical-hint';
+    var user = field('user');
+    if (user && user.parentNode) { user.parentNode.appendChild(help); }
+    function showPreset(fill) {
+        var preset = cfg.presets[value('preset')] || cfg.presets.none;
+        var host = field('host'), port = field('port'), path = field('path');
+        if (host) { host.placeholder = preset.host_hint; }
+        if (user) { user.placeholder = preset.user_hint; }
+        text(help, preset.user_help);
+        help.hidden = preset.user_help === '';
+        if (fill) {
+            if (port) { port.value = String(preset.port); }
+            if (path && (path.value.trim() === '' || path.value.trim() === cfg.presets.none.path || isPresetPath(path.value.trim()))) { path.value = preset.path; }
+        }
+    }
+    function isPresetPath(p) { for (var k in cfg.presets) { if (cfg.presets[k].path === p) { return true; } } return false; }
+    var preset = field('preset');
+    if (preset) { preset.addEventListener('change', function () { showPreset(true); }); }
+    showPreset(false);
+
+    var copy = document.getElementById('relical-copy');
+    if (copy) {
+        copy.addEventListener('click', function () {
+            var key = document.getElementById('relical-public-key');
+            var done = function () { text(copy, cfg.words.copied); };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(key.value).then(done, function () { key.select(); document.execCommand('copy'); done(); });
+            } else {
+                key.select();
+                document.execCommand('copy');
+                done();
+            }
+        });
+    }
+
+    var line = document.getElementById('relical-host-key');
+    function forget() { var fp = field('fingerprint'); if (fp) { fp.value = ''; } text(line, ''); }
+    ['host', 'port'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('input', forget); } });
+    document.getElementById('relical-check-host-key').addEventListener('click', function () {
+        text(line, cfg.words.checking);
+        post({ op: 'scan', id: cfg.id, host: value('host'), port: value('port') }, function (answer) {
+            if (!answer.ok) { pill(line, false, answer.message || cfg.words.noAnswer); return; }
+            var fp = field('fingerprint');
+            if (fp) { fp.value = answer.fingerprint; }
+            line.textContent = cfg.words.fingerprint + ' ';
+            var code = document.createElement('span');
+            code.className = 'relical-code';
+            code.textContent = answer.fingerprint;
+            line.appendChild(code);
+            var note = document.createElement('span');
+            note.className = 'relical-muted';
+            note.textContent = ' ' + (answer.pinned ? cfg.words.matches : cfg.words.trusts);
+            line.appendChild(note);
+        });
+    });
+
+    var test = document.getElementById('relical-test');
+    if (test) {
+        var result = document.getElementById('relical-test-result');
+        test.addEventListener('click', function () {
+            text(result, cfg.words.testing);
+            var fp = field('fingerprint');
+            post({ op: 'test', id: cfg.id, host: value('host'), port: value('port'), user: value('user'), path: value('path'), fingerprint: fp ? fp.value : '' }, function (answer) {
+                pill(result, answer.ok === true, answer.message || cfg.words.noAnswer);
+            });
+        });
+    }
+
+    var probe = document.getElementById('relical-probe');
+    if (probe) {
+        var probeResult = document.getElementById('relical-probe-result');
+        probe.addEventListener('click', function () {
+            text(probeResult, cfg.words.testing);
+            post({ op: 'probe', id: cfg.id }, function (answer) {
+                pill(probeResult, answer.ok === true, answer.message || cfg.words.noAnswer);
+            });
+        });
+    }
+})();
+</script>

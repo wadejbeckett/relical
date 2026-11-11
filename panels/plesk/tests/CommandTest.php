@@ -945,6 +945,15 @@ final class CommandTest extends TestCase
         yield 'running' => ['running.php', []];
         yield 'hostkey scan' => ['hostkey.php', ['scan']];
         yield 'hostkey trust' => ['hostkey.php', ['trust', self::FINGERPRINT]];
+        yield 'hostkey scan of a destination' => ['hostkey.php', ['scan', 'd1']];
+        yield 'hostkey trust for a destination' => ['hostkey.php', ['trust', self::FINGERPRINT, 'd12']];
+        yield 'probe of a destination' => ['probe.php', ['d3']];
+        yield 'destinations list' => ['destinations.php', ['list']];
+        yield 'destinations get' => ['destinations.php', ['get', 'd1']];
+        yield 'destinations scan' => ['destinations.php', ['scan', '{"id":"","host":"backup.example.test","port":22}']];
+        yield 'destinations test' => ['destinations.php', ['test', '{"id":"d1","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'destinations add' => ['destinations.php', ['add', 'admin', '{"name":"B\u00fcro","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"' . self::FINGERPRINT . '"}']];
+        yield 'destinations set' => ['destinations.php', ['set', 'd1', 'admin', '{"rev":2,"name":"Box","preset":"hetzner","host":"u000000-sub1.your-storagebox.example","port":23,"user":"u000000-sub1","path":"relical","fingerprint":""}']];
         yield 'cli status' => ['cli.php', ['status']];
         yield 'cli backup one' => ['cli.php', ['backup', '--subscription', 'example.test']];
         yield 'cli mailboxes' => ['cli.php', ['mailboxes', '--subscription', 'example.test']];
@@ -1032,6 +1041,22 @@ final class CommandTest extends TestCase
         yield 'hostkey trust an option' => ['hostkey.php', ['trust', '-oProxyCommand=id']];
         yield 'hostkey scan with a host' => ['hostkey.php', ['scan', 'other.example.test']];
         yield 'hostkey trust twice' => ['hostkey.php', ['trust', self::FINGERPRINT, self::FINGERPRINT]];
+        yield 'hostkey scan of a bad destination id' => ['hostkey.php', ['scan', 'storagebox']];
+        yield 'hostkey scan of two destinations' => ['hostkey.php', ['scan', 'd1', 'd2']];
+        yield 'hostkey trust for two destinations' => ['hostkey.php', ['trust', self::FINGERPRINT, 'd1', 'd2']];
+        yield 'probe of a host' => ['probe.php', ['backup.example.test']];
+        yield 'probe of two destinations' => ['probe.php', ['d1', 'd2']];
+        yield 'destinations without an operation' => ['destinations.php', []];
+        yield 'destinations remove' => ['destinations.php', ['remove', 'd1']];
+        yield 'destinations get without an id' => ['destinations.php', ['get']];
+        yield 'destinations get of a path' => ['destinations.php', ['get', '../d1']];
+        yield 'destinations add with a bad login' => ['destinations.php', ['add', '-x', '{"name":"B","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'destinations add with an option as host' => ['destinations.php', ['add', 'admin', '{"name":"B","preset":"none","host":"-oProxyCommand=id","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'destinations add with an extra key' => ['destinations.php', ['add', 'admin', '{"name":"B","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"","owner":"client"}']];
+        yield 'destinations add with a rev' => ['destinations.php', ['add', 'admin', '{"rev":1,"name":"B","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'destinations set without a rev' => ['destinations.php', ['set', 'd1', 'admin', '{"name":"B","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'destinations add with raw UTF-8' => ['destinations.php', ['add', 'admin', "{\"name\":\"B\xc3\xbcro\",\"preset\":\"none\",\"host\":\"backup.example.test\",\"port\":22,\"user\":\"relical\",\"path\":\"relical\",\"fingerprint\":\"\"}"]];
+        yield 'destinations scan with a bad fingerprint field' => ['destinations.php', ['test', '{"id":"","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"SHA256:x"}']];
         yield 'cli not allowed' => ['cli.php', ['init']];
         yield 'cli probe' => ['cli.php', ['probe']];
         yield 'cli bad value' => ['cli.php', ['backup', '--subscription', '-x']];
@@ -1251,12 +1276,41 @@ final class CommandTest extends TestCase
         // scriptArgs(). A script missing from scriptArgs() would fall to
         // "takes no arguments", so the ones that take arguments are named.
         $source = (string) file_get_contents(__DIR__ . '/../plib/library/Relical/Command.php');
-        $noArguments = ['write-config.php', 'install-timers.php', 'overview.php', 'probe.php', 'log-tail.php', 'running.php', 'run-all.php', 'escrow-run.php'];
+        $noArguments = ['write-config.php', 'install-timers.php', 'overview.php', 'log-tail.php', 'running.php', 'run-all.php', 'escrow-run.php'];
         foreach (Command::SCRIPTS as $script) {
             $hasCase = str_contains($source, "case '" . $script . "':");
             self::assertSame(!in_array($script, $noArguments, true), $hasCase, $script);
         }
         self::assertContains('subscription-settings.php', Command::SCRIPTS);
+        self::assertContains('destinations.php', Command::SCRIPTS);
+    }
+
+    public function testTheDestinationScriptsKeepTheir030CallWithoutADestinationId(): void
+    {
+        // What they do with or without an id is DestinationCheck's (DestinationCheckTest).
+        foreach (['hostkey.php', 'probe.php'] as $script) {
+            $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/' . $script);
+            self::assertStringContainsString('DestinationCheck::fromPlesk()', $source, $script);
+            self::assertStringNotContainsString('RootArgs::decode', $source, $script);
+            $args = strpos($source, "Command::scriptArgs('" . $script . "', array_slice(\$argv, 1))");
+            $root = strpos($source, "ScriptIO::requireRoot('" . $script . "')");
+            self::assertNotFalse($args, $script);
+            self::assertNotFalse($root, $script);
+            self::assertLessThan($root, $args, $script);
+        }
+        $destinations = (string) file_get_contents(__DIR__ . '/../plib/scripts/destinations.php');
+        self::assertStringNotContainsString('RootArgs::decode', $destinations);
+        self::assertLessThan(
+            strpos($destinations, "ScriptIO::requireRoot('destinations.php')"),
+            strpos($destinations, "Command::scriptArgs('destinations.php', array_slice(\$argv, 1))")
+        );
+
+        // Refused as the panel user, before anything runs.
+        foreach ([['hostkey.php', ['scan', 'other.example.test']], ['probe.php', ['d1', 'd2']], ['destinations.php', ['remove', 'd1']]] as [$script, $args]) {
+            $result = Process::capture(array_merge([PHP_BINARY, __DIR__ . '/../plib/scripts/' . $script], $args), 10);
+            self::assertSame(2, $result['code'], $script);
+            self::assertStringContainsString('refused', $result['stdout'] . $result['stderr'], $script);
+        }
     }
 
     /**
