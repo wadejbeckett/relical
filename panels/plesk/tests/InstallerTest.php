@@ -699,6 +699,10 @@ final class InstallerTest extends TestCase
         self::assertStringContainsString('grep -qF "\"version\": \"$PKG_VERSION\""', $runSh);
         self::assertDoesNotMatchRegularExpression('/startswith\("[0-9]+\.[0-9]+\.[0-9]+-"\)/', $runSh, 'run.sh hard-codes the extension version step 9 expects');
         self::assertDoesNotMatchRegularExpression('/"version": "[0-9]+\.[0-9]+\.[0-9]+".*the core was not replaced/', $runSh, 'run.sh hard-codes the core version step 9 expects');
+        // Step 14 compares the info envelope with its 0.3.0 fixture after
+        // putting the package's own stamp in, never with the fixture as is.
+        self::assertStringNotContainsString('diff "$X/relical-info-response.xml"', $runSh, 'step 14 compares the info envelope with 0.3.0-1');
+        self::assertStringContainsString('\&quot;$PKG_VERSION-$PKG_RELEASE\&quot;/" "$X/relical-info-response.xml"', $runSh);
         self::assertStringContainsString('build/build-panel.sh plesk ' . $want . '   ->  dist/relical-' . $want . '.zip', (string) file_get_contents($root . '/build/build-panel.sh'));
         $readme = (string) file_get_contents($root . '/panels/plesk/README.md');
         self::assertStringContainsString('build/build-panel.sh plesk ' . $want, $readme);

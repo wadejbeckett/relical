@@ -1330,7 +1330,11 @@ jt "$WORK/api-info.json" '.ok and .api_version == 1 and .server_id == "plesk.exa
 # The envelope, byte for byte: the fixture pins it (contract 7b.1).
 X=$ROOT/panels/plesk/tests/fixtures/contract/api/plesk-xml
 diff "$X/relical-info-request.xml" "$WORK/api-info-request.xml" || fail "the info request differs from its fixture"
-diff "$X/relical-info-response.xml" "$WORK/api-info-response.xml" || fail "Plesk's info envelope differs from the fixture"
+# The fixture pins 0.3.0's stamp (0.3.0-1); a later package answers with
+# its own (PKG_VERSION-PKG_RELEASE from its meta.xml), the rest unchanged.
+grep -qF '&quot;extension_version&quot;:&quot;0.3.0-1&quot;' "$X/relical-info-response.xml" || fail "the info fixture no longer pins extension_version 0.3.0-1"
+sed "s/&quot;extension_version&quot;:&quot;0\.3\.0-1&quot;/\&quot;extension_version\&quot;:\&quot;$PKG_VERSION-$PKG_RELEASE\&quot;/" "$X/relical-info-response.xml" > "$WORK/info-response-expected.xml"
+diff "$WORK/info-response-expected.xml" "$WORK/api-info-response.xml" || fail "Plesk's info envelope differs from the fixture"
 api cust-info cust info
 diff "$X/relical-info-customer-response.xml" "$WORK/api-cust-info-response.xml" || fail "a customer's call is not refused with 1006 as the fixture pins it"
 api cust-enable cust archive-enable "subscription_id=$DOM" "domain_id=$SUB"
