@@ -43,7 +43,14 @@ use Throwable;
  * failure and is not counted in `failures`; Status builds the Archive
  * column from them. `critical` is the banner at the top of the main page,
  * so nothing in it is ever dropped: an entry that is not text is shown as
- * JSON. A key this extension does not read (at the top or in an archive
+ * JSON.
+ *
+ * 0.4.0 adds `jobs` (docs/contract/0.4.0.md "Reading a job", fixture
+ * tests/fixtures/contract/report-jobs.json): one entry per job with its
+ * own rows. A job's rows are not the 0.3.0 rows, so they are not counted
+ * in `failures` here; the key is known, so it is not named in `unknown`.
+ *
+ * A key this extension does not read (at the top or in an archive
  * entry) is named in `unknown`, and an archive entry without its domain,
  * subscription, state or ok is counted in `archives_unreadable`, so a newer
  * core's additions are seen instead of silently left out.
@@ -59,8 +66,12 @@ final class Report
         'skipped_rows' => 'Units skipped',
     ];
 
-    /** Every top-level key of the report this class reads (the 0.2.1 keys and 0.3.0's two). */
-    private const KEYS = ['generated', 'subscriptions', 'ok', 'failed', 'skipped_rows', 'stored_bytes', 'rows', 'renamed', 'skipped', 'warnings', 'archives', 'critical'];
+    /**
+     * Every top-level key of the report this extension knows: the 0.2.1 keys,
+     * 0.3.0's two and 0.4.0's `jobs` (docs/contract/0.4.0.md "Reading a job"),
+     * which this block does not show (a job's results belong to its own screens).
+     */
+    private const KEYS = ['generated', 'subscriptions', 'ok', 'failed', 'skipped_rows', 'stored_bytes', 'rows', 'renamed', 'skipped', 'warnings', 'archives', 'critical', 'jobs'];
 
     /** Every key of an `archives` entry. */
     private const ARCHIVE_KEYS = ['domain', 'subscription', 'archive', 'state', 'ok', 'last_run', 'last_success', 'messages', 'stored_bytes', 'behind_bytes', 'removed_24h', 'warning', 'error'];

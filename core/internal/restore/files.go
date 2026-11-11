@@ -72,7 +72,7 @@ func RunFiles(ctx context.Context, env job.Env, req FilesRequest) (FilesResult, 
 	if err != nil {
 		return res, err
 	}
-	snaps, err := r.Snapshots(ctx, job.FilesTag)
+	snaps, err := env.Snapshots(ctx, r, job.FilesTag)
 	if err != nil {
 		return res, err
 	}

@@ -58,7 +58,7 @@ func RunPanelConfig(ctx context.Context, env job.Env, req PanelConfigRequest) (P
 	if err != nil {
 		return res, err
 	}
-	snaps, err := r.Snapshots(ctx, job.PanelConfigTag)
+	snaps, err := env.Snapshots(ctx, r, job.PanelConfigTag)
 	if err != nil {
 		return res, err
 	}

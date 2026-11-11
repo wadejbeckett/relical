@@ -109,16 +109,16 @@ final class Command
     public const COMMANDS = [
         'version' => [],
         'inventory' => [],
-        'status' => [],
+        'status' => ['job'],
         'report' => [],
         'commands' => [],
         'mailboxes' => ['subscription'],
         'backup' => ['subscription', 'all', 'unit', 'no-forget', 'job'],
         'forget' => ['subscription', 'all'],
         'check' => ['subscription', 'all', 'read-data-subset'],
-        'snapshots' => ['subscription', 'unit'],
-        'ls' => ['subscription', 'snapshot', 'path'],
-        'restore' => ['subscription', 'unit', 'domain', 'mailbox', 'snapshot', 'folder', 'path', 'database'],
+        'snapshots' => ['subscription', 'unit', 'job'],
+        'ls' => ['subscription', 'snapshot', 'path', 'job'],
+        'restore' => ['subscription', 'unit', 'domain', 'mailbox', 'snapshot', 'folder', 'path', 'database', 'job'],
         'adopt' => ['subscription'],
 
         'archive' => ['due', 'domain', 'archive', 'no-remove', 'dry-run'],
@@ -158,7 +158,7 @@ final class Command
 
     /**
      * The validator of each value flag of the archive, escrow and usage
-     * commands (design 4.3) and of `backup --job` (contract 0.4.0); the
+     * commands (design 4.3) and of `--job` (contract 0.4.0); the
      * core checks the same patterns. Every pattern is ASCII, and none lets
      * a value start with "-".
      */
@@ -268,17 +268,18 @@ final class Command
                 $out = self::emit('subscription', self::required($flags, 'subscription', [self::class, 'subscription']));
                 $unit = self::optional($flags, 'unit', [self::class, 'unit']);
                 self::unitFitsTarget($flags, $unit);
-                $out = array_merge($out, self::emit('unit', $unit));
-                self::only($flags, ['subscription', 'unit']);
+                $out = array_merge($out, self::emit('unit', $unit), self::jobFlag($flags));
+                self::only($flags, ['subscription', 'unit', 'job']);
                 break;
 
             case 'ls':
                 $out = array_merge(
                     self::emit('subscription', self::required($flags, 'subscription', [self::class, 'subscription'])),
                     self::emit('snapshot', self::required($flags, 'snapshot', [self::class, 'snapshotId'])),
-                    self::emit('path', self::optional($flags, 'path', [self::class, 'path']))
+                    self::emit('path', self::optional($flags, 'path', [self::class, 'path'])),
+                    self::jobFlag($flags)
                 );
-                self::only($flags, ['subscription', 'snapshot', 'path']);
+                self::only($flags, ['subscription', 'snapshot', 'path', 'job']);
                 // As the core refuses it: _server snapshots hold one file.
                 if ($flags['subscription'] === Paths::SERVER_REPO && array_key_exists('path', $flags)) {
                     throw new InvalidArgumentException('_server snapshots hold one file; ls takes no --path for them');
@@ -290,6 +291,10 @@ final class Command
                 break;
 
             case 'status':
+                $out = self::jobFlag($flags);
+                self::only($flags, ['job']);
+                break;
+
             case 'report':
             case 'inventory':
             case 'version':
@@ -1210,6 +1215,7 @@ final class Command
         self::unitFitsTarget($flags, $unit);
 
         $out = array_merge(self::emit('subscription', $subscription), self::emit('unit', $unit));
+        $job = self::jobFlag($flags);
         switch ($unit) {
             case 'mail':
                 $out = array_merge(
@@ -1219,7 +1225,7 @@ final class Command
                     self::emit('snapshot', self::optional($flags, 'snapshot', [self::class, 'snapshot'])),
                     self::emit('folder', self::optional($flags, 'folder', [self::class, 'folder']))
                 );
-                self::only($flags, ['subscription', 'unit', 'domain', 'mailbox', 'snapshot', 'folder']);
+                self::only($flags, ['subscription', 'unit', 'domain', 'mailbox', 'snapshot', 'folder', 'job']);
                 break;
             case 'files':
                 $out = array_merge(
@@ -1227,7 +1233,7 @@ final class Command
                     self::emit('snapshot', self::optional($flags, 'snapshot', [self::class, 'snapshot'])),
                     self::emit('path', self::optional($flags, 'path', [self::class, 'path']))
                 );
-                self::only($flags, ['subscription', 'unit', 'snapshot', 'path']);
+                self::only($flags, ['subscription', 'unit', 'snapshot', 'path', 'job']);
                 break;
             case 'db':
                 $out = array_merge(
@@ -1235,14 +1241,14 @@ final class Command
                     self::emit('database', self::required($flags, 'database', [self::class, 'database'])),
                     self::emit('snapshot', self::optional($flags, 'snapshot', [self::class, 'snapshot']))
                 );
-                self::only($flags, ['subscription', 'unit', 'database', 'snapshot']);
+                self::only($flags, ['subscription', 'unit', 'database', 'snapshot', 'job']);
                 break;
             default: // panel-config
                 $out = array_merge($out, self::emit('snapshot', self::optional($flags, 'snapshot', [self::class, 'snapshot'])));
-                self::only($flags, ['subscription', 'unit', 'snapshot']);
+                self::only($flags, ['subscription', 'unit', 'snapshot', 'job']);
         }
 
-        return $out;
+        return array_merge($out, $job);
     }
 
     /**
@@ -1428,6 +1434,18 @@ final class Command
                 throw new InvalidArgumentException(sprintf('--%s is not allowed here', $name));
             }
         }
+    }
+
+    /**
+     * `--job J` when given (snapshots, ls, restore and status read only
+     * job J's copies and results, contract 0.4.0 "Reading a job"), last.
+     *
+     * @param array<string, string|true> $flags
+     * @return list<string>
+     */
+    private static function jobFlag(array $flags): array
+    {
+        return self::emit('job', self::optional($flags, 'job', [self::class, self::VALIDATORS['job']]));
     }
 
     /** @return list<string> */

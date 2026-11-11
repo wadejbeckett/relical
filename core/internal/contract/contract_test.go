@@ -50,6 +50,7 @@ var coreFixtures = map[string]coreFixture{
 	"config-jobs.json":                 {decode: loadConfigWithJobs},
 	"inventory.json":                   {decode: loadInventory},
 	"report.json":                      {decode: decodeInto[job.Report]},
+	"report-jobs.json":                 {decode: decodeInto[job.Report]},
 	"usage.json":                       {decode: decodeInto[job.Usage]},
 	"escrow-record.json":               {decode: decodeInto[escrow.Record]},
 	"cli/archive.json":                 {decode: decodeInto[[]job.Result]},
@@ -70,6 +71,7 @@ var coreFixtures = map[string]coreFixture{
 	"cli/archive-repair-dry-run.json":  {decode: decodeInto[archive.RepairResult]},
 	"cli/archive-repair.json":          {decode: decodeInto[archive.RepairResult]},
 	"cli/escrow.json":                  {decode: decodeInto[[]job.Result]},
+	"cli/status-job.json":              {decode: decodeInto[job.State]},
 	"cli/commands.json":                {decode: commandsAreTheCores},
 }
 
@@ -479,7 +481,8 @@ func TestEscrowKeygenFixtureMatchesItsPattern(t *testing.T) {
 
 // The documents of archive-status, archive-points, archive-restore,
 // archive-list, archive-purge --dry-run, archive-cleanup (dry run and
-// run), archive, report and usage print
+// run), archive, report (with and without jobs), status --job and usage
+// print
 // exactly the fixture's keys: each fixture decoded into
 // the core's struct and encoded again is the fixture, so the core prints
 // no key the contract lacks.
@@ -500,6 +503,8 @@ func TestArchiveReadAndRestoreDocumentsRoundTrip(t *testing.T) {
 		"cli/archive-stopped.json":         roundTrip[[]job.Result],
 		"cli/archive-grace.json":           roundTrip[[]job.Result],
 		"report.json":                      roundTrip[job.Report],
+		"report-jobs.json":                 roundTrip[job.Report],
+		"cli/status-job.json":              roundTrip[job.State],
 		"usage.json":                       roundTrip[job.Usage],
 	} {
 		b := read(t, name)
