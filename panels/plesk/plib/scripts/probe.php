@@ -21,16 +21,8 @@ declare(strict_types=1);
  */
 
 use Noiz\Relical\Command;
-use Noiz\Relical\ConnectionTest;
-use Noiz\Relical\Destination;
-use Noiz\Relical\DestinationRecord;
-use Noiz\Relical\DestinationStore;
-use Noiz\Relical\Installer;
-use Noiz\Relical\LocalProbe;
-use Noiz\Relical\Paths;
-use Noiz\Relical\Process;
+use Noiz\Relical\DestinationCheck;
 use Noiz\Relical\ScriptIO;
-use Noiz\Relical\Settings;
 
 // Plesk SDK and module context: see the note in cli.php.
 if (class_exists('pm_Loader')) {
@@ -50,17 +42,7 @@ try {
 ScriptIO::requireRoot('probe.php');
 
 try {
-    $id = $args[0] ?? null;
-    $store = $id === null ? null : DestinationStore::fromPlesk();
-    $destination = $store === null
-        ? Destination::fromInput(Settings::fromPlesk()->configInput())
-        : $store->destination($id);
-    $sftp = is_file($destination->knownHosts) && is_file(Paths::SSH_KEY) ? Installer::findTool(new LocalProbe(), Paths::SFTP) : '';
-    $result = ConnectionTest::run($destination, $sftp, Paths::SSH_KEY, [Process::class, 'capture']);
-    if ($store !== null) {
-        $store->recordTest($id, 'root', DestinationRecord::test($store->now(), $result['ok'], $result['message']));
-    }
-    ScriptIO::ok($result);
+    ScriptIO::ok(DestinationCheck::fromPlesk()->probe($args));
 } catch (Throwable $e) {
     ScriptIO::fail('probe: ' . $e->getMessage());
 }

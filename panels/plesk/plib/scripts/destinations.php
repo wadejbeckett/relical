@@ -30,17 +30,12 @@ declare(strict_types=1);
  */
 
 use Noiz\Relical\Command;
-use Noiz\Relical\ConnectionTest;
-use Noiz\Relical\Destination;
 use Noiz\Relical\DestinationRecord;
 use Noiz\Relical\DestinationSave;
 use Noiz\Relical\DestinationStore;
-use Noiz\Relical\Installer;
 use Noiz\Relical\KnownHosts;
-use Noiz\Relical\LocalProbe;
 use Noiz\Relical\Overview;
 use Noiz\Relical\Paths;
-use Noiz\Relical\Process;
 use Noiz\Relical\ScriptIO;
 
 // Plesk SDK and module context: see the note in cli.php.
@@ -60,27 +55,9 @@ try {
 }
 ScriptIO::requireRoot('destinations.php');
 
-const RELICAL_KEYSCAN_TIMEOUT = 15;
-
 try {
     $store = DestinationStore::fromPlesk();
-    $save = new DestinationSave(
-        $store,
-        static function (Destination $destination): string {
-            $keyscan = Installer::findTool(new LocalProbe(), Paths::SSH_KEYSCAN);
-            $result = Process::capture($destination->keyscanArgv($keyscan, 10), RELICAL_KEYSCAN_TIMEOUT);
-            if ($result['timed_out']) {
-                throw new RuntimeException(sprintf('%s did not answer within %d seconds', $destination->knownHostsName(), RELICAL_KEYSCAN_TIMEOUT));
-            }
-
-            return $result['stdout'];
-        },
-        static function (Destination $destination): array {
-            $sftp = is_file(Paths::SSH_KEY) ? Installer::findTool(new LocalProbe(), Paths::SFTP) : '';
-
-            return ConnectionTest::run($destination, $sftp, Paths::SSH_KEY, [Process::class, 'capture']);
-        }
-    );
+    $save = DestinationSave::fromPlesk($store);
     $op = $args[0];
     switch ($op) {
         case 'list':

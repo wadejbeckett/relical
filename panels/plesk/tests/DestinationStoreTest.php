@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use Noiz\Relical\DestinationRecord;
 use Noiz\Relical\DestinationSave;
 use Noiz\Relical\DestinationStore;
+use Noiz\Relical\SettingsBusy;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -104,7 +105,12 @@ final class DestinationStoreTest extends TestCase
         self::assertStringContainsString('Permission denied (publickey)', $out['message']);
         self::assertSame([], $this->f->files(), 'no record, no known_hosts file, no test file');
         self::assertSame([], $this->f->store()->all());
-        self::assertSame([], $this->f->auditLines());
+        $audit = $this->f->auditLines();
+        self::assertCount(1, $audit, 'the failed test is audited');
+        self::assertSame('destination-add', $audit[0]['kind']);
+        self::assertNull($audit[0]['destination']);
+        self::assertNull($audit[0]['after']);
+        self::assertStringStartsWith('failed: The connection to relical@backup.example.test', $audit[0]['result']);
     }
 
     public function testAChangeWhoseTestFailsLeavesTheRecordAndItsKeyAsTheyWere(): void
@@ -198,6 +204,10 @@ final class DestinationStoreTest extends TestCase
         }
         self::assertSame($tested, count($this->f->tests), 'refused before anything connects');
         self::assertSame($before, file_get_contents($this->f->dir . '/etc/destinations/d1.json'));
+        $refused = $this->f->auditLines()[2];
+        self::assertSame('destination-set', $refused['kind']);
+        self::assertSame('d1', $refused['destination']);
+        self::assertSame('refused: ' . DestinationStore::STALE, $refused['result']);
 
         // The store refuses it on its own as well, and audits the refusal.
         try {
@@ -206,7 +216,8 @@ final class DestinationStoreTest extends TestCase
         } catch (InvalidArgumentException $e) {
             self::assertSame(DestinationStore::STALE, $e->getMessage());
         }
-        $last = $this->f->auditLines()[2];
+        self::assertCount(4, $this->f->auditLines());
+        $last = $this->f->auditLines()[3];
         self::assertSame('destination-set', $last['kind']);
         self::assertSame('refused: ' . DestinationStore::STALE, $last['result']);
     }
@@ -230,9 +241,116 @@ final class DestinationStoreTest extends TestCase
     public function testANameIsUsedOnce(): void
     {
         $this->addFirst();
-        $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage(DestinationStore::NAME_TAKEN);
-        $this->f->save()->add('admin', self::payload(['name' => 'BACKUP HOST'] + DestinationFakes::BOX, DestinationFakes::OTHER_FINGERPRINT));
+        try {
+            $this->f->save()->add('admin', self::payload(['name' => 'BACKUP HOST'] + DestinationFakes::BOX, DestinationFakes::OTHER_FINGERPRINT));
+            self::fail('a taken name was accepted');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame(DestinationStore::NAME_TAKEN, $e->getMessage());
+        }
+        $last = $this->f->auditLines()[1];
+        self::assertSame('destination-add', $last['kind']);
+        self::assertSame('admin', $last['actor']);
+        self::assertSame('refused: ' . DestinationStore::NAME_TAKEN, $last['result']);
+    }
+
+    public function testEachRefusalAndFailedTestOfAChangeIsAudited(): void
+    {
+        $this->addFirst();
+        $this->f->keys['other.example.test'] = DestinationFakes::OTHER_KEY;
+
+        // A changed host without a checked key.
+        try {
+            $this->f->save()->set('d1', 'admin', self::payload(['host' => 'other.example.test'] + DestinationFakes::VALUES, '', 1));
+            self::fail('a changed host was saved without a checked key');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame(DestinationSave::CHECK_FIRST, $e->getMessage());
+        }
+        // A key that is not the checked one.
+        $out = $this->f->save()->set('d1', 'admin', self::payload(['host' => 'other.example.test'] + DestinationFakes::VALUES, DestinationFakes::FINGERPRINT, 1));
+        self::assertFalse($out['ok']);
+        // A failed test.
+        $this->f->answer = ['ok' => false, 'message' => 'No answer.'];
+        $out = $this->f->save()->set('d1', 'admin', self::payload(['host' => 'other.example.test'] + DestinationFakes::VALUES, DestinationFakes::OTHER_FINGERPRINT, 1));
+        self::assertFalse($out['ok']);
+
+        $lines = array_slice($this->f->auditLines(), 1);
+        self::assertSame(['destination-set', 'destination-set', 'destination-set'], array_column($lines, 'kind'));
+        self::assertSame(['d1', 'd1', 'd1'], array_column($lines, 'destination'));
+        self::assertSame('refused: ' . DestinationSave::CHECK_FIRST, $lines[0]['result']);
+        self::assertStringStartsWith('failed: ', $lines[1]['result']);
+        self::assertStringContainsString('not the one confirmed', $lines[1]['result']);
+        self::assertSame('failed: No answer.', $lines[2]['result']);
+        self::assertSame(1, $this->f->store()->get('d1')['rev'], 'nothing was changed');
+    }
+
+    public function testAWriteWaitsForTheDestinationsLockAndThenIsRefusedAsBusy(): void
+    {
+        $this->addFirst();
+        $before = $this->f->files();
+        $record = (string) file_get_contents($this->f->dir . '/etc/destinations/d1.json');
+        $lock = fopen($this->f->dir . '/etc/destinations.lock', 'c');
+        self::assertNotFalse($lock);
+        self::assertTrue(flock($lock, LOCK_EX));
+        $test = ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Connected.'];
+        try {
+            foreach ([
+                'add' => fn () => $this->f->store()->add('admin', DestinationFakes::BOX, '[u000000-sub1.your-storagebox.example]:23 ssh-ed25519 ' . DestinationFakes::OTHER_KEY . "\n", $test),
+                'set' => fn () => $this->f->store()->set('d1', 'admin', 1, ['name' => 'Renamed'] + DestinationFakes::VALUES, 'backup.example.test ssh-ed25519 ' . DestinationFakes::KEY . "\n", $test),
+            ] as $what => $write) {
+                $started = microtime(true);
+                try {
+                    $write();
+                    self::fail($what . ' wrote while another writer held the lock');
+                } catch (SettingsBusy $e) {
+                    self::assertStringStartsWith('busy:', $e->getMessage());
+                }
+                self::assertGreaterThanOrEqual(0.25, microtime(true) - $started, $what . ' waited for the lock');
+            }
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+        self::assertSame($before, $this->f->files());
+        self::assertSame($record, file_get_contents($this->f->dir . '/etc/destinations/d1.json'));
+
+        // Once the lock is free the same write goes through.
+        $out = $this->f->save()->set('d1', 'admin', self::payload(['name' => 'Renamed'] + DestinationFakes::VALUES, '', 1));
+        self::assertTrue($out['ok'], $out['message']);
+    }
+
+    public function testAChangeWhoseRecordCannotBeWrittenPutsTheEarlierKeyBack(): void
+    {
+        $this->addFirst();
+        $known = $this->f->dir . '/etc/ssh/known_hosts.d1';
+        $knownBefore = (string) file_get_contents($known);
+        $record = (string) file_get_contents($this->f->dir . '/etc/destinations/d1.json');
+        $this->f->keys['other.example.test'] = DestinationFakes::OTHER_KEY;
+        $this->f->failRecordWrite = true;
+
+        try {
+            $this->f->save()->set('d1', 'admin', self::payload(['host' => 'other.example.test'] + DestinationFakes::VALUES, DestinationFakes::OTHER_FINGERPRINT, 1));
+            self::fail('the change was reported as saved');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('could not write', $e->getMessage());
+        }
+
+        self::assertSame($knownBefore, file_get_contents($known), 'the earlier key is pinned again');
+        self::assertSame($record, file_get_contents($this->f->dir . '/etc/destinations/d1.json'));
+        self::assertStringStartsWith('failed: could not write', array_slice($this->f->auditLines(), -1)[0]['result']);
+    }
+
+    public function testANewRecordThatCannotBeWrittenLeavesNoKeyBehind(): void
+    {
+        $this->f->failRecordWrite = true;
+
+        try {
+            $this->f->save()->add('admin', self::payload(DestinationFakes::VALUES, DestinationFakes::FINGERPRINT));
+            self::fail('the destination was reported as saved');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('could not write', $e->getMessage());
+        }
+
+        self::assertSame([], $this->f->files());
     }
 
     /** @return iterable<string, array{string, mixed, string}> */

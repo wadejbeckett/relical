@@ -23,9 +23,17 @@ use Throwable;
  * temporary known_hosts file holding only that key, which is removed
  * afterwards; the record's own file is written by DestinationStore with the
  * record.
+ *
+ * Every save and pin is audited: a change refused here (a taken name, a
+ * stale revision, a host key not checked) or whose test fails writes its
+ * line through DestinationStore::refused(); one that reaches the store is
+ * audited there.
  */
 final class DestinationSave
 {
+    /** How long ssh-keyscan may take, in seconds. */
+    public const KEYSCAN_TIMEOUT = 15;
+
     /** The refusal of a save or test before the host key was checked. */
     public const CHECK_FIRST = 'Check the host key first: press Check host key, compare the fingerprint with the one the server shows, then save';
 
@@ -44,6 +52,37 @@ final class DestinationSave
         $this->store = $store;
         $this->scan = $scan;
         $this->test = $test;
+    }
+
+    /** On a server: ssh-keyscan and ConnectionTest with the extension's key. */
+    public static function fromPlesk(DestinationStore $store): self
+    {
+        return new self($store, [self::class, 'keyscan'], [self::class, 'connectionTest']);
+    }
+
+    /** ssh-keyscan's output for the destination (argv, no shell, killed after KEYSCAN_TIMEOUT). */
+    public static function keyscan(Destination $destination): string
+    {
+        $keyscan = Installer::findTool(new LocalProbe(), Paths::SSH_KEYSCAN);
+        $result = Process::capture($destination->keyscanArgv($keyscan, 10), self::KEYSCAN_TIMEOUT);
+        if ($result['timed_out']) {
+            throw new RuntimeException(sprintf('%s did not answer within %d seconds', $destination->knownHostsName(), self::KEYSCAN_TIMEOUT));
+        }
+
+        return $result['stdout'];
+    }
+
+    /**
+     * ConnectionTest::run() with the extension's key and the destination's
+     * known_hosts file, as probe.php ran it in 0.3.0.
+     *
+     * @return array{ok: bool, message: string}
+     */
+    public static function connectionTest(Destination $destination): array
+    {
+        $sftp = is_file($destination->knownHosts) && is_file(Paths::SSH_KEY) ? Installer::findTool(new LocalProbe(), Paths::SFTP) : '';
+
+        return ConnectionTest::run($destination, $sftp, Paths::SSH_KEY, [Process::class, 'capture']);
     }
 
     /**
@@ -96,18 +135,16 @@ final class DestinationSave
     {
         Command::actor($actor);
         $values = $payload['values'];
-        $this->refuseTakenName($values['name'], null);
-        try {
-            $line = $this->line($values, $payload['fingerprint'], null);
-            $test = $this->tryWith($values, $line);
-        } catch (RuntimeException $e) {
-            return ['ok' => false, 'message' => $e->getMessage(), 'record' => null];
-        }
-        if (!$test['ok']) {
-            return ['ok' => false, 'message' => $test['message'], 'record' => null];
+        $tried = $this->tried('destination-add', $actor, null, function () use ($values, $payload): array {
+            $this->refuseTakenName($values['name'], null);
+
+            return $this->lineAndTest($values, $payload['fingerprint'], null);
+        });
+        if (!$tried['ok']) {
+            return ['ok' => false, 'message' => $tried['message'], 'record' => null];
         }
 
-        return ['ok' => true, 'message' => $test['message'], 'record' => $this->store->add($actor, $values, $line, $this->outcome($test))];
+        return ['ok' => true, 'message' => $tried['message'], 'record' => $this->store->add($actor, $values, $tried['line'], $this->outcome($tried))];
     }
 
     /**
@@ -120,26 +157,91 @@ final class DestinationSave
     public function set(string $id, string $actor, array $payload): array
     {
         Command::actor($actor);
-        if ($payload['rev'] === null) {
-            throw new InvalidArgumentException('a change of a destination needs the revision it was built from');
-        }
-        $record = $this->store->current($id, $payload['rev']);
         $values = $payload['values'];
-        $this->refuseTakenName($values['name'], $id);
-        try {
-            $line = $this->line($values, $payload['fingerprint'], $record);
-            $test = $this->tryWith($values, $line);
-        } catch (RuntimeException $e) {
-            return ['ok' => false, 'message' => $e->getMessage(), 'record' => null];
-        }
-        if (!$test['ok']) {
-            return ['ok' => false, 'message' => $test['message'], 'record' => null];
+        $tried = $this->tried('destination-set', $actor, $id, function () use ($id, $values, $payload): array {
+            if ($payload['rev'] === null) {
+                throw new InvalidArgumentException('a change of a destination needs the revision it was built from');
+            }
+            $record = $this->store->current($id, $payload['rev']);
+            $this->refuseTakenName($values['name'], $id);
+
+            return $this->lineAndTest($values, $payload['fingerprint'], $record);
+        });
+        if (!$tried['ok']) {
+            return ['ok' => false, 'message' => $tried['message'], 'record' => null];
         }
 
-        return ['ok' => true, 'message' => $test['message'], 'record' => $this->store->set($id, $actor, $payload['rev'], $values, $line, $this->outcome($test))];
+        return ['ok' => true, 'message' => $tried['message'], 'record' => $this->store->set($id, $actor, (int) $payload['rev'], $values, $tried['line'], $this->outcome($tried))];
+    }
+
+    /**
+     * Pins the key a fresh scan of a saved destination finds, only when it
+     * has the confirmed fingerprint and the connection test with it passes
+     * (hostkey.php trust <fingerprint> <id>).
+     *
+     * @return array{ok: bool, message: string, record: ?array<string, mixed>}
+     */
+    public function pin(string $id, string $actor, string $fingerprint): array
+    {
+        Command::actor($actor);
+        $record = null;
+        $tried = $this->tried('destination-pin', $actor, $id, function () use ($id, $fingerprint, &$record): array {
+            $record = $this->store->require($id);
+            if ($fingerprint === '') {
+                throw new InvalidArgumentException(self::CHECK_FIRST);
+            }
+
+            return $this->lineAndTest($record['sftp'], $fingerprint, null);
+        });
+        if (!$tried['ok']) {
+            return ['ok' => false, 'message' => $tried['message'], 'record' => null];
+        }
+
+        return ['ok' => true, 'message' => $tried['message'], 'record' => $this->store->pin($id, $actor, (int) $record['rev'], $tried['line'], $this->outcome($tried))];
     }
 
     // ----- internals -----
+
+    /**
+     * Runs what comes before the store, auditing a refusal (rethrown) and a
+     * failure (returned with ok false).
+     *
+     * @param callable(): array{ok: bool, message: string, line: string} $fn
+     * @return array{ok: bool, message: string, line: string}
+     */
+    private function tried(string $kind, string $actor, ?string $id, callable $fn): array
+    {
+        try {
+            $out = $fn();
+        } catch (InvalidArgumentException $e) {
+            $this->store->refused($kind, $actor, $id, 'refused: ' . $e->getMessage());
+            throw $e;
+        }
+        if (!$out['ok']) {
+            $this->store->refused($kind, $actor, $id, 'failed: ' . $out['message']);
+        }
+
+        return $out;
+    }
+
+    /**
+     * The line to pin and the test with it; a host that answers with
+     * another key or not at all is a failed test.
+     *
+     * @param array{host: string, port: int, user: string, path: string} $connection
+     * @param ?array<string, mixed> $record
+     * @return array{ok: bool, message: string, line: string}
+     */
+    private function lineAndTest(array $connection, string $fingerprint, ?array $record): array
+    {
+        try {
+            $line = $this->line($connection, $fingerprint, $record);
+
+            return $this->tryWith($connection, $line) + ['line' => $line];
+        } catch (RuntimeException $e) {
+            return ['ok' => false, 'message' => $e->getMessage(), 'line' => ''];
+        }
+    }
 
     /**
      * The known_hosts line the destination would be pinned with.

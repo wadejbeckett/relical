@@ -22,12 +22,16 @@ use Throwable;
  *   page that is out of date never overwrites a newer change;
  * - every write appends one line to the panel audit (PanelAudit) with the
  *   record before and after and the result, refusals included; the audit
- *   file is opened before anything changes;
+ *   file is opened before anything changes. DestinationSave adds a line
+ *   through refused() for a change it refuses or whose test fails before
+ *   the store is reached;
  * - a record file that cannot be read is never overwritten.
  *
  * A write stores a record only after its connection test passed
  * (DestinationSave), and writes the record's own known_hosts file only:
  * the 0.3.0 destination's file and every other record's stay as they are.
+ * When the record then cannot be written, the key file is put back as it
+ * was (removed again for a new record).
  * A refusal is an InvalidArgumentException with a plain message; a file
  * that cannot be read, a lock that stays busy (SettingsBusy) or a failed
  * write is a RuntimeException.
@@ -51,12 +55,15 @@ final class DestinationStore
     private float $lockWait;
     /** @var callable(): bool */
     private $isRoot;
+    /** @var callable(string, string): void */
+    private $writeRecord;
 
     /**
-     * @param ?callable(): string $now    the time as the contract writes it
-     * @param ?callable(): bool   $isRoot whether this process runs as root
+     * @param ?callable(): string             $now         the time as the contract writes it
+     * @param ?callable(): bool               $isRoot      whether this process runs as root
+     * @param ?callable(string, string): void $writeRecord writes a record file (RootFile::write, 0600; replaced in tests to make it fail)
      */
-    public function __construct(string $dir, string $sshDir, PanelAudit $audit, ?callable $now = null, float $lockWait = self::LOCK_WAIT, ?callable $isRoot = null)
+    public function __construct(string $dir, string $sshDir, PanelAudit $audit, ?callable $now = null, float $lockWait = self::LOCK_WAIT, ?callable $isRoot = null, ?callable $writeRecord = null)
     {
         $this->dir = rtrim($dir, '/');
         $this->sshDir = rtrim($sshDir, '/');
@@ -64,6 +71,9 @@ final class DestinationStore
         $this->now = $now ?? static fn (): string => gmdate('Y-m-d\TH:i:s\Z');
         $this->lockWait = $lockWait;
         $this->isRoot = $isRoot ?? static fn (): bool => function_exists('posix_geteuid') && posix_geteuid() === 0;
+        $this->writeRecord = $writeRecord ?? static function (string $path, string $content): void {
+            RootFile::write($path, $content, 0600);
+        };
     }
 
     public static function fromPlesk(): self
@@ -205,8 +215,7 @@ final class DestinationStore
             $id = $this->nextId($records);
             $line['destination'] = $id;
             $record = DestinationRecord::create($id, $values, $test, Command::actor($actor), ($this->now)());
-            KnownHosts::write($this->knownHostsPath($id), $knownHostsLine);
-            $this->writeFile($this->path($id), DestinationRecord::encode($record));
+            $this->writeWithKey($id, null, $knownHostsLine, $record);
             $line['after'] = self::audit($record, $knownHostsLine);
 
             return $record;
@@ -233,21 +242,56 @@ final class DestinationStore
             $line['before'] = self::audit($record, $before);
             $this->nameFree($this->all(), $values['name'], $id);
             $new = DestinationRecord::changed($record, $values, $test, Command::actor($actor), ($this->now)());
-            if ($before !== $knownHostsLine) {
-                KnownHosts::write($this->knownHostsPath($id), $knownHostsLine);
-            }
-            try {
-                $this->writeFile($this->path($id), DestinationRecord::encode($new));
-            } catch (Throwable $e) {
-                if ($before !== null && $before !== $knownHostsLine) {
-                    KnownHosts::write($this->knownHostsPath($id), $before);
-                }
-                throw $e;
-            }
+            $this->writeWithKey($id, $before, $knownHostsLine, $new);
             $line['after'] = self::audit($new, $knownHostsLine);
 
             return $new;
         });
+    }
+
+    /**
+     * Pins a new host key for a saved record built from revision $rev
+     * (hostkey.php trust <fingerprint> <id>), after the connection test with
+     * that key passed, and keeps the test as the record's last test. It is
+     * not a change of the form: the revision stays.
+     *
+     * @param array{time: string, ok: bool, message: string} $test
+     * @return array<string, mixed> the record as written
+     */
+    public function pin(string $id, string $actor, int $rev, string $knownHostsLine, array $test): array
+    {
+        return $this->audited('destination-pin', $actor, $id, function (array &$line) use ($id, $rev, $knownHostsLine, $test): array {
+            self::passed($test);
+            $record = $this->current($id, $rev);
+            $before = $this->pinnedLine($id);
+            $line['before'] = self::audit($record, $before);
+            $new = array_replace($record, ['last_test' => DestinationRecord::test($test['time'], $test['ok'], $test['message'])]);
+            $this->writeWithKey($id, $before, $knownHostsLine, $new);
+            $line['after'] = self::audit($new, $knownHostsLine);
+
+            return $new;
+        });
+    }
+
+    /**
+     * Audits a write DestinationSave refused or whose connection test failed
+     * before it reached the store: $result is "refused: ..." or
+     * "failed: ...". Nothing else is written.
+     */
+    public function refused(string $kind, string $actor, ?string $id, string $result): void
+    {
+        if (!($this->isRoot)()) {
+            throw new RuntimeException('the destination records are written only as root, through destinations.php');
+        }
+        $handle = $this->audit->open();
+        try {
+            $this->audit->write($handle, [
+                'actor' => $actor, 'kind' => $kind, 'subscription' => null, 'domain' => null, 'destination' => $id,
+                'before' => null, 'after' => null, 'request' => null, 'source_address' => null, 'result' => $result,
+            ]);
+        } finally {
+            fclose($handle);
+        }
     }
 
     /**
@@ -271,6 +315,31 @@ final class DestinationStore
     }
 
     // ----- internals -----
+
+    /**
+     * Writes the record's key file (only when the line changed) and then the
+     * record; when the record cannot be written, puts the earlier key file
+     * back, or removes the new one when there was none.
+     *
+     * @param array<string, mixed> $record
+     */
+    private function writeWithKey(string $id, ?string $before, string $knownHostsLine, array $record): void
+    {
+        $known = $this->knownHostsPath($id);
+        if ($before !== $knownHostsLine) {
+            KnownHosts::write($known, $knownHostsLine);
+        }
+        try {
+            $this->writeFile($this->path($id), DestinationRecord::encode($record));
+        } catch (Throwable $e) {
+            if ($before === null) {
+                @unlink($known);
+            } elseif ($before !== $knownHostsLine) {
+                KnownHosts::write($known, $before);
+            }
+            throw $e;
+        }
+    }
 
     /** @param array{time: string, ok: bool, message: string} $test */
     private static function passed(array $test): void
@@ -377,7 +446,7 @@ final class DestinationStore
     private function writeFile(string $path, string $content): void
     {
         RootFile::ensureDir(dirname($path), 0700);
-        RootFile::write($path, $content, 0600);
+        ($this->writeRecord)($path, $content);
     }
 
     /**

@@ -1287,12 +1287,10 @@ final class CommandTest extends TestCase
 
     public function testTheDestinationScriptsKeepTheir030CallWithoutADestinationId(): void
     {
-        // Without an id: the 0.3.0 destination of the saved settings, pinned in Paths::KNOWN_HOSTS.
+        // What they do with or without an id is DestinationCheck's (DestinationCheckTest).
         foreach (['hostkey.php', 'probe.php'] as $script) {
             $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/' . $script);
-            self::assertStringContainsString('$id === null', $source, $script);
-            self::assertStringContainsString('Destination::fromInput(Settings::fromPlesk()->configInput())', $source, $script);
-            self::assertStringContainsString('->destination($id)', $source, $script);
+            self::assertStringContainsString('DestinationCheck::fromPlesk()', $source, $script);
             self::assertStringNotContainsString('RootArgs::decode', $source, $script);
             $args = strpos($source, "Command::scriptArgs('" . $script . "', array_slice(\$argv, 1))");
             $root = strpos($source, "ScriptIO::requireRoot('" . $script . "')");

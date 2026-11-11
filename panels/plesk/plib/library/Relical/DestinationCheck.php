@@ -1,0 +1,124 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Noiz\Relical;
+
+use RuntimeException;
+
+/**
+ * What hostkey.php and probe.php do with their arguments (checked first by
+ * Command::scriptArgs()), as root.
+ *
+ * Without a destination id they work on the 0.3.0 destination of the saved
+ * settings, pinned in Paths::KNOWN_HOSTS, exactly as 0.3.0 did: `scan`
+ * reads the key the host offers, `trust <fingerprint>` pins it when it has
+ * that fingerprint, and probe tests the connection; nothing else is
+ * written. With an id last they work on that destination record and its
+ * own known_hosts.<id>, and no other file: `trust` pins through
+ * DestinationSave::pin() (the connection test with the key must pass, the
+ * pin is written under the destinations lock and audited), and probe keeps
+ * its outcome as the record's last test.
+ */
+final class DestinationCheck
+{
+    /** @var callable(): array<string, mixed> */
+    private $settings;
+    private DestinationStore $store;
+    private DestinationSave $save;
+    /** @var callable(Destination): string */
+    private $scan;
+    /** @var callable(Destination): array{ok: bool, message: string} */
+    private $test;
+    private string $knownHosts;
+
+    /**
+     * @param callable(): array<string, mixed>                      $settings   Settings::configInput() of the saved settings
+     * @param callable(Destination): string                          $scan       ssh-keyscan's output for a destination
+     * @param callable(Destination): array{ok: bool, message: string} $test       the connection test of a destination
+     * @param string                                                 $knownHosts the 0.3.0 destination's known_hosts file
+     */
+    public function __construct(callable $settings, DestinationStore $store, callable $scan, callable $test, string $knownHosts = Paths::KNOWN_HOSTS)
+    {
+        $this->settings = $settings;
+        $this->store = $store;
+        $this->save = new DestinationSave($store, $scan, $test);
+        $this->scan = $scan;
+        $this->test = $test;
+        $this->knownHosts = $knownHosts;
+    }
+
+    public static function fromPlesk(): self
+    {
+        return new self(
+            static fn (): array => Settings::fromPlesk()->configInput(),
+            DestinationStore::fromPlesk(),
+            [DestinationSave::class, 'keyscan'],
+            [DestinationSave::class, 'connectionTest']
+        );
+    }
+
+    /** The 0.3.0 destination without an id, the record's with one. */
+    public function destination(?string $id): Destination
+    {
+        return $id === null
+            ? Destination::fromInput(($this->settings)(), $this->knownHosts)
+            : $this->store->destination($id);
+    }
+
+    /**
+     * hostkey.php: `scan [<id>]` prints {host, port, fingerprint, pinned};
+     * `trust <fingerprint> [<id>]` prints {ok: true, fingerprint}.
+     *
+     * @param list<string> $args
+     * @return array<string, mixed>
+     * @throws RuntimeException when the key is not the confirmed one, or the record's test failed (nothing pinned)
+     */
+    public function hostkey(array $args): array
+    {
+        $trust = $args[0] === 'trust';
+        $id = $trust ? ($args[2] ?? null) : ($args[1] ?? null);
+        if ($trust && $id !== null) {
+            $out = $this->save->pin($id, 'root', $args[1]);
+            if (!$out['ok']) {
+                throw new RuntimeException($out['message'] . '; nothing was pinned');
+            }
+
+            return ['ok' => true, 'fingerprint' => $args[1]];
+        }
+        $destination = $this->destination($id);
+        $scan = ($this->scan)($destination);
+        if ($trust) {
+            // Throws, and nothing is written, unless the fresh scan has the confirmed key.
+            KnownHosts::pin($destination, $scan, $args[1]);
+
+            return ['ok' => true, 'fingerprint' => $args[1]];
+        }
+        $key = HostKey::fromKeyscan($scan, $destination);
+
+        return [
+            'host' => $destination->host,
+            'port' => $destination->port,
+            'fingerprint' => $key->fingerprint(),
+            'pinned' => KnownHosts::pinned($destination, $key->knownHostsLine($destination)),
+        ];
+    }
+
+    /**
+     * probe.php `[<id>]`: {ok, message}; with an id the outcome is kept as
+     * the record's last test.
+     *
+     * @param list<string> $args
+     * @return array{ok: bool, message: string}
+     */
+    public function probe(array $args): array
+    {
+        $id = $args[0] ?? null;
+        $result = ($this->test)($this->destination($id));
+        if ($id !== null) {
+            $this->store->recordTest($id, 'root', DestinationRecord::test($this->store->now(), $result['ok'], $result['message']));
+        }
+
+        return ['ok' => $result['ok'], 'message' => $result['message']];
+    }
+}

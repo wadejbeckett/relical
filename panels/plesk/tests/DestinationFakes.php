@@ -5,14 +5,17 @@ declare(strict_types=1);
 namespace Noiz\Relical\Tests;
 
 use Noiz\Relical\Destination;
+use Noiz\Relical\DestinationCheck;
 use Noiz\Relical\DestinationSave;
 use Noiz\Relical\DestinationStore;
 use Noiz\Relical\PanelAudit;
+use Noiz\Relical\RootFile;
+use RuntimeException;
 
 /**
  * A destination store in a temporary directory, with a host that answers
  * ssh-keyscan with a made-up key and a connection test whose answer the
- * test sets, for DestinationStoreTest and DestinationSaveTest.
+ * test sets, for DestinationStoreTest and DestinationCheckTest.
  */
 final class DestinationFakes
 {
@@ -47,6 +50,9 @@ final class DestinationFakes
     /** @var list<array{host: string, known_hosts: string, content: string}> every test run, with the file it was given */
     public array $tests = [];
 
+    /** Whether writing a record file fails (the known_hosts files are still written). */
+    public bool $failRecordWrite = false;
+
     public function __construct()
     {
         $this->dir = sys_get_temp_dir() . '/relical-destinations-' . bin2hex(random_bytes(6));
@@ -61,29 +67,60 @@ final class DestinationFakes
             new PanelAudit($this->audit(), static fn (): string => self::NOW),
             static fn (): string => self::NOW,
             0.3,
-            fn (): bool => $this->root
+            fn (): bool => $this->root,
+            function (string $path, string $content): void {
+                if ($this->failRecordWrite) {
+                    throw new RuntimeException(sprintf('could not write %s', $path));
+                }
+                RootFile::write($path, $content, 0600);
+            }
         );
     }
 
     public function save(): DestinationSave
     {
-        return new DestinationSave(
-            $this->store(),
-            function (Destination $destination): string {
-                $key = $this->keys[$destination->host] ?? null;
+        return new DestinationSave($this->store(), $this->scanner(), $this->tester());
+    }
 
-                return $key === null ? '' : $destination->knownHostsName() . ' ssh-ed25519 ' . $key . "\n";
-            },
-            function (Destination $destination): array {
-                $this->tests[] = [
-                    'host' => $destination->host,
-                    'known_hosts' => $destination->knownHosts,
-                    'content' => (string) @file_get_contents($destination->knownHosts),
-                ];
+    /**
+     * What hostkey.php and probe.php do, with the 0.3.0 destination of
+     * $settings pinned in $knownHosts.
+     *
+     * @param array<string, mixed> $settings Settings::configInput()
+     */
+    public function check(array $settings, string $knownHosts): DestinationCheck
+    {
+        return new DestinationCheck(static fn (): array => $settings, $this->store(), $this->scanner(), $this->tester(), $knownHosts);
+    }
 
-                return $this->answer;
-            }
-        );
+    /** The legacy known_hosts file of check(), beside the records' files. */
+    public function legacyKnownHosts(): string
+    {
+        return $this->dir . '/etc/ssh/known_hosts';
+    }
+
+    /** @return callable(Destination): string */
+    private function scanner(): callable
+    {
+        return function (Destination $destination): string {
+            $key = $this->keys[$destination->host] ?? null;
+
+            return $key === null ? '' : $destination->knownHostsName() . ' ssh-ed25519 ' . $key . "\n";
+        };
+    }
+
+    /** @return callable(Destination): array{ok: bool, message: string} */
+    private function tester(): callable
+    {
+        return function (Destination $destination): array {
+            $this->tests[] = [
+                'host' => $destination->host,
+                'known_hosts' => $destination->knownHosts,
+                'content' => (string) @file_get_contents($destination->knownHosts),
+            ];
+
+            return $this->answer;
+        };
     }
 
     public function audit(): string

@@ -50,10 +50,11 @@ final class Destination
     }
 
     /**
-     * @param array<string, mixed> $input Settings::configInput() (sftp_host, sftp_port, sftp_user, sftp_path)
+     * @param array<string, mixed> $input      Settings::configInput() (sftp_host, sftp_port, sftp_user, sftp_path)
+     * @param string               $knownHosts the file that pins its key: Paths::KNOWN_HOSTS on a server
      * @throws InvalidArgumentException naming the first bad value
      */
-    public static function fromInput(array $input): self
+    public static function fromInput(array $input, string $knownHosts = Paths::KNOWN_HOSTS): self
     {
         $host = trim((string) ($input['sftp_host'] ?? ''));
         if ($host === '') {
@@ -64,7 +65,8 @@ final class Destination
             ConfigWriter::host($host),
             ConfigWriter::port($input['sftp_port'] ?? null),
             ConfigWriter::user(trim((string) ($input['sftp_user'] ?? ''))),
-            ConfigWriter::path(trim((string) ($input['sftp_path'] ?? '')))
+            ConfigWriter::path(trim((string) ($input['sftp_path'] ?? ''))),
+            $knownHosts
         );
     }
 
