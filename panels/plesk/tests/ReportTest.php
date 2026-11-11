@@ -156,6 +156,17 @@ final class ReportTest extends TestCase
         self::assertSame('held since 2025-10-20T02:00:00Z (off); purge due since 2026-10-20T02:00:00Z', $report['archives'][5]['warning']);
     }
 
+    public function testTheContractJobsReportHasNoUnknownParts(): void
+    {
+        // docs/contract/0.4.0.md "Reading a job": a server with a job reports `jobs`,
+        // which this extension reads, so the main page does not ask for an update.
+        $report = Report::fromCli(0, (string) file_get_contents(__DIR__ . '/fixtures/contract/report-jobs.json'), '');
+
+        self::assertTrue($report['available']);
+        self::assertSame([], $report['unknown'], 'every key of the contract jobs report is read');
+        self::assertSame([], $report['failures']);
+    }
+
     public function testArchivesAreNotBackupFailures(): void
     {
         $report = self::contractReport();
