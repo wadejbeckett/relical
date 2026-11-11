@@ -109,7 +109,7 @@ class IndexController extends pm_Controller_Action
             return;
         }
         $report = RootScripts::run('cli.php', ['report'], self::reportTimeout());
-        $results = BackupJobsView::results($report['code'], $report['stdout'], $report['timed_out']);
+        $results = Overview::readable(BackupJobsView::results($report['code'], $report['stdout'], $report['timed_out']));
         $this->view->resultsMessage = $results['message'];
         $this->view->tile = Overview::jobsTile($records, $results, self::zone(), new DateTimeImmutable('now'));
         try {

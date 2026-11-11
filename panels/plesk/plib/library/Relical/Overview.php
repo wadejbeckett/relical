@@ -45,14 +45,46 @@ final class Overview
     /** The Jobs column names the jobs up to this many, else counts them ("3 jobs"). */
     private const JOBS_NAMED = 2;
 
+    /** The warning the core gives every job when state-jobs.json cannot be read (contract 0.4.0 "Reading a job"). */
+    private const UNREADABLE = 'the results of job runs cannot be read: ';
+
+    /**
+     * $results as Overview reads them: when the core could not read
+     * state-jobs.json it still answers, but every job has no rows and
+     * the warning UNREADABLE. That is not "no run yet": it reads as a
+     * report that cannot be read, with the core's error as the message.
+     *
+     * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results BackupJobsView::results()
+     * @return array{available: bool, message: string, jobs: array<string, array<string, mixed>>}
+     */
+    public static function readable(array $results): array
+    {
+        if (!$results['available']) {
+            return $results;
+        }
+        foreach ($results['jobs'] as $result) {
+            $warning = is_string($result['warning'] ?? null) ? $result['warning'] : '';
+            if (str_starts_with($warning, self::UNREADABLE)) {
+                return [
+                    'available' => false,
+                    'message' => 'The results of the job runs could not be read: ' . substr($warning, strlen(self::UNREADABLE)),
+                    'jobs' => [],
+                ];
+            }
+        }
+
+        return $results;
+    }
+
     /**
      * The Jobs tile: "n OK · n failed" over the jobs that exist, a note
      * of the warned ones, and the newest run of any job ("today 14:15",
      * with the full time for the hover). A job counts as failed when its
      * last run has a failed row, as warned when it is OK with the report's
      * warning (its newest good backup is older than 48 hours), and not at
-     * all before its first run. A report that cannot be read leaves the
-     * line empty and gives its message.
+     * all before its first run. A report that cannot be read, or whose
+     * job results cannot be read (readable()), leaves the line empty and
+     * gives its message.
      *
      * @param list<array<string, mixed>> $records jobs.php list
      * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results BackupJobsView::results()
@@ -60,6 +92,7 @@ final class Overview
      */
     public static function jobsTile(array $records, array $results, \DateTimeZone $zone, \DateTimeImmutable $now): array
     {
+        $results = self::readable($results);
         if (!$results['available']) {
             return ['line' => '', 'notes' => [], 'last_run' => '', 'last_run_full' => '', 'message' => $results['message']];
         }
@@ -111,8 +144,8 @@ final class Overview
      * from state-jobs.json through the report) make a good run when none
      * failed, at the time of the newest. Without a good run the newest
      * run shows as Failed; covered by no job, or no run yet, it is "Not
-     * backed up". When the report cannot be read it is left empty (the
-     * page says why). Jobs names the covering jobs, sorted, or counts them
+     * backed up". When the report or its job results cannot be read
+     * (readable()) it is left empty (the page says why). Jobs names the covering jobs, sorted, or counts them
      * when there are more than two.
      *
      * @param list<array{id: int, name: string}> $subscriptions the subscriptions (Plesk's webspaces)
@@ -123,6 +156,7 @@ final class Overview
      */
     public static function subscriptionRows(array $subscriptions, array $records, array $results, callable $restoreUrl, \DateTimeZone $zone): array
     {
+        $results = self::readable($results);
         usort($subscriptions, static fn (array $a, array $b): int => strnatcasecmp($a['name'], $b['name']) ?: $a['id'] <=> $b['id']);
         $rows = [];
         foreach ($subscriptions as $subscription) {

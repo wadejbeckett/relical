@@ -193,6 +193,78 @@ final class OverviewPageTest extends TestCase
         self::assertSame(['word' => 'Failed', 'class' => 'relical-pill-fail', 'time' => '11 Nov 2026 03:01'], $out[1]['last_backup']);
     }
 
+    /** @return array<string, mixed> a report row of example.test */
+    private static function row(string $unit, bool $ok, string $time, string $subscription = 'example.test'): array
+    {
+        return ['subscription' => $subscription, 'unit' => $unit, 'ok' => $ok, 'time' => $time, 'error' => $ok ? '' : 'restic backup: exit 1'];
+    }
+
+    public function testTheNewerOfTwoGoodJobsIsTheLastBackupInEitherOrder(): void
+    {
+        // Two whole-server jobs both ran example.test cleanly: j1 yesterday, j2 today.
+        $j1 = ['job' => 'j1', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-10T01:00:00Z', 'last_success' => '2026-11-10T01:00:00Z', 'warning' => '', 'rows' => [self::row('files', true, '2026-11-10T01:00:00Z')]];
+        $j2 = ['job' => 'j2', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-11T01:00:00Z', 'last_success' => '2026-11-11T01:00:00Z', 'warning' => '', 'rows' => [self::row('files', true, '2026-11-11T01:00:00Z')]];
+        $want = ['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => '11 Nov 2026 01:00'];
+
+        foreach ([[$j1, $j2], [$j2, $j1]] as $entries) {
+            foreach ([[self::job('j1', 'A'), self::job('j2', 'B')], [self::job('j2', 'B'), self::job('j1', 'A')]] as $records) {
+                $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], $records, self::results($entries), [self::class, 'restoreUrl'], self::utc());
+                self::assertSame($want, $out[0]['last_backup'], sprintf('report order %s, record order %s', $entries[0]['job'], $records[0]['id']));
+            }
+        }
+    }
+
+    public function testTheNewestRowOfAJobsRunIsItsTimeWhateverTheRowOrder(): void
+    {
+        // The core sorts rows by unit, not time: db:example_wp may be
+        // backed up after or before files.
+        $later = ['job' => 'j1', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-11T01:30:00Z', 'last_success' => '2026-11-11T01:30:00Z', 'warning' => '', 'rows' => [
+            self::row('db:example_wp', true, '2026-11-11T01:05:00Z'),
+            self::row('files', true, '2026-11-11T01:30:00Z'),
+        ]];
+        $earlier = $later;
+        $earlier['rows'] = [self::row('db:example_wp', true, '2026-11-11T01:30:00Z'), self::row('files', true, '2026-11-11T01:05:00Z')];
+
+        foreach ([$later, $earlier] as $entry) {
+            $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [self::job()], self::results([$entry]), [self::class, 'restoreUrl'], self::utc());
+            self::assertSame(['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => '11 Nov 2026 01:30'], $out[0]['last_backup']);
+        }
+    }
+
+    /** The report when state-jobs.json cannot be read (contract 0.4.0 "Reading a job"): every job has no rows and the warning. */
+    private static function unreadableResults(): array
+    {
+        $entry = ['ok' => false, 'failed' => 0, 'last_run' => null, 'last_success' => null, 'warning' => 'the results of job runs cannot be read: state-jobs.json: unexpected end of JSON input', 'rows' => []];
+
+        return self::results([['job' => 'j1'] + $entry, ['job' => 'j2'] + $entry]);
+    }
+
+    public function testResultsThatCannotBeReadAreNotNoRunYet(): void
+    {
+        $message = 'The results of the job runs could not be read: state-jobs.json: unexpected end of JSON input';
+        $records = [self::job('j1', 'A'), self::job('j2', 'B')];
+
+        self::assertSame(['available' => false, 'message' => $message, 'jobs' => []], Overview::readable(self::unreadableResults()));
+
+        $tile = Overview::jobsTile($records, self::unreadableResults(), self::utc(), self::now());
+        self::assertSame('', $tile['line']);
+        self::assertSame($message, $tile['message']);
+
+        $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], $records, self::unreadableResults(), [self::class, 'restoreUrl'], self::utc());
+        self::assertSame(['word' => '', 'class' => '', 'time' => ''], $out[0]['last_backup'], 'unknown, not "Not backed up"');
+        self::assertSame('A, B', $out[0]['jobs']);
+    }
+
+    public function testOtherWarningsLeaveTheResultsReadable(): void
+    {
+        $results = self::results([
+            ['job' => 'j1', 'ok' => false, 'failed' => 0, 'last_run' => null, 'last_success' => null, 'warning' => 'never run', 'rows' => []],
+        ]);
+
+        self::assertSame($results, Overview::readable($results));
+        self::assertSame(BackupJobsView::results(-1, '', true), Overview::readable(BackupJobsView::results(-1, '', true)));
+    }
+
     public function testMoreThanTwoJobsAreCounted(): void
     {
         $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [self::job('j1', 'A'), self::job('j2', 'B'), self::job('j3', 'C')], self::results([]), [self::class, 'restoreUrl'], self::utc());
