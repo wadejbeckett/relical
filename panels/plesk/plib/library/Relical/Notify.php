@@ -32,7 +32,11 @@ use Throwable;
  */
 final class Notify
 {
-    /** The units whose failure is reported; notify.php refuses anything else. */
+    /**
+     * The installed units whose failure is reported; a backup job's Run
+     * now unit (Units::jobService) is reported too, and notify.php refuses
+     * anything else (Units::isService).
+     */
     public const UNITS = Units::SERVICES;
 
     /** An identical failure set is mailed again after this long (6 hours). */
@@ -55,8 +59,8 @@ final class Notify
 
     public static function unit(string $unit): string
     {
-        if (!in_array($unit, self::UNITS, true)) {
-            throw new InvalidArgumentException(sprintf('notify.php takes one of %s', implode(', ', self::UNITS)));
+        if (!Units::isService($unit)) {
+            throw new InvalidArgumentException(sprintf('notify.php takes one of %s, or %s<job id>.service', implode(', ', self::UNITS), Units::JOB_SERVICE_PREFIX));
         }
 
         return $unit;
@@ -81,7 +85,7 @@ final class Notify
      */
     public static function parseRecord($data): ?array
     {
-        if (!is_array($data) || !is_string($data['unit'] ?? null) || !in_array($data['unit'], self::UNITS, true)
+        if (!is_array($data) || !is_string($data['unit'] ?? null) || !Units::isService($data['unit'])
             || !is_string($data['time'] ?? null) || strtotime($data['time']) === false) {
             return null;
         }
@@ -220,7 +224,7 @@ final class Notify
         }
         $out = [];
         foreach ($data as $unit => $entries) {
-            if (!is_string($unit) || !in_array($unit, self::UNITS, true) || !is_array($entries)) {
+            if (!is_string($unit) || !Units::isService($unit) || !is_array($entries)) {
                 return [];
             }
             $out[$unit] = [];

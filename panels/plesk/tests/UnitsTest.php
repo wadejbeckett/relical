@@ -184,6 +184,29 @@ final class UnitsTest extends TestCase
         }
     }
 
+    public function testABackupJobsRunNowUnitIsARelicalServiceWithItsOwnLabel(): void
+    {
+        self::assertSame('relical-job-j1.service', Units::jobService('j1'));
+        self::assertSame('relical-job-j12.service', Units::jobService('j12'));
+        self::assertSame('backup job j1', Units::label('relical-job-j1.service'));
+        foreach (Units::SERVICES as $service) {
+            self::assertTrue(Units::isService($service), $service);
+        }
+        self::assertTrue(Units::isService('relical-job-j1.service'));
+        foreach (['', 'relical-job-.service', 'relical-job-J1.service', 'relical-job-j1.timer', 'relical-job-j1.service.service', 'relical-job-x1.service', 'relical-job-j1; id.service', Units::NOTIFY_SERVICE, Units::BACKUP_TIMER] as $other) {
+            self::assertFalse(Units::isService($other), $other);
+        }
+        foreach (['', '--all', 'J1', '../j1'] as $bad) {
+            try {
+                Units::jobService($bad);
+                self::fail($bad . ' was accepted');
+            } catch (InvalidArgumentException $e) {
+                self::assertNotSame('', $e->getMessage());
+            }
+        }
+        self::assertNotContains('relical-job-j1.service', Units::ALL, 'a transient unit is never installed or removed as a file');
+    }
+
     public function testEveryServiceHasALabelAndNothingElseDoes(): void
     {
         self::assertSame(Units::SERVICES, array_keys(Units::LABELS));

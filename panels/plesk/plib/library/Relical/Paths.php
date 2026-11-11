@@ -99,6 +99,7 @@ final class Paths
     public const SSH_KEYSCAN = ['/usr/bin/ssh-keyscan', '/bin/ssh-keyscan'];
     public const SFTP = ['/usr/bin/sftp', '/bin/sftp'];
     public const SYSTEMCTL = ['/usr/bin/systemctl', '/bin/systemctl'];
+    public const SYSTEMD_RUN = ['/usr/bin/systemd-run', '/bin/systemd-run'];
     public const SSH_KEYGEN = ['/usr/bin/ssh-keygen', '/bin/ssh-keygen'];
     public const MAILBOX_PATTERN = '/var/qmail/mailnames/{domain}/{mailbox}/Maildir';
     public const FILES_ROOT = '/var/www/vhosts';
@@ -133,6 +134,22 @@ final class Paths
         }
 
         return self::LOCKS_DIR . '/' . self::JOB_LOCK_PREFIX . $id . self::JOB_LOCK_SUFFIX;
+    }
+
+    /**
+     * Where a backup job's Run now started without systemd keeps the
+     * core's stderr (Command::jobRun()), replaced at each such start, so a
+     * start the core refuses before it writes the run log still says why.
+     *
+     * @throws \InvalidArgumentException when $id is not a job id
+     */
+    public static function jobRunLog(string $id): string
+    {
+        if (preg_match(BackupJobRules::ID, $id) !== 1) {
+            throw new \InvalidArgumentException('a job id is "j" and 1 to 31 of a-z, 0-9 and "-"');
+        }
+
+        return self::STATE_DIR . '/job-run-' . $id . '.log';
     }
 
     /**

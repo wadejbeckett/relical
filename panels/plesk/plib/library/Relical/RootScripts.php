@@ -12,7 +12,8 @@ use Throwable;
  * shell), waiting at most $timeout seconds, or detached in the
  * background for a backup run (Command::detached, as Cloudflare DNS Sync
  * starts its syncs). The web process itself never runs relical, restic or
- * ssh.
+ * ssh. Run now of a backup job goes through job-run.php
+ * (startBackupJob).
  */
 final class RootScripts
 {
@@ -64,43 +65,39 @@ final class RootScripts
     }
 
     /**
-     * Run now of backup job $id: the core's `backup --job <id>` started
-     * detached as root through cli.php, as Back up now starts a backup,
-     * returning at once. The run takes the job's lock and relical.lock
-     * itself and records its results in state-jobs.json; running.php shows
-     * it. Never relical-backup.service: that unit is the 0.3.0 nightly run
-     * of every subscription.
-     *
-     * @return bool false when the background job could not be started
+     * How long Run now waits for job-run.php: PHP's start, then
+     * `systemctl reset-failed` and systemd-run, each up to
+     * Command::START_TIMEOUT.
      */
-    public static function startBackupJob(string $id): bool
-    {
-        try {
-            $command = self::backupJobCommand($id);
-        } catch (Throwable $e) {
-            return false;
-        }
-        // As startScriptInBackground(): 0 once the shell has put the run in
-        // the background; a run that fails later says so in its results.
-        $output = [];
-        $code = -1;
-        $ran = @exec($command, $output, $code);
-
-        return $ran !== false && $code === 0;
-    }
+    public const START_TIMEOUT = 2 * Command::START_TIMEOUT + 10.0;
 
     /**
-     * The shell command startBackupJob() runs: `cli.php backup --job <id>`
-     * through relical-root, every word quoted, detached (Command::detached).
+     * Run now of backup job $id: job-run.php as root, which starts the
+     * core's `backup --job <id>` in its own transient systemd unit with the
+     * nightly run's bounds (Command::jobRun), or detached without systemd,
+     * and returns once it is started. The run takes the job's lock and
+     * relical.lock itself and records its results in state-jobs.json;
+     * running.php shows it. Never relical-backup.service: that unit is the
+     * 0.3.0 nightly run of every subscription.
      *
-     * @throws \InvalidArgumentException when $id is not a job id
+     * @param ?callable(string, list<string>, float): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $run
+     *        run() unless a test passes its own
+     * @return ?string null once started, else why not (job-run.php's error,
+     *        systemd's refusal among them)
      */
-    public static function backupJobCommand(string $id): string
+    public static function startBackupJob(string $id, ?callable $run = null): ?string
     {
-        $args = ['backup', '--job', $id];
-        Command::parse($args);
+        try {
+            $args = Command::scriptArgs('job-run.php', [$id]);
+        } catch (Throwable $e) {
+            return $e->getMessage();
+        }
+        $result = ($run ?? [self::class, 'run'])('job-run.php', $args, self::START_TIMEOUT);
+        if (!$result['timed_out'] && $result['code'] === 0 && is_string($result['data']['started'] ?? null)) {
+            return null;
+        }
 
-        return Command::detached($args);
+        return self::error($result);
     }
 
     /**

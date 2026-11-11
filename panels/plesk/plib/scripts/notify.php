@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 /**
- * Reports a failed Relical service (the backup, the check, the archive run
- * or the key escrow upload). systemd runs it as root through
- * relical-notify@.service, which every service names in OnFailure=:
+ * Reports a failed Relical service (the backup, the check, the archive run,
+ * the key escrow upload, or a backup job's Run now unit
+ * relical-job-<id>.service, which job-run.php starts). systemd runs it as
+ * root through relical-notify@.service, which every service names in
+ * OnFailure=:
  *
  *     relical-root notify.php relical-backup.service
  *

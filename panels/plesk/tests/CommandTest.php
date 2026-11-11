@@ -9,6 +9,7 @@ use Noiz\Relical\Command;
 use Noiz\Relical\Paths;
 use Noiz\Relical\Process;
 use Noiz\Relical\RootArgs;
+use Noiz\Relical\Units;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -143,6 +144,76 @@ final class CommandTest extends TestCase
         );
     }
 
+    public function testRunNowStartsTheJobInItsOwnTransientUnitLikeTheNightlyRun(): void
+    {
+        $core = ['/usr/local/lib/relical/relical', '-config', '/etc/relical/config.json', 'backup', '--job', 'j1'];
+        self::assertSame([
+            'mode' => 'systemd',
+            'unit' => 'relical-job-j1.service',
+            'reset' => ['/usr/bin/systemctl', 'reset-failed', 'relical-job-j1.service'],
+            'argv' => array_merge([
+                '/usr/bin/systemd-run',
+                '--unit=relical-job-j1.service',
+                '--description=Relical backup job j1',
+                '--no-block',
+                '--property=Type=oneshot',
+                '--property=Nice=19',
+                '--property=IOSchedulingClass=idle',
+                '--property=TimeoutStartSec=20h',
+                '--property=TimeoutStopSec=15min',
+                '--property=SuccessExitStatus=4',
+                '--property=OnFailure=relical-notify@relical-job-j1.service.service',
+            ], $core),
+        ], Command::jobRun('/usr/bin/systemctl', '/usr/bin/systemd-run', 'j1'));
+
+        // Without systemd (or without systemd-run): the core detached, its
+        // stderr in the job's start log.
+        foreach ([[null, null], ['/usr/bin/systemctl', null], [null, '/usr/bin/systemd-run']] as [$systemctl, $run]) {
+            self::assertSame(
+                ['mode' => 'detached', 'unit' => '', 'reset' => [], 'argv' => $core],
+                Command::jobRun($systemctl, $run, 'j1')
+            );
+        }
+        self::assertSame('/var/lib/relical/job-run-j1.log', Paths::jobRunLog('j1'));
+        self::assertSame(
+            "'/usr/local/lib/relical/relical' '-config' '/etc/relical/config.json' 'backup' '--job' 'j1' < /dev/null > /dev/null 2> '/var/lib/relical/job-run-j1.log' &",
+            Command::backgroundLogged($core, Paths::jobRunLog('j1'))
+        );
+
+        // Never the nightly unit, and only a job id.
+        self::assertNotContains(Units::BACKUP_SERVICE, Command::jobRun('/usr/bin/systemctl', '/usr/bin/systemd-run', 'j1')['argv']);
+        foreach (['', '--all', 'J1', "j1'; id", 'j' . str_repeat('a', 32)] as $bad) {
+            try {
+                Command::jobRun('/usr/bin/systemctl', '/usr/bin/systemd-run', $bad);
+                self::fail($bad . ' was accepted');
+            } catch (InvalidArgumentException $e) {
+                self::assertNotSame('', $e->getMessage());
+            }
+        }
+    }
+
+    public function testTheRunNowScriptChecksItsArgumentsBeforeRootAndReportsARefusedStart(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/scripts/job-run.php');
+        $args = strpos($source, "Command::scriptArgs('job-run.php', array_slice(\$argv, 1))");
+        $root = strpos($source, "ScriptIO::requireRoot('job-run.php')");
+        self::assertNotFalse($args);
+        self::assertNotFalse($root);
+        self::assertLessThan($root, $args);
+        self::assertStringNotContainsString('RootArgs::decode', $source);
+        self::assertStringContainsString('Command::jobRun(', $source);
+        self::assertStringContainsString("Command::startFailure(Process::capture(\$plan['argv'], Command::START_TIMEOUT), \$plan['unit'], 'systemd-run')", $source);
+        self::assertStringContainsString("Command::backgroundLogged(\$plan['argv'], Paths::jobRunLog(\$id))", $source);
+        self::assertStringNotContainsString('BACKUP_SERVICE', $source);
+        self::assertStringNotContainsString('relical-backup', $source);
+        self::assertSame(['j1'], Command::scriptArgs('job-run.php', ['j1']));
+
+        // Refused as the panel user, before anything runs.
+        $result = Process::capture([PHP_BINARY, __DIR__ . '/../plib/scripts/job-run.php', '--all'], 10);
+        self::assertSame(2, $result['code']);
+        self::assertStringContainsString('job-run.php takes <job id>', $result['stdout'] . $result['stderr']);
+    }
+
     public function testUploadNowStartsTheDailyEscrowUnit(): void
     {
         self::assertSame(
@@ -166,6 +237,11 @@ final class CommandTest extends TestCase
             Command::startFailure(['code' => 1, 'stderr' => "\nUnit relical-escrow.service is masked.\n \n"] + $ok, 'relical-escrow.service')
         );
         self::assertSame('systemctl start relical-backup.service: exit 5', Command::startFailure(['code' => 5] + $ok, 'relical-backup.service'));
+        self::assertSame(
+            'systemd-run relical-job-j1.service: Unit relical-job-j1.service was already loaded or has a fragment file.',
+            Command::startFailure(['code' => 1, 'stderr' => "Failed to start transient service unit: Unit relical-job-j1.service was already loaded or has a fragment file.\n"] + $ok, 'relical-job-j1.service', 'systemd-run'),
+            'the job\'s transient unit names the tool that refused it'
+        );
         // Stopped after its time: code -1, and no answer to rely on.
         self::assertSame(
             'systemctl start relical-escrow.service: no answer within 30 seconds',
@@ -1001,6 +1077,7 @@ final class CommandTest extends TestCase
         yield 'restore-result' => ['restore-result.php', [self::RESTORE_ID]];
         yield 'restore-running' => ['restore-running.php', ['example.test']];
         yield 'run-all' => ['run-all.php', []];
+        yield 'job-run' => ['job-run.php', ['j1']];
         yield 'escrow-run' => ['escrow-run.php', []];
         yield 'restore-read snapshots' => ['restore-read.php', ['snapshots', 'example.test']];
         yield 'restore-read mailboxes' => ['restore-read.php', ['mailboxes', 'example.test']];
@@ -1144,6 +1221,10 @@ final class CommandTest extends TestCase
         yield 'restore-result twice' => ['restore-result.php', [self::RESTORE_ID, self::RESTORE_ID]];
         yield 'restore-running of the server' => ['restore-running.php', ['_server']];
         yield 'run-all with an argument' => ['run-all.php', ['--all']];
+        yield 'job-run without a job' => ['job-run.php', []];
+        yield 'job-run with two jobs' => ['job-run.php', ['j1', 'j2']];
+        yield 'job-run with a flag' => ['job-run.php', ['--all']];
+        yield 'job-run with a shell word' => ['job-run.php', ["j1' ; id '"]];
         yield 'escrow-run with a dry run' => ['escrow-run.php', ['--dry-run']];
         yield 'escrow-run with a recipient' => ['escrow-run.php', ['age1g7apd8qgl6d74hu449egryzhlexa042ru6pk3agas24kvz24epjq8tk7kj']];
         yield 'escrow-run with an empty argument' => ['escrow-run.php', ['']];
@@ -1331,6 +1412,7 @@ final class CommandTest extends TestCase
         self::assertContains('subscription-settings.php', Command::SCRIPTS);
         self::assertContains('destinations.php', Command::SCRIPTS);
         self::assertContains('jobs.php', Command::SCRIPTS);
+        self::assertContains('job-run.php', Command::SCRIPTS);
     }
 
     public function testTheJobsScriptChecksItsArgumentsBeforeRootAndWritesTheConfigurationAfterASave(): void

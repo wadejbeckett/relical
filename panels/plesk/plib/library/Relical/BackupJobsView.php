@@ -49,6 +49,8 @@ final class BackupJobsView
     // CONTENT's words.
     public const ADD_JOB = 'Add job';
     public const RUN_NOW = 'Run now';
+    /** Seconds between reloads of a job's page while its own run holds its lock. */
+    public const REFRESH_SECONDS = 5;
     public const EMPTY = 'No jobs yet. Add a destination first, then add a job.';
     public const EMPTY_LINK = 'Add a destination';
     public const NAME_PLACEHOLDER = 'For example: Nightly sites';
@@ -194,9 +196,13 @@ final class BackupJobsView
     /**
      * A job page's facts (CONTENT "The page of one job", item 1): Status
      * with its pill, last run and reason; Newest good backup; Next run.
+     * `refresh_seconds` is how often the page reloads itself: only while
+     * this job's own lock is held (REFRESH_SECONDS), never for relical.lock
+     * alone, which another run (the nightly 0.3.0 run among them) may hold
+     * for hours while each reload runs four root scripts and the report.
      *
      * @param array<string, mixed> $record
-     * @return array{status: array{word: string, class: string, time: string, reason: string}, newest_good: string, next_run: string, running: bool}
+     * @return array{status: array{word: string, class: string, time: string, reason: string}, newest_good: string, next_run: string, running: bool, refresh_seconds: int}
      */
     public static function facts(array $record, array $results, array $locks, DateTimeZone $zone): array
     {
@@ -210,6 +216,7 @@ final class BackupJobsView
             'newest_good' => $success !== '' ? $success : '—',
             'next_run' => self::RUNS,
             'running' => $status['word'] === 'Running',
+            'refresh_seconds' => self::busy($id, $locks) === 'job' ? self::REFRESH_SECONDS : 0,
         ];
     }
 
@@ -465,6 +472,43 @@ final class BackupJobsView
         }
 
         return $locks['running'] ? 'run' : null;
+    }
+
+    /**
+     * Run now's decision for job $id. Nothing is read or started unless Plesk's form,
+     * with its forgery token, is valid ($formValid). Then the locks
+     * (running.php, through $locks) are read: while this job's lock or
+     * relical.lock is held, or when they cannot be read, nothing starts;
+     * else $start starts the run and answers null, or why it did not
+     * start. The answer is the message for the page (level '' when there
+     * is none) and whether the run was started.
+     *
+     * @param callable(): array{known: bool, running: bool, jobs: list<string>, message: string} $locks
+     * @param callable(): ?string $start
+     * @return array{level: string, message: string, started: bool}
+     */
+    public static function runNow(bool $formValid, string $id, string $name, callable $locks, callable $start): array
+    {
+        if (!$formValid) {
+            return ['level' => '', 'message' => '', 'started' => false];
+        }
+        $held = $locks();
+        if (!$held['known']) {
+            return ['level' => 'error', 'message' => self::notStarted($name, $held['message']), 'started' => false];
+        }
+        $busy = self::busy($id, $held);
+        if ($busy === 'job') {
+            return ['level' => 'warning', 'message' => self::alreadyRunning($name), 'started' => false];
+        }
+        if ($busy === 'run') {
+            return ['level' => 'warning', 'message' => self::anotherRun(), 'started' => false];
+        }
+        $why = $start();
+        if ($why !== null) {
+            return ['level' => 'error', 'message' => self::notStarted($name, $why), 'started' => false];
+        }
+
+        return ['level' => 'info', 'message' => self::started($name), 'started' => true];
     }
 
     /**

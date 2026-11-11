@@ -190,7 +190,7 @@ final class Overview
         if ($lastFailure !== null) {
             $zone ??= new \DateTimeZone(date_default_timezone_get());
             $when = (new \DateTimeImmutable($lastFailure['time']))->setTimezone($zone)->format('Y-m-d H:i');
-            // parseRecord() admits only Notify::UNITS, each of which has a label.
+            // parseRecord() admits only Units::isService() units, each of which has a label.
             $failure = sprintf('%s at %s', Units::label($lastFailure['unit']), $when);
         }
 

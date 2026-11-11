@@ -18,8 +18,8 @@ use Noiz\Relical\Tabs;
  * restic or ssh itself: the job records are read and written by root
  * through jobs.php, the destinations through destinations.php, the
  * results through the core's report (cli.php) and the run locks through
- * running.php; Run now starts the core's `backup --job` detached as root
- * (RootScripts::startBackupJob). Every change is a POST through a
+ * running.php; Run now has job-run.php start the core's `backup --job` as
+ * root in its own transient systemd unit (RootScripts::startBackupJob). Every change is a POST through a
  * pm_Form (with Plesk's forgery token), answered with a JSON redirect;
  * GET pages only read.
  */
@@ -30,9 +30,6 @@ class JobsController extends pm_Controller_Action
 
     /** How long the report may take: it loads the inventory (Overview::REPORT_TIMEOUT) and starts PHP first. */
     private const REPORT_TIMEOUT = Overview::REPORT_TIMEOUT + 8.0;
-
-    /** Seconds between reloads of a job's page while it runs. */
-    private const REFRESH_SECONDS = 5;
 
     /** After Run now, how often and how long the page waits to see the run hold its lock. */
     private const START_POLLS = 6;
@@ -130,13 +127,15 @@ class JobsController extends pm_Controller_Action
         $this->view->form = $form;
         $this->view->runForm = $this->runForm($id);
         $this->view->logUrl = pm_Context::getActionUrl('index', 'log');
-        $this->view->refreshSeconds = $facts['running'] ? self::REFRESH_SECONDS : 0;
+        $this->view->refreshSeconds = $facts['refresh_seconds'];
         $this->view->refreshUrl = $this->jobUrl($id);
     }
 
     /**
-     * Run now (POST only): starts the job's backup detached as root, unless
-     * its run or another run holds the lock; then back to the job's page,
+     * Run now (POST only): BackupJobsView::runNow() decides. With Plesk's
+     * form token valid and no run holding the job's lock or relical.lock,
+     * job-run.php starts the job's backup as root in its own transient
+     * unit (RootScripts::startBackupJob); then back to the job's page,
      * which shows Running once the run holds its lock. A GET only goes to
      * the job's page.
      */
@@ -150,23 +149,19 @@ class JobsController extends pm_Controller_Action
             return;
         }
         $form = $this->runForm($id);
-        if ($form->isValid($request->getPost())) {
-            $record = $this->record($id);
-            $name = (string) $record['name'];
-            $locks = $this->locks();
-            $busy = $locks['known'] ? BackupJobsView::busy($id, $locks) : 'unknown';
-            if ($busy === 'job') {
-                $this->_status->addMessage('warning', BackupJobsView::alreadyRunning($name));
-            } elseif ($busy === 'run') {
-                $this->_status->addMessage('warning', BackupJobsView::anotherRun());
-            } elseif ($busy === 'unknown') {
-                $this->_status->addMessage('error', BackupJobsView::notStarted($name, $locks['message']));
-            } elseif (!RootScripts::startBackupJob($id)) {
-                $this->_status->addMessage('error', BackupJobsView::notStarted($name, 'the background run could not be started'));
-            } else {
-                $this->_status->addMessage('info', BackupJobsView::started($name));
-                $this->waitForStart($id);
-            }
+        $name = (string) $this->record($id)['name'];
+        $decision = BackupJobsView::runNow(
+            $form->isValid($request->getPost()),
+            $id,
+            $name,
+            fn (): array => $this->locks(),
+            static fn (): ?string => RootScripts::startBackupJob($id)
+        );
+        if ($decision['level'] !== '') {
+            $this->_status->addMessage($decision['level'], $decision['message']);
+        }
+        if ($decision['started']) {
+            $this->waitForStart($id);
         }
         $this->_helper->json(['redirect' => $this->jobUrl($id)]);
     }

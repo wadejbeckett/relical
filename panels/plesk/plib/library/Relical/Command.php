@@ -38,7 +38,7 @@ final class Command
         'restore-read.php', 'cache-clear.php', 'run-all.php',
         'subscription-settings.php', 'archive-job.php', 'archive-read.php',
         'escrow-run.php', 'control.php', 'usage.php', 'destinations.php',
-        'jobs.php',
+        'jobs.php', 'job-run.php',
     ];
 
     /**
@@ -327,7 +327,7 @@ final class Command
      * optional destination id last (without one, the 0.3.0 destination),
      * probe.php nothing or a destination id, destinations.php one of
      * DESTINATION_OPERATIONS (see destinationsArgs()), jobs.php one of
-     * JOB_OPERATIONS (see jobsArgs()),
+     * JOB_OPERATIONS (see jobsArgs()), job-run.php one job id,
      * restore-run.php `[--check] <id> [--admin] restore ...` (a customer
      * restore, see customerRestore(); `--admin` when an administrator
      * started it; `--check` to ask only whether it would start) or
@@ -381,6 +381,11 @@ final class Command
                 return $args;
             case 'jobs.php':
                 self::jobsArgs($args);
+                return $args;
+            case 'job-run.php':
+                if (count($args) !== 1 || preg_match(BackupJobRules::ID, $args[0]) !== 1) {
+                    throw new InvalidArgumentException('job-run.php takes <job id>');
+                }
                 return $args;
             case 'restore-run.php':
                 $run = array_slice($args, ($args[0] ?? '') === self::CHECK_FLAG ? 1 : 0);
@@ -551,28 +556,78 @@ final class Command
         return ['mode' => 'detached', 'argv' => self::parse(['escrow'])->argv()];
     }
 
-    /** How long run-all.php and escrow-run.php wait for `systemctl start --no-block`. */
+    /**
+     * How job-run.php starts a backup job's Run now as root: with systemd,
+     * the core's `backup --job <id>` in a transient unit of its own
+     * (Units::jobService) with the nightly unit's bounds: idle CPU and IO
+     * priority, its own cgroup, a 20-hour limit, exit 4 (stopped) not a
+     * failure, and a failure mailed through relical-notify@. systemd
+     * refuses a second start of the same job while one runs. `reset` runs
+     * first, so a failed earlier run of the job (kept loaded for its
+     * notice) does not refuse the new one. Without systemd or systemd-run,
+     * the core detached, its stderr in Paths::jobRunLog(). Never
+     * relical-backup.service: that is the 0.3.0 run of every subscription.
+     *
+     * @param ?string $systemctl  systemctl's path, or null when systemd is not running
+     * @param ?string $systemdRun systemd-run's path, or null when there is none
+     * @return array{mode: string, unit: string, reset: list<string>, argv: list<string>}
+     * @throws InvalidArgumentException when $id is not a job id
+     */
+    public static function jobRun(?string $systemctl, ?string $systemdRun, string $id): array
+    {
+        $core = self::parse(['backup', '--job', $id])->argv();
+        if ($systemctl === null || $systemdRun === null) {
+            return ['mode' => 'detached', 'unit' => '', 'reset' => [], 'argv' => $core];
+        }
+        $unit = Units::jobService($id);
+        $properties = [
+            'Type=oneshot',
+            'Nice=19',
+            'IOSchedulingClass=idle',
+            'TimeoutStartSec=20h',
+            'TimeoutStopSec=15min',
+            'SuccessExitStatus=4',
+            'OnFailure=relical-notify@' . $unit . '.service',
+        ];
+
+        return [
+            'mode' => 'systemd',
+            'unit' => $unit,
+            'reset' => [$systemctl, 'reset-failed', $unit],
+            'argv' => array_merge(
+                [$systemdRun, '--unit=' . $unit, '--description=Relical backup job ' . $id, '--no-block'],
+                array_map(static fn (string $p): string => '--property=' . $p, $properties),
+                $core
+            ),
+        ];
+    }
+
+    /** How long run-all.php and escrow-run.php wait for `systemctl start --no-block` (job-run.php for systemd-run). */
     public const START_TIMEOUT = 30.0;
 
     /**
      * Why `systemctl start --no-block <unit>` did not start the unit, from
      * Process::capture()'s result, or null when it did: a non-zero exit
      * (systemctl's last line on stderr, else the exit code) or no answer
-     * in time, which is never taken for a start.
+     * in time, which is never taken for a start. $tool names what was run
+     * ('systemd-run' for a job's Run now unit, Command::jobRun()).
      *
      * @param array{code: int, stdout: string, stderr: string, timed_out: bool} $result
      */
-    public static function startFailure(array $result, string $unit): ?string
+    public static function startFailure(array $result, string $unit, string $tool = 'systemctl start'): ?string
     {
         if ($result['timed_out']) {
-            return sprintf('systemctl start %s: no answer within %d seconds', $unit, (int) self::START_TIMEOUT);
+            return sprintf('%s %s: no answer within %d seconds', $tool, $unit, (int) self::START_TIMEOUT);
         }
         if ($result['code'] === 0) {
             return null;
         }
         $lines = array_values(array_filter(array_map('trim', explode("\n", $result['stderr'])), 'strlen'));
+        $last = $lines !== [] ? (string) end($lines) : 'exit ' . $result['code'];
+        // systemd-run says "Failed to start transient service unit: <why>".
+        $last = (string) preg_replace('/^Failed to start transient (service )?unit: /', '', $last);
 
-        return sprintf('systemctl start %s: %s', $unit, $lines !== [] ? end($lines) : 'exit ' . $result['code']);
+        return sprintf('%s %s: %s', $tool, $unit, $last);
     }
 
     /**

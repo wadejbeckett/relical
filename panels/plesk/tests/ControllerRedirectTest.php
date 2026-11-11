@@ -50,5 +50,16 @@ final class ControllerRedirectTest extends TestCase
         self::assertSame(1, preg_match('/public function runAction\(\)\s*\{(.*?)\n    \}/s', $source, $run));
         self::assertMatchesRegularExpression("/if \(!\\\$request->isPost\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(\\\$this->jobUrl\(\\\$id\), \['prependBase' => false\]\);\s*return;/", $run[1]);
         self::assertSame(1, substr_count($source, 'RootScripts::startBackupJob('), 'Run now is the only start');
+
+        // The start is only ever BackupJobsView::runNow()'s, which starts
+        // nothing unless Plesk's form (with its forgery token) is valid
+        // and no run holds a lock (BackupJobsViewTest); the controller
+        // hands it the form's own answer, the locks and the start.
+        self::assertMatchesRegularExpression(
+            '/BackupJobsView::runNow\(\s*\$form->isValid\(\$request->getPost\(\)\),\s*\$id,\s*\$name,\s*fn \(\): array => \$this->locks\(\),\s*static fn \(\): \?string => RootScripts::startBackupJob\(\$id\)\s*\)/',
+            $run[1]
+        );
+        self::assertStringNotContainsString('isValid', preg_replace('/BackupJobsView::runNow\(.*?\);/s', '', $run[1]) ?? '', 'no second check of the form decides the start');
+        self::assertStringNotContainsString('BackupJobsView::busy(', $run[1], 'the decision is runNow()\'s alone');
     }
 }

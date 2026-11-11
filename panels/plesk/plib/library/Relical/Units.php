@@ -111,9 +111,47 @@ final class Units
         return $unit;
     }
 
-    /** @throws InvalidArgumentException for a unit that is not one of SERVICES */
+    /**
+     * A backup job's Run now unit: a transient service (systemd-run, never
+     * a file the extension installs) named after the job, so systemd
+     * refuses a second start of the same job while one runs.
+     */
+    public const JOB_SERVICE_PREFIX = 'relical-job-';
+
+    /** @throws InvalidArgumentException when $id is not a job id (BackupJobRules::ID) */
+    public static function jobService(string $id): string
+    {
+        if (preg_match(BackupJobRules::ID, $id) !== 1) {
+            throw new InvalidArgumentException('a job id is "j" and 1 to 31 of a-z, 0-9 and "-"');
+        }
+
+        return self::JOB_SERVICE_PREFIX . $id . '.service';
+    }
+
+    /** The job id of a Run now unit, or null when $unit is not one. */
+    public static function jobOfService(string $unit): ?string
+    {
+        if (!str_starts_with($unit, self::JOB_SERVICE_PREFIX) || !str_ends_with($unit, '.service')) {
+            return null;
+        }
+        $id = substr($unit, strlen(self::JOB_SERVICE_PREFIX), -strlen('.service'));
+
+        return preg_match(BackupJobRules::ID, $id) === 1 ? $id : null;
+    }
+
+    /** Whether $unit is one of SERVICES or a backup job's Run now unit: the failures notify.php reports. */
+    public static function isService(string $unit): bool
+    {
+        return in_array($unit, self::SERVICES, true) || self::jobOfService($unit) !== null;
+    }
+
+    /** @throws InvalidArgumentException for a unit that is not one of SERVICES or a job's Run now unit */
     public static function label(string $service): string
     {
+        $job = self::jobOfService($service);
+        if ($job !== null) {
+            return 'backup job ' . $job;
+        }
         if (!isset(self::LABELS[$service])) {
             throw new InvalidArgumentException(sprintf('%s is not a Relical service', $service));
         }

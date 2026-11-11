@@ -78,10 +78,10 @@ final class BackupJobsViewTest extends TestCase
     }
 
     /** @return array<string, mixed> a saved job, as jobs.php returns it */
-    private static function job(string $name = 'Website backup', array $keep = BackupJobRules::DEFAULT_KEEP, array $sources = ['files', 'db']): array
+    private static function job(string $name = 'Website backup', array $keep = BackupJobRules::DEFAULT_KEEP, array $sources = ['files', 'db'], bool $leaveOutLogs = true): array
     {
         return BackupJobRules::create('j1', BackupJobRules::values([
-            'name' => $name, 'sources' => $sources, 'leave_out_logs' => true, 'destination' => 'd1', 'keep' => $keep,
+            'name' => $name, 'sources' => $sources, 'leave_out_logs' => $leaveOutLogs, 'destination' => 'd1', 'keep' => $keep,
         ], ['d1']), 'admin', self::NOW);
     }
 
@@ -170,7 +170,7 @@ final class BackupJobsViewTest extends TestCase
             'form' => '<form id="name-form"><div class="form-row"><label>Name *</label><input name="job_name" value="' . htmlspecialchars((string) $record['name']) . '"></div><input type="hidden" name="job_rev" value="1"><button>Save</button> <a>Cancel</a></form>',
             'runForm' => '<form id="run-form" action="/jobs/run"><input type="hidden" name="job_id" value="j1"><button>Run now</button></form>',
             'logUrl' => '/index/log',
-            'refreshSeconds' => $facts['running'] ? 5 : 0,
+            'refreshSeconds' => $facts['refresh_seconds'],
             'refreshUrl' => '/jobs/edit?id=j1',
         ]);
     }
@@ -455,14 +455,39 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringNotContainsString('Leave out log files', $html);
     }
 
+    public function testTheJobPageShowsLeaveOutLogFilesAsSaved(): void
+    {
+        $off = self::edit(self::job('Website backup', BackupJobRules::DEFAULT_KEEP, ['files', 'db'], false), self::fixtureResults(), self::locks());
+        self::assertStringContainsString('<span class="relical-label">Leave out log files</span><div><span>Off</span>', $off);
+        self::assertStringNotContainsString('<span class="relical-label">Leave out log files</span><div><span>On</span>', $off);
+
+        $on = self::edit(self::job('Website backup', BackupJobRules::DEFAULT_KEEP, ['files', 'db'], true), self::fixtureResults(), self::locks());
+        self::assertStringContainsString('<span class="relical-label">Leave out log files</span><div><span>On</span>', $on);
+        self::assertStringNotContainsString('<span class="relical-label">Leave out log files</span><div><span>Off</span>', $on);
+    }
+
     public function testWhileTheJobRunsItsPageSaysRunningAndReloadsItself(): void
     {
-        foreach ([[true, ['j1']], [false, ['j1']], [true, []]] as [$running, $jobs]) {
+        foreach ([[true, ['j1']], [false, ['j1']]] as [$running, $jobs]) {
             $html = self::edit(self::job(), self::fixtureResults(), self::locks($running, $jobs));
             self::assertStringContainsString('<span class="relical-pill relical-pill-info">Running</span>', $html);
             self::assertStringContainsString('<meta http-equiv="refresh" content="5;url=/jobs/edit?id=j1">', $html);
+            self::assertSame(BackupJobsView::REFRESH_SECONDS, BackupJobsView::facts(self::job(), self::fixtureResults(), self::locks($running, $jobs), self::zone())['refresh_seconds']);
         }
-        self::assertStringContainsString('Running</span> &middot; another backup run is in progress', self::edit(self::job(), self::fixtureResults(), self::locks(true)));
+    }
+
+    public function testAnotherRunShowsRunningButTheJobPageDoesNotReloadItself(): void
+    {
+        // relical.lock only (the nightly 0.3.0 run, or another job): each
+        // reload would run four root scripts and a full report beside it.
+        foreach ([[true, []], [true, ['j2']], [false, ['j2']]] as [$running, $jobs]) {
+            $facts = BackupJobsView::facts(self::job(), self::fixtureResults(), self::locks($running, $jobs), self::zone());
+            self::assertSame(0, $facts['refresh_seconds']);
+            self::assertStringNotContainsString('http-equiv="refresh"', self::edit(self::job(), self::fixtureResults(), self::locks($running, $jobs)));
+        }
+        $html = self::edit(self::job(), self::fixtureResults(), self::locks(true));
+        self::assertStringContainsString('Running</span> &middot; another backup run is in progress', $html);
+        self::assertSame(0, BackupJobsView::facts(self::job(), self::fixtureResults(), self::locks(), self::zone())['refresh_seconds']);
     }
 
     public function testBeforeTheFirstRunTheJobPageHasNoResult(): void
@@ -487,5 +512,86 @@ final class BackupJobsViewTest extends TestCase
         self::assertFalse($unknown['known']);
         self::assertSame('Whether a run is in progress could not be read: exit 1', $unknown['message']);
         self::assertSame(['j1'], BackupJobsView::locks(['running' => false, 'jobs' => ['j1', '../x', 7]], '')['jobs']);
+    }
+
+    /**
+     * Run now's decision, branch by branch: what it says, and whether it
+     * starts. $locks and $start count their calls.
+     *
+     * @return array{0: array{level: string, message: string, started: bool}, 1: int, 2: int}
+     */
+    private static function runNow(bool $formValid, array $locks, ?string $startFails = null): array
+    {
+        $read = 0;
+        $starts = 0;
+        $decision = BackupJobsView::runNow(
+            $formValid,
+            'j1',
+            'Website backup',
+            static function () use ($locks, &$read): array {
+                $read++;
+
+                return $locks;
+            },
+            static function () use ($startFails, &$starts): ?string {
+                $starts++;
+
+                return $startFails;
+            }
+        );
+
+        return [$decision, $read, $starts];
+    }
+
+    public function testRunNowStartsOnlyWithAValidFormAndNoRunHoldingALock(): void
+    {
+        [$decision, $read, $starts] = self::runNow(true, self::locks());
+        self::assertSame(['level' => 'info', 'message' => 'Website backup started. Follow it on the Log.', 'started' => true], $decision);
+        self::assertSame([1, 1], [$read, $starts]);
+
+        // Another job's lock alone does not stop this one.
+        [$decision, , $starts] = self::runNow(true, self::locks(false, ['j2']));
+        self::assertTrue($decision['started']);
+        self::assertSame(1, $starts);
+    }
+
+    public function testRunNowWithoutPlesksFormTokenStartsNothingAndReadsNothing(): void
+    {
+        [$decision, $read, $starts] = self::runNow(false, self::locks());
+        self::assertSame(['level' => '', 'message' => '', 'started' => false], $decision);
+        self::assertSame([0, 0], [$read, $starts]);
+    }
+
+    public function testRunNowWhileTheJobRunsSaysSoAndStartsNothing(): void
+    {
+        [$decision, , $starts] = self::runNow(true, self::locks(true, ['j1']));
+        self::assertSame(['level' => 'warning', 'message' => 'Website backup is running already. Press Run now again when it has finished.', 'started' => false], $decision);
+        self::assertSame(0, $starts);
+        [$decision, , $starts] = self::runNow(true, self::locks(false, ['j1']));
+        self::assertSame('warning', $decision['level']);
+        self::assertSame(0, $starts);
+    }
+
+    public function testRunNowWhileAnotherRunHoldsRelicalLockSaysSoAndStartsNothing(): void
+    {
+        foreach ([[], ['j2']] as $jobs) {
+            [$decision, , $starts] = self::runNow(true, self::locks(true, $jobs));
+            self::assertSame(['level' => 'warning', 'message' => 'Another backup run is in progress. Press Run now again when it has finished.', 'started' => false], $decision);
+            self::assertSame(0, $starts);
+        }
+    }
+
+    public function testRunNowWhenTheLocksCannotBeReadStartsNothing(): void
+    {
+        [$decision, , $starts] = self::runNow(true, BackupJobsView::locks(null, 'exit 1'));
+        self::assertSame(['level' => 'error', 'message' => 'Website backup could not be started: Whether a run is in progress could not be read: exit 1.', 'started' => false], $decision);
+        self::assertSame(0, $starts);
+    }
+
+    public function testRunNowWhoseStartIsRefusedSaysWhy(): void
+    {
+        [$decision, , $starts] = self::runNow(true, self::locks(), 'job-run: systemd-run relical-job-j1.service: Unit relical-job-j1.service was already loaded or has a fragment file.');
+        self::assertSame(['level' => 'error', 'message' => 'Website backup could not be started: job-run: systemd-run relical-job-j1.service: Unit relical-job-j1.service was already loaded or has a fragment file.', 'started' => false], $decision);
+        self::assertSame(1, $starts);
     }
 }

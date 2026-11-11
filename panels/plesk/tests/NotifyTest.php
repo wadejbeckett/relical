@@ -50,7 +50,13 @@ final class NotifyTest extends TestCase
         foreach (['relical-backup.service', 'relical-check.service', 'relical-archive.service', 'relical-escrow.service'] as $unit) {
             self::assertSame($unit, Notify::unit($unit));
         }
-        foreach (['', 'relical-notify@x.service', 'relical-archive.timer', 'sshd.service', '../x', 'relical-backup.service; id'] as $bad) {
+        // A backup job's Run now unit (Units::jobService) is reported too.
+        self::assertSame('relical-job-j1.service', Notify::unit('relical-job-j1.service'));
+        self::assertSame(['unit' => 'relical-job-j1.service', 'time' => '2026-11-11T02:00:00+00:00'], Notify::parseRecord(['unit' => 'relical-job-j1.service', 'time' => '2026-11-11T02:00:00+00:00']));
+        $fingerprint = str_repeat('a', 64);
+        self::assertSame(['relical-job-j1.service' => [$fingerprint => '2026-11-11T02:00:00+00:00']], Notify::parseSent(['relical-job-j1.service' => [$fingerprint => '2026-11-11T02:00:00+00:00']]));
+        self::assertStringStartsWith('Backup job j1 (relical-job-j1.service) failed on h.test', Notify::message('relical-job-j1.service', 'h.test', 1762826400, [])['body']);
+        foreach (['', 'relical-notify@x.service', 'relical-archive.timer', 'sshd.service', '../x', 'relical-backup.service; id', 'relical-job-J1.service', 'relical-job-.service'] as $bad) {
             try {
                 Notify::unit($bad);
                 self::fail($bad . ' was accepted');
