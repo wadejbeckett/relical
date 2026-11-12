@@ -61,6 +61,7 @@ final class Command
         'get' => ['id'],
         'scan' => ['json'],
         'test' => ['json'],
+        'test-saved' => ['id', 'login'],
         'add' => ['login', 'json'],
         'set' => ['id', 'login', 'json'],
     ];

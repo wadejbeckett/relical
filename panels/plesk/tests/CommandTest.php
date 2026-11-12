@@ -1069,6 +1069,7 @@ final class CommandTest extends TestCase
         yield 'destinations scan' => ['destinations.php', ['scan', '{"id":"","host":"backup.example.test","port":22}']];
         yield 'destinations test' => ['destinations.php', ['test', '{"id":"d1","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
         yield 'destinations add' => ['destinations.php', ['add', 'admin', '{"name":"B\u00fcro","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"' . self::FINGERPRINT . '"}']];
+        yield 'destinations test-saved' => ['destinations.php', ['test-saved', 'd1', 'admin']];
         yield 'destinations set' => ['destinations.php', ['set', 'd1', 'admin', '{"rev":2,"name":"Box","preset":"hetzner","host":"u000000-sub1.your-storagebox.example","port":23,"user":"u000000-sub1","path":"relical","fingerprint":""}']];
         yield 'jobs list' => ['jobs.php', ['list']];
         yield 'jobs get' => ['jobs.php', ['get', 'j1']];
@@ -1188,6 +1189,8 @@ final class CommandTest extends TestCase
         yield 'destinations remove' => ['destinations.php', ['remove', 'd1']];
         yield 'destinations get without an id' => ['destinations.php', ['get']];
         yield 'destinations get of a path' => ['destinations.php', ['get', '../d1']];
+        yield 'destinations test-saved without a login' => ['destinations.php', ['test-saved', 'd1']];
+        yield 'destinations test-saved with a bad login' => ['destinations.php', ['test-saved', 'd1', '-x']];
         yield 'destinations add with a bad login' => ['destinations.php', ['add', '-x', '{"name":"B","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
         yield 'destinations add with an option as host' => ['destinations.php', ['add', 'admin', '{"name":"B","preset":"none","host":"-oProxyCommand=id","port":22,"user":"relical","path":"relical","fingerprint":""}']];
         yield 'destinations add with an extra key' => ['destinations.php', ['add', 'admin', '{"name":"B","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"","owner":"client"}']];

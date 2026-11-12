@@ -185,6 +185,12 @@ final class Inventory
 
             if ($webProblem !== null) {
                 $noted = false;
+                // The files are wanted by the 0.3.0 scope, or by a job
+                // that covers this subscription and ticks Website files
+                // ($covering: every job of this version covers the whole
+                // server). A subscription only a Databases job covers gets
+                // no files failure, so the 0.3.0 run never reports one for
+                // a subscription it does not back up.
                 $wantsFiles = in_array(Coverage::FEATURE_FILES, $features, true) || in_array(Coverage::FEATURE_FILES, $covering['sources'], true);
                 if ($wantsFiles && ($sysUser !== '' || $webError !== '')) {
                     // No hosting at all is normal (a mail-only customer); a

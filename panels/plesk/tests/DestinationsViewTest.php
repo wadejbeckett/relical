@@ -385,6 +385,7 @@ final class DestinationsViewTest extends TestCase
         $root = __DIR__ . '/../plib/';
         $files = [
             'library/Relical/DestinationRecord.php', 'library/Relical/DestinationStore.php', 'library/Relical/DestinationSave.php',
+            'library/Relical/DestinationUse.php',
             'library/Relical/DestinationsView.php', 'library/Relical/KnownHosts.php', 'library/Relical/ConnectionTest.php',
             'library/Relical/Tabs.php', 'scripts/destinations.php',
             'views/scripts/index/destinations.phtml', 'views/scripts/index/destination-add.phtml', 'views/scripts/index/destination.phtml',
