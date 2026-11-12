@@ -387,12 +387,18 @@ type Rename struct {
 // emptied or purged because of this inventory (see NamedBySkip and
 // LiveDomain); an invalid entry that names no GUID blocks every hold (see
 // HoldsBlocked).
+//
+// JobsOnly marks an entry about what only the subscription's jobs back
+// up, such as Website files a job ticks while the 0.3.0 scope does not:
+// the 0.3.0 runs and report leave it out (jobOnlySkipsDropped), a job's
+// run reports it.
 type Skip struct {
-	Name    string   `json:"name"`
-	Reason  string   `json:"reason"`
-	Invalid bool     `json:"invalid,omitempty"`
-	ID      string   `json:"id,omitempty"`
-	GUIDs   GUIDList `json:"guids,omitempty"`
+	Name     string   `json:"name"`
+	Reason   string   `json:"reason"`
+	Invalid  bool     `json:"invalid,omitempty"`
+	ID       string   `json:"id,omitempty"`
+	GUIDs    GUIDList `json:"guids,omitempty"`
+	JobsOnly bool     `json:"jobs_only,omitempty"`
 	// identity is set by validation on the entry of a subscription it
 	// refused (see refused), and on an adapter's entry whose id or guids
 	// could not be read; any other adapter's entry is known by its GUIDs.
@@ -414,7 +420,7 @@ const (
 )
 
 // UnmarshalJSON accepts a bare string (the name), an object with name,
-// reason, invalid (only a JSON true counts), id and guids, or anything
+// reason, invalid and jobs_only (only a JSON true counts), id and guids, or anything
 // else (kept as its JSON text); it never fails. An id or guids that is
 // present but malformed is never dropped silently: the entry becomes a
 // failure (Invalid) that names no domain, so it blocks every hold.
@@ -425,14 +431,15 @@ func (s *Skip) UnmarshalJSON(b []byte) error {
 		return nil
 	}
 	var o struct {
-		Name    any             `json:"name"`
-		Reason  any             `json:"reason"`
-		Invalid any             `json:"invalid"`
-		ID      any             `json:"id"`
-		GUIDs   json.RawMessage `json:"guids"`
+		Name     any             `json:"name"`
+		Reason   any             `json:"reason"`
+		Invalid  any             `json:"invalid"`
+		JobsOnly any             `json:"jobs_only"`
+		ID       any             `json:"id"`
+		GUIDs    json.RawMessage `json:"guids"`
 	}
 	if json.Unmarshal(b, &o) == nil {
-		*s = Skip{Name: text(o.Name), Reason: text(o.Reason), Invalid: o.Invalid == true}
+		*s = Skip{Name: text(o.Name), Reason: text(o.Reason), Invalid: o.Invalid == true, JobsOnly: o.JobsOnly == true}
 		var unread []string
 		if o.ID != nil {
 			if id, ok := o.ID.(string); ok && idRE.MatchString(id) {
@@ -566,9 +573,10 @@ func (s Subscription) JobOnly() bool {
 }
 
 // Without030JobOnly returns the inventory the 0.3.0 runs (backup, forget
-// and check, with --all or --subscription) work on: inv without the
-// subscriptions listed only for their jobs. A subscription that left the
-// 0.3.0 scope may still have a key and a repository at its 0.3.0
+// and check, with --all or --subscription) and the 0.3.0 report work on:
+// inv without the subscriptions listed only for their jobs, and without
+// the skipped lines about them (jobOnlySkipsDropped). A subscription that
+// left the 0.3.0 scope may still have a key and a repository at its 0.3.0
 // destination; 0.3.0 kept those copies untouched, and a job that covers
 // it must not make the 0.3.0 retention thin them.
 func (inv Inventory) Without030JobOnly() Inventory {
@@ -577,6 +585,37 @@ func (inv Inventory) Without030JobOnly() Inventory {
 	for _, s := range inv.Subscriptions {
 		if !s.JobOnly() {
 			out.Subscriptions = append(out.Subscriptions, s)
+		}
+	}
+	out.Skipped = inv.jobOnlySkipsDropped()
+	return out
+}
+
+// jobOnlySkipsDropped returns inv.Skipped without the lines that are the
+// jobs' to report: those whose name is a subscription listed only for its
+// jobs (a job's Website files that cannot be backed up, a database a job
+// cannot dump), and those marked JobsOnly about a listed subscription
+// that carries jobs (a subscription 0.3.0 covers for databases only,
+// whose website files a job ticks). 0.3.0 never listed either. A line
+// with an empty name, about a subscription that is not listed, or marked
+// JobsOnly about one without jobs, stays as in 0.3.0.
+func (inv Inventory) jobOnlySkipsDropped() []Skip {
+	jobOnly, withJobs := map[string]bool{}, map[string]bool{}
+	for _, s := range inv.Subscriptions {
+		if s.JobOnly() {
+			jobOnly[s.Name] = true
+		}
+		if len(s.Jobs) > 0 {
+			withJobs[s.Name] = true
+		}
+	}
+	if len(withJobs) == 0 {
+		return inv.Skipped
+	}
+	var out []Skip
+	for _, s := range inv.Skipped {
+		if s.Name == "" || !(jobOnly[s.Name] || s.JobsOnly && withJobs[s.Name]) {
+			out = append(out, s)
 		}
 	}
 	return out

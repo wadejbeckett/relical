@@ -191,12 +191,21 @@ final class Inventory
                 // server). A subscription only a Databases job covers gets
                 // no files failure, so the 0.3.0 run never reports one for
                 // a subscription it does not back up.
-                $wantsFiles = in_array(Coverage::FEATURE_FILES, $features, true) || in_array(Coverage::FEATURE_FILES, $covering['sources'], true);
+                $wants030 = in_array(Coverage::FEATURE_FILES, $features, true);
+                $wantsFiles = $wants030 || in_array(Coverage::FEATURE_FILES, $covering['sources'], true);
                 if ($wantsFiles && ($sysUser !== '' || $webError !== '')) {
                     // No hosting at all is normal (a mail-only customer); a
                     // hosted webspace whose files cannot be backed up is a
                     // failure, so it is not quietly left out every night.
-                    $skipped[] = self::failure($name, 'website files: not backed up: ' . $webProblem);
+                    // When only a job wants the files the line is marked
+                    // jobs_only: the job's run reports it, and the 0.3.0
+                    // runs, which do not back up these files, leave it out
+                    // as 0.3.0 did.
+                    $line = self::failure($name, 'website files: not backed up: ' . $webProblem);
+                    if (!$wants030) {
+                        $line['jobs_only'] = true;
+                    }
+                    $skipped[] = $line;
                     $noted = true;
                 }
                 $features = array_values(array_diff($features, [Coverage::FEATURE_FILES]));

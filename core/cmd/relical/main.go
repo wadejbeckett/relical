@@ -627,7 +627,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 
 	// backup, forget, check: the 0.3.0 runs. They leave out a subscription
 	// listed only for its jobs, as 0.3.0 left it out of the inventory, so
-	// its 0.3.0 copies are never thinned because a job now covers it.
+	// its 0.3.0 copies are never thinned because a job now covers it, and
+	// the skipped lines about it, which are the job's to report.
 	env.Inv = env.Inv.Without030JobOnly()
 	// forget and check --all also cover the panel configuration's
 	// repository when the server backs it up.
@@ -891,8 +892,9 @@ func report(ctx context.Context, env job.Env, stdout io.Writer) int {
 	if invErr == nil {
 		inv = &loaded
 	}
-	rep := job.BuildReport(st, inv, invErr, env.Now())
-	rep.AddArchives(archive.ArchiveReportOf(archive.PathsOf(env.Cfg), env.Cfg, st, inv, env.Now()))
+	inv030 := inventoryOf030(inv)
+	rep := job.BuildReport(st, inv030, invErr, env.Now())
+	rep.AddArchives(archive.ArchiveReportOf(archive.PathsOf(env.Cfg), env.Cfg, st, inv030, env.Now()))
 	if len(env.Cfg.Jobs) > 0 {
 		// The jobs, from state-jobs.json; a file that cannot be read is
 		// each job's warning, so the 0.3.0 report still renders.
@@ -900,4 +902,17 @@ func report(ctx context.Context, env job.Env, stdout io.Writer) int {
 		rep.Jobs = job.BuildJobReport(env.Cfg.Jobs, js, jsErr, inv, env.Now())
 	}
 	return emitJSON(stdout, rep, nil)
+}
+
+// inventoryOf030 is the inventory the 0.3.0 part of the report is built
+// from: the one the 0.3.0 runs work on (Without030JobOnly), so a
+// subscription listed only for its jobs, which those runs never back up
+// or check, gets no row, warning or skipped line there, as under 0.3.0.
+// The jobs part keeps the full inventory. nil stays nil.
+func inventoryOf030(inv *inventory.Inventory) *inventory.Inventory {
+	if inv == nil {
+		return nil
+	}
+	f := inv.Without030JobOnly()
+	return &f
 }
