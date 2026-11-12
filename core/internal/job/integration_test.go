@@ -395,12 +395,15 @@ func TestRealForgetKeepsEachOthersCopies(t *testing.T) {
 // host (0.3.0, j1 and j3). Three rounds each run backup --job j3 with its
 // forget, then backup --job j1 with its forget and prune; each j1 round
 // also stores a file only j1 has, so its prunes have data to remove. Then
-// the 0.3.0 forget --all prunes. The repository's snapshot ids, listed by
-// job and host with restic snapshots --json (not exit codes), are
-// exactly what they were plus the new j3 ones, j1 keeps its newest, and
-// the first j3 copy, whose data j1's first copy also held until it was
-// forgotten and pruned, restores byte for byte and the repository checks
-// clean with all its data read.
+// the 0.3.0 forget --all thins two 0.3.0 snapshots of this server that its
+// retention does not keep (each the older of two on one day, holding a
+// file of its own) and prunes their data. The repository's snapshot ids,
+// listed by job and host with restic snapshots --json (not exit codes),
+// are exactly what they were plus the new j3 ones and less those two
+// 0.3.0 ones, j1 keeps its newest, the repository's data shrinks by the
+// two files (so the 0.3.0 prune ran), and the first j3 copy, whose data
+// j1's first copy also held until it was forgotten and pruned, restores
+// byte for byte and the repository checks clean with all its data read.
 func TestRealKeepEverythingKeepsEveryCopy(t *testing.T) {
 	bin := os.Getenv("RELICAL_RESTIC")
 	if bin == "" {
@@ -414,8 +417,10 @@ func TestRealKeepEverythingKeepsEveryCopy(t *testing.T) {
 	for _, d := range []string{"d", "other"} {
 		e.Cfg.Destinations[d] = config.Destination{Repository: repos + "/{subscription}", Prune: "local"}
 	}
-	// The 0.3.0 retention keeps every 0.3.0 snapshot made below (six, on
-	// six days), so any 0.3.0 snapshot that went would be a fault.
+	// The 0.3.0 retention (grouped by tags, so across hosts) keeps the
+	// newest 0.3.0 snapshot of each of the six days seeded below (and, as
+	// restic does while a count is not used up, the oldest of all); only
+	// the two older ones on 2 and 3 October go.
 	e.Cfg.Retention = config.Retention{Daily: 14, Weekly: 8, Monthly: 12}
 	j1 := e.Cfg.Jobs[0]
 	j1.Sources, j1.Keep = []string{"files"}, config.Keep{Last: 1}
@@ -493,11 +498,62 @@ func TestRealKeepEverythingKeepsEveryCopy(t *testing.T) {
 		}
 		return out
 	}
+	// Two 0.3.0 snapshots of this server that the 0.3.0 forget thins: each
+	// is the older of two on its day (not the oldest of all, which restic
+	// keeps) and alone holds a file of 1 MiB, so the 0.3.0 prune has their
+	// data to remove.
+	var doomed []string
+	for day := 2; day <= 3; day++ {
+		write("doomed.bin", random(1<<20))
+		sum, err := run.Backup(ctx, []string{src}, []string{FilesTag}, nil, "--time", fmt.Sprintf("2026-10-%02d 01:00:00", day))
+		if err != nil || sum.SnapshotID == "" {
+			t.Fatalf("doomed seed %d: %v", day, err)
+		}
+		doomed = append(doomed, sum.SnapshotID)
+	}
+	if err := os.Remove(filepath.Join(src, "doomed.bin")); err != nil {
+		t.Fatal(err)
+	}
+	isDoomed := func(id string) bool {
+		for _, d := range doomed {
+			if strings.HasPrefix(d, id) || strings.HasPrefix(id, d) {
+				return true
+			}
+		}
+		return false
+	}
 	before := ids()
-	for _, k := range []string{"0.3.0", "0.3.0 other host", "j1 other host", "j3 other host"} {
+	var kept030 []string
+	for _, id := range before["0.3.0"] {
+		if !isDoomed(id) {
+			kept030 = append(kept030, id)
+		}
+	}
+	if len(before["0.3.0"]) != 5 || len(kept030) != 3 {
+		t.Fatalf("before: 0.3.0 %v, doomed %v", before["0.3.0"], doomed)
+	}
+	for _, k := range []string{"0.3.0 other host", "j1 other host", "j3 other host"} {
 		if len(before[k]) != 3 {
 			t.Fatalf("before: %s has %d snapshots: %v", k, len(before[k]), before)
 		}
+	}
+	// dataSize is the size of the repository's data packs.
+	dataSize := func() int64 {
+		t.Helper()
+		var n int64
+		err := filepath.Walk(filepath.Join(repos, sub.Name, "data"), func(_ string, fi os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if fi.Mode().IsRegular() {
+				n += fi.Size()
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
 	if len(before["j1"])+len(before["j3"]) != 0 {
 		t.Fatalf("before: %v", before)
@@ -541,8 +597,12 @@ func TestRealKeepEverythingKeepsEveryCopy(t *testing.T) {
 		}
 	}
 	e.Job = nil
+	sizeBefore := dataSize()
 	if rs := e.ForgetAll(ctx, e.Inv.Subscriptions); len(rs) != 1 || !rs[0].OK {
 		t.Fatalf("0.3.0 forget --all: %+v", rs)
+	}
+	if gone := sizeBefore - dataSize(); gone < 3<<19 {
+		t.Errorf("the 0.3.0 prune removed %d bytes of data, want at least %d of the two doomed files' %d", gone, 3<<19, 2<<20)
 	}
 
 	after := ids()
@@ -563,7 +623,10 @@ func TestRealKeepEverythingKeepsEveryCopy(t *testing.T) {
 	if len(wantJ3) != 3 || !reflect.DeepEqual(after["j3"], wantJ3) {
 		t.Errorf("j3's snapshots are %v, want its three copies %v", after["j3"], j3IDs)
 	}
-	for _, k := range []string{"0.3.0", "0.3.0 other host", "j1 other host", "j3 other host"} {
+	if !reflect.DeepEqual(after["0.3.0"], kept030) {
+		t.Errorf("0.3.0: %v, want the kept %v (before %v, doomed %v)", after["0.3.0"], kept030, before["0.3.0"], doomed)
+	}
+	for _, k := range []string{"0.3.0 other host", "j1 other host", "j3 other host"} {
 		if !reflect.DeepEqual(after[k], before[k]) {
 			t.Errorf("%s: %v, before %v", k, after[k], before[k])
 		}
@@ -577,7 +640,7 @@ func TestRealKeepEverythingKeepsEveryCopy(t *testing.T) {
 
 	// The first j3 copy restores byte for byte: its data outlived j1's
 	// prunes (which removed j1's first copy, holding the same data) and
-	// the 0.3.0 one.
+	// the 0.3.0 one (which removed the doomed snapshots' data).
 	firstJ3 := full(j3IDs[:1])
 	if len(firstJ3) != 1 {
 		t.Fatalf("j3's first copy %s is gone: %v", j3IDs[0], after["j3"])
