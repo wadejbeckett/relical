@@ -3,12 +3,16 @@
 package job
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -341,8 +345,8 @@ func TestRealForgetKeepsEachOthersCopies(t *testing.T) {
 		}
 	}
 
-	// j1 with a subscription retention of Inventory::KEEP_EVERYTHING
-	// removes nothing.
+	// j1 with a subscription retention of 10000 of each (the extension's
+	// Inventory::KEEP_EVERYTHING, with hourly too) removes nothing.
 	everything := config.Retention{Hourly: 10000, Daily: 10000, Weekly: 10000, Monthly: 10000, Last: 10000}
 	sub.Jobs[0].Retention = &everything
 	forgetJob("j1 keep everything", &j1)
@@ -382,5 +386,391 @@ func TestRealForgetKeepsEachOthersCopies(t *testing.T) {
 	want("after the second 0.3.0 forget", afterNightly)
 	if r := e.Check(ctx, *sub, ""); !r.OK {
 		t.Fatalf("check: %+v", r)
+	}
+}
+
+// TestRealKeepEverythingKeepsEveryCopy proves Keep everything (archive)
+// with the real restic, in one repository shared by 0.3.0 snapshots, j1
+// (Keep table Last 1), j3 (Keep everything) and the copies of a second
+// host (0.3.0, j1 and j3). Three rounds each run backup --job j3 with its
+// forget, then backup --job j1 with its forget and prune; each j1 round
+// also stores a file only j1 has, so its prunes have data to remove. Then
+// the 0.3.0 forget --all thins two 0.3.0 snapshots of this server that its
+// retention does not keep (each the older of two on one day, holding a
+// file of its own) and prunes their data. The repository's snapshot ids,
+// listed by job and host with restic snapshots --json (not exit codes),
+// are exactly what they were plus the new j3 ones and less those two
+// 0.3.0 ones, j1 keeps its newest, the repository's data shrinks by the
+// two files (so the 0.3.0 prune ran), and the first j3 copy, whose data
+// j1's first copy also held until it was forgotten and pruned, restores
+// byte for byte and the repository checks clean with all its data read.
+func TestRealKeepEverythingKeepsEveryCopy(t *testing.T) {
+	bin := os.Getenv("RELICAL_RESTIC")
+	if bin == "" {
+		t.Skip("RELICAL_RESTIC not set (run make tools, then make integration)")
+	}
+	ctx := context.Background()
+	e, _, _ := jobEnv(t)
+	e.Cfg.ResticBin = bin
+	e.ExtraEnv = nil
+	repos := t.TempDir()
+	for _, d := range []string{"d", "other"} {
+		e.Cfg.Destinations[d] = config.Destination{Repository: repos + "/{subscription}", Prune: "local"}
+	}
+	// The 0.3.0 retention (grouped by tags, so across hosts) keeps the
+	// newest 0.3.0 snapshot of each of the six days seeded below (and, as
+	// restic does while a count is not used up, the oldest of all); only
+	// the two older ones on 2 and 3 October go.
+	e.Cfg.Retention = config.Retention{Daily: 14, Weekly: 8, Monthly: 12}
+	j1 := e.Cfg.Jobs[0]
+	j1.Sources, j1.Keep = []string{"files"}, config.Keep{Last: 1}
+	j3 := j1
+	j3.ID, j3.Name, j3.Keep = "j3", "Site archive", config.Keep{Everything: true}
+	e.Cfg.Jobs = []config.Job{j1, j3}
+	src := t.TempDir()
+	sub := &e.Inv.Subscriptions[0]
+	sub.Features, sub.Files, sub.FileExcludes = []string{"files"}, []string{src}, nil
+	sub.Jobs = []inventory.SubscriptionJob{{ID: "j1"}, {ID: "j3"}}
+	e.Inv.Subscriptions = e.Inv.Subscriptions[:1]
+
+	e.Job = nil
+	run, err := e.openRepo(ctx, *sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(src, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	random := func(n int) []byte {
+		t.Helper()
+		b := make([]byte, n)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	write("index.html", []byte("before the jobs"))
+	other := run
+	other.Host = "other-host.example.test"
+	seeds := []struct {
+		r    restic.Runner
+		tags []string
+	}{
+		{run, []string{FilesTag}},
+		{other, []string{FilesTag}},
+		{other, []string{FilesTag, "job:j1", JobTag}},
+		{other, []string{FilesTag, "job:j3", JobTag}},
+	}
+	for i, k := range seeds {
+		for day := 1; day <= 3; day++ {
+			at := fmt.Sprintf("2026-10-%02d 02:00:00", 3*i+day)
+			if _, err := k.r.Backup(ctx, []string{src}, k.tags, nil, "--time", at); err != nil {
+				t.Fatalf("seed %d %s: %v", i, at, err)
+			}
+		}
+	}
+	// ids lists the repository's snapshot ids by kind: the job (or
+	// "0.3.0"), and " other host" for another server id.
+	ids := func() map[string][]string {
+		t.Helper()
+		snaps, err := run.Snapshots(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string][]string{}
+		for _, s := range snaps {
+			kind := "0.3.0"
+			for _, tag := range s.Tags {
+				if strings.HasPrefix(tag, JobTagPrefix) {
+					kind = strings.TrimPrefix(tag, JobTagPrefix)
+				}
+			}
+			if s.Hostname != e.Cfg.ServerID {
+				kind += " other host"
+			}
+			out[kind] = append(out[kind], s.ID)
+		}
+		for _, v := range out {
+			sort.Strings(v)
+		}
+		return out
+	}
+	// Two 0.3.0 snapshots of this server that the 0.3.0 forget thins: each
+	// is the older of two on its day (not the oldest of all, which restic
+	// keeps) and alone holds a file of 1 MiB, so the 0.3.0 prune has their
+	// data to remove.
+	var doomed []string
+	for day := 2; day <= 3; day++ {
+		write("doomed.bin", random(1<<20))
+		sum, err := run.Backup(ctx, []string{src}, []string{FilesTag}, nil, "--time", fmt.Sprintf("2026-10-%02d 01:00:00", day))
+		if err != nil || sum.SnapshotID == "" {
+			t.Fatalf("doomed seed %d: %v", day, err)
+		}
+		doomed = append(doomed, sum.SnapshotID)
+	}
+	if err := os.Remove(filepath.Join(src, "doomed.bin")); err != nil {
+		t.Fatal(err)
+	}
+	isDoomed := func(id string) bool {
+		for _, d := range doomed {
+			if strings.HasPrefix(d, id) || strings.HasPrefix(id, d) {
+				return true
+			}
+		}
+		return false
+	}
+	before := ids()
+	var kept030 []string
+	for _, id := range before["0.3.0"] {
+		if !isDoomed(id) {
+			kept030 = append(kept030, id)
+		}
+	}
+	if len(before["0.3.0"]) != 5 || len(kept030) != 3 {
+		t.Fatalf("before: 0.3.0 %v, doomed %v", before["0.3.0"], doomed)
+	}
+	for _, k := range []string{"0.3.0 other host", "j1 other host", "j3 other host"} {
+		if len(before[k]) != 3 {
+			t.Fatalf("before: %s has %d snapshots: %v", k, len(before[k]), before)
+		}
+	}
+	// dataSize is the size of the repository's data packs.
+	dataSize := func() int64 {
+		t.Helper()
+		var n int64
+		err := filepath.Walk(filepath.Join(repos, sub.Name, "data"), func(_ string, fi os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if fi.Mode().IsRegular() {
+				n += fi.Size()
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if len(before["j1"])+len(before["j3"]) != 0 {
+		t.Fatalf("before: %v", before)
+	}
+
+	backupAndForget := func(j *config.Job) string {
+		t.Helper()
+		e.Job = j
+		rs := e.BackupJob(ctx)
+		if len(rs) != 1 || !rs[0].OK || rs[0].Snapshot == "" {
+			t.Fatalf("backup --job %s: %+v", j.ID, rs)
+		}
+		fs := e.ForgetJob(ctx)
+		if len(fs) != 1 || !fs[0].OK || fs[0].Error != "" {
+			t.Fatalf("forget --job %s: %+v", j.ID, fs)
+		}
+		if j.Keep.Everything != (fs[0].Note == KeepEverythingNote) {
+			t.Fatalf("forget --job %s: note %q", j.ID, fs[0].Note)
+		}
+		return rs[0].Snapshot
+	}
+	var j3IDs []string
+	var lastJ1 string
+	var first map[string][]byte
+	for round := 1; round <= 3; round++ {
+		files := map[string][]byte{"index.html": []byte(fmt.Sprintf("round %d", round)), "data.bin": random(512 << 10)}
+		for name, b := range files {
+			write(name, b)
+		}
+		if round == 1 {
+			first = files
+		}
+		j3IDs = append(j3IDs, backupAndForget(&j3))
+		write("j1-only.bin", random(256<<10))
+		lastJ1 = backupAndForget(&j1)
+		if err := os.Remove(filepath.Join(src, "j1-only.bin")); err != nil {
+			t.Fatal(err)
+		}
+		if got := ids(); len(got["j1"]) != 1 || len(got["j3"]) != round {
+			t.Fatalf("round %d: %v", round, got)
+		}
+	}
+	e.Job = nil
+	sizeBefore := dataSize()
+	if rs := e.ForgetAll(ctx, e.Inv.Subscriptions); len(rs) != 1 || !rs[0].OK {
+		t.Fatalf("0.3.0 forget --all: %+v", rs)
+	}
+	if gone := sizeBefore - dataSize(); gone < 3<<19 {
+		t.Errorf("the 0.3.0 prune removed %d bytes of data, want at least %d of the two doomed files' %d", gone, 3<<19, 2<<20)
+	}
+
+	after := ids()
+	full := func(short []string) []string {
+		t.Helper()
+		var out []string
+		for _, s := range short {
+			for _, id := range after["j3"] {
+				if strings.HasPrefix(id, s) {
+					out = append(out, id)
+				}
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	wantJ3 := full(j3IDs)
+	if len(wantJ3) != 3 || !reflect.DeepEqual(after["j3"], wantJ3) {
+		t.Errorf("j3's snapshots are %v, want its three copies %v", after["j3"], j3IDs)
+	}
+	if !reflect.DeepEqual(after["0.3.0"], kept030) {
+		t.Errorf("0.3.0: %v, want the kept %v (before %v, doomed %v)", after["0.3.0"], kept030, before["0.3.0"], doomed)
+	}
+	for _, k := range []string{"0.3.0 other host", "j1 other host", "j3 other host"} {
+		if !reflect.DeepEqual(after[k], before[k]) {
+			t.Errorf("%s: %v, before %v", k, after[k], before[k])
+		}
+	}
+	if len(after["j1"]) != 1 || !strings.HasPrefix(after["j1"][0], lastJ1) {
+		t.Errorf("j1 keeps %v, want its newest %s", after["j1"], lastJ1)
+	}
+	if len(after) != 6 {
+		t.Errorf("kinds %v", after)
+	}
+
+	// The first j3 copy restores byte for byte: its data outlived j1's
+	// prunes (which removed j1's first copy, holding the same data) and
+	// the 0.3.0 one (which removed the doomed snapshots' data).
+	firstJ3 := full(j3IDs[:1])
+	if len(firstJ3) != 1 {
+		t.Fatalf("j3's first copy %s is gone: %v", j3IDs[0], after["j3"])
+	}
+	target := t.TempDir()
+	if err := run.Restore(ctx, firstJ3[0], target, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range first {
+		got, err := os.ReadFile(filepath.Join(target, src, name))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s restored from j3's first copy differs (%d bytes, want %d): %v", name, len(got), len(want), err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(target, src, "j1-only.bin")); !os.IsNotExist(err) {
+		t.Errorf("j3's first copy holds j1's file: %v", err)
+	}
+	if err := run.Check(ctx, "100%"); err != nil {
+		t.Errorf("check: %v", err)
+	}
+}
+
+// TestRealHourlyOnDailyRuns proves with the real restic what a Keep table
+// with Hourly does on a job that runs daily (design R11, G13: "With Runs
+// daily, Hourly keeps that many of the newest copies."). 40 copies tagged
+// job:j1, one a day at 01:00 local time on 40 days, are thinned by
+// forget --job j1. restic walks the snapshots from the newest and keeps
+// one when its period (hour, day, ...) differs from the last kept for a
+// rule whose count is not used up, every rule counting at once; each
+// daily copy is in an hour and a day of its own. So:
+//   - Hourly 24, the rest 0: the 24 newest each fill an hour; 24 stay.
+//   - Hourly 5, Daily 7: the 5 newest count for Hourly and for Daily
+//     (Daily 7 then has 2 left), the 6th and 7th for Daily alone; the 7
+//     newest stay, not 12.
+func TestRealHourlyOnDailyRuns(t *testing.T) {
+	bin := os.Getenv("RELICAL_RESTIC")
+	if bin == "" {
+		t.Skip("RELICAL_RESTIC not set (run make tools, then make integration)")
+	}
+	ctx := context.Background()
+	template := t.TempDir()
+	var made []string
+	for _, c := range []struct {
+		name string
+		keep config.Keep
+		want int
+	}{
+		{"Hourly 24", config.Keep{Hourly: 24}, 24},
+		{"Hourly 5, Daily 7", config.Keep{Hourly: 5, Daily: 7}, 7},
+	} {
+		e, _, _ := jobEnv(t)
+		e.Cfg.ResticBin = bin
+		e.ExtraEnv = nil
+		e.Cfg.KeysDir = filepath.Join(template, "keys")
+		repos := t.TempDir()
+		e.Cfg.Destinations["other"] = config.Destination{Repository: repos + "/{subscription}", Prune: "local"}
+		e.Job.Keep = c.keep
+		sub := e.Inv.Subscriptions[0]
+		e.Inv.Subscriptions = e.Inv.Subscriptions[:1]
+		if made == nil {
+			// The 40 daily copies, made once in the template repository.
+			if err := os.MkdirAll(e.Cfg.KeysDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			e.Cfg.Destinations["other"] = config.Destination{Repository: template + "/{subscription}", Prune: "local"}
+			run, err := e.openRepo(ctx, sub)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := t.TempDir()
+			day := time.Date(2026, 9, 1, 1, 0, 0, 0, time.Local)
+			for i := 0; i < 40; i++ {
+				if err := os.WriteFile(filepath.Join(src, "index.html"), []byte(fmt.Sprintf("day %d", i)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				at := day.AddDate(0, 0, i).Format("2006-01-02 15:04:05")
+				s, err := run.Backup(ctx, []string{src}, []string{FilesTag, "job:j1", JobTag}, nil, "--time", at)
+				if err != nil {
+					t.Fatalf("%s: %v", at, err)
+				}
+				made = append(made, s.SnapshotID)
+			}
+			e.Cfg.Destinations["other"] = config.Destination{Repository: repos + "/{subscription}", Prune: "local"}
+		}
+		if out, err := exec.Command("cp", "-a", filepath.Join(template, sub.Name), filepath.Join(repos, sub.Name)).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+		run, _, err := e.Runner(sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snaps, err := run.Snapshots(ctx, "job:j1")
+		if err != nil || len(snaps) != 40 {
+			t.Fatalf("%s: %d snapshots before, %v", c.name, len(snaps), err)
+		}
+		// Every copy at 01:00 local time on a day of its own.
+		days := map[string]bool{}
+		for _, s := range snaps {
+			l := s.Time.Local()
+			if l.Hour() != 1 || l.Minute() != 0 {
+				t.Fatalf("%s: a copy at %v", c.name, l)
+			}
+			days[l.Format("2006-01-02")] = true
+		}
+		if len(days) != 40 {
+			t.Fatalf("%s: %d days", c.name, len(days))
+		}
+		if rs := e.ForgetJob(ctx); len(rs) != 1 || !rs[0].OK || rs[0].Note != "" {
+			t.Fatalf("%s: %+v", c.name, rs)
+		}
+		snaps, err = run.Snapshots(ctx, "job:j1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept []string
+		for _, s := range snaps {
+			kept = append(kept, s.ID)
+		}
+		sort.Strings(kept)
+		var newest []string
+		for _, id := range made[40-c.want:] {
+			for _, s := range snaps {
+				if strings.HasPrefix(s.ID, id) {
+					newest = append(newest, s.ID)
+				}
+			}
+		}
+		sort.Strings(newest)
+		if len(kept) != c.want || !reflect.DeepEqual(kept, newest) {
+			t.Errorf("%s keeps %d copies %v, want the %d newest %v", c.name, len(kept), kept, c.want, made[40-c.want:])
+		}
 	}
 }

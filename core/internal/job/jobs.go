@@ -130,31 +130,59 @@ func (e Env) BackupJob(ctx context.Context) []Result {
 	return results
 }
 
-// JobRetentionFor is what the run's job keeps of sub: the subscription's
-// own retention for the job when the inventory gives one (the
-// extension's Inventory::KEEP_EVERYTHING among them), else the job's
-// Keep table. It needs e.Job.
-func (e Env) JobRetentionFor(sub inventory.Subscription) config.Retention {
-	if sj, ok := sub.Job(e.Job.ID); ok && sj.Retention != nil {
-		return *sj.Retention
+// JobRetentionFor is what the run's job keeps of sub, and whether its
+// forget thins at all. A job with Keep everything (archive) never thins:
+// thins is false and the retention empty, whatever the inventory gives
+// for sub. Otherwise it is the subscription's own retention for the job
+// when the inventory gives one (the extension's Inventory::KEEP_EVERYTHING
+// among them), else the job's Keep table. It needs e.Job.
+func (e Env) JobRetentionFor(sub inventory.Subscription) (keep config.Retention, thins bool) {
+	if e.Job.Keep.Everything {
+		return config.Retention{}, false
 	}
-	return e.Job.Keep.Retention()
+	if sj, ok := sub.Job(e.Job.ID); ok && sj.Retention != nil {
+		return *sj.Retention, true
+	}
+	return e.Job.Keep.Retention(), true
 }
+
+// KeepEverythingNote is the note of a forget of a job with Keep
+// everything (archive), which runs no restic: no unlock, no forget and no
+// prune.
+const KeepEverythingNote = "the job keeps everything (archive); nothing was forgotten or pruned"
 
 // ForgetJob runs forgetJob for every subscription the run's job covers
 // (in inventory order), with the breaker. Without e.Job it forgets
-// nothing.
+// nothing. A job with Keep everything (archive) contacts no destination,
+// so it goes round the breaker: each subscription gets its
+// KeepEverythingNote result even when the breaker has given up on the
+// job's destination, and the breaker counts none of them.
 func (e Env) ForgetJob(ctx context.Context) []Result {
 	if e.Job == nil {
 		return []Result{}
+	}
+	if e.Job.Keep.Everything {
+		results := []Result{}
+		for _, s := range e.JobSubscriptions() {
+			if ctx.Err() != nil {
+				break
+			}
+			rs := []Result{e.forgetJob(ctx, s)}
+			e.progress(rs)
+			results = append(results, rs...)
+		}
+		return results
 	}
 	return e.eachRepository(ctx, e.JobSubscriptions(), "forget", func(s inventory.Subscription) Result { return e.forgetJob(ctx, s) })
 }
 
 // forgetJob thins the job's copies of sub in its repository at the job's
-// destination to JobRetentionFor: restic forget --tag job:<id> --host
-// <server_id> (restic.ForgetJobArgs), so no snapshot of the 0.3.0 runs,
-// of another job or of another host is ever considered, and prunes. A
+// destination to JobRetentionFor. A job with Keep everything (archive)
+// thins nothing: its result is OK with KeepEverythingNote, given before
+// any key, repository or restic, so no unlock, forget or prune runs.
+// Otherwise it runs restic forget --tag job:<id> --host <server_id>
+// (restic.ForgetJobArgs), so no snapshot of the 0.3.0 runs, of another
+// job or of another host is ever considered, and prunes. A
 // subscription without a key has nothing stored anywhere (a note). Its
 // key may be the 0.3.0 one, so restic's exit 10 on the unlock (no
 // repository at the job's destination) is the note NoRepositoryNote
@@ -162,7 +190,12 @@ func (e Env) ForgetJob(ctx context.Context) []Result {
 // (jobHasCopied), and fails once one has.
 func (e Env) forgetJob(ctx context.Context, sub inventory.Subscription) Result {
 	res := e.result(sub.Name, "", "forget")
-	keep := e.JobRetentionFor(sub)
+	keep, thins := e.JobRetentionFor(sub)
+	if !thins {
+		res.OK = true
+		res.Note = KeepEverythingNote
+		return res
+	}
 	tag := JobTagPrefix + e.Job.ID
 	args, err := restic.ForgetJobArgs(GroupBy, tag, e.Cfg.ServerID, keep, true)
 	if err != nil {

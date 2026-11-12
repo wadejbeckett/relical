@@ -250,6 +250,34 @@ final class InventoryJobsTest extends TestCase
     }
 
     /**
+     * The contract states KEEP_EVERYTHING as the constant is: its jobs
+     * example is the constant, and the forget arguments a job's forget gets
+     * from it are the ones the core builds from its counts (--keep-hourly
+     * only when hourly is above 0).
+     */
+    public function testTheContractStatesKeepEverythingAsTheConstantIs(): void
+    {
+        $doc = (string) file_get_contents(dirname(__DIR__, 3) . '/docs/contract/0.4.0.md');
+        $r = Inventory::KEEP_EVERYTHING;
+        $example = json_encode([['id' => 'j1', 'retention' => $r]], JSON_THROW_ON_ERROR);
+        self::assertStringContainsString('"jobs": ' . str_replace([',"', '":'], [', "', '": '], $example), $doc);
+
+        $args = [];
+        if (($r['hourly'] ?? 0) > 0) {
+            $args[] = '--keep-hourly ' . $r['hourly'];
+        }
+        foreach (['daily', 'weekly', 'monthly'] as $k) {
+            $args[] = '--keep-' . $k . ' ' . ($r[$k] ?? 0);
+        }
+        if (($r['last'] ?? 0) > 0) {
+            $args[] = '--keep-last ' . $r['last'];
+        }
+        $said = '`' . implode(' ', $args) . '`' . (($r['hourly'] ?? 0) > 0 ? '' : ' and no `--keep-hourly`');
+        self::assertStringContainsString("`Inventory::KEEP_EVERYTHING`, 10,000 each of `daily`, `weekly`, `monthly` and `last` and no `hourly`, passes as it is: " . $said, $doc);
+        self::assertSame(['daily' => 10000, 'weekly' => 10000, 'monthly' => 10000, 'last' => 10000], $r);
+    }
+
+    /**
      * While a subscription's settings file cannot be read, its 0.3.0
      * backups and each of its jobs keep every copy (KEEP_EVERYTHING).
      */

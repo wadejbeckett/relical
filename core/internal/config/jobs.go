@@ -426,17 +426,25 @@ func containsInt(list []int, v int) bool {
 	return false
 }
 
-// jobKeep checks a job's Keep: Keep everything is not built yet; each
-// count of the table is 0 to MaxKeepCount and one is above 0.
+// jobKeep checks a job's Keep. Keep everything has every count of the
+// table at 0, so a record never means both; otherwise each count of the
+// table is 0 to MaxKeepCount and one is above 0 (keep at least one copy,
+// a rule of the table alone).
 func jobKeep(where string, k Keep) []error {
-	if k.Everything {
-		return []error{fmt.Errorf("%s: keep.everything %s", where, notBuilt)}
-	}
-	var errs []error
-	for _, n := range []struct {
+	counts := []struct {
 		key string
 		v   int
-	}{{"hourly", k.Hourly}, {"daily", k.Daily}, {"weekly", k.Weekly}, {"monthly", k.Monthly}, {"last", k.Last}} {
+	}{{"hourly", k.Hourly}, {"daily", k.Daily}, {"weekly", k.Weekly}, {"monthly", k.Monthly}, {"last", k.Last}}
+	var errs []error
+	if k.Everything {
+		for _, n := range counts {
+			if n.v != 0 {
+				errs = append(errs, fmt.Errorf("%s: keep.everything keeps every copy, so keep.%s must be 0, not %d", where, n.key, n.v))
+			}
+		}
+		return errs
+	}
+	for _, n := range counts {
 		if n.v < 0 || n.v > MaxKeepCount {
 			errs = append(errs, fmt.Errorf("%s: keep.%s %d must be a whole number from 0 to %d", where, n.key, n.v, MaxKeepCount))
 		}
