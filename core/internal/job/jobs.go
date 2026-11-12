@@ -158,7 +158,8 @@ func (e Env) ForgetJob(ctx context.Context) []Result {
 // subscription without a key has nothing stored anywhere (a note). Its
 // key may be the 0.3.0 one, so restic's exit 10 on the unlock (no
 // repository at the job's destination) is the note NoRepositoryNote
-// while the job has never recorded a copy of sub, and fails once it has.
+// while no job at that repository has recorded a copy of sub
+// (jobHasCopied), and fails once one has.
 func (e Env) forgetJob(ctx context.Context, sub inventory.Subscription) Result {
 	res := e.result(sub.Name, "", "forget")
 	keep := e.JobRetentionFor(sub)
@@ -193,28 +194,64 @@ func (e Env) forgetJob(ctx context.Context, sub inventory.Subscription) Result {
 	return res
 }
 
-// jobHasCopied is whether the run's job has ever recorded a copy of sub:
-// an entry in jobs-copied.json (JobCopies), which a failed backup never
-// clears, or a snapshot in state-jobs.json. An unreadable file counts as
-// holding one, so a missing repository then fails.
+// jobHasCopied is whether a copy of sub is recorded at the repository
+// the run's job writes to (jobsCopiedHere): by this job or by any other
+// job of the config at the same repository. An unreadable record counts
+// as a copy, so a missing repository then fails.
 func (e Env) jobHasCopied(sub inventory.Subscription) bool {
+	ids, err := e.jobsCopiedHere(sub)
+	return err != nil || len(ids) > 0
+}
+
+// jobsCopiedHere lists, in the config's order, the jobs that write to the
+// same repository as the run's job (sameRepository: the run's job
+// included) and have recorded a copy of sub: an entry in
+// jobs-copied.json (JobCopies), which a failed backup never clears, or a
+// snapshot in state-jobs.json. Several jobs can share one subscription's
+// repository (a duplicated job keeps its destination), so a copy by any
+// of them means the repository was made there. An error when either file
+// cannot be read.
+func (e Env) jobsCopiedHere(sub inventory.Subscription) ([]string, error) {
 	copies, err := ReadJobCopies(e.Cfg.StateDir)
 	if err != nil {
-		return true
-	}
-	if _, ok := copies[e.Job.ID][sub.Name]; ok {
-		return true
+		return nil, err
 	}
 	js, err := ReadJobState(e.Cfg.StateDir)
 	if err != nil {
-		return true
+		return nil, err
 	}
-	for _, actions := range js[e.Job.ID][sub.Name] {
+	var ids []string
+	for _, j := range e.Cfg.Jobs {
+		if !e.sameRepository(j.Destination, e.Job.Destination) {
+			continue
+		}
+		if _, ok := copies[j.ID][sub.Name]; ok || hasSnapshot(js[j.ID][sub.Name]) {
+			ids = append(ids, j.ID)
+		}
+	}
+	return ids, nil
+}
+
+// hasSnapshot is whether a subscription's job results hold a backup with
+// a snapshot.
+func hasSnapshot(units map[string]map[string]Result) bool {
+	for _, actions := range units {
 		if r, ok := actions["backup"]; ok && r.Snapshot != "" {
 			return true
 		}
 	}
 	return false
+}
+
+// sameRepository is whether destinations a and b put a subscription's
+// repository in one place: the same name, or the same repository (as
+// coveredElsewhere compares them).
+func (e Env) sameRepository(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ra, rb := e.Cfg.Destinations[a].Repository, e.Cfg.Destinations[b].Repository
+	return ra != "" && ra == rb
 }
 
 // JobLock takes locks/job-<id>.lock, exclusive and non-blocking, so that

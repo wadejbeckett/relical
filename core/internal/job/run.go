@@ -446,10 +446,10 @@ func (e Env) checkOwner(sub inventory.Subscription) error {
 
 // openRepo returns a runner for the subscription's repository, creating
 // the key and the repository on first use and recording the subscription's
-// id as the repository's owner. In a job's run a missing repository the
-// job has copied to before is refused (refuseLostJobRepository). A repository recorded as another id's is
-// refused (see checkOwner). A wrong password is an error, never a reason
-// to init.
+// id as the repository's owner. In a job's run a missing repository
+// that a job has copied to before is refused (refuseLostJobRepository).
+// A repository recorded as another id's is refused (see checkOwner). A
+// wrong password is an error, never a reason to init.
 func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.Runner, error) {
 	if err := e.checkOwner(sub); err != nil {
 		return restic.Runner{}, err
@@ -483,16 +483,30 @@ func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.R
 }
 
 // refuseLostJobRepository is openRepo's guard in a job's run against a
-// missing repository: when the job has already copied sub (jobHasCopied),
-// its repository at the job's destination was made and is now lost or
-// unreachable (a box emptied, a destination record pointed elsewhere), so
-// a new one is not made in its place, which would hide the loss.
+// missing repository: when any job at the run's job's repository has
+// already copied sub (jobsCopiedHere), the repository was made and is now
+// lost or unreachable (a box emptied, a destination record pointed
+// elsewhere), so a new one is not made in its place, which would hide the
+// loss from the job that copied. A record that cannot be read counts as a
+// copy.
 func (e Env) refuseLostJobRepository(sub inventory.Subscription) error {
-	if e.Job == nil || !e.jobHasCopied(sub) {
+	if e.Job == nil {
 		return nil
 	}
-	return fmt.Errorf("the repository for %s at %s is missing although job %s has copied there; nothing was created",
-		sub.Name, e.destinationName(sub), e.Job.ID)
+	ids, err := e.jobsCopiedHere(sub)
+	if err != nil {
+		return fmt.Errorf("the repository for %s at %s is missing and the record of job copies cannot be read (%v), so a job may have copied there; nothing was created",
+			sub.Name, e.destinationName(sub), err)
+	}
+	switch len(ids) {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("the repository for %s at %s is missing although job %s has copied there; nothing was created",
+			sub.Name, e.destinationName(sub), ids[0])
+	}
+	return fmt.Errorf("the repository for %s at %s is missing although jobs %s and %s have copied there; nothing was created",
+		sub.Name, e.destinationName(sub), strings.Join(ids[:len(ids)-1], ", "), ids[len(ids)-1])
 }
 
 // Adopt records the subscription's id as the owner of its existing
