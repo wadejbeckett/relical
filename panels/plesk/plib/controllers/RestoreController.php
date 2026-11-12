@@ -73,11 +73,13 @@ class RestoreController extends pm_Controller_Action
 
     /**
      * RestoreFlow::backups() of this action: its decision, and the job list
-     * read for it (an administrator's), which the page then uses.
+     * read for it (an administrator's), which the page then uses. init()
+     * sets its starting value: a default here would read RestoreFlow
+     * before the autoloader is loaded (ControllerConstantsTest).
      *
      * @var array{decision: string, jobs: array<string, array{name: string, sources: list<string>}>, error: string}
      */
-    private array $reads = ['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => ''];
+    private array $reads;
 
     public function init()
     {
@@ -85,6 +87,7 @@ class RestoreController extends pm_Controller_Action
 
         require_once __DIR__ . '/../library/autoload.php';
 
+        $this->reads = ['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => ''];
         $params = $this->getRequest()->getParams();
         $this->domainId = PleskDomains::domainId($params);
         $this->access = PleskDomains::access($params);
