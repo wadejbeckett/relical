@@ -77,6 +77,36 @@ final class InventoryJobsTest extends TestCase
         Inventory::jobsOf(self::jobs(), '_server');
     }
 
+    /**
+     * A job that is off is listed like one that is on: Run now runs it
+     * once (job-run.php), and the core backs up only the subscriptions
+     * whose `jobs` name it, so an inventory without it would make that
+     * Run now back up nothing; the report's rows of the job, which the
+     * Overview's Jobs tile counts, come from the same lists. Only the
+     * core's backup --due and Run all jobs now leave an off job out.
+     */
+    public function testAJobThatIsOffIsListedLikeOneThatIsOnSoRunNowBacksItUp(): void
+    {
+        $off = \Noiz\Relical\BackupJobRules::switched(ConfigWriterTest::jobRecord(), false, 'admin', '2026-11-11T13:00:00Z');
+        self::assertFalse(\Noiz\Relical\BackupJobRules::configEntry($off)['enabled']);
+
+        foreach ([true, false] as $withSettings) {
+            $inventory = Inventory::build(self::webspaces(), 'plan-items', [\Noiz\Relical\Paths::FILES_ROOT], null, [$off], $withSettings);
+            self::assertSame(['example.test', 'cust1.example.test'], array_column($inventory['subscriptions'], 'name'), 'the off job covers the subscription the scope leaves out');
+            self::assertSame([[['id' => 'j1', 'retention' => null]], [['id' => 'j1', 'retention' => null]]], array_column($inventory['subscriptions'], 'jobs'));
+            self::assertSame(
+                Inventory::build(self::webspaces(), 'plan-items', [\Noiz\Relical\Paths::FILES_ROOT], null, [ConfigWriterTest::jobRecord()], $withSettings),
+                $inventory,
+                'on or off, the inventory is the same'
+            );
+        }
+
+        // A hosted webspace whose files cannot be backed up fails for the off job's Run now too.
+        $broken = Inventory::build([self::webspace(['home' => '/srv/elsewhere/example.test'])], 'all', [\Noiz\Relical\Paths::FILES_ROOT], null, [$off], false);
+        self::assertCount(1, $broken['skipped']);
+        self::assertStringStartsWith('website files: not backed up: ', $broken['skipped'][0]['reason']);
+    }
+
     public function testWithoutJobsTheInventoryIs030s(): void
     {
         $inventory = Inventory::build(self::webspaces(), 'plan-items', [\Noiz\Relical\Paths::FILES_ROOT], null, [], true);

@@ -184,8 +184,8 @@ final class RestoreJobPagesTest extends TestCase
         // A customer reads no job, whatever the request names.
         self::assertSame('', RestoreRequest::job($jobs, 'j2', false, false));
 
-        // The inventory's own lists still leave the off job out: it makes no new copies.
-        self::assertSame(['j1', 'j2'], array_column(Inventory::build([[
+        // The inventory's own lists name the off job too, as jobsOf does: Run now runs it once.
+        self::assertSame(['j1', 'j2', 'j3'], array_column(Inventory::build([[
             'id' => 17, 'name' => 'example.test', 'sys_user' => 'exampleuser', 'uid' => 10001, 'gid' => 1004, 'home' => '/var/www/vhosts/example.test',
             'mail_domains' => ['example.test'], 'databases' => [], 'plan_items' => [],
         ]], 'all', [\Noiz\Relical\Paths::FILES_ROOT], null, $records, false)['subscriptions'][0]['jobs'], 'id'));

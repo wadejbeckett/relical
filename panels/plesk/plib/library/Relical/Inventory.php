@@ -968,9 +968,8 @@ final class Inventory
      * sources, by id: what the administrator's restore pages may read
      * (restore-read.php `jobs`) and what restore-run.php checks as root
      * before a restore that names a job. The inventory's `jobs` lists
-     * (jobsCovering()) leave an off job out, since they say what runs.
-     * Every job of this version covers the whole server, so the
-     * subscription only has to be one.
+     * (jobsCovering()) name the same jobs. Every job of this version
+     * covers the whole server, so the subscription only has to be one.
      *
      * @param list<array<string, mixed>> $jobs BackupJobStore::all()
      * @return list<array{id: string, name: string, sources: list<string>}> by id, as in the inventory
@@ -995,7 +994,11 @@ final class Inventory
      * What the jobs give each subscription they cover: its `jobs` entries
      * and the data sources they tick together. Every job of this version
      * covers the whole server (BackupJobRules), so it is the same for every
-     * subscription.
+     * subscription. A job that is off is listed too: Run now runs it once,
+     * and the core backs up only the subscriptions whose `jobs` name it
+     * (the report's rows of a job come from the same lists). What keeps
+     * an off job from running by itself is the core's due rule (`enabled`
+     * in the configuration) and Run all jobs now, never the inventory.
      *
      * @param list<array<string, mixed>> $jobs BackupJobStore::all()
      * @return array{jobs: list<array{id: string, retention: null}>, sources: list<string>}
@@ -1006,7 +1009,7 @@ final class Inventory
         $sources = [];
         foreach ($jobs as $job) {
             $entry = BackupJobRules::configEntry($job);
-            if ($entry['covers']['kind'] !== 'server' || $entry['enabled'] !== true) {
+            if ($entry['covers']['kind'] !== 'server') {
                 continue;
             }
             $entries[$entry['id']] = ['id' => $entry['id'], 'retention' => null];
