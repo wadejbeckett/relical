@@ -1645,6 +1645,13 @@ counted as the licence's refusal), with the three job copies of step
       0.3.0 report had 4 OK rows, 0 failed and 0 warnings before and
       with the job. The second subscription was refused with "There are
       no available resources of this type (domains) left".
+- [x] The same run on a throwaway package from `ef0d000`, the task with
+      `v2` merged again (Keep everything of task S2-C6 among the new
+      commits; 0.4.0 release 1, SHA256 0e8737c7...57c0, deleted after
+      the run): PASS in 799 s (12 November 2026), the same counts, 25
+      screens and forms opened with no `panel.log` line, 14 checked on
+      their HTML. Step times: regression 186, 4, 5, 100, 107, 86, 82
+      (5.1.2), 32 (5.1.3), 91 (5.1.4), 1 (5.1.5), 96 s.
 
 ## Docker Plesk run, 29 October 2026 (final)
 
