@@ -150,6 +150,25 @@ final class DestinationsView
     }
 
     /**
+     * The destination form's rows top to bottom (CONTENT s-destination-add;
+     * the destination page has no Connection row, its Test connection
+     * stands above the form): an element name is the row Plesk's form
+     * draws for it, "#id" a row of the page (_destination-tools.phtml).
+     *
+     * @param string $mode 'add' (Add destination) or 'edit' (a destination's page)
+     * @return list<string>
+     */
+    public static function formOrder(string $mode): array
+    {
+        $order = [
+            self::ELEMENTS['name'], '#relical-dest-type', self::ELEMENTS['preset'], self::ELEMENTS['host'], self::ELEMENTS['port'],
+            self::ELEMENTS['user'], self::ELEMENTS['path'], '#relical-dest-auth', '#relical-dest-key', '#relical-dest-host-key', '#relical-dest-owner',
+        ];
+
+        return $mode === 'add' ? array_merge($order, ['#relical-dest-connection']) : $order;
+    }
+
+    /**
      * What the page script needs of each preset: the values it fills in and
      * the hints it shows.
      *

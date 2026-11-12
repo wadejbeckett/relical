@@ -76,6 +76,13 @@ final class ControllerRedirectTest extends TestCase
         self::assertSame(1, preg_match('/public function runAction\(\)\s*\{(.*?)\n    \}/s', $source, $run));
         self::assertMatchesRegularExpression("/if \(!\\\$request->isPost\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(\\\$this->jobUrl\(\\\$id\), \['prependBase' => false\]\);\s*return;/", $run[1]);
         self::assertSame(1, substr_count($source, 'RootScripts::startBackupJob('), 'Run now is the only start');
+        // The job page's Run now is a plain form of its own (one Plesk form
+        // on a page): after the decision it is sent back to the job's page
+        // with an HTTP redirect; Plesk's way of posting gets the JSON one.
+        self::assertMatchesRegularExpression(
+            "/BackupJobsView::runNow\(.*?if \(!\\\$request->isXmlHttpRequest\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(\\\$this->jobUrl\(\\\$id\), \['prependBase' => false\]\);\s*return;\s*\}\s*\\\$this->_helper->json\(\['redirect' => \\\$this->jobUrl\(\\\$id\)\]\);\s*$/s",
+            $run[1]
+        );
 
         // The start is only ever BackupJobsView::runNow()'s, which starts
         // nothing unless Plesk's form (with its forgery token) is valid

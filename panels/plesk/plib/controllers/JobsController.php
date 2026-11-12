@@ -122,7 +122,9 @@ class JobsController extends pm_Controller_Action
         $this->view->resultsMessage = $results['message'];
         $this->view->savedRows = BackupJobsView::savedRows($record, $destinations, self::subscriptionCount());
         $this->view->form = $form;
-        $this->view->runForm = $this->runForm($id);
+        // Run now is markup of the page (one Plesk form on a page): it posts here.
+        $this->view->runUrl = pm_Context::getActionUrl('jobs', 'run');
+        $this->view->jobId = $id;
         $this->view->logUrl = pm_Context::getActionUrl('index', 'log');
         $this->view->refreshSeconds = $facts['refresh_seconds'];
         $this->view->refreshUrl = $this->jobUrl($id);
@@ -133,8 +135,10 @@ class JobsController extends pm_Controller_Action
      * form token valid and no run holding the job's lock or relical.lock,
      * job-run.php starts the job's backup as root in its own transient
      * unit (RootScripts::startBackupJob); then back to the job's page,
-     * which shows Running once the run holds its lock. A GET only goes to
-     * the job's page.
+     * which shows Running once the run holds its lock. The job page's
+     * Run now posts as a plain form and is sent back with an HTTP
+     * redirect; a post made as Plesk's forms make it (XMLHttpRequest) is
+     * answered with the JSON redirect. A GET only goes to the job's page.
      */
     public function runAction()
     {
@@ -159,6 +163,11 @@ class JobsController extends pm_Controller_Action
         }
         if ($decision['started']) {
             $this->waitForStart($id);
+        }
+        if (!$request->isXmlHttpRequest()) {
+            $this->_helper->viewRenderer->setNoRender(true);
+            $this->_redirect($this->jobUrl($id), ['prependBase' => false]);
+            return;
         }
         $this->_helper->json(['redirect' => $this->jobUrl($id)]);
     }
@@ -222,6 +231,11 @@ class JobsController extends pm_Controller_Action
         return $form;
     }
 
+    /**
+     * Run now's fields as Plesk's form checks them (its forgery token among
+     * them). The page draws its own markup for them (jobs/edit.phtml), so
+     * this form is only validated, never drawn.
+     */
     private function runForm(string $id): pm_Form_Simple
     {
         $form = new pm_Form_Simple();

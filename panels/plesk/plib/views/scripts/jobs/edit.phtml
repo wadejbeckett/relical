@@ -2,7 +2,10 @@
 /**
  * The page of one job (CONTENT "The page of one job"): the facts (Status
  * with its pill, last run, reason and the Log; Newest good backup; Next
- * run), Run now, and the form of Add job with this job's values. In this
+ * run), the toolbar with Run now, and the form of Add job with this job's
+ * values. The job's form is the page's one Plesk form: Plesk gives every
+ * such form the same element ids, so Run now is a form of its own markup,
+ * posting the job and Plesk's forgery token to jobs/run. In this
  * version only the name can change: Back up, Covers, Backup type,
  * Destination, Runs and Keep are text, so no change thins the copies
  * already stored. Check now, Turn off, Duplicate, Delete and "What it
@@ -16,6 +19,7 @@ use Noiz\Relical\BackupJobsView;
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $facts = $this->facts;
 $status = $facts['status'];
+$form = (string) $this->form;
 ?>
 <?php include __DIR__ . '/_style.phtml'; ?>
 <?php if ($this->refreshSeconds > 0): ?>
@@ -35,11 +39,15 @@ $status = $facts['status'];
 </table>
 <?php if ($this->resultsMessage !== ''): ?><p class="relical-muted"><?php echo $e($this->resultsMessage); ?></p><?php endif; ?>
 
-<div class="relical-toolbar relical-run-now">
-<?php echo $this->runForm; ?>
+<div class="relical-toolbar">
+<form method="post" action="<?php echo $e($this->runUrl); ?>" id="relical-run-now-form" class="relical-run-now">
+    <input type="hidden" name="forgery_protection_token" value="<?php echo $e(BackupJobsView::formToken($form)); ?>">
+    <input type="hidden" name="<?php echo $e(BackupJobsView::RUN_ELEMENT); ?>" value="<?php echo $e($this->jobId); ?>">
+    <button type="submit" class="relical-button" id="relical-run-now"><?php echo $e(BackupJobsView::RUN_NOW); ?></button>
+</form>
 </div>
 
-<?php echo $this->form; ?>
+<?php echo $form; ?>
 <div class="relical-dest-rows relical-job-plain" id="relical-job-saved">
     <?php foreach ($this->savedRows as $row): ?>
     <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php if ($row['hint'] !== ''): ?><span class="relical-hint"><?php echo $e($row['hint']); ?></span><?php endif; ?></div></div>
@@ -52,5 +60,14 @@ $status = $facts['status'];
     var name = document.querySelector('[name="<?php echo $e(BackupJobsView::ELEMENTS['name']); ?>"]');
     var row = name && name.closest ? name.closest('.form-row') : null;
     if (rows && row && row.parentNode) { row.parentNode.insertBefore(rows, row.nextSibling); }
+
+    // Run now posts Plesk's forgery token. The page took it from the job's
+    // form; where that form did not carry it, it comes from the page.
+    var token = document.querySelector('#relical-run-now-form input[name="forgery_protection_token"]');
+    if (token && token.value === '') {
+        var other = document.querySelector('input[name="forgery_protection_token"]:not([value=""])');
+        var meta = document.querySelector('meta[name="forgery_protection_token"]');
+        token.value = other ? other.value : (meta ? meta.getAttribute('content') : '');
+    }
 })();
 </script>

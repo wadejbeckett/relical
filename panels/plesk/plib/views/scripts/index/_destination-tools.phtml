@@ -5,15 +5,17 @@
  * type, Authentication and Owner as plain text (one built option each),
  * "This server's public key" with Copy, Check host key and its fingerprint
  * line, and on Add destination Test connection with "Save also runs the
- * test". Included by destination-add.phtml ($relicalMode 'add') and
- * destination.phtml ('edit').
+ * test". Included after the form by destination-add.phtml ($relicalMode
+ * 'add') and destination.phtml ('edit'), so the form's markup exists when
+ * the page script runs.
  *
  * The page script fills in a preset, copies the key, and asks
  * index/destination-check (POST, with the form's forgery token) for the
  * host key and the test; a checked fingerprint goes into the form's hidden
- * field, so Save trusts that key. It also moves the plain rows into the
- * form, after Name and after Path, as in CONTENT; without it they stand
- * above the form and the page works apart from those buttons.
+ * field, so Save trusts that key. It also sets the rows in CONTENT's order
+ * (DestinationsView::formOrder()), so Check host key and Test connection
+ * come after the Host, Port and User they read; without it the rows stand
+ * below the form and the page works apart from those buttons.
  *
  * @var pm_View $this
  * @var string $relicalMode
@@ -26,6 +28,7 @@ $relicalConfig = [
     'id' => $relicalMode === 'edit' ? (string) $this->destinationId : '',
     'checkUrl' => (string) $this->checkUrl,
     'names' => DestinationsView::ELEMENTS + ['fingerprint' => DestinationsView::FINGERPRINT_ELEMENT],
+    'order' => DestinationsView::formOrder($relicalMode),
     'presets' => DestinationsView::presetScript(),
     'words' => [
         'fingerprint' => 'Host key fingerprint:',
@@ -40,11 +43,13 @@ $relicalConfig = [
 $key = $this->publicKey;
 ?>
 <div id="relical-dest" data-config="<?php echo $e(json_encode($relicalConfig, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
-    <div class="relical-dest-rows" id="relical-dest-plain">
+    <div class="relical-dest-rows" id="relical-dest-type">
         <div class="relical-row"><span class="relical-label">Destination type</span><span><?php echo $e(DestinationsView::TYPE); ?></span></div>
     </div>
-    <div class="relical-dest-rows" id="relical-dest-tools">
+    <div class="relical-dest-rows" id="relical-dest-auth">
         <div class="relical-row"><span class="relical-label">Authentication</span><span><?php echo $e(DestinationsView::AUTHENTICATION); ?></span></div>
+    </div>
+    <div class="relical-dest-rows" id="relical-dest-key">
         <div class="relical-row">
             <label class="relical-label" for="relical-public-key"><?php echo $e(DestinationsView::PUBLIC_KEY); ?></label>
             <div>
@@ -59,6 +64,8 @@ $key = $this->publicKey;
                 <?php endif; ?>
             </div>
         </div>
+    </div>
+    <div class="relical-dest-rows" id="relical-dest-host-key">
         <div class="relical-row">
             <span class="relical-label">Host key</span>
             <div>
@@ -66,8 +73,12 @@ $key = $this->publicKey;
                 <span class="relical-result" id="relical-host-key" role="status"></span>
             </div>
         </div>
+    </div>
+    <div class="relical-dest-rows" id="relical-dest-owner">
         <div class="relical-row"><span class="relical-label">Owner</span><span><?php echo $e(DestinationsView::OWNER); ?></span></div>
-        <?php if ($relicalMode === 'add'): ?>
+    </div>
+    <?php if ($relicalMode === 'add'): ?>
+    <div class="relical-dest-rows" id="relical-dest-connection">
         <div class="relical-row">
             <span class="relical-label">Connection</span>
             <div>
@@ -76,8 +87,8 @@ $key = $this->publicKey;
                 <span class="relical-hint"><?php echo $e(DestinationsView::SAVE_ALSO_TESTS); ?></span>
             </div>
         </div>
-        <?php endif; ?>
     </div>
+    <?php endif; ?>
 </div>
 <script type="text/javascript">
 (function () {
@@ -111,11 +122,17 @@ $key = $this->publicKey;
             body: body.toString()
         }).then(function (r) { return r.json(); }).then(done, function () { done({ ok: false, message: cfg.words.noAnswer }); });
     }
-    function rowOf(key) { var input = field(key); return input && input.closest ? input.closest('.form-row') : null; }
     function after(row, node) { if (row && node && row.parentNode) { row.parentNode.insertBefore(node, row.nextSibling); } }
 
-    after(rowOf('name'), document.getElementById('relical-dest-plain'));
-    after(rowOf('path'), document.getElementById('relical-dest-tools'));
+    // The rows top to bottom, each after the one before it.
+    var previous = null;
+    cfg.order.forEach(function (part) {
+        var node = part.charAt(0) === '#' ? document.getElementById(part.slice(1)) : document.querySelector('[name="' + part + '"]');
+        if (node && part.charAt(0) !== '#') { node = node.closest ? node.closest('.form-row') : null; }
+        if (!node) { return; }
+        after(previous, node);
+        previous = node;
+    });
 
     var help = document.createElement('span');
     help.className = 'relical-hint';

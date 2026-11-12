@@ -40,7 +40,7 @@ final class BackupJobsView
         'last' => 'job_keep_last',
     ];
     public const REV_ELEMENT = 'job_rev';
-    /** Run now's form: the job it runs. */
+    /** Run now's field: the job it runs. */
     public const RUN_ELEMENT = 'job_id';
 
     /** The list's columns (CONTENT s-jobs). */
@@ -64,7 +64,6 @@ final class BackupJobsView
     public const BACKUP_TYPE = 'Incremental. The first run copies everything; each later run stores only what changed. Every copy restores on its own, as a full copy would.';
     public const CHOOSE_DESTINATION = 'Choose a destination';
     public const RUNS = 'When you press Run now';
-    public const KEEP_TABLE = 'Keep table';
     public const KEEP_LABELS = ['hourly' => 'Hourly', 'daily' => 'Daily', 'weekly' => 'Weekly', 'monthly' => 'Monthly', 'last' => 'Last'];
     public const KEEP_HELP = 'Last keeps the newest backups, whatever their age';
     /**
@@ -250,8 +249,10 @@ final class BackupJobsView
      * Add job's elements, in CONTENT's order, for the controller to add to
      * its pm_Form_Simple: each with its element name, type, label, value,
      * whether it is required, its options, its helper text and its
-     * attributes. Covers, Backup type, Runs and Keep's one choice are plain
-     * rows (plainRows()), not elements. The blank job: nothing ticked,
+     * attributes. Covers, Backup type and Runs, each with one built
+     * choice, are plain rows (plainRows()), not elements; the five Keep
+     * counts are elements that the page script sets in one row with the
+     * Keep table's helper (formScript()). The blank job: nothing ticked,
      * Leave out log files on, "Choose a destination" unless there is one
      * destination only, the Keep table at 0, 14, 8, 12, 0.
      *
@@ -271,7 +272,7 @@ final class BackupJobsView
             $field(self::ELEMENTS['destination'], 'select', 'Destination', count($destinations) === 1 ? (string) array_key_first($destinations) : '', true, ['' => self::CHOOSE_DESTINATION] + $destinations),
         ];
         foreach (self::KEEP_ELEMENTS as $tier => $name) {
-            $fields[] = $field($name, 'text', self::KEEP_LABELS[$tier], (string) BackupJobRules::DEFAULT_KEEP[$tier], false, [], $tier === 'last' ? self::KEEP_HELP : '', ['size' => '4', 'inputmode' => 'numeric']);
+            $fields[] = $field($name, 'text', self::KEEP_LABELS[$tier], (string) BackupJobRules::DEFAULT_KEEP[$tier], false, [], '', ['size' => '4', 'inputmode' => 'numeric']);
         }
 
         return $fields;
@@ -279,18 +280,48 @@ final class BackupJobsView
 
     /**
      * Add job's plain rows: the fields with one built choice, shown as
-     * text, each after the element named by `after`.
+     * text, each under its id in FORM_ORDER.
      *
-     * @return list<array{after: string, label: string, value: string, hint: string}>
+     * @return list<array{id: string, label: string, value: string, hint: string}>
      */
     public static function plainRows(?int $subscriptions): array
     {
         return [
-            ['after' => self::ELEMENTS['leave_out_logs'], 'label' => 'Covers', 'value' => self::COVERS, 'hint' => self::subscriptionCount($subscriptions)],
-            ['after' => self::ELEMENTS['leave_out_logs'], 'label' => 'Backup type', 'value' => self::BACKUP_TYPE, 'hint' => ''],
-            ['after' => self::ELEMENTS['destination'], 'label' => 'Runs', 'value' => self::RUNS, 'hint' => ''],
-            ['after' => self::ELEMENTS['destination'], 'label' => 'Keep', 'value' => self::KEEP_TABLE, 'hint' => ''],
+            ['id' => 'relical-job-covers', 'label' => 'Covers', 'value' => self::COVERS, 'hint' => self::subscriptionCount($subscriptions)],
+            ['id' => 'relical-job-type', 'label' => 'Backup type', 'value' => self::BACKUP_TYPE, 'hint' => ''],
+            ['id' => 'relical-job-runs', 'label' => 'Runs', 'value' => self::RUNS, 'hint' => ''],
         ];
+    }
+
+    /**
+     * Add job's rows top to bottom (CONTENT s-job-add items 2 to 9 as far
+     * as this version builds them): an element name is the row Plesk's form
+     * draws for it, "#id" a row of the page (plainRows() and the Keep row).
+     * Leave out log files stands inside Back up, under Website files, and
+     * the five Keep counts inside the Keep row.
+     */
+    public const FORM_ORDER = [
+        self::ELEMENTS['name'],
+        self::ELEMENTS['sources'],
+        '#relical-job-covers',
+        '#relical-job-type',
+        self::ELEMENTS['destination'],
+        '#relical-job-runs',
+        '#relical-job-keep',
+    ];
+
+    /**
+     * Plesk's forgery token in a rendered Plesk form, for a control of the
+     * page that posts as a Plesk form would (Run now); '' when it has none.
+     */
+    public static function formToken(string $formHtml): string
+    {
+        if (preg_match('/<input\b[^>]*\bname="forgery_protection_token"[^>]*>/', $formHtml, $input) !== 1
+            || preg_match('/\bvalue="([0-9A-Fa-f]+)"/', $input[0], $value) !== 1) {
+            return '';
+        }
+
+        return $value[1];
     }
 
     /**
@@ -364,11 +395,17 @@ final class BackupJobsView
         return (string) json_encode(['rev' => $rev, 'name' => $name], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 
-    /** What the page script needs: the element names and the G13 line. */
+    /**
+     * What Add job's page script needs: the element names, the order of
+     * the rows, the Keep counts in the order of the Keep row, the G13 line
+     * and the group line above the Back up ticks.
+     */
     public static function formScript(): array
     {
         return [
             'names' => self::ELEMENTS + self::KEEP_ELEMENTS,
+            'order' => self::FORM_ORDER,
+            'keep' => array_values(self::KEEP_ELEMENTS),
             'g13' => self::G13_HOURLY_ZERO,
             'group' => self::SOURCE_GROUP,
         ];

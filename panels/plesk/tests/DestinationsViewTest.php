@@ -80,7 +80,7 @@ final class DestinationsViewTest extends TestCase
     /** The form as pm_Form_Simple would draw its elements, enough for the page to name them. */
     private static function form(?array $record): string
     {
-        $html = '<form id="plesk-form">';
+        $html = '';
         foreach (DestinationsView::formFields($record) as $field) {
             $html .= sprintf('<div class="form-row"><label>%s%s</label>', $field['label'], $field['required'] ? ' *' : '');
             if ($field['type'] === 'select') {
@@ -95,7 +95,7 @@ final class DestinationsViewTest extends TestCase
             $html .= '</div>';
         }
 
-        return $html . '<input type="hidden" name="forgery_protection_token" value="0123456789abcdef0123456789abcdef"><button>Save</button> <a>Cancel</a></form>';
+        return PageMarkup::pleskForm($html);
     }
 
     private static function zone(): DateTimeZone
@@ -241,6 +241,48 @@ final class DestinationsViewTest extends TestCase
         ]);
         self::assertStringContainsString('<span class="relical-pill relical-pill-fail">Failed</span> 11 Nov 2026 11:00 &middot; No answer.', $html);
         self::assertStringContainsString('<td>not trusted yet</td>', $html);
+    }
+
+    /**
+     * The rows of the destination form that are no fields of Plesk's form
+     * are placed by the page script, which must run once the form's markup
+     * exists: it stands after the form, and places them in CONTENT's order
+     * (s-destination-add; the destination page has no Connection row, its
+     * Test connection stands above the form).
+     */
+    public function testTheDestinationPagesScriptStandsAfterTheFormAndPlacesTheRowsInContentsOrder(): void
+    {
+        $record = self::record('d1', 'Storage two', 'hetzner', null);
+        $pages = [
+            'add' => self::render(self::VIEWS . 'destination-add.phtml', [
+                'zone' => '', 'form' => self::form(null), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
+            ]),
+            'edit' => self::render(self::VIEWS . 'destination.phtml', [
+                'zone' => '', 'destinationId' => 'd1', 'facts' => DestinationsView::facts($record, null, self::zone()), 'form' => self::form($record),
+                'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
+            ]),
+        ];
+        $order = ['dest_name', '#relical-dest-type', 'dest_preset', 'dest_host', 'dest_port', 'dest_user', 'dest_path',
+            '#relical-dest-auth', '#relical-dest-key', '#relical-dest-host-key', '#relical-dest-owner'];
+        foreach ($pages as $mode => $html) {
+            self::assertSame([], PageMarkup::scriptsBeforeForm($html), $mode);
+            self::assertSame([], PageMarkup::duplicateIds($html), $mode);
+            $config = self::config($html);
+            $expected = $mode === 'add' ? array_merge($order, ['#relical-dest-connection']) : $order;
+            self::assertSame($expected, $config['order'], $mode);
+            foreach ($config['order'] as $part) {
+                if ($part[0] === '#') {
+                    self::assertSame(1, substr_count($html, 'id="' . substr($part, 1) . '"'), $mode . ' ' . $part);
+                } else {
+                    self::assertStringContainsString('name="' . $part . '"', $html, $mode . ' ' . $part);
+                }
+            }
+        }
+        self::assertStringNotContainsString('relical-dest-connection', $pages['edit']);
+        // Check host key and Test connection come after the Host, Port and User they read.
+        $add = $pages['add'];
+        self::assertLessThan(strpos($add, 'id="relical-dest-host-key"'), strpos($add, 'id="relical-dest-auth"'));
+        self::assertLessThan(strpos($add, 'id="relical-dest-connection"'), strpos($add, 'id="relical-dest-owner"'));
     }
 
     public function testTheMessagesOfASave(): void

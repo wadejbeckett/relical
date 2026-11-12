@@ -115,7 +115,7 @@ final class BackupJobsViewTest extends TestCase
     /** The form as pm_Form_Simple would draw its elements, enough for the page to name them. */
     private static function form(array $fields, array $errors = []): string
     {
-        $html = '<form id="plesk-form">';
+        $html = '';
         foreach ($fields as $field) {
             $html .= sprintf('<div class="form-row"><label>%s%s</label>', $field['label'], $field['required'] ? ' *' : '');
             if ($field['type'] === 'select') {
@@ -142,7 +142,7 @@ final class BackupJobsViewTest extends TestCase
             $html .= '</div>';
         }
 
-        return $html . '<button>Save</button> <a>Cancel</a></form>';
+        return PageMarkup::pleskForm($html);
     }
 
     private static function add(array $destinations = self::DESTINATIONS, string $oneJob = '', array $errors = [], ?int $count = 334): string
@@ -167,8 +167,9 @@ final class BackupJobsViewTest extends TestCase
             'facts' => $facts,
             'resultsMessage' => $results['message'],
             'savedRows' => BackupJobsView::savedRows($record, self::DESTINATIONS, 334),
-            'form' => '<form id="name-form"><div class="form-row"><label>Name *</label><input name="job_name" value="' . htmlspecialchars((string) $record['name']) . '"></div><input type="hidden" name="job_rev" value="1"><button>Save</button> <a>Cancel</a></form>',
-            'runForm' => '<form id="run-form" action="/jobs/run"><input type="hidden" name="job_id" value="j1"><button>Run now</button></form>',
+            'form' => PageMarkup::pleskForm('<div class="form-row"><label>Name *</label><input name="job_name" value="' . htmlspecialchars((string) $record['name']) . '"></div><input type="hidden" name="job_rev" value="1">'),
+            'runUrl' => '/modules/relical/index.php/jobs/run',
+            'jobId' => (string) $record['id'],
             'logUrl' => '/index/log',
             'refreshSeconds' => $facts['refresh_seconds'],
             'refreshUrl' => '/jobs/edit?id=j1',
@@ -317,7 +318,6 @@ final class BackupJobsViewTest extends TestCase
         // The Backup type line, word for word (decision 045).
         self::assertStringContainsString('<span class="relical-label">Backup type</span><div><span>Incremental. The first run copies everything; each later run stores only what changed. Every copy restores on its own, as a full copy would.</span>', $html);
         self::assertStringContainsString('<span class="relical-label">Runs</span><div><span>When you press Run now</span>', $html);
-        self::assertStringContainsString('<span class="relical-label">Keep</span><div><span>Keep table</span>', $html);
         // The G13 line: with Hourly 0 and Daily above 0, Run now several times a day keeps each day's last copy.
         self::assertStringContainsString('<span class="relical-hint" id="relical-g13">Hourly is 0, so of each day only its last copy is kept.</span>', $html);
         self::assertStringContainsString('<span class="relical-label">Covers</span><div><span>The whole server</span></div>', self::add(self::DESTINATIONS, '', [], null), 'no count when Plesk cannot say');
@@ -415,6 +415,65 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame('Job Nightly sites saved', BackupJobsView::saved('Nightly sites'));
     }
 
+    /**
+     * The rows that are no fields of Plesk's form are placed by a script,
+     * which must run once the form's markup exists: it stands after the
+     * form. It places them in CONTENT's order (s-job-add items 2 to 9 as
+     * far as this version builds them).
+     */
+    public function testAddJobsScriptStandsAfterTheFormAndPlacesTheRowsInContentsOrder(): void
+    {
+        $html = self::add();
+
+        self::assertSame([], PageMarkup::scriptsBeforeForm($html));
+        $config = PageMarkup::config($html, 'relical-job');
+        self::assertSame(
+            ['job_name', 'job_sources', '#relical-job-covers', '#relical-job-type', 'job_destination', '#relical-job-runs', '#relical-job-keep'],
+            $config['order']
+        );
+        foreach ($config['order'] as $part) {
+            if ($part[0] === '#') {
+                self::assertStringContainsString('id="' . substr($part, 1) . '"', $html, $part);
+            } else {
+                self::assertMatchesRegularExpression('/name="' . $part . '(\[\])?"/', $html, $part);
+            }
+        }
+        $at = -1;
+        foreach (['id="relical-job-covers"', 'id="relical-job-type"', 'id="relical-job-runs"', 'id="relical-job-keep"'] as $part) {
+            self::assertGreaterThan($at, $at = (int) strpos($html, $part), $part . ' follows');
+        }
+        // Leave out log files stands under Website files, and the group line above the ticks.
+        self::assertSame('job_leave_out_logs', $config['names']['leave_out_logs']);
+        self::assertStringContainsString('<div class="relical-sub-option" id="relical-job-logs" hidden></div>', $html, 'shown only while Website files is ticked');
+        self::assertSame('For each covered subscription:', $config['group']);
+        self::assertSame([], PageMarkup::duplicateIds($html));
+    }
+
+    /**
+     * CONTENT s-job-add item 9: one row of five small number fields, each
+     * with its name before it, the helper under it and the G13 line. The
+     * five stay Plesk's fields, so their names and refusals are as built.
+     */
+    public function testTheKeepTableIsOneRow(): void
+    {
+        $html = self::add();
+        $config = PageMarkup::config($html, 'relical-job');
+
+        self::assertSame(['job_keep_hourly', 'job_keep_daily', 'job_keep_weekly', 'job_keep_monthly', 'job_keep_last'], $config['keep']);
+        self::assertSame(1, preg_match('#<div class="relical-dest-rows relical-job-plain" id="relical-job-keep">(.*?)</div>\s*</div>\s*</div>#s', $html, $m));
+        self::assertMatchesRegularExpression(
+            '#^\s*<div class="relical-row"><span class="relical-label">Keep</span><div><div class="relical-keep" id="relical-keep-fields"></div>'
+            . '<span class="relical-hint">Last keeps the newest backups, whatever their age</span>'
+            . '<span class="relical-hint" id="relical-g13">Hourly is 0, so of each day only its last copy is kept.</span>#',
+            $m[1]
+        );
+        self::assertStringNotContainsString('<span>Keep table</span>', $html, 'Keep is no plain row');
+        self::assertSame(1, substr_count($html, 'Last keeps the newest backups, whatever their age'), 'the helper is the row\'s, not the Last field\'s');
+        foreach (BackupJobsView::KEEP_ELEMENTS as $name) {
+            self::assertSame(1, substr_count($html, 'name="' . $name . '"'), $name);
+        }
+    }
+
     // ----- the page of one job -----
 
     public function testTheJobPageShowsItsFactsRunNowAndTheSavedJobAsText(): void
@@ -424,7 +483,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertMatchesRegularExpression('#<td>Status</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> last run 11 Nov 2026 04:00 &middot; <a href="/index/log">Log</a></td>#', $html);
         self::assertMatchesRegularExpression('#<td>Newest good backup</td><td>11 Nov 2026 04:00</td>#', $html);
         self::assertMatchesRegularExpression('#<td>Next run</td><td>When you press Run now</td>#', $html);
-        self::assertStringContainsString('<form id="run-form" action="/jobs/run"><input type="hidden" name="job_id" value="j1"><button>Run now</button></form>', $html);
+        self::assertStringContainsString('<button type="submit" class="relical-button" id="relical-run-now">Run now</button>', $html);
         self::assertStringNotContainsString('http-equiv="refresh"', $html);
 
         // Only the name is a field; Destination, the ticks and Keep are text.
@@ -445,6 +504,39 @@ final class BackupJobsViewTest extends TestCase
         foreach (['<select', 'type="checkbox"', 'Turn off', 'Duplicate', 'Delete', 'Check now', 'What it covers', 'When you save'] as $absent) {
             self::assertStringNotContainsString($absent, $html, $absent);
         }
+    }
+
+    /**
+     * The job page carries one Plesk form, its own; Run now is a control
+     * of its own, with its own ids and its words in the markup, posting
+     * the job and Plesk's forgery token to jobs/run as a Plesk form would.
+     * CONTENT: the facts, then the toolbar, then the form.
+     */
+    public function testTheJobPageHasOnePleskFormAndRunNowOfItsOwn(): void
+    {
+        $html = self::edit(self::job(), self::fixtureResults(), self::locks());
+
+        self::assertSame([], PageMarkup::duplicateIds($html));
+        self::assertSame(1, substr_count($html, 'id="btn-send"'));
+        self::assertSame(2, preg_match_all('#<form\b#', $html), 'one Plesk form and Run now');
+        self::assertSame(1, preg_match(
+            '#<form method="post" action="/modules/relical/index.php/jobs/run" id="relical-run-now-form" class="relical-run-now">\s*'
+            . '<input type="hidden" name="forgery_protection_token" value="' . PageMarkup::TOKEN . '">\s*'
+            . '<input type="hidden" name="job_id" value="j1">\s*'
+            . '<button type="submit" class="relical-button" id="relical-run-now">Run now</button>\s*</form>#',
+            $html
+        ));
+        self::assertLessThan(strpos($html, 'id="relical-run-now-form"'), strpos($html, '<td>Next run</td>'), 'the facts, then the toolbar');
+        self::assertLessThan(strpos($html, 'id="plesk-form"'), strpos($html, 'id="relical-run-now-form"'), 'the toolbar, then the form');
+        self::assertSame([], PageMarkup::scriptsBeforeForm($html));
+    }
+
+    public function testRunNowTakesPlesksTokenFromTheJobsForm(): void
+    {
+        self::assertSame(PageMarkup::TOKEN, BackupJobsView::formToken(PageMarkup::pleskForm('')));
+        self::assertSame('ab12', BackupJobsView::formToken('<input value="ab12" type="hidden" name="forgery_protection_token">'));
+        self::assertSame('', BackupJobsView::formToken('<form></form>'));
+        self::assertSame('', BackupJobsView::formToken('<input type="hidden" name="forgery_protection_token" value="a&quot;b">'), 'a token is hex digits only');
     }
 
     public function testTheJobPageWithDatabasesOnlyHasNoLogFilesLine(): void
