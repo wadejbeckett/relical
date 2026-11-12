@@ -1,0 +1,148 @@
+{
+    "version": 2,
+    "server_id": "host.example.test",
+    "restic_bin": "/usr/local/lib/relical/restic",
+    "doveadm_bin": "/usr/bin/doveadm",
+    "state_dir": "/var/lib/relical",
+    "keys_dir": "/etc/relical/keys",
+    "mailbox_pattern": "/var/qmail/mailnames/{domain}/{mailbox}/Maildir",
+    "mail_folder_prefix": "INBOX.",
+    "roots": {
+        "files": [
+            "/var/www/vhosts"
+        ],
+        "mail": [
+            "/var/qmail/mailnames"
+        ]
+    },
+    "mysql": {
+        "defaults_file": "/etc/relical/mysql.cnf"
+    },
+    "inventory_command": [
+        "/opt/psa/admin/sbin/modules/relical/relical-root",
+        "inventory.php"
+    ],
+    "default_destination": "d1",
+    "destinations": {
+        "d1": {
+            "repository": "sftp:backup@backup.example.test:relical/{subscription}",
+            "archive_repository": "sftp:backup@backup.example.test:relical/_archive/{archive}",
+            "env": {},
+            "sftp_args": "-F /dev/null -p 22 -i /etc/relical/ssh/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/relical/ssh/known_hosts.d1 -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -o BatchMode=yes",
+            "prune": "local",
+            "owner": "provider"
+        }
+    },
+    "retention": {
+        "daily": 14,
+        "weekly": 8,
+        "monthly": 12,
+        "last": 0
+    },
+    "limit_upload_kib": 0,
+    "low_priority": true,
+    "archive": {
+        "stage_dir": "/var/qmail/mailnames/.relical-archive",
+        "batch_max_bytes": 8589934592,
+        "batch_max_contents": 50000,
+        "run_budget_bytes": 34359738368,
+        "max_run_hours": 20,
+        "hold_days": 365,
+        "auto_purge": false,
+        "check_parts": 12,
+        "checkpoint_every_batches": 20,
+        "expunge_batch": 500,
+        "removal_cap_messages": 5000,
+        "removal_cap_percent": 10,
+        "removal_grace_hours": 24,
+        "max_clock_skew_seconds": 3600,
+        "doveadm_timeout_seconds": 600
+    },
+    "escrow": {
+        "recipients": [],
+        "destination": "",
+        "keep_daily": 30,
+        "keep_monthly": 12
+    },
+    "jobs": [
+        {
+            "id": "j1",
+            "name": "Hourly sites",
+            "sources": [
+                "files",
+                "db"
+            ],
+            "leave_out_logs": true,
+            "leave_out": [],
+            "extra_folders": [],
+            "mailbox_cleanup": null,
+            "covers": {
+                "kind": "server",
+                "items": []
+            },
+            "except": [],
+            "backup_type": "incremental",
+            "destination": "d1",
+            "runs": {
+                "every": "hours",
+                "hours": 1,
+                "minute": 15,
+                "at": "",
+                "weekday": "",
+                "month_day": ""
+            },
+            "runs_since": "2026-11-01T00:00:00Z",
+            "keep": {
+                "hourly": 24,
+                "daily": 7,
+                "weekly": 0,
+                "monthly": 0,
+                "last": 0,
+                "everything": false
+            },
+            "warn_hours": 0,
+            "customers_may_restore": false,
+            "notify": "",
+            "enabled": true
+        },
+        {
+            "id": "j2",
+            "name": "Weekly sites",
+            "sources": [
+                "files"
+            ],
+            "leave_out_logs": true,
+            "leave_out": [],
+            "extra_folders": [],
+            "mailbox_cleanup": null,
+            "covers": {
+                "kind": "server",
+                "items": []
+            },
+            "except": [],
+            "backup_type": "incremental",
+            "destination": "d1",
+            "runs": {
+                "every": "weekly",
+                "hours": 0,
+                "minute": 0,
+                "at": "03:00",
+                "weekday": "sunday",
+                "month_day": ""
+            },
+            "runs_since": "2026-11-01T00:00:00Z",
+            "keep": {
+                "hourly": 0,
+                "daily": 14,
+                "weekly": 8,
+                "monthly": 12,
+                "last": 0,
+                "everything": false
+            },
+            "warn_hours": 0,
+            "customers_may_restore": false,
+            "notify": "",
+            "enabled": false
+        }
+    ]
+}

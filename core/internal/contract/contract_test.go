@@ -48,6 +48,7 @@ type coreFixture struct {
 var coreFixtures = map[string]coreFixture{
 	"config.json":                      {decode: loadConfig},
 	"config-jobs.json":                 {decode: loadConfigWithJobs},
+	"config-jobs-runs.json":            {decode: loadConfigWithRuns},
 	"inventory.json":                   {decode: loadInventory},
 	"report.json":                      {decode: decodeInto[job.Report]},
 	"report-jobs.json":                 {decode: decodeInto[job.Report]},
@@ -157,6 +158,57 @@ func loadConfigWithJobs(t *testing.T, b []byte) error {
 		return errors.New("the config has no jobs")
 	}
 	return nil
+}
+
+// loadConfigWithRuns loads b through config.Load and requires jobs on
+// their own Runs, each with its runs_since: the config of a server with
+// several jobs (slice 2, "Runs in the configuration").
+func loadConfigWithRuns(t *testing.T, b []byte) error {
+	cfg, err := loadConfigFile(t, b)
+	if err != nil {
+		return err
+	}
+	if len(cfg.Jobs) < 2 {
+		return errors.New("the config has fewer than two jobs")
+	}
+	for _, j := range cfg.Jobs {
+		if j.Runs == nil {
+			return fmt.Errorf("job %s has no runs", j.ID)
+		}
+		if _, ok := j.RunsSinceTime(); !ok {
+			return fmt.Errorf("job %s has no runs_since", j.ID)
+		}
+	}
+	return nil
+}
+
+// The jobs of the two job configs decode strictly into config.Job and
+// encode back to exactly the fixture's jobs: config.Job carries every key
+// the extension writes and no other, runs_since included where it is set.
+func TestConfigJobsRoundTrip(t *testing.T) {
+	for _, name := range []string{"config-jobs.json", "config-jobs-runs.json"} {
+		var doc struct {
+			Jobs json.RawMessage `json:"jobs"`
+		}
+		if err := json.Unmarshal(read(t, name), &doc); err != nil {
+			t.Fatal(err)
+		}
+		out, err := roundTrip[[]config.Job](doc.Jobs)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		var want, got any
+		if err := json.Unmarshal(doc.Jobs, &want); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: config.Job encodes the jobs as\n%s\nthe fixture's jobs are\n%s", name, out, doc.Jobs)
+		}
+	}
 }
 
 func loadConfigFile(t *testing.T, b []byte) (*config.Config, error) {
