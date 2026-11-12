@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Noiz\Relical\Tests;
 
+use Noiz\Relical\BackupJobRules;
 use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\ConfigFiles;
 use Noiz\Relical\JobsScript;
@@ -112,7 +113,7 @@ final class JobsScriptTest extends TestCase
         self::assertSame('j1', $out['record']['id']);
         self::assertSame(1, $this->writes);
 
-        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => 'Nightly sites'])]);
+        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => 'Nightly sites', 'runs' => BackupJobRules::DEFAULT_RUNS])]);
         self::assertSame(0, $code);
         self::assertTrue($out['ok']);
         self::assertSame('Job Nightly sites saved', $out['message']);
@@ -120,10 +121,44 @@ final class JobsScriptTest extends TestCase
         self::assertSame(2, $this->writes);
     }
 
+    /** Turn off and Turn on store the job, write the configuration again and answer in the words of the job page. */
+    public function testTurnOffAndTurnOnWriteTheConfigurationAndAnswerOk(): void
+    {
+        $this->addJob();
+
+        [$code, $out] = $this->jobs(['turn-off', 'j1', 'admin', '{"rev":1}']);
+        self::assertSame(0, $code);
+        self::assertSame(['ok', 'message', 'record'], array_keys($out));
+        self::assertTrue($out['ok']);
+        self::assertSame('Website backup is off: it makes no new copies. What it stored stays restorable; nothing is deleted.', $out['message']);
+        self::assertSame([2, false, self::NOW], [$out['record']['rev'], $out['record']['enabled'], $out['record']['turned_off']]);
+        self::assertSame(2, $this->writes);
+
+        [$code, $out] = $this->jobs(['turn-on', 'j1', 'admin', '{"rev":2}']);
+        self::assertSame([0, true, 'Website backup is on'], [$code, $out['ok'], $out['message']]);
+        self::assertSame([3, true, null], [$out['record']['rev'], $out['record']['enabled'], $out['record']['turned_off']]);
+        self::assertSame(3, $this->writes);
+
+        self::assertSame([2, ['error' => 'refused: job j1 is already on']], $this->jobs(['turn-on', 'j1', 'admin', '{"rev":3}']));
+        self::assertSame([2, ['error' => 'refused: ' . BackupJobStore::STALE]], $this->jobs(['turn-off', 'j1', 'admin', '{"rev":2}']));
+        self::assertSame([2, ['error' => 'refused: there is no job j9']], $this->jobs(['turn-off', 'j9', 'admin', '{"rev":1}']));
+        self::assertSame(3, $this->writes, 'no refusal wrote the configuration');
+    }
+
+    public function testAnyNumberOfJobsIsSaved(): void
+    {
+        for ($n = 1; $n <= 3; $n++) {
+            [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'Job ' . $n] + BackupJobStoreTest::FORM)]);
+            self::assertSame([0, true, 'j' . $n], [$code, $out['ok'], $out['record']['id']]);
+        }
+        self::assertCount(3, $this->jobs(['list'])[1]['jobs']);
+        self::assertSame(3, $this->writes);
+    }
+
     /** A job refused at Save answers under each field, exit 0, and stores and writes nothing. */
     public function testFieldRefusalsAnswerUnderTheirFieldsWithExit0(): void
     {
-        $form = ['name' => ' ', 'sources' => [], 'destination' => '', 'keep' => ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0]] + BackupJobStoreTest::FORM;
+        $form = ['name' => ' ', 'sources' => [], 'destination' => '', 'keep' => ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => false]] + BackupJobStoreTest::FORM;
         [$code, $out] = $this->jobs(['add', 'admin', self::json($form)]);
 
         self::assertSame(0, $code);
@@ -140,7 +175,7 @@ final class JobsScriptTest extends TestCase
         self::assertSame(0, $this->writes);
 
         $this->addJob();
-        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => ''])]);
+        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => '', 'runs' => BackupJobRules::DEFAULT_RUNS])]);
         self::assertSame([0, ['ok' => false, 'message' => 'Give the job a name.', 'errors' => ['name' => 'Give the job a name.']]], [$code, $out]);
         self::assertSame(1, $this->writes);
     }
@@ -149,11 +184,14 @@ final class JobsScriptTest extends TestCase
     {
         $this->addJob();
 
-        self::assertSame([2, ['error' => 'refused: This version runs one job.']], $this->jobs(['add', 'admin', self::json(BackupJobStoreTest::FORM)]));
         self::assertSame(
             [2, ['error' => 'refused: this job was changed since the page was opened; open it again and repeat the change']],
-            $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 7, 'name' => 'Nightly sites'])])
+            $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 7, 'name' => 'Nightly sites', 'runs' => BackupJobRules::DEFAULT_RUNS])])
         );
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['runs' => ['hours' => 5, 'every' => 'hours', 'minute' => 0, 'at' => '', 'weekday' => '', 'month_day' => '']] + BackupJobStoreTest::FORM)]);
+        self::assertSame([2, 'refused: runs hours is not a value the form offers'], [$code, $out['error']]);
+        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => 'N', 'runs' => ['minute' => 60, 'every' => 'hours', 'hours' => 1, 'at' => '', 'weekday' => '', 'month_day' => '']])]);
+        self::assertSame([2, 'refused: runs minute is not a value the form offers'], [$code, $out['error']]);
         [$code, $out] = $this->jobs(['add', 'admin', self::json(['mail' => true] + BackupJobStoreTest::FORM)]);
         self::assertSame(2, $code);
         self::assertStringStartsWith('refused: ', $out['error']);

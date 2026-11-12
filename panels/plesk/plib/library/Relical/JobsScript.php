@@ -15,6 +15,11 @@ use Throwable;
  */
 final class JobsScript
 {
+    /** The message after Turn off (CONTENT, the page of one job; C14). */
+    public const TURNED_OFF = '%s is off: it makes no new copies. What it stored stays restorable; nothing is deleted.';
+    /** The message after Turn on (the mockup's). */
+    public const TURNED_ON = '%s is on';
+
     /**
      * @param list<string>             $args           checked by Command::scriptArgs('jobs.php', ...)
      * @param callable(): list<string> $destinationIds the ids of the destination records
@@ -31,10 +36,20 @@ final class JobsScript
                     return [0, ['record' => $store->require($args[1])]];
                 case 'add':
                     $record = $store->add($args[1], BackupJobRules::addPayload($args[2]), $destinationIds());
+                    $message = sprintf('Job %s saved', $record['name']);
                     break;
-                default: // set, the last of Command::JOB_OPERATIONS
+                case 'set':
                     $payload = BackupJobRules::setPayload($args[3]);
-                    $record = $store->rename($args[1], $args[2], $payload['rev'], $payload['name']);
+                    $record = $store->set($args[1], $args[2], $payload['rev'], $payload['name'], $payload['runs']);
+                    $message = sprintf('Job %s saved', $record['name']);
+                    break;
+                case 'turn-off':
+                    $record = $store->turnOff($args[1], $args[2], BackupJobRules::revPayload($args[3]));
+                    $message = sprintf(self::TURNED_OFF, $record['name']);
+                    break;
+                default: // turn-on, the last of Command::JOB_OPERATIONS
+                    $record = $store->turnOn($args[1], $args[2], BackupJobRules::revPayload($args[3]));
+                    $message = sprintf(self::TURNED_ON, $record['name']);
             }
         } catch (BackupJobRefused $e) {
             // Refused at Save (GENERIC-JOB 2.6): shown under each field.
@@ -46,6 +61,6 @@ final class JobsScript
             return [1, ['error' => 'jobs: ' . $e->getMessage()]];
         }
 
-        return ConfigFiles::afterSave('jobs', 'job', ['ok' => true, 'message' => sprintf('Job %s saved', $record['name']), 'record' => $record], $writeConfig);
+        return ConfigFiles::afterSave('jobs', 'job', ['ok' => true, 'message' => $message, 'record' => $record], $writeConfig);
     }
 }

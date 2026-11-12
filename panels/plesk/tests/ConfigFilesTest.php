@@ -97,6 +97,24 @@ final class ConfigFilesTest extends TestCase
         self::assertStringContainsString('ConfigFiles::write($input, $serverId);', $script);
     }
 
+    /**
+     * Keep everything round-trips from add's payload, through the record
+     * root wrote, to config.json: rendered as a Keep table, the job's
+     * forget would thin what it was meant to keep.
+     */
+    public function testKeepEverythingReachesTheConfigurationFromAddsPayload(): void
+    {
+        [$destinations] = $this->records(false);
+        $jobs = new BackupJobStore($this->dir . '/jobs', new PanelAudit($this->dir . '/audit.jsonl'), null, 1.0, static fn (): bool => true);
+        $payload = (string) json_encode(['name' => 'Site archive', 'keep' => ['hourly' => '24', 'daily' => '7', 'weekly' => '0', 'monthly' => '0', 'last' => '0', 'everything' => true]] + BackupJobStoreTest::FORM);
+        $jobs->add('admin', BackupJobRules::addPayload($payload), ['d1']);
+
+        $config = ConfigWriter::render(ConfigFiles::input(self::settings([]), $destinations, $jobs), 'host.example.test');
+        self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => true], $config['jobs'][0]['keep']);
+        self::assertSame(BackupJobRules::DEFAULT_RUNS, $config['jobs'][0]['runs']);
+        self::assertMatchesRegularExpression('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/D', $config['jobs'][0]['runs_since'], 'the present, in UTC');
+    }
+
     public function testADestinationWithoutAJobStillGivesAConfiguration(): void
     {
         [$destinations, $jobs] = $this->records(false);

@@ -1,0 +1,36 @@
+{
+    "id": "j1",
+    "rev": 1,
+    "name": "Website backup",
+    "sources": [
+        "files",
+        "db"
+    ],
+    "leave_out_logs": true,
+    "leave_out": [],
+    "extra_folders": [],
+    "mailbox_cleanup": null,
+    "covers": {
+        "kind": "server",
+        "items": []
+    },
+    "except": [],
+    "backup_type": "incremental",
+    "destination": "d1",
+    "runs": null,
+    "keep": {
+        "hourly": 0,
+        "daily": 14,
+        "weekly": 8,
+        "monthly": 12,
+        "last": 0,
+        "everything": false
+    },
+    "warn_hours": 0,
+    "customers_may_restore": false,
+    "notify": "",
+    "enabled": true,
+    "created": "2026-11-11T09:00:00Z",
+    "changed": "2026-11-11T09:00:00Z",
+    "changed_by": "admin"
+}
