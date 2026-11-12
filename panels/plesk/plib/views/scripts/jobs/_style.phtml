@@ -19,4 +19,12 @@ include __DIR__ . '/../index/_destination-style.phtml';
 .relical-sub-option { margin: 2px 0 6px 24px; }
 .relical-sub-option .form-row { flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
 .relical-run-now { display: inline; }
+.relical-runs { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.relical-runs .form-row { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 0; border: 0; width: auto; }
+.relical-runs .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
+.relical-runs input[type="text"] { width: 4em; }
+/* The select and the hours carry their names for screen readers; the row shows the words of CONTENT. */
+.relical-runs label[for="job_runs_every"], .relical-runs label[for="job_runs_hours"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#relical-keep-choice .form-row { margin: 0; padding: 0; border: 0; }
+#relical-keep-choice .form-row > label, #relical-keep-choice .form-row > .field-name { display: none; }
 </style>

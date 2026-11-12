@@ -1,15 +1,18 @@
 <?php
 /**
  * The page of one job (CONTENT "The page of one job"): the facts (Status
- * with its pill, last run, reason and the Log; Newest good backup; Next
- * run), the toolbar with Run now, and the form of Add job with this job's
- * values. The job's form is the page's one Plesk form: Plesk gives every
- * such form the same element ids, so Run now is a form of its own markup,
- * posting the job and Plesk's forgery token to jobs/run. In this
- * version only the name can change: Back up, Covers, Backup type,
- * Destination, Runs and Keep are text, so no change thins the copies
- * already stored. Check now, Turn off, Duplicate, Delete and "What it
- * covers" are not built and left off. While the job runs, the page reloads
+ * with its pill, last run or the time it was turned off, reason and the
+ * Log; Newest good backup; Next run), the toolbar Run now · Turn off (Turn
+ * on while the job is off) · Duplicate, and the form of Add job with this
+ * job's values. The job's form is the page's one Plesk form: Plesk gives
+ * every such form the same element ids, so Run now and Turn off (Turn on)
+ * are forms of their own markup, each posting the job and Plesk's forgery
+ * token (Turn off and Turn on also the revision the page was built from),
+ * and Duplicate is a link to Add job filled from this job. In this
+ * version the name and Runs can change: Back up, Covers, Backup type,
+ * Destination and Keep are text, so no change thins or moves the copies
+ * already stored. Check now, Delete, "What it covers" and "When you save"
+ * are not built and left off. While the job runs, the page reloads
  * itself. No tab bar (an inner page).
  *
  * @var pm_View $this
@@ -20,6 +23,8 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 $facts = $this->facts;
 $status = $facts['status'];
 $form = (string) $this->form;
+$token = BackupJobsView::formToken($form);
+$keep = $this->savedKeep;
 ?>
 <?php include __DIR__ . '/_style.phtml'; ?>
 <?php if ($this->refreshSeconds > 0): ?>
@@ -31,7 +36,7 @@ $form = (string) $this->form;
     <tbody>
         <tr>
             <td>Status</td>
-            <td><?php if ($status['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $e($status['class']); ?>"><?php echo $e($status['word']); ?></span><?php if ($status['time'] !== ''): ?> last run <?php echo $e($status['time']); ?><?php endif; ?><?php endif; ?><?php if ($status['reason'] !== ''): ?> &middot; <?php echo $e($status['reason']); ?><?php endif; ?> &middot; <a href="<?php echo $e($this->logUrl); ?>"><?php echo $e(BackupJobsView::LOG); ?></a></td>
+            <td><?php if ($status['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $e($status['class']); ?>"><?php echo $e($status['word']); ?></span><?php if ($status['text'] !== ''): ?> <?php echo $e($status['text']); ?><?php endif; ?><?php endif; ?><?php if ($status['reason'] !== ''): ?> &middot; <?php echo $e($status['reason']); ?><?php endif; ?> &middot; <a href="<?php echo $e($this->logUrl); ?>"><?php echo $e(BackupJobsView::LOG); ?></a></td>
         </tr>
         <tr><td>Newest good backup</td><td><?php echo $e($facts['newest_good']); ?></td></tr>
         <tr><td>Next run</td><td><?php echo $e($facts['next_run']); ?></td></tr>
@@ -41,33 +46,59 @@ $form = (string) $this->form;
 
 <div class="relical-toolbar">
 <form method="post" action="<?php echo $e($this->runUrl); ?>" id="relical-run-now-form" class="relical-run-now">
-    <input type="hidden" name="forgery_protection_token" value="<?php echo $e(BackupJobsView::formToken($form)); ?>">
+    <input type="hidden" name="forgery_protection_token" value="<?php echo $e($token); ?>">
     <input type="hidden" name="<?php echo $e(BackupJobsView::RUN_ELEMENT); ?>" value="<?php echo $e($this->jobId); ?>">
     <button type="submit" class="relical-button" id="relical-run-now"><?php echo $e(BackupJobsView::RUN_NOW); ?></button>
 </form>
+<form method="post" action="<?php echo $e($this->switchUrl); ?>" id="relical-switch-form" class="relical-run-now">
+    <input type="hidden" name="forgery_protection_token" value="<?php echo $e($token); ?>">
+    <input type="hidden" name="<?php echo $e(BackupJobsView::RUN_ELEMENT); ?>" value="<?php echo $e($this->jobId); ?>">
+    <input type="hidden" name="<?php echo $e(BackupJobsView::REV_ELEMENT); ?>" value="<?php echo $e($this->rev); ?>">
+    <?php if ($this->enabled): ?>
+    <button type="submit" class="relical-button" id="relical-turn-off"><?php echo $e(BackupJobsView::TURN_OFF); ?></button>
+    <?php else: ?>
+    <button type="submit" class="relical-button" id="relical-turn-on"><?php echo $e(BackupJobsView::TURN_ON); ?></button>
+    <?php endif; ?>
+</form>
+<a class="relical-button" id="relical-duplicate" href="<?php echo $e($this->duplicateUrl); ?>"><?php echo $e(BackupJobsView::DUPLICATE); ?></a>
 </div>
 
 <?php echo $form; ?>
-<div class="relical-dest-rows relical-job-plain" id="relical-job-saved">
+<div class="relical-dest-rows relical-job-plain" id="relical-job-saved" data-config="<?php echo $e(json_encode(['order' => BackupJobsView::JOB_ORDER], JSON_UNESCAPED_SLASHES)); ?>">
     <?php foreach ($this->savedRows as $row): ?>
     <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php if ($row['hint'] !== ''): ?><span class="relical-hint"><?php echo $e($row['hint']); ?></span><?php endif; ?></div></div>
     <?php endforeach; ?>
 </div>
+<?php include __DIR__ . '/_runs.phtml'; ?>
+<div class="relical-dest-rows relical-job-plain" id="relical-job-saved-keep">
+    <div class="relical-row"><span class="relical-label"><?php echo $e($keep['label']); ?></span><div><span><?php echo $e($keep['value']); ?></span><?php if ($keep['hint'] !== ''): ?><span class="relical-hint"><?php echo $e($keep['hint']); ?></span><?php endif; ?></div></div>
+</div>
 <script type="text/javascript">
 (function () {
-    // The saved values stand after Name, inside the form, as in CONTENT.
-    var rows = document.getElementById('relical-job-saved');
-    var name = document.querySelector('[name="<?php echo $e(BackupJobsView::ELEMENTS['name']); ?>"]');
-    var row = name && name.closest ? name.closest('.form-row') : null;
-    if (rows && row && row.parentNode) { row.parentNode.insertBefore(rows, row.nextSibling); }
-
-    // Run now posts Plesk's forgery token. The page took it from the job's
-    // form; where that form did not carry it, it comes from the page.
-    var token = document.querySelector('#relical-run-now-form input[name="forgery_protection_token"]');
-    if (token && token.value === '') {
-        var other = document.querySelector('input[name="forgery_protection_token"]:not([value=""])');
-        var meta = document.querySelector('meta[name="forgery_protection_token"]');
-        token.value = other ? other.value : (meta ? meta.getAttribute('content') : '');
+    // After Name: the saved values, the Runs row and the saved Keep, inside the form, as in CONTENT.
+    var box = document.getElementById('relical-job-saved');
+    if (!box) { return; }
+    var cfg = JSON.parse(box.getAttribute('data-config'));
+    function rowOf(name) {
+        var input = document.querySelector('[name="' + name + '"]');
+        return input && input.closest ? input.closest('.form-row') : null;
     }
+    var previous = null;
+    cfg.order.forEach(function (part) {
+        var node = part.charAt(0) === '#' ? document.getElementById(part.slice(1)) : rowOf(part);
+        if (!node) { return; }
+        if (previous && previous.parentNode) { previous.parentNode.insertBefore(node, previous.nextSibling); }
+        previous = node;
+    });
+
+    // The toolbar's forms post Plesk's forgery token. The page took it
+    // from the job's form; where that form did not carry it, it comes
+    // from the page.
+    var other = document.querySelector('form:not(.relical-run-now) input[name="forgery_protection_token"]:not([value=""])');
+    var meta = document.querySelector('meta[name="forgery_protection_token"]');
+    var tokens = document.querySelectorAll('.relical-toolbar input[name="forgery_protection_token"]');
+    Array.prototype.forEach.call(tokens, function (token) {
+        if (token.value === '') { token.value = other ? other.value : (meta ? meta.getAttribute('content') : ''); }
+    });
 })();
 </script>

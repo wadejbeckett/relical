@@ -4,23 +4,29 @@ declare(strict_types=1);
 
 namespace Noiz\Relical;
 
+use DateTimeImmutable;
 use DateTimeZone;
+use InvalidArgumentException;
 use Throwable;
 
 /**
  * What the Jobs tab, Add job and the page of one job show (CONTENT s-jobs,
  * s-job-add, "The page of one job"), built from the job records
  * (jobs.php), the destination records (destinations.php), the core's
- * report (its `jobs`, contract 0.4.0 "Reading a job") and the run locks
- * (running.php). Pure, so the views can be rendered in tests with exactly
- * what JobsController hands them.
+ * report (its `jobs`, contract 0.4.0 "Reading a job" and "The report: on
+ * or off and the next run") and the run locks (running.php), and what
+ * their forms send to jobs.php. Pure, so the views can be rendered in
+ * tests with exactly what JobsController hands them, and every payload
+ * the forms make can be checked with a recording jobs.php.
  *
- * This version builds one job: Name, Back up (Website files with Leave out
- * log files, Databases), Destination and the Keep table are fields;
- * Covers (the whole server), the backup type (Incremental), Runs ("When
- * you press Run now") and Keep (the Keep table) each have one built choice
- * and are plain text. A field not built is left off. On a saved job's page
- * only the name can change: its Destination, ticks and Keep are text.
+ * This version builds any number of jobs: Name, Back up (Website files
+ * with Leave out log files, Databases), Destination, Runs (every N hours,
+ * daily, weekly or monthly) and Keep (the Keep table or Keep everything)
+ * are fields; Covers (the whole server) and the backup type (Incremental)
+ * each have one built choice and are plain text. A field not built is
+ * left off. On a saved job's page the name and Runs can change; its
+ * Destination, ticks and Keep are text. A job can be turned off and on,
+ * and Duplicate opens Add job filled from it.
  */
 final class BackupJobsView
 {
@@ -30,6 +36,13 @@ final class BackupJobsView
         'sources' => 'job_sources',
         'leave_out_logs' => 'job_leave_out_logs',
         'destination' => 'job_destination',
+        'runs_every' => 'job_runs_every',
+        'runs_hours' => 'job_runs_hours',
+        'runs_minute' => 'job_runs_minute',
+        'runs_weekday' => 'job_runs_weekday',
+        'runs_month_day' => 'job_runs_month_day',
+        'runs_at' => 'job_runs_at',
+        'keep_mode' => 'job_keep_mode',
     ];
     /** The Keep table's five fields, in CONTENT's order. */
     public const KEEP_ELEMENTS = [
@@ -39,8 +52,22 @@ final class BackupJobsView
         'monthly' => 'job_keep_monthly',
         'last' => 'job_keep_last',
     ];
+    /**
+     * The Runs row's fields, left to right (CONTENT s-job-add item 8): the
+     * select, then the fields each form needs: every [N] hours at minute
+     * [0]; on [Monday]; on day [1]; at [01:00].
+     */
+    public const RUNS_ELEMENTS = ['job_runs_every', 'job_runs_hours', 'job_runs_minute', 'job_runs_weekday', 'job_runs_month_day', 'job_runs_at'];
+    /** Which of the Runs row's fields each choice of the select shows. */
+    public const RUNS_SHOWS = [
+        'hours' => ['job_runs_hours', 'job_runs_minute'],
+        'daily' => ['job_runs_at'],
+        'weekly' => ['job_runs_weekday', 'job_runs_at'],
+        'monthly' => ['job_runs_month_day', 'job_runs_at'],
+        self::RUNS_NONE => [],
+    ];
     public const REV_ELEMENT = 'job_rev';
-    /** Run now's field: the job it runs. */
+    /** Run now's, Turn off's and Turn on's field: the job they act on. */
     public const RUN_ELEMENT = 'job_id';
 
     /** The list's columns (CONTENT s-jobs). */
@@ -49,6 +76,9 @@ final class BackupJobsView
     // CONTENT's words.
     public const ADD_JOB = 'Add job';
     public const RUN_NOW = 'Run now';
+    public const TURN_OFF = 'Turn off';
+    public const TURN_ON = 'Turn on';
+    public const DUPLICATE = 'Duplicate';
     /** Seconds between reloads of a job's page while its own run holds its lock. */
     public const REFRESH_SECONDS = 5;
     public const EMPTY = 'No jobs yet. Add a destination first, then add a job.';
@@ -63,17 +93,72 @@ final class BackupJobsView
     /** The Backup type line, word for word (decision 045; GENERIC-JOB section 4). */
     public const BACKUP_TYPE = 'Incremental. The first run copies everything; each later run stores only what changed. Every copy restores on its own, as a full copy would.';
     public const CHOOSE_DESTINATION = 'Choose a destination';
+
+    /** The Runs select (CONTENT s-job-add item 8), in its order. */
+    public const RUNS_OPTIONS = ['hours' => 'Every N hours', 'daily' => 'Daily', 'weekly' => 'Weekly', 'monthly' => 'Monthly'];
+    /**
+     * The one more choice of the Runs select on the page of a job slice 1
+     * saved without Runs: it keeps running only when Run now is pressed.
+     */
+    public const RUNS_NONE = 'none';
     public const RUNS = 'When you press Run now';
+    /** The words before each field of the Runs row (CONTENT item 8). */
+    public const RUNS_LABELS = [
+        'job_runs_every' => 'How often',
+        'job_runs_hours' => 'Hours between runs',
+        'job_runs_minute' => 'hours at minute',
+        'job_runs_weekday' => 'on',
+        'job_runs_month_day' => 'on day',
+        'job_runs_at' => 'at',
+    ];
+    public const WEEKDAY_LABELS = [
+        'monday' => 'Monday', 'tuesday' => 'Tuesday', 'wednesday' => 'Wednesday', 'thursday' => 'Thursday',
+        'friday' => 'Friday', 'saturday' => 'Saturday', 'sunday' => 'Sunday',
+    ];
+    public const MONTH_LAST_DAY = 'Last';
+    /** The grey line under Runs, on every job (U3). */
+    public const RUNS_LINE = 'A run stores what it finds. Something added and deleted again between two runs is not stored.';
+    /** The blank job's Every N hours, the one CONTENT shows. */
+    public const DEFAULT_HOURS = 2;
+    /** A minute or a time Runs cannot take (typed into its text field). */
+    public const RUNS_MINUTE_BAD = 'Use a minute from 0 to 59.';
+    public const RUNS_AT_BAD = 'Use a time from 00:00 to 23:59, as HH:MM.';
+
     public const KEEP_LABELS = ['hourly' => 'Hourly', 'daily' => 'Daily', 'weekly' => 'Weekly', 'monthly' => 'Monthly', 'last' => 'Last'];
     public const KEEP_HELP = 'Last keeps the newest backups, whatever their age';
+    /** The Keep radios (CONTENT s-job-add item 9). */
+    public const KEEP_MODES = ['table' => 'Keep table', 'everything' => 'Keep everything (archive)'];
+    /** The grey line of Keep everything, the same on every job. */
+    public const KEEP_EVERYTHING_LINE = 'Nothing is thinned out: every restore point stays, so anything deleted later can still be restored. Storage grows with every run.';
+    /** The Keep column of a job that keeps everything (U11). */
+    public const KEEP_EVERYTHING_SHORT = 'Everything';
+    /** A post that chose neither Keep radio: refused, never saved as a Keep table. */
+    public const KEEP_MODE_NONE = 'Choose Keep table or Keep everything (archive).';
+
     /**
-     * The G13 line (GENERIC-JOB R11, G13) of a job that runs more often than
-     * once a day: a job run by Run now can run many times a day, as one
-     * that runs every N hours, so with Hourly 0 the Daily tier keeps only
-     * each day's last copy.
+     * The G13 lines (GENERIC-JOB R11, G13; CONTENT s-job-add item 9): when
+     * a tier finer than Runs is above 0, it keeps that many of the newest
+     * copies; with Runs every N hours (or Run now, which can run many
+     * times a day), Hourly 0 and Daily above 0, each day keeps only its
+     * last copy.
      */
     public const G13_HOURLY_ZERO = 'Hourly is 0, so of each day only its last copy is kept.';
+    public const G13 = [
+        'hours' => 'With Runs every %d hours, Hourly keeps that many of the newest copies.',
+        'daily' => 'With Runs daily, Hourly keeps that many of the newest copies.',
+        'weekly' => 'With Runs weekly, Hourly and Daily each keep that many of the newest copies.',
+        'monthly' => 'With Runs monthly, Hourly, Daily and Weekly each keep that many of the newest copies.',
+    ];
+    /** The tiers finer than each form of Runs (every N hours: only when N is above 1). */
+    public const G13_FINER = [
+        'hours' => ['hourly'],
+        'daily' => ['hourly'],
+        'weekly' => ['hourly', 'daily'],
+        'monthly' => ['hourly', 'daily', 'weekly'],
+    ];
+
     public const STATUS_ON = 'On';
+    public const STATUS_OFF = 'Off';
     public const LOG = 'Log';
 
     /** A pill's word and its colour class (CONTENT section 0, C3). */
@@ -94,7 +179,7 @@ final class BackupJobsView
      * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results results()
      * @param array{known: bool, running: bool, jobs: list<string>, message: string} $locks locks()
      * @param callable(string): string     $url          the page of a job id
-     * @return list<array{name: string, url: string, backs_up: string, covers: string, destination: string, runs: string, keep: string, last_run: array{word: string, class: string, time: string, reason: string}, status: array{word: string, class: string}}>
+     * @return list<array{name: string, url: string, backs_up: string, covers: string, destination: string, runs: string, keep: string, last_run: array{word: string, class: string, time: string, reason: string}, status: array{word: string, class: string, next: string}}>
      */
     public static function rows(array $records, array $destinations, array $results, array $locks, callable $url, DateTimeZone $zone): array
     {
@@ -108,10 +193,10 @@ final class BackupJobsView
                 'backs_up' => self::backsUp($record),
                 'covers' => self::COVERS_SHORT,
                 'destination' => self::destinationName($record, $destinations),
-                'runs' => self::RUNS,
-                'keep' => self::keepShort($record['keep']),
+                'runs' => self::runsText($record['runs'] ?? null),
+                'keep' => self::keepColumn($record['keep']),
                 'last_run' => self::lastRun($id, $results, $locks, $zone),
-                'status' => self::pill(self::STATUS_ON),
+                'status' => self::onOff($record, $results),
             ];
         }
 
@@ -129,6 +214,33 @@ final class BackupJobsView
         }
 
         return implode(', ', $names);
+    }
+
+    /**
+     * Runs in words, one line (CONTENT section 1): "Daily at 01:00",
+     * "Every 2 hours at minute 15", "Weekly on Sunday at 03:00", "Monthly
+     * on day 1 at 01:00"; "When you press Run now" for a job slice 1 saved
+     * without Runs.
+     *
+     * @param ?array<string, mixed> $runs
+     */
+    public static function runsText(?array $runs): string
+    {
+        if ($runs === null) {
+            return self::RUNS;
+        }
+        $at = (string) ($runs['at'] ?? '');
+
+        return match ($runs['every'] ?? '') {
+            'hours' => (int) $runs['hours'] === 1
+                ? sprintf('Every hour at minute %d', (int) $runs['minute'])
+                : sprintf('Every %d hours at minute %d', (int) $runs['hours'], (int) $runs['minute']),
+            'weekly' => sprintf('Weekly on %s at %s', self::WEEKDAY_LABELS[(string) $runs['weekday']] ?? (string) $runs['weekday'], $at),
+            'monthly' => $runs['month_day'] === BackupJobRules::RUNS_LAST_DAY
+                ? sprintf('Monthly on the last day at %s', $at)
+                : sprintf('Monthly on day %s at %s', (string) $runs['month_day'], $at),
+            default => sprintf('Daily at %s', $at),
+        };
     }
 
     /**
@@ -151,6 +263,17 @@ final class BackupJobsView
     }
 
     /**
+     * The Keep column of a record: "Everything" for a job that keeps
+     * everything (U11), else the tiers that are set.
+     *
+     * @param array<string, mixed> $keep
+     */
+    public static function keepColumn(array $keep): string
+    {
+        return ($keep['everything'] ?? false) === true ? self::KEEP_EVERYTHING_SHORT : self::keepShort($keep);
+    }
+
+    /**
      * The Keep table as text on a saved job's page: "Hourly 0 · Daily 14 ·
      * Weekly 8 · Monthly 12 · Last 0".
      *
@@ -167,17 +290,37 @@ final class BackupJobsView
     }
 
     /**
-     * The grey line under the Keep table (G13) for a job run by Run now, or
-     * "" when none applies: with Hourly 0 and Daily above 0, each day keeps
-     * only its last copy.
+     * The grey line under the Keep table (G13), or "" when none applies:
+     * none with Keep everything; with Runs every N hours (or Run now, for
+     * a job saved without Runs), Hourly 0 and Daily above 0, each day keeps
+     * only its last copy; else, when a tier finer than Runs is above 0,
+     * the line of that form of Runs.
      *
-     * @param array<string, mixed> $keep the five counts, as numbers or as the digits the form posts
+     * @param array<string, mixed>  $keep the five counts (as numbers or as the digits the form posts) and everything
+     * @param ?array<string, mixed> $runs the Runs (every and hours are read), null for Run now only
      */
-    public static function g13Line(array $keep): string
+    public static function g13Line(array $keep, ?array $runs): string
     {
+        if (($keep['everything'] ?? false) === true) {
+            return '';
+        }
         $count = static fn (string $tier): int => is_numeric($keep[$tier] ?? null) ? (int) $keep[$tier] : 0;
+        $every = $runs === null ? null : (string) ($runs['every'] ?? '');
+        if (($every === null || $every === 'hours') && $count('hourly') === 0 && $count('daily') > 0) {
+            return self::G13_HOURLY_ZERO;
+        }
+        if ($every === null || !isset(self::G13[$every])) {
+            return '';
+        }
+        $hours = (int) ($runs['hours'] ?? 0);
+        $finer = $every === 'hours' && $hours <= 1 ? [] : self::G13_FINER[$every];
+        foreach ($finer as $tier) {
+            if ($count($tier) > 0) {
+                return sprintf(self::G13[$every], $hours);
+            }
+        }
 
-        return $count('hourly') === 0 && $count('daily') > 0 ? self::G13_HOURLY_ZERO : '';
+        return '';
     }
 
     /** "334 subscriptions", "1 subscription"; "" when the count is not known. */
@@ -190,18 +333,39 @@ final class BackupJobsView
         return sprintf('%d %s', $count, $count === 1 ? 'subscription' : 'subscriptions');
     }
 
+    /**
+     * A next run of the report (`next_run_local`) as CONTENT writes a time,
+     * in the wall time the core wrote it: the core's zone, the zone Runs
+     * are counted in, never converted to the panel's PHP zone. "" when
+     * there is none or it cannot be read.
+     */
+    public static function nextRun(mixed $local): string
+    {
+        if (!is_string($local) || preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/D', $local) !== 1) {
+            return '';
+        }
+        try {
+            return (new DateTimeImmutable($local))->format('j M Y H:i');
+        } catch (Throwable $e) {
+            return '';
+        }
+    }
+
     // ----- the page of one job -----
 
     /**
      * A job page's facts (CONTENT "The page of one job", item 1): Status
-     * with its pill, last run and reason; Newest good backup; Next run.
-     * `refresh_seconds` is how often the page reloads itself: only while
-     * this job's own lock is held (REFRESH_SECONDS), never for relical.lock
-     * alone, which another run (the nightly 0.3.0 run among them) may hold
-     * for hours while each reload runs four root scripts and the report.
+     * with its pill (Running, Off with the time it was turned off, or the
+     * last run's result), its line and its reason; Newest good backup;
+     * Next run from the report ("—" while the job is off or runs only by
+     * Run now). `refresh_seconds` is how often the page reloads itself:
+     * only while this job's own lock is held (REFRESH_SECONDS), never for
+     * relical.lock alone, which another run (the nightly 0.3.0 run among
+     * them) may hold for hours while each reload runs four root scripts
+     * and the report.
      *
      * @param array<string, mixed> $record
-     * @return array{status: array{word: string, class: string, time: string, reason: string}, newest_good: string, next_run: string, running: bool, refresh_seconds: int}
+     * @return array{status: array{word: string, class: string, time: string, reason: string, text: string}, newest_good: string, next_run: string, running: bool, refresh_seconds: int}
      */
     public static function facts(array $record, array $results, array $locks, DateTimeZone $zone): array
     {
@@ -209,19 +373,25 @@ final class BackupJobsView
         $result = $results['jobs'][$id] ?? null;
         $success = is_array($result) && is_string($result['last_success'] ?? null) ? DestinationsView::time($result['last_success'], $zone) : '';
         $status = self::lastRun($id, $results, $locks, $zone);
+        $status['text'] = $status['time'] !== '' ? 'last run ' . $status['time'] : '';
+        if ($status['word'] !== 'Running' && ($record['enabled'] ?? true) === false) {
+            $off = is_string($record['turned_off'] ?? null) ? DestinationsView::time($record['turned_off'], $zone) : '';
+            $status = self::pill(self::STATUS_OFF) + ['time' => '', 'reason' => '', 'text' => $off !== '' ? 'Turned off ' . $off : ''];
+        }
+        $next = self::onOff($record, $results)['next'];
 
         return [
             'status' => $status,
             'newest_good' => $success !== '' ? $success : '—',
-            'next_run' => self::RUNS,
+            'next_run' => $next !== '' ? $next : '—',
             'running' => $status['word'] === 'Running',
             'refresh_seconds' => self::busy($id, $locks) === 'job' ? self::REFRESH_SECONDS : 0,
         ];
     }
 
     /**
-     * The saved job as text (its Destination, ticks and Keep cannot change
-     * in this version), in the form's order after Name.
+     * The saved job as text before Runs (its Destination and ticks cannot
+     * change in this version), in the form's order after Name.
      *
      * @param array<string, mixed>  $record
      * @param array<string, string> $destinations destination id => name
@@ -238,44 +408,134 @@ final class BackupJobsView
             ['label' => 'Covers', 'value' => self::COVERS, 'hint' => self::subscriptionCount($subscriptions)],
             ['label' => 'Backup type', 'value' => self::BACKUP_TYPE, 'hint' => ''],
             ['label' => 'Destination', 'value' => self::destinationName($record, $destinations), 'hint' => ''],
-            ['label' => 'Runs', 'value' => self::RUNS, 'hint' => ''],
-            ['label' => 'Keep', 'value' => self::keepLong($record['keep']), 'hint' => self::g13Line($record['keep'])],
         ]);
     }
 
-    // ----- the form -----
+    /**
+     * The saved Keep as text, after Runs (it cannot change in this
+     * version): the Keep table with its G13 line for the saved Runs, or
+     * Keep everything with its grey line.
+     *
+     * @param array<string, mixed> $record
+     * @return array{label: string, value: string, hint: string}
+     */
+    public static function savedKeep(array $record): array
+    {
+        if (($record['keep']['everything'] ?? false) === true) {
+            return ['label' => 'Keep', 'value' => self::KEEP_MODES['everything'], 'hint' => self::KEEP_EVERYTHING_LINE];
+        }
+
+        return ['label' => 'Keep', 'value' => self::keepLong($record['keep']), 'hint' => self::g13Line($record['keep'], $record['runs'] ?? null)];
+    }
+
+    // ----- the forms -----
 
     /**
      * Add job's elements, in CONTENT's order, for the controller to add to
      * its pm_Form_Simple: each with its element name, type, label, value,
      * whether it is required, its options, its helper text and its
-     * attributes. Covers, Backup type and Runs, each with one built
-     * choice, are plain rows (plainRows()), not elements; the five Keep
-     * counts are elements that the page script sets in one row with the
-     * Keep table's helper (formScript()). The blank job: nothing ticked,
-     * Leave out log files on, "Choose a destination" unless there is one
-     * destination only, the Keep table at 0, 14, 8, 12, 0.
+     * attributes. Covers and Backup type, each with one built choice, are
+     * plain rows (plainRows()), not elements; the Runs fields and the Keep
+     * radios and counts are elements that the page script sets in their
+     * rows (formScript(), runsScript()).
      *
-     * @param array<string, string> $destinations destination id => name
+     * The blank job: nothing ticked, Leave out log files on, "Choose a
+     * destination" unless there is one destination only, Runs daily at
+     * 01:00, the Keep table chosen at 0, 14, 8, 12, 0. Filled from a job
+     * ($from, Duplicate): every field as that job has it, Name "Copy of
+     * (name)", and Keep everything chosen for a job that keeps everything
+     * (its table then shows the blank job's counts).
+     *
+     * @param array<string, string>  $destinations destination id => name
+     * @param ?array<string, mixed>  $from         the job Duplicate copies
      * @return list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, string>}>
      */
-    public static function addFields(array $destinations): array
+    public static function addFields(array $destinations, ?array $from = null): array
     {
-        $field = static fn (string $name, string $type, string $label, mixed $value, bool $required, array $options = [], string $description = '', array $attributes = []): array => [
-            'name' => $name, 'type' => $type, 'label' => $label, 'value' => $value, 'required' => $required,
-            'options' => $options, 'description' => $description, 'attributes' => $attributes,
-        ];
+        $destination = count($destinations) === 1 ? (string) array_key_first($destinations) : '';
+        $everything = false;
+        $keep = BackupJobRules::DEFAULT_KEEP;
+        if ($from !== null) {
+            $destination = (string) $from['destination'];
+            $everything = ($from['keep']['everything'] ?? false) === true;
+            if (!$everything) {
+                $keep = array_intersect_key($from['keep'], BackupJobRules::DEFAULT_KEEP);
+            }
+        }
         $fields = [
-            $field(self::ELEMENTS['name'], 'text', 'Name', '', true, [], '', ['placeholder' => self::NAME_PLACEHOLDER]),
-            $field(self::ELEMENTS['sources'], 'multiCheckbox', 'Back up', [], true, self::SOURCE_LABELS, self::DATABASES_HELP),
-            $field(self::ELEMENTS['leave_out_logs'], 'checkbox', self::LEAVE_OUT_LOGS, '1', false),
-            $field(self::ELEMENTS['destination'], 'select', 'Destination', count($destinations) === 1 ? (string) array_key_first($destinations) : '', true, ['' => self::CHOOSE_DESTINATION] + $destinations),
+            self::field(self::ELEMENTS['name'], 'text', 'Name', $from === null ? '' : self::duplicateName((string) $from['name']), true, [], '', ['placeholder' => self::NAME_PLACEHOLDER]),
+            self::field(self::ELEMENTS['sources'], 'multiCheckbox', 'Back up', $from === null ? [] : array_values((array) $from['sources']), true, self::SOURCE_LABELS, self::DATABASES_HELP),
+            self::field(self::ELEMENTS['leave_out_logs'], 'checkbox', self::LEAVE_OUT_LOGS, $from === null || $from['leave_out_logs'] === true ? '1' : '0', false),
+            self::field(self::ELEMENTS['destination'], 'select', 'Destination', $destination, true, ['' => self::CHOOSE_DESTINATION] + $destinations),
         ];
+        // A job slice 1 saved without Runs is copied with the blank job's Runs: Add job offers no Run now only.
+        $fields = array_merge($fields, self::runsFields($from === null ? BackupJobRules::DEFAULT_RUNS : ($from['runs'] ?? BackupJobRules::DEFAULT_RUNS), false));
+        $fields[] = self::field(self::ELEMENTS['keep_mode'], 'radio', 'Keep', $everything ? 'everything' : 'table', true, self::KEEP_MODES);
         foreach (self::KEEP_ELEMENTS as $tier => $name) {
-            $fields[] = $field($name, 'text', self::KEEP_LABELS[$tier], (string) BackupJobRules::DEFAULT_KEEP[$tier], false, [], '', ['size' => '4', 'inputmode' => 'numeric']);
+            $fields[] = self::field($name, 'text', self::KEEP_LABELS[$tier], (string) $keep[$tier], false, [], '', ['size' => '4', 'inputmode' => 'numeric']);
         }
 
         return $fields;
+    }
+
+    /**
+     * The page of one job's elements (CONTENT "The page of one job", item
+     * 3, as far as this version lets a saved job change): Name, the Runs
+     * row and the revision the page was built from. For a job slice 1
+     * saved without Runs the Runs select carries one more choice, "When
+     * you press Run now", chosen.
+     *
+     * @param array<string, mixed> $record
+     * @return list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, string>}>
+     */
+    public static function jobFields(array $record): array
+    {
+        return array_merge(
+            [self::field(self::ELEMENTS['name'], 'text', 'Name', (string) $record['name'], true)],
+            self::runsFields($record['runs'] ?? null, true),
+            [self::field(self::REV_ELEMENT, 'hidden', '', (string) $record['rev'], false)]
+        );
+    }
+
+    /**
+     * The Runs row's elements, filled from $runs (null: "When you press
+     * Run now", offered only where $none is true). A field the chosen
+     * form does not use keeps the blank job's value, so choosing that
+     * form shows it filled.
+     *
+     * @param ?array<string, mixed> $runs
+     * @return list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, string>}>
+     */
+    public static function runsFields(?array $runs, bool $none): array
+    {
+        $every = $runs === null ? self::RUNS_NONE : (string) $runs['every'];
+        $uses = static fn (string $form, string $key): bool => $runs !== null && $runs['every'] === $form && ($runs[$key] ?? '') !== '';
+        $hours = [];
+        foreach (BackupJobRules::RUNS_HOURS as $n) {
+            $hours[(string) $n] = (string) $n;
+        }
+        $days = [];
+        for ($day = 1; $day <= BackupJobRules::RUNS_MAX_MONTH_DAY; $day++) {
+            $days[(string) $day] = (string) $day;
+        }
+        $days[BackupJobRules::RUNS_LAST_DAY] = self::MONTH_LAST_DAY;
+        $at = $runs !== null && $runs['every'] !== 'hours' ? (string) $runs['at'] : (string) BackupJobRules::DEFAULT_RUNS['at'];
+        $label = self::RUNS_LABELS;
+
+        return [
+            self::field('job_runs_every', 'select', $label['job_runs_every'], $every, true, ($none && $runs === null ? [self::RUNS_NONE => self::RUNS] : []) + self::RUNS_OPTIONS),
+            self::field('job_runs_hours', 'select', $label['job_runs_hours'], $uses('hours', 'hours') ? (string) $runs['hours'] : (string) self::DEFAULT_HOURS, false, $hours),
+            self::field('job_runs_minute', 'text', $label['job_runs_minute'], $uses('hours', 'minute') ? (string) $runs['minute'] : '0', false, [], '', ['size' => '2', 'inputmode' => 'numeric']),
+            self::field('job_runs_weekday', 'select', $label['job_runs_weekday'], $uses('weekly', 'weekday') ? (string) $runs['weekday'] : 'monday', false, self::WEEKDAY_LABELS),
+            self::field('job_runs_month_day', 'select', $label['job_runs_month_day'], $uses('monthly', 'month_day') ? (string) $runs['month_day'] : '1', false, $days),
+            self::field('job_runs_at', 'text', $label['job_runs_at'], $at, false, [], '', ['size' => '5']),
+        ];
+    }
+
+    /** Name "Copy of (name)" for Duplicate, cut to the longest name a job takes. */
+    public static function duplicateName(string $name): string
+    {
+        return rtrim(mb_substr('Copy of ' . $name, 0, BackupJobRules::NAME_MAX, 'UTF-8'));
     }
 
     /**
@@ -289,16 +549,16 @@ final class BackupJobsView
         return [
             ['id' => 'relical-job-covers', 'label' => 'Covers', 'value' => self::COVERS, 'hint' => self::subscriptionCount($subscriptions)],
             ['id' => 'relical-job-type', 'label' => 'Backup type', 'value' => self::BACKUP_TYPE, 'hint' => ''],
-            ['id' => 'relical-job-runs', 'label' => 'Runs', 'value' => self::RUNS, 'hint' => ''],
         ];
     }
 
     /**
      * Add job's rows top to bottom (CONTENT s-job-add items 2 to 9 as far
      * as this version builds them): an element name is the row Plesk's form
-     * draws for it, "#id" a row of the page (plainRows() and the Keep row).
-     * Leave out log files stands inside Back up, under Website files, and
-     * the five Keep counts inside the Keep row.
+     * draws for it, "#id" a row of the page (plainRows(), the Runs row and
+     * the Keep row). Leave out log files stands inside Back up, under
+     * Website files; the Runs fields inside the Runs row; the Keep radios
+     * and the five Keep counts inside the Keep row.
      */
     public const FORM_ORDER = [
         self::ELEMENTS['name'],
@@ -311,8 +571,20 @@ final class BackupJobsView
     ];
 
     /**
+     * The page of one job's rows top to bottom after Name: the saved job
+     * as text, the Runs row, the saved Keep.
+     */
+    public const JOB_ORDER = [
+        self::ELEMENTS['name'],
+        '#relical-job-saved',
+        '#relical-job-runs',
+        '#relical-job-saved-keep',
+    ];
+
+    /**
      * Plesk's forgery token in a rendered Plesk form, for a control of the
-     * page that posts as a Plesk form would (Run now); '' when it has none.
+     * page that posts as a Plesk form would (Run now, Turn off, Turn on);
+     * '' when it has none.
      */
     public static function formToken(string $formHtml): string
     {
@@ -325,21 +597,24 @@ final class BackupJobsView
     }
 
     /**
-     * Add job's posted values as jobs.php add's payload fields. The form
-     * has no Runs row and no Keep everything yet: the job gets the blank
-     * job's Runs (BackupJobRules::DEFAULT_RUNS) and the Keep table.
+     * Add job's posted values as jobs.php add's payload fields, with the
+     * Runs and Keep everything the form chose (formRuns(), keepChoice()).
+     * With Keep everything the counts are sent as 0, whatever the hidden
+     * table holds; with the Keep table they are sent as typed, for
+     * BackupJobRules to check.
      *
-     * @param callable(string): mixed $value the form's value of an element name
-     * @return array{name: string, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array<string, string|bool>}
+     * @param callable(string): mixed      $value the form's value of an element name
+     * @param array<string, int|string>    $runs
+     * @return array{name: string, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array<string, int|string|bool>}
      */
-    public static function posted(callable $value): array
+    public static function posted(callable $value, array $runs, bool $everything): array
     {
         $text = static fn (string $element): string => is_string($v = $value($element)) ? $v : '';
         $sources = $value(self::ELEMENTS['sources']);
         $sources = is_array($sources) ? array_values(array_filter($sources, static fn ($s): bool => is_string($s) && isset(self::SOURCE_LABELS[$s]))) : [];
         $keep = [];
         foreach (self::KEEP_ELEMENTS as $tier => $element) {
-            $keep[$tier] = trim($text($element));
+            $keep[$tier] = $everything ? 0 : trim($text($element));
         }
 
         return [
@@ -347,9 +622,171 @@ final class BackupJobsView
             'sources' => array_values(array_intersect(array_keys(self::SOURCE_LABELS), $sources)),
             'leave_out_logs' => in_array($text(self::ELEMENTS['leave_out_logs']), ['1', 'on', 'true'], true),
             'destination' => $text(self::ELEMENTS['destination']),
-            'runs' => BackupJobRules::DEFAULT_RUNS,
-            'keep' => $keep + ['everything' => false],
+            'runs' => $runs,
+            'keep' => $keep + ['everything' => $everything],
         ];
+    }
+
+    /**
+     * The Runs the form chose, as the core takes them (BackupJobRules::runs):
+     * only the fields of the chosen form are read. A minute or a time the
+     * Runs cannot take gets its message under its field in $errors; a
+     * choice no select offers (a post no page makes) gets the rules'
+     * refusal under the select. "When you press Run now" is null, taken
+     * only where $none (the page of a job saved without Runs).
+     *
+     * @param callable(string): mixed $value
+     * @param array<string, string>   $errors element name => message, added to
+     * @return ?array<string, int|string> null for Run now only, or when refused
+     */
+    public static function formRuns(callable $value, bool $none, array &$errors): ?array
+    {
+        $text = static fn (string $element): string => is_string($v = $value($element)) ? trim($v) : '';
+        $every = $text(self::ELEMENTS['runs_every']);
+        if ($none && $every === self::RUNS_NONE) {
+            return null;
+        }
+        $runs = ['every' => $every, 'hours' => 0, 'minute' => 0, 'at' => '', 'weekday' => '', 'month_day' => ''];
+        $own = [];
+        if ($every === 'hours') {
+            $hours = $text(self::ELEMENTS['runs_hours']);
+            $runs['hours'] = preg_match('/^[0-9]{1,2}$/D', $hours) === 1 ? (int) $hours : $hours;
+            $minute = $text(self::ELEMENTS['runs_minute']);
+            if (preg_match('/^[0-9]{1,2}$/D', $minute) === 1 && (int) $minute <= 59) {
+                $runs['minute'] = (int) $minute;
+            } else {
+                $own[self::ELEMENTS['runs_minute']] = self::RUNS_MINUTE_BAD;
+            }
+        } elseif (in_array($every, ['daily', 'weekly', 'monthly'], true)) {
+            $at = $text(self::ELEMENTS['runs_at']);
+            if (preg_match('/^([01]?[0-9]|2[0-3]):([0-5][0-9])$/D', $at, $m) === 1) {
+                $runs['at'] = sprintf('%02d:%s', (int) $m[1], $m[2]);
+            } else {
+                $own[self::ELEMENTS['runs_at']] = self::RUNS_AT_BAD;
+            }
+            if ($every === 'weekly') {
+                $runs['weekday'] = $text(self::ELEMENTS['runs_weekday']);
+            }
+            if ($every === 'monthly') {
+                $runs['month_day'] = $text(self::ELEMENTS['runs_month_day']);
+            }
+        }
+        if ($own !== []) {
+            $errors += $own;
+            return null;
+        }
+        try {
+            return BackupJobRules::runs($runs);
+        } catch (InvalidArgumentException $e) {
+            $errors[self::ELEMENTS['runs_every']] = ucfirst($e->getMessage()) . '.';
+            return null;
+        }
+    }
+
+    /**
+     * Whether the Keep radios chose Keep everything (true) or the Keep
+     * table (false). A post that chose neither is refused under the radios
+     * ($errors), never taken as a Keep table: null.
+     *
+     * @param callable(string): mixed $value
+     * @param array<string, string>   $errors element name => message, added to
+     */
+    public static function keepChoice(callable $value, array &$errors): ?bool
+    {
+        $mode = $value(self::ELEMENTS['keep_mode']);
+        if ($mode === 'everything') {
+            return true;
+        }
+        if ($mode === 'table') {
+            return false;
+        }
+        $errors[self::ELEMENTS['keep_mode']] = self::KEEP_MODE_NONE;
+
+        return null;
+    }
+
+    /**
+     * Add job's Save, after Plesk's form (with its forgery token) is valid:
+     * every refusal under its field and nothing stored, or jobs.php add
+     * with the payload the form made, through $jobsPhp, and its answer.
+     *
+     * @param callable(string): mixed $value        the form's value of an element name
+     * @param list<string>            $destinations the ids of the destination records
+     * @param callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $jobsPhp runs jobs.php as root with these arguments
+     * @return array{stored: bool, errors: array<string, string>, level: string, message: string}
+     */
+    public static function saveNew(callable $value, array $destinations, string $actor, callable $jobsPhp): array
+    {
+        $errors = [];
+        $runs = self::formRuns($value, false, $errors);
+        $everything = self::keepChoice($value, $errors);
+        // A refused Runs or Keep choice stops the save below; the defaults
+        // only let the other fields' refusals be shown with it.
+        $posted = self::posted($value, $runs ?? BackupJobRules::DEFAULT_RUNS, $everything ?? false);
+        try {
+            $errors = self::errorElements(BackupJobRules::errors($posted, $destinations), $posted['keep']) + $errors;
+            $payload = self::addPayload($posted);
+        } catch (Throwable $e) {
+            return self::refused(ucfirst($e->getMessage()) . '.');
+        }
+        if ($errors !== [] || $runs === null || $everything === null) {
+            return ['stored' => false, 'errors' => $errors, 'level' => '', 'message' => ''];
+        }
+
+        return self::answer($jobsPhp(['add', $actor, $payload]), $posted['keep']);
+    }
+
+    /**
+     * Save on the page of one job: the new name and Runs, from the revision
+     * the page was built from, through jobs.php set.
+     *
+     * @param callable(string): mixed $value
+     * @param array<string, mixed>    $record the job as the page was built
+     * @param callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $jobsPhp
+     * @return array{stored: bool, errors: array<string, string>, level: string, message: string}
+     */
+    public static function saveJob(callable $value, array $record, string $actor, callable $jobsPhp): array
+    {
+        $errors = [];
+        $none = $record['runs'] === null;
+        $runs = self::formRuns($value, $none, $errors);
+        if ($errors !== []) {
+            return ['stored' => false, 'errors' => $errors, 'level' => '', 'message' => ''];
+        }
+        $rev = $value(self::REV_ELEMENT);
+        try {
+            $payload = self::setPayload(is_string($rev) && ctype_digit($rev) ? (int) $rev : 0, is_string($name = $value(self::ELEMENTS['name'])) ? $name : '', $runs);
+        } catch (Throwable $e) {
+            return self::refused(ucfirst($e->getMessage()) . '.');
+        }
+
+        return self::answer($jobsPhp(['set', (string) $record['id'], $actor, $payload]), []);
+    }
+
+    /**
+     * Turn off or Turn on (POST only): nothing is read or changed unless
+     * Plesk's form, with its forgery token, is valid ($formValid). Then
+     * jobs.php turn-off or turn-on, from the revision the page was built
+     * from ($rev), and the message for the page (level '' when there is
+     * none).
+     *
+     * @param array<string, mixed> $record
+     * @param callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $jobsPhp
+     * @return array{level: string, message: string}
+     */
+    public static function switchJob(bool $formValid, bool $on, array $record, mixed $rev, string $actor, callable $jobsPhp): array
+    {
+        if (!$formValid) {
+            return ['level' => '', 'message' => ''];
+        }
+        $name = (string) $record['name'];
+        $payload = (string) json_encode(['rev' => is_string($rev) && ctype_digit($rev) ? (int) $rev : 0]);
+        $result = $jobsPhp([$on ? 'turn-on' : 'turn-off', (string) $record['id'], $actor, $payload]);
+        if ($result['code'] !== 0 || !is_array($result['data']) || ($result['data']['ok'] ?? false) !== true) {
+            return ['level' => 'error', 'message' => self::notSwitched($name, $on, DestinationsView::refusal(RootScripts::error($result)))];
+        }
+
+        return ['level' => 'info', 'message' => $on ? self::turnedOn($name) : self::turnedOff($name)];
     }
 
     /**
@@ -358,7 +795,7 @@ final class BackupJobsView
      * that is wrong, or under Last when every count is 0.
      *
      * @param array<string, string> $errors BackupJobRules::errors() or jobs.php's `errors`
-     * @param array<string, string> $keep   the posted counts
+     * @param array<string, mixed>  $keep   the posted counts
      * @return array<string, string> element name => message
      */
     public static function errorElements(array $errors, array $keep): array
@@ -394,8 +831,8 @@ final class BackupJobsView
 
     /**
      * jobs.php set's payload: the revision the page was built from, the
-     * new name and the job's Runs as saved (the page cannot change them
-     * yet).
+     * new name and the Runs (null only for a job saved without Runs that
+     * keeps running by Run now).
      *
      * @param ?array<string, int|string> $runs
      */
@@ -405,9 +842,26 @@ final class BackupJobsView
     }
 
     /**
+     * The G13 line of the values a form holds (as it opens, or as it was
+     * posted): the Keep radios and counts and the Runs select and hours.
+     *
+     * @param callable(string): mixed $value
+     */
+    public static function g13Of(callable $value): string
+    {
+        $keep = ['everything' => $value(self::ELEMENTS['keep_mode']) === 'everything'];
+        foreach (self::KEEP_ELEMENTS as $tier => $element) {
+            $keep[$tier] = is_string($v = $value($element)) ? trim($v) : $v;
+        }
+        $every = $value(self::ELEMENTS['runs_every']);
+
+        return self::g13Line($keep, $every === self::RUNS_NONE ? null : ['every' => is_string($every) ? $every : '', 'hours' => (int) $value(self::ELEMENTS['runs_hours'])]);
+    }
+
+    /**
      * What Add job's page script needs: the element names, the order of
-     * the rows, the Keep counts in the order of the Keep row, the G13 line
-     * and the group line above the Back up ticks.
+     * the rows, the Keep counts in the order of the Keep row, the G13
+     * lines and the group line above the Back up ticks.
      */
     public static function formScript(): array
     {
@@ -415,8 +869,18 @@ final class BackupJobsView
             'names' => self::ELEMENTS + self::KEEP_ELEMENTS,
             'order' => self::FORM_ORDER,
             'keep' => array_values(self::KEEP_ELEMENTS),
-            'g13' => self::G13_HOURLY_ZERO,
+            'g13' => ['hours_zero' => self::G13_HOURLY_ZERO, 'lines' => self::G13, 'finer' => self::G13_FINER],
             'group' => self::SOURCE_GROUP,
+        ];
+    }
+
+    /** What the Runs row's script needs: the select, the fields in the row's order and which each choice shows. */
+    public static function runsScript(): array
+    {
+        return [
+            'every' => self::ELEMENTS['runs_every'],
+            'fields' => self::RUNS_ELEMENTS,
+            'shows' => self::RUNS_SHOWS,
         ];
     }
 
@@ -426,6 +890,29 @@ final class BackupJobsView
     public static function saved(string $name): string
     {
         return sprintf('Job %s saved', $name);
+    }
+
+    /** Under Add job's title after Duplicate (CONTENT C15, without its Start from sentence). */
+    public static function filledFrom(string $name): string
+    {
+        return sprintf('Filled from the job %1$s. Saved, the new job backs up again on its own; it does not copy what %1$s has already stored.', $name);
+    }
+
+    /** After Turn off (CONTENT, the page of one job; C14). */
+    public static function turnedOff(string $name): string
+    {
+        return sprintf('%s is off: it makes no new copies. What it stored stays restorable; nothing is deleted.', $name);
+    }
+
+    /** After Turn on. */
+    public static function turnedOn(string $name): string
+    {
+        return sprintf('%s is on.', $name);
+    }
+
+    public static function notSwitched(string $name, bool $on, string $why): string
+    {
+        return sprintf('%s could not be turned %s: %s.', $name, $on ? 'on' : 'off', rtrim($why, '.'));
     }
 
     /** After Run now. */
@@ -452,11 +939,12 @@ final class BackupJobsView
     // ----- reading the core and the root scripts -----
 
     /**
-     * The `jobs` of the core's report (contract 0.4.0 "Reading a job"),
-     * keyed by job id. A report that cannot be read is no error of the
-     * page: `available` false and the message say so.
+     * The `jobs` of the core's report (contract 0.4.0 "Reading a job" and
+     * "The report: on or off and the next run"), keyed by job id. A report
+     * that cannot be read is no error of the page: `available` false and
+     * the message say so.
      *
-     * @return array{available: bool, message: string, jobs: array<string, array{ok: bool, failed: int, last_run: ?string, last_success: ?string, warning: string, rows: list<array<string, mixed>>}>}
+     * @return array{available: bool, message: string, jobs: array<string, array{ok: bool, failed: int, last_run: ?string, last_success: ?string, warning: string, rows: list<array<string, mixed>>, enabled: ?bool, next_run_local: ?string}>}
      */
     public static function results(int $code, string $stdout, bool $timedOut): array
     {
@@ -487,6 +975,8 @@ final class BackupJobsView
                 'last_success' => is_string($entry['last_success'] ?? null) && $entry['last_success'] !== '' ? $entry['last_success'] : null,
                 'warning' => is_string($entry['warning'] ?? null) ? $entry['warning'] : '',
                 'rows' => array_values(array_filter(is_array($entry['rows'] ?? null) ? $entry['rows'] : [], 'is_array')),
+                'enabled' => is_bool($entry['enabled'] ?? null) ? $entry['enabled'] : null,
+                'next_run_local' => is_string($entry['next_run_local'] ?? null) && $entry['next_run_local'] !== '' ? $entry['next_run_local'] : null,
             ];
         }
 
@@ -568,6 +1058,74 @@ final class BackupJobsView
     }
 
     // ----- internals -----
+
+    /**
+     * @param array<string, string> $options
+     * @param array<string, string> $attributes
+     * @return array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, string>}
+     */
+    private static function field(string $name, string $type, string $label, mixed $value, bool $required, array $options = [], string $description = '', array $attributes = []): array
+    {
+        return [
+            'name' => $name, 'type' => $type, 'label' => $label, 'value' => $value, 'required' => $required,
+            'options' => $options, 'description' => $description, 'attributes' => $attributes,
+        ];
+    }
+
+    /**
+     * Status On with the next run (the report's `next_run_local`, "" when
+     * there is none: Run now only, or the report cannot say), or Off.
+     *
+     * @param array<string, mixed> $record
+     * @return array{word: string, class: string, next: string}
+     */
+    private static function onOff(array $record, array $results): array
+    {
+        if (($record['enabled'] ?? true) === false) {
+            return self::pill(self::STATUS_OFF) + ['next' => ''];
+        }
+        $result = $results['jobs'][(string) $record['id']] ?? null;
+        $next = ($record['runs'] ?? null) !== null && is_array($result) ? self::nextRun($result['next_run_local'] ?? null) : '';
+
+        return self::pill(self::STATUS_ON) + ['next' => $next];
+    }
+
+    /**
+     * jobs.php's answer to add or set: stored ("Job (name) saved"), refused
+     * under its fields, or refused or failed as a whole (under Name, and as
+     * a message).
+     *
+     * @param array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $result
+     * @param array<string, mixed> $keep the posted Keep counts
+     * @return array{stored: bool, errors: array<string, string>, level: string, message: string}
+     */
+    private static function answer(array $result, array $keep): array
+    {
+        $data = $result['data'];
+        if ($result['code'] !== 0 || !is_array($data)) {
+            $error = RootScripts::error($result);
+
+            return self::refused(DestinationsView::refusal($error) . (str_ends_with($error, '.') ? '' : '.'));
+        }
+        if (($data['ok'] ?? false) !== true) {
+            $errors = is_array($data['errors'] ?? null) ? array_filter($data['errors'], 'is_string') : [];
+
+            return [
+                'stored' => false,
+                'errors' => $errors !== [] ? self::errorElements($errors, $keep) : [self::ELEMENTS['name'] => (string) ($data['message'] ?? 'Not saved.')],
+                'level' => '',
+                'message' => '',
+            ];
+        }
+
+        return ['stored' => true, 'errors' => [], 'level' => 'info', 'message' => self::saved((string) ($data['record']['name'] ?? ''))];
+    }
+
+    /** @return array{stored: bool, errors: array<string, string>, level: string, message: string} */
+    private static function refused(string $message): array
+    {
+        return ['stored' => false, 'errors' => [self::ELEMENTS['name'] => $message], 'level' => 'error', 'message' => $message];
+    }
 
     /**
      * The Last run of job $id: Running while its lock or relical.lock is

@@ -13,12 +13,14 @@ use PHPUnit\Framework\TestCase;
 /**
  * The Jobs tab, Add job and the page of one job rendered with what
  * JobsController hands them, in CONTENT's words (s-jobs with its empty
- * state, s-job-add, "The page of one job"), and what they read from the
- * report and running.php.
+ * state, s-job-add, "The page of one job"), what they read from the
+ * report and running.php, and what their forms send to jobs.php (a
+ * recording jobs.php stands in for root).
  */
 final class BackupJobsViewTest extends TestCase
 {
     private const VIEWS = __DIR__ . '/../plib/views/scripts/jobs/';
+    private const FIXTURES = __DIR__ . '/fixtures/contract/';
     private const NOW = '2026-11-11T09:00:00Z';
     private const DESTINATIONS = ['d1' => 'Backup server'];
 
@@ -78,19 +80,63 @@ final class BackupJobsViewTest extends TestCase
     }
 
     /** @return array<string, mixed> a saved job, as jobs.php returns it */
-    private static function job(string $name = 'Website backup', array $keep = BackupJobRules::DEFAULT_KEEP, array $sources = ['files', 'db'], bool $leaveOutLogs = true): array
+    private static function job(string $name = 'Website backup', array $keep = BackupJobRules::DEFAULT_KEEP, array $sources = ['files', 'db'], bool $leaveOutLogs = true, array $runs = BackupJobRules::DEFAULT_RUNS): array
     {
         return BackupJobRules::create('j1', BackupJobRules::values([
-            'name' => $name, 'sources' => $sources, 'leave_out_logs' => $leaveOutLogs, 'destination' => 'd1', 'runs' => BackupJobRules::DEFAULT_RUNS, 'keep' => $keep,
+            'name' => $name, 'sources' => $sources, 'leave_out_logs' => $leaveOutLogs, 'destination' => 'd1', 'runs' => $runs, 'keep' => $keep,
         ], ['d1']), 'admin', self::NOW);
+    }
+
+    /** A record as jobs.php writes and reads it, checked by BackupJobRules. */
+    private static function record(array $record): array
+    {
+        return BackupJobRules::decode(BackupJobRules::encode($record), (string) $record['id']);
+    }
+
+    /**
+     * The records of the contract's config-jobs-runs.json (S2-E4): Hourly
+     * sites (every hour at minute 15), Weekly sites (off) and Site archive
+     * (daily at 01:00, Keep everything).
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function fixtureRecords(): array
+    {
+        $config = json_decode((string) file_get_contents(self::FIXTURES . 'config-jobs-runs.json'), true);
+        $records = [];
+        foreach ($config['jobs'] as $job) {
+            $records[] = self::record(['rev' => 2] + $job + [
+                'turned_off' => $job['enabled'] ? null : '2026-11-10T12:30:00Z',
+                'created' => '2026-11-01T00:00:00Z', 'changed' => '2026-11-01T00:00:00Z', 'changed_by' => 'admin',
+            ]);
+        }
+
+        return $records;
+    }
+
+    /** A job slice 1 saved: the contract's config-jobs.json, Runs null, no runs_since, no turned_off. */
+    private static function sliceOneRecord(): array
+    {
+        $config = json_decode((string) file_get_contents(self::FIXTURES . 'config-jobs.json'), true);
+        $job = $config['jobs'][0];
+        unset($job['runs_since']);
+        $record = ['id' => $job['id'], 'rev' => 1] + $job + ['created' => self::NOW, 'changed' => self::NOW, 'changed_by' => 'admin'];
+        $file = json_decode(BackupJobRules::encode($record + ['turned_off' => null]), true);
+        unset($file['turned_off']);
+
+        return BackupJobRules::decode((string) json_encode($file), 'j1');
     }
 
     /** The core's report from the contract fixture (contract 0.4.0 "Reading a job"). */
     private static function fixtureResults(): array
     {
-        $report = (string) file_get_contents(__DIR__ . '/fixtures/contract/report-jobs.json');
+        return BackupJobsView::results(0, (string) file_get_contents(self::FIXTURES . 'report-jobs.json'), false);
+    }
 
-        return BackupJobsView::results(0, $report, false);
+    /** The core's report of config-jobs-runs.json (S2-C7's golden). */
+    private static function runsResults(): array
+    {
+        return BackupJobsView::results(0, (string) file_get_contents(self::FIXTURES . 'report-jobs-runs.json'), false);
     }
 
     private static function locks(bool $running = false, array $jobs = []): array
@@ -117,7 +163,11 @@ final class BackupJobsViewTest extends TestCase
     {
         $html = '';
         foreach ($fields as $field) {
-            $html .= sprintf('<div class="form-row"><label>%s%s</label>', $field['label'], $field['required'] ? ' *' : '');
+            if ($field['type'] === 'hidden') {
+                $html .= sprintf('<input type="hidden" name="%s" value="%s" id="%1$s">', $field['name'], htmlspecialchars((string) $field['value']));
+                continue;
+            }
+            $html .= sprintf('<div class="form-row"><label for="%s">%s%s</label>', $field['name'], $field['label'], $field['required'] ? ' *' : '');
             if ($field['type'] === 'select') {
                 $html .= '<select name="' . $field['name'] . '">';
                 foreach ($field['options'] as $value => $label) {
@@ -127,6 +177,10 @@ final class BackupJobsViewTest extends TestCase
             } elseif ($field['type'] === 'multiCheckbox') {
                 foreach ($field['options'] as $value => $label) {
                     $html .= sprintf('<label><input type="checkbox" name="%s[]" value="%s"%s>%s</label>', $field['name'], $value, in_array($value, $field['value'], true) ? ' checked' : '', $label);
+                }
+            } elseif ($field['type'] === 'radio') {
+                foreach ($field['options'] as $value => $label) {
+                    $html .= sprintf('<label><input type="radio" name="%s" value="%s"%s>%s</label><br>', $field['name'], $value, (string) $value === $field['value'] ? ' checked' : '', $label);
                 }
             } elseif ($field['type'] === 'checkbox') {
                 $html .= sprintf('<input type="checkbox" name="%s" value="1"%s>', $field['name'], $field['value'] === '1' ? ' checked' : '');
@@ -145,14 +199,25 @@ final class BackupJobsViewTest extends TestCase
         return PageMarkup::pleskForm($html);
     }
 
-    private static function add(array $destinations = self::DESTINATIONS, array $errors = [], ?int $count = 334): string
+    /** The value of each element as the form opens. */
+    private static function values(array $fields): callable
     {
+        $values = array_column($fields, 'value', 'name');
+
+        return static fn (string $element): mixed => $values[$element] ?? null;
+    }
+
+    private static function add(array $destinations = self::DESTINATIONS, array $errors = [], ?int $count = 334, ?array $from = null): string
+    {
+        $fields = BackupJobsView::addFields($destinations, $from);
+
         return self::render(self::VIEWS . 'add.phtml', [
             'zone' => 'Server time: SAST (UTC+2)',
             'error' => '',
+            'filledFrom' => $from === null ? '' : BackupJobsView::filledFrom((string) $from['name']),
             'plainRows' => BackupJobsView::plainRows($count),
-            'g13' => BackupJobsView::g13Line(BackupJobRules::DEFAULT_KEEP),
-            'form' => self::form(BackupJobsView::addFields($destinations), $errors),
+            'g13' => BackupJobsView::g13Of(self::values($fields)),
+            'form' => self::form($fields, $errors),
             'backUrl' => '/jobs/index',
         ]);
     }
@@ -166,13 +231,51 @@ final class BackupJobsViewTest extends TestCase
             'facts' => $facts,
             'resultsMessage' => $results['message'],
             'savedRows' => BackupJobsView::savedRows($record, self::DESTINATIONS, 334),
-            'form' => PageMarkup::pleskForm('<div class="form-row"><label>Name *</label><input name="job_name" value="' . htmlspecialchars((string) $record['name']) . '"></div><input type="hidden" name="job_rev" value="1">'),
+            'savedKeep' => BackupJobsView::savedKeep($record),
+            'form' => self::form(BackupJobsView::jobFields($record)),
             'runUrl' => '/modules/relical/index.php/jobs/run',
+            'enabled' => $record['enabled'] === true,
+            'switchUrl' => '/modules/relical/index.php/jobs/' . ($record['enabled'] === true ? 'turn-off' : 'turn-on'),
+            'duplicateUrl' => '/modules/relical/index.php/jobs/add?from=' . $record['id'],
             'jobId' => (string) $record['id'],
+            'rev' => (int) $record['rev'],
             'logUrl' => '/index/log',
             'refreshSeconds' => $facts['refresh_seconds'],
-            'refreshUrl' => '/jobs/edit?id=j1',
+            'refreshUrl' => '/jobs/edit?id=' . $record['id'],
         ]);
+    }
+
+    /**
+     * A jobs.php that records each call and answers as root would, for the
+     * saves and switches BackupJobsView decides.
+     *
+     * @param list<list<string>> $calls the arguments of each call, added to
+     */
+    private static function jobsPhp(array &$calls, ?array $answer = null, int $code = 0): callable
+    {
+        return static function (array $args) use (&$calls, $answer, $code): array {
+            $calls[] = $args;
+            $data = $answer ?? ['ok' => true, 'message' => '', 'record' => ['name' => 'Site archive']];
+
+            return ['code' => $code, 'data' => $data, 'stdout' => (string) json_encode($data), 'stderr' => '', 'timed_out' => false];
+        };
+    }
+
+    /** What Add job posts: its fields as they open, with $changes. */
+    private static function post(array $fields, array $changes): callable
+    {
+        $values = array_merge(array_column($fields, 'value', 'name'), $changes);
+
+        return static fn (string $element): mixed => $values[$element] ?? null;
+    }
+
+    /** jobs.php add's payload as root reads it. */
+    private static function sentPayload(array $call): array
+    {
+        self::assertSame('add', $call[0]);
+        self::assertSame('admin', $call[1]);
+
+        return BackupJobRules::addPayload($call[2]);
     }
 
     // ----- s-jobs -----
@@ -186,7 +289,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('<a class="relical-button relical-primary" href="/jobs/add">Add job</a>', $html);
         self::assertStringContainsString('<th>Name</th><th>Backs up</th><th>Covers</th><th>Destination</th><th>Runs</th><th>Keep</th><th>Last run</th><th>Status</th>', $html);
         self::assertMatchesRegularExpression(
-            '#<td><a href="/jobs/edit\?id=j1">Website backup</a></td>\s*<td>Website files, Databases</td>\s*<td>Whole server</td>\s*<td>Backup server</td>\s*<td>When you press Run now</td>\s*<td>14d · 8w · 12m</td>\s*'
+            '#<td><a href="/jobs/edit\?id=j1">Website backup</a></td>\s*<td>Website files, Databases</td>\s*<td>Whole server</td>\s*<td>Backup server</td>\s*<td>Daily at 01:00</td>\s*<td>14d · 8w · 12m</td>\s*'
             . '<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 04:00</td>\s*<td><span class="relical-pill relical-pill-ok">On</span></td>#u',
             $html
         );
@@ -195,6 +298,77 @@ final class BackupJobsViewTest extends TestCase
         // No Type, no Backup type column, no actions column, no grouping (D045).
         self::assertStringNotContainsString('Type', $html);
         self::assertStringNotContainsString('Rebuilds server', $html);
+    }
+
+    /**
+     * Several jobs (S2-E4's records) against the core's golden report
+     * (S2-C7): sorted by name, Runs in words, Keep "Everything" for Keep
+     * everything, Status On with the next run as the core wrote its wall
+     * time (its zone is UTC+1, the panel's PHP zone UTC+2: 12:15 stays
+     * 12:15), or Off.
+     */
+    public function testTheJobsListShowsEachJobsRunsKeepAndOnWithItsNextRunFromTheReport(): void
+    {
+        $rows = BackupJobsView::rows(self::fixtureRecords(), ['d1' => 'Backup server'], self::runsResults(), self::locks(), [self::class, 'jobUrl'], self::zone());
+
+        self::assertSame(['Hourly sites', 'Site archive', 'Weekly sites'], array_column($rows, 'name'));
+        self::assertSame(['Every hour at minute 15', 'Daily at 01:00', 'Weekly on Sunday at 03:00'], array_column($rows, 'runs'));
+        self::assertSame(['24h · 7d', 'Everything', '14d · 8w · 12m'], array_column($rows, 'keep'));
+        self::assertSame([
+            ['word' => 'On', 'class' => 'relical-pill-ok', 'next' => '12 Nov 2026 12:15'],
+            ['word' => 'On', 'class' => 'relical-pill-ok', 'next' => '12 Nov 2026 01:00'],
+            ['word' => 'Off', 'class' => 'relical-pill-off', 'next' => ''],
+        ], array_column($rows, 'status'));
+
+        $html = self::index($rows);
+        self::assertMatchesRegularExpression(
+            '#<td><a href="/jobs/edit\?id=j1">Hourly sites</a></td>\s*<td>Website files, Databases</td>\s*<td>Whole server</td>\s*<td>Backup server</td>\s*<td>Every hour at minute 15</td>\s*<td>24h · 7d</td>\s*'
+            . '<td>&ndash;</td>\s*<td><span class="relical-pill relical-pill-ok">On</span><br><span class="relical-muted">next 12 Nov 2026 12:15</span></td>#u',
+            $html
+        );
+        self::assertMatchesRegularExpression('#<td>Daily at 01:00</td>\s*<td>Everything</td>\s*<td>&ndash;</td>\s*<td><span class="relical-pill relical-pill-ok">On</span><br><span class="relical-muted">next 12 Nov 2026 01:00</span></td>#u', $html);
+        self::assertMatchesRegularExpression('#<td>Weekly on Sunday at 03:00</td>\s*<td>14d · 8w · 12m</td>\s*<td>&ndash;</td>\s*<td><span class="relical-pill relical-pill-off">Off</span></td>#u', $html);
+        self::assertStringContainsString('3 items total', $html);
+        self::assertSame([], PageMarkup::duplicateIds($html));
+    }
+
+    public function testRunsReadAsOneLineForEachForm(): void
+    {
+        $runs = static fn (array $r): string => BackupJobsView::runsText(BackupJobRules::runs($r + ['hours' => 0, 'minute' => 0, 'at' => '', 'weekday' => '', 'month_day' => '']));
+
+        self::assertSame('Daily at 01:00', $runs(['every' => 'daily', 'at' => '01:00']));
+        self::assertSame('Every 2 hours at minute 15', $runs(['every' => 'hours', 'hours' => 2, 'minute' => 15]));
+        self::assertSame('Every hour at minute 0', $runs(['every' => 'hours', 'hours' => 1, 'minute' => 0]));
+        self::assertSame('Weekly on Sunday at 03:00', $runs(['every' => 'weekly', 'weekday' => 'sunday', 'at' => '03:00']));
+        self::assertSame('Monthly on day 1 at 01:00', $runs(['every' => 'monthly', 'month_day' => '1', 'at' => '01:00']));
+        self::assertSame('Monthly on the last day at 23:30', $runs(['every' => 'monthly', 'month_day' => 'last', 'at' => '23:30']));
+        self::assertSame('When you press Run now', BackupJobsView::runsText(null));
+    }
+
+    /** A job slice 1 saved without Runs: "When you press Run now" and On, with no next run. */
+    public function testAJobSavedWithoutRunsReadsRunNowAndOnWithoutANextTime(): void
+    {
+        $record = self::sliceOneRecord();
+        self::assertNull($record['runs']);
+        $rows = BackupJobsView::rows([$record], self::DESTINATIONS, self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone());
+
+        self::assertSame('When you press Run now', $rows[0]['runs']);
+        self::assertSame(['word' => 'On', 'class' => 'relical-pill-ok', 'next' => ''], $rows[0]['status']);
+    }
+
+    /** The next run is the wall time the core wrote, in its zone; anything else is no next run. */
+    public function testTheNextRunKeepsTheCoresWallTime(): void
+    {
+        self::assertSame('12 Nov 2026 12:15', BackupJobsView::nextRun('2026-11-12T12:15:00+01:00'));
+        self::assertSame('12 Nov 2026 01:00', BackupJobsView::nextRun('2026-11-12T01:00:00-05:00'));
+        self::assertSame('', BackupJobsView::nextRun(null));
+        self::assertSame('', BackupJobsView::nextRun('tomorrow'));
+        self::assertSame('', BackupJobsView::nextRun('2026-11-12 12:15'));
+        $results = self::runsResults();
+        self::assertSame('2026-11-12T12:15:00+01:00', $results['jobs']['j1']['next_run_local']);
+        self::assertTrue($results['jobs']['j1']['enabled']);
+        self::assertFalse($results['jobs']['j2']['enabled']);
+        self::assertNull($results['jobs']['j2']['next_run_local']);
     }
 
     public function testNothingSetUpShowsTheLineWithItsLinkInPlaceOfTheList(): void
@@ -261,13 +435,15 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame('The results of the job runs could not be read: config: no destination', BackupJobsView::results(1, '{"error":"config: no destination"}', false)['message']);
     }
 
-    public function testTheKeepColumnNamesTheTiersThatAreSet(): void
+    public function testTheKeepColumnNamesTheTiersThatAreSetOrEverything(): void
     {
         self::assertSame('14d · 8w · 12m', BackupJobsView::keepShort(BackupJobRules::DEFAULT_KEEP));
         self::assertSame('12h · 7d · 4w', BackupJobsView::keepShort(['hourly' => 12, 'daily' => 7, 'weekly' => 4, 'monthly' => 0, 'last' => 0]));
         self::assertSame('4w · 3m', BackupJobsView::keepShort(['hourly' => 0, 'daily' => 0, 'weekly' => 4, 'monthly' => 3, 'last' => 0]));
         self::assertSame('10 last', BackupJobsView::keepShort(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 10]));
         self::assertSame('Hourly 0 · Daily 14 · Weekly 8 · Monthly 12 · Last 0', BackupJobsView::keepLong(BackupJobRules::DEFAULT_KEEP + ['everything' => false]));
+        self::assertSame('Everything', BackupJobsView::keepColumn(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => true]));
+        self::assertSame('14d · 8w · 12m', BackupJobsView::keepColumn(BackupJobRules::DEFAULT_KEEP + ['everything' => false]));
     }
 
     public function testTheListIsSortedByName(): void
@@ -285,7 +461,10 @@ final class BackupJobsViewTest extends TestCase
     {
         $html = self::add();
 
-        $order = ['<label>Name *</label>', '<label>Back up *</label>', 'Website files', 'Databases', '<label>Leave out log files</label>', '<label>Destination *</label>', '<label>Hourly</label>', '<label>Daily</label>', '<label>Weekly</label>', '<label>Monthly</label>', '<label>Last</label>'];
+        $order = ['<label for="job_name">Name *</label>', '<label for="job_sources">Back up *</label>', 'Website files', 'Databases', '<label for="job_leave_out_logs">Leave out log files</label>', '<label for="job_destination">Destination *</label>',
+            '<label for="job_runs_every">How often *</label>', '<label for="job_runs_hours">Hours between runs</label>', '<label for="job_runs_minute">hours at minute</label>', '<label for="job_runs_weekday">on</label>', '<label for="job_runs_month_day">on day</label>', '<label for="job_runs_at">at</label>',
+            '<label for="job_keep_mode">Keep *</label>', '>Keep table</label>', '>Keep everything (archive)</label>',
+            '<label for="job_keep_hourly">Hourly</label>', '<label for="job_keep_daily">Daily</label>', '<label for="job_keep_weekly">Weekly</label>', '<label for="job_keep_monthly">Monthly</label>', '<label for="job_keep_last">Last</label>'];
         $at = -1;
         foreach ($order as $part) {
             $next = strpos($html, $part);
@@ -309,6 +488,60 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('Last keeps the newest backups, whatever their age', $html);
     }
 
+    /**
+     * CONTENT s-job-add item 8: one select, Every N hours · Daily · Weekly
+     * · Monthly, Daily chosen, and the fields each needs: every [1, 2, 3, 4,
+     * 6, 8, 12] hours at minute [0]; at [01:00]; on [Monday] at [01:00]; on
+     * day [1 to 28, Last] at [01:00]; the grey line of U3 under it.
+     */
+    public function testRunsIsOneRowWithItsSelectItsFieldsAndItsLine(): void
+    {
+        $html = self::add();
+
+        self::assertStringContainsString('<select name="job_runs_every"><option value="hours">Every N hours</option><option value="daily" selected>Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select>', $html);
+        self::assertStringContainsString('<select name="job_runs_hours"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option><option value="12">12</option></select>', $html);
+        self::assertStringContainsString('<input name="job_runs_minute" value="0">', $html);
+        self::assertStringContainsString('<select name="job_runs_weekday"><option value="monday" selected>Monday</option><option value="tuesday">Tuesday</option>', $html);
+        self::assertStringContainsString('<option value="sunday">Sunday</option></select>', $html);
+        self::assertStringContainsString('<select name="job_runs_month_day"><option value="1" selected>1</option>', $html);
+        self::assertStringContainsString('<option value="28">28</option><option value="last">Last</option></select>', $html);
+        self::assertStringContainsString('<input name="job_runs_at" value="01:00">', $html);
+        self::assertSame(1, preg_match('#<div class="relical-dest-rows relical-job-plain" id="relical-job-runs">\s*<div class="relical-row"><span class="relical-label">Runs</span><div><div class="relical-runs" id="relical-runs-fields"></div>'
+            . '<span class="relical-hint">A run stores what it finds. Something added and deleted again between two runs is not stored.</span></div></div>#', $html));
+        self::assertStringNotContainsString('When you press Run now', $html, 'Add job offers no Run now only');
+
+        // The script puts the fields in the row and shows those of the chosen form.
+        $config = PageMarkup::config($html, 'relical-runs');
+        self::assertSame(['job_runs_every', 'job_runs_hours', 'job_runs_minute', 'job_runs_weekday', 'job_runs_month_day', 'job_runs_at'], $config['fields']);
+        self::assertSame(['job_runs_hours', 'job_runs_minute'], $config['shows']['hours']);
+        self::assertSame(['job_runs_at'], $config['shows']['daily']);
+        self::assertSame(['job_runs_weekday', 'job_runs_at'], $config['shows']['weekly']);
+        self::assertSame(['job_runs_month_day', 'job_runs_at'], $config['shows']['monthly']);
+        $script = PageMarkup::script($html, 'relical-runs');
+        self::assertMatchesRegularExpression('/cfg\.fields\.forEach\(function \(name\) \{ var row = rowOf\(name\); if \(row\) \{ rows\[name\] = row; if \(fields\) \{ fields\.appendChild\(row\); \} \} \}\);/', $script, 'each field goes into the Runs row');
+        self::assertMatchesRegularExpression("/var shown = \\(every && cfg\\.shows\\[every\\.value\\]\\) \\|\\| \\[\\];.*?rows\\[name\\]\\.style\\.display = shown\\.indexOf\\(name\\) < 0 \\? 'none' : '';.*?every\\.addEventListener\\('change', showRuns\\);.*?showRuns\\(\\);/", $script, 'only the chosen form\'s fields show');
+    }
+
+    /**
+     * CONTENT s-job-add item 9: the radios Keep table (chosen on a blank
+     * job) with its one row of five fields and its helper, and Keep
+     * everything (archive) with its grey line, both in the HTML as it
+     * arrives.
+     */
+    public function testKeepIsTwoRadiosWithTheTableAndKeepEverythingsLine(): void
+    {
+        $html = self::add();
+
+        self::assertStringContainsString('<label><input type="radio" name="job_keep_mode" value="table" checked>Keep table</label><br>', $html);
+        self::assertStringContainsString('<label><input type="radio" name="job_keep_mode" value="everything">Keep everything (archive)</label><br>', $html);
+        self::assertStringContainsString('<div class="relical-sub-option" id="relical-keep-everything"><span class="relical-hint">Nothing is thinned out: every restore point stays, so anything deleted later can still be restored. Storage grows with every run.</span></div>', $html);
+        self::assertSame(1, substr_count($html, 'Storage grows with every run.'));
+
+        $script = PageMarkup::script($html, 'relical-job');
+        self::assertMatchesRegularExpression('/if \(choice && modeRow\) \{ choice\.appendChild\(modeRow\); \} if \(table && tableRadio\) \{ after\(table, tableRadio\); \} if \(everything && everythingRadio\) \{ after\(everything, everythingRadio\); \}/', $script, 'the radios in the Keep row, the table under Keep table, the line under Keep everything');
+        self::assertMatchesRegularExpression("/table\\.style\\.display = everythingRadio && everythingRadio\\.checked \\? 'none' : '';.*?everything\\.style\\.display = everythingRadio && everythingRadio\\.checked \\? '' : 'none';/", $script, 'the table shows only while it is chosen');
+    }
+
     public function testAddJobShowsEachChoiceWithOneBuiltOptionAsPlainText(): void
     {
         $html = self::add();
@@ -316,9 +549,6 @@ final class BackupJobsViewTest extends TestCase
         self::assertMatchesRegularExpression('#<span class="relical-label">Covers</span><div><span>The whole server</span><span class="relical-hint">334 subscriptions</span></div>#', $html);
         // The Backup type line, word for word (decision 045).
         self::assertStringContainsString('<span class="relical-label">Backup type</span><div><span>Incremental. The first run copies everything; each later run stores only what changed. Every copy restores on its own, as a full copy would.</span>', $html);
-        self::assertStringContainsString('<span class="relical-label">Runs</span><div><span>When you press Run now</span>', $html);
-        // The G13 line: with Hourly 0 and Daily above 0, Run now several times a day keeps each day's last copy.
-        self::assertStringContainsString('<span class="relical-hint" id="relical-g13">Hourly is 0, so of each day only its last copy is kept.</span>', $html);
         self::assertStringContainsString('<span class="relical-label">Covers</span><div><span>The whole server</span></div>', self::add(self::DESTINATIONS, [], null), 'no count when Plesk cannot say');
         self::assertSame('1 subscription', BackupJobsView::subscriptionCount(1));
     }
@@ -327,20 +557,42 @@ final class BackupJobsViewTest extends TestCase
     {
         $html = self::add();
 
-        foreach (['Start from', 'Blank job', 'Mail', 'Plesk configuration', 'Server settings', 'Extra folders', 'Leave out</label>', 'Except', 'Keep everything',
-            'Warn when older than', 'Customers may restore', 'Mail failures to', 'Every N hours', 'Daily at', 'service plan', 'plan item', 'Storage Box', 'Type</label>'] as $absent) {
+        foreach (['Start from', 'Blank job', 'Mail', 'Plesk configuration', 'Server settings', 'Extra folders', 'Leave out</label>', 'Except',
+            'Warn when older than', 'Customers may restore', 'Mail failures to', 'service plan', 'plan item', 'Storage Box', 'Type</label>', 'Filled from'] as $absent) {
             self::assertStringNotContainsString($absent, $html, $absent);
         }
     }
 
-    public function testTheG13LineFollowsTheKeepTable(): void
+    /** G13 (CONTENT item 9) follows Runs, word for word. */
+    public function testTheG13LineFollowsRunsAndTheKeepTable(): void
     {
-        self::assertSame('Hourly is 0, so of each day only its last copy is kept.', BackupJobsView::g13Line(BackupJobRules::DEFAULT_KEEP));
-        self::assertSame('Hourly is 0, so of each day only its last copy is kept.', BackupJobsView::g13Line(['hourly' => '0', 'daily' => '3', 'weekly' => '', 'monthly' => '', 'last' => '']));
-        self::assertSame('', BackupJobsView::g13Line(['hourly' => 24, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0]));
-        self::assertSame('', BackupJobsView::g13Line(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 1]));
-        $config = json_decode(html_entity_decode((string) preg_replace('/^.*<div id="relical-job" data-config="([^"]*)">.*$/s', '$1', self::add()), ENT_QUOTES), true);
-        self::assertSame('Hourly is 0, so of each day only its last copy is kept.', $config['g13'], 'the page script keeps the line true as the counts are typed');
+        $runs = static fn (string $every, int $hours = 0): array => ['every' => $every, 'hours' => $hours];
+        $keep = static fn (int $h, int $d, int $w = 8): array => ['hourly' => $h, 'daily' => $d, 'weekly' => $w, 'monthly' => 12, 'last' => 0];
+
+        self::assertSame('With Runs daily, Hourly keeps that many of the newest copies.', BackupJobsView::g13Line($keep(24, 7), $runs('daily')));
+        self::assertSame('With Runs weekly, Hourly and Daily each keep that many of the newest copies.', BackupJobsView::g13Line($keep(0, 7), $runs('weekly')));
+        self::assertSame('With Runs monthly, Hourly, Daily and Weekly each keep that many of the newest copies.', BackupJobsView::g13Line($keep(0, 0, 4), $runs('monthly')));
+        self::assertSame('Hourly is 0, so of each day only its last copy is kept.', BackupJobsView::g13Line($keep(0, 14), $runs('hours', 2)));
+        self::assertSame('With Runs every 2 hours, Hourly keeps that many of the newest copies.', BackupJobsView::g13Line($keep(12, 7), $runs('hours', 2)));
+        // No tier finer than Runs above 0: no line.
+        self::assertSame('', BackupJobsView::g13Line(BackupJobRules::DEFAULT_KEEP, BackupJobRules::DEFAULT_RUNS));
+        self::assertSame('', BackupJobsView::g13Line($keep(0, 0, 0), $runs('weekly')));
+        self::assertSame('', BackupJobsView::g13Line($keep(24, 7), $runs('hours', 1)));
+        // Keep everything: no line.
+        self::assertSame('', BackupJobsView::g13Line(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => true], $runs('hours', 2)));
+        // Run now only (a job slice 1 saved): many runs a day, as every N hours.
+        self::assertSame('Hourly is 0, so of each day only its last copy is kept.', BackupJobsView::g13Line(BackupJobRules::DEFAULT_KEEP, null));
+        self::assertSame('Hourly is 0, so of each day only its last copy is kept.', BackupJobsView::g13Line(['hourly' => '0', 'daily' => '3', 'weekly' => '', 'monthly' => '', 'last' => ''], $runs('hours', 6)));
+
+        // The line for the form's values is in the HTML as it arrives (the blank job: none, hidden).
+        self::assertStringContainsString('<span class="relical-hint" id="relical-g13" hidden></span>', self::add());
+        $hourly = BackupJobsView::addFields(self::DESTINATIONS, self::fixtureRecords()[0]);
+        self::assertSame('With Runs every 2 hours, Hourly keeps that many of the newest copies.', BackupJobsView::g13Of(self::post($hourly, ['job_runs_hours' => '2'])));
+        self::assertSame('', BackupJobsView::g13Of(self::values($hourly)), 'every hour: no tier finer than Runs');
+        $config = PageMarkup::config(self::add(), 'relical-job');
+        self::assertSame(BackupJobsView::G13, $config['g13']['lines'], 'the page script keeps the line true as Runs and the counts change');
+        self::assertSame('Hourly is 0, so of each day only its last copy is kept.', $config['g13']['hours_zero']);
+        self::assertSame(BackupJobsView::G13_FINER, $config['g13']['finer']);
         self::assertSame('For each covered subscription:', $config['group']);
         self::assertSame('job_keep_hourly', $config['names']['hourly']);
     }
@@ -357,14 +609,15 @@ final class BackupJobsViewTest extends TestCase
 
     public function testEachRefusalStandsUnderItsField(): void
     {
-        $posted = BackupJobsView::posted(static fn (string $element): mixed => match ($element) {
-            'job_name' => '  ',
-            'job_sources' => null,
-            'job_leave_out_logs' => '1',
-            'job_destination' => '',
-            default => '0',
-        });
-        $errors = BackupJobsView::errorElements(BackupJobRules::errors($posted, ['d1']), $posted['keep']);
+        $calls = [];
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $outcome = BackupJobsView::saveNew(self::post($fields, [
+            'job_name' => '  ', 'job_sources' => null, 'job_destination' => '',
+            'job_keep_hourly' => '0', 'job_keep_daily' => '0', 'job_keep_weekly' => '0', 'job_keep_monthly' => '0', 'job_keep_last' => '0',
+        ]), ['d1'], 'admin', self::jobsPhp($calls));
+        self::assertSame([], $calls, 'nothing is sent');
+        self::assertFalse($outcome['stored']);
+        $errors = $outcome['errors'];
         self::assertSame([
             'job_name' => 'Give the job a name.',
             'job_sources' => 'Tick at least one thing to back up.',
@@ -387,24 +640,30 @@ final class BackupJobsViewTest extends TestCase
 
     /**
      * Zend never answers a refusal in its own words: a required field gets
-     * no NotEmpty validator and the Back up ticks no InArray, so the
-     * message under each field is GENERIC-JOB 2.6's.
+     * no NotEmpty validator and a choice no InArray, so the message under
+     * each field is GENERIC-JOB 2.6's or BackupJobsView's; and the
+     * controller sends nothing of its own: the save is BackupJobsView's.
      */
-    public function testTheControllerLeavesEveryRefusalToTheJobRules(): void
+    public function testTheControllerLeavesEveryRefusalAndEveryPayloadToTheView(): void
     {
         $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
 
-        self::assertSame(2, substr_count($source, "'autoInsertNotEmptyValidator'] = false;") + substr_count($source, "'autoInsertNotEmptyValidator' => false,"));
+        self::assertSame(1, substr_count($source, "\$options['autoInsertNotEmptyValidator'] = false;"));
         self::assertStringContainsString("\$options['registerInArrayValidator'] = false;", $source);
-        self::assertStringContainsString('BackupJobRules::errors($posted, array_keys($destinations))', $source);
-        self::assertStringContainsString('BackupJobsView::errorElements(', $source);
+        self::assertStringContainsString("BackupJobsView::saveNew([\$form, 'getValue'], array_keys(\$destinations), \$this->actor(), \$this->jobsPhp())", $source);
+        self::assertStringContainsString("BackupJobsView::saveJob([\$form, 'getValue'], \$record, \$this->actor(), \$this->jobsPhp())", $source);
+        self::assertSame(1, substr_count($source, "RootScripts::run('jobs.php', \$args, self::SCRIPT_TIMEOUT)"), 'jobs.php changes a job only through the view\'s saves and switches');
+        foreach (["'add', ", "'set', ", "'turn-off'", "'turn-on'"] as $operation) {
+            self::assertStringNotContainsString("RootScripts::run('jobs.php', [" . $operation, $source, $operation);
+        }
+        self::assertStringNotContainsString('json_encode', $source, 'no payload is made in the controller');
     }
 
     public function testThePostedFormBecomesJobsPhpsPayload(): void
     {
         $values = ['job_name' => 'Nightly sites', 'job_sources' => ['db', 'files', 'mail'], 'job_leave_out_logs' => '0', 'job_destination' => 'd1',
             'job_keep_hourly' => ' 0', 'job_keep_daily' => '14', 'job_keep_weekly' => '8', 'job_keep_monthly' => '12', 'job_keep_last' => '2'];
-        $posted = BackupJobsView::posted(static fn (string $element): mixed => $values[$element] ?? null);
+        $posted = BackupJobsView::posted(static fn (string $element): mixed => $values[$element] ?? null, BackupJobRules::DEFAULT_RUNS, false);
 
         self::assertSame(['name' => 'Nightly sites', 'sources' => ['files', 'db'], 'leave_out_logs' => false, 'destination' => 'd1',
             'runs' => BackupJobRules::DEFAULT_RUNS,
@@ -415,6 +674,103 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame(['rev' => 3, 'name' => 'Bäckerei', 'runs' => null], BackupJobRules::setPayload(BackupJobsView::setPayload(3, 'Bäckerei', null)), 'a job slice 1 saved keeps no Runs');
         self::assertMatchesRegularExpression('/^[\x20-\x7e]+$/D', BackupJobsView::setPayload(3, 'Bäckerei', null), 'printable ASCII, as mod_wrapper carries it');
         self::assertSame('Job Nightly sites saved', BackupJobsView::saved('Nightly sites'));
+    }
+
+    /** Each form of Runs as Add job posts it, and what jobs.php add receives. */
+    public function testEachFormOfRunsIsSentAsTheCoreTakesIt(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $base = ['job_name' => 'Shops', 'job_sources' => ['files']];
+        foreach ([
+            [['job_runs_every' => 'hours', 'job_runs_hours' => '2', 'job_runs_minute' => '15'], ['every' => 'hours', 'hours' => 2, 'minute' => 15, 'at' => '', 'weekday' => '', 'month_day' => '']],
+            [['job_runs_every' => 'daily', 'job_runs_at' => '1:30'], ['every' => 'daily', 'hours' => 0, 'minute' => 0, 'at' => '01:30', 'weekday' => '', 'month_day' => '']],
+            [['job_runs_every' => 'weekly', 'job_runs_weekday' => 'sunday', 'job_runs_at' => '03:00'], ['every' => 'weekly', 'hours' => 0, 'minute' => 0, 'at' => '03:00', 'weekday' => 'sunday', 'month_day' => '']],
+            [['job_runs_every' => 'monthly', 'job_runs_month_day' => 'last', 'job_runs_at' => '23:59'], ['every' => 'monthly', 'hours' => 0, 'minute' => 0, 'at' => '23:59', 'weekday' => '', 'month_day' => 'last']],
+        ] as [$changes, $runs]) {
+            $calls = [];
+            $outcome = BackupJobsView::saveNew(self::post($fields, $base + $changes), ['d1'], 'admin', self::jobsPhp($calls));
+            self::assertTrue($outcome['stored'], json_encode($changes));
+            self::assertCount(1, $calls);
+            self::assertSame($runs, self::sentPayload($calls[0])['runs'], $changes['job_runs_every']);
+        }
+        // The blank job as it opens: daily at 01:00.
+        $calls = [];
+        BackupJobsView::saveNew(self::post($fields, $base), ['d1'], 'admin', self::jobsPhp($calls));
+        self::assertSame(BackupJobRules::DEFAULT_RUNS, self::sentPayload($calls[0])['runs']);
+    }
+
+    public function testARunsTheCoreCannotTakeIsRefusedUnderItsFieldAndNothingIsSent(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $base = ['job_name' => 'Shops', 'job_sources' => ['files']];
+        foreach ([
+            [['job_runs_every' => 'hours', 'job_runs_minute' => '60'], ['job_runs_minute' => 'Use a minute from 0 to 59.']],
+            [['job_runs_every' => 'hours', 'job_runs_minute' => 'x'], ['job_runs_minute' => 'Use a minute from 0 to 59.']],
+            [['job_runs_every' => 'daily', 'job_runs_at' => '24:00'], ['job_runs_at' => 'Use a time from 00:00 to 23:59, as HH:MM.']],
+            [['job_runs_every' => 'weekly', 'job_runs_at' => ''], ['job_runs_at' => 'Use a time from 00:00 to 23:59, as HH:MM.']],
+            [['job_runs_every' => 'hours', 'job_runs_hours' => '5'], ['job_runs_every' => 'Runs hours is not a value the form offers.']],
+            [['job_runs_every' => 'monthly', 'job_runs_month_day' => '31'], ['job_runs_every' => 'Runs month_day is not a value the form offers.']],
+            [['job_runs_every' => 'none'], ['job_runs_every' => 'Runs every must be one of hours, daily, weekly, monthly.']],
+            [['job_runs_every' => null], ['job_runs_every' => 'Runs every must be one of hours, daily, weekly, monthly.']],
+        ] as [$changes, $errors]) {
+            $calls = [];
+            $outcome = BackupJobsView::saveNew(self::post($fields, $base + $changes), ['d1'], 'admin', self::jobsPhp($calls));
+            self::assertSame([], $calls, json_encode($changes));
+            self::assertSame(['stored' => false, 'errors' => $errors, 'level' => '', 'message' => ''], $outcome);
+        }
+    }
+
+    /**
+     * SAFETY (critic finding 12): Keep everything is sent only when its
+     * radio is chosen, and then with every count 0, so a job that keeps
+     * everything is never thinned by its own forget; the Keep table is
+     * sent with everything false and its counts; a post that chose neither
+     * radio is refused and nothing is saved, never taken as a table.
+     */
+    public function testKeepEverythingIsSentExactlyAsItsRadioChooses(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $base = ['job_name' => 'Site archive', 'job_sources' => ['files', 'db']];
+
+        $calls = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, $base + ['job_keep_mode' => 'everything']), ['d1'], 'admin', self::jobsPhp($calls));
+        self::assertTrue($outcome['stored']);
+        self::assertSame('Job Site archive saved', $outcome['message']);
+        self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => true], self::sentPayload($calls[0])['keep']);
+        $stored = BackupJobRules::values(self::sentPayload($calls[0]), ['d1'])['keep'];
+        self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => true], $stored, 'stored as Keep everything');
+
+        // Keep everything with the hidden table at 0 is no refusal: the counts are not read.
+        $calls = [];
+        $zero = ['job_keep_hourly' => '0', 'job_keep_daily' => '0', 'job_keep_weekly' => '0', 'job_keep_monthly' => '0', 'job_keep_last' => '0'];
+        self::assertTrue(BackupJobsView::saveNew(self::post($fields, $base + $zero + ['job_keep_mode' => 'everything']), ['d1'], 'admin', self::jobsPhp($calls))['stored']);
+        self::assertTrue(self::sentPayload($calls[0])['keep']['everything']);
+
+        $calls = [];
+        self::assertTrue(BackupJobsView::saveNew(self::post($fields, $base + ['job_keep_mode' => 'table', 'job_keep_hourly' => '24']), ['d1'], 'admin', self::jobsPhp($calls))['stored']);
+        self::assertSame(['hourly' => '24', 'daily' => '14', 'weekly' => '8', 'monthly' => '12', 'last' => '0', 'everything' => false], self::sentPayload($calls[0])['keep']);
+
+        foreach ([null, '', 'archive', ['everything']] as $mode) {
+            $calls = [];
+            $outcome = BackupJobsView::saveNew(self::post($fields, $base + ['job_keep_mode' => $mode]), ['d1'], 'admin', self::jobsPhp($calls));
+            self::assertSame([], $calls, 'no Keep choice: nothing is sent, ' . json_encode($mode));
+            self::assertSame(['stored' => false, 'errors' => ['job_keep_mode' => 'Choose Keep table or Keep everything (archive).'], 'level' => '', 'message' => ''], $outcome);
+        }
+    }
+
+    /** jobs.php's answer: stored, refused under fields, or refused as a whole. */
+    public function testJobsPhpsAnswerToAddIsShownUnderItsFields(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $post = self::post($fields, ['job_name' => 'Shops', 'job_sources' => ['files']]);
+
+        $calls = [];
+        self::assertSame(
+            ['stored' => false, 'errors' => ['job_destination' => 'Choose a destination.'], 'level' => '', 'message' => ''],
+            BackupJobsView::saveNew($post, ['d1'], 'admin', self::jobsPhp($calls, ['ok' => false, 'message' => 'Choose a destination.', 'errors' => ['destination' => 'Choose a destination.']]))
+        );
+        $outcome = BackupJobsView::saveNew($post, ['d1'], 'admin', self::jobsPhp($calls, ['error' => 'refused: runs at is not a value the form offers'], 2));
+        self::assertSame(['stored' => false, 'errors' => ['job_name' => 'Runs at is not a value the form offers.'], 'level' => 'error', 'message' => 'Runs at is not a value the form offers.'], $outcome);
     }
 
     /**
@@ -441,7 +797,7 @@ final class BackupJobsViewTest extends TestCase
             }
         }
         $at = -1;
-        foreach (['id="relical-job-covers"', 'id="relical-job-type"', 'id="relical-job-runs"', 'id="relical-job-keep"'] as $part) {
+        foreach (['id="relical-job-covers"', 'id="relical-job-type"', 'id="relical-job-keep"', 'id="relical-job-runs"'] as $part) {
             self::assertGreaterThan($at, $at = (int) strpos($html, $part), $part . ' follows');
         }
         // Leave out log files stands under Website files, and the group line above the ticks.
@@ -449,6 +805,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('<div class="relical-sub-option" id="relical-job-logs" hidden></div>', $html, 'shown only while Website files is ticked');
         self::assertSame('For each covered subscription:', $config['group']);
         self::assertSame([], PageMarkup::duplicateIds($html));
+        self::assertSame(1, substr_count($html, 'id="btn-send"'), 'one Plesk form');
     }
 
     /**
@@ -485,6 +842,11 @@ final class BackupJobsViewTest extends TestCase
             $script,
             'it shows only while Website files is ticked'
         );
+        self::assertMatchesRegularExpression(
+            "/\\['runs_every', 'runs_hours'\\]\\.forEach\\(function \\(key\\) \\{ var input = field\\(key\\); if \\(input\\) \\{ input\\.addEventListener\\('change', showG13\\); \\} \\}\\);/",
+            $script,
+            'the G13 line follows Runs'
+        );
     }
 
     /**
@@ -498,11 +860,12 @@ final class BackupJobsViewTest extends TestCase
         $config = PageMarkup::config($html, 'relical-job');
 
         self::assertSame(['job_keep_hourly', 'job_keep_daily', 'job_keep_weekly', 'job_keep_monthly', 'job_keep_last'], $config['keep']);
-        self::assertSame(1, preg_match('#<div class="relical-dest-rows relical-job-plain" id="relical-job-keep">(.*?)</div>\s*</div>\s*</div>#s', $html, $m));
+        self::assertSame(1, preg_match('#<div class="relical-dest-rows relical-job-plain" id="relical-job-keep">(.*?)<div class="relical-sub-option" id="relical-keep-everything">#s', $html, $m));
         self::assertMatchesRegularExpression(
-            '#^\s*<div class="relical-row"><span class="relical-label">Keep</span><div><div class="relical-keep" id="relical-keep-fields"></div>'
+            '#^\s*<div class="relical-row"><span class="relical-label">Keep</span><div><div id="relical-keep-choice"></div>\s*'
+            . '<div class="relical-sub-option" id="relical-keep-table"><div class="relical-keep" id="relical-keep-fields"></div>'
             . '<span class="relical-hint">Last keeps the newest backups, whatever their age</span>'
-            . '<span class="relical-hint" id="relical-g13">Hourly is 0, so of each day only its last copy is kept.</span>#',
+            . '<span class="relical-hint" id="relical-g13" hidden></span></div>\s*$#',
             $m[1]
         );
         self::assertStringNotContainsString('<span>Keep table</span>', $html, 'Keep is no plain row');
@@ -512,61 +875,218 @@ final class BackupJobsViewTest extends TestCase
         }
     }
 
+    // ----- Duplicate -----
+
+    /**
+     * Duplicate opens Add job filled from the job (Runs and Keep included)
+     * with Name "Copy of (name)" and the grey line under the title.
+     */
+    public function testDuplicateFillsAddJobFromTheJob(): void
+    {
+        [$hourly, $weekly, $archive] = self::fixtureRecords();
+        $values = self::values(BackupJobsView::addFields(self::DESTINATIONS, $hourly));
+        self::assertSame('Copy of Hourly sites', $values('job_name'));
+        self::assertSame(['files', 'db'], $values('job_sources'));
+        self::assertSame('1', $values('job_leave_out_logs'));
+        self::assertSame('d1', $values('job_destination'));
+        self::assertSame(['hours', '1', '15'], [$values('job_runs_every'), $values('job_runs_hours'), $values('job_runs_minute')]);
+        self::assertSame('table', $values('job_keep_mode'));
+        self::assertSame(['24', '7', '0', '0', '0'], array_map($values, array_values(BackupJobsView::KEEP_ELEMENTS)));
+
+        $values = self::values(BackupJobsView::addFields(self::DESTINATIONS, $weekly));
+        self::assertSame(['weekly', 'sunday', '03:00'], [$values('job_runs_every'), $values('job_runs_weekday'), $values('job_runs_at')]);
+
+        $html = self::add(['d1' => 'Backup server', 'd2' => 'Second server'], [], 334, $archive);
+        self::assertStringContainsString('<p class="relical-muted" id="relical-filled-from">Filled from the job Site archive. Saved, the new job backs up again on its own; it does not copy what Site archive has already stored.</p>', $html);
+        self::assertStringContainsString('<input name="job_name" value="Copy of Site archive"', $html);
+        self::assertStringContainsString('<option value="d1" selected>Backup server</option>', $html, 'the job\'s destination, not "Choose a destination"');
+        self::assertStringContainsString('<option value="daily" selected>Daily</option>', $html);
+        self::assertStringContainsString('<input name="job_runs_at" value="01:00">', $html);
+        self::assertLessThan(strpos($html, 'id="plesk-form"'), strpos($html, 'id="relical-filled-from"'), 'under the title, above the form');
+        self::assertSame([], PageMarkup::duplicateIds($html));
+        self::assertSame([], PageMarkup::scriptsBeforeForm($html));
+        self::assertStringNotContainsString('Choosing a starting point', $html, 'Start from waits for slice 4');
+    }
+
+    /**
+     * SAFETY (critic finding 12): Duplicate of a job that keeps everything
+     * opens with Keep everything chosen, and its Save sends everything true.
+     */
+    public function testDuplicateOfAKeepEverythingJobKeepsEverything(): void
+    {
+        $archive = self::fixtureRecords()[2];
+        self::assertTrue($archive['keep']['everything']);
+        $fields = BackupJobsView::addFields(self::DESTINATIONS, $archive);
+        $html = self::add(self::DESTINATIONS, [], 334, $archive);
+
+        self::assertStringContainsString('<label><input type="radio" name="job_keep_mode" value="everything" checked>Keep everything (archive)</label>', $html);
+        self::assertStringContainsString('<label><input type="radio" name="job_keep_mode" value="table">Keep table</label>', $html);
+        // Its table shows the blank job's counts, should Keep table be chosen.
+        self::assertSame(['0', '14', '8', '12', '0'], array_map(self::values($fields), array_values(BackupJobsView::KEEP_ELEMENTS)));
+
+        $calls = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, []), ['d1'], 'admin', self::jobsPhp($calls));
+        self::assertTrue($outcome['stored']);
+        $sent = self::sentPayload($calls[0]);
+        self::assertSame('Copy of Site archive', $sent['name']);
+        self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => true], $sent['keep']);
+        self::assertSame($archive['runs'], $sent['runs']);
+        self::assertSame($archive['sources'], $sent['sources']);
+        self::assertSame('d1', $sent['destination']);
+    }
+
+    public function testDuplicatesNameIsCutToTheLongestNameAJobTakes(): void
+    {
+        $long = str_repeat('é', 100);
+        self::assertSame('Copy of ' . str_repeat('é', 92), BackupJobsView::duplicateName($long));
+        self::assertSame(100, mb_strlen(BackupJobsView::duplicateName($long)));
+        self::assertSame('Copy of a', BackupJobsView::duplicateName('a'));
+        self::assertSame('Copy of', BackupJobsView::duplicateName(str_repeat(' ', 92) . 'x'), 'no space left at the end');
+    }
+
+    /** A job slice 1 saved without Runs is copied with the blank job's Runs: Add job has no Run now only. */
+    public function testDuplicateOfAJobSavedWithoutRunsGetsTheBlankJobsRuns(): void
+    {
+        $values = self::values(BackupJobsView::addFields(self::DESTINATIONS, self::sliceOneRecord()));
+        self::assertSame(['daily', '01:00'], [$values('job_runs_every'), $values('job_runs_at')]);
+        self::assertSame('Copy of Website backup', $values('job_name'));
+    }
+
     // ----- the page of one job -----
 
-    public function testTheJobPageShowsItsFactsRunNowAndTheSavedJobAsText(): void
+    public function testTheJobPageShowsItsFactsTheToolbarAndTheSavedJobAsText(): void
     {
         $html = self::edit(self::job(), self::fixtureResults(), self::locks());
 
         self::assertMatchesRegularExpression('#<td>Status</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> last run 11 Nov 2026 04:00 &middot; <a href="/index/log">Log</a></td>#', $html);
         self::assertMatchesRegularExpression('#<td>Newest good backup</td><td>11 Nov 2026 04:00</td>#', $html);
-        self::assertMatchesRegularExpression('#<td>Next run</td><td>When you press Run now</td>#', $html);
+        // report-jobs.json gives j1 no next run.
+        self::assertMatchesRegularExpression('#<td>Next run</td><td>—</td>#', $html);
         self::assertStringContainsString('<button type="submit" class="relical-button" id="relical-run-now">Run now</button>', $html);
         self::assertStringNotContainsString('http-equiv="refresh"', $html);
 
-        // Only the name is a field; Destination, the ticks and Keep are text.
-        self::assertSame(1, preg_match_all('/<input name=/', $html));
+        // Name and Runs are fields; Destination, the ticks and Keep are text.
+        preg_match_all('/<input name="([^"]+)"/', $html, $m);
+        self::assertSame(['job_name', 'job_runs_minute', 'job_runs_at'], $m[1]);
+        self::assertStringContainsString('<select name="job_runs_every"><option value="hours">Every N hours</option><option value="daily" selected>Daily</option>', $html);
         foreach ([
             ['Back up', 'Website files, Databases'],
             ['Leave out log files', 'On'],
             ['Covers', 'The whole server'],
             ['Backup type', BackupJobsView::BACKUP_TYPE],
             ['Destination', 'Backup server'],
-            ['Runs', 'When you press Run now'],
             ['Keep', 'Hourly 0 · Daily 14 · Weekly 8 · Monthly 12 · Last 0'],
         ] as [$label, $value]) {
             self::assertStringContainsString(sprintf('<span class="relical-label">%s</span><div><span>%s</span>', $label, $value), $html, $label);
         }
         self::assertStringContainsString('<span class="relical-hint">334 subscriptions</span>', $html);
-        self::assertStringContainsString('<span class="relical-hint">Hourly is 0, so of each day only its last copy is kept.</span>', $html);
-        foreach (['<select', 'type="checkbox"', 'Turn off', 'Duplicate', 'Delete', 'Check now', 'What it covers', 'When you save'] as $absent) {
+        self::assertStringContainsString('A run stores what it finds. Something added and deleted again between two runs is not stored.', $html);
+        self::assertStringNotContainsString('type="checkbox"', $html);
+        self::assertStringNotContainsString('job_keep_mode', $html);
+        foreach (['Delete', 'Check now', 'What it covers', 'When you save', 'When you press Run now'] as $absent) {
             self::assertStringNotContainsString($absent, $html, $absent);
         }
     }
 
-    /**
-     * The job page carries one Plesk form, its own; Run now is a control
-     * of its own, with its own ids and its words in the markup, posting
-     * the job and Plesk's forgery token to jobs/run as a Plesk form would.
-     * CONTENT: the facts, then the toolbar, then the form.
-     */
-    public function testTheJobPageHasOnePleskFormAndRunNowOfItsOwn(): void
+    /** CONTENT: Run now · Turn off · Duplicate, in that order, each a control with its own text in its markup. */
+    public function testTheToolbarIsRunNowTurnOffAndDuplicate(): void
     {
-        $html = self::edit(self::job(), self::fixtureResults(), self::locks());
+        $html = self::edit(self::fixtureRecords()[0], self::runsResults(), self::locks());
 
-        self::assertSame([], PageMarkup::duplicateIds($html));
-        self::assertSame(1, substr_count($html, 'id="btn-send"'));
-        self::assertSame(2, preg_match_all('#<form\b#', $html), 'one Plesk form and Run now');
         self::assertSame(1, preg_match(
-            '#<form method="post" action="/modules/relical/index.php/jobs/run" id="relical-run-now-form" class="relical-run-now">\s*'
+            '#<form method="post" action="/modules/relical/index.php/jobs/turn-off" id="relical-switch-form" class="relical-run-now">\s*'
             . '<input type="hidden" name="forgery_protection_token" value="' . PageMarkup::TOKEN . '">\s*'
             . '<input type="hidden" name="job_id" value="j1">\s*'
-            . '<button type="submit" class="relical-button" id="relical-run-now">Run now</button>\s*</form>#',
+            . '<input type="hidden" name="job_rev" value="2">\s*'
+            . '<button type="submit" class="relical-button" id="relical-turn-off">Turn off</button>\s*</form>#',
             $html
         ));
-        self::assertLessThan(strpos($html, 'id="relical-run-now-form"'), strpos($html, '<td>Next run</td>'), 'the facts, then the toolbar');
-        self::assertLessThan(strpos($html, 'id="plesk-form"'), strpos($html, 'id="relical-run-now-form"'), 'the toolbar, then the form');
-        self::assertSame([], PageMarkup::scriptsBeforeForm($html));
+        self::assertStringContainsString('<a class="relical-button" id="relical-duplicate" href="/modules/relical/index.php/jobs/add?from=j1">Duplicate</a>', $html);
+        $at = -1;
+        foreach (['>Run now</button>', '>Turn off</button>', '>Duplicate</a>'] as $part) {
+            self::assertGreaterThan($at, $at = (int) strpos($html, $part), $part);
+        }
+        self::assertStringNotContainsString('Turn on', $html);
+        self::assertMatchesRegularExpression('#<td>Status</td>\s*<td>&ndash; &middot; <a href="/index/log">Log</a></td>#', $html, 'on, never run');
+        self::assertMatchesRegularExpression('#<td>Next run</td><td>12 Nov 2026 12:15</td>#', $html, 'the report\'s wall time');
+    }
+
+    /** An off job: Status Off with when it was turned off, Next run "—", Turn on in place of Turn off; Run now stays. */
+    public function testTheJobPageOfAnOffJob(): void
+    {
+        $weekly = self::fixtureRecords()[1];
+        self::assertFalse($weekly['enabled']);
+        $html = self::edit($weekly, self::runsResults(), self::locks());
+
+        self::assertMatchesRegularExpression('#<td>Status</td>\s*<td><span class="relical-pill relical-pill-off">Off</span> Turned off 10 Nov 2026 14:30 &middot; <a href="/index/log">Log</a></td>#', $html);
+        self::assertMatchesRegularExpression('#<td>Next run</td><td>—</td>#', $html);
+        self::assertStringContainsString('action="/modules/relical/index.php/jobs/turn-on" id="relical-switch-form"', $html);
+        self::assertStringContainsString('<button type="submit" class="relical-button" id="relical-turn-on">Turn on</button>', $html);
+        self::assertStringNotContainsString('Turn off', $html);
+        self::assertStringContainsString('id="relical-run-now">Run now</button>', $html);
+        self::assertStringContainsString('<select name="job_runs_every"><option value="hours">Every N hours</option><option value="daily">Daily</option><option value="weekly" selected>Weekly</option>', $html);
+
+        // Its own run still shows Running.
+        self::assertStringContainsString('<span class="relical-pill relical-pill-info">Running</span>', self::edit($weekly, self::runsResults(), self::locks(false, ['j2'])));
+    }
+
+    /** A job that keeps everything shows it as text with its grey line. */
+    public function testTheJobPageOfAKeepEverythingJob(): void
+    {
+        $html = self::edit(self::fixtureRecords()[2], self::runsResults(), self::locks());
+
+        self::assertStringContainsString('<span class="relical-label">Keep</span><div><span>Keep everything (archive)</span><span class="relical-hint">Nothing is thinned out: every restore point stays, so anything deleted later can still be restored. Storage grows with every run.</span>', $html);
+        self::assertMatchesRegularExpression('#<td>Next run</td><td>12 Nov 2026 01:00</td>#', $html);
+    }
+
+    /** A job slice 1 saved without Runs: one more choice in the Runs select, chosen; Next run "—". */
+    public function testTheJobPageOfAJobSavedWithoutRuns(): void
+    {
+        $html = self::edit(self::sliceOneRecord(), self::fixtureResults(), self::locks());
+
+        self::assertStringContainsString('<select name="job_runs_every"><option value="none" selected>When you press Run now</option><option value="hours">Every N hours</option><option value="daily">Daily</option>', $html);
+        self::assertMatchesRegularExpression('#<td>Next run</td><td>—</td>#', $html);
+        self::assertStringContainsString('<span class="relical-label">Keep</span><div><span>Hourly 0 · Daily 14 · Weekly 8 · Monthly 12 · Last 0</span><span class="relical-hint">Hourly is 0, so of each day only its last copy is kept.</span>', $html);
+        self::assertSame([], PageMarkup::duplicateIds($html));
+        self::assertSame('none', self::values(BackupJobsView::jobFields(self::sliceOneRecord()))('job_runs_every'));
+        self::assertStringNotContainsString('When you press Run now', self::edit(self::job(), self::fixtureResults(), self::locks()), 'only for a job saved without Runs');
+    }
+
+    /**
+     * The job page carries one Plesk form, its own; Run now and Turn off
+     * (Turn on) are controls of their own, with their own ids and their
+     * words in the markup, posting the job and Plesk's forgery token as a
+     * Plesk form would. CONTENT: the facts, then the toolbar, then the
+     * form: Name, the saved values, Runs, Keep.
+     */
+    public function testTheJobPageHasOnePleskFormAndItsControlsOfTheirOwn(): void
+    {
+        foreach ([self::job(), self::fixtureRecords()[1], self::sliceOneRecord()] as $record) {
+            $html = self::edit($record, self::runsResults(), self::locks());
+
+            self::assertSame([], PageMarkup::duplicateIds($html));
+            self::assertSame(1, substr_count($html, 'id="btn-send"'));
+            self::assertSame(3, preg_match_all('#<form\b#', $html), 'one Plesk form, Run now and Turn off or Turn on');
+            self::assertSame(1, preg_match(
+                '#<form method="post" action="/modules/relical/index.php/jobs/run" id="relical-run-now-form" class="relical-run-now">\s*'
+                . '<input type="hidden" name="forgery_protection_token" value="' . PageMarkup::TOKEN . '">\s*'
+                . '<input type="hidden" name="job_id" value="' . $record['id'] . '">\s*'
+                . '<button type="submit" class="relical-button" id="relical-run-now">Run now</button>\s*</form>#',
+                $html
+            ));
+            self::assertLessThan(strpos($html, 'id="relical-run-now-form"'), strpos($html, '<td>Next run</td>'), 'the facts, then the toolbar');
+            self::assertLessThan(strpos($html, 'id="plesk-form"'), strpos($html, 'id="relical-duplicate"'), 'the toolbar, then the form');
+            self::assertSame([], PageMarkup::scriptsBeforeForm($html));
+            $at = (int) strpos($html, '</form>', (int) strpos($html, 'id="plesk-form"'));
+            foreach (['id="relical-job-saved"', 'id="relical-job-runs"', 'id="relical-job-saved-keep"'] as $part) {
+                self::assertGreaterThan($at, $at = (int) strpos($html, $part), $part . ' follows');
+            }
+        }
+        $html = self::edit(self::job(), self::fixtureResults(), self::locks());
+        self::assertSame(['order' => ['job_name', '#relical-job-saved', '#relical-job-runs', '#relical-job-saved-keep']], json_decode(html_entity_decode((string) preg_replace('/^.*id="relical-job-saved" data-config="([^"]*)".*$/s', '$1', $html), ENT_QUOTES), true));
+        $script = (string) preg_replace('/\s+/', ' ', (string) preg_replace('#^\s*//.*$#m', '', substr($html, (int) strrpos($html, '<script'))));
+        self::assertMatchesRegularExpression('/var previous = null; cfg\.order\.forEach\(function \(part\) \{ var node = .*? previous = node; \}\);/', $script, 'Name, the saved values, Runs, Keep');
+        self::assertMatchesRegularExpression("/document\\.querySelectorAll\\('\\.relical-toolbar input\\[name=\"forgery_protection_token\"\\]'\\);/", $script, 'every toolbar form gets the token');
     }
 
     public function testRunNowTakesPlesksTokenFromTheJobsForm(): void
@@ -595,6 +1115,79 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('<span class="relical-label">Leave out log files</span><div><span>On</span>', $on);
         self::assertStringNotContainsString('<span class="relical-label">Leave out log files</span><div><span>Off</span>', $on);
     }
+
+    /** Save on the job page sends the name and Runs from the page's revision. */
+    public function testTheJobPagesSaveSendsTheNameAndRuns(): void
+    {
+        $hourly = self::fixtureRecords()[0];
+        $fields = BackupJobsView::jobFields($hourly);
+
+        $calls = [];
+        $outcome = BackupJobsView::saveJob(self::post($fields, ['job_name' => 'Shops hourly', 'job_runs_every' => 'hours', 'job_runs_hours' => '3', 'job_runs_minute' => '5']), $hourly, 'admin', self::jobsPhp($calls, ['ok' => true, 'message' => '', 'record' => ['name' => 'Shops hourly']]));
+        self::assertSame(['stored' => true, 'errors' => [], 'level' => 'info', 'message' => 'Job Shops hourly saved'], $outcome);
+        self::assertSame('set', $calls[0][0]);
+        self::assertSame(['j1', 'admin'], [$calls[0][1], $calls[0][2]]);
+        self::assertSame(['rev' => 2, 'name' => 'Shops hourly', 'runs' => ['every' => 'hours', 'hours' => 3, 'minute' => 5, 'at' => '', 'weekday' => '', 'month_day' => '']], BackupJobRules::setPayload($calls[0][3]));
+
+        // A job slice 1 saved keeps Run now only, or takes Runs.
+        $slice1 = self::sliceOneRecord();
+        $calls = [];
+        BackupJobsView::saveJob(self::post(BackupJobsView::jobFields($slice1), []), $slice1, 'admin', self::jobsPhp($calls));
+        self::assertNull(BackupJobRules::setPayload($calls[0][3])['runs']);
+        $calls = [];
+        BackupJobsView::saveJob(self::post(BackupJobsView::jobFields($slice1), ['job_runs_every' => 'daily']), $slice1, 'admin', self::jobsPhp($calls));
+        self::assertSame(BackupJobRules::DEFAULT_RUNS, BackupJobRules::setPayload($calls[0][3])['runs']);
+
+        // A job with Runs cannot be set back to Run now only, and a bad time is refused under its field.
+        $calls = [];
+        self::assertSame(['job_runs_every' => 'Runs every must be one of hours, daily, weekly, monthly.'], BackupJobsView::saveJob(self::post($fields, ['job_runs_every' => 'none']), $hourly, 'admin', self::jobsPhp($calls))['errors']);
+        self::assertSame(['job_runs_minute' => 'Use a minute from 0 to 59.'], BackupJobsView::saveJob(self::post($fields, ['job_runs_minute' => '75']), $hourly, 'admin', self::jobsPhp($calls))['errors']);
+        self::assertSame([], $calls);
+    }
+
+    // ----- Turn off and Turn on -----
+
+    public function testTurnOffAndTurnOnAskJobsPhpWithThePagesRevisionAndSaySo(): void
+    {
+        $hourly = self::fixtureRecords()[0];
+        $calls = [];
+        self::assertSame(
+            ['level' => 'info', 'message' => 'Hourly sites is off: it makes no new copies. What it stored stays restorable; nothing is deleted.'],
+            BackupJobsView::switchJob(true, false, $hourly, '2', 'admin', self::jobsPhp($calls))
+        );
+        self::assertSame([['turn-off', 'j1', 'admin', '{"rev":2}']], $calls);
+        self::assertSame(2, BackupJobRules::revPayload($calls[0][3]));
+
+        $calls = [];
+        self::assertSame(
+            ['level' => 'info', 'message' => 'Weekly sites is on.'],
+            BackupJobsView::switchJob(true, true, self::fixtureRecords()[1], '2', 'admin', self::jobsPhp($calls))
+        );
+        self::assertSame([['turn-on', 'j2', 'admin', '{"rev":2}']], $calls);
+    }
+
+    public function testTurnOffWithoutPlesksFormTokenChangesNothing(): void
+    {
+        $calls = [];
+        self::assertSame(['level' => '', 'message' => ''], BackupJobsView::switchJob(false, false, self::fixtureRecords()[0], '2', 'admin', self::jobsPhp($calls)));
+        self::assertSame([], $calls);
+    }
+
+    public function testATurnOffJobsPhpRefusesSaysWhy(): void
+    {
+        $calls = [];
+        self::assertSame(
+            ['level' => 'error', 'message' => 'Hourly sites could not be turned off: This job was changed since the page was opened; open it again and repeat the change.'],
+            BackupJobsView::switchJob(true, false, self::fixtureRecords()[0], 'x', 'admin', self::jobsPhp($calls, ['error' => 'refused: this job was changed since the page was opened; open it again and repeat the change'], 2))
+        );
+        // A revision that is no number is sent as 0, which jobs.php refuses.
+        self::assertSame('{"rev":0}', $calls[0][3]);
+        $calls = [];
+        BackupJobsView::switchJob(true, true, self::fixtureRecords()[1], null, 'admin', self::jobsPhp($calls, ['error' => 'refused: rev must be a whole number from 1'], 2));
+        self::assertSame('{"rev":0}', $calls[0][3]);
+    }
+
+    // ----- running -----
 
     public function testWhileTheJobRunsItsPageSaysRunningAndReloadsItself(): void
     {

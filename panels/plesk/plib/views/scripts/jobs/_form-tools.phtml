@@ -1,18 +1,23 @@
 <?php
 /**
  * The rows of Add job that are not fields of Plesk's form, included after
- * the form: Covers, Backup type and Runs, each with one built choice, as
- * plain text; the Keep row, with the Keep table's helper and the G13 line;
- * and the place of Leave out log files under Website files.
+ * the form: Covers and Backup type, each with one built choice, as plain
+ * text; the Runs row (_runs.phtml); the Keep row, with its two radios,
+ * the Keep table with its helper and the G13 line, and the grey line of
+ * Keep everything; and the place of Leave out log files under Website
+ * files.
  *
  * The page script stands after the form, so the form's markup exists when
  * it runs. It sets the rows in CONTENT's order (BackupJobsView::FORM_ORDER),
- * puts the five Keep counts of Plesk's form into the Keep row (they stay
- * Plesk's fields, so their names and refusals are as built), adds the group
+ * puts the Keep radios and the five Keep counts of Plesk's form into the
+ * Keep row (they stay Plesk's fields, so their names and refusals are as
+ * built) and shows the Keep table only while it is chosen, adds the group
  * line above the Back up ticks, puts Leave out log files under Website files
  * and shows it only while Website files is ticked, and keeps the G13 line
- * true to the Keep table as it is typed. Without it these rows stand below
- * the form and the page still works.
+ * true to Runs and the Keep table as they change. Every line is in the HTML
+ * as it arrives: the G13 line for the form's values, and Keep everything's
+ * line. Without the script these rows stand below the form and the page
+ * still works.
  *
  * @var pm_View $this
  */
@@ -27,7 +32,10 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
     </div>
     <?php endforeach; ?>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-keep">
-        <div class="relical-row"><span class="relical-label">Keep</span><div><div class="relical-keep" id="relical-keep-fields"></div><span class="relical-hint"><?php echo $e(BackupJobsView::KEEP_HELP); ?></span><span class="relical-hint" id="relical-g13"<?php echo $this->g13 === '' ? ' hidden' : ''; ?>><?php echo $e($this->g13); ?></span></div></div>
+        <div class="relical-row"><span class="relical-label">Keep</span><div><div id="relical-keep-choice"></div>
+            <div class="relical-sub-option" id="relical-keep-table"><div class="relical-keep" id="relical-keep-fields"></div><span class="relical-hint"><?php echo $e(BackupJobsView::KEEP_HELP); ?></span><span class="relical-hint" id="relical-g13"<?php echo $this->g13 === '' ? ' hidden' : ''; ?>><?php echo $e($this->g13); ?></span></div>
+            <div class="relical-sub-option" id="relical-keep-everything"><span class="relical-hint"><?php echo $e(BackupJobsView::KEEP_EVERYTHING_LINE); ?></span></div>
+        </div></div>
     </div>
     <div class="relical-sub-option" id="relical-job-logs" hidden></div>
 </div>
@@ -41,6 +49,12 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
         var input = document.querySelector('[name="' + name + '"], [name="' + name + '[]"]');
         return input && input.closest ? input.closest('.form-row') : null;
     }
+    function holder(input) { return (input.closest && input.closest('label')) || input; }
+    function after(node, input) {
+        var anchor = holder(input);
+        if (anchor.nextSibling && anchor.nextSibling.nodeName === 'BR') { anchor = anchor.nextSibling; }
+        anchor.parentNode.insertBefore(node, anchor.nextSibling);
+    }
 
     // The rows top to bottom, each after the one before it.
     var previous = null;
@@ -51,17 +65,30 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
         previous = node;
     });
 
-    // The five Keep counts in one row, each with its name before it.
+    // The Keep radios in the Keep row, the five Keep counts in one row under
+    // Keep table, each with its name before it, and Keep everything's line under it.
     var keep = document.getElementById('relical-keep-fields');
     var keepRow = document.getElementById('relical-job-keep');
+    var choice = document.getElementById('relical-keep-choice');
+    var table = document.getElementById('relical-keep-table');
+    var everything = document.getElementById('relical-keep-everything');
+    var modeRow = rowOf(cfg.names.keep_mode);
+    var tableRadio = document.querySelector('input[type="radio"][name="' + cfg.names.keep_mode + '"][value="table"]');
+    var everythingRadio = document.querySelector('input[type="radio"][name="' + cfg.names.keep_mode + '"][value="everything"]');
     if (keep && keepRow && keepRow.parentNode !== box) {
         cfg.keep.forEach(function (name) { var row = rowOf(name); if (row) { keep.appendChild(row); } });
+        if (choice && modeRow) { choice.appendChild(modeRow); }
+        if (table && tableRadio) { after(table, tableRadio); }
+        if (everything && everythingRadio) { after(everything, everythingRadio); }
+    }
+    function showKeep() {
+        if (table) { table.style.display = everythingRadio && everythingRadio.checked ? 'none' : ''; }
+        if (everything) { everything.style.display = everythingRadio && everythingRadio.checked ? '' : 'none'; }
     }
 
     // The group line above the ticks, and Leave out log files under Website files.
     var ticks = document.querySelectorAll('input[type="checkbox"][name="' + cfg.names.sources + '[]"]');
     var files = document.querySelector('input[type="checkbox"][name="' + cfg.names.sources + '[]"][value="files"]');
-    function holder(input) { return (input.closest && input.closest('label')) || input; }
     if (ticks.length > 0) {
         var first = holder(ticks[0]);
         var group = document.createElement('span');
@@ -84,16 +111,30 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
     if (files) { files.addEventListener('change', showLogs); }
     showLogs();
 
-    // The G13 line, true to the Keep table as it is typed.
+    // The G13 line, true to Runs and the Keep table as they change (BackupJobsView::g13Line).
     var g13 = document.getElementById('relical-g13');
     function count(key) { var input = field(key); var v = input ? input.value.trim() : ''; return /^[0-9]{1,3}$/.test(v) ? parseInt(v, 10) : 0; }
+    function g13Line() {
+        if (everythingRadio && everythingRadio.checked) { return ''; }
+        var every = field('runs_every') ? field('runs_every').value : '';
+        var hours = field('runs_hours') ? parseInt(field('runs_hours').value, 10) || 0 : 0;
+        if (every === 'hours' && count('hourly') === 0 && count('daily') > 0) { return cfg.g13.hours_zero; }
+        if (!cfg.g13.lines[every]) { return ''; }
+        var finer = every === 'hours' && hours <= 1 ? [] : cfg.g13.finer[every];
+        if (!finer.some(function (tier) { return count(tier) > 0; })) { return ''; }
+        return cfg.g13.lines[every].replace('%d', String(hours));
+    }
     function showG13() {
         if (!g13) { return; }
-        var on = count('hourly') === 0 && count('daily') > 0;
-        g13.textContent = on ? cfg.g13 : '';
-        g13.hidden = !on;
+        var line = g13Line();
+        g13.textContent = line;
+        g13.hidden = line === '';
     }
-    ['hourly', 'daily'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('input', showG13); } });
+    cfg.keep.forEach(function (name) { var input = document.querySelector('[name="' + name + '"]'); if (input) { input.addEventListener('input', showG13); } });
+    ['runs_every', 'runs_hours'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('change', showG13); } });
+    [tableRadio, everythingRadio].forEach(function (radio) { if (radio) { radio.addEventListener('change', function () { showKeep(); showG13(); }); } });
+    showKeep();
     showG13();
 })();
 </script>
+<?php include __DIR__ . '/_runs.phtml'; ?>

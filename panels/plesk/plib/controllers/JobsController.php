@@ -11,15 +11,19 @@ use Noiz\Relical\RootScripts;
 use Noiz\Relical\Tabs;
 
 /**
- * The Jobs tab (CONTENT s-jobs), Add job (s-job-add) and the page of one
- * job with Run now (CONTENT "The page of one job").
+ * The Jobs tab (CONTENT s-jobs), Add job (s-job-add, also filled by
+ * Duplicate) and the page of one job with Run now, Turn off and Turn on
+ * (CONTENT "The page of one job").
  *
  * Administrators only. Like IndexController, it never runs relical,
  * restic or ssh itself: the job records are read and written by root
  * through jobs.php, the destinations through destinations.php, the
  * results through the core's report (cli.php) and the run locks through
  * running.php; Run now has job-run.php start the core's `backup --job` as
- * root in its own transient systemd unit (RootScripts::startBackupJob). Every change is a POST through a
+ * root in its own transient systemd unit (RootScripts::startBackupJob),
+ * and Turn off and Turn on have jobs.php change the job's record. What
+ * each form sends is decided in BackupJobsView, so it is tested with a
+ * recording jobs.php. Every change is a POST through a
  * pm_Form (with Plesk's forgery token), answered with a JSON redirect;
  * GET pages only read.
  */
@@ -70,16 +74,19 @@ class JobsController extends pm_Controller_Action
     }
 
     /**
-     * Add job. GET: the blank job's form. POST: jobs.php stores the job
-     * and writes the configuration; a refused field keeps the form as
-     * typed with its message under the field, and nothing is stored.
+     * Add job. GET: the blank job's form, or with `?from=j1` (Duplicate)
+     * the form filled from that job. POST: jobs.php stores the job and
+     * writes the configuration; a refused field keeps the form as typed
+     * with its message under the field, and nothing is stored.
      */
     public function addAction()
     {
+        $fromId = (string) $this->getRequest()->getParam('from', '');
+        $from = $fromId === '' ? null : $this->record($this->jobIdParam($fromId));
         $destinations = $this->destinationNames();
-        $form = $this->addForm($destinations);
+        $form = $this->form(BackupJobsView::addFields($destinations, $from));
         if ($this->getRequest()->isPost()) {
-            if ($form->isValid($this->getRequest()->getPost()) && $this->saveNewJob($form, $destinations)) {
+            if ($form->isValid($this->getRequest()->getPost()) && $this->saved($form, BackupJobsView::saveNew([$form, 'getValue'], array_keys($destinations), $this->actor(), $this->jobsPhp()))) {
                 $this->_helper->json(['redirect' => pm_Context::getActionUrl('jobs', 'index')]);
                 return;
             }
@@ -88,23 +95,25 @@ class JobsController extends pm_Controller_Action
         $this->view->pageTitle = BackupJobsView::ADD_JOB;
         $this->view->zone = self::zoneLine();
         $this->view->error = is_string($jobs) ? $jobs : '';
+        $this->view->filledFrom = $from === null ? '' : BackupJobsView::filledFrom((string) $from['name']);
         $this->view->plainRows = BackupJobsView::plainRows(self::subscriptionCount());
-        $this->view->g13 = BackupJobsView::g13Line(BackupJobRules::DEFAULT_KEEP);
+        $this->view->g13 = BackupJobsView::g13Of([$form, 'getValue']);
         $this->view->form = $form;
         $this->view->backUrl = pm_Context::getActionUrl('jobs', 'index');
     }
 
     /**
-     * The page of one job (`?id=j1`): its facts, Run now, and its form, in
-     * which only the name can change (Save keeps it on this page).
+     * The page of one job (`?id=j1`): its facts, the toolbar (Run now, Turn
+     * off or Turn on, Duplicate), and its form, in which the name and the
+     * Runs can change (Save keeps it on this page).
      */
     public function editAction()
     {
         $id = $this->jobIdParam((string) $this->getRequest()->getParam('id'));
         $record = $this->record($id);
-        $form = $this->nameForm($record);
+        $form = $this->form(BackupJobsView::jobFields($record));
         if ($this->getRequest()->isPost()) {
-            if ($form->isValid($this->getRequest()->getPost()) && $this->saveName($form, $record)) {
+            if ($form->isValid($this->getRequest()->getPost()) && $this->saved($form, BackupJobsView::saveJob([$form, 'getValue'], $record, $this->actor(), $this->jobsPhp()))) {
                 $this->_helper->json(['redirect' => $this->jobUrl($id)]);
                 return;
             }
@@ -119,10 +128,15 @@ class JobsController extends pm_Controller_Action
         $this->view->facts = $facts;
         $this->view->resultsMessage = $results['message'];
         $this->view->savedRows = BackupJobsView::savedRows($record, $destinations, self::subscriptionCount());
+        $this->view->savedKeep = BackupJobsView::savedKeep($record);
         $this->view->form = $form;
-        // Run now is markup of the page (one Plesk form on a page): it posts here.
+        // Run now and Turn off (Turn on) are markup of the page (one Plesk form on a page): they post here.
         $this->view->runUrl = pm_Context::getActionUrl('jobs', 'run');
+        $this->view->enabled = $record['enabled'] === true;
+        $this->view->switchUrl = pm_Context::getActionUrl('jobs', $record['enabled'] === true ? 'turn-off' : 'turn-on');
+        $this->view->duplicateUrl = pm_Context::getActionUrl('jobs', 'add') . '?' . http_build_query(['from' => $id], '', '&', PHP_QUERY_RFC3986);
         $this->view->jobId = $id;
+        $this->view->rev = (int) $record['rev'];
         $this->view->logUrl = pm_Context::getActionUrl('index', 'log');
         $this->view->refreshSeconds = $facts['refresh_seconds'];
         $this->view->refreshUrl = $this->jobUrl($id);
@@ -137,6 +151,7 @@ class JobsController extends pm_Controller_Action
      * Run now posts as a plain form and is sent back with an HTTP
      * redirect; a post made as Plesk's forms make it (XMLHttpRequest) is
      * answered with the JSON redirect. A GET only goes to the job's page.
+     * Run now runs a job that is off as well: it runs the job once.
      */
     public function runAction()
     {
@@ -147,7 +162,7 @@ class JobsController extends pm_Controller_Action
             $this->_redirect($this->jobUrl($id), ['prependBase' => false]);
             return;
         }
-        $form = $this->runForm($id);
+        $form = $this->runForm($id, 'run');
         $name = (string) $this->record($id)['name'];
         $decision = BackupJobsView::runNow(
             $form->isValid($request->getPost()),
@@ -170,32 +185,91 @@ class JobsController extends pm_Controller_Action
         $this->_helper->json(['redirect' => $this->jobUrl($id)]);
     }
 
+    /** Turn off (POST only): see switchJob(). */
+    public function turnOffAction()
+    {
+        $this->switchJob(false);
+    }
+
+    /** Turn on (POST only): see switchJob(). */
+    public function turnOnAction()
+    {
+        $this->switchJob(true);
+    }
+
     /** A job's page. Public for BackupJobsView::rows(). */
     public function jobUrl(string $id): string
     {
         return pm_Context::getActionUrl('jobs', 'edit') . '?' . http_build_query(['id' => $id], '', '&', PHP_QUERY_RFC3986);
     }
 
+    /**
+     * Turn off or Turn on (POST only): BackupJobsView::switchJob() decides.
+     * With Plesk's form token valid, jobs.php turn-off or turn-on changes
+     * the job from the revision the page was built from and writes the
+     * configuration again; nothing the job stored is touched. Then back to
+     * the job's page with the message: an HTTP redirect for the page's
+     * plain form, the JSON redirect for a post made as Plesk's forms make
+     * it. A GET only goes to the job's page and changes nothing.
+     */
+    private function switchJob(bool $on): void
+    {
+        $request = $this->getRequest();
+        $id = $this->jobIdParam((string) $request->getParam(BackupJobsView::RUN_ELEMENT, $request->getParam('id')));
+        if (!$request->isPost()) {
+            $this->_helper->viewRenderer->setNoRender(true);
+            $this->_redirect($this->jobUrl($id), ['prependBase' => false]);
+            return;
+        }
+        $form = $this->runForm($id, $on ? 'turn-on' : 'turn-off');
+        $decision = BackupJobsView::switchJob(
+            $form->isValid($request->getPost()),
+            $on,
+            $this->record($id),
+            $form->getValue(BackupJobsView::REV_ELEMENT),
+            $this->actor(),
+            $this->jobsPhp()
+        );
+        if ($decision['level'] !== '') {
+            $this->_status->addMessage($decision['level'], $decision['message']);
+        }
+        if (!$request->isXmlHttpRequest()) {
+            $this->_helper->viewRenderer->setNoRender(true);
+            $this->_redirect($this->jobUrl($id), ['prependBase' => false]);
+            return;
+        }
+        $this->_helper->json(['redirect' => $this->jobUrl($id)]);
+    }
+
     // ----- forms -----
 
-    /** @param array<string, string> $destinations */
-    private function addForm(array $destinations): pm_Form_Simple
+    /**
+     * A pm_Form_Simple of BackupJobsView's fields, with Save and Cancel.
+     * Every refusal under a field is BackupJobsView's and BackupJobRules'
+     * (GENERIC-JOB 2.6), not Zend's: a required field gets no NotEmpty
+     * validator, and a choice no InArray validator (BackupJobsView keeps
+     * only the values the form offers and refuses the rest).
+     *
+     * @param list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, string>}> $fields
+     */
+    private function form(array $fields): pm_Form_Simple
     {
         $form = new pm_Form_Simple();
-        foreach (BackupJobsView::addFields($destinations) as $field) {
+        foreach ($fields as $field) {
+            if ($field['type'] === 'hidden') {
+                $form->addElement('hidden', $field['name'], ['value' => $field['value']]);
+                continue;
+            }
             $options = ['label' => $field['label'], 'value' => $field['value'], 'required' => $field['required']] + $field['attributes'];
             if ($field['required']) {
-                // The refusal under the field is GENERIC-JOB 2.6's (BackupJobRules), not Zend's.
                 $options['autoInsertNotEmptyValidator'] = false;
-            }
-            if ($field['type'] === 'multiCheckbox') {
-                // Nothing ticked posts no value, which Zend's InArray would
-                // refuse in its own words; BackupJobsView::posted() keeps only
-                // the offered ticks and BackupJobRules refuses an empty Back up.
-                $options['registerInArrayValidator'] = false;
             }
             if ($field['options'] !== []) {
                 $options['multiOptions'] = $field['options'];
+                // Nothing ticked posts no value, and a post may name a
+                // choice the form does not offer: Zend's InArray would
+                // refuse either in its own words.
+                $options['registerInArrayValidator'] = false;
             }
             if ($field['description'] !== '') {
                 $options['description'] = $field['description'];
@@ -210,35 +284,21 @@ class JobsController extends pm_Controller_Action
         return $form;
     }
 
-    /** @param array<string, mixed> $record */
-    private function nameForm(array $record): pm_Form_Simple
-    {
-        $form = new pm_Form_Simple();
-        $form->addElement('text', BackupJobsView::ELEMENTS['name'], [
-            'label' => 'Name',
-            'value' => (string) $record['name'],
-            'required' => true,
-            'autoInsertNotEmptyValidator' => false,
-        ]);
-        $form->addElement('hidden', BackupJobsView::REV_ELEMENT, ['value' => (string) $record['rev']]);
-        $form->addControlButtons([
-            'sendTitle' => 'Save',
-            'cancelLink' => pm_Context::getActionUrl('jobs', 'index'),
-        ]);
-
-        return $form;
-    }
-
     /**
-     * Run now's fields as Plesk's form checks them (its forgery token among
-     * them). The page draws its own markup for them (jobs/edit.phtml), so
-     * this form is only validated, never drawn.
+     * The fields of Run now, Turn off and Turn on as Plesk's form checks
+     * them (its forgery token among them): the job and, for Turn off and
+     * Turn on, the revision the page was built from. The page draws its
+     * own markup for them (jobs/edit.phtml), so this form is only
+     * validated, never drawn.
      */
-    private function runForm(string $id): pm_Form_Simple
+    private function runForm(string $id, string $action): pm_Form_Simple
     {
         $form = new pm_Form_Simple();
-        $form->setAction(pm_Context::getActionUrl('jobs', 'run'));
+        $form->setAction(pm_Context::getActionUrl('jobs', $action));
         $form->addElement('hidden', BackupJobsView::RUN_ELEMENT, ['value' => $id]);
+        if ($action !== 'run') {
+            $form->addElement('hidden', BackupJobsView::REV_ELEMENT, ['value' => '']);
+        }
         $form->addControlButtons([
             'sendTitle' => BackupJobsView::RUN_NOW,
             'cancelLink' => pm_Context::getActionUrl('jobs', 'index'),
@@ -250,89 +310,32 @@ class JobsController extends pm_Controller_Action
     }
 
     /**
-     * Has root store the new job (jobs.php add). A refused field gets its
-     * message under it; nothing is stored.
+     * Shows a save's answer (BackupJobsView::saveNew() or saveJob()): each
+     * refusal under its field, the message at the top.
      *
-     * @param array<string, string> $destinations
+     * @param array{stored: bool, errors: array<string, string>, level: string, message: string} $outcome
      * @return bool whether it was stored
      */
-    private function saveNewJob(pm_Form_Simple $form, array $destinations): bool
+    private function saved(pm_Form_Simple $form, array $outcome): bool
     {
-        $posted = BackupJobsView::posted([$form, 'getValue']);
-        try {
-            $errors = BackupJobRules::errors($posted, array_keys($destinations));
-            $payload = BackupJobsView::addPayload($posted);
-        } catch (Throwable $e) {
-            $this->refuse($form, BackupJobsView::ELEMENTS['name'], ucfirst($e->getMessage()) . '.');
-            return false;
-        }
-        if ($errors !== []) {
-            $this->addErrors($form, BackupJobsView::errorElements($errors, $posted['keep']));
-            return false;
-        }
-        $result = RootScripts::run('jobs.php', ['add', $this->actor(), $payload], self::SCRIPT_TIMEOUT);
-
-        return $this->stored($form, $result, $posted['keep']);
-    }
-
-    /**
-     * Has root rename the job (jobs.php set), from the revision the page
-     * was built from.
-     *
-     * @param array<string, mixed> $record
-     */
-    private function saveName(pm_Form_Simple $form, array $record): bool
-    {
-        $name = (string) $form->getValue(BackupJobsView::ELEMENTS['name']);
-        $rev = (int) $form->getValue(BackupJobsView::REV_ELEMENT);
-        try {
-            $payload = BackupJobsView::setPayload($rev, $name, $record['runs']);
-        } catch (Throwable $e) {
-            $this->refuse($form, BackupJobsView::ELEMENTS['name'], ucfirst($e->getMessage()) . '.');
-            return false;
-        }
-        $result = RootScripts::run('jobs.php', ['set', (string) $record['id'], $this->actor(), $payload], self::SCRIPT_TIMEOUT);
-
-        return $this->stored($form, $result, []);
-    }
-
-    /**
-     * jobs.php's answer to add or set: stored ("Job (name) saved"), refused
-     * under its fields, or refused or failed as a whole (under Name, and as
-     * a message).
-     *
-     * @param array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $result
-     * @param array<string, string> $keep the posted Keep counts
-     */
-    private function stored(pm_Form_Simple $form, array $result, array $keep): bool
-    {
-        $data = $result['data'];
-        if ($result['code'] !== 0 || !is_array($data)) {
-            $this->refuse($form, BackupJobsView::ELEMENTS['name'], DestinationsView::refusal(RootScripts::error($result)) . (str_ends_with(RootScripts::error($result), '.') ? '' : '.'));
-            return false;
-        }
-        if (($data['ok'] ?? false) !== true) {
-            $errors = is_array($data['errors'] ?? null) ? array_filter($data['errors'], 'is_string') : [];
-            $this->addErrors($form, $errors !== [] ? BackupJobsView::errorElements($errors, $keep) : [BackupJobsView::ELEMENTS['name'] => (string) ($data['message'] ?? 'Not saved.')]);
-            return false;
-        }
-        $this->_status->addMessage('info', BackupJobsView::saved((string) ($data['record']['name'] ?? '')));
-
-        return true;
-    }
-
-    /** @param array<string, string> $errors element name => message */
-    private function addErrors(pm_Form_Simple $form, array $errors): void
-    {
-        foreach ($errors as $element => $message) {
+        foreach ($outcome['errors'] as $element => $message) {
             $form->getElement($element)->addError($message);
         }
+        if ($outcome['level'] !== '') {
+            $this->_status->addMessage($outcome['level'], $outcome['message']);
+        }
+
+        return $outcome['stored'];
     }
 
-    private function refuse(pm_Form_Simple $form, string $element, string $message): void
+    /**
+     * jobs.php as root, for BackupJobsView's saves and switches.
+     *
+     * @return callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool}
+     */
+    private function jobsPhp(): callable
     {
-        $form->getElement($element)->addError($message);
-        $this->_status->addMessage('error', $message);
+        return static fn (array $args): array => RootScripts::run('jobs.php', $args, self::SCRIPT_TIMEOUT);
     }
 
     // ----- what the pages read -----
