@@ -297,6 +297,59 @@ final class DestinationUseTest extends TestCase
         self::assertTrue($this->lockFree('j1'), 'let go after a refusal');
     }
 
+    /**
+     * Two jobs name the destination: a run of either one stops a save and
+     * a pin, and a save holds the locks of both for the length of its
+     * write.
+     */
+    public function testEveryJobThatNamesTheDestinationIsHeld(): void
+    {
+        $second = ConfigWriterTest::jobRecord('d1');
+        $second['id'] = 'j2';
+        $this->f->jobs = [ConfigWriterTest::jobRecord('d1'), $second];
+        $this->f->keys['backup.example.test'] = DestinationFakes::OTHER_KEY;
+
+        // A run of j2 holds its lock: a save with a new checked host key and a pin are refused.
+        $this->holdJobLock('j2');
+        $files = $this->threeFiles();
+        $tests = count($this->f->tests);
+        $answer = $this->scriptSet(self::payload(DestinationFakes::VALUES, DestinationFakes::OTHER_FINGERPRINT, 1));
+        self::assertSame(['error' => 'refused: ' . DestinationUse::IN_USE], $answer);
+        try {
+            $this->f->save()->pin('d1', 'admin', DestinationFakes::OTHER_FINGERPRINT);
+            self::fail('a pin under a run of the second job was written');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame(DestinationUse::IN_USE, $e->getMessage());
+        }
+        self::assertSame($files, $this->threeFiles(), 'the record, its known_hosts file and config.json stay byte for byte');
+        self::assertSame($tests, count($this->f->tests), 'refused before anything connects');
+        self::assertTrue($this->lockFree('j1'), 'the lock of the first job is let go after the refusal');
+
+        // The run ends: the save passes, holding both locks while it tests and writes.
+        $run = array_pop($this->handles);
+        flock($run, LOCK_UN);
+        fclose($run);
+
+        $duringTest = [];
+        $save = new DestinationSave($this->f->store(), static fn (): string => 'backup.example.test ssh-ed25519 ' . DestinationFakes::OTHER_KEY . "\n", function () use (&$duringTest): array {
+            $duringTest = [$this->lockFree('j1'), $this->lockFree('j2')];
+
+            return ['ok' => true, 'message' => 'Connected.'];
+        }, $this->f->use());
+        $out = $save->set('d1', 'admin', self::payload(DestinationFakes::VALUES, DestinationFakes::OTHER_FINGERPRINT, 1));
+        self::assertTrue($out['ok'], $out['message']);
+        self::assertSame([false, false], $duringTest, 'both held while the connection is tested');
+        $duringConfig = [];
+        ConfigFiles::afterSave('destinations', 'destination', $out, function () use (&$duringConfig): void {
+            $duringConfig = [$this->lockFree('j1'), $this->lockFree('j2')];
+            file_put_contents($this->config(), "{\"version\": 2}\n");
+        });
+        self::assertSame([false, false], $duringConfig, 'both held while config.json is written');
+        $save->release();
+        self::assertSame([true, true], [$this->lockFree('j1'), $this->lockFree('j2')], 'both free afterwards');
+        self::assertSame('backup.example.test ssh-ed25519 ' . DestinationFakes::OTHER_KEY . "\n", $this->f->store()->pinnedLine('d1'));
+    }
+
     public function testAPinLetsGoOfTheJobLocksWhenItReturns(): void
     {
         $this->f->jobs = [ConfigWriterTest::jobRecord('d1')];
