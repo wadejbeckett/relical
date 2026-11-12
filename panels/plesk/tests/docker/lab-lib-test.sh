@@ -6,9 +6,11 @@
 # SFTP container of a held lab keeps its port when it is restarted after
 # the run's temporary folder is gone, and the screen checks of a page's
 # HTML (doubled ids, a script before its form, Run now) fail on bad
-# fixture pages and pass on good ones. It uses only alpine:3 and
-# atmoz/sftp:alpine (both small), publishes no port, and removes every
-# container and network it made.
+# fixture pages and pass on good ones; and the readers of the regression
+# part's 0.3.0 server with a job (retained030, report030, form_value,
+# status_row) on fixtures, and fact_try with px stood in for. It uses
+# only alpine:3 and atmoz/sftp:alpine (both small), publishes no port,
+# and removes every container and network it made.
 #
 # Usage:
 #   panels/plesk/tests/docker/lab-lib-test.sh
@@ -301,5 +303,106 @@ ok "after passed screen checks" > "$WORK/ok-out.txt"
 [ "$(tail -n 1 "$WORK/ok-out.txt")" = 'ok   after passed screen checks' ] && grep -qF 'ok   screen jobs/add:' "$WORK/ok-out.txt" && [ ! -s "$WORK/screen-ok.txt" ] \
     || fail "ok() did not print the passed screen checks once before its line: $(cat "$WORK/ok-out.txt")"
 pass "ok() fails with the page and the reason after a screen check failed in a command substitution, and prints the passed checks once before its own line"
+
+# 7. What the regression part reads on the upgraded 0.3.0 server with a
+# job (TEST-PLAN.md, "v2 slice 2: the upgraded 0.3.0 server with a job").
+# retained030: of 0.3.0 copies made on one day, the oldest and the newest
+# of each unit (restic 0.19 keeps the oldest copy of a count it cannot
+# fill, and the last of the day).
+cat > "$WORK/snaps.json" <<'EOJ'
+[
+  {"id": "f1", "time": "2026-11-12T03:01:00.1+00:00", "tags": ["files"]},
+  {"id": "f3", "time": "2026-11-12T03:20:00.1+00:00", "tags": ["files"]},
+  {"id": "f2", "time": "2026-11-12T03:10:00.1+00:00", "tags": ["files"]},
+  {"id": "d1", "time": "2026-11-12T03:01:01.1+00:00", "tags": ["db:example_wp", "db"]},
+  {"id": "d2", "time": "2026-11-12T03:21:01.1+00:00", "tags": ["db", "db:example_wp"]},
+  {"id": "d3", "time": "2026-11-12T03:11:01.1+00:00", "tags": ["db", "db:example_wp"]},
+  {"id": "m1", "time": "2026-11-12T03:01:02.1+00:00", "tags": ["mail"]}
+]
+EOJ
+[ "$(retained030 "$WORK/snaps.json" | tr '\n' ' ')" = 'd1 d2 f1 f3 m1 ' ] || fail "retained030 kept '$(retained030 "$WORK/snaps.json" | tr '\n' ' ')', not the oldest and newest of each unit"
+jq '.[1].time = "2026-11-13T00:00:01.1+00:00"' "$WORK/snaps.json" > "$WORK/snaps-2days.json"
+if (retained030 "$WORK/snaps-2days.json") >/dev/null 2>&1; then fail "retained030 gave an answer for copies made on two days"; fi
+pass "retained030 keeps the oldest and the newest copy of each unit made on one day (tags in any order) and refuses copies of two days"
+
+# report030: the 0.3.0 part of `relical report` as compared before and
+# after a job: counts, rows, warnings, failures and skipped lines, without
+# the jobs part, the times and the sizes.
+cat > "$WORK/report-0.json" <<'EOJ'
+{"generated": "2026-11-12T03:00:00Z", "subscriptions": 2, "ok": 5, "failed": 0, "skipped_rows": 0, "stored_bytes": 100,
+ "rows": [{"subscription": "example.test", "unit": "files", "ok": true, "time": "2026-11-12T03:00:00Z", "error": "", "stored_bytes": 100}],
+ "renamed": [], "skipped": [], "warnings": ["w1"], "archives": [], "critical": []}
+EOJ
+jq '.generated = "2026-11-12T04:00:00Z" | .stored_bytes = 200 | .rows[0].time = "2026-11-12T04:00:00Z" | .rows[0].stored_bytes = 200
+    | .jobs = [{"id": "j1"}]' "$WORK/report-0.json" > "$WORK/report-same.json"
+[ "$(report030 "$WORK/report-same.json")" = "$(report030 "$WORK/report-0.json")" ] || fail "report030 differs on the jobs part, a time or a size"
+for change in '.failed = 1' '.ok = 4' '.subscriptions = 1' '.warnings += ["w2"]' '.rows[0].ok = false' '.rows[0].error = "e"' \
+    '.rows += [{"subscription": "other.example.test", "unit": "files", "ok": true, "time": "", "error": ""}]' \
+    '.skipped = [{"name": "other.example.test", "reason": "r"}]' '.critical = ["c"]' '.skipped_rows = 1'; do
+    jq "$change" "$WORK/report-0.json" > "$WORK/report-changed.json"
+    [ "$(report030 "$WORK/report-changed.json")" != "$(report030 "$WORK/report-0.json")" ] || fail "report030 does not see the change $change"
+done
+if (report030 "$WORK/no-such-report.json") >/dev/null 2>&1; then fail "report030 gave an answer for a missing report"; fi
+pass "report030 leaves out the jobs part, the times and the sizes, and sees a change of any count, row, warning, failure or skipped line"
+
+# form_value and status_row: the saved 0.3.0 settings and the status table
+# on the 0.3.0 settings page, as Plesk's form and the page draw them.
+cat > "$WORK/settings.html" <<'EOH'
+<form><div class="form-row"><input type="text" name="sftp_host" id="sftp_host" value="sftp.example.test" class="f-large-size"></div>
+<input type="text" name="sftp_port" id="sftp_port" value="2222"><input type="text" value="02:15" name="backup_time" id="backup_time">
+<input type="radio" name="scope" id="scope-plans" value="plans"><input type="radio" name="scope" id="scope-all" value="all" checked="checked">
+<input type="radio" name="other" id="other-a" value="a"></form>
+<table class="relical-table"><thead><tr><th>Subscription</th><th>Units</th><th>Last success</th></tr></thead><tbody>
+<tr>
+  <td>example.test</td>
+  <td><span class="relical-unit relical-ok" title="2026-11-12 03:01">files OK</span>
+  <span class="relical-unit relical-error" title="2026-11-12 03:01">mail failed</span></td>
+  <td>2026-11-12 03:01</td>
+</tr>
+<tr><td>Plesk configuration</td><td><span class="relical-unit relical-ok" title="2026-11-12 03:02">panel-config OK</span></td><td>2026-11-12 03:02</td></tr>
+</tbody></table>
+EOH
+[ "$(form_value "$WORK/settings.html" sftp_host)" = sftp.example.test ] && [ "$(form_value "$WORK/settings.html" backup_time)" = 02:15 ] \
+    || fail "form_value did not read sftp_host and backup_time"
+[ "$(form_value "$WORK/settings.html" scope)" = all ] || fail "form_value scope gave '$(form_value "$WORK/settings.html" scope)', not the checked radio button's value"
+[ -z "$(form_value "$WORK/settings.html" other)" ] || fail "form_value read a radio button that is not checked"
+[ -z "$(form_value "$WORK/settings.html" sftp_user)" ] || fail "form_value read a field that is not on the page"
+[ "$(status_row "$WORK/settings.html" example.test)" = 'example.test | files OK mail failed | 2026-11-12 03:01' ] \
+    || fail "status_row example.test gave '$(status_row "$WORK/settings.html" example.test)'"
+[ "$(status_row "$WORK/settings.html" 'Plesk configuration')" = 'Plesk configuration | panel-config OK | 2026-11-12 03:02' ] || fail "status_row of the Plesk configuration"
+[ -z "$(status_row "$WORK/settings.html" other.example.test)" ] || fail "status_row gave a row for a subscription not in the table"
+pass "form_value reads a field's value in any attribute order, of radio buttons the checked one's; status_row gives a status row's cells as text, nothing for a subscription not listed"
+
+# timer_calendars: a timer's calendar as units030 compares it, without
+# the next time it fires, which moves on whenever the timer fires during a
+# run (the hourly archive timer does, in any run that crosses an hour).
+printf 'abc  relical-archive.timer\nTimersCalendar={ OnCalendar=*-*-* *:05:00 ; next_elapse=Thu 2026-11-12 04:05:00 UTC }\nDropInPaths=\n' > "$WORK/cal-0.txt"
+sed 's/04:05:00 UTC/05:05:00 UTC/' "$WORK/cal-0.txt" > "$WORK/cal-1.txt"
+[ "$(timer_calendars < "$WORK/cal-1.txt")" = "$(timer_calendars < "$WORK/cal-0.txt")" ] || fail "timer_calendars differs when only the next time the timer fires moved: $(diff <(timer_calendars < "$WORK/cal-0.txt") <(timer_calendars < "$WORK/cal-1.txt"))"
+grep -qxF 'TimersCalendar={ OnCalendar=*-*-* *:05:00 }' <(timer_calendars < "$WORK/cal-0.txt") || fail "timer_calendars did not keep the calendar: $(timer_calendars < "$WORK/cal-0.txt")"
+for change in 's/\*:05:00 ;/*:06:00 ;/' 's/^abc /abd /' 's/^DropInPaths=$/DropInPaths=\/etc\/x.conf/'; do
+    sed "$change" "$WORK/cal-0.txt" > "$WORK/cal-2.txt"
+    [ "$(timer_calendars < "$WORK/cal-2.txt")" != "$(timer_calendars < "$WORK/cal-0.txt")" ] || fail "timer_calendars does not see the change $change"
+done
+pass "timer_calendars leaves out only the next time a timer fires, and sees a change of calendar, unit file hash or drop-in"
+
+# fact_try: a lab fact holds only when Plesk did what TEST-PLAN.md
+# records, and a refusal counts only when Plesk gave the reason the fact
+# names (a refusal for another reason, such as a bad option, is no fact).
+# px is stood in for by a function that prints a message and exits 1 or 0.
+LIC='Error: no available resources of this type (domains) left'
+(px() { printf '%s\n' "$LIC"; return 1; }; fact_try "a second subscription" refused cmd 'no available resources of this type (domains)') > "$WORK/fact-lic.txt" 2>&1 \
+    || fail "fact_try failed on the licence's refusal: $(cat "$WORK/fact-lic.txt")"
+grep -qF 'fact: a second subscription is refused: Error: no available resources' "$WORK/fact-lic.txt" || fail "fact_try did not print the refusal: $(cat "$WORK/fact-lic.txt")"
+if (px() { printf 'Unable to find service plan Default Domain\n'; return 1; }; fact_try "a second subscription" refused cmd 'no available resources of this type (domains)') > "$WORK/fact-other.txt" 2>&1; then
+    fail "fact_try counted a refusal for another reason as the licence's: $(cat "$WORK/fact-other.txt")"
+fi
+grep -qF 'Unable to find service plan Default Domain' "$WORK/fact-other.txt" || fail "fact_try did not show the other refusal's output: $(cat "$WORK/fact-other.txt")"
+if (px() { return 0; }; fact_try "a second subscription" refused cmd 'no available resources of this type (domains)') > "$WORK/fact-allowed.txt" 2>&1; then
+    fail "fact_try passed a fact recorded as refused that Plesk allowed"
+fi
+(px() { printf 'Error: something\n'; return 1; }; fact_try "a second customer" refused cmd) > "$WORK/fact-any.txt" 2>&1 || fail "fact_try without a reason refused a refusal: $(cat "$WORK/fact-any.txt")"
+(px() { return 0; }; fact_try "a subdomain" allowed cmd) > /dev/null 2>&1 || fail "fact_try failed on an allowed fact recorded as allowed"
+pass "fact_try passes the refusal TEST-PLAN.md records only with the reason it names, fails on a refusal for another reason (showing Plesk's output) and on an allowed command"
 
 printf '\nPASS (%s checks)\n' "$PASSES"

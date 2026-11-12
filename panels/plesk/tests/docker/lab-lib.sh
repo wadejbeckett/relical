@@ -548,3 +548,65 @@ snap_id() {
 # listed <unit>: the full ids `snapshots --subscription example.test
 # --unit <unit>` lists, one per line.
 listed() { px "$R snapshots --subscription example.test --unit $1" | grep -o '"id": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{8,\}'; }
+
+# ---------------------------------------------------------------------------
+# The 0.3.0 server with a job (v2-lab.sh, regression part).
+
+# retained030 <snapshots JSON file>: the ids, sorted, that the 0.3.0
+# retention (Daily 14, Weekly 8, Monthly 12) keeps of 0.3.0 copies all
+# made on one day: of each unit (the same tags, in any order) the newest,
+# the day's last, and the oldest, which restic 0.19 keeps for a count it
+# cannot fill. Fails when the copies were made on more than one day,
+# where this is not the rule.
+retained030() {
+    jq -er 'if (map(.time[:10]) | unique | length) > 1 then error("the copies were made on more than one day")
+        else group_by(.tags | sort) | map(sort_by(.time) | if length > 2 then [first, last] else . end) | flatten | .[].id end' "$1" \
+        | LC_ALL=C sort
+}
+
+# report030 <report JSON file>: the 0.3.0 part of `relical report` as it
+# is compared before and after a job is added: the counts, each row's
+# subscription, unit, result and error, the renamed, skipped, warning and
+# critical lines and the archives' states. The jobs part, the times and
+# the sizes are left out.
+report030() {
+    jq -Se '{subscriptions, ok, failed, skipped_rows, renamed, skipped, warnings, critical,
+        rows: [.rows[]? | {subscription, unit, ok, error}],
+        archives: [.archives[]? | {domain, subscription, archive, state, ok}]}' "$1"
+}
+
+# timer_calendars: on stdin what units030 prints (unit file hashes,
+# `systemctl show -p TimersCalendar` and `-p DropInPaths`); on stdout the
+# same without each calendar's next_elapse, the next time the timer
+# fires, which moves on whenever the timer fires during a run.
+timer_calendars() { sed -E 's/ ; next_elapse=[^}]*}/ }/'; }
+
+# form_value <page> <field>: the value the form would send for the input
+# named <field> on a Plesk form page (of a radio button or a checkbox,
+# the checked one's), whatever the order of its attributes; nothing when
+# the page has no such input, or none of them is checked.
+form_value() {
+    perl -0ne 'while (/<input\b([^>]*)>/g) { my $a = $1; next unless $a =~ /\sname="\Q'"$2"'\E"/; next if $a =~ /\stype="(radio|checkbox)"/ && $a !~ /\schecked\b/; print $1 if $a =~ /\svalue="([^"]*)"/; last }' "$1"
+}
+
+# status_row <page> <subscription>: the row of the 0.3.0 settings page's
+# status table whose first cell is <subscription>, as its cells' text
+# joined with " | " (spaces folded); nothing when there is no such row.
+status_row() {
+    perl -0ne 'my $s = "'"$2"'"; while (m{<tr\b[^>]*>(.*?)</tr>}gs) { my @c = map { my $t = $_; $t =~ s/<[^>]*>/ /g; $t =~ s/\s+/ /g; $t =~ s/^ | $//g; $t } ($1 =~ m{<td\b[^>]*>(.*?)</td>}gs); next unless @c && $c[0] eq $s; print join(" | ", grep { $_ ne "" } @c); last }' "$1"
+}
+
+# fact_try <what> <allowed|refused> <command> [<reason>]: runs the
+# command in the Plesk container, prints what Plesk did, and fails when
+# that is not the outcome TEST-PLAN.md records; with <reason>, a refusal
+# counts only when Plesk's output contains it (a refusal for another
+# reason, such as a changed option, is not the lab fact).
+fact_try() {
+    local out got
+    if out=$(px "$3" 2>&1); then got=allowed; else got=refused; fi
+    printf 'fact: %s is %s%s\n' "$1" "$got" "$([ "$got" = refused ] && printf ': %s' "$(tr '\n' ' ' <<<"$out")")"
+    [ "$got" = "$2" ] || fail "$1 is $got, but TEST-PLAN.md records it as $2: the lab fact needs a new look"
+    if [ "$got" = refused ] && [ -n "${4:-}" ] && ! grep -qF -- "$4" <<<"$out"; then
+        fail "$1 was refused, but not for the reason TEST-PLAN.md records ('$4'): $out"
+    fi
+}

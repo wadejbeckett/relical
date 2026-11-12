@@ -1482,6 +1482,177 @@ without the post method, (c) without the submit type on an input, and
 - [ ] The held lab opened in the shared Chromium (the coordinating
       session).
 
+## v2 slice 2: the upgraded 0.3.0 server with a job (task S2-F3, 12 November 2026)
+
+An independent review of slice 1 found that the regression part never
+set up a job on the server upgraded from 0.3.0 and never opened the
+0.3.0 settings page there: every place where a job changes what 0.3.0
+does (the inventory's job lists, `Without030JobOnly`, `InvalidResults`,
+`--keep-tag relical-job` on the 0.3.0 repository, the report) was proved
+only on the fresh install. Only the backup timer's calendar was
+compared, and `check --all` never ran after the upgrade. The regression
+part (`v2-lab.sh`, PARTS=regression) now also proves, after each
+upgrade (`upgrade_check`, from 0.3.0 and to the next release):
+
+1. The 0.3.0 settings page `index/settings` answers 200 and shows the
+   saved 0.3.0 settings in its form (whole server, `sftp.example.test`,
+   port 2222, `u000000-sub1`, `relical`, 14/8/12, 02:15, no upload
+   limit), and its status table lists example.test with mail, files and
+   `example_wp` OK and, as its last success, the newest 0.3.0 backup
+   made before the upgrade (`relical status`, shown as the page shows
+   it: Y-m-d H:i in the panel's time zone), and the Plesk configuration
+   OK; the page has its Last report. It is opened before the upgrade
+   check's own backup, so the row can only come from the copy made
+   before the upgrade.
+2. The unit files of the four 0.3.0 timers and of the services they
+   start (`relical-backup`, `-check`, `-archive`, `-escrow`) have the
+   SHA256 they had after the 0.3.0 settings were saved, neither has a
+   drop-in, and each timer's calendar (`TimersCalendar`) is the same
+   (`units030`). The calendar is compared without `next_elapse`, the
+   next time the timer fires (`timer_calendars`): the hourly archive
+   timer fires during any run that crosses an hour, which moved it in a
+   run of this task and failed the check with nothing changed.
+
+And after slice 1's step on the upgraded server (`regression_1`: a v2
+destination `d1` on a second SFTP host, which nothing is written to):
+
+3. The night before a job (regression 5.1.2): `relical-backup.service`
+   and `relical-check.service` started by hand (`service_ran`, the same
+   proof as slice 1.5: a new invocation and main process, the condition
+   held, exit 0, and the run log's start and end lines, code 0, of
+   `backup --all` and `check --all` by that process). The new 0.3.0
+   copies and the removed ones are read from the repository (`relical
+   snapshots` of the copies of no job, and the snapshot files at the
+   SFTP container), never from exit codes: the night adds exactly one
+   copy of mail, files and `example_wp`; the copies after it are those
+   from before and the night's, thinned by the 0.3.0 retention to the
+   oldest and newest of each unit (`retained030`: restic 0.19 keeps the
+   day's last copy and, for a count it cannot fill, the oldest; every
+   copy of the run is made the same day, and the helper refuses copies of
+   two days rather than guess); the repository holds nothing else; the
+   check changes no snapshot. The 0.3.0 report (`relical report`) is
+   kept: no failure, no jobs part.
+4. A job beside 0.3.0 (regression 5.1.3): a destination `d2` on the 0.3.0
+   host, user and path, so the job's copies and the 0.3.0 copies share
+   example.test's repository, added over HTTP as in slice 1, and the job
+   `Website backup` (Website files with Leave out log files, Databases,
+   `d2`, Keep Hourly 0, Daily 14, Weekly 8, Monthly 12, Last 0) on Add
+   job. `config.json` equals the one before with only `destinations.d2`
+   and `jobs` added (`storagebox` stays the default; `d2` names its
+   repository); the inventory keeps example.test's 0.3.0 features and
+   lists `j1`; the 0.3.0 units are unchanged. Run now on the job's page:
+   one job copy of each (`job:j1`, `relical-job`) in the 0.3.0
+   repository, and every 0.3.0 copy left by the run and the job's forget.
+   Then `backup --job j1 --no-forget` twice, as slice 1.6 does: three job
+   copies of each unit, all made the same day, and the 0.3.0 copies
+   unchanged. The step fails unless the 0.3.0 retention, applied to the
+   job's copies alone (`retained030`), would keep only four of the six.
+5. The night with the job (regression 5.1.4): the same as 3, and the
+   job's six copies are all still there after the night's 0.3.0 forget.
+   The 0.3.0 forget groups by tags, so the job's copies form their own
+   groups beside the 0.3.0 ones; with two copies of a unit made on one
+   day restic keeps both whatever the tags (the day's last, and the
+   oldest for a count it cannot fill), so the third copy of step 4 is
+   what makes this a proof: without `--keep-tag relical-job` the night
+   removes the middle job copy of each unit (checked with restic 0.19.1
+   on a scratch repository: `forget --dry-run --group-by tags
+   --keep-daily 14 --keep-weekly 8 --keep-monthly 12` keeps 2 of 3 job
+   copies, and all 3 with `--keep-tag relical-job`). The
+   0.3.0 report's counts, rows (subscription, unit, result, error),
+   warnings, critical lines, renamed and skipped lines and archives are
+   those of the report before the job (`report030` leaves out only the
+   jobs part, the times and the sizes), and its jobs part has `j1` OK.
+   `index/settings` shows the saved settings and the night's backup as
+   in 1.
+6. A subscription outside the 0.3.0 scope (regression 5.1.5): the brief
+   asked for a second subscription outside the 0.3.0 scope (scope set to
+   plan items) with a broken home, to prove that the night still exits 0
+   with no 0.3.0 failure for it while the job's Run now reports its
+   files failure. The trial licence refuses a second subscription (lab
+   fact 3); the step tries to make one and fails the run if the licence
+   ever allows it, so the lab is extended then instead of passing without
+   it. The refusal counts only when Plesk gives the licence's reason, `no
+   available resources of this type (domains)` (`fact_try` with a
+   reason, also in the fresh part's facts): a refusal for another reason,
+   such as a wrong IP address, a missing plan or a changed option, fails
+   the run with Plesk's output. Until then it is proved by the core's
+   `TestJobOnlyInvalidLineIsNoPartOfThe030Runs`,
+   `TestJobsOnlyLineIsNoPartOfThe030Runs` and
+   `TestReportLeavesJobOnlySubscriptionsOutOfThe030Part`
+   (`core/cmd/relical/jobonly_test.go`),
+   `TestInvalidLineOfAJobOnlySubscriptionIsNoPartOfThe030Runs`
+   (`core/internal/job/jobonly_test.go`),
+   `TestWithout030JobOnlyDropsItsSkippedLines` and
+   `TestWithout030JobOnlyDropsJobsOnlyLines`
+   (`core/internal/inventory/jobs_test.go`), and the extension's
+   `testAFilesFailureOnlyAJobWantsIsMarkedJobsOnly`
+   (`InventoryArchiveTest`) and
+   `testAFilesFailureOutsideTheScopeIsWrittenOnlyForAJobThatCoversItAndTicksFiles`
+   (`InventoryJobsTest`), all of tasks S2-F1 and S2-F2.
+
+The job and `d2` stay on the server for regression 6, so the next
+release is installed over a server with a job, and its upgrade check
+(the settings page, the units, the copies made before, a backup and a
+restore) runs with the job there. `lab-lib-test.sh` (part 7) proves the
+readers on fixtures: `retained030` (the oldest and newest of each unit,
+tags in any order, refused across two days), `report030` (equal across a
+jobs part, times and sizes; different for a change of any count, row,
+warning, failure, critical or skipped line), `form_value` (any attribute
+order; of radio buttons the checked one) and `status_row`; seven
+mutations of these helpers each turn it red. Part 7 also proves
+`timer_calendars` (a moved `next_elapse` is no change; a changed
+calendar, unit file hash or drop-in is) and `fact_try` (moved to
+`lab-lib.sh`) with `px` stood in for: the licence's
+refusal passes, a refusal for another reason fails and shows Plesk's
+output, and a command recorded as refused that Plesk allows fails.
+
+- [x] `lab-lib-test.sh`: PASS, 19 checks (12 November 2026).
+- [x] `SLICE=1 PARTS=regression NAME=relical-v2-s2-f3 v2-lab.sh` on a
+      throwaway package built by `build-panel.sh` from `a756421` (0.4.0
+      release 1, SHA256 235096bb...7221, deleted after the run; the
+      package's files equal those of the trunk at `962525a`, as this
+      task changes only this folder), `BASE_ZIP` the 0.3.0 production
+      package, on
+      `plesk/plesk@sha256:9af0b58c074560557120858846302094dc9bc416851e01544f3f2d995b61bbbd`
+      (Plesk Obsidian 18.0.81.4): PASS in 724 s (12 November 2026), the
+      new steps one ok line each. 25 Relical screens and forms opened,
+      no line added to `panel.log`; 14 screens checked on their HTML.
+      Step times: regression 145, 2, 6, 81, 87, 82 (slice 1), 89
+      (5.1.2), 17 (5.1.3), 104 (5.1.4), 2 (5.1.5), 105 s. Each night
+      found 6 0.3.0 copies, added 3 and left 6; with the job, its 2
+      copies stayed; the 0.3.0 report had 4 OK rows, 0 failed and 0
+      warnings before and with the job.
+
+After the review (findings: the night could not prove the keep tag with
+two job copies of a unit; any failure of `subscription --create`
+counted as the licence's refusal), with the three job copies of step
+4, `fact_try` with the licence's reason and `timer_calendars`:
+
+- [x] `lab-lib-test.sh`: PASS, 21 checks (12 November 2026).
+- [x] `SLICE=1 PARTS=regression NAME=relical-v2-s2-f3 v2-lab.sh` on a
+      throwaway package built by `build-panel.sh` from `7d20997`, the
+      task with `v2` merged (0.4.0 release 1, SHA256 823f1478...2bee,
+      deleted after the run), same `BASE_ZIP` and image: PASS in 815 s
+      (12 November 2026). A first run on `64b60ed` failed in the upgrade
+      check: the archive timer had fired between the two looks at its
+      calendar and its `next_elapse` had moved an hour, which
+      `timer_calendars` now leaves out. 25 Relical screens and forms
+      opened, no line added to `panel.log`; 14 screens checked on their
+      HTML. Step times: regression 209, 2, 2, 90, 95, 84 (slice 1), 84
+      (5.1.2), 36 (5.1.3), 107 (5.1.4), 1 (5.1.5), 103 s. Each night
+      found 6 0.3.0 copies, added 3 and left 6; with the job, its 6
+      copies (three of each unit, made the same day) all stayed; the
+      0.3.0 report had 4 OK rows, 0 failed and 0 warnings before and
+      with the job. The second subscription was refused with "There are
+      no available resources of this type (domains) left".
+- [x] The same run on a throwaway package from `ef0d000`, the task with
+      `v2` merged again (Keep everything of task S2-C6 among the new
+      commits; 0.4.0 release 1, SHA256 0e8737c7...57c0, deleted after
+      the run): PASS in 799 s (12 November 2026), the same counts, 25
+      screens and forms opened with no `panel.log` line, 14 checked on
+      their HTML. Step times: regression 186, 4, 5, 100, 107, 86, 82
+      (5.1.2), 32 (5.1.3), 91 (5.1.4), 1 (5.1.5), 96 s.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
