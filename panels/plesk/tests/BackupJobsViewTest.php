@@ -450,6 +450,42 @@ final class BackupJobsViewTest extends TestCase
     }
 
     /**
+     * What the page script does with its lists: it walks the order list and
+     * puts each row after the one before it, moves the five Keep counts
+     * into the Keep row, puts Leave out log files under Website files and
+     * shows it only while Website files is ticked. The lists alone prove
+     * nothing if the script stops reading them.
+     */
+    public function testAddJobsScriptMovesTheRowsTheKeepCountsAndLeaveOutLogFiles(): void
+    {
+        $script = PageMarkup::script(self::add(), 'relical-job');
+
+        self::assertMatchesRegularExpression(
+            '/var previous = null; cfg\.order\.forEach\(function \(part\) \{ var node = .*? if \(!node\) \{ return; \} '
+            . 'if \(previous && previous\.parentNode\) \{ previous\.parentNode\.insertBefore\(node, previous\.nextSibling\); \} previous = node; \}\);/',
+            $script,
+            'each row of the order list goes after the one before it'
+        );
+        self::assertMatchesRegularExpression(
+            "/var keep = document\\.getElementById\\('relical-keep-fields'\\);.*?"
+            . 'cfg\\.keep\\.forEach\\(function \\(name\\) \\{ var row = rowOf\\(name\\); if \\(row\\) \\{ keep\\.appendChild\\(row\\); \\} \\}\\);/',
+            $script,
+            'the five Keep counts go into the Keep row'
+        );
+        self::assertMatchesRegularExpression(
+            "/var logs = document\\.getElementById\\('relical-job-logs'\\); var logsRow = rowOf\\(cfg\\.names\\.leave_out_logs\\);.*?"
+            . 'anchor\\.parentNode\\.insertBefore\\(logs, anchor\\.nextSibling\\); logs\\.appendChild\\(logsRow\\);/',
+            $script,
+            'Leave out log files goes under Website files'
+        );
+        self::assertMatchesRegularExpression(
+            '/logs\\.hidden = !files\\.checked;.*?files\\.addEventListener\\(\'change\', showLogs\\);.*?showLogs\\(\\);/',
+            $script,
+            'it shows only while Website files is ticked'
+        );
+    }
+
+    /**
      * CONTENT s-job-add item 9: one row of five small number fields, each
      * with its name before it, the helper under it and the G13 line. The
      * five stay Plesk's fields, so their names and refusals are as built.

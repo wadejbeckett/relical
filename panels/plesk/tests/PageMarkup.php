@@ -79,4 +79,21 @@ final class PageMarkup
 
         return (array) json_decode(html_entity_decode($m[1], ENT_QUOTES), true);
     }
+
+    /**
+     * The page script that follows the element with $id, without its
+     * comment lines and with its runs of white space made one space, so a
+     * test can pin what the script does with the lists of its data-config.
+     */
+    public static function script(string $html, string $id): string
+    {
+        $at = strpos($html, 'id="' . $id . '"');
+        if ($at === false || preg_match('#<script[^>]*>(.*?)</script>#s', $html, $m, 0, $at) !== 1) {
+            return '';
+        }
+
+        $code = (string) preg_replace('#^\s*//.*$#m', '', $m[1]);
+
+        return (string) preg_replace('/\s+/', ' ', $code);
+    }
 }

@@ -285,6 +285,36 @@ final class DestinationsViewTest extends TestCase
         self::assertLessThan(strpos($add, 'id="relical-dest-connection"'), strpos($add, 'id="relical-dest-owner"'));
     }
 
+    /**
+     * What the page script does with its order list: it walks it and puts
+     * each row after the one before it. The list alone proves nothing if
+     * the script stops reading it.
+     */
+    public function testTheDestinationPagesScriptMovesTheRowsInItsOrder(): void
+    {
+        $pages = [
+            'add' => self::render(self::VIEWS . 'destination-add.phtml', [
+                'zone' => '', 'form' => self::form(null), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
+            ]),
+            'edit' => self::render(self::VIEWS . 'destination.phtml', [
+                'zone' => '', 'destinationId' => 'd1', 'facts' => DestinationsView::facts(self::record('d1', 'Storage two', 'hetzner', null), null, self::zone()),
+                'form' => self::form(self::record('d1', 'Storage two', 'hetzner', null)), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
+            ]),
+        ];
+        foreach ($pages as $mode => $html) {
+            self::assertMatchesRegularExpression(
+                '/function after\(row, node\) \{ if \(row && node && row\.parentNode\) \{ row\.parentNode\.insertBefore\(node, row\.nextSibling\); \} \}/',
+                PageMarkup::script($html, 'relical-dest'),
+                $mode . ': after() puts a node after a row'
+            );
+            self::assertMatchesRegularExpression(
+                '/var previous = null; cfg\.order\.forEach\(function \(part\) \{ var node = .*? if \(!node\) \{ return; \} after\(previous, node\); previous = node; \}\);/',
+                PageMarkup::script($html, 'relical-dest'),
+                $mode . ': each row of the order list goes after the one before it'
+            );
+        }
+    }
+
     public function testTheMessagesOfASave(): void
     {
         self::assertSame('Destination Storage two saved; test OK', DestinationsView::saved('Storage two', true));
