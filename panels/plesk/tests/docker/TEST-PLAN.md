@@ -1440,35 +1440,43 @@ each turn a case red, among them `get` no longer calling
 without the post method, (c) without the submit type on an input, and
 `screen_require` that never fails.
 
-- [x] `lab-lib-test.sh` (`T=relical-v2-s1-f2-lab-lib-test`): PASS, 14
-      checks (12 November 2026).
+- [x] `lab-lib-test.sh`: PASS, 16 checks (12 November 2026).
 - [x] `v2-lab.sh SLICE=1 NAME=relical-v2-s1-f2`, both parts, on the
-      package built by `build-panel.sh` from `0035bc9` (0.4.0 release
-      1, SHA256 8a569a42...2bc4; the later commit of the task changes
-      only this file), `BASE_ZIP` the 0.3.0 production package, on
+      package built by `build-panel.sh` from `5db399f` (0.4.0 release
+      1, SHA256 cbac28ed...b71d), `BASE_ZIP` the 0.3.0 production
+      package, on
       `plesk/plesk@sha256:9af0b58c074560557120858846302094dc9bc416851e01544f3f2d995b61bbbd`
-      (Plesk Obsidian 18.0.81.4): PASS in 794 s (12 November 2026). 42
+      (Plesk Obsidian 18.0.81.4): PASS in 886 s (12 November 2026). 42
       Relical screens and forms opened, no line added to `panel.log`;
       26 screens checked on their HTML, every one passed, the job's page
-      four times with one `btn-send` and Run now in its own markup.
-      Step times: regression 79, 2, 2, 81, 81, 77 (slice 1), 83 s;
-      fresh 76, 2, 2 s; slice 1.1 to 1.7: 0, 3, 3, 35, 1, 246, 20 s.
+      four times with one `btn-send` and Run now in its own markup;
+      `screen_require` found all four form pages checked. Step times:
+      regression 124, 2, 5, 80, 80, 76 (slice 1), 83 s; fresh 112, 2,
+      2 s; slice 1.1 to 1.7: 1, 3, 3, 45, 2, 243, 21 s. `5db399f` is
+      this task merged with the trunk's slice 1 fixes up to `dbc00bf`;
+      it stops before `2665512`, the first slice 2 commit, so the slice
+      1 package carries nothing of slice 2. The task's merge with the
+      trunk after it adds only that slice 2 core work (a job's Runs and
+      when it falls due, which the extension does not yet write) and
+      this record.
 - [x] Red on Plesk: `PARTS=fresh` on the first slice 1 package (from
       `7301771`) fails at step 1.2 on `index/destination-add` and
       `index/destination`: the script box `#relical-dest` and its
       script stand before the end of the form.
 - [x] `run.sh` on the same package (`OLD_ZIP` the 0.2.2 package, under
-      `flock /tmp/relical-docker-plesk.lock`): PASS in 906 s (12 November
+      `flock /tmp/relical-docker-plesk.lock`): PASS in 651 s (12 November
       2026), 109 Relical screens and forms opened. It keeps its own
       helpers and does not run the screen checks.
 - [x] The owner's lab `relical-v2-demo-1` made again from this package
-      (`SLICE=1 HOLD=1`), the first one removed with `OWNER_DONE=1
-      v2-lab-down.sh` (he had not opened it): PASS in 295 s; a fresh
-      install with nothing set up, the server's key in
-      `u000000-sub1`'s `authorized_keys` at `sftp.example.test`. The
-      printed `plesk login` link opened Overview with curl (200,
-      "Relical is installed. Add a destination, then a job."). The lab
-      is left running for the owner.
+      (`SLICE=1 HOLD=1`), the one from the earlier `0035bc9` package
+      removed with `OWNER_DONE=1 v2-lab-down.sh` (he had not opened
+      it): PASS in 113 s; a fresh install with nothing set up, the
+      server's key in `u000000-sub1`'s `authorized_keys` at
+      `sftp.example.test`. The printed `plesk login` link opened
+      Overview with curl (200, "Relical is installed. Add a
+      destination, then a job."); the installed `DestinationSave.php`
+      and `DestinationUse.php` match `5db399f`. The lab is left running
+      for the owner.
 - [ ] The held lab opened in the shared Chromium (the coordinating
       session).
 
