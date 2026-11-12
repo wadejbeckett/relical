@@ -102,6 +102,13 @@ func editConfig(t *testing.T, cfgPath string, edit func(map[string]any)) {
 	}
 }
 
+// oneAtATime sets Jobs at once to 1 in the config, so the pass runs its
+// due jobs one after another, in the order they fell due.
+func oneAtATime(t *testing.T, cfgPath string) {
+	t.Helper()
+	editConfig(t, cfgPath, func(c map[string]any) { c["jobs_at_once"] = 1 })
+}
+
 // duePass runs backup --due at now on the test clock.
 func duePass(t *testing.T, cfgPath string, now time.Time) (int, []job.Result, string) {
 	t.Helper()
@@ -171,6 +178,7 @@ func TestBackupDueStartsTheDueJobsInOrder(t *testing.T) {
 		dueJob("j6", dailyAt("10:00"), nov1, true),                       // due 10:00, after j1 in the config
 		dueJob("j7", dailyAt("10:30"), nov1.Add(-time.Hour*24*30), true), // last due yesterday, served
 	)
+	oneAtATime(t, cfg)
 	started := day(10, 1)
 	writeDues(t, state, job.JobDues{
 		"j5": {Since: day(10, 0), Started: &started},
@@ -251,6 +259,7 @@ func TestBackupDueCountsFromRunsSince(t *testing.T) {
 		// Last ran at 09:00 hourly; changed at 10:30 to daily at 10:00.
 		dueJob("j3", dailyAt("10:00"), day(10, 30), true),
 	)
+	oneAtATime(t, cfg)
 	writeDues(t, state, job.JobDues{"j2": {Since: day(8, 0)}, "j3": {Since: day(9, 0)}})
 	// Ten minutes after its slot the first pass starts j1 only.
 	if code, _, _ := duePass(t, cfg, day(10, 40)); code != 0 {
@@ -427,6 +436,7 @@ func TestBackupDueExitCodes(t *testing.T) {
 	})
 	t.Run("interrupted", func(t *testing.T) {
 		cfg, state := dueConfig(t, dueJob("j1", hourlyRuns(0), day(0, 0), true), dueJob("j2", hourlyRuns(0), day(0, 0), true))
+		oneAtATime(t, cfg)
 		t.Setenv(clock.TestNowVar, fmt.Sprint(day(10, 10).Unix()))
 		t.Setenv("FAKE_HANG", "1")
 		ctx, cancel := context.WithCancel(context.Background())
@@ -464,6 +474,7 @@ func TestBackupDueEndsThePassWhenTheConfigCannotBeRead(t *testing.T) {
 		dueJob("j2", hourlyRuns(0), nov1, true),
 		dueJob("j3", hourlyRuns(0), nov1, true),
 	)
+	oneAtATime(t, cfg)
 	writeDues(t, state, job.JobDues{"j2": {Since: day(9, 0)}})
 	held, release := gateRestic(t, cfg)
 	type outcome struct {
@@ -674,6 +685,7 @@ func TestBackupDueRereadsTheConfigBeforeEachStart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, state := dueConfig(t, dueJob("j1", dailyAt("09:00"), nov1, true), dueJob("j2", hourlyRuns(0), nov1, true))
+			oneAtATime(t, cfg)
 			held, release := gateRestic(t, cfg)
 			type outcome struct {
 				code int

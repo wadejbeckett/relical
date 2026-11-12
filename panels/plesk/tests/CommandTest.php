@@ -159,7 +159,7 @@ final class CommandTest extends TestCase
                 '--property=Type=oneshot',
                 '--property=Nice=19',
                 '--property=IOSchedulingClass=idle',
-                '--property=TimeoutStartSec=20h',
+                '--property=TimeoutStartSec=infinity',
                 '--property=TimeoutStopSec=15min',
                 '--property=SuccessExitStatus=4',
                 '--property=OnFailure=relical-notify@relical-job-j1.service.service',

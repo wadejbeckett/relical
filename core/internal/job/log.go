@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
@@ -99,7 +100,16 @@ func (l *Log) redact(s string) string {
 	return s
 }
 
+// logWrite serialises the writes of every Log of this process: the jobs
+// pass runs several jobs at once, each with its own Log, and two writers
+// that both found the log full would both rotate it, the second rename
+// replacing the generation the first had kept. Writers in other
+// processes are not covered, as in 0.3.0.
+var logWrite sync.Mutex
+
 func (l *Log) write(line LogLine) {
+	logWrite.Lock()
+	defer logWrite.Unlock()
 	line.Time = l.now().UTC().Format(time.RFC3339)
 	line.Command = l.command
 	b, err := json.Marshal(line)

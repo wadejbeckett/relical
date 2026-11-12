@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -608,5 +609,65 @@ func TestRunsContractFixtureLoads(t *testing.T) {
 	delete(z, "jobs")
 	if !reflect.DeepEqual(a, z) {
 		t.Error("config-jobs-runs.json differs from config-jobs.json outside jobs")
+	}
+}
+
+// Jobs at once (MODEL 1.2.4, the Settings of MODEL 4.1): an optional
+// top-level jobs_at_once; absent or 0 is the default 2, 1 to 16 is taken
+// as it is, anything else is refused with a message.
+func TestJobsAtOnce(t *testing.T) {
+	c, err := loadJobs(t, oneJob())
+	if err != nil || c.JobsAtOnce != 0 || c.Places() != DefaultJobsAtOnce || DefaultJobsAtOnce != 2 {
+		t.Fatalf("absent: %+v %v", c, err)
+	}
+	for _, n := range []int{0, 1, 2, 7, 16} {
+		c, err := loadWith(t, func(m map[string]any) { m["jobs_at_once"] = n })
+		want := n
+		if n == 0 {
+			want = 2
+		}
+		if err != nil || c.Places() != want {
+			t.Errorf("%d: %v places %d", n, err, c.Places())
+		}
+	}
+	for _, n := range []int{-1, 17, 100} {
+		_, err := loadWith(t, func(m map[string]any) { m["jobs_at_once"] = n })
+		want := "jobs_at_once " + strconv.Itoa(n) + " must be a whole number from 1 to 16 (absent or 0 is 2)"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%d: %v, want %q", n, err, want)
+		}
+	}
+	for _, v := range []any{"2", 2.5, true} {
+		if _, err := loadWith(t, func(m map[string]any) { m["jobs_at_once"] = v }); err == nil {
+			t.Errorf("%v loads", v)
+		}
+	}
+}
+
+// Every config fixture loads unchanged and none carries jobs_at_once:
+// the extension does not write it in this slice (the Settings tab is
+// slice 7), so every server runs with the default 2.
+func TestNoConfigFixtureHasJobsAtOnce(t *testing.T) {
+	paths := []string{"../../../packaging/config.example.json", "../../../panels/plesk/tests/fixtures/config-written-by-0.3.0.json"}
+	more, err := filepath.Glob("../../../panels/plesk/tests/fixtures/contract/config*.json")
+	if err != nil || len(more) < 3 {
+		t.Fatalf("%v %v", more, err)
+	}
+	for _, p := range append(paths, more...) {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "jobs_at_once") {
+			t.Errorf("%s names jobs_at_once", p)
+		}
+		c, err := Load(write(t, string(b), 0o600))
+		if err != nil {
+			t.Errorf("%s: %v", p, err)
+			continue
+		}
+		if c.Places() != 2 {
+			t.Errorf("%s: %d places", p, c.Places())
+		}
 	}
 }

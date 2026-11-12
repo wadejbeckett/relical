@@ -190,6 +190,11 @@ type Config struct {
 	// Jobs are the backup jobs (jobs.go), new in 0.4.0. A config without
 	// jobs (absent, null or []) runs exactly as 0.3.0.
 	Jobs []Job `json:"jobs"`
+	// JobsAtOnce is "Jobs at once" (MODEL 1.2.4, the Settings of MODEL
+	// 4.1): how many job runs go at the same time, each in one place
+	// (job.TakePlace). Absent or 0 is DefaultJobsAtOnce; 1 to
+	// MaxJobsAtOnce is taken as it is; Places gives the number in force.
+	JobsAtOnce int `json:"jobs_at_once,omitempty"`
 
 	// The inventory: either static (subscriptions, and optionally server)
 	// or produced by inventory_command. Package inventory parses and
@@ -236,6 +241,22 @@ func present(raw json.RawMessage) bool {
 
 // HasStaticInventory reports whether the config lists subscriptions itself.
 func (c *Config) HasStaticInventory() bool { return present(c.Subscriptions) }
+
+// DefaultJobsAtOnce is Jobs at once when the config does not set it;
+// MaxJobsAtOnce is the most it may be.
+const (
+	DefaultJobsAtOnce = 2
+	MaxJobsAtOnce     = 16
+)
+
+// Places is Jobs at once in force: JobsAtOnce, or DefaultJobsAtOnce when
+// it is absent or 0.
+func (c *Config) Places() int {
+	if c.JobsAtOnce == 0 {
+		return DefaultJobsAtOnce
+	}
+	return c.JobsAtOnce
+}
 
 // HasServer reports whether the config has a server section.
 func (c *Config) HasServer() bool { return present(c.Server) }
@@ -454,6 +475,9 @@ func (c *Config) Validate() error {
 	errs = append(errs, c.validArchive()...)
 	errs = append(errs, c.validEscrow()...)
 	errs = append(errs, c.validJobs()...)
+	if c.JobsAtOnce < 0 || c.JobsAtOnce > MaxJobsAtOnce {
+		errs = append(errs, fmt.Errorf("jobs_at_once %d must be a whole number from 1 to %d (absent or 0 is %d)", c.JobsAtOnce, MaxJobsAtOnce, DefaultJobsAtOnce))
+	}
 	return errors.Join(errs...)
 }
 

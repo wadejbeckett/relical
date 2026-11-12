@@ -38,7 +38,14 @@ import (
 // constant's enum) is named in the golden's options, with the contract's
 // reason.
 
-func TestMain(m *testing.M) { os.Exit(testutil.MainWithFakes(m)) }
+func TestMain(m *testing.M) {
+	if os.Getenv(childVar) != "" {
+		// The test binary started again as relical in a process of its
+		// own (startChild).
+		os.Exit(runChild())
+	}
+	os.Exit(testutil.MainWithFakes(m))
+}
 
 var cliFixtureDir = filepath.Join(repoRoot, "panels", "plesk", "tests", "fixtures", "contract")
 

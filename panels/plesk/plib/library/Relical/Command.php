@@ -587,9 +587,12 @@ final class Command
     /**
      * How job-run.php starts a backup job's Run now as root: with systemd,
      * the core's `backup --job <id>` in a transient unit of its own
-     * (Units::jobService) with the nightly unit's bounds: idle CPU and IO
-     * priority, its own cgroup, a 20-hour limit, exit 4 (stopped) not a
-     * failure, and a failure mailed through relical-notify@. systemd
+     * (Units::jobService) with the nightly unit's priority: idle CPU and
+     * IO priority, its own cgroup, exit 4 (stopped) not a failure, and a
+     * failure mailed through relical-notify@. It has no start timeout
+     * (TimeoutStartSec=infinity): the run may first wait for a free place
+     * under Jobs at once, and the core bounds that wait and the run
+     * itself (contract 0.4.0, "Jobs at once"). systemd
      * refuses a second start of the same job while one runs. `reset` runs
      * first, so a failed earlier run of the job (kept loaded for its
      * notice) does not refuse the new one. Without systemd or systemd-run,
@@ -612,7 +615,7 @@ final class Command
             'Type=oneshot',
             'Nice=19',
             'IOSchedulingClass=idle',
-            'TimeoutStartSec=20h',
+            'TimeoutStartSec=infinity',
             'TimeoutStopSec=15min',
             'SuccessExitStatus=4',
             'OnFailure=relical-notify@' . $unit . '.service',

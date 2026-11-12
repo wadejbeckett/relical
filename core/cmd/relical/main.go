@@ -524,7 +524,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		defer due.Release()
 	}
 	var invAt time.Time
-	if !noInventory[cmd] {
+	// backup --job and forget --job load it once they have their place
+	// (runJobCommand), so a run that waited starts on the present one.
+	jobRun := runJob != nil && (cmd == "backup" || cmd == "forget")
+	if !noInventory[cmd] && !jobRun {
 		// Its age counts from when it was asked for.
 		invAt = env.Now()
 		if env.Inv, err = inventory.Load(ctx, cfg); err != nil {
@@ -534,7 +537,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	if cmd == "inventory" {
 		return emit(stdout, env.Inv, nil)
 	}
-	if lg != nil && (*all || runJob != nil && cmd == "backup") && len(env.Inv.Skipped) > 0 {
+	if lg != nil && *all && len(env.Inv.Skipped) > 0 {
 		lg.Skipped(env.Inv.Skipped)
 	}
 	if err := env.Prepare(); err != nil {
@@ -767,10 +770,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 // job:<id> made by this server).
 //
 // It takes the job's lock (job.JobLock): a second start of a job that is
-// running is skipped with a note (exit 0). It does not take relical.lock,
-// so it runs beside the 0.3.0 runs and other jobs; each repository it
-// works on is kept apart from them by the repository lock (job's
-// lockRepository), which it waits for as long as it takes.
+// running is skipped with a note (exit 0). Then one of the Jobs at once
+// places, waiting for one with a note in the run log (waitForPlace) and
+// holding the job's lock meanwhile, so the job shows as running and
+// nothing starts it twice; then it loads the inventory and runs, stopped
+// after jobLimit. It does not take relical.lock, so it runs beside the
+// 0.3.0 runs and other jobs; each repository it works on is kept apart
+// from them by the repository lock (job's lockRepository), which it
+// waits for as long as it takes.
 func runJobCommand(ctx context.Context, cmd string, env job.Env, j *config.Job, noForget bool, lg *job.Log, stdout, stderr io.Writer) int {
 	unlock, err := job.JobLock(env.Cfg.StateDir, j.ID)
 	if errors.Is(err, job.ErrJobRunning) {
@@ -784,16 +791,24 @@ func runJobCommand(ctx context.Context, cmd string, env job.Env, j *config.Job, 
 		return emitJSON(stdout, nil, logError(lg, err))
 	}
 	defer unlock()
-	results, err := runLockedJob(ctx, cmd, env, j, noForget, lg, stderr)
+	release, err := waitForPlace(ctx, env.Cfg.StateDir, j.ID, env.Cfg.Places(), lg)
+	if err != nil && ctx.Err() != nil {
+		// Stopped while waiting: nothing ran (exit 4, run's deferred
+		// check).
+		return emitJSON(stdout, []job.Result{}, nil)
+	}
 	if err != nil {
 		return emitJSON(stdout, nil, logError(lg, err))
 	}
-	code := emitJSON(stdout, results, nil) // already logged as they came
-	for _, r := range results {
-		if !r.OK {
-			code = 1
-		}
+	defer release()
+	if env.Inv, err = inventory.Load(ctx, env.Cfg); err != nil {
+		return emitJSON(stdout, nil, logError(lg, err))
 	}
+	if lg != nil && cmd == "backup" && len(env.Inv.Skipped) > 0 {
+		lg.Skipped(env.Inv.Skipped)
+	}
+	results, code := runJobLimited(ctx, cmd, env, j, noForget, lg, stderr)
+	emitJSON(stdout, results, nil) // already logged as they came
 	return code
 }
 
