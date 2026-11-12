@@ -355,6 +355,332 @@ EOP
     ok "tabs facts printed; the tabs probe is removed"
 }
 
+# ---------------------------------------------------------------------------
+# Slice 1: one job, end to end (plan "Relical for Plesk v2: the build in
+# slices", slice 1; TEST-PLAN.md, "v2 slice 1: the lab run").
+
+M=/modules/relical/index.php
+# The SFTP user's folder in the SFTP containers: every destination's path
+# is "relical", so a subscription's repository is $SREPO/<subscription>.
+SREPO=/home/u000000-sub1/relical
+W=/var/www/vhosts/example.test
+SQL='mysql -uadmin -p"$(cat /etc/psa/.psa.shadow)"'
+DUMP='mysqldump -uadmin -p"$(cat /etc/psa/.psa.shadow)" --skip-comments --skip-dump-date'
+
+# sftp_other <alias>: a second SFTP container on the set's network, another
+# host (<alias>) with its own host key, user and port as the first. Named
+# <set>-sftp2 and removed with the set.
+sftp_other() {
+    local id name=${P%-plesk}-sftp2
+    if docker container inspect "$name" >/dev/null 2>&1; then fail "already there: $name"; fi
+    id=$(docker create --name "$name" --label "relical.lab=$LAB" --network "$NET" --network-alias "$1" \
+        "$LAB_SFTP_IMAGE" 'u000000-sub1::1001:1001:relical')
+    LAB_MADE_C+=" $id"
+    docker cp "$WORK/sftp.d" "$id:/etc/sftp.d"
+    docker start "$id" >/dev/null
+    SFTP2=$name
+    timeout 60 bash -c "until docker exec $name test -s /etc/ssh/ssh_host_ed25519_key.pub; do sleep 1; done" || fail "$name made no host key"
+}
+
+# sftp_authorize <sftp container>: puts the server's public key into the
+# SFTP user's authorized_keys there, as the administrator does by hand.
+sftp_authorize() {
+    local pub
+    pub=$(px 'cat /etc/relical/ssh/id_ed25519.pub')
+    [ -n "$pub" ] || fail "the server has no public key"
+    docker exec "$1" sh -c "mkdir -p /home/u000000-sub1/.ssh && echo '$pub' > /home/u000000-sub1/.ssh/authorized_keys && chown -R 1001:1001 /home/u000000-sub1/.ssh && chmod 700 /home/u000000-sub1/.ssh && chmod 600 /home/u000000-sub1/.ssh/authorized_keys"
+}
+
+# host_fp <sftp container>: the SHA256 fingerprint of its ed25519 host key.
+host_fp() { docker exec "$1" ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}'; }
+
+# add_destination <sftp container> <host> <name>: adds an SFTP destination
+# over HTTP as the Add destination page does: Check host key (op=scan),
+# Test connection of the values as typed (op=test), then Save, which tests
+# again and stores the record with the checked key. Sets DEST_ID. The
+# session is the cookie jar "admin".
+add_destination() {
+    local box=$1 host=$2 name=$3 fp out
+    sftp_authorize "$box"
+    [ "$(get admin "$M/index/destination-add" "$WORK/dest-add.html")" = 200 ] || fail "Add destination answered no 200"
+    grep -qF "$(px 'cut -d" " -f2 /etc/relical/ssh/id_ed25519.pub')" "$WORK/dest-add.html" || fail "Add destination does not show this server's public key"
+    post admin "$M/index/destination-check" "$WORK/dest-add.html" "op=scan&host=$host&port=2222" > "$WORK/dest-scan.json"
+    fp=$(jq -r 'select(.ok) | .fingerprint' "$WORK/dest-scan.json")
+    [ -n "$fp" ] && [ "$fp" = "$(host_fp "$box")" ] || fail "Check host key of $host: $(cat "$WORK/dest-scan.json"), not $(host_fp "$box")"
+    postForm admin "$M/index/destination-check" "$WORK/dest-add.html" op=test "host=$host" port=2222 user=u000000-sub1 path=relical "fingerprint=$fp" > "$WORK/dest-test.json"
+    jt "$WORK/dest-test.json" '.ok == true' || fail "Test connection of $host as typed: $(cat "$WORK/dest-test.json")"
+    out=$(postForm admin "$M/index/destination-add" "$WORK/dest-add.html" "dest_name=$name" dest_preset=none "dest_host=$host" dest_port=2222 \
+        dest_user=u000000-sub1 dest_path=relical "dest_fingerprint=$fp")
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/index\\/destinations"' <<<"$out" || fail "Save on Add destination did not store $host: $(head -c 600 <<<"$out")"
+    DEST_ID=$(px "grep -l '\"host\": *\"$host\"' /etc/relical/destinations/d*.json" | head -n 1 | sed 's#.*/\(d[0-9]*\)\.json#\1#')
+    [[ $DEST_ID =~ ^d[1-9][0-9]*$ ]] || fail "no destination record holds $host: $(px 'ls -l /etc/relical/destinations')"
+    [ "$(px "stat -c %a:%U /etc/relical/destinations/$DEST_ID.json /etc/relical/ssh/known_hosts.$DEST_ID" | sort -u)" = 600:root ] || fail "the record or its known_hosts file is not 0600 root"
+    px "ssh-keygen -lf /etc/relical/ssh/known_hosts.$DEST_ID" | grep -qF "$fp" || fail "known_hosts.$DEST_ID does not pin $fp"
+    [ "$(get admin "$M/index/destinations" "$WORK/dests.html")" = 200 ] && grep -qF "$name" "$WORK/dests.html" || fail "the Destinations tab does not list $name"
+    [ "$(get admin "$M/index/destination?id=$DEST_ID" "$WORK/dest-page.html")" = 200 ] || fail "the page of $DEST_ID"
+    post admin "$M/index/destination-check" "$WORK/dest-page.html" "op=probe&id=$DEST_ID" > "$WORK/dest-probe.json"
+    jt "$WORK/dest-probe.json" '.ok == true' || fail "Test connection of $DEST_ID: $(cat "$WORK/dest-probe.json")"
+    px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e '.last_test.ok == true' >/dev/null || fail "$DEST_ID does not keep its passed test"
+}
+
+# repo_files <sftp container>: every snapshot file in every repository
+# under $SREPO there, the ground truth of what was written and removed.
+repo_files() { docker exec "$1" sh -c "find $SREPO -path '*/snapshots/*' -type f | sort"; }
+# job_snaps / plain_snaps: example.test's snapshots of job $JOB, and those
+# of no job, as the core lists them (JSON).
+job_snaps() { px "$R snapshots --subscription example.test --job $JOB"; }
+plain_snaps() { px "$R snapshots --subscription example.test"; }
+ids() { jq -r '.[].id' | LC_ALL=C sort; }
+# count <unit tag>: the snapshots on stdin that carry the tag.
+count() { jq --arg t "$1" '[.[] | select(.tags | index($t))] | length'; }
+# repo_ids: the snapshot ids of example.test's repository at the SFTP
+# container, read from its files.
+repo_ids() { docker exec "$SFTP" sh -c "ls $SREPO/example.test/snapshots" | LC_ALL=C sort; }
+
+# run_now <n>: presses Run now on the job's page and waits until the run
+# and the forget it runs after its backups have recorded results, each OK.
+run_now() {
+    local t page=$WORK/job-run-$1.html state end=$((SECONDS + 900))
+    t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    [ "$(get admin "$M/jobs/edit?id=$JOB" "$page")" = 200 ] || fail "the job's page"
+    grep -q "name=\"job_id\" value=\"$JOB\"" "$page" && grep -qF 'Run now' "$page" || fail "the job's page has no Run now"
+    postForm admin "$M/jobs/run" "$page" "job_id=$JOB" > "$WORK/run-$1.json"
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$JOB"'"' "$WORK/run-$1.json" || fail "Run now $1: $(cat "$WORK/run-$1.json")"
+    until state=$(px "systemctl show -p ActiveState --value relical-job-$JOB.service") \
+        && [ "$state" != active ] && [ "$state" != activating ] && [ "$state" != deactivating ] \
+        && px "$R status --job $JOB" | jq -e --arg t "$t" '.["example.test"].repository.forget.time >= $t' >/dev/null 2>&1; do
+        [ "$state" != failed ] || fail "Run now $1: relical-job-$JOB.service failed: $(px "journalctl -u relical-job-$JOB.service --no-pager -n 30")"
+        [ $SECONDS -lt $end ] || fail "Run now $1 did not finish in 15 minutes: $(px "$R status --job $JOB")"
+        sleep 3
+    done
+    px "$R status --job $JOB" > "$WORK/status-$1.json"
+    jq -e --arg t "$t" --arg j "$JOB" '.["example.test"] | [.files.backup, .["db:example_wp"].backup, .repository.forget] | all(.ok == true and .time >= $t and .job == $j)' "$WORK/status-$1.json" >/dev/null \
+        || fail "Run now $1: a result is missing, failed or older than the run: $(cat "$WORK/status-$1.json")"
+}
+
+# settings_030: saves the 0.3.0 settings through the 0.3.0 page (now at
+# index/settings) to the SFTP container, pins its host key in the 0.3.0
+# known_hosts and runs the 0.3.0 connection probe.
+settings_030() {
+    local fp
+    [ "$(get admin "$M/index/settings" "$WORK/settings.html")" = 200 ] || fail "the 0.3.0 settings page at index/settings"
+    post admin "$M/index/settings" "$WORK/settings.html" "$FORM030" | grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/index\\/settings"' \
+        || fail "saving the 0.3.0 settings did not redirect to index/settings"
+    px 'plesk bin extension --exec relical hostkey.php scan' > "$WORK/scan.json"
+    fp=$(sed -n 's/.*"fingerprint":"\([^"]*\)".*/\1/p' "$WORK/scan.json")
+    [ "$fp" = "$(host_fp "$SFTP")" ] || fail "scanned fingerprint '$fp' differs from the server's"
+    px "plesk bin extension --exec relical hostkey.php trust $fp" | grep -q '"ok":true' || fail "trusting the scanned key"
+    px 'plesk bin extension --exec relical probe.php' | grep -q '"ok":true' || fail "the 0.3.0 connection probe"
+}
+
+# restore_wait <post answer> <what>: waits for the restore a form started
+# and prints its id once it is done.
+restore_wait() {
+    local id
+    id=$(grep -o '[0-9]\{14\}-[0-9a-f]\{24\}' "$1" | head -n 1)
+    [ -n "$id" ] && grep -q 'restore\\/status' "$1" || fail "$2: the form did not start the restore: $(cat "$1")"
+    timeout 300 bash -c "until docker exec $P su -s /bin/sh psaadm -c '$RR restore-result.php $id' | grep -q '\"state\":\"\(done\|failed\)\"'; do sleep 3; done" \
+        || fail "$2 did not finish: $(asPanel "restore-result.php $id")"
+    asPanel "restore-result.php $id" | grep -q '"state":"done"' || fail "$2: $(asPanel "restore-result.php $id")"
+    printf '%s\n' "$id"
+}
+
+# regression_1: on the server upgraded from 0.3.0, a v2 destination on
+# another SFTP host is added and trusted; the 0.3.0 configuration keeps
+# every value (only the destination's entry is added), the 0.3.0 host key
+# file, settings and keys are untouched, the timer is unchanged, and the
+# 0.3.0 backup still runs to the 0.3.0 destination and nothing to the new one.
+regression_1() {
+    local before files
+    px 'cat /etc/relical/config.json' > "$WORK/config-before.json"
+    before=$(px 'cd /etc/relical && sha256sum panel-settings.json ssh/known_hosts ssh/id_ed25519 ssh/id_ed25519.pub && find keys -type f -exec sha256sum {} + | LC_ALL=C sort')
+    sftp_other sftp2.example.test
+    login admin admin
+    add_destination "$SFTP2" sftp2.example.test 'Second host'
+    px 'cat /etc/relical/config.json' > "$WORK/config-after.json"
+    [ "$(jq -S "del(.destinations.$DEST_ID)" "$WORK/config-after.json")" = "$(jq -S . "$WORK/config-before.json")" ] \
+        || fail "adding $DEST_ID changed more of the 0.3.0 configuration than its own entry: $(diff <(jq -S . "$WORK/config-before.json") <(jq -S . "$WORK/config-after.json"))"
+    jt "$WORK/config-after.json" '.default_destination == "storagebox" and (.destinations | keys_unsorted) == ["storagebox", "'"$DEST_ID"'"] and (has("jobs") | not)' \
+        || fail "the configuration after adding $DEST_ID: $(jq -c '{default_destination, d: (.destinations | keys_unsorted), jobs}' "$WORK/config-after.json")"
+    jt "$WORK/config-after.json" '.destinations.storagebox.sftp_args | contains("UserKnownHostsFile=/etc/relical/ssh/known_hosts ")' || fail "the 0.3.0 destination no longer uses the 0.3.0 known_hosts"
+    jt "$WORK/config-after.json" '.destinations.'"$DEST_ID"'.sftp_args | contains("UserKnownHostsFile=/etc/relical/ssh/known_hosts.'"$DEST_ID"' ")' || fail "$DEST_ID does not use its own known_hosts"
+    [ "$(px 'cd /etc/relical && sha256sum panel-settings.json ssh/known_hosts ssh/id_ed25519 ssh/id_ed25519.pub && find keys -type f -exec sha256sum {} + | LC_ALL=C sort')" = "$before" ] \
+        || fail "adding $DEST_ID changed the 0.3.0 settings mirror, host key file or keys"
+    [ "$(px 'systemctl show relical-backup.timer -p TimersCalendar')" = "$TIMER030" ] || fail "adding $DEST_ID changed the 0.3.0 backup timer"
+    px 'plesk bin extension --exec relical cli.php backup --all' > "$WORK/backup-reg1.json" || { cat "$WORK/backup-reg1.json"; fail "backup --all after $DEST_ID was trusted"; }
+    if grep -q '"ok": false' "$WORK/backup-reg1.json"; then cat "$WORK/backup-reg1.json"; fail "a unit failed after $DEST_ID was trusted"; fi
+    for u in mail files db panel-config; do grep -q "\"unit\": \"$u\"" "$WORK/backup-reg1.json" || fail "no $u result after $DEST_ID was trusted"; done
+    files=$(snap_id files "$WORK/backup-reg1.json")
+    listed files | grep -q "^$files" || fail "0.3.0 does not list the files backup $files made after $DEST_ID was trusted"
+    [ -z "$(docker exec "$SFTP2" sh -c "find $SREPO -mindepth 1 | head -n 1")" ] || fail "the 0.3.0 backup wrote to the new destination: $(docker exec "$SFTP2" find $SREPO | head)"
+    # The next release must keep the new destination too.
+    KEPT030=$(kept030)
+    ok "destination $DEST_ID on sftp2.example.test added over HTTP (host key checked, tested, its own known_hosts.$DEST_ID); config.json gained only its entry, storagebox stays the default with the 0.3.0 known_hosts; settings, host key file, keys and timer unchanged; backup --all ran (files $files listed) and wrote nothing to $DEST_ID"
+}
+
+# slice_1_hold: the owner's lab. The server is left as a fresh install
+# with nothing set up, for him to add the destination and the job himself;
+# only what he cannot do from a browser is done: the server's key goes
+# into the SFTP user's authorized_keys.
+slice_1_hold() {
+    login admin admin
+    [ "$(get admin "$M" "$WORK/overview-hold.html")" = 200 ] || fail "Overview"
+    grep -qF 'Relical is installed. Add a destination, then a job.' "$WORK/overview-hold.html" || fail "Overview does not say Relical is installed"
+    sftp_authorize "$SFTP"
+    HOLD_NOTE=$(printf '%s\n' \
+        "Nothing is set up yet. For Add destination: Host sftp.example.test, Port 2222, User u000000-sub1, Path relical" \
+        "(Preset None); this server's key is already in that user's authorized_keys.")
+    ok "fresh install with nothing set up: Overview says Relical is installed; the server's key is authorized at sftp.example.test"
+}
+
+slice_1() {
+    if [ "${HOLD:-0}" = 1 ]; then slice_1_hold; return; fi
+    local out t before after jobsA plainB snap0 f B id rf rd
+    login admin admin
+
+    say "slice 1.1 nothing set up"
+    px 'test ! -e /etc/relical/config.json' || fail "a fresh install with nothing saved wrote config.json"
+    [ "$(get admin "$M" "$WORK/overview-0.html")" = 200 ] || fail "Overview"
+    grep -qF 'Relical is installed. Add a destination, then a job.' "$WORK/overview-0.html" || fail "Overview does not say Relical is installed"
+    grep -q 'href="/modules/relical/index.php/index/destination-add"' "$WORK/overview-0.html" && grep -q 'href="/modules/relical/index.php/jobs/add"' "$WORK/overview-0.html" \
+        || fail "Overview's two steps do not link Add destination and Add job"
+    grep -q 'href="/modules/relical/index.php/index/settings"' "$WORK/overview-0.html" || fail "Overview does not link the 0.3.0 settings page"
+    ok "no config.json; Overview says 'Relical is installed. Add a destination, then a job.' with both steps and the link to index/settings"
+
+    say "slice 1.2 a destination, added and tested over HTTP"
+    add_destination "$SFTP" sftp.example.test 'Lab SFTP'
+    [ "$DEST_ID" = d1 ] || fail "the first destination is $DEST_ID, not d1"
+    px 'cat /etc/relical/config.json' > "$WORK/config-d1.json"
+    jt "$WORK/config-d1.json" '.default_destination == "d1" and (.destinations | keys) == ["d1"] and (has("jobs") | not) and (.destinations.d1.repository == "sftp:u000000-sub1@sftp.example.test:relical/{subscription}")' \
+        || fail "config.json after the first destination: $(jq -c '{default_destination, destinations, jobs}' "$WORK/config-d1.json")"
+    px 'test ! -e /etc/relical/ssh/known_hosts' || fail "a destination record wrote the 0.3.0 known_hosts"
+    ok "Lab SFTP saved as d1 (host key checked, test passed, its own known_hosts.d1); config.json written with d1 as the only and default destination, no jobs, no 0.3.0 known_hosts"
+
+    say "slice 1.3 the job, added over HTTP"
+    [ "$(get admin "$M/jobs/index" "$WORK/jobs-0.html")" = 200 ] || fail "the Jobs tab"
+    grep -qF 'No jobs yet.' "$WORK/jobs-0.html" || fail "the Jobs tab with no job"
+    [ "$(get admin "$M/jobs/add" "$WORK/job-add.html")" = 200 ] || fail "Add job"
+    grep -qF 'Incremental. The first run copies everything; each later run stores only what changed. Every copy restores on its own, as a full copy would.' "$WORK/job-add.html" \
+        && grep -qF 'When you press Run now' "$WORK/job-add.html" && grep -qF 'The whole server' "$WORK/job-add.html" || fail "Add job lacks the Backup type, Runs or Covers line"
+    out=$(postForm admin "$M/jobs/add" "$WORK/job-add.html" 'job_name=Website backup' 'job_sources[]=files' 'job_sources[]=db' job_leave_out_logs=1 \
+        "job_destination=d1" job_keep_hourly=0 job_keep_daily=0 job_keep_weekly=0 job_keep_monthly=0 job_keep_last=1)
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add job did not save: $(head -c 600 <<<"$out")"
+    JOB=j1
+    px 'cat /etc/relical/config.json' > "$WORK/config-j1.json"
+    jt "$WORK/config-j1.json" '.default_destination == "d1" and (.jobs | length) == 1 and .jobs[0].id == "j1" and .jobs[0].sources == ["files", "db"] and .jobs[0].destination == "d1" and .jobs[0].runs == null
+        and .jobs[0].keep == {"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 1, "everything": false}' \
+        || fail "config.json after Add job: $(jq -c .jobs "$WORK/config-j1.json")"
+    px '/opt/psa/admin/sbin/modules/relical/relical-root inventory.php' > "$WORK/inventory-j1.json" || fail "inventory.php: $(head -c 600 "$WORK/inventory-j1.json")"
+    jt "$WORK/inventory-j1.json" '(.subscriptions[] | select(.name == "example.test") | .features == [] and .jobs == [{"id": "j1", "retention": null}]) and .server.features == []' \
+        || fail "the inventory without 0.3.0 settings: $(jq -c '[.subscriptions[] | {name, features, jobs}], .server.features' "$WORK/inventory-j1.json")"
+    [ "$(get admin "$M/jobs/add" "$WORK/job-add-2.html")" = 200 ] && grep -qF 'This version runs one job.' "$WORK/job-add-2.html" || fail "Add job with the one job saved does not say 'This version runs one job.'"
+    [ "$(get admin "$M/jobs/index" "$WORK/jobs-1.html")" = 200 ] && grep -qF 'Website backup' "$WORK/jobs-1.html" || fail "the Jobs tab does not list Website backup"
+    ok "Website backup saved as j1 (files and databases to d1, Keep Last 1, the rest 0); the inventory gives example.test features [] and jobs j1, the server features []; Add job now says 'This version runs one job.'"
+
+    say "slice 1.4 three Run nows"
+    for n in 1 2 3; do
+        run_now "$n"
+        job_snaps > "$WORK/job-snaps-$n.json"
+        [ "$(count files < "$WORK/job-snaps-$n.json")" = 1 ] && [ "$(count db:example_wp < "$WORK/job-snaps-$n.json")" = 1 ] && [ "$(jq length "$WORK/job-snaps-$n.json")" = 2 ] \
+            || fail "after Run now $n the job does not keep exactly one copy of each: $(jq -c '[.[] | {id: .id[:8], tags}]' "$WORK/job-snaps-$n.json")"
+        # The copies left are the ones this run made.
+        [ "$(ids < "$WORK/job-snaps-$n.json")" = "$(jq -r '.["example.test"] | .files.backup.snapshot, .["db:example_wp"].backup.snapshot' "$WORK/status-$n.json" | LC_ALL=C sort)" ] \
+            || fail "after Run now $n the copies kept are not the newest"
+    done
+    jq -e --arg h "$(jq -r .server_id "$WORK/config-j1.json")" 'all(.[]; (.tags | index("job:j1")) and (.tags | index("relical-job")) and .hostname == $h)' "$WORK/job-snaps-3.json" >/dev/null \
+        || fail "a job copy lacks the tag job:j1 or relical-job: $(jq -c '[.[] | .tags]' "$WORK/job-snaps-3.json")"
+    [ "$(plain_snaps | jq length)" = 0 ] || fail "the copies of no job include a job's copy: $(plain_snaps)"
+    [ "$(repo_ids)" = "$(ids < "$WORK/job-snaps-3.json")" ] || fail "the repository holds other snapshots than the job's two: $(repo_ids)"
+    [ "$(get admin "$M/jobs/index" "$WORK/jobs-ok.html")" = 200 ] && grep -q 'relical-pill-ok">OK<' "$WORK/jobs-ok.html" || fail "the Jobs list does not show the run as OK"
+    [ "$(get admin "$M/jobs/edit?id=j1" "$WORK/job-ok.html")" = 200 ] && grep -q 'relical-pill-ok">OK</span> last run' "$WORK/job-ok.html" || fail "the job's page does not show the run as OK"
+    [ "$(get admin "$M" "$WORK/overview-1.html")" = 200 ] || fail "Overview"
+    grep -qF '1 OK · 0 failed' "$WORK/overview-1.html" || fail "Overview's Jobs tile does not read '1 OK · 0 failed'"
+    grep -q "href=\"/modules/relical/index.php/restore/index?dom_id=$DOM\"" "$WORK/overview-1.html" || fail "Overview's Subscriptions table has no Restore link for example.test"
+    ok "three Run nows each backed up files and example_wp tagged job:j1 and relical-job and thinned the job to its newest copy of each (Keep Last 1); the repository holds just those two; Jobs list, job page and Overview ('1 OK · 0 failed', Restore link) show the run as OK"
+
+    say "slice 1.5 the night's backup --all on this server, started by hand"
+    px 'systemctl cat relical-backup.service' | grep -q '^ExecStart=/usr/local/lib/relical/relical .*backup --all' || fail "relical-backup.service does not run backup --all"
+    px 'systemctl is-enabled relical-backup.timer >/dev/null' || fail "the 0.3.0 backup timer is not enabled on a fresh install"
+    before=$(repo_files "$SFTP")
+    px 'systemctl start relical-backup.service' || fail "relical-backup.service failed: $(px 'journalctl -u relical-backup.service --no-pager -n 30')"
+    [ "$(px 'systemctl show -p Result --value relical-backup.service')" = success ] || fail "relical-backup.service did not succeed"
+    after=$(repo_files "$SFTP")
+    [ "$after" = "$before" ] || fail "backup --all without 0.3.0 settings wrote or removed a snapshot: $(diff <(echo "$before") <(echo "$after"))"
+    ok "relical-backup.service (backup --all) ran without 0.3.0 settings: no snapshot written, none removed ($(wc -l <<<"$before") snapshot files before and after)"
+
+    say "slice 1.6 forget --all and forget --job leave each other's copies"
+    settings_030
+    px 'cat /etc/relical/config.json' > "$WORK/config-030.json"
+    jt "$WORK/config-030.json" '.default_destination == "storagebox" and (.destinations | keys_unsorted) == ["storagebox", "d1"] and .destinations.storagebox.repository == .destinations.d1.repository and .jobs[0].id == "j1"' \
+        || fail "config.json after the 0.3.0 settings were saved: $(jq -c '{default_destination, d: (.destinations | keys_unsorted), jobs: [.jobs[]?.id]}' "$WORK/config-030.json")"
+    # Three 0.3.0 copies and three job copies of each, side by side in the
+    # one repository, made the same day. restic 0.19 keeps the oldest copy
+    # of a daily, weekly or monthly count it cannot fill ("oldest daily
+    # snapshot"), so of three copies a day the 0.3.0 retention keeps the
+    # first and the last and removes the middle one: forget --all removes
+    # the middle 0.3.0 copy, and would remove the middle job copy if
+    # --keep-tag relical-job did not keep it.
+    for n in 1 2 3; do
+        px "$R backup --all --no-forget" > "$WORK/b030-$n.json" || { cat "$WORK/b030-$n.json"; fail "backup --all --no-forget $n"; }
+        if grep -q '"ok": false' "$WORK/b030-$n.json"; then cat "$WORK/b030-$n.json"; fail "a unit of backup --all --no-forget $n failed"; fi
+    done
+    for n in 1 2; do
+        px "$R backup --job j1 --no-forget" > "$WORK/bjob-$n.json" || { cat "$WORK/bjob-$n.json"; fail "backup --job j1 --no-forget $n"; }
+        jt "$WORK/bjob-$n.json" 'all(.[]; .ok == true) and all(.[]; .action != "forget")' || fail "backup --job j1 --no-forget $n: $(cat "$WORK/bjob-$n.json")"
+    done
+    job_snaps > "$WORK/jA.json"; plain_snaps > "$WORK/pA.json"
+    [ "$(count files < "$WORK/jA.json")" = 3 ] && [ "$(count db:example_wp < "$WORK/jA.json")" = 3 ] || fail "three job copies of each expected: $(jq -c '[.[] | .tags]' "$WORK/jA.json")"
+    [ "$(count files < "$WORK/pA.json")" = 3 ] && [ "$(count db:example_wp < "$WORK/pA.json")" = 3 ] || fail "three 0.3.0 copies of each expected: $(jq -c '[.[] | .tags]' "$WORK/pA.json")"
+    [ "$(repo_ids)" = "$(cat <(ids < "$WORK/jA.json") <(ids < "$WORK/pA.json") | LC_ALL=C sort)" ] || fail "the repository holds snapshots that are neither the job's nor 0.3.0's"
+    jobsA=$(ids < "$WORK/jA.json")
+
+    px "$R forget --all" > "$WORK/forget-all.json" || { cat "$WORK/forget-all.json"; fail "forget --all"; }
+    jt "$WORK/forget-all.json" 'any(.[]; .subscription == "example.test" and .action == "forget" and .ok == true)' || fail "forget --all: $(cat "$WORK/forget-all.json")"
+    job_snaps > "$WORK/jB.json"; plain_snaps > "$WORK/pB.json"
+    [ "$(ids < "$WORK/jB.json")" = "$jobsA" ] || fail "forget --all removed a job copy: $(diff <(echo "$jobsA") <(ids < "$WORK/jB.json"))"
+    # Of each 0.3.0 group (files, db:example_wp, mail) the middle copy is gone.
+    [ "$(ids < "$WORK/pB.json")" = "$(jq -r 'group_by(.tags) | map(sort_by(.time) | del(.[1])) | flatten | .[].id' "$WORK/pA.json" | LC_ALL=C sort)" ] \
+        || fail "forget --all did not thin each 0.3.0 group to its first and last copy: $(jq -c '[.[] | {id: .id[:8], time, tags}]' "$WORK/pB.json")"
+
+    plainB=$(ids < "$WORK/pB.json")
+    px "$R forget --job j1" > "$WORK/forget-job.json" || { cat "$WORK/forget-job.json"; fail "forget --job j1"; }
+    jt "$WORK/forget-job.json" 'length == 1 and .[0].ok == true and .[0].job == "j1" and .[0].subscription == "example.test"' || fail "forget --job j1: $(cat "$WORK/forget-job.json")"
+    [ "$(plain_snaps | ids)" = "$plainB" ] || fail "forget --job j1 removed a 0.3.0 copy: $(diff <(echo "$plainB") <(plain_snaps | ids))"
+    job_snaps > "$WORK/jC.json"
+    [ "$(ids < "$WORK/jC.json")" = "$(jq -r '.[] | select(.unit == "files" or .unit == "db") | .snapshot' "$WORK/bjob-2.json" | LC_ALL=C sort)" ] \
+        || fail "forget --job j1 did not keep exactly the job's newest copy of each: $(jq -c '[.[] | {id: .id[:8], tags}]' "$WORK/jC.json")"
+    ok "with three 0.3.0 and three job copies of each in one repository: forget --all removed the middle 0.3.0 copy of each group and kept every job copy; forget --job j1 thinned the job to its newest copy of each (Last 1) and kept every 0.3.0 copy"
+
+    say "slice 1.7 restore from the job: a file and a database"
+    f=$(jq -r '.[] | select(.tags | index("files")) | .id' "$WORK/jC.json")
+    snap0=$(jq -r '.[] | select(.tags | index("files")) | .id' "$WORK/pB.json" | head -n 1)
+    [ "$(get admin "$M/restore/index?dom_id=$DOM&job=j1" "$WORK/r-idx-j1.html")" = 200 ] || fail "the restore points of j1"
+    grep -qF 'These are the copies of the job <strong>Website backup</strong>' "$WORK/r-idx-j1.html" || fail "the restore points page does not name the job"
+    grep -q "snapshot=$f" "$WORK/r-idx-j1.html" || fail "the job's files copy ${f:0:8} is not offered"
+    ! grep -q "snapshot=$snap0" "$WORK/r-idx-j1.html" || fail "the job's restore points offer a 0.3.0 copy"
+    [ "$(get admin "$M/restore/index?dom_id=$DOM&job=" "$WORK/r-idx-none.html")" = 200 ] || fail "the restore points of no job"
+    grep -q "snapshot=$snap0" "$WORK/r-idx-none.html" && ! grep -q "snapshot=$f" "$WORK/r-idx-none.html" || fail "the copies of no job are not exactly 0.3.0's"
+    B="$M/restore/files?dom_id=$DOM&job=j1&snapshot=$f&path=httpdocs"
+    [ "$(get admin "$B" "$WORK/r-files.html")" = 200 ] && grep -qF 'relical-test.txt' "$WORK/r-files.html" || fail "the job's copy of httpdocs does not list relical-test.txt"
+    postForm admin "$B" "$WORK/r-files.html" "snapshot=$f" path=httpdocs what=folder > "$WORK/r-files-post.json"
+    id=$(restore_wait "$WORK/r-files-post.json" "the files restore from j1")
+    rf=$(px "ls -d $W/restored-*-${f:0:8}")
+    [ "$(px "cd $W/httpdocs && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum")" = "$(px "cd $rf/httpdocs && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum")" ] \
+        || fail "the restored httpdocs differs from the site's"
+    [ "$(px "cat $rf/httpdocs/relical-test.txt")" = 'relical docker test file' ] || fail "the restored relical-test.txt differs"
+    t=$(jq -r '.[] | select(.tags | index("db:example_wp")) | .id' "$WORK/jC.json")
+    [ "$(get admin "$M/restore/database?dom_id=$DOM&job=j1" "$WORK/r-db.html")" = 200 ] || fail "the job's database restore form"
+    grep -q "option value=\"$t\"" "$WORK/r-db.html" || fail "the job's example_wp copy ${t:0:8} is not offered"
+    postForm admin "$M/restore/database?dom_id=$DOM&job=j1" "$WORK/r-db.html" "snapshot=$t" > "$WORK/r-db-post.json"
+    restore_wait "$WORK/r-db-post.json" "the database restore from j1" >/dev/null
+    rd=$(px "ls $W/restored-*-${t:0:8}/example_wp.sql")
+    [ "$(px "stat -c %a:%U $rd")" = 600:exampleuser ] || fail "the dump is not 0600 exampleuser"
+    px "$SQL -e 'DROP DATABASE IF EXISTS scratch_wp; CREATE DATABASE scratch_wp' && $SQL scratch_wp < $rd"
+    [ "$(px "$DUMP scratch_wp")" = "$(px "$DUMP example_wp")" ] || fail "the database restored from the dump differs from example_wp: $(diff <(px "$DUMP example_wp") <(px "$DUMP scratch_wp") | head -n 20)"
+    px "$SQL -e 'DROP DATABASE scratch_wp'"
+    ok "the restore pages offer j1's copies under the job and only 0.3.0's under no job; httpdocs from j1 restored into $(basename "$rf") matches the site file for file; the dump $(basename "$(dirname "$rd")")/example_wp.sql from j1 loads into a database identical to example_wp"
+}
+
 fresh() {
     lab_names "$NAME"
     say "fresh 1. containers, Plesk and data"
@@ -385,6 +711,7 @@ fresh() {
         printf '\nThe lab %s is running (slice %s, %s-%s).\n' "$LAB" "$SLICE" "$PKG_VERSION" "$PKG_RELEASE"
         printf 'Administrator: %s\n' "$(login_link admin /modules/relical/index.php)"
         printf 'The browser will warn about the self-signed certificate.\n'
+        if [ -n "${HOLD_NOTE:-}" ]; then printf '%s\n' "$HOLD_NOTE"; fi
         printf 'Plesk first shows its End-User License Agreement, for a person to accept; the link works once.\n'
         case $LAB in
             relical-v2-demo*) printf 'Remove it only once the owner is done with it: OWNER_DONE=1 NAME=%s panels/plesk/tests/docker/v2-lab-down.sh\n' "$LAB" ;;
