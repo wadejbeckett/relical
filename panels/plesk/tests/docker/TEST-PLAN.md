@@ -1974,18 +1974,40 @@ the Backups page; `dest_preset`, Preset and the storage company on both
 destination pages; the host key box a row of its own; the record and its
 next save keeping `preset`).
 
-- [ ] Release 3 (`relical-0.4.0-S2-L2-47d4ba9.zip`): stopped by a
-      finding. The fresh part failed at slice 1.1.1: every restore page
-      answers 500, "Class "Noiz\Relical\RestoreFlow" not found" at
-      `RestoreController.php:80` in `panel.log`. S2-F4 gave the
+- [x] Release 3, first build (`relical-0.4.0-S2-L2-47d4ba9.zip`):
+      stopped by a finding. The fresh part failed at slice 1.1.1: every
+      restore page answered 500, "Class "Noiz\Relical\RestoreFlow" not
+      found" at `RestoreController.php:80` in `panel.log`. S2-F4 gave the
       controller a property default that reads `RestoreFlow::PROCEED`;
-      PHP evaluates it when Plesk creates the controller, before
-      `init()` loads the autoloader (the fault S1-E4 found with class
-      constants; `ControllerConstantsTest` checks constants only). The
-      upgrade part found a fault of the lab, now fixed: it expected the
-      key to stay until the Save, but Test connection writes the record.
-      The regression part was stopped; `run.sh` and the owner's lab were
-      not run on this package.
+      PHP evaluates it when Plesk creates the controller, before `init()`
+      loads the autoloader (the fault S1-E4 found with class constants).
+      Fixed in `aff42e8`: `init()` sets the value, and
+      `ControllerConstantsTest` now also refuses a controller property
+      default that reads another class. The upgrade part found a fault of
+      the lab: it expected the key to stay until the Save, but Test
+      connection writes the record.
+- [x] Release 3 (`relical-0.4.0-S2-L2-aff42e8.zip`), the three parts at
+      the same time in their own containers, scripts at `fe63219`:
+      fresh PASS in 2074 s (74 screens opened, 50 checked on their HTML,
+      no line added to `panel.log`), regression PASS in 1684 s (NEXT_ZIP
+      a throwaway release 4; 29 screens, 16 checked, no line), upgrade
+      PASS in 212 s (PREV_ZIP the slice 1 package
+      `relical-0.4.0-S1-F3-27de0ae.zip`; 20 screens, 11 checked, no
+      line). Three lab faults found on the way and fixed: with one job
+      and no 0.3.0 settings the Backups page shows the job as plain text,
+      not a select; the check that opens it read j1's restore points into
+      the restore screens' five-minute cache, which slice 1.7 then read
+      stale, so the lab clears it with `cache-clear.php`; and the
+      "Relical is installed" check now reads Plesk's own pages (the login
+      link's landing page) whole. `run.sh` PASS in 607 s under the flock
+      with OLD_ZIP 0.2.2 (109 screens, 83 lines in `panel.log`, no ERR
+      but a message the page showed or an expected refusal).
+- [x] The owner's slice 2 lab upgraded in place to this package
+      (`plesk bin extension -i`): job and destination records, each
+      job's snapshot ids and the repository's unchanged, the jobs timer
+      enabled, the installed binaries matching `SHA256SUMS`, and both
+      ways in (a `plesk login` link and the login page with the
+      administrator's password) landing on Overview.
 
 ## Docker Plesk run, 29 October 2026 (final)
 
