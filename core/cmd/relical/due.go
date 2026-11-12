@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/clock"
@@ -92,7 +93,7 @@ func runDue(ctx context.Context, cfgPath string, env job.Env, openLog func() *jo
 	p := &jobsPass{
 		cfgPath: cfgPath, base: env, openLog: openLog, stderr: &syncWriter{w: stderr}, out: out,
 		cfg: cfg, dues: dues,
-		running: map[string]bool{}, waiting: map[string]time.Time{}, givenUp: map[string]time.Time{}, forgetWaits: map[string]time.Time{},
+		running: map[string]*passRun{}, waiting: map[string]time.Time{}, givenUp: map[string]time.Time{}, forgetWaits: map[string]time.Time{},
 		done: make(chan runEnd),
 	}
 	p.run(ctx)
@@ -166,11 +167,11 @@ type jobsPass struct {
 	// cfg and dues are the last config.json and jobs-due.json read.
 	cfg  *config.Config
 	dues job.JobDues
-	// running are the jobs this pass runs now; waiting, the due jobs
-	// that found no free place, by the slot they wait for; givenUp,
-	// the jobs whose start failed, by the slot this pass no longer
-	// tries (the next pass does).
-	running map[string]bool
+	// running are the jobs this pass runs now, until it has taken their
+	// end in; waiting, the due jobs that found no free place, by the slot
+	// they wait for; givenUp, the jobs whose start failed, by the slot
+	// this pass no longer tries (the next pass does).
+	running map[string]*passRun
 	waiting map[string]time.Time
 	givenUp map[string]time.Time
 	// forgetWaits are the due jobs whose forget --job runs, by the slot
@@ -185,6 +186,17 @@ type jobsPass struct {
 type runEnd struct {
 	id      string
 	results []job.Result
+}
+
+// passRun is one run of the pass. Its job lock and place are let go only
+// when the pass takes its end in (ended), never by the run's goroutine, so
+// no look can start the job again while the pass still counts the first
+// run as going. finished is set by the goroutine once the run's work is
+// done (its forget and its run log's end line), before it hands its end
+// over: a slot falling between the two is left due, not skipped.
+type passRun struct {
+	release  func()
+	finished atomic.Bool
 }
 
 // look is what one look at the due jobs decided.
@@ -228,7 +240,10 @@ func (p *jobsPass) run(ctx context.Context) {
 }
 
 func (p *jobsPass) ended(e runEnd) {
-	delete(p.running, e.id)
+	if r, ok := p.running[e.id]; ok {
+		r.release()
+		delete(p.running, e.id)
+	}
 	p.out.add(e.results...)
 }
 
@@ -358,7 +373,11 @@ const (
 // held by a backup still going (a Run now) serves and skips that due time
 // (MODEL 1.2.4); one held by a forget --job, which makes no copy, leaves
 // the job due, with a note once per slot. Without a free place nothing is
-// recorded and the job stays due.
+// recorded and the job stays due. The pass's own run of the job holds its
+// lock until the pass has taken its end in: while that run goes the slot
+// is served and skipped like a Run now's; once its work is done and only
+// its end waits to be taken in, the job stays due, nothing recorded, and
+// starts at the next look.
 func (p *jobsPass) start(ctx context.Context, id string, now time.Time) startOutcome {
 	cfg, err := config.Load(p.cfgPath)
 	if err != nil {
@@ -409,9 +428,14 @@ func (p *jobsPass) start(ctx context.Context, id string, now time.Time) startOut
 		unlockJob, err = job.JobLock(cfg.StateDir, id)
 	}
 	switch {
+	case errors.Is(err, job.ErrJobRunning) && p.running[id] != nil && p.running[id].finished.Load():
+		// The pass's own run of the job has ended and its end waits for
+		// this look to be over: the job starts at the next look.
+		return startDone
 	case errors.Is(err, job.ErrJobRunning):
-		// A backup of the job (a Run now) is going, or waits for its
-		// place: it makes the copy of this due time.
+		// A backup of the job (a Run now, or the pass's own run) is
+		// going, or waits for its place: it makes the copy of this due
+		// time.
 		delete(p.waiting, id)
 		if err := job.RecordDue(cfg.StateDir, id, slot, nil); err != nil {
 			return giveUp(err)
@@ -451,7 +475,8 @@ func (p *jobsPass) start(ctx context.Context, id string, now time.Time) startOut
 	}
 	p.served(id, slot, &started)
 	delete(p.waiting, id)
-	p.running[id] = true
+	r := &passRun{release: release}
+	p.running[id] = r
 	p.openLog().Note(fmt.Sprintf("job %s started, due at %s", id, slotText(slot)))
 	go func() {
 		lg := job.OpenLog(cfg, "backup", []string{"--job", id}, env.Now)
@@ -460,7 +485,7 @@ func (p *jobsPass) start(ctx context.Context, id string, now time.Time) startOut
 		}
 		rs, code := runJobLimited(ctx, "backup", env, &j, false, lg, p.stderr)
 		lg.End(code)
-		release()
+		r.finished.Store(true)
 		p.done <- runEnd{id: id, results: rs}
 	}()
 	return startDone

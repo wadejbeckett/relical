@@ -538,7 +538,8 @@ func TestThePassLooksAgainWhileItsJobsRun(t *testing.T) {
 	}
 	// The next hour's slot too, once the 10:15 run has ended. "-jhour"
 	// is written when that run's backup leaves restic; the run then
-	// forgets and only after that lets its job lock go. A slot that falls
+	// forgets, and the pass lets its job lock go only once it has taken
+	// the run's end in. A slot that falls
 	// before then falls while the job runs and is skipped by rule
 	// (TestASlotThatFallsWhileItsOwnRunEndsIsSkipped), so the clock moves
 	// only when the job lock is free: at 10:40 jhour is not due, so the
@@ -557,6 +558,15 @@ func TestThePassLooksAgainWhileItsJobsRun(t *testing.T) {
 	if o.code != 0 || g.reached("joff") {
 		t.Fatalf("exit %d, events %v: %s", o.code, g.events(), o.out)
 	}
+	var jhour []string
+	for _, r := range o.rs {
+		if r.Job == "jhour" {
+			jhour = append(jhour, r.Action)
+		}
+	}
+	if strings.Join(jhour, " ") != "backup forget backup forget" {
+		t.Errorf("jhour's results %v, want the backup and forget of both runs: %s", jhour, o.out)
+	}
 	if e := readDues(t, state)["jhour"]; !e.Since.Equal(day(11, 15)) {
 		t.Errorf("jhour: %+v", e)
 	}
@@ -566,8 +576,9 @@ func TestThePassLooksAgainWhileItsJobsRun(t *testing.T) {
 }
 
 // waitRunEnded waits until job id's run of slot has ended in the pass:
-// jobs-due.json has the start of slot and the job's lock is free (a run
-// lets it go last, after its forget and its run log's end line).
+// jobs-due.json has the start of slot and the job's lock is free (the
+// pass lets it go only when it has taken the run's end in, after the
+// run's forget and its run log's end line).
 func waitRunEnded(t *testing.T, state, id string, slot time.Time) {
 	t.Helper()
 	if !eventually(func() bool {
@@ -620,6 +631,112 @@ func TestASlotThatFallsWhileItsOwnRunEndsIsSkipped(t *testing.T) {
 	g.release("jlong")
 	if o := waitPass(t, done); o.code != 0 || !strings.Contains(o.out, note) {
 		t.Fatalf("exit %d: %s", o.code, o.out)
+	}
+}
+
+// A run of the pass has ended (its forget done, its run log's end line
+// written) but the pass has not yet taken its end in, because a look is
+// going: the slot of that job falling meanwhile is neither started beside
+// it nor skipped. The job stays due and starts once the pass has taken
+// the end in, so the pass tracks the second run, waits for it and prints
+// its results.
+func TestASlotThatFallsBeforeThePassTakesARunsEndIn(t *testing.T) {
+	nov1 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	cfg, state := dueConfig(t,
+		dueJob("jlong", dailyAt("09:00"), nov1, true),
+		dueJob("jx", hourlyRuns(0), day(10, 0), true),
+		dueJob("jhour", hourlyRuns(15), day(10, 0), true),
+	)
+	editConfig(t, cfg, func(c map[string]any) { c["jobs_at_once"] = 3 })
+	fastLooks(t)
+	g := newGate(t, cfg)
+	g.hold("jlong", "jx", "forget-jhour")
+	// jhour's first run is in its forget, held.
+	done := startPass(t, cfg, day(10, 20))
+	g.waitHeld("jlong", "forget-jhour")
+	if ev := strings.Join(g.events(), " "); len(g.events()) != 3 || !strings.Contains(ev, "+jlong") || !strings.Contains(ev, "+jhour -jhour") {
+		t.Fatalf("events %s", ev)
+	}
+	// In the look at 11:16, right after jx (due 11:00) has started and
+	// before jhour (due 11:15) is looked at, jhour's first run ends: its
+	// forget goes, its end line is written and, were its lock let go
+	// before the pass takes the end in, the lock is free. Then the gate
+	// holds jhour's next forget.
+	ends := func() int {
+		n := 0
+		for _, l := range strings.Split(runLog(state), "\n") {
+			var line job.LogLine
+			if json.Unmarshal([]byte(l), &line) == nil && line.Event == "end" {
+				n++
+			}
+		}
+		return n
+	}
+	var once sync.Once
+	saved := startDecided
+	startDecided = func(id string, o startOutcome) {
+		if id != "jx" || o != startDone {
+			return
+		}
+		once.Do(func() {
+			g.release("forget-jhour")
+			if !eventually(func() bool { return ends() == 1 }) {
+				t.Errorf("jhour's first run did not end:\n%s", runLog(state))
+			}
+			for i := 0; i < 50; i++ {
+				if unlock, err := job.JobLock(state, "jhour"); err == nil {
+					unlock()
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			g.hold("forget-jhour")
+		})
+	}
+	t.Cleanup(func() { startDecided = saved })
+	os.Remove(filepath.Join(g.dir, "held-forget-jhour"))
+	t.Setenv(clock.TestNowVar, fmt.Sprint(day(11, 16).Unix()))
+	g.waitHeld("forget-jhour")
+	if n := strings.Count(strings.Join(g.events(), " "), "+jhour"); n != 2 {
+		t.Fatalf("jhour started %d times: %v", n, g.events())
+	}
+	// jlong and jx end; the pass waits for jhour's second run.
+	g.release("jlong", "jx")
+	if !eventually(func() bool {
+		ev := strings.Join(g.events(), " ")
+		return strings.Contains(ev, "-jlong") && strings.Contains(ev, "-jx")
+	}) {
+		t.Fatalf("jlong and jx did not end: %v", g.events())
+	}
+	settle()
+	select {
+	case o := <-done:
+		g.release("forget-jhour")
+		t.Fatalf("the pass ended while jhour's second run was going: exit %d, events %v\n%s", o.code, g.events(), o.out)
+	default:
+	}
+	g.release("forget-jhour")
+	o := waitPass(t, done)
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.out)
+	}
+	var got []string
+	for _, r := range o.rs {
+		if r.Job == "jhour" {
+			got = append(got, r.Action)
+		}
+	}
+	if strings.Join(got, " ") != "backup forget backup forget" {
+		t.Errorf("jhour's results %v, want the backup and forget of both runs: %s", got, o.out)
+	}
+	if lg := runLog(state); strings.Contains(lg, "was skipped") {
+		t.Errorf("a slot was skipped although its run had ended:\n%s", lg)
+	}
+	if e := readDues(t, state)["jhour"]; !e.Since.Equal(day(11, 15)) || e.Started == nil {
+		t.Errorf("jhour: %+v", e)
+	}
+	if ev := strings.Join(g.events(), " "); strings.Count(ev, "+jhour") != 2 || strings.Index(ev, "-jhour") > strings.LastIndex(ev, "+jhour") {
+		t.Errorf("events %s", ev)
 	}
 }
 
