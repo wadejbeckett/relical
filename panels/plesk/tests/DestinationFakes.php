@@ -30,13 +30,13 @@ final class DestinationFakes
     public const NOW = '2026-11-11T09:00:00Z';
 
     public const VALUES = [
-        'name' => 'Backup host', 'preset' => 'none', 'host' => 'backup.example.test',
+        'name' => 'Backup host', 'host' => 'backup.example.test',
         'port' => 22, 'user' => 'relical', 'path' => 'relical',
     ];
 
     public const BOX = [
-        'name' => 'Storage two', 'preset' => 'hetzner', 'host' => 'u000000-sub1.your-storagebox.example',
-        'port' => 23, 'user' => 'u000000-sub1', 'path' => 'relical',
+        'name' => 'Storage two', 'host' => 'sftp2.example.test',
+        'port' => 23, 'user' => 'backup2', 'path' => 'relical',
     ];
 
     public string $dir;

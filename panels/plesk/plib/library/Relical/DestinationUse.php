@@ -14,7 +14,7 @@ use RuntimeException;
  *   path cannot be changed (CONNECTION_FIXED): the job's copies stay where
  *   they are, and a destination that pointed elsewhere would make the next
  *   run start new repositories there and leave the copies out of reach.
- *   Its name, its preset and a new host key may still change;
+ *   Its name and a new host key may still change;
  * - while the run of such a job holds its lock locks/job-<id>.lock
  *   (core/internal/job/jobs.go JobLock), nothing of the destination is
  *   saved or pinned (IN_USE), so a run never sees its known_hosts file or

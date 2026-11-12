@@ -201,7 +201,7 @@ final class DestinationStore
     /**
      * Stores a new record and its pinned host key, after its test passed.
      *
-     * @param array{name: string, preset: string, host: string, port: int, user: string, path: string} $values
+     * @param array{name: string, host: string, port: int, user: string, path: string} $values
      * @param array{time: string, ok: bool, message: string} $test
      * @return array<string, mixed> the record as written
      */
@@ -228,7 +228,7 @@ final class DestinationStore
      * changed; if the record then cannot be written, the line before is put
      * back.
      *
-     * @param array{name: string, preset: string, host: string, port: int, user: string, path: string} $values
+     * @param array{name: string, host: string, port: int, user: string, path: string} $values
      * @param array{time: string, ok: bool, message: string} $test
      * @return array<string, mixed> the record as written
      */
@@ -395,7 +395,6 @@ final class DestinationStore
         return [
             'rev' => $record['rev'],
             'name' => $record['name'],
-            'preset' => $record['preset'],
             'sftp' => $record['sftp'],
             'host_key' => KnownHosts::fingerprint($knownHostsLine),
         ];

@@ -55,11 +55,8 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
         return input && input.closest ? input.closest('.form-row') : null;
     }
     function holder(input) { return (input.closest && input.closest('label')) || input; }
-    function after(node, input) {
-        var anchor = holder(input);
-        if (anchor.nextSibling && anchor.nextSibling.nodeName === 'BR') { anchor = anchor.nextSibling; }
-        anchor.parentNode.insertBefore(node, anchor.nextSibling);
-    }
+    // Plesk draws a radio as .indent-box > input + .indent-box-content > label: a box at its end stands under the label.
+    function under(node, radio) { var box = radio.closest ? radio.closest('.indent-box') : null; if (box) { box.appendChild(node); } }
 
     // The rows top to bottom, each after the one before it.
     var previous = null;
@@ -83,8 +80,8 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
     if (keep && keepRow && keepRow.parentNode !== box) {
         cfg.keep.forEach(function (name) { var row = rowOf(name); if (row) { keep.appendChild(row); } });
         if (choice && modeRow) { choice.appendChild(modeRow); }
-        if (table && tableRadio) { after(table, tableRadio); }
-        if (everything && everythingRadio) { after(everything, everythingRadio); }
+        if (table && tableRadio) { under(table, tableRadio); }
+        if (everything && everythingRadio) { under(everything, everythingRadio); }
     }
     function showKeep() {
         if (table) { table.style.display = everythingRadio && everythingRadio.checked ? 'none' : ''; }

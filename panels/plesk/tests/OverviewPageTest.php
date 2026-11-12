@@ -359,11 +359,7 @@ final class OverviewPageTest extends TestCase
     private static function vars(array $set = []): array
     {
         return $set + [
-            'tabs' => [
-                ['title' => 'Overview', 'active' => true],
-                ['title' => 'Jobs', 'active' => false],
-                ['title' => 'Destinations', 'active' => false],
-            ],
+            'tabs' => \Noiz\Relical\Tabs::admin('overview', static fn (string $controller, string $action): string => '/' . $controller . '/' . $action),
             'zone' => 'Server time: UTC',
             'error' => '',
             'nothingSetUp' => false,
@@ -384,9 +380,9 @@ final class OverviewPageTest extends TestCase
     {
         $html = self::render(self::vars(['nothingSetUp' => true, 'tile' => null, 'rows' => []]));
 
-        self::assertStringContainsString('<div class="tabs">Overview* Jobs Destinations</div>', $html);
+        self::assertStringContainsString('<div class="tabs">Overview* Destinations Jobs</div>', $html);
         self::assertStringContainsString('Server time: UTC', $html);
-        self::assertStringContainsString('<p>Relical is installed. Add a destination, then a job.</p>', $html);
+        self::assertStringContainsString('<p>Add a destination, then a job.</p>', $html);
         self::assertMatchesRegularExpression('#<ol class="relical-steps">\s*<li><a href="/modules/relical/index.php/index/destination-add">Add a destination</a></li>\s*<li><a href="/modules/relical/index.php/jobs/add">Add a job</a></li>\s*</ol>#', $html);
         self::assertSame(2, substr_count($html, '<li>'), 'two steps');
         self::assertStringNotContainsString('class="relical-tile', $html, 'no tiles');
@@ -397,11 +393,25 @@ final class OverviewPageTest extends TestCase
         self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);
     }
 
+    /** The owner, 12 November 2026: the line is the two steps alone, and no page says "Relical is installed". */
+    public function testNoPageSaysRelicalIsInstalled(): void
+    {
+        self::assertSame('Add a destination, then a job.', Overview::NOTHING_SET_UP);
+        $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(__DIR__ . '/../plib', \FilesystemIterator::SKIP_DOTS));
+        $found = [];
+        foreach ($files as $file) {
+            if (preg_match('/\.(php|phtml)$/', (string) $file) === 1 && str_contains((string) file_get_contents((string) $file), 'Relical is installed')) {
+                $found[] = (string) $file;
+            }
+        }
+        self::assertSame([], $found);
+    }
+
     public function testNormalShowsTheJobsTileAndTheSubscriptionsTable(): void
     {
         $html = self::render(self::vars());
 
-        self::assertStringNotContainsString('Relical is installed.', $html);
+        self::assertStringNotContainsString('Add a destination, then a job.', $html);
         self::assertMatchesRegularExpression('#<div class="relical-tile">\s*<div class="relical-tile-title"><a href="/modules/relical/index.php/jobs/index">Jobs</a></div>\s*<div class="relical-tile-value">1 OK · 0 failed</div>\s*<div class="relical-tile-note">last run <span title="11 Nov 2026 02:00">today 02:00</span></div>#', $html);
         self::assertStringContainsString('Subscriptions</h3>', $html);
         self::assertMatchesRegularExpression('#<tr><th>Subscription</th><th>Last backup</th><th>Jobs</th><th></th></tr>#', $html);
@@ -496,7 +506,7 @@ final class OverviewPageTest extends TestCase
         $html = self::render(self::vars(['error' => 'The jobs could not be read: busy', 'tile' => null, 'rows' => []]));
 
         self::assertStringContainsString('<p class="relical-error">The jobs could not be read: busy</p>', $html);
-        self::assertStringNotContainsString('Relical is installed.', $html);
+        self::assertStringNotContainsString('Add a destination, then a job.', $html);
         self::assertStringNotContainsString('class="relical-tile', $html);
         self::assertStringNotContainsString('Run all jobs now', $html);
         self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);

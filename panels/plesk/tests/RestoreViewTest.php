@@ -292,4 +292,31 @@ final class RestoreViewTest extends TestCase
             self::assertSame($golden, str_replace("<p>Job: <strong>Website &lt;backup&gt;</strong></p>\n", '', $html), $name . ': nothing else changes');
         }
     }
+
+    /**
+     * The Backups page of a subscription nothing backs up (RestoreFlow::
+     * backups() NOTHING): for an administrator, that no job backs it up
+     * yet, with a link to the Jobs tab; for a customer, that there are no
+     * backups to restore yet. No 0.3.0 words, no core error.
+     */
+    public function testThePageOfASubscriptionNothingBacksUp(): void
+    {
+        $admin = self::render(self::VIEWS, 'nothing', ['subscription' => 'example.test', 'isAdmin' => true, 'jobsUrl' => '/modules/relical/index.php/jobs/index']);
+        self::assertStringContainsString('No job backs up example.test yet, so there is nothing to restore here.', $admin);
+        self::assertStringContainsString('<a href="/modules/relical/index.php/jobs/index">Jobs</a>', $admin);
+
+        $customer = self::render(self::VIEWS, 'nothing', ['subscription' => 'example.test', 'isAdmin' => false, 'jobsUrl' => '/modules/relical/index.php/jobs/index']);
+        self::assertStringContainsString('There are no backups of example.test to restore here yet.', $customer);
+        self::assertStringNotContainsString('<a ', $customer, 'no link for a customer');
+        self::assertStringNotContainsString('No job', $customer);
+
+        foreach (['administrator' => $admin, 'customer' => $customer] as $who => $html) {
+            foreach (['every night', 'config.json', '<form', '<script'] as $word) {
+                self::assertStringNotContainsString($word, $html, $who);
+            }
+            self::assertSame([], PageMarkup::duplicateIds($html), $who);
+        }
+        $escaped = self::render(self::VIEWS, 'nothing', ['subscription' => 'a<b>.test', 'isAdmin' => false, 'jobsUrl' => '']);
+        self::assertStringContainsString('a&lt;b&gt;.test', $escaped);
+    }
 }

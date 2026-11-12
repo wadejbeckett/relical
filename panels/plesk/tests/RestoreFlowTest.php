@@ -190,6 +190,131 @@ final class RestoreFlowTest extends TestCase
         self::assertSame(RestoreFlow::DENY, RestoreFlow::gate($mail, 'database'));
     }
 
+    /**
+     * A recording RootScripts::run: every call is kept, and restore-read.php
+     * jobs answers $jobs (a list of jobs, or null for a read that fails).
+     *
+     * @param list<array{string, list<string>}> $calls
+     * @param ?list<array<string, mixed>> $jobs
+     */
+    private static function recorder(array &$calls, ?array $jobs): callable
+    {
+        return static function (string $script, array $args, float $timeout) use (&$calls, $jobs): array {
+            $calls[] = [$script, $args];
+            if ($script === 'restore-read.php' && ($args[0] ?? '') === 'jobs' && $jobs !== null) {
+                return ['code' => 0, 'data' => ['jobs' => $jobs], 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+            }
+
+            return ['code' => 1, 'data' => null, 'stdout' => '', 'stderr' => 'the job records cannot be read: busy', 'timed_out' => false];
+        };
+    }
+
+    /** @param list<array{string, list<string>}> $calls */
+    private static function readsOfBackups(array $calls): array
+    {
+        return array_values(array_filter($calls, static fn (array $call): bool => $call[0] === 'restore-read.php' && in_array($call[1][0] ?? '', ['snapshots', 'mailboxes', 'ls'], true)));
+    }
+
+    private const COVERING = [['id' => 'j1', 'name' => 'Website backup', 'sources' => ['files', 'db']]];
+
+    /**
+     * A fresh install before any job (12 November 2026): the subscription's
+     * Backups button opened the 0.3.0 page, which asked the core for the
+     * 0.3.0 restore points and showed its error ("open
+     * /etc/relical/config.json: ..."). Without the nightly backup, a
+     * subscription no job covers, and every subscription for a customer
+     * (who restores no job copies in this version), get the plain Backups
+     * page: decided before anything reads restore points or mailboxes.
+     */
+    public function testWithoutTheNightlyBackupASubscriptionNothingBacksUpGetsThePlainPageAndNothingIsRead(): void
+    {
+        foreach (['index', 'mail', 'files', 'database'] as $action) {
+            $calls = [];
+            $customer = RestoreFlow::backups(self::access(false, true, ['relical-mail', 'relical-web']), $action, false, self::recorder($calls, self::COVERING), 60.0);
+            self::assertSame(['decision' => RestoreFlow::NOTHING, 'jobs' => [], 'error' => ''], $customer, 'customer ' . $action);
+            self::assertSame([], $calls, 'customer ' . $action . ': no root script at all');
+
+            $calls = [];
+            $admin = RestoreFlow::backups(self::access(true, false, []), $action, false, self::recorder($calls, []), 60.0);
+            self::assertSame(['decision' => RestoreFlow::NOTHING, 'jobs' => [], 'error' => ''], $admin, 'administrator ' . $action);
+            self::assertSame([['restore-read.php', ['jobs', 'example.test']]], $calls, 'administrator ' . $action . ': the job list only');
+            self::assertSame([], self::readsOfBackups($calls));
+        }
+    }
+
+    public function testWithAJobCoveringTheSubscriptionAnAdministratorGetsThePageAsBuilt(): void
+    {
+        foreach (['index', 'mail', 'files', 'database'] as $action) {
+            $calls = [];
+            $out = RestoreFlow::backups(self::access(true, false, []), $action, false, self::recorder($calls, self::COVERING), 60.0);
+            self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => ['j1' => ['name' => 'Website backup', 'sources' => ['files', 'db']]], 'error' => ''], $out, $action);
+            self::assertSame([['restore-read.php', ['jobs', 'example.test']]], $calls, $action);
+        }
+    }
+
+    /** A job list that cannot be read goes on as built: the page says "The backup jobs could not be read: ...". */
+    public function testAnUnreadableJobListGoesOnAsBuilt(): void
+    {
+        foreach (['index', 'files', 'database'] as $action) {
+            $calls = [];
+            $out = RestoreFlow::backups(self::access(true, false, []), $action, false, self::recorder($calls, null), 60.0);
+            self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => 'the job records cannot be read: busy'], $out, $action);
+        }
+    }
+
+    /** With the nightly backup everything is as built: a customer reads no job, the mail page of an administrator neither. */
+    public function testWithTheNightlyBackupEverythingIsAsBuilt(): void
+    {
+        foreach (['index', 'mail', 'files', 'database', 'status'] as $action) {
+            $calls = [];
+            $customer = RestoreFlow::backups(self::access(false, true, ['relical-mail', 'relical-web']), $action, true, self::recorder($calls, self::COVERING), 60.0);
+            self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => ''], $customer, 'customer ' . $action);
+            self::assertSame([], $calls, 'customer ' . $action);
+        }
+        foreach (['index' => true, 'files' => true, 'database' => true, 'mail' => false, 'status' => false] as $action => $reads) {
+            $calls = [];
+            $admin = RestoreFlow::backups(self::access(true, false, []), $action, true, self::recorder($calls, []), 60.0);
+            self::assertSame(RestoreFlow::PROCEED, $admin['decision'], $action);
+            self::assertSame($reads ? [['restore-read.php', ['jobs', 'example.test']]] : [], $calls, $action);
+        }
+    }
+
+    /** The status page of a restore is unchanged: it reads no job and is never the plain page. */
+    public function testTheStatusPageIsUnchanged(): void
+    {
+        foreach ([true, false] as $admin) {
+            $calls = [];
+            $out = RestoreFlow::backups(self::access($admin, true, ['relical-web']), 'status', false, self::recorder($calls, []), 60.0);
+            self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => ''], $out);
+            self::assertSame([], $calls);
+        }
+    }
+
+    /**
+     * The controller asks right after the gate, before anything else of the
+     * page runs, and shows the plain page titled "Backups".
+     */
+    public function testTheControllerDecidesRightAfterTheGate(): void
+    {
+        $source = (string) file_get_contents(self::CONTROLLER);
+        foreach (['index', 'mail', 'files', 'database'] as $action) {
+            self::assertMatchesRegularExpression(
+                '/public function ' . $action . 'Action\(\)\s*\{\s*if \(!\$this->gate\(\'' . $action . '\'\)\) \{\s*return;\s*\}\s*if \(!\$this->backups\(\'' . $action . '\'\)\) \{\s*return;\s*\}/',
+                $source,
+                $action
+            );
+        }
+        self::assertSame(1, preg_match('/public function statusAction\(\)\s*\{(.*?)\n    \}/s', $source, $status));
+        self::assertStringNotContainsString('backups(', $status[1]);
+        self::assertSame(1, preg_match('/    private function backups\(string \$action\): bool\n    \{\n(.*?)\n    \}\n/s', $source, $body));
+        self::assertStringContainsString('RestoreFlow::backups($this->access, $action, self::nightlyBackup(), [RootScripts::class, \'run\'], self::SCRIPT_TIMEOUT)', $body[1]);
+        self::assertMatchesRegularExpression("/\\\$this->view->pageTitle = 'Backups';.*\\\$this->_helper->viewRenderer->setRender\('nothing'\);\s*return false;/s", $body[1]);
+        // The job list the page uses is the one read for the decision: no second read.
+        self::assertSame(1, preg_match('/    private function jobList\(\): array\n    \{\n(.*?)\n    \}\n/s', $source, $list));
+        self::assertStringNotContainsString('RootScripts', $list[1]);
+        self::assertFileExists(__DIR__ . '/../plib/views/scripts/restore/nothing.phtml');
+    }
+
     public function testTheControllerShowsTheNoHostingPage(): void
     {
         $source = (string) file_get_contents(self::CONTROLLER);

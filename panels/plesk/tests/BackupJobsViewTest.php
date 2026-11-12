@@ -546,7 +546,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame(1, substr_count($html, 'Storage grows with every run.'));
 
         $script = PageMarkup::script($html, 'relical-job');
-        self::assertMatchesRegularExpression('/if \(choice && modeRow\) \{ choice\.appendChild\(modeRow\); \} if \(table && tableRadio\) \{ after\(table, tableRadio\); \} if \(everything && everythingRadio\) \{ after\(everything, everythingRadio\); \}/', $script, 'the radios in the Keep row, the table under Keep table, the line under Keep everything');
+        self::assertMatchesRegularExpression('/if \(choice && modeRow\) \{ choice\.appendChild\(modeRow\); \} if \(table && tableRadio\) \{ under\(table, tableRadio\); \} if \(everything && everythingRadio\) \{ under\(everything, everythingRadio\); \}/', $script, 'the radios in the Keep row, the table under Keep table, the line under Keep everything');
         self::assertMatchesRegularExpression("/table\\.style\\.display = everythingRadio && everythingRadio\\.checked \\? 'none' : '';.*?everything\\.style\\.display = everythingRadio && everythingRadio\\.checked \\? '' : 'none';/", $script, 'the table shows only while it is chosen');
     }
 
@@ -1059,6 +1059,107 @@ final class BackupJobsViewTest extends TestCase
                 self::assertStringStartsWith('#relical-job-logs ', $selector, 'no row-reverse reaches the Keep counts or Runs');
             }
             self::assertDoesNotMatchRegularExpression('/(?<![#\w-])\.relical-(runs|keep|sub-option)\b/', $selector, 'no class rule is left to lose to Plesk\'s: ' . $selector);
+        }
+    }
+
+    /**
+     * The CSS of a page: each selector with its body, comments left out.
+     *
+     * @return list<array{string, string}>
+     */
+    private static function cssRules(string $html): array
+    {
+        preg_match_all('#<style type="text/css">(.*?)</style>#s', $html, $m);
+        $css = (string) preg_replace('#/\*.*?\*/#s', '', implode("\n", $m[1]));
+        $rules = [];
+        foreach (explode('}', $css) as $rule) {
+            if (str_contains($rule, '{')) {
+                [$selectors, $body] = explode('{', $rule, 2);
+                foreach (explode(',', $selectors) as $selector) {
+                    $rules[] = [trim($selector), $body];
+                }
+            }
+        }
+
+        return $rules;
+    }
+
+    /** @param list<array{string, string}> $rules */
+    private static function cssBody(array $rules, string $selector): string
+    {
+        $found = '';
+        foreach ($rules as [$name, $text]) {
+            if ($name === $selector) {
+                $found .= $text;
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * Measured in Chromium on Plesk Obsidian 18.0.81 (12 November 2026):
+     * a rule that hid the name of every form row inside #relical-keep-choice
+     * also hid the names of the five Keep counts, which stand there once
+     * Keep table is moved in; "Keep table" stood under the counts, because
+     * the table went right after the radio input, before the box that holds
+     * the radio's label; and the Keep value stood 216 px too far right,
+     * because the mode row's field-value kept Plesk's left margin inside
+     * our row. Now only the mode row's own name is hidden, its field-value
+     * has no margin, padding, width or float, and each sub-option box goes
+     * at the end of its radio's indent-box (radio, label, then the box).
+     */
+    public function testTheKeepRowHidesOnlyTheModeRowsNameAndPutsEachBoxUnderItsRadiosLabel(): void
+    {
+        foreach (['Add job' => self::add(), 'Add job after Duplicate' => self::add(self::DESTINATIONS, [], 334, self::fixtureRecords()[2])] as $page => $html) {
+            $rules = self::cssRules($html);
+            self::assertStringContainsString('display: none', self::cssBody($rules, '#relical-keep-choice > .form-row > .field-name'), $page);
+            $value = self::cssBody($rules, '#relical-keep-choice > .form-row > .field-value');
+            foreach (['margin: 0;', 'padding: 0;', 'width: auto;', 'float: none;'] as $declaration) {
+                self::assertStringContainsString($declaration, $value, $page . ': the mode row\'s field-value ' . $declaration);
+            }
+            foreach ($rules as [$selector]) {
+                self::assertDoesNotMatchRegularExpression('/#relical-keep-choice\s+(?!>)/', $selector, $page . ': no rule reaches every row inside the Keep row: ' . $selector);
+            }
+
+            $script = PageMarkup::script($html, 'relical-job');
+            self::assertMatchesRegularExpression(
+                "/function under\\(node, radio\\) \\{ var box = radio\\.closest \\? radio\\.closest\\('\\.indent-box'\\) : null; if \\(box\\) \\{ box\\.appendChild\\(node\\); \\} \\}/",
+                $script,
+                $page . ': a box goes at the end of its radio\'s indent-box, after the label\'s box'
+            );
+            self::assertMatchesRegularExpression(
+                '/if \\(choice && modeRow\\) \\{ choice\\.appendChild\\(modeRow\\); \\} if \\(table && tableRadio\\) \\{ under\\(table, tableRadio\\); \\} if \\(everything && everythingRadio\\) \\{ under\\(everything, everythingRadio\\); \\}/',
+                $script,
+                $page
+            );
+            self::assertStringNotContainsString('after(table, tableRadio)', $script, $page . ': not after the radio input, before its label');
+            self::assertStringNotContainsString('after(everything, everythingRadio)', $script, $page);
+        }
+    }
+
+    /**
+     * Measured in the same browser: the Runs select started 6 px right of
+     * the value column, because the name box of a field whose label is
+     * hidden (How often, Hours between runs) is empty but still a flex
+     * item, and the row's gap stood before the select. Both name boxes are
+     * taken out of the flow by their rows' ids (Plesk gives a row the id
+     * <element>-form-row); their labels stay for screen readers.
+     */
+    public function testTheRunsRowsEmptyNameBoxesAreOutOfTheFlow(): void
+    {
+        foreach (['Add job' => self::add(), 'the page of one job' => self::edit(self::job(), self::runsResults(), self::locks())] as $page => $html) {
+            $rules = self::cssRules($html);
+            foreach (['job_runs_every', 'job_runs_hours'] as $name) {
+                $body = self::cssBody($rules, '#' . $name . '-form-row > .field-name');
+                self::assertStringContainsString('position: absolute;', $body, $page . ' ' . $name);
+                self::assertStringContainsString('width: 1px;', $body, $page . ' ' . $name);
+            }
+            $at = array_search('#job_runs_every-form-row > .field-name', array_column($rules, 0), true);
+            $general = array_search('#relical-runs-fields .form-row > *', array_column($rules, 0), true);
+            self::assertIsInt($at, $page);
+            self::assertIsInt($general, $page);
+            self::assertGreaterThan($general, $at, $page . ': it follows the rule of every Runs field it overrides');
         }
     }
 

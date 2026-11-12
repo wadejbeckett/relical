@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Noiz\Relical\Tests;
 
 use InvalidArgumentException;
+use Noiz\Relical\ConfigWriter;
 use Noiz\Relical\DestinationRecord;
 use Noiz\Relical\DestinationSave;
 use Noiz\Relical\DestinationStore;
+use Noiz\Relical\DestinationsView;
 use Noiz\Relical\SettingsBusy;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -27,7 +29,7 @@ final class DestinationStoreTest extends TestCase
         $this->f = new DestinationFakes();
         $this->f->keys = [
             'backup.example.test' => DestinationFakes::KEY,
-            'u000000-sub1.your-storagebox.example' => DestinationFakes::OTHER_KEY,
+            'sftp2.example.test' => DestinationFakes::OTHER_KEY,
         ];
     }
 
@@ -81,6 +83,81 @@ final class DestinationStoreTest extends TestCase
         self::assertSame('d1', $audit[0]['destination']);
         self::assertSame('ok', $audit[0]['result']);
         self::assertSame(DestinationFakes::FINGERPRINT, $audit[0]['after']['host_key']);
+    }
+
+    /** @return iterable<string, array{string}> the presets the slice 1 and slice 2 lab packages wrote */
+    public static function oldPresets(): iterable
+    {
+        yield 'none' => ['none'];
+        yield 'hetzner' => ['hetzner'];
+    }
+
+    /**
+     * A destination has no preset (the owner, 12 November 2026). A record
+     * an earlier package wrote with one still reads, lists as SFTP, opens
+     * on its page, tests and serves a job, and is not rewritten by being
+     * read; its next save writes it without the key, one revision on, as
+     * any save.
+     *
+     * @dataProvider oldPresets
+     */
+    public function testARecordWithAPresetFromAnEarlierPackageWorksAndItsNextSaveDropsTheKey(string $preset): void
+    {
+        $record = $this->addFirst();
+        self::assertArrayNotHasKey('preset', $record, 'a new record has no preset');
+        $path = $this->f->dir . '/etc/destinations/d1.json';
+        self::assertStringNotContainsString('preset', (string) file_get_contents($path));
+        $old = [];
+        foreach ($record as $key => $value) {
+            $old[$key] = $value;
+            if ($key === 'type') {
+                $old['preset'] = $preset;
+            }
+        }
+        file_put_contents($path, DestinationRecord::encode($old));
+        $bytes = (string) file_get_contents($path);
+        self::assertStringContainsString('"preset": "' . $preset . '"', $bytes);
+
+        $store = $this->f->store();
+        self::assertSame($record, $store->get('d1'));
+        self::assertSame([$record], $store->all());
+        self::assertSame($record, DestinationRecord::decode($bytes, 'd1'));
+        $zone = new \DateTimeZone('UTC');
+        self::assertSame('SFTP', DestinationsView::rows($store->all(), static fn (string $id): string => '/' . $id, $zone)[0]['type']);
+        self::assertSame(
+            ['dest_name' => 'Backup host', 'dest_host' => 'backup.example.test', 'dest_port' => '22', 'dest_user' => 'relical', 'dest_path' => 'relical'],
+            array_column(DestinationsView::formFields($store->require('d1')), 'value', 'name'),
+            'its page opens with its values'
+        );
+        self::assertSame('backup.example.test', $store->destination('d1')->host, 'a job reaches it');
+        $config = ConfigWriter::render(ConfigWriter::input(ConfigWriterTest::unsavedSettings(), $store->all(), [ConfigWriterTest::jobRecord('d1')]), 'host.example.test');
+        self::assertSame('sftp:relical@backup.example.test:relical/{subscription}', $config['destinations']['d1']['repository'], 'a job reaches it through the configuration');
+        clearstatcache();
+        self::assertSame($bytes, file_get_contents($path), 'reading it rewrites nothing');
+
+        $test = $this->f->save()->testSaved('d1', 'admin');
+        self::assertTrue($test['ok'], $test['message']);
+
+        $out = $this->f->save()->set('d1', 'admin', self::payload(['name' => 'Renamed'] + DestinationFakes::VALUES, '', 1));
+        self::assertTrue($out['ok'], $out['message']);
+        self::assertSame(2, $out['record']['rev']);
+        self::assertArrayNotHasKey('preset', $out['record']);
+        $written = (string) file_get_contents($path);
+        self::assertStringNotContainsString('preset', $written);
+        self::assertSame(array_replace($record, ['rev' => 2, 'name' => 'Renamed']), DestinationRecord::decode($written, 'd1'));
+    }
+
+    /** A page opened before the upgrade still sends its preset: the save is taken and the key dropped. */
+    public function testASavePayloadWithAPresetIsTakenAndTheKeyDropped(): void
+    {
+        foreach (['none', 'hetzner'] as $preset) {
+            $json = '{"rev":2,"name":"Backup host","preset":"' . $preset . '","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}';
+            self::assertSame(['rev' => 2, 'values' => DestinationFakes::VALUES, 'fingerprint' => ''], DestinationRecord::savePayload($json, true), $preset);
+        }
+        $json = '{"name":"Backup host","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}';
+        self::assertSame(['rev' => null, 'values' => DestinationFakes::VALUES, 'fingerprint' => ''], DestinationRecord::savePayload($json, false));
+        self::assertSame(['name', 'host', 'port', 'user', 'path'], DestinationRecord::FIELDS);
+        self::assertStringNotContainsString('preset', DestinationsView::savePayload(DestinationFakes::VALUES, '', 2));
     }
 
     public function testTheTestRunsWithOnlyTheCheckedKeyInAFileOfItsOwnThatIsRemovedAfterwards(): void
@@ -165,7 +242,7 @@ final class DestinationStoreTest extends TestCase
         // The 0.3.0 destination's own file, as hostkey.php pinned it.
         $legacy = $this->f->dir . '/etc/ssh/known_hosts';
         mkdir(dirname($legacy), 0700, true);
-        file_put_contents($legacy, "[u000000-sub1.your-storagebox.example]:23 ssh-ed25519 " . DestinationFakes::OTHER_KEY . "\n");
+        file_put_contents($legacy, "[sftp2.example.test]:23 ssh-ed25519 " . DestinationFakes::OTHER_KEY . "\n");
         $legacyBefore = (string) file_get_contents($legacy);
         $this->addFirst();
         $first = $this->f->dir . '/etc/ssh/known_hosts.d1';
@@ -181,7 +258,7 @@ final class DestinationStoreTest extends TestCase
         self::assertSame($firstInode, fileinode($first), 'not even rewritten');
         self::assertSame($legacyBefore, file_get_contents($legacy));
         self::assertSame(
-            '[u000000-sub1.your-storagebox.example]:23 ssh-ed25519 ' . DestinationFakes::OTHER_KEY . "\n",
+            '[sftp2.example.test]:23 ssh-ed25519 ' . DestinationFakes::OTHER_KEY . "\n",
             file_get_contents($this->f->dir . '/etc/ssh/known_hosts.d2')
         );
     }
@@ -294,7 +371,7 @@ final class DestinationStoreTest extends TestCase
         $test = ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Connected.'];
         try {
             foreach ([
-                'add' => fn () => $this->f->store()->add('admin', DestinationFakes::BOX, '[u000000-sub1.your-storagebox.example]:23 ssh-ed25519 ' . DestinationFakes::OTHER_KEY . "\n", $test),
+                'add' => fn () => $this->f->store()->add('admin', DestinationFakes::BOX, '[sftp2.example.test]:23 ssh-ed25519 ' . DestinationFakes::OTHER_KEY . "\n", $test),
                 'set' => fn () => $this->f->store()->set('d1', 'admin', 1, ['name' => 'Renamed'] + DestinationFakes::VALUES, 'backup.example.test ssh-ed25519 ' . DestinationFakes::KEY . "\n", $test),
             ] as $what => $write) {
                 $started = microtime(true);
@@ -359,7 +436,6 @@ final class DestinationStoreTest extends TestCase
         yield 'no name' => ['name', ' ', 'Name is required'];
         yield 'a name with a tag' => ['name', 'Box <b>', 'Name may be at most'];
         yield 'a long name' => ['name', str_repeat('x', 65), 'Name may be at most'];
-        yield 'an unknown preset' => ['preset', 'other', 'Preset must be one of the choices offered'];
         yield 'no host' => ['host', '', 'Host is required'];
         yield 'an option as host' => ['host', '-oProxyCommand=id', 'Host must be a lower-case host name'];
         yield 'an upper-case host' => ['host', 'Box.example.test', 'Host must be a lower-case host name'];
@@ -419,7 +495,7 @@ final class DestinationStoreTest extends TestCase
 
     public function testATestOfTypedValuesStoresNothing(): void
     {
-        $out = $this->f->save()->test(['id' => null, 'connection' => array_diff_key(DestinationFakes::VALUES, ['name' => 1, 'preset' => 1]), 'fingerprint' => DestinationFakes::FINGERPRINT]);
+        $out = $this->f->save()->test(['id' => null, 'connection' => array_diff_key(DestinationFakes::VALUES, ['name' => 1]), 'fingerprint' => DestinationFakes::FINGERPRINT]);
 
         self::assertSame(['ok' => true, 'message' => 'Connected.'], $out);
         self::assertSame([], $this->f->files());
@@ -434,7 +510,7 @@ final class DestinationStoreTest extends TestCase
         );
         $this->addFirst();
         self::assertTrue($save->scan(['id' => 'd1', 'host' => 'backup.example.test', 'port' => 22])['pinned']);
-        self::assertFalse($save->scan(['id' => 'd1', 'host' => 'u000000-sub1.your-storagebox.example', 'port' => 22])['pinned']);
+        self::assertFalse($save->scan(['id' => 'd1', 'host' => 'sftp2.example.test', 'port' => 22])['pinned']);
         self::assertSame(['etc/destinations/d1.json', 'etc/ssh/known_hosts.d1'], $this->f->files(), 'a check writes nothing');
     }
 
