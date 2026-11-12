@@ -127,3 +127,34 @@ func TestWithout030JobOnly(t *testing.T) {
 		t.Errorf("the inventory itself changed: %d", len(inv.Subscriptions))
 	}
 }
+
+// The skipped lines about a job-only subscription go with it, invalid or
+// not; a line with an empty name, about a subscription that is not
+// listed, or about one the 0.3.0 runs keep, stays.
+func TestWithout030JobOnlyDropsItsSkippedLines(t *testing.T) {
+	j1 := []SubscriptionJob{{ID: "j1"}}
+	inv := Inventory{
+		Subscriptions: []Subscription{
+			{Name: "a.example.test", Features: []string{"mail"}, Jobs: j1},
+			{Name: "b.example.test", Jobs: j1},
+		},
+		Skipped: []Skip{
+			{Name: "b.example.test", Reason: "website files: not backed up: x", Invalid: true},
+			{Name: "", Reason: "backup jobs: the job records cannot be read: x", Invalid: true},
+			{Name: "b.example.test", Reason: "database b_pg: postgresql databases are not supported"},
+			{Name: "gone.example.test", Reason: "invalid inventory entry: x", Invalid: true},
+			{Name: "a.example.test", Reason: "website files: not backed up: y", Invalid: true},
+		},
+	}
+	var got []string
+	for _, s := range inv.Without030JobOnly().Skipped {
+		got = append(got, s.Name+": "+s.Reason)
+	}
+	want := ": backup jobs: the job records cannot be read: x|gone.example.test: invalid inventory entry: x|a.example.test: website files: not backed up: y"
+	if strings.Join(got, "|") != want {
+		t.Errorf("kept %q", got)
+	}
+	if len(inv.Skipped) != 5 {
+		t.Errorf("the inventory itself changed: %d", len(inv.Skipped))
+	}
+}

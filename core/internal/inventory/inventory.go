@@ -566,9 +566,10 @@ func (s Subscription) JobOnly() bool {
 }
 
 // Without030JobOnly returns the inventory the 0.3.0 runs (backup, forget
-// and check, with --all or --subscription) work on: inv without the
-// subscriptions listed only for their jobs. A subscription that left the
-// 0.3.0 scope may still have a key and a repository at its 0.3.0
+// and check, with --all or --subscription) and the 0.3.0 report work on:
+// inv without the subscriptions listed only for their jobs, and without
+// the skipped lines about them (jobOnlySkipsDropped). A subscription that
+// left the 0.3.0 scope may still have a key and a repository at its 0.3.0
 // destination; 0.3.0 kept those copies untouched, and a job that covers
 // it must not make the 0.3.0 retention thin them.
 func (inv Inventory) Without030JobOnly() Inventory {
@@ -577,6 +578,32 @@ func (inv Inventory) Without030JobOnly() Inventory {
 	for _, s := range inv.Subscriptions {
 		if !s.JobOnly() {
 			out.Subscriptions = append(out.Subscriptions, s)
+		}
+	}
+	out.Skipped = inv.jobOnlySkipsDropped()
+	return out
+}
+
+// jobOnlySkipsDropped returns inv.Skipped without the lines whose name is
+// a subscription listed only for its jobs: such a line (a job's Website
+// files that cannot be backed up, a database a job cannot dump) is about
+// the job's run, which reports it, and 0.3.0 never listed it. A line with
+// an empty name, or about a subscription that is not listed at all, stays
+// as in 0.3.0.
+func (inv Inventory) jobOnlySkipsDropped() []Skip {
+	jobOnly := map[string]bool{}
+	for _, s := range inv.Subscriptions {
+		if s.JobOnly() {
+			jobOnly[s.Name] = true
+		}
+	}
+	if len(jobOnly) == 0 {
+		return inv.Skipped
+	}
+	var out []Skip
+	for _, s := range inv.Skipped {
+		if s.Name == "" || !jobOnly[s.Name] {
+			out = append(out, s)
 		}
 	}
 	return out
