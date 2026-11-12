@@ -38,9 +38,14 @@ final class RestoreJobPagesTest extends TestCase
         $source = self::source(self::CONTROLLER);
         // The request's job is read in one place, and only handed to the choice from the list.
         self::assertSame(1, substr_count($source, "getParam('job')"));
-        self::assertStringContainsString("\$job = RestoreRequest::job(\$list['jobs'], \$this->getRequest()->getParam('job'), \$this->access->isAdmin());", $source);
+        self::assertStringContainsString("\$job = RestoreRequest::job(\$list['jobs'], \$this->getRequest()->getParam('job'), \$this->access->isAdmin(), \$nightly);", $source);
         $choose = self::method('private function chooseJob(string $unit): bool');
         self::assertStringContainsString('$list = $this->jobList();', $choose);
+        // The nightly backup is offered only with jobs and the 0.3.0 settings, read
+        // from pm_Settings without a root process; the page offers what job() accepts.
+        self::assertStringContainsString("\$nightly = \$list['jobs'] !== [] && self::nightlyBackup();", $choose);
+        self::assertStringContainsString('$this->view->jobChoices = RestoreRequest::jobChoices($this->jobs, $nightly);', $choose);
+        self::assertMatchesRegularExpression('/private static function nightlyBackup\(\): bool\s*\{\s*return ConfigWriter::hasSettings\(Settings::fromPlesk\(\)->configInput\(\)\);\s*\}/', $source);
         self::assertLessThan(strpos($choose, '$this->job = $job;'), strpos($choose, 'RestoreRequest::job('));
         self::assertStringContainsString("RestoreRequest::jobUnit(\$list['jobs'], \$job, \$unit);", $choose);
         // Refused: back to the restore points with the reason, nothing read.

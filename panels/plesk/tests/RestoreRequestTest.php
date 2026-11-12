@@ -329,25 +329,49 @@ final class RestoreRequestTest extends TestCase
     public function testTheJobIsTakenOnlyFromTheList(): void
     {
         // An administrator: the job asked for, the first by default, or the copies without a job.
-        self::assertSame('j2', RestoreRequest::job(self::jobs(), 'j2', true));
-        self::assertSame('j1', RestoreRequest::job(self::jobs(), null, true));
-        self::assertSame('', RestoreRequest::job(self::jobs(), '', true));
+        self::assertSame('j2', RestoreRequest::job(self::jobs(), 'j2', true, true));
+        self::assertSame('j1', RestoreRequest::job(self::jobs(), null, true, true));
+        self::assertSame('', RestoreRequest::job(self::jobs(), '', true, true));
         // No job configured: the 0.3.0 pages.
-        self::assertSame('', RestoreRequest::job([], null, true));
-        self::assertSame('', RestoreRequest::job([], '', true));
+        self::assertSame('', RestoreRequest::job([], null, true, false));
+        self::assertSame('', RestoreRequest::job([], '', true, false));
         // A customer restores without job copies, whatever the request says.
-        self::assertSame('', RestoreRequest::job([], 'j1', false));
-        self::assertSame('', RestoreRequest::job(self::jobs(), 'j1', false));
-        self::assertSame('', RestoreRequest::job(self::jobs(), null, false));
+        self::assertSame('', RestoreRequest::job([], 'j1', false, true));
+        self::assertSame('', RestoreRequest::job(self::jobs(), 'j1', false, true));
+        self::assertSame('', RestoreRequest::job(self::jobs(), null, false, true));
 
         foreach ([[self::jobs(), 'j3'], [self::jobs(), 'J1'], [self::jobs(), '../j1'], [[], 'j1']] as [$jobs, $param]) {
             try {
-                RestoreRequest::job($jobs, $param, true);
+                RestoreRequest::job($jobs, $param, true, true);
                 self::fail($param . ' was accepted');
             } catch (InvalidArgumentException $e) {
                 self::assertSame(RestoreRequest::CHOOSE_JOB, $e->getMessage());
             }
         }
+    }
+
+    /**
+     * "No job (the nightly backup)" is offered only on a server that has the
+     * 0.3.0 settings; there a request for it is refused like any job that
+     * is not in the list, and the first job is the default. With no job
+     * the pages stay 0.3.0's.
+     */
+    public function testTheNightlyBackupIsAChoiceOnlyWhenOffered(): void
+    {
+        self::assertSame('j1', RestoreRequest::job(self::jobs(), null, true, false));
+        self::assertSame('j2', RestoreRequest::job(self::jobs(), 'j2', true, false));
+        try {
+            RestoreRequest::job(self::jobs(), '', true, false);
+            self::fail('the nightly backup was accepted where it is not offered');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame(RestoreRequest::CHOOSE_JOB, $e->getMessage());
+        }
+        self::assertSame('', RestoreRequest::job([], '', true, false), 'no job: the 0.3.0 pages');
+        self::assertSame('', RestoreRequest::job(self::jobs(), '', false, false), 'a customer: the 0.3.0 pages');
+
+        self::assertSame(['j1' => 'Website backup', 'j2' => 'Databases only', '' => RestoreRequest::NO_JOB_LABEL], RestoreRequest::jobChoices(self::jobs(), true));
+        self::assertSame(['j1' => 'Website backup', 'j2' => 'Databases only'], RestoreRequest::jobChoices(self::jobs(), false));
+        self::assertSame([], RestoreRequest::jobChoices([], true), 'no job: nothing to choose');
     }
 
     public function testAJobOffersOnlyWhatItBacksUp(): void

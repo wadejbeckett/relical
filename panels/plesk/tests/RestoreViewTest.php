@@ -146,16 +146,21 @@ final class RestoreViewTest extends TestCase
     /** @return array<string, mixed> what the controller sets when there is no job to choose */
     private static function noJob(): array
     {
-        return ['jobs' => [], 'job' => '', 'jobName' => '', 'jobsError' => '', 'jobFormUrl' => '', 'domainId' => 17];
+        return ['jobs' => [], 'jobChoices' => [], 'job' => '', 'jobName' => '', 'jobsError' => '', 'jobFormUrl' => '', 'domainId' => 17];
     }
 
-    /** @return array<string, mixed> */
-    private static function withJob(string $job): array
+    /**
+     * @param bool $nightly whether "No job (the nightly backup)" is offered (the 0.3.0 settings are saved)
+     * @param array<string, array{name: string, sources: list<string>}> $jobs
+     * @return array<string, mixed>
+     */
+    private static function withJob(string $job, bool $nightly = true, array $jobs = ['j1' => ['name' => 'Website <backup>', 'sources' => ['files', 'db']]]): array
     {
         return [
-            'jobs' => ['j1' => ['name' => 'Website <backup>', 'sources' => ['files', 'db']]],
+            'jobs' => $jobs,
+            'jobChoices' => \Noiz\Relical\RestoreRequest::jobChoices($jobs, $nightly),
             'job' => $job,
-            'jobName' => $job === 'j1' ? 'Website <backup>' : '',
+            'jobName' => $job === '' ? '' : $jobs[$job]['name'],
             'jobsError' => '',
             'jobFormUrl' => '/modules/relical/index.php/restore/index',
             'domainId' => 17,
@@ -191,6 +196,37 @@ final class RestoreViewTest extends TestCase
         // Below the choice the page is the 0.3.0 one.
         $golden = (string) file_get_contents(self::GOLDEN . 'index.html');
         self::assertStringEndsWith(substr($golden, (int) strpos($golden, '<p>')), $html);
+    }
+
+    /**
+     * Without the 0.3.0 settings there is no nightly backup, so its choice
+     * is not offered; with two jobs the choice is between them.
+     */
+    public function testTheNightlyBackupIsOfferedOnlyWithThe030Settings(): void
+    {
+        $case = self::cases()['index'];
+        $two = ['j1' => ['name' => 'Website <backup>', 'sources' => ['files', 'db']], 'j2' => ['name' => 'Databases', 'sources' => ['db']]];
+        $html = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob('j1', false, $two), ['features' => ['files', 'db']]));
+
+        self::assertStringNotContainsString(\Noiz\Relical\RestoreRequest::NO_JOB_LABEL, $html);
+        self::assertStringNotContainsString('<option value="">', $html);
+        self::assertStringContainsString('<option value="j1" selected>Website &lt;backup&gt;</option>', $html);
+        self::assertStringContainsString('<option value="j2">Databases</option>', $html);
+        self::assertStringContainsString('<button type="submit" class="relical-button">Show</button>', $html);
+    }
+
+    /** A choice with one built option is plain text: no select and no Show. */
+    public function testOneJobAndNoNightlyBackupIsPlainText(): void
+    {
+        $case = self::cases()['index'];
+        $html = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob('j1', false), ['features' => ['files', 'db']]));
+
+        self::assertStringContainsString('<p>Job: <strong>Website &lt;backup&gt;</strong></p>', $html);
+        foreach (['<select', '<form', 'Show</button>', \Noiz\Relical\RestoreRequest::NO_JOB_LABEL] as $absent) {
+            self::assertStringNotContainsString($absent, $html, $absent);
+        }
+        self::assertStringContainsString('These are the copies of the job <strong>Website &lt;backup&gt;</strong>.', $html);
+        self::assertLessThan(strpos($html, 'These are the copies'), strpos($html, '<p>Job: '));
     }
 
     public function testAJobListThatCannotBeReadIsSaidAndThe030PageStays(): void

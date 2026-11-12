@@ -149,15 +149,16 @@ final class RestoreRequest
     /**
      * The job whose copies the pages read: for an administrator the one the
      * request names, which must be in $jobs ('' for the copies without a
-     * job), or the first of $jobs when the request names none; '' when
-     * there is no job, and always '' for a customer, who restores exactly
-     * as in 0.3.0.
+     * job, only where they are offered), or the first of $jobs when the
+     * request names none; '' when there is no job, and always '' for a
+     * customer, who restores exactly as in 0.3.0.
      *
      * @param array<string, array{name: string, sources: list<string>}> $jobs from jobs()
      * @param mixed $requested the request's `job` (null when it has none)
-     * @throws InvalidArgumentException (CHOOSE_JOB) for a job that is not in $jobs
+     * @param bool  $nightly   whether the copies without a job are offered (jobChoices())
+     * @throws InvalidArgumentException (CHOOSE_JOB) for a choice that is not offered
      */
-    public static function job(array $jobs, $requested, bool $admin): string
+    public static function job(array $jobs, $requested, bool $admin, bool $nightly): string
     {
         if (!$admin) {
             return '';
@@ -165,7 +166,7 @@ final class RestoreRequest
         if ($requested === null) {
             return $jobs === [] ? '' : (string) array_key_first($jobs);
         }
-        if ($requested === '') {
+        if ($requested === '' && ($nightly || $jobs === [])) {
             return '';
         }
         if (!is_string($requested) || !array_key_exists($requested, $jobs)) {
@@ -173,6 +174,32 @@ final class RestoreRequest
         }
 
         return $requested;
+    }
+
+    /**
+     * The choices of the restore points page, value => label: the jobs in
+     * their order, then "No job (the nightly backup)" where it is offered,
+     * which is where the 0.3.0 settings are saved (the nightly backup
+     * exists). None without a job: the page is the 0.3.0 page.
+     *
+     * @param array<string, array{name: string, sources: list<string>}> $jobs from jobs()
+     * @param bool $nightly whether the 0.3.0 settings are saved (ConfigWriter::hasSettings())
+     * @return array<string, string>
+     */
+    public static function jobChoices(array $jobs, bool $nightly): array
+    {
+        if ($jobs === []) {
+            return [];
+        }
+        $choices = [];
+        foreach ($jobs as $id => $job) {
+            $choices[(string) $id] = $job['name'];
+        }
+        if ($nightly) {
+            $choices[''] = self::NO_JOB_LABEL;
+        }
+
+        return $choices;
     }
 
     /**

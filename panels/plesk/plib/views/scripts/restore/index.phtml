@@ -1,5 +1,13 @@
 <?php
-/** @var pm_View $this */
+/**
+ * The restore points of a subscription. For an administrator whose
+ * subscription a job covers, the Job choice comes first: the jobs, and
+ * "No job (the nightly backup)" only where the 0.3.0 settings are saved
+ * (RestoreRequest::jobChoices()); one choice is plain text. Without a job
+ * the page is the 0.3.0 page.
+ *
+ * @var pm_View $this
+ */
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 echo $this->render('restore/_style.phtml');
 $points = $this->points;
@@ -7,18 +15,20 @@ $points = $this->points;
 <?php if (($this->jobsError ?? '') !== ''): ?>
 <p class="relical-error">The backup jobs could not be read: <?php echo $e($this->jobsError); ?></p>
 <?php endif; ?>
-<?php if (($this->jobs ?? []) !== []): ?>
+<?php $choices = $this->jobChoices ?? []; ?>
+<?php if (count($choices) > 1): ?>
 <form method="get" action="<?php echo $e($this->jobFormUrl); ?>">
     <input type="hidden" name="dom_id" value="<?php echo $e($this->domainId); ?>">
     <label for="relical-job">Job</label>
     <select id="relical-job" name="job">
-<?php foreach ($this->jobs as $id => $job): ?>
-        <option value="<?php echo $e($id); ?>"<?php echo (string) $id === $this->job ? ' selected' : ''; ?>><?php echo $e($job['name']); ?></option>
+<?php foreach ($choices as $id => $label): ?>
+        <option value="<?php echo $e($id); ?>"<?php echo (string) $id === $this->job ? ' selected' : ''; ?>><?php echo $e($label); ?></option>
 <?php endforeach; ?>
-        <option value=""<?php echo $this->job === '' ? ' selected' : ''; ?>><?php echo $e(\Noiz\Relical\RestoreRequest::NO_JOB_LABEL); ?></option>
     </select>
     <button type="submit" class="relical-button">Show</button>
 </form>
+<?php elseif (count($choices) === 1): ?>
+<p>Job: <strong><?php echo $e(reset($choices)); ?></strong></p>
 <?php endif; ?>
 <?php if (($this->jobName ?? '') !== ''): ?>
 <p>

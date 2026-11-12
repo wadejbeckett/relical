@@ -3,12 +3,14 @@
 declare(strict_types=1);
 
 use Noiz\Relical\Command;
+use Noiz\Relical\ConfigWriter;
 use Noiz\Relical\PleskDomains;
 use Noiz\Relical\RestoreAccess;
 use Noiz\Relical\RestoreFlow;
 use Noiz\Relical\RestoreRecord;
 use Noiz\Relical\RestoreRequest;
 use Noiz\Relical\RootScripts;
+use Noiz\Relical\Settings;
 use Noiz\Relical\Status;
 
 /**
@@ -349,16 +351,19 @@ class RestoreController extends pm_Controller_Action
      * Chooses the job whose copies the page reads (index, files and
      * database): only from the list restore-read.php returns, and only
      * for an administrator; a customer, and a subscription no job covers,
-     * get '' and the 0.3.0 page. A job that is not in the list, or one that does
-     * not back up $unit, goes back to the restore points with the reason.
+     * get '' and the 0.3.0 page. The copies without a job ('') are a
+     * choice only where the nightly backup exists (nightlyBackup()). A
+     * choice that is not offered, or a job that does not back up $unit,
+     * goes back to the restore points with the reason.
      *
      * @param string $unit the unit the page restores ('' for the restore points)
      */
     private function chooseJob(string $unit): bool
     {
         $list = $this->jobList();
+        $nightly = $list['jobs'] !== [] && self::nightlyBackup();
         try {
-            $job = RestoreRequest::job($list['jobs'], $this->getRequest()->getParam('job'), $this->access->isAdmin());
+            $job = RestoreRequest::job($list['jobs'], $this->getRequest()->getParam('job'), $this->access->isAdmin(), $nightly);
             if ($unit !== '') {
                 RestoreRequest::jobUnit($list['jobs'], $job, $unit);
             }
@@ -370,6 +375,7 @@ class RestoreController extends pm_Controller_Action
         $this->jobs = $list['jobs'];
         $this->job = $job;
         $this->view->jobs = $this->jobs;
+        $this->view->jobChoices = RestoreRequest::jobChoices($this->jobs, $nightly);
         $this->view->job = $this->job;
         $this->view->jobName = $this->job === '' ? '' : $this->jobs[$this->job]['name'];
         $this->view->jobsError = $list['error'];
@@ -378,6 +384,17 @@ class RestoreController extends pm_Controller_Action
         $this->view->backUrl = $this->url('index');
 
         return true;
+    }
+
+    /**
+     * Whether the nightly backup exists, so its copies are offered beside
+     * the jobs': the 0.3.0 settings are saved (read from pm_Settings, no
+     * root process). Without them and with jobs, config.json has no 0.3.0
+     * destination (ConfigWriter renders none), and no nightly run backs up.
+     */
+    private static function nightlyBackup(): bool
+    {
+        return ConfigWriter::hasSettings(Settings::fromPlesk()->configInput());
     }
 
     /**
