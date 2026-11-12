@@ -6,6 +6,16 @@ All notable changes to Relical. Versions follow [Semantic Versioning](https://se
 
 Relical for Plesk becomes a general backup suite: any number of jobs, each with its own data sources, coverage, destination, runs and retention. A configuration without jobs behaves exactly as 0.3.0. The contract between the core and the extension is `docs/contract/0.4.0.md`, which starts as a copy of `0.3.0.md` and gains a section per step of the build.
 
+### Relical for Plesk: one job, end to end
+
+- The extension opens on three tabs: Overview, Jobs and Destinations. With nothing set up, Overview says "Relical is installed. Add a destination, then a job." with a link to each step; once a job is saved it shows a Jobs tile (how many jobs are OK and how many failed, and the last run, or no run yet) and a table of the subscriptions with their last backup, their jobs and a Restore link.
+- Destinations are records of their own, listed on the Destinations tab. Add destination takes an SFTP server (or the Hetzner Storage Box preset), shows this server's public key with Copy, checks and trusts the server's host key, and tests the connection when you save; a failed test keeps the form as typed and stores nothing. Each destination trusts its own host key, so adding one leaves the others as they were. A destination's page shows its last test and its host key, with Test connection.
+- A backup job: Add job on the Jobs tab takes the job's name, what it backs up (website files, with or without log files, and databases), covers the whole server, and sends its copies to one destination. The backup type is Incremental: the first run copies everything, each later run stores only what changed, and every copy restores on its own. This version runs one job, started with Run now.
+- Each job has its own Keep table (Hourly, Daily, Weekly, Monthly and Last, by default 0, 14, 8, 12 and 0). After each run the job thins its own copies to that table and no others; the 0.3.0 nightly backup keeps every job copy, and a job keeps every copy it did not make.
+- The job's page shows its status, last run, newest good backup and next run, with Run now, and the job's settings. While the job runs, the page refreshes itself; the Jobs list and Overview show the result.
+- Restore from a job: the restore pages of a subscription let you choose the job whose copies you restore from, for files and for databases. The copies of the 0.3.0 nightly backup are offered only on a server that has 0.3.0 settings. Without jobs the restore pages are as in 0.3.0.
+- The 0.3.0 settings page, with the 0.3.0 status and email archiving, keeps working unchanged at its own address, linked from Overview. A server with 0.3.0 settings and no jobs backs up exactly as before.
+
 ## 0.3.0 (unreleased)
 
 Email archiving: every message of an archived mail domain is kept in an archive of its own, read back before it counts, and can be restored into a new folder. Where chosen, old mail is removed from the mailboxes once it is proved to be in the archive. The products are now named Relical (the core), Relical for Plesk (the extension) and Relical for WHMCS (the billing module, in `billing/whmcs/` with its own changelog).
