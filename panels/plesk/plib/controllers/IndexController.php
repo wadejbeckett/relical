@@ -404,7 +404,8 @@ class IndexController extends pm_Controller_Action
                 if ($id === '') {
                     throw new InvalidArgumentException('Test connection needs a saved destination');
                 }
-                $result = RootScripts::run('probe.php', [$id], self::SCRIPT_TIMEOUT);
+                // As the administrator acting, so the record's test is audited with the login (probe.php <id> runs as root).
+                $result = RootScripts::run('destinations.php', ['test-saved', $id, $this->actor()], self::SCRIPT_TIMEOUT);
             } else {
                 // Check host key needs only the host and port (DestinationsView::checkPayload).
                 $result = RootScripts::run('destinations.php', [$op, DestinationsView::checkPayload($op, $post)], self::SCRIPT_TIMEOUT);

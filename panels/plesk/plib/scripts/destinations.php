@@ -10,6 +10,7 @@ declare(strict_types=1);
  *     relical-root destinations.php get <destination id>
  *     relical-root destinations.php scan <json>
  *     relical-root destinations.php test <json>
+ *     relical-root destinations.php test-saved <destination id> <login>
  *     relical-root destinations.php add <login> <json>
  *     relical-root destinations.php set <destination id> <login> <json>
  *
@@ -22,7 +23,10 @@ declare(strict_types=1);
  * "error"}}; `get` prints {"record", "host_key": the pinned key's
  * fingerprint or null, "public_key"}. `scan` reads the host key the host
  * offers now: {"host", "port", "fingerprint", "pinned"}. `test` tests the
- * values as typed and stores nothing: {"ok", "message"}. `add` and `set`
+ * values as typed and stores nothing: {"ok", "message"}. `test-saved`
+ * tests the saved destination with its own known_hosts file and keeps the
+ * outcome as its last test, audited with <login>: {"ok", "message"}.
+ * `add` and `set`
  * run the same test and store the record and its own known_hosts file only
  * when it passes (DestinationSave), then write the configuration again
  * (ConfigFiles::writeSaved()): {"ok": true, "message", "record"}, or
@@ -79,6 +83,9 @@ try {
         case 'test':
             ScriptIO::ok($save->test(DestinationRecord::testPayload($args[1])));
             // no break: ok() exits
+        case 'test-saved':
+            ScriptIO::ok($save->testSaved($args[1], $args[2]));
+            // no break: ok() exits
         case 'add':
             $out = $save->add($args[1], DestinationRecord::savePayload($args[2], false));
             break;
@@ -92,8 +99,11 @@ try {
 }
 
 // The configuration follows the saved record, so the core writes where
-// the screens say.
+// the screens say. A stored set() still holds the locks of the jobs that
+// name the destination, so no run of them starts before the
+// configuration is written.
 [$code, $answer] = ConfigFiles::afterSave('destinations', 'destination', $out, [ConfigFiles::class, 'writeSaved']);
+$save->release();
 if ($code !== 0) {
     ScriptIO::fail($answer['error'], $code);
 }
