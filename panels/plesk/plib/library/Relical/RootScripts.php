@@ -75,8 +75,8 @@ final class RootScripts
      * Run now of backup job $id: job-run.php as root, which starts the
      * core's `backup --job <id>` in its own transient systemd unit with the
      * nightly run's bounds (Command::jobRun), or detached without systemd,
-     * and returns once it is started. The run takes the job's lock and
-     * relical.lock itself and records its results in state-jobs.json;
+     * and returns once it is started. The run takes the job's lock itself
+     * (never relical.lock) and records its results in state-jobs.json;
      * running.php shows it. Never relical-backup.service: that unit is the
      * 0.3.0 nightly run of every subscription.
      *

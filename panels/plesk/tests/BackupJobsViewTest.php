@@ -391,18 +391,26 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringNotContainsString('No jobs yet', $html);
     }
 
-    public function testLastRunIsRunningWhileTheJobsLockOrTheRunLockIsHeld(): void
+    /**
+     * A job's run no longer takes relical.lock (contract 0.4.0 "The
+     * repository lock"), and a run that waits for a free place holds its
+     * job lock ("Jobs at once"): Running is the job's own lock alone.
+     */
+    public function testLastRunIsRunningOnlyWhileTheJobsOwnLockIsHeld(): void
     {
         $own = BackupJobsView::rows([self::job()], self::DESTINATIONS, self::fixtureResults(), self::locks(true, ['j1']), [self::class, 'jobUrl'], self::zone());
         self::assertSame(['word' => 'Running', 'class' => 'relical-pill-info', 'time' => '', 'reason' => ''], $own[0]['last_run']);
         self::assertStringContainsString('<span class="relical-pill relical-pill-info">Running</span>', self::index($own));
 
         $jobLockOnly = BackupJobsView::rows([self::job()], self::DESTINATIONS, self::fixtureResults(), self::locks(false, ['j1']), [self::class, 'jobUrl'], self::zone());
-        self::assertSame('Running', $jobLockOnly[0]['last_run']['word'], 'the job takes its own lock before relical.lock');
+        self::assertSame(['word' => 'Running', 'class' => 'relical-pill-info', 'time' => '', 'reason' => ''], $jobLockOnly[0]['last_run']);
 
-        $other = BackupJobsView::rows([self::job()], self::DESTINATIONS, self::fixtureResults(), self::locks(true), [self::class, 'jobUrl'], self::zone());
-        self::assertSame('Running', $other[0]['last_run']['word']);
-        self::assertSame('another backup run is in progress', $other[0]['last_run']['reason']);
+        // relical.lock alone (the nightly 0.3.0 run) is not this job's run.
+        foreach ([[], ['j2']] as $jobs) {
+            $other = BackupJobsView::rows([self::job()], self::DESTINATIONS, self::fixtureResults(), self::locks(true, $jobs), [self::class, 'jobUrl'], self::zone());
+            self::assertSame('OK', $other[0]['last_run']['word']);
+            self::assertStringNotContainsString('Running', self::index($other));
+        }
 
         $free = BackupJobsView::rows([self::job()], self::DESTINATIONS, self::fixtureResults(), self::locks(false, []), [self::class, 'jobUrl'], self::zone());
         self::assertSame('OK', $free[0]['last_run']['word']);
@@ -1301,17 +1309,20 @@ final class BackupJobsViewTest extends TestCase
         }
     }
 
-    public function testAnotherRunShowsRunningButTheJobPageDoesNotReloadItself(): void
+    public function testAnotherRunIsNotThisJobsRunAndTheJobPageDoesNotReloadItself(): void
     {
-        // relical.lock only (the nightly 0.3.0 run, or another job): each
-        // reload would run four root scripts and a full report beside it.
+        // relical.lock (the nightly 0.3.0 run) or another job's lock: this
+        // job is not running, and its page shows its last result.
         foreach ([[true, []], [true, ['j2']], [false, ['j2']]] as [$running, $jobs]) {
             $facts = BackupJobsView::facts(self::job(), self::fixtureResults(), self::locks($running, $jobs), self::zone());
             self::assertSame(0, $facts['refresh_seconds']);
-            self::assertStringNotContainsString('http-equiv="refresh"', self::edit(self::job(), self::fixtureResults(), self::locks($running, $jobs)));
+            self::assertFalse($facts['running']);
+            self::assertSame('OK', $facts['status']['word']);
+            $html = self::edit(self::job(), self::fixtureResults(), self::locks($running, $jobs));
+            self::assertStringNotContainsString('http-equiv="refresh"', $html);
+            self::assertStringNotContainsString('Running', $html);
+            self::assertStringNotContainsString('another backup run', $html);
         }
-        $html = self::edit(self::job(), self::fixtureResults(), self::locks(true));
-        self::assertStringContainsString('Running</span> &middot; another backup run is in progress', $html);
         self::assertSame(0, BackupJobsView::facts(self::job(), self::fixtureResults(), self::locks(), self::zone())['refresh_seconds']);
     }
 
@@ -1324,12 +1335,13 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('<td>Newest good backup</td><td>—</td>', $html);
     }
 
-    public function testRunNowWaitsForEveryRunThatHoldsTheLock(): void
+    public function testRunNowWaitsOnlyForItsOwnJob(): void
     {
         self::assertNull(BackupJobsView::busy('j1', self::locks()));
         self::assertSame('job', BackupJobsView::busy('j1', self::locks(true, ['j1'])));
-        self::assertSame('run', BackupJobsView::busy('j1', self::locks(true)));
-        self::assertSame('run', BackupJobsView::busy('j1', self::locks(true, ['j2'])));
+        self::assertSame('job', BackupJobsView::busy('j1', self::locks(false, ['j1'])));
+        self::assertNull(BackupJobsView::busy('j1', self::locks(true)), 'relical.lock is no job\'s');
+        self::assertNull(BackupJobsView::busy('j1', self::locks(true, ['j2'])));
         self::assertNull(BackupJobsView::busy('j1', self::locks(false, ['j2'])));
         self::assertSame('Website backup started. Follow it on the Log.', BackupJobsView::started('Website backup'));
 
@@ -1397,13 +1409,19 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame(0, $starts);
     }
 
-    public function testRunNowWhileAnotherRunHoldsRelicalLockSaysSoAndStartsNothing(): void
+    /**
+     * A job's run no longer waits for relical.lock (contract 0.4.0 "The
+     * repository lock"): while the nightly 0.3.0 run or another job holds
+     * it, Run now starts this job, which waits for a free place itself.
+     */
+    public function testRunNowWhileRelicalLockIsHeldStartsTheJob(): void
     {
         foreach ([[], ['j2']] as $jobs) {
             [$decision, , $starts] = self::runNow(true, self::locks(true, $jobs));
-            self::assertSame(['level' => 'warning', 'message' => 'Another backup run is in progress. Press Run now again when it has finished.', 'started' => false], $decision);
-            self::assertSame(0, $starts);
+            self::assertSame(['level' => 'info', 'message' => 'Website backup started. Follow it on the Log.', 'started' => true], $decision);
+            self::assertSame(1, $starts);
         }
+        self::assertFalse(method_exists(BackupJobsView::class, 'anotherRun'), 'the refusal and its message are gone');
     }
 
     public function testRunNowWhenTheLocksCannotBeReadStartsNothing(): void

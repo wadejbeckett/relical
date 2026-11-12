@@ -215,6 +215,48 @@ final class RestoreViewTest extends TestCase
         self::assertStringContainsString('<button type="submit" class="relical-button">Show</button>', $html);
     }
 
+    /**
+     * Several jobs (an off job and a Keep-everything job among them): each
+     * is offered in the list's order with the chosen one selected, the
+     * page says whose copies it shows, and every page of the chosen job
+     * names it. No id twice, no Plesk form on the restore points page (its
+     * Job choice is a plain GET form), and every control's text in the
+     * markup.
+     */
+    public function testSeveralJobsAreOfferedAndEachPageNamesItsJob(): void
+    {
+        $jobs = [
+            'j1' => ['name' => 'Hourly sites', 'sources' => ['files', 'db']],
+            'j2' => ['name' => 'Site archive', 'sources' => ['files', 'db']],
+            'j3' => ['name' => 'Weekly databases', 'sources' => ['db']],
+        ];
+        $case = self::cases()['index'];
+        foreach (['j1' => ['files', 'db'], 'j2' => ['files', 'db'], 'j3' => ['db']] as $job => $features) {
+            $html = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob($job, false, $jobs), ['features' => $features]));
+
+            preg_match_all('#<option value="(j\d)"( selected)?>([^<]*)</option>#', $html, $m, PREG_SET_ORDER);
+            self::assertSame(['j1', 'j2', 'j3'], array_column($m, 1), 'every job, in the list\'s order');
+            self::assertSame(['Hourly sites', 'Site archive', 'Weekly databases'], array_column($m, 3));
+            self::assertSame([$job], array_values(array_column(array_filter($m, static fn (array $o): bool => $o[2] !== ''), 1)), 'the chosen one is selected');
+            self::assertStringNotContainsString('<option value="">', $html, 'no nightly backup without the 0.3.0 settings');
+            self::assertStringContainsString('These are the copies of the job <strong>' . $jobs[$job]['name'] . '</strong>.', $html);
+            self::assertStringContainsString('<button type="submit" class="relical-button">Show</button>', $html);
+            self::assertSame($job !== 'j3', str_contains($html, '<h3 class="relical-section">Website files</h3>'), $job);
+            self::assertSame([], PageMarkup::duplicateIds($html), $job);
+            self::assertStringNotContainsString('btn-send', $html);
+            self::assertSame(1, substr_count($html, '<form'), 'the Job choice only');
+        }
+
+        foreach (['files', 'database'] as $name) {
+            foreach (['j1', 'j2', 'j3'] as $job) {
+                $case = self::cases()[$name];
+                $html = self::render(self::VIEWS, $case['view'], array_merge($case['vars'], self::withJob($job, false, $jobs)));
+                self::assertStringContainsString('<p>Job: <strong>' . $jobs[$job]['name'] . '</strong></p>', $html, $name . ' ' . $job);
+                self::assertSame([], PageMarkup::duplicateIds($html), $name . ' ' . $job);
+            }
+        }
+    }
+
     /** A choice with one built option is plain text: no select and no Show. */
     public function testOneJobAndNoNightlyBackupIsPlainText(): void
     {

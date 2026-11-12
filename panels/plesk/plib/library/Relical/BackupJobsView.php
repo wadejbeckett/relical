@@ -358,11 +358,11 @@ final class BackupJobsView
      * with its pill (Running, Off with the time it was turned off, or the
      * last run's result), its line and its reason; Newest good backup;
      * Next run from the report ("—" while the job is off or runs only by
-     * Run now). `refresh_seconds` is how often the page reloads itself:
-     * only while this job's own lock is held (REFRESH_SECONDS), never for
-     * relical.lock alone, which another run (the nightly 0.3.0 run among
-     * them) may hold for hours while each reload runs four root scripts
-     * and the report.
+     * Run now). Running, and `refresh_seconds` (how often the page reloads
+     * itself, REFRESH_SECONDS), only while this job's own lock is held:
+     * the job runs, or waits for a free place under Jobs at once. A job's
+     * run no longer takes relical.lock, so that lock (the nightly 0.3.0
+     * run) is not this job's.
      *
      * @param array<string, mixed> $record
      * @return array{status: array{word: string, class: string, time: string, reason: string, text: string}, newest_good: string, next_run: string, running: bool, refresh_seconds: int}
@@ -926,11 +926,6 @@ final class BackupJobsView
         return sprintf('%s is running already. Press Run now again when it has finished.', $name);
     }
 
-    public static function anotherRun(): string
-    {
-        return 'Another backup run is in progress. Press Run now again when it has finished.';
-    }
-
     public static function notStarted(string $name, string $why): string
     {
         return sprintf('%s could not be started: %s.', $name, rtrim($why, '.'));
@@ -1000,21 +995,23 @@ final class BackupJobsView
         return ['known' => true, 'running' => $data['running'], 'jobs' => $jobs, 'message' => ''];
     }
 
-    /** Whether Run now of $id must wait: its own run, or any other run holding relical.lock. */
+    /**
+     * 'job' while job $id's own lock is held (it runs, or waits for a free
+     * place under Jobs at once), else null. relical.lock is not asked: a
+     * job's run no longer takes it (contract 0.4.0 "The repository lock"),
+     * so the nightly 0.3.0 run holding it neither makes a job Running nor
+     * holds back its Run now.
+     */
     public static function busy(string $id, array $locks): ?string
     {
-        if (in_array($id, $locks['jobs'], true)) {
-            return 'job';
-        }
-
-        return $locks['running'] ? 'run' : null;
+        return in_array($id, $locks['jobs'], true) ? 'job' : null;
     }
 
     /**
      * Run now's decision for job $id. Nothing is read or started unless Plesk's form,
      * with its forgery token, is valid ($formValid). Then the locks
-     * (running.php, through $locks) are read: while this job's lock or
-     * relical.lock is held, or when they cannot be read, nothing starts;
+     * (running.php, through $locks) are read: while this job's own lock is
+     * held, or when they cannot be read, nothing starts;
      * else $start starts the run and answers null, or why it did not
      * start. The answer is the message for the page (level '' when there
      * is none) and whether the run was started.
@@ -1032,12 +1029,8 @@ final class BackupJobsView
         if (!$held['known']) {
             return ['level' => 'error', 'message' => self::notStarted($name, $held['message']), 'started' => false];
         }
-        $busy = self::busy($id, $held);
-        if ($busy === 'job') {
+        if (self::busy($id, $held) !== null) {
             return ['level' => 'warning', 'message' => self::alreadyRunning($name), 'started' => false];
-        }
-        if ($busy === 'run') {
-            return ['level' => 'warning', 'message' => self::anotherRun(), 'started' => false];
         }
         $why = $start();
         if ($why !== null) {
@@ -1128,17 +1121,16 @@ final class BackupJobsView
     }
 
     /**
-     * The Last run of job $id: Running while its lock or relical.lock is
-     * held, else the report's result: OK, Warning or Failed with its time
-     * and reason, or no pill before the first run.
+     * The Last run of job $id: Running while its own lock is held (busy()),
+     * else the report's result: OK, Warning or Failed with its time and
+     * reason, or no pill before the first run.
      *
      * @return array{word: string, class: string, time: string, reason: string}
      */
     private static function lastRun(string $id, array $results, array $locks, DateTimeZone $zone): array
     {
-        $busy = self::busy($id, $locks);
-        if ($busy !== null) {
-            return self::pill('Running') + ['time' => '', 'reason' => $busy === 'run' ? 'another backup run is in progress' : ''];
+        if (self::busy($id, $locks) !== null) {
+            return self::pill('Running') + ['time' => '', 'reason' => ''];
         }
         $result = $results['jobs'][$id] ?? null;
         if (!$results['available'] || !is_array($result) || $result['last_run'] === null) {

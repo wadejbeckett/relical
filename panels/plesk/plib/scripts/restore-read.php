@@ -10,8 +10,8 @@ declare(strict_types=1);
  *     plesk bin extension --exec relical restore-read.php ls <subscription> <snapshot> [<path>] [--job <id>]
  *     plesk bin extension --exec relical restore-read.php jobs <subscription>
  *
- * `jobs` lists the backup jobs that cover the subscription, from the job
- * records as the inventory resolves them (Inventory::jobsOf), as
+ * `jobs` lists the backup jobs that cover the subscription, on or off,
+ * from the job records (Inventory::jobsOf), as
  * {"jobs": [{"id", "name", "sources"}]}; the administrator's restore pages
  * take a job only from this list. A read that names a job is refused
  * unless that job covers the subscription as the records say now.

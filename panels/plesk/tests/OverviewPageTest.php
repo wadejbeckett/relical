@@ -104,6 +104,36 @@ final class OverviewPageTest extends TestCase
         self::assertSame('', $tile['last_run'], 'no run yet');
     }
 
+    /**
+     * A job whose own lock is held (it runs, or waits for a free place)
+     * counts as running, not by its last result (CONTENT s-overview item 1:
+     * "4 OK · 1 failed", "1 warning · 1 running · last run ...").
+     */
+    public function testARunningJobIsCountedAsRunningAmongTheNotes(): void
+    {
+        $results = self::results([
+            ['job' => 'j1', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-09T01:00:00Z', 'last_success' => '2026-11-09T01:00:00Z', 'warning' => 'the newest good backup (2026-11-09T01:00:00Z) is older than 48 hours', 'rows' => []],
+            ['job' => 'j2', 'ok' => false, 'failed' => 1, 'last_run' => '2026-11-10T22:15:00Z', 'last_success' => null, 'warning' => 'no good backup yet', 'rows' => []],
+            ['job' => 'j3', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-11T10:00:00Z', 'last_success' => '2026-11-11T10:00:00Z', 'warning' => '', 'rows' => []],
+            ['job' => 'j4', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-11T09:00:00Z', 'last_success' => '2026-11-11T09:00:00Z', 'warning' => '', 'rows' => []],
+            ['job' => 'j5', 'ok' => false, 'failed' => 0, 'last_run' => null, 'last_success' => null, 'warning' => 'never run', 'rows' => []],
+        ]);
+        $records = [self::job('j1', 'A'), self::job('j2', 'B'), self::job('j3', 'C'), self::job('j4', 'D'), self::job('j5', 'E')];
+
+        $tile = Overview::jobsTile($records, $results, self::utc(), self::now(), ['j3']);
+        self::assertSame('1 OK · 1 failed', $tile['line'], 'j3 is running');
+        self::assertSame(['1 warning', '1 running'], $tile['notes']);
+        self::assertSame('today 10:00', $tile['last_run']);
+
+        // A job before its first run that is running now is running too; a lock of a job that does not exist is not counted.
+        $tile = Overview::jobsTile($records, $results, self::utc(), self::now(), ['j2', 'j5', 'j9']);
+        self::assertSame('2 OK · 0 failed', $tile['line']);
+        self::assertSame(['1 warning', '2 running'], $tile['notes']);
+
+        // relical.lock is not passed: without a job lock nothing is running.
+        self::assertSame(['1 warning'], Overview::jobsTile($records, $results, self::utc(), self::now(), [])['notes']);
+    }
+
     public function testWarningsArePlural(): void
     {
         $warned = ['ok' => true, 'failed' => 0, 'last_run' => '2026-11-01T01:00:00Z', 'last_success' => '2026-11-01T01:00:00Z', 'warning' => 'the newest good backup (2026-11-01T01:00:00Z) is older than 48 hours', 'rows' => []];
@@ -345,6 +375,8 @@ final class OverviewPageTest extends TestCase
             'rows' => Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [self::job()], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc()),
             'subscriptionsError' => '',
             'resultsMessage' => '',
+            'runAllUrl' => '/modules/relical/index.php/jobs/run-all',
+            'tokenForm' => PageMarkup::pleskForm(''),
         ];
     }
 
@@ -359,7 +391,9 @@ final class OverviewPageTest extends TestCase
         self::assertSame(2, substr_count($html, '<li>'), 'two steps');
         self::assertStringNotContainsString('class="relical-tile', $html, 'no tiles');
         self::assertStringNotContainsString('Subscriptions</h3>', $html, 'no subscription list');
-        self::assertStringNotContainsString('Run all jobs now', $html);
+        self::assertStringNotContainsString('Run all jobs now', $html, 'no toolbar: nothing to run (CONTENT, Nothing set up item 3)');
+        self::assertStringNotContainsString('class="relical-toolbar"', $html);
+        self::assertStringNotContainsString('<form', $html);
         self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);
     }
 
@@ -374,7 +408,61 @@ final class OverviewPageTest extends TestCase
         self::assertMatchesRegularExpression('#<td>example.test</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 02:00</td>\s*<td>Website backup</td>\s*<td><a href="/modules/relical/index.php/restore/index\?dom_id=3">Restore</a></td>#', $html);
         self::assertStringContainsString('1 item total', $html);
         self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);
-        self::assertStringNotContainsString('Run all jobs now', $html, 'slice 2');
+    }
+
+    /**
+     * The toolbar (CONTENT s-overview item 3, Normal only): Run all jobs
+     * now, primary, its own form posting the forgery token to jobs/run-all,
+     * its text in the markup; Held list is not built in this slice. It
+     * stands after the Jobs tile and before the Subscriptions heading.
+     */
+    public function testNormalHasRunAllJobsNowPostingPlesksToken(): void
+    {
+        $html = self::render(self::vars());
+
+        self::assertSame(1, preg_match('#<div class="relical-toolbar">\s*<form method="post" action="/modules/relical/index.php/jobs/run-all" id="relical-run-all-form" class="relical-run-now">\s*<input type="hidden" name="forgery_protection_token" value="' . PageMarkup::TOKEN . '">\s*<button type="submit" class="relical-button relical-primary" id="relical-run-all">Run all jobs now</button>\s*</form>\s*</div>#', $html));
+        self::assertSame(1, substr_count($html, 'Run all jobs now'));
+        self::assertStringNotContainsString('Held list', $html);
+        self::assertLessThan(strpos($html, 'id="relical-run-all-form"'), strpos($html, 'class="relical-tile"'));
+        self::assertLessThan(strpos($html, 'Subscriptions</h3>'), strpos($html, 'id="relical-run-all-form"'));
+
+        // The page draws no Plesk form: the form that gives the token is only read.
+        self::assertStringNotContainsString('btn-send', $html);
+        self::assertStringNotContainsString('id="plesk-form"', $html);
+        self::assertSame([], PageMarkup::duplicateIds($html));
+        self::assertSame([], PageMarkup::scriptsBeforeForm($html));
+        self::assertSame(1, substr_count($html, '<form'), 'one form, the toolbar\'s');
+    }
+
+    /** Where Plesk's form gave no token, the page's script fills it from the page, after the toolbar. */
+    public function testRunAllJobsNowTakesThePagesTokenWhereTheFormHadNone(): void
+    {
+        $html = self::render(self::vars(['tokenForm' => '<form></form>']));
+
+        self::assertStringContainsString('<input type="hidden" name="forgery_protection_token" value="">', $html);
+        $script = PageMarkup::script($html, 'relical-run-all-form');
+        self::assertStringContainsString('document.querySelector(\'meta[name="forgery_protection_token"]\')', $script);
+        self::assertStringContainsString("document.querySelectorAll('#relical-run-all-form input[name=\"forgery_protection_token\"]')", $script);
+    }
+
+    /** With two jobs: the tile counts each, the Subscriptions row names both, the toolbar is there. */
+    public function testNormalWithTwoJobs(): void
+    {
+        $records = [self::job('j1', 'Hourly sites'), BackupJobRules::switched(self::job('j2', 'Site archive'), false, 'admin', self::NOW)];
+        $results = self::results([
+            ['job' => 'j1', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-11T11:00:00Z', 'last_success' => '2026-11-11T11:00:00Z', 'warning' => '', 'rows' => [self::row('files', true, '2026-11-11T11:00:00Z')]],
+            ['job' => 'j2', 'ok' => false, 'failed' => 1, 'last_run' => '2026-11-11T01:00:00Z', 'last_success' => null, 'warning' => 'no good backup yet', 'rows' => [self::row('files', false, '2026-11-11T01:00:00Z')]],
+        ]);
+        $html = self::render(self::vars([
+            'tile' => Overview::jobsTile($records, $results, self::utc(), self::now(), ['j1']),
+            'rows' => Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], $records, $results, [self::class, 'restoreUrl'], self::utc()),
+        ]));
+
+        self::assertStringContainsString('<div class="relical-tile-value">0 OK · 1 failed</div>', $html);
+        self::assertStringContainsString('<div class="relical-tile-note">1 running · last run <span title="11 Nov 2026 11:00">today 11:00</span></div>', $html);
+        self::assertMatchesRegularExpression('#<td>example.test</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>\s*<td>Hourly sites, Site archive</td>#', $html, 'the off job still covers the subscription');
+        self::assertStringContainsString('id="relical-run-all"', $html);
+        self::assertSame([], PageMarkup::duplicateIds($html));
     }
 
     public function testNormalWithNoRunYetAndWarnings(): void
@@ -410,6 +498,7 @@ final class OverviewPageTest extends TestCase
         self::assertStringContainsString('<p class="relical-error">The jobs could not be read: busy</p>', $html);
         self::assertStringNotContainsString('Relical is installed.', $html);
         self::assertStringNotContainsString('class="relical-tile', $html);
+        self::assertStringNotContainsString('Run all jobs now', $html);
         self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);
     }
 

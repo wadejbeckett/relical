@@ -19,14 +19,28 @@ declare(strict_types=1);
  * /var/lib/relical/job-run-<id>.log (Paths::jobRunLog). Never the
  * nightly unit, the 0.3.0 run of every subscription. Prints
  * {"started": "systemd"|"detached"}, or {"error": ...} with exit 1.
+ *
+ * Run all jobs now on Overview:
+ *
+ *     relical-root job-run.php all
+ *
+ * reads the job records (BackupJobStore) and the held job locks
+ * (RunLocks) itself and starts, one by one in the order of their names and
+ * each exactly as above, every job that is on and whose lock is not held
+ * (RunAllJobs::start). Prints {"started": [ids], "running": [ids], "off":
+ * [ids], "failed": [{"id", "error"}]}; records or locks that cannot be read
+ * are {"error": ...} with exit 1, and nothing is started.
  */
 
+use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\Command;
 use Noiz\Relical\Installer;
 use Noiz\Relical\LocalProbe;
 use Noiz\Relical\Paths;
 use Noiz\Relical\Process;
 use Noiz\Relical\RootFile;
+use Noiz\Relical\RunAllJobs;
+use Noiz\Relical\RunLocks;
 use Noiz\Relical\ScriptIO;
 
 // Plesk SDK and module context: see the note in cli.php.
@@ -46,18 +60,23 @@ try {
 }
 ScriptIO::requireRoot('job-run.php');
 
-try {
-    $systemctl = null;
-    $systemdRun = null;
-    if (is_dir('/run/systemd/system')) {
-        try {
-            $systemctl = Installer::findTool(new LocalProbe(), Paths::SYSTEMCTL);
-            $systemdRun = Installer::findTool(new LocalProbe(), Paths::SYSTEMD_RUN);
-        } catch (Throwable $e) {
-            $systemctl = null;
-            $systemdRun = null;
-        }
+$systemctl = null;
+$systemdRun = null;
+if (is_dir('/run/systemd/system')) {
+    try {
+        $systemctl = Installer::findTool(new LocalProbe(), Paths::SYSTEMCTL);
+        $systemdRun = Installer::findTool(new LocalProbe(), Paths::SYSTEMD_RUN);
+    } catch (Throwable $e) {
+        $systemctl = null;
+        $systemdRun = null;
     }
+}
+
+/**
+ * Starts one job's Run now and answers how ("systemd" or "detached"), or
+ * throws why it did not start.
+ */
+$startJob = static function (string $id) use ($systemctl, $systemdRun): string {
     $plan = Command::jobRun($systemctl, $systemdRun, $id);
     if ($plan['mode'] === 'systemd') {
         // "not loaded" when no earlier run failed: nothing to reset, no error.
@@ -74,7 +93,31 @@ try {
             throw new RuntimeException('could not start the backup job in the background');
         }
     }
-    ScriptIO::ok(['started' => $plan['mode']]);
+
+    return $plan['mode'];
+};
+
+if ($id === RunAllJobs::ARGUMENT) {
+    // Run all jobs now: the jobs and their locks as root, never from the request.
+    try {
+        $records = BackupJobStore::fromPlesk()->all();
+        $held = RunLocks::read(Paths::LOCK, Paths::LOCKS_DIR, [RunLocks::class, 'procLocks'])['jobs'] ?? [];
+    } catch (Throwable $e) {
+        ScriptIO::fail('job-run: ' . $e->getMessage());
+    }
+    ScriptIO::ok(RunAllJobs::start($records, $held, static function (string $id) use ($startJob): ?string {
+        try {
+            $startJob($id);
+
+            return null;
+        } catch (Throwable $e) {
+            return $e->getMessage();
+        }
+    }));
+}
+
+try {
+    ScriptIO::ok(['started' => $startJob($id)]);
 } catch (Throwable $e) {
     ScriptIO::fail('job-run: ' . $e->getMessage());
 }

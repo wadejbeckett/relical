@@ -8,12 +8,14 @@ use Noiz\Relical\Command;
 use Noiz\Relical\DestinationsView;
 use Noiz\Relical\Overview;
 use Noiz\Relical\RootScripts;
+use Noiz\Relical\RunAllJobs;
 use Noiz\Relical\Tabs;
 
 /**
  * The Jobs tab (CONTENT s-jobs), Add job (s-job-add, also filled by
- * Duplicate) and the page of one job with Run now, Turn off and Turn on
- * (CONTENT "The page of one job").
+ * Duplicate), the page of one job with Run now, Turn off and Turn on
+ * (CONTENT "The page of one job"), and Run all jobs now from Overview's
+ * toolbar (CONTENT s-overview item 3).
  *
  * Administrators only. Like IndexController, it never runs relical,
  * restic or ssh itself: the job records are read and written by root
@@ -144,7 +146,7 @@ class JobsController extends pm_Controller_Action
 
     /**
      * Run now (POST only): BackupJobsView::runNow() decides. With Plesk's
-     * form token valid and no run holding the job's lock or relical.lock,
+     * form token valid and no run holding the job's own lock,
      * job-run.php starts the job's backup as root in its own transient
      * unit (RootScripts::startBackupJob); then back to the job's page,
      * which shows Running once the run holds its lock. The job page's
@@ -183,6 +185,41 @@ class JobsController extends pm_Controller_Action
             return;
         }
         $this->_helper->json(['redirect' => $this->jobUrl($id)]);
+    }
+
+    /**
+     * Run all jobs now, from Overview's toolbar (POST only):
+     * RunAllJobs::decide() decides. With Plesk's form token valid,
+     * job-run.php all, as root, reads the job records and their locks
+     * itself and starts every job that is on and not running, each as Run
+     * now starts one; nothing of the request names a job. Then back to
+     * Overview with the message naming the jobs: an HTTP redirect for the
+     * toolbar's plain form, the JSON redirect for a post made as Plesk's
+     * forms make it. A GET only goes to Overview.
+     */
+    public function runAllAction()
+    {
+        $request = $this->getRequest();
+        $overview = pm_Context::getActionUrl('index', 'index');
+        if (!$request->isPost()) {
+            $this->_helper->viewRenderer->setNoRender(true);
+            $this->_redirect($overview, ['prependBase' => false]);
+            return;
+        }
+        $decision = RunAllJobs::decide(
+            $this->runAllForm()->isValid($request->getPost()),
+            static fn (): array => RootScripts::run('job-run.php', [RunAllJobs::ARGUMENT], RunAllJobs::TIMEOUT),
+            fn (): array => $this->jobNames()
+        );
+        if ($decision['level'] !== '') {
+            $this->_status->addMessage($decision['level'], $decision['message']);
+        }
+        if (!$request->isXmlHttpRequest()) {
+            $this->_helper->viewRenderer->setNoRender(true);
+            $this->_redirect($overview, ['prependBase' => false]);
+            return;
+        }
+        $this->_helper->json(['redirect' => pm_Context::getActionUrl('index', 'index')]);
     }
 
     /** Turn off (POST only): see switchJob(). */
@@ -310,6 +347,26 @@ class JobsController extends pm_Controller_Action
     }
 
     /**
+     * The form of Run all jobs now as Plesk checks it (its forgery token);
+     * Overview draws its own markup for it (IndexController::runAllForm()
+     * renders the same form only for the token), so this form is only
+     * validated, never drawn.
+     */
+    private function runAllForm(): pm_Form_Simple
+    {
+        $form = new pm_Form_Simple();
+        $form->setAction(pm_Context::getActionUrl('jobs', 'run-all'));
+        $form->addControlButtons([
+            'sendTitle' => RunAllJobs::RUN_ALL,
+            'cancelLink' => pm_Context::getActionUrl('index', 'index'),
+            'cancelHidden' => true,
+            'hideLegend' => true,
+        ]);
+
+        return $form;
+    }
+
+    /**
      * Shows a save's answer (BackupJobsView::saveNew() or saveJob()): each
      * refusal under its field, the message at the top.
      *
@@ -364,6 +421,23 @@ class JobsController extends pm_Controller_Action
         }
 
         return $result['data']['record'];
+    }
+
+    /**
+     * Every job's name by id, for Run all jobs now's message; none when the
+     * records cannot be read (the message then names the ids).
+     *
+     * @return array<string, string>
+     */
+    private function jobNames(): array
+    {
+        $records = $this->records();
+        $names = [];
+        foreach (is_array($records) ? $records : [] as $record) {
+            $names[(string) $record['id']] = (string) $record['name'];
+        }
+
+        return $names;
     }
 
     /**

@@ -962,12 +962,15 @@ final class Inventory
     }
 
     /**
-     * The jobs that cover one subscription, by the rule that gives the
-     * inventory its `jobs` lists (jobsCovering()), with each job's name and
-     * data sources: what the administrator's restore pages may read
+     * The jobs whose copies of one subscription may be restored: every job
+     * that covers it, on or off (a job that is off makes no new copies,
+     * and what it stored stays restorable), with each job's name and data
+     * sources, by id: what the administrator's restore pages may read
      * (restore-read.php `jobs`) and what restore-run.php checks as root
-     * before a restore that names a job. Every job of this version covers
-     * the whole server, so the subscription only has to be one.
+     * before a restore that names a job. The inventory's `jobs` lists
+     * (jobsCovering()) leave an off job out, since they say what runs.
+     * Every job of this version covers the whole server, so the
+     * subscription only has to be one.
      *
      * @param list<array<string, mixed>> $jobs BackupJobStore::all()
      * @return list<array{id: string, name: string, sources: list<string>}> by id, as in the inventory
@@ -976,17 +979,16 @@ final class Inventory
     public static function jobsOf(array $jobs, string $subscription): array
     {
         Command::domain($subscription);
-        $byId = [];
+        $out = [];
         foreach ($jobs as $job) {
             $entry = BackupJobRules::configEntry($job);
-            $byId[$entry['id']] = ['id' => $entry['id'], 'name' => $entry['name'], 'sources' => $entry['sources']];
+            if ($entry['covers']['kind'] === 'server') {
+                $out[$entry['id']] = ['id' => $entry['id'], 'name' => $entry['name'], 'sources' => $entry['sources']];
+            }
         }
-        $out = [];
-        foreach (self::jobsCovering($jobs)['jobs'] as $covering) {
-            $out[] = $byId[$covering['id']];
-        }
+        uksort($out, static fn (string $a, string $b): int => strnatcmp($a, $b));
 
-        return $out;
+        return array_values($out);
     }
 
     /**

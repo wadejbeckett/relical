@@ -70,9 +70,9 @@ final class ControllerRedirectTest extends TestCase
                 continue;
             }
             $posts[] = $action;
-            self::assertMatchesRegularExpression("/\\\$this->_helper->json\(\['redirect' => (pm_Context::getActionUrl\('jobs', '\w+'\)|\\\$this->jobUrl\(\\\$id\))\]\);/", $body, $action);
+            self::assertMatchesRegularExpression("/\\\$this->_helper->json\(\['redirect' => (pm_Context::getActionUrl\('(jobs', '\w+|index', 'index)'\)|\\\$this->jobUrl\(\\\$id\))\]\);/", $body, $action);
         }
-        self::assertSame(['add', 'edit', 'run'], $posts);
+        self::assertSame(['add', 'edit', 'run', 'runAll'], $posts);
         self::assertSame(1, preg_match('/public function runAction\(\)\s*\{(.*?)\n    \}/s', $source, $run));
         self::assertMatchesRegularExpression("/if \(!\\\$request->isPost\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(\\\$this->jobUrl\(\\\$id\), \['prependBase' => false\]\);\s*return;/", $run[1]);
         self::assertSame(1, substr_count($source, 'RootScripts::startBackupJob('), 'Run now is the only start');
@@ -94,6 +94,52 @@ final class ControllerRedirectTest extends TestCase
         );
         self::assertStringNotContainsString('isValid', preg_replace('/BackupJobsView::runNow\(.*?\);/s', '', $run[1]) ?? '', 'no second check of the form decides the start');
         self::assertStringNotContainsString('BackupJobsView::busy(', $run[1], 'the decision is runNow()\'s alone');
+    }
+
+    /**
+     * Run all jobs now (jobs/run-all) runs only on a POST that Plesk's form
+     * (with its forgery token) finds valid, as RunAllJobs::decide()
+     * decides; a GET only goes to Overview and starts nothing; a customer
+     * never reaches it (init() refuses every viewer who is not the
+     * administrator). The jobs are job-run.php all's, read as root: the
+     * action reads no job from the request.
+     */
+    public function testRunAllJobsNowIsPostOnlyAdministratorOnlyAndNamesNoJobFromTheRequest(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
+        self::assertSame(1, preg_match('/public function init\(\)\s*\{\s*parent::init\(\);\s*if \(!pm_Session::getClient\(\)->isAdmin\(\)\) \{\s*throw new pm_Exception\(\'Permission denied\'\);\s*\}/', $source));
+        self::assertSame(1, preg_match('/public function runAllAction\(\)\s*\{(.*?)\n    \}/s', $source, $m));
+        $body = $m[1];
+
+        // A GET goes to Overview before anything is read or run.
+        self::assertMatchesRegularExpression("/^\s*\\\$request = \\\$this->getRequest\(\);\s*\\\$overview = pm_Context::getActionUrl\('index', 'index'\);\s*if \(!\\\$request->isPost\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(\\\$overview, \['prependBase' => false\]\);\s*return;\s*\}/", $body);
+        $get = (int) strpos($body, 'return;');
+        foreach (['RunAllJobs::decide(', 'RootScripts', 'jobNames('] as $call) {
+            $at = strpos($body, $call);
+            self::assertTrue($at !== false && $at > $get, $call . ' comes after the GET has gone');
+        }
+        // The decision is RunAllJobs::decide()'s, handed Plesk's form's own answer and job-run.php all.
+        self::assertMatchesRegularExpression(
+            '/RunAllJobs::decide\(\s*\$this->runAllForm\(\)->isValid\(\$request->getPost\(\)\),\s*static fn \(\): array => RootScripts::run\(\'job-run.php\', \[RunAllJobs::ARGUMENT\], RunAllJobs::TIMEOUT\),\s*fn \(\): array => \$this->jobNames\(\)\s*\)/',
+            $body
+        );
+        self::assertSame(1, substr_count($body, 'isValid'), 'no second check of the form');
+        self::assertStringNotContainsString('getParam', $body, 'no job is taken from the request');
+        self::assertStringNotContainsString('startBackupJob', $body);
+        self::assertMatchesRegularExpression(
+            "/if \(!\\\$request->isXmlHttpRequest\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(\\\$overview, \['prependBase' => false\]\);\s*return;\s*\}\s*\\\$this->_helper->json\(\['redirect' => pm_Context::getActionUrl\('index', 'index'\)\]\);\s*$/s",
+            $body
+        );
+
+        // Overview renders the same form only for its token and never echoes a Plesk form.
+        $index = (string) file_get_contents(__DIR__ . '/../plib/controllers/IndexController.php');
+        $form = '/private function runAllForm\(\): pm_Form_Simple\s*\{\s*\$form = new pm_Form_Simple\(\);\s*\$form->setAction\(pm_Context::getActionUrl\(\'jobs\', \'run-all\'\)\);/';
+        self::assertMatchesRegularExpression($form, $source);
+        self::assertMatchesRegularExpression($form, $index);
+        self::assertStringContainsString("\$this->view->runAllUrl = pm_Context::getActionUrl('jobs', 'run-all');", $index);
+        $view = (string) file_get_contents(__DIR__ . '/../plib/views/scripts/index/index.phtml');
+        self::assertStringNotContainsString('echo $this->tokenForm', $view);
+        self::assertStringContainsString('BackupJobsView::formToken((string) $this->tokenForm)', $view);
     }
 
     /**

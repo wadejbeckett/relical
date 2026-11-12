@@ -26,6 +26,7 @@ use Noiz\Relical\PleskDomains;
 use Noiz\Relical\Report;
 use Noiz\Relical\RestoreRequest;
 use Noiz\Relical\RootScripts;
+use Noiz\Relical\RunAllJobs;
 use Noiz\Relical\Settings;
 use Noiz\Relical\Status;
 use Noiz\Relical\SubscriptionSettings;
@@ -77,11 +78,14 @@ class IndexController extends pm_Controller_Action
 
     /**
      * The Overview tab (CONTENT s-overview): "Nothing set up" while no job
-     * exists, else the Jobs tile and the Subscriptions table (Overview).
-     * It only reads: the job records (jobs.php), the core's report for the
-     * job results (cli.php report, from state-jobs.json) and Plesk's
-     * subscriptions. The 0.3.0 settings page is at index/settings, linked
-     * from here in both states.
+     * exists, else the Jobs tile, the toolbar with Run all jobs now and
+     * the Subscriptions table (Overview). It only reads: the job records
+     * (jobs.php), the core's report for the job results (cli.php report,
+     * from state-jobs.json), the held job locks (running.php) and Plesk's
+     * subscriptions. Run all jobs now posts to jobs/run-all
+     * (JobsController::runAllAction) with Plesk's forgery token, read from
+     * a form that is only rendered for it (runAllForm()). The 0.3.0
+     * settings page is at index/settings, linked from here in both states.
      */
     public function indexAction()
     {
@@ -97,6 +101,8 @@ class IndexController extends pm_Controller_Action
         $this->view->rows = [];
         $this->view->subscriptionsError = '';
         $this->view->resultsMessage = '';
+        $this->view->runAllUrl = pm_Context::getActionUrl('jobs', 'run-all');
+        $this->view->tokenForm = $this->runAllForm();
 
         $jobs = RootScripts::run('jobs.php', ['list'], self::SCRIPT_TIMEOUT);
         if ($jobs['code'] !== 0 || !is_array($jobs['data']['jobs'] ?? null)) {
@@ -111,7 +117,9 @@ class IndexController extends pm_Controller_Action
         $report = RootScripts::run('cli.php', ['report'], self::reportTimeout());
         $results = Overview::readable(BackupJobsView::results($report['code'], $report['stdout'], $report['timed_out']));
         $this->view->resultsMessage = $results['message'];
-        $this->view->tile = Overview::jobsTile($records, $results, self::zone(), new DateTimeImmutable('now'));
+        $running = RootScripts::run('running.php', [], self::SCRIPT_TIMEOUT);
+        $locks = BackupJobsView::locks($running['code'] === 0 ? $running['data'] : null, RootScripts::error($running));
+        $this->view->tile = Overview::jobsTile($records, $results, self::zone(), new DateTimeImmutable('now'), $locks['jobs']);
         try {
             $subscriptions = [];
             foreach (pm_Domain::getAllDomains(true) as $domain) {
@@ -128,6 +136,25 @@ class IndexController extends pm_Controller_Action
             static fn (int $id): string => pm_Context::getActionUrl('restore', 'index') . '?' . http_build_query(['dom_id' => $id], '', '&', PHP_QUERY_RFC3986),
             self::zone()
         );
+    }
+
+    /**
+     * The form of Run all jobs now as Plesk draws it, rendered by the
+     * Overview only for its forgery token (the page draws no Plesk form);
+     * JobsController::runAllAction checks the token with the same form.
+     */
+    private function runAllForm(): pm_Form_Simple
+    {
+        $form = new pm_Form_Simple();
+        $form->setAction(pm_Context::getActionUrl('jobs', 'run-all'));
+        $form->addControlButtons([
+            'sendTitle' => RunAllJobs::RUN_ALL,
+            'cancelLink' => pm_Context::getActionUrl('index', 'index'),
+            'cancelHidden' => true,
+            'hideLegend' => true,
+        ]);
+
+        return $form;
     }
 
     /**

@@ -77,20 +77,23 @@ final class Overview
     }
 
     /**
-     * The Jobs tile: "n OK · n failed" over the jobs that exist, a note
-     * of the warned ones, and the newest run of any job ("today 14:15",
-     * with the full time for the hover). A job counts as failed when its
-     * last run has a failed row, as warned when it is OK with the report's
-     * warning (its newest good backup is older than 48 hours), and not at
-     * all before its first run. A report that cannot be read, or whose
-     * job results cannot be read (readable()), leaves the line empty and
-     * gives its message.
+     * The Jobs tile: "n OK · n failed" over the jobs that exist, the notes
+     * "n warning(s)" and "n running", and the newest run of any job
+     * ("today 14:15", with the full time for the hover). A job whose own
+     * lock is held ($running: it runs, or waits for a free place under
+     * Jobs at once) counts as running and not by its last result; else it
+     * counts as failed when its last run has a failed row, as warned when
+     * it is OK with the report's warning (its newest good backup is older
+     * than 48 hours), and not at all before its first run. A report that
+     * cannot be read, or whose job results cannot be read (readable()),
+     * leaves the line empty and gives its message.
      *
      * @param list<array<string, mixed>> $records jobs.php list
      * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results BackupJobsView::results()
+     * @param list<string> $running the jobs whose lock is held (BackupJobsView::locks()'s `jobs`)
      * @return array{line: string, notes: list<string>, last_run: string, last_run_full: string, message: string}
      */
-    public static function jobsTile(array $records, array $results, \DateTimeZone $zone, \DateTimeImmutable $now): array
+    public static function jobsTile(array $records, array $results, \DateTimeZone $zone, \DateTimeImmutable $now, array $running = []): array
     {
         $results = self::readable($results);
         if (!$results['available']) {
@@ -99,17 +102,23 @@ final class Overview
         $ok = 0;
         $failed = 0;
         $warned = 0;
+        $busy = 0;
         $last = null;
         foreach ($records as $record) {
             $result = $results['jobs'][(string) $record['id']] ?? null;
+            $isRunning = in_array((string) $record['id'], $running, true);
+            if ($isRunning) {
+                $busy++;
+            }
             if (!is_array($result) || $result['last_run'] === null) {
                 continue;
             }
-            if (!$result['ok']) {
+            // A running job is counted as running; its last run still dates the tile.
+            if (!$isRunning && !$result['ok']) {
                 $failed++;
-            } elseif ($result['warning'] !== '') {
+            } elseif (!$isRunning && $result['warning'] !== '') {
                 $warned++;
-            } else {
+            } elseif (!$isRunning) {
                 $ok++;
             }
             $time = self::instant($result['last_run']);
@@ -117,9 +126,16 @@ final class Overview
                 $last = $time;
             }
         }
+        $notes = [];
+        if ($warned > 0) {
+            $notes[] = sprintf('%d %s', $warned, $warned === 1 ? 'warning' : 'warnings');
+        }
+        if ($busy > 0) {
+            $notes[] = sprintf('%d running', $busy);
+        }
         $tile = [
             'line' => sprintf('%d OK · %d failed', $ok, $failed),
-            'notes' => $warned > 0 ? [sprintf('%d %s', $warned, $warned === 1 ? 'warning' : 'warnings')] : [],
+            'notes' => $notes,
             'last_run' => '',
             'last_run_full' => '',
             'message' => '',

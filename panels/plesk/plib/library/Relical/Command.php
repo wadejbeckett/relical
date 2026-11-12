@@ -347,7 +347,7 @@ final class Command
      * optional destination id last (without one, the 0.3.0 destination),
      * probe.php nothing or a destination id, destinations.php one of
      * DESTINATION_OPERATIONS (see destinationsArgs()), jobs.php one of
-     * JOB_OPERATIONS (see jobsArgs()), job-run.php one job id,
+     * JOB_OPERATIONS (see jobsArgs()), job-run.php one job id or `all`,
      * restore-run.php `[--check] <id> [--admin] restore ...` (a customer
      * restore, see customerRestore(); `--admin` when an administrator
      * started it; `--check` to ask only whether it would start) or
@@ -403,8 +403,8 @@ final class Command
                 self::jobsArgs($args);
                 return $args;
             case 'job-run.php':
-                if (count($args) !== 1 || preg_match(BackupJobRules::ID, $args[0]) !== 1) {
-                    throw new InvalidArgumentException('job-run.php takes <job id>');
+                if (count($args) !== 1 || ($args[0] !== RunAllJobs::ARGUMENT && preg_match(BackupJobRules::ID, $args[0]) !== 1)) {
+                    throw new InvalidArgumentException('job-run.php takes <job id> or all');
                 }
                 return $args;
             case 'restore-run.php':

@@ -56,8 +56,9 @@ final class InventoryJobsTest extends TestCase
 
     /**
      * The jobs a restore may read for a subscription (restore-read.php
-     * `jobs`, restore-run.php's check as root) are exactly those the
-     * inventory lists for it: one rule for both.
+     * `jobs`, restore-run.php's check as root) are those the inventory
+     * lists for it, and also the jobs that are off
+     * (RestoreJobPagesTest::testEveryJobThatCoversTheSubscriptionIsOfferedAndReadsOnlyItsOwnCopies).
      */
     public function testTheJobsOfASubscriptionAreTheInventorysJobsForIt(): void
     {
