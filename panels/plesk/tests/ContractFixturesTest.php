@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Noiz\Relical\Tests;
 
+use Noiz\Relical\BackupJobRules;
+use Noiz\Relical\Command;
+use Noiz\Relical\JobsScript;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -745,5 +748,33 @@ final class ContractFixturesTest extends TestCase
         foreach (self::blocks() as $b) {
             self::assertStringNotContainsString('...', $b['body'], $b['file'] . ' block spells every value out');
         }
+    }
+
+    /**
+     * The slice 2 job records (contract "Job records with Runs, On or off
+     * and Keep everything") name every operation jobs.php takes, its
+     * payload, the answers and the blank job's Runs as the code has them.
+     */
+    public function testTheJobRecordsSectionNamesWhatJobsPhpDoes(): void
+    {
+        $section = self::section('### Job records with Runs, On or off and Keep everything', '### The jobs timer');
+
+        $both = $section . self::section('### 4.6b Backup job records (0.4.0, slice 1)', '### 4.6c One configuration input (0.4.0, slice 1)');
+        foreach (Command::JOB_OPERATIONS as $op => $takes) {
+            self::assertStringContainsString($takes === [] ? '`jobs.php ' . $op . '`' : '`' . $op . ' <' . implode('> <', $takes) . '>`', $both, $op);
+        }
+        self::assertStringContainsString('`{"name", "sources", "leave_out_logs", "destination", "runs", "keep": {"' . implode('", "', BackupJobRules::KEEP_PAYLOAD_KEYS) . '"}}`', $section);
+        self::assertSame(['name', 'sources', 'leave_out_logs', 'destination', 'runs', 'keep'], BackupJobRules::FIELDS);
+        self::assertStringContainsString('`{"' . implode('", "', BackupJobRules::SET_FIELDS) . '"}`', $section);
+        self::assertStringContainsString('(`' . implode('`, `', BackupJobRules::RUNS_KEYS) . '`, in any order', $section);
+        self::assertStringContainsString('"' . sprintf(JobsScript::TURNED_OFF, '<name>') . '"', $section);
+        self::assertStringContainsString('"' . sprintf(JobsScript::TURNED_ON, '<name>') . '"', $section);
+        self::assertSame(['every' => 'daily', 'hours' => 0, 'minute' => 0, 'at' => '01:00', 'weekday' => '', 'month_day' => ''], BackupJobRules::DEFAULT_RUNS);
+        self::assertStringContainsString('The blank job\'s Runs is daily at 01:00 (`BackupJobRules::DEFAULT_RUNS`)', $section);
+        self::assertStringContainsString('hours` one of ' . implode(', ', BackupJobRules::RUNS_HOURS) . ' and', $section);
+        foreach (['job-add', 'job-set', 'job-off', 'job-on'] as $kind) {
+            self::assertStringContainsString('| `' . $kind . '` |', $section);
+        }
+        self::assertStringNotContainsString('one job', $both);
     }
 }

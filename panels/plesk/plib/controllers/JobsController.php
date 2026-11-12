@@ -70,10 +70,9 @@ class JobsController extends pm_Controller_Action
     }
 
     /**
-     * Add job. GET: the blank job's form, or "This version runs one job."
-     * when the one job exists. POST: jobs.php stores the job and writes the
-     * configuration; a refused field keeps the form as typed with its
-     * message under the field, and nothing is stored.
+     * Add job. GET: the blank job's form. POST: jobs.php stores the job
+     * and writes the configuration; a refused field keeps the form as
+     * typed with its message under the field, and nothing is stored.
      */
     public function addAction()
     {
@@ -88,7 +87,6 @@ class JobsController extends pm_Controller_Action
         $jobs = $this->records();
         $this->view->pageTitle = BackupJobsView::ADD_JOB;
         $this->view->zone = self::zoneLine();
-        $this->view->oneJob = is_array($jobs) && count($jobs) >= BackupJobRules::MAX_JOBS ? BackupJobRules::ONE_JOB : '';
         $this->view->error = is_string($jobs) ? $jobs : '';
         $this->view->plainRows = BackupJobsView::plainRows(self::subscriptionCount());
         $this->view->g13 = BackupJobsView::g13Line(BackupJobRules::DEFAULT_KEEP);
@@ -288,7 +286,7 @@ class JobsController extends pm_Controller_Action
         $name = (string) $form->getValue(BackupJobsView::ELEMENTS['name']);
         $rev = (int) $form->getValue(BackupJobsView::REV_ELEMENT);
         try {
-            $payload = BackupJobsView::setPayload($rev, $name);
+            $payload = BackupJobsView::setPayload($rev, $name, $record['runs']);
         } catch (Throwable $e) {
             $this->refuse($form, BackupJobsView::ELEMENTS['name'], ucfirst($e->getMessage()) . '.');
             return false;

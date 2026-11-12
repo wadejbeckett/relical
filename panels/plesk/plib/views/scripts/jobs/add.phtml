@@ -8,8 +8,7 @@
  * them in place (_form-tools.phtml). Start from, Mail,
  * Plesk configuration, the Server sources, Except, Keep everything, Warn,
  * Customers may restore and Mail failures to are not built and left off.
- * With the one job this version runs, the page says so instead of the
- * form. No tab bar (an inner page).
+ * No tab bar (an inner page).
  *
  * @var pm_View $this
  */
@@ -20,10 +19,5 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <?php if ($this->error !== ''): ?>
 <p class="relical-error"><?php echo $e($this->error); ?></p>
 <?php endif; ?>
-<?php if ($this->oneJob !== ''): ?>
-<p><?php echo $e($this->oneJob); ?></p>
-<p><a class="relical-button" href="<?php echo $e($this->backUrl); ?>">Back to Jobs</a></p>
-<?php else: ?>
 <?php echo $this->form; ?>
 <?php include __DIR__ . '/_form-tools.phtml'; ?>
-<?php endif; ?>

@@ -81,7 +81,7 @@ final class BackupJobsViewTest extends TestCase
     private static function job(string $name = 'Website backup', array $keep = BackupJobRules::DEFAULT_KEEP, array $sources = ['files', 'db'], bool $leaveOutLogs = true): array
     {
         return BackupJobRules::create('j1', BackupJobRules::values([
-            'name' => $name, 'sources' => $sources, 'leave_out_logs' => $leaveOutLogs, 'destination' => 'd1', 'keep' => $keep,
+            'name' => $name, 'sources' => $sources, 'leave_out_logs' => $leaveOutLogs, 'destination' => 'd1', 'runs' => BackupJobRules::DEFAULT_RUNS, 'keep' => $keep,
         ], ['d1']), 'admin', self::NOW);
     }
 
@@ -145,11 +145,10 @@ final class BackupJobsViewTest extends TestCase
         return PageMarkup::pleskForm($html);
     }
 
-    private static function add(array $destinations = self::DESTINATIONS, string $oneJob = '', array $errors = [], ?int $count = 334): string
+    private static function add(array $destinations = self::DESTINATIONS, array $errors = [], ?int $count = 334): string
     {
         return self::render(self::VIEWS . 'add.phtml', [
             'zone' => 'Server time: SAST (UTC+2)',
-            'oneJob' => $oneJob,
             'error' => '',
             'plainRows' => BackupJobsView::plainRows($count),
             'g13' => BackupJobsView::g13Line(BackupJobRules::DEFAULT_KEEP),
@@ -320,7 +319,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('<span class="relical-label">Runs</span><div><span>When you press Run now</span>', $html);
         // The G13 line: with Hourly 0 and Daily above 0, Run now several times a day keeps each day's last copy.
         self::assertStringContainsString('<span class="relical-hint" id="relical-g13">Hourly is 0, so of each day only its last copy is kept.</span>', $html);
-        self::assertStringContainsString('<span class="relical-label">Covers</span><div><span>The whole server</span></div>', self::add(self::DESTINATIONS, '', [], null), 'no count when Plesk cannot say');
+        self::assertStringContainsString('<span class="relical-label">Covers</span><div><span>The whole server</span></div>', self::add(self::DESTINATIONS, [], null), 'no count when Plesk cannot say');
         self::assertSame('1 subscription', BackupJobsView::subscriptionCount(1));
     }
 
@@ -346,13 +345,14 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame('job_keep_hourly', $config['names']['hourly']);
     }
 
-    public function testWithTheOneJobAddJobSaysThisVersionRunsOneJob(): void
+    /** Add job always shows its form: any number of jobs may be saved. */
+    public function testAddJobShowsItsFormBesideSavedJobs(): void
     {
-        $html = self::add(self::DESTINATIONS, BackupJobRules::ONE_JOB);
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
 
-        self::assertStringContainsString('<p>This version runs one job.</p>', $html);
-        self::assertStringNotContainsString('<form', $html);
-        self::assertStringContainsString('href="/jobs/index"', $html);
+        self::assertStringContainsString('<form', self::add());
+        self::assertStringNotContainsString('oneJob', $source);
+        self::assertStringNotContainsString('oneJob', (string) file_get_contents(self::VIEWS . 'add.phtml'));
     }
 
     public function testEachRefusalStandsUnderItsField(): void
@@ -372,7 +372,7 @@ final class BackupJobsViewTest extends TestCase
             'job_keep_last' => 'Keep at least one copy: set one count above 0.',
         ], $errors);
 
-        $html = self::add(self::DESTINATIONS, '', $errors);
+        $html = self::add(self::DESTINATIONS, $errors);
         foreach ($errors as $element => $message) {
             self::assertMatchesRegularExpression('#name="' . $element . '(\[\])?"[^<]*>(?:(?!<div class="form-row">).)*<ul class="errors"><li>' . preg_quote($message, '#') . '</li></ul>#s', $html, $element);
         }
@@ -407,11 +407,13 @@ final class BackupJobsViewTest extends TestCase
         $posted = BackupJobsView::posted(static fn (string $element): mixed => $values[$element] ?? null);
 
         self::assertSame(['name' => 'Nightly sites', 'sources' => ['files', 'db'], 'leave_out_logs' => false, 'destination' => 'd1',
-            'keep' => ['hourly' => '0', 'daily' => '14', 'weekly' => '8', 'monthly' => '12', 'last' => '2']], $posted, 'a source no tick offers is not sent');
+            'runs' => BackupJobRules::DEFAULT_RUNS,
+            'keep' => ['hourly' => '0', 'daily' => '14', 'weekly' => '8', 'monthly' => '12', 'last' => '2', 'everything' => false]], $posted, 'a source no tick offers is not sent');
         $payload = BackupJobsView::addPayload($posted);
         self::assertSame($posted, BackupJobRules::addPayload($payload), 'jobs.php reads it as sent');
-        self::assertSame(['rev' => 3, 'name' => 'Bäckerei'], BackupJobRules::setPayload(BackupJobsView::setPayload(3, 'Bäckerei')));
-        self::assertMatchesRegularExpression('/^[\x20-\x7e]+$/D', BackupJobsView::setPayload(3, 'Bäckerei'), 'printable ASCII, as mod_wrapper carries it');
+        self::assertSame(['rev' => 3, 'name' => 'Bäckerei', 'runs' => BackupJobRules::DEFAULT_RUNS], BackupJobRules::setPayload(BackupJobsView::setPayload(3, 'Bäckerei', BackupJobRules::DEFAULT_RUNS)));
+        self::assertSame(['rev' => 3, 'name' => 'Bäckerei', 'runs' => null], BackupJobRules::setPayload(BackupJobsView::setPayload(3, 'Bäckerei', null)), 'a job slice 1 saved keeps no Runs');
+        self::assertMatchesRegularExpression('/^[\x20-\x7e]+$/D', BackupJobsView::setPayload(3, 'Bäckerei', null), 'printable ASCII, as mod_wrapper carries it');
         self::assertSame('Job Nightly sites saved', BackupJobsView::saved('Nightly sites'));
     }
 

@@ -325,10 +325,12 @@ final class BackupJobsView
     }
 
     /**
-     * Add job's posted values as jobs.php add's payload fields.
+     * Add job's posted values as jobs.php add's payload fields. The form
+     * has no Runs row and no Keep everything yet: the job gets the blank
+     * job's Runs (BackupJobRules::DEFAULT_RUNS) and the Keep table.
      *
      * @param callable(string): mixed $value the form's value of an element name
-     * @return array{name: string, sources: list<string>, leave_out_logs: bool, destination: string, keep: array<string, string>}
+     * @return array{name: string, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array<string, string|bool>}
      */
     public static function posted(callable $value): array
     {
@@ -345,7 +347,8 @@ final class BackupJobsView
             'sources' => array_values(array_intersect(array_keys(self::SOURCE_LABELS), $sources)),
             'leave_out_logs' => in_array($text(self::ELEMENTS['leave_out_logs']), ['1', 'on', 'true'], true),
             'destination' => $text(self::ELEMENTS['destination']),
-            'keep' => $keep,
+            'runs' => BackupJobRules::DEFAULT_RUNS,
+            'keep' => $keep + ['everything' => false],
         ];
     }
 
@@ -389,10 +392,16 @@ final class BackupJobsView
         return (string) json_encode($posted, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 
-    /** jobs.php set's payload: the revision the page was built from and the new name. */
-    public static function setPayload(int $rev, string $name): string
+    /**
+     * jobs.php set's payload: the revision the page was built from, the
+     * new name and the job's Runs as saved (the page cannot change them
+     * yet).
+     *
+     * @param ?array<string, int|string> $runs
+     */
+    public static function setPayload(int $rev, string $name, ?array $runs): string
     {
-        return (string) json_encode(['rev' => $rev, 'name' => $name], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        return (string) json_encode(['rev' => $rev, 'name' => $name, 'runs' => $runs], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 
     /**
