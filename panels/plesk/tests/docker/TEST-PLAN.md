@@ -1472,6 +1472,60 @@ without the post method, (c) without the submit type on an input, and
 - [ ] The held lab opened in the shared Chromium (the coordinating
       session).
 
+## v2 slice 1: the second browser pass (task S1-F3, 12 November 2026)
+
+The coordinating session opened the package of the fix pass (built from
+d8751e6) in Chromium again. The job's page, the order of the three
+forms and the restore page were right. Two faults were left on Add job,
+both with every check above green:
+
+1. The five Keep counts still stood as five lines, each field far to
+   the right of its name. The rule that should have put them in one row
+   (`.relical-keep .form-row > *`) carries two classes; Plesk styles a
+   form row's name and value through three
+   (`.pul-layout__right-sidebar-closed .form-row .field-name` gives the
+   name 200px and a float, `... .field-value` a 216px margin), so
+   Plesk's rule won.
+2. Leave out log files showed while Website files was unticked. The
+   page script set the `hidden` attribute on its box as built, but
+   Plesk gives every `div` of a tick group `display: block`
+   (`.checkbox-group > div`), which beats the attribute.
+
+Neither is visible in the HTML as fetched: the markup, the script and
+the style sheet were all there, and which rule wins is decided by the
+browser. S1-F3 names both boxes by id in the style sheet
+(`#relical-keep-fields .form-row > *`, `#relical-job-logs[hidden]`), so
+no class rule of Plesk's outranks them, and gives a row of plain text a
+216px label, so its text starts where Plesk's fields start. A PHPUnit
+test pins the rules (`BackupJobsViewTest`); it cannot prove the look.
+
+What proved the look, on the package built from 27de0ae
+(`relical-0.4.0-S1-F3-27de0ae.zip`, 0.4.0 release 1), in Chromium
+through the shared Playwright MCP, measured with
+`getBoundingClientRect()`:
+
+- Add job: the five Keep fields share one line (the same top edge);
+  Leave out log files has no size while Website files is unticked and
+  stands under it, indented, once it is ticked; the G13 line goes when
+  Hourly is above 0 and comes back at 0; Name, Covers, Destination and
+  the Keep row start at the same left edge.
+- Add destination and the destination page: every plain row starts at
+  the left edge of the fields.
+- The job's page: Run now, Save and Cancel each read their own text;
+  pressing Run now in the browser started the job ("Website backup
+  started. Follow it on the Log.", Status "Running").
+- No element id twice and no script error on any of these pages.
+
+Runs on that package: `v2-lab.sh SLICE=1`, both parts, PASS in 1085 s
+(42 screens opened, 26 checked on their HTML, 0 panel.log lines);
+`run.sh` under flock, PASS (109 screens opened); the owner's lab
+`relical-v2-demo-1` made again from it with `SLICE=1 HOLD=1`, PASS.
+
+The lesson for every later slice is in the build ledger
+(`docs/build/v2/browser-check.md` of the project records): a rule that
+must win inside Plesk's form names its box by id, and the browser pass
+measures boxes instead of reading the page's text.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
