@@ -1,0 +1,33 @@
+# Installed by Relical for Plesk while a backup job exists; rewritten on
+# every install and upgrade, so local changes belong in a drop-in
+# (systemctl edit relical-jobs.service). Started every 15 minutes by
+# relical-jobs.timer: `backup --due` starts each job whose time has come,
+# at most "jobs at once" of them together, and ends when none runs.
+#
+# The [Service] lines are the contract's (0.4.0, "Jobs at once"):
+# - TimeoutStartSec=infinity: for a oneshot the whole pass is the start,
+#   and the pass lives as long as its runs overlap, so a start timeout
+#   would kill running backups and prunes. relical bounds each job run
+#   (20 hours) and the pass itself.
+# - KillMode=control-group: a stop (shutdown, upgrade) reaches every run;
+#   each ends as interrupted and relical exits 4, which is no failure.
+# - A turned-off job, or a job without Runs, is never started.
+[Unit]
+Description=Relical scheduled backup jobs
+After=network-online.target
+Wants=network-online.target
+# Without a configuration there is nothing to run: the pass is skipped
+# rather than failed.
+ConditionPathExists=/etc/relical/config.json
+# A failed pass is logged and mailed to the Plesk administrator.
+OnFailure=relical-notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/relical/relical -config /etc/relical/config.json backup --due
+KillMode=control-group
+TimeoutStartSec=infinity
+TimeoutStopSec=15min
+SuccessExitStatus=4
+Nice=19
+IOSchedulingClass=idle

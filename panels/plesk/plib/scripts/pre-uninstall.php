@@ -3,8 +3,8 @@
 declare(strict_types=1);
 
 /**
- * Removes Relical's timers, units and binaries. Plesk runs it as root before
- * removing the extension.
+ * Removes Relical's timers, units and binaries, the jobs timer always
+ * among them. Plesk runs it as root before removing the extension.
  *
  * It keeps /etc/relical (configuration, the Storage Box key, the pinned host
  * key, the repository and archive keys, the copy of the settings in
@@ -66,7 +66,8 @@ try {
         __DIR__ . '/../bin',
         $probe,
         Installer::findTool($probe, ['/usr/bin/systemctl', '/bin/systemctl']),
-        '/usr/bin/ssh-keygen' // not used on uninstall
+        '/usr/bin/ssh-keygen', // not used on uninstall
+        static fn (): bool => true // not used: uninstall removes the jobs units always
     );
 
     $runner = new InstallRunner(STDOUT, STDERR);

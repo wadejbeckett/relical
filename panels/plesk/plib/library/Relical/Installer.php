@@ -23,6 +23,13 @@ use RuntimeException;
  * settings are mirrored to panel-settings.json, which outlives an
  * uninstall; and when Plesk holds no settings but the mirror does (a
  * reinstall), the settings are put back from it first.
+ *
+ * The jobs timer (Units::JOBS) is installed only while a backup job
+ * exists: install, upgrade and every settings save (unitActions()) write
+ * and enable it when a job record is there, or when the job records
+ * cannot be listed (never removed on doubt), and disable and remove it
+ * when none is; without a job record and without the jobs units the plan
+ * is the 0.3.0 one. Uninstall removes it always.
  */
 final class Installer
 {
@@ -49,17 +56,25 @@ final class Installer
      */
     public const OWN_LIB_FILES = '/^(\.(relical|restic)\.new|\.\.?(relical|restic)(\.new)?\.[0-9a-f]{12}\.tmp)$/D';
 
+    /** @var \Closure(): bool */
+    private \Closure $hasJobRecord;
+
     /**
-     * @param string $binDir    the extension's plib/bin
-     * @param string $systemctl absolute path of systemctl
-     * @param string $sshKeygen absolute path of ssh-keygen
+     * @param string          $binDir       the extension's plib/bin
+     * @param string          $systemctl    absolute path of systemctl
+     * @param string          $sshKeygen    absolute path of ssh-keygen
+     * @param \Closure(): bool $hasJobRecord whether a backup job record is there
+     *                                      (BackupJobStore::hasRecords()); one that
+     *                                      throws counts as a job
      */
     public function __construct(
         private string $binDir,
         private Probe $probe,
         private string $systemctl,
-        private string $sshKeygen
+        private string $sshKeygen,
+        \Closure $hasJobRecord
     ) {
+        $this->hasJobRecord = $hasJobRecord;
     }
 
     /**
@@ -229,17 +244,90 @@ final class Installer
 
     /**
      * Writes the units that differ from what is installed, reloads systemd,
-     * enables and starts both timers, and restarts an installed timer whose
+     * enables and starts the timers, and restarts an installed timer whose
      * schedule changed. Also what every settings save runs (install-timers.php).
+     *
+     * The jobs units go with them while a backup job exists (hasJobs()):
+     * written when they differ, the jobs timer enabled and started after
+     * the 0.3.0 timers. With no job they are written never, and, when they
+     * are installed, the jobs timer is disabled and stopped and both are
+     * removed, after the 0.3.0 steps, which stay as they were. A running
+     * pass is left to end: with no job it starts nothing.
      *
      * @param array<string, string> $units Units::renderAll()
      * @return list<Action>
      */
     public function unitActions(array $units): array
     {
-        $plan = [];
+        $jobs = $this->hasJobs();
         $changedTimers = [];
-        foreach (Units::ALL as $name) {
+        $plan = $this->writeUnits(Units::ALL, $units, $changedTimers);
+        if ($jobs) {
+            array_push($plan, ...$this->writeUnits(Units::JOBS, $units, $changedTimers));
+        }
+        $plan[] = Action::run([$this->systemctl, 'daemon-reload']);
+        $plan[] = Action::run([$this->systemctl, 'enable', '--now', ...Units::TIMERS]);
+        if ($jobs) {
+            $plan[] = Action::run([$this->systemctl, 'enable', '--now', Units::JOBS_TIMER]);
+        }
+        if ($changedTimers !== []) {
+            // Restart a changed timer so its new schedule is in force.
+            $plan[] = Action::run([$this->systemctl, 'restart', ...$changedTimers]);
+        }
+        if (!$jobs) {
+            array_push($plan, ...$this->removeJobsUnits());
+        }
+
+        return $plan;
+    }
+
+    /**
+     * What jobs.php runs after an add: the jobs units written when they
+     * differ, systemd reloaded when one was, and the jobs timer enabled
+     * and started (a changed one restarted). The 0.3.0 units are left as
+     * they are.
+     *
+     * @param array<string, string> $units Units::renderAll()
+     * @return list<Action>
+     */
+    public function jobsUnitActions(array $units): array
+    {
+        $changedTimers = [];
+        $plan = $this->writeUnits(Units::JOBS, $units, $changedTimers);
+        if (array_filter($plan, static fn (Action $a): bool => $a->type === Action::WRITE_FILE) !== []) {
+            $plan[] = Action::run([$this->systemctl, 'daemon-reload']);
+        }
+        $plan[] = Action::run([$this->systemctl, 'enable', '--now', Units::JOBS_TIMER]);
+        if ($changedTimers !== []) {
+            $plan[] = Action::run([$this->systemctl, 'restart', ...$changedTimers]);
+        }
+
+        return $plan;
+    }
+
+    /**
+     * Whether this server has a backup job: a job record is there, or the
+     * records cannot be listed, so the jobs timer is never removed on doubt.
+     */
+    private function hasJobs(): bool
+    {
+        try {
+            return ($this->hasJobRecord)();
+        } catch (\Throwable) {
+            return true;
+        }
+    }
+
+    /**
+     * @param list<string>          $names   units to write
+     * @param array<string, string> $units   Units::renderAll()
+     * @param list<string>          $changed the installed timers rewritten, added to
+     * @return list<Action>
+     */
+    private function writeUnits(array $names, array $units, array &$changed): array
+    {
+        $plan = [];
+        foreach ($names as $name) {
             if (!isset($units[$name])) {
                 throw new RuntimeException(sprintf('the unit %s was not rendered', $name));
             }
@@ -250,16 +338,37 @@ final class Installer
                 continue;
             }
             $plan[] = Action::writeFile($path, $units[$name], 0644);
-            if ($current !== null && in_array($name, Units::TIMERS, true)) {
-                $changedTimers[] = $name;
+            if ($current !== null && str_ends_with($name, '.timer')) {
+                $changed[] = $name;
             }
         }
-        $plan[] = Action::run([$this->systemctl, 'daemon-reload']);
-        $plan[] = Action::run([$this->systemctl, 'enable', '--now', ...Units::TIMERS]);
-        if ($changedTimers !== []) {
-            // Restart a changed timer so its new schedule is in force.
-            $plan[] = Action::run([$this->systemctl, 'restart', ...$changedTimers]);
+
+        return $plan;
+    }
+
+    /**
+     * The jobs timer disabled and stopped and the jobs units removed, when
+     * they are installed; nothing when they are not.
+     *
+     * @return list<Action>
+     */
+    private function removeJobsUnits(): array
+    {
+        $installed = array_values(array_filter(
+            Units::JOBS,
+            fn (string $name): bool => $this->probe->exists(Units::SYSTEMD_DIR . '/' . $name)
+        ));
+        if ($installed === []) {
+            return [];
         }
+        $plan = [];
+        if (in_array(Units::JOBS_TIMER, $installed, true)) {
+            $plan[] = Action::run([$this->systemctl, 'disable', '--now', Units::JOBS_TIMER]);
+        }
+        foreach ($installed as $name) {
+            $plan[] = Action::removeFile(Units::SYSTEMD_DIR . '/' . $name);
+        }
+        $plan[] = Action::run([$this->systemctl, 'daemon-reload']);
 
         return $plan;
     }
@@ -273,12 +382,13 @@ final class Installer
      */
     public function uninstall(): array
     {
+        // The jobs units go too, whatever the job records say.
         $installed = array_values(array_filter(
-            Units::ALL,
+            [...Units::ALL, ...Units::JOBS],
             fn (string $name): bool => $this->probe->exists(Units::SYSTEMD_DIR . '/' . $name)
         ));
-        $timers = array_values(array_intersect(Units::TIMERS, $installed));
-        $services = array_values(array_intersect(Units::SERVICES, $installed));
+        $timers = array_values(array_intersect([...Units::TIMERS, Units::JOBS_TIMER], $installed));
+        $services = array_values(array_intersect([...Units::SERVICES, Units::JOBS_SERVICE], $installed));
 
         $plan = [];
         if ($timers !== []) {
@@ -288,7 +398,7 @@ final class Installer
             // A backup or check still running when the extension goes is stopped.
             $plan[] = Action::run([$this->systemctl, 'stop', ...$services], true);
         }
-        foreach (Units::ALL as $name) {
+        foreach ($installed as $name) {
             $path = Units::SYSTEMD_DIR . '/' . $name;
             if ($this->probe->exists($path)) {
                 $plan[] = Action::removeFile($path, true);

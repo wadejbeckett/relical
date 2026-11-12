@@ -1,0 +1,15 @@
+# Installed by Relical for Plesk while a backup job exists. Starts
+# relical-jobs.service every 15 minutes; each job runs on its own Runs,
+# so an elapse with nothing due starts nothing and writes nothing. An
+# elapse while the previous pass still runs starts nothing either: that
+# pass looks for due jobs every minute itself.
+[Unit]
+Description=Relical scheduled backup jobs (every 15 minutes)
+
+[Timer]
+OnCalendar=*:0/15
+# A quarter missed while the server was off runs at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

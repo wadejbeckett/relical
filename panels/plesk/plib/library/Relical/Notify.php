@@ -33,11 +33,12 @@ use Throwable;
 final class Notify
 {
     /**
-     * The installed units whose failure is reported; a backup job's Run
-     * now unit (Units::jobService) is reported too, and notify.php refuses
-     * anything else (Units::isService).
+     * The installed units whose failure is reported: the four 0.3.0
+     * services and the jobs timer's service; a backup job's Run now unit
+     * (Units::jobService) is reported too, and notify.php refuses anything
+     * else (Units::isService).
      */
-    public const UNITS = Units::SERVICES;
+    public const UNITS = [...Units::SERVICES, Units::JOBS_SERVICE];
 
     /** An identical failure set is mailed again after this long (6 hours). */
     public const REPEAT_SECONDS = 21600;
