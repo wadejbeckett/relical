@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/clock"
+	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/job"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
 )
@@ -432,7 +433,14 @@ func TestBackupDueExitCodes(t *testing.T) {
 		t.Setenv(clock.TestNowVar, fmt.Sprint(day(10, 10).Unix()))
 		t.Setenv("FAKE_HANG", "1")
 		ctx, cancel := context.WithCancel(context.Background())
-		go func() { time.Sleep(300 * time.Millisecond); cancel() }()
+		// Interrupt only once j1's backup has reached restic, so the pass
+		// has started (and opened its run log) however loaded the machine.
+		go func() {
+			defer cancel()
+			for i := 0; i < 600 && !strings.Contains(fakeLog(), "job:j1"); i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+		}()
 		var out, errb bytes.Buffer
 		if code := run(ctx, []string{"-config", cfg, "backup", "--due"}, &out, &errb); code != exitInterrupted {
 			t.Fatalf("exit %d %s %s", code, out.String(), errb.String())
@@ -447,6 +455,110 @@ func TestBackupDueExitCodes(t *testing.T) {
 			t.Errorf("the run log does not end with exit %d:\n%s", exitInterrupted, lg)
 		}
 	})
+}
+
+// A config.json that can no longer be read before a start gives that job
+// a failed result with the error and ends the pass: the job is not
+// started and its entry in jobs-due.json does not move.
+func TestBackupDueEndsThePassWhenTheConfigCannotBeRead(t *testing.T) {
+	nov1 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	cfg, state := dueConfig(t,
+		dueJob("j1", dailyAt("09:00"), nov1, true),
+		dueJob("j2", hourlyRuns(0), nov1, true),
+		dueJob("j3", hourlyRuns(0), nov1, true),
+	)
+	writeDues(t, state, job.JobDues{"j2": {Since: day(9, 0)}})
+	held, release := gateRestic(t, cfg)
+	type outcome struct {
+		code int
+		rs   []job.Result
+		out  string
+	}
+	done := make(chan outcome, 1)
+	t.Setenv(clock.TestNowVar, fmt.Sprint(day(10, 10).Unix()))
+	go func() {
+		code, out, errs := runCLIErr("-config", cfg, "backup", "--due")
+		var rs []job.Result
+		json.Unmarshal([]byte(out), &rs)
+		done <- outcome{code, rs, out + errs}
+	}()
+	select {
+	case <-held:
+	case <-time.After(30 * time.Second):
+		release()
+		t.Fatalf("the first job never reached restic:\n%s", fakeLog())
+	}
+	if err := os.WriteFile(cfg, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, loadErr := config.Load(cfg)
+	if loadErr == nil {
+		t.Fatal("the broken config loads")
+	}
+	release()
+	o := <-done
+	if o.code != 1 {
+		t.Fatalf("exit %d: %s", o.code, o.out)
+	}
+	var j2 []job.Result
+	for _, r := range o.rs {
+		if r.Job == "j2" {
+			j2 = append(j2, r)
+		}
+		if r.Job == "j3" {
+			t.Errorf("the pass went on to j3: %+v", r)
+		}
+	}
+	if len(j2) != 1 || j2[0].OK || j2[0].Error != loadErr.Error() || j2[0].Subscription != "" {
+		t.Fatalf("j2's results %+v, want one failure with %q", j2, loadErr)
+	}
+	if got := strings.Join(resticCalls(), ", "); got != "backup j1 example.test, forget j1" {
+		t.Errorf("restic calls: %s", got)
+	}
+	d := readDues(t, state)
+	if e := d["j2"]; !e.Since.Equal(day(9, 0)) || e.Started != nil {
+		t.Errorf("j2's entry moved: %+v", e)
+	}
+	if _, ok := d["j3"]; ok {
+		t.Errorf("j3 has an entry: %+v", d["j3"])
+	}
+	lg, _ := os.ReadFile(filepath.Join(state, job.LogName))
+	for _, w := range []string{"job j2: " + loadErr.Error(), `"event":"end","command":"backup","code":1`} {
+		if !strings.Contains(string(lg), w) {
+			t.Errorf("the run log has no %s:\n%s", w, lg)
+		}
+	}
+}
+
+// A jobs-due.json that cannot be read stops the pass before any start:
+// exit 1 with an error object naming the file, written to the run log,
+// and the file left as it was.
+func TestBackupDueRefusesAnUnreadableJobsDue(t *testing.T) {
+	cfg, state := dueConfig(t, dueJob("j1", hourlyRuns(0), day(0, 0), true))
+	os.MkdirAll(state, 0o711)
+	dues := filepath.Join(state, job.JobDueFile)
+	if err := os.WriteFile(dues, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := listState(t, dues)
+	t.Setenv(clock.TestNowVar, fmt.Sprint(day(10, 10).Unix()))
+	code, out, errs := runCLIErr("-config", cfg, "backup", "--due")
+	var obj map[string]string
+	if err := json.Unmarshal([]byte(out), &obj); code != 1 || err != nil || !strings.HasPrefix(obj["error"], job.JobDueFile+": ") {
+		t.Fatalf("exit %d, want 1 and an error naming %s: %s%s", code, job.JobDueFile, out, errs)
+	}
+	if fakeLog() != "" {
+		t.Errorf("ran restic: %s", fakeLog())
+	}
+	if b, _ := os.ReadFile(dues); string(b) != "{" || listState(t, dues) != before {
+		t.Errorf("%s changed: %q", job.JobDueFile, b)
+	}
+	lg, _ := os.ReadFile(filepath.Join(state, job.LogName))
+	for _, w := range []string{obj["error"], `"event":"end","command":"backup","code":1`} {
+		if !strings.Contains(string(lg), w) {
+			t.Errorf("the run log has no %s:\n%s", w, lg)
+		}
+	}
 }
 
 // backup --due takes no other flag.
