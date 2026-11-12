@@ -54,7 +54,7 @@ final class RestoreJobPagesTest extends TestCase
         // Refused: back to the restore points with the reason, nothing read.
         self::assertMatchesRegularExpression("/catch \\(InvalidArgumentException \\\$e\\) \\{\\s*\\\$this->_status->addMessage\\('error', \\\$e->getMessage\\(\\)\\);\\s*\\\$this->redirectTo\\(\\\$this->url\\('index'\\)\\);\\s*return false;/", $choose);
 
-        // The list is the one RestoreFlow::backups() read right after the gate (a customer reads none: RestoreFlowTest).
+        // The list is the one RestoreFlow::backups() read right after the gate (a customer's is never used: RestoreFlowTest).
         $list = self::method('private function jobList(): array');
         self::assertStringContainsString("return ['jobs' => \$this->reads['jobs'], 'error' => \$this->reads['error']];", $list);
         $flow = self::source(__DIR__ . '/../plib/library/Relical/RestoreFlow.php');
@@ -203,7 +203,9 @@ final class RestoreJobPagesTest extends TestCase
         self::assertTrue(is_int($root) && is_int($jobs) && is_int($check) && is_int($cache));
         self::assertTrue($root < $jobs && $jobs < $check && $check < $cache, 'the job is checked before a cached answer is given');
         self::assertStringContainsString('Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), $name)', $read);
-        self::assertStringContainsString("ScriptIO::ok(['jobs' => \$jobs]);", $read);
+        // With whether the configuration in force has the 0.3.0 destination
+        // (a reinstall without settings keeps the old one): RestoreFlow::backups().
+        self::assertStringContainsString("ScriptIO::ok(['jobs' => \$jobs, 'nightly' => Overview::configuredDestination(Paths::CONFIG) !== '']);", $read);
         // The restore points of a job are cached under the job.
         self::assertStringContainsString("'snapshots' => \$job,", $read);
         self::assertStringContainsString("'ls' => (\$job === '' ? '' : \$job . \"\\0\") . implode(\"\\0\", array_slice(\$read, 2)),", $read);

@@ -46,11 +46,13 @@ use Noiz\Relical\Status;
  * job covering the subscription they are the 0.3.0 pages, unless that
  * read fails and the restore points page says so.
  *
- * Without the nightly backup (no 0.3.0 settings) there are no 0.3.0 copies
- * to show: a subscription no job covers, and every subscription for a
- * customer, get the plain page "Backups" (RestoreFlow::backups(), decided
- * right after the gate, before anything reads restore points or
- * mailboxes) instead of the core's error.
+ * Without the nightly backup (no 0.3.0 settings, and no 0.3.0 destination
+ * in the config.json in force, which `restore-read.php jobs` reports: a
+ * reinstall without settings keeps the old one in force) there are no
+ * 0.3.0 copies to show: a subscription no job covers, and every
+ * subscription for a customer, get the plain page "Backups"
+ * (RestoreFlow::backups(), decided right after the gate, before anything
+ * reads restore points or mailboxes) instead of the core's error.
  */
 class RestoreController extends pm_Controller_Action
 {

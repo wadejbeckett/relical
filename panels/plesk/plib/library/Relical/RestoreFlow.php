@@ -27,8 +27,10 @@ final class RestoreFlow
 
     /**
      * The plain "Backups" page of a subscription nothing backs up: no
-     * nightly backup, and no job covering it or a caller who restores no
-     * job copies (a customer). Nothing reads restore points or mailboxes.
+     * nightly backup (no 0.3.0 settings, and no 0.3.0 destination in the
+     * configuration in force), and no job covering it or a caller who
+     * restores no job copies (a customer). Nothing reads restore points or
+     * mailboxes.
      */
     public const NOTHING = 'nothing';
 
@@ -69,35 +71,56 @@ final class RestoreFlow
      * for an administrator the jobs that cover the subscription, which
      * the page then offers (RestoreController::chooseJob()).
      *
-     * An administrator's job list is read as root (`restore-read.php
-     * jobs`) for the restore points, files and database pages, and for
-     * the mail page only without the nightly backup; a customer, who
-     * restores no job copies in this version, reads none. Without the
-     * nightly backup ($nightly: the 0.3.0 settings are saved) a customer,
-     * and an administrator whose list names no job, get NOTHING: the page
-     * would ask the core for the 0.3.0 restore points, which do not
-     * exist (before any job, the core answers that config.json is
-     * missing). A list that cannot be read goes on with its error, which
-     * the restore points page shows. Any other case, and the status page,
-     * is PROCEED, as before.
+     * $settings: the 0.3.0 settings are saved (RestoreController reads
+     * them from pm_Settings, no root process), so the nightly backup
+     * exists. Without them it may still exist: after the extension was
+     * installed again without its settings, and before any destination or
+     * job record, config.json is not written again, so the 0.3.0 one stays
+     * in force and its nightly run keeps backing up
+     * (ConfigWriter::usesSettingsScope()). Only root reads config.json, so
+     * the job list (`restore-read.php jobs`) also answers "nightly":
+     * whether the configuration in force has the 0.3.0 destination
+     * (RestoreRequest::nightlyInForce()).
+     *
+     * An administrator's job list is read for the restore points, files
+     * and database pages, and for the mail page only without the 0.3.0
+     * settings. A customer, who restores no job copies in this version,
+     * reads it only without the 0.3.0 settings, for "nightly" alone: no job
+     * and no job error reaches the customer's page. When the nightly backup
+     * does not exist, a customer, and an administrator whose list names no
+     * job, get NOTHING: the page would ask the core for the 0.3.0 restore
+     * points, which do not exist (before any job, the core answers that
+     * config.json is missing). A list that cannot be read goes on with its
+     * error, which an administrator's restore points page shows: whether
+     * the nightly backup exists is then unknown, and its copies are never
+     * hidden. Any other case, and the status page, is PROCEED, as before.
      *
      * @param callable(string, list<string>, float): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $run RootScripts::run
      * @return array{decision: string, jobs: array<string, array{name: string, sources: list<string>}>, error: string}
      */
-    public static function backups(RestoreAccess $access, string $action, bool $nightly, callable $run, float $timeout): array
+    public static function backups(RestoreAccess $access, string $action, bool $settings, callable $run, float $timeout): array
     {
         $reads = in_array($action, self::READS, true);
+        $admin = $access->isAdmin();
         $jobs = [];
         $error = '';
-        if ($access->isAdmin() && $reads && ($action !== 'mail' || !$nightly)) {
+        $nightly = $settings;
+        if ($reads && (!$settings || ($admin && $action !== 'mail'))) {
             $result = $run('restore-read.php', RestoreRequest::jobsRead((string) $access->subscription()), $timeout);
             try {
-                $jobs = RestoreRequest::jobs($result['data']);
+                $listed = RestoreRequest::jobs($result['data']);
+                $nightly = $nightly || RestoreRequest::nightlyInForce($result['data']);
+                if ($admin) {
+                    $jobs = $listed;
+                }
             } catch (RuntimeException $e) {
-                $error = $result['data'] !== null ? $e->getMessage() : RootScripts::error($result);
+                $nightly = true;
+                if ($admin) {
+                    $error = $result['data'] !== null ? $e->getMessage() : RootScripts::error($result);
+                }
             }
         }
-        $nothing = $reads && !$nightly && (!$access->isAdmin() || ($error === '' && $jobs === []));
+        $nothing = $reads && !$nightly && (!$admin || $jobs === []);
 
         return ['decision' => $nothing ? self::NOTHING : self::PROCEED, 'jobs' => $jobs, 'error' => $error];
     }

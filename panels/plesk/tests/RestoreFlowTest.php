@@ -192,17 +192,24 @@ final class RestoreFlowTest extends TestCase
 
     /**
      * A recording RootScripts::run: every call is kept, and restore-read.php
-     * jobs answers $jobs (a list of jobs, or null for a read that fails).
+     * jobs answers $jobs (a list of jobs, or null for a read that fails)
+     * with $nightly as its "nightly" (whether the configuration in force
+     * has the 0.3.0 destination; null leaves the key out).
      *
      * @param list<array{string, list<string>}> $calls
      * @param ?list<array<string, mixed>> $jobs
      */
-    private static function recorder(array &$calls, ?array $jobs): callable
+    private static function recorder(array &$calls, ?array $jobs, ?bool $nightly = false): callable
     {
-        return static function (string $script, array $args, float $timeout) use (&$calls, $jobs): array {
+        return static function (string $script, array $args, float $timeout) use (&$calls, $jobs, $nightly): array {
             $calls[] = [$script, $args];
             if ($script === 'restore-read.php' && ($args[0] ?? '') === 'jobs' && $jobs !== null) {
-                return ['code' => 0, 'data' => ['jobs' => $jobs], 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+                $data = ['jobs' => $jobs];
+                if ($nightly !== null) {
+                    $data['nightly'] = $nightly;
+                }
+
+                return ['code' => 0, 'data' => $data, 'stdout' => '', 'stderr' => '', 'timed_out' => false];
             }
 
             return ['code' => 1, 'data' => null, 'stdout' => '', 'stderr' => 'the job records cannot be read: busy', 'timed_out' => false];
@@ -221,10 +228,12 @@ final class RestoreFlowTest extends TestCase
      * A fresh install before any job (12 November 2026): the subscription's
      * Backups button opened the 0.3.0 page, which asked the core for the
      * 0.3.0 restore points and showed its error ("open
-     * /etc/relical/config.json: ..."). Without the nightly backup, a
-     * subscription no job covers, and every subscription for a customer
-     * (who restores no job copies in this version), get the plain Backups
-     * page: decided before anything reads restore points or mailboxes.
+     * /etc/relical/config.json: ..."). Without the nightly backup (no
+     * 0.3.0 settings, and restore-read.php jobs says the configuration in
+     * force has no 0.3.0 destination), a subscription no job covers, and
+     * every subscription for a customer (who restores no job copies in
+     * this version), get the plain Backups page: decided before anything
+     * reads restore points or mailboxes.
      */
     public function testWithoutTheNightlyBackupASubscriptionNothingBacksUpGetsThePlainPageAndNothingIsRead(): void
     {
@@ -232,7 +241,7 @@ final class RestoreFlowTest extends TestCase
             $calls = [];
             $customer = RestoreFlow::backups(self::access(false, true, ['relical-mail', 'relical-web']), $action, false, self::recorder($calls, self::COVERING), 60.0);
             self::assertSame(['decision' => RestoreFlow::NOTHING, 'jobs' => [], 'error' => ''], $customer, 'customer ' . $action);
-            self::assertSame([], $calls, 'customer ' . $action . ': no root script at all');
+            self::assertSame([['restore-read.php', ['jobs', 'example.test']]], $calls, 'customer ' . $action . ': the job list only, for its "nightly"');
 
             $calls = [];
             $admin = RestoreFlow::backups(self::access(true, false, []), $action, false, self::recorder($calls, []), 60.0);
@@ -249,6 +258,48 @@ final class RestoreFlowTest extends TestCase
             $out = RestoreFlow::backups(self::access(true, false, []), $action, false, self::recorder($calls, self::COVERING), 60.0);
             self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => ['j1' => ['name' => 'Website backup', 'sources' => ['files', 'db']]], 'error' => ''], $out, $action);
             self::assertSame([['restore-read.php', ['jobs', 'example.test']]], $calls, $action);
+        }
+    }
+
+    /**
+     * The review of 12 November 2026: a 0.3.0 server whose extension was
+     * removed and installed again has no 0.3.0 settings in Plesk, while its
+     * 0.3.0 config.json stays in force (ConfigWriter::usesSettingsScope:
+     * no destination or job record, so nothing rewrites it) and its nightly
+     * run keeps backing up. Its copies stay restorable for both roles: the
+     * pages go on as in 0.3.0.
+     */
+    public function testAReinstallWithoutSettingsWhoseOldConfigurationIsInForceKeepsThePages(): void
+    {
+        foreach (['index', 'mail', 'files', 'database'] as $action) {
+            $calls = [];
+            $customer = RestoreFlow::backups(self::access(false, true, ['relical-mail', 'relical-web']), $action, false, self::recorder($calls, [], true), 60.0);
+            self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => ''], $customer, 'customer ' . $action);
+            self::assertSame([], self::readsOfBackups($calls));
+
+            $calls = [];
+            $admin = RestoreFlow::backups(self::access(true, false, []), $action, false, self::recorder($calls, [], true), 60.0);
+            self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => ''], $admin, 'administrator ' . $action);
+            self::assertSame([['restore-read.php', ['jobs', 'example.test']]], $calls, 'administrator ' . $action);
+        }
+    }
+
+    /**
+     * Only an answer that says the nightly backup is not in force hides the
+     * pages: an answer without "nightly", or a read that fails, goes on as
+     * in 0.3.0 (a customer's page shows no job error; it never offers jobs).
+     */
+    public function testOnlyAnAnswerWithoutTheNightlyBackupHidesThePages(): void
+    {
+        foreach (['index', 'mail', 'files', 'database'] as $action) {
+            foreach ([false, true] as $admin) {
+                $calls = [];
+                $out = RestoreFlow::backups(self::access($admin, true, ['relical-mail', 'relical-web']), $action, false, self::recorder($calls, [], null), 60.0);
+                self::assertSame(RestoreFlow::PROCEED, $out['decision'], $action . ' without "nightly"');
+            }
+            $calls = [];
+            $customer = RestoreFlow::backups(self::access(false, true, ['relical-mail', 'relical-web']), $action, false, self::recorder($calls, null), 60.0);
+            self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => ''], $customer, 'customer ' . $action . ' with a read that fails');
         }
     }
 

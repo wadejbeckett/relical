@@ -12,8 +12,11 @@ declare(strict_types=1);
  *
  * `jobs` lists the backup jobs that cover the subscription, on or off,
  * from the job records (Inventory::jobsOf), as
- * {"jobs": [{"id", "name", "sources"}]}; the administrator's restore pages
- * take a job only from this list. A read that names a job is refused
+ * {"jobs": [{"id", "name", "sources"}], "nightly": bool}; the
+ * administrator's restore pages take a job only from this list. "nightly"
+ * says whether config.json, as in force, has the 0.3.0 destination
+ * (Overview::configuredDestination), so the pages know whether the nightly
+ * backup exists without the 0.3.0 settings. A read that names a job is refused
  * unless that job covers the subscription as the records say now.
  *
  * Each read of the Storage Box opens an SFTP session as root, and a page
@@ -32,6 +35,8 @@ declare(strict_types=1);
 use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\Command;
 use Noiz\Relical\Inventory;
+use Noiz\Relical\Overview;
+use Noiz\Relical\Paths;
 use Noiz\Relical\Process;
 use Noiz\Relical\RestoreRecord;
 use Noiz\Relical\RestoreRequest;
@@ -74,7 +79,10 @@ if ($kind === 'jobs') {
     } catch (Throwable $e) {
         ScriptIO::fail('restore-read: the job records cannot be read: ' . $e->getMessage());
     }
-    ScriptIO::ok(['jobs' => $jobs]);
+    // And whether the configuration in force has the 0.3.0 destination:
+    // after a reinstall without settings the 0.3.0 config.json stays in
+    // force and its nightly run keeps backing up (RestoreFlow::backups()).
+    ScriptIO::ok(['jobs' => $jobs, 'nightly' => Overview::configuredDestination(Paths::CONFIG) !== '']);
 }
 try {
     RestoreRequest::readJobCheck($subscription, $job, static fn (string $name): array => array_column($jobsOf($name), 'id'));
