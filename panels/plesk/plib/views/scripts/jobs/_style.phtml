@@ -3,6 +3,15 @@
  * The styles of the Jobs tab and its pages: the Destinations tab's (one
  * look for the tab pages) and the pill colours CONTENT gives a job
  * (section 0, C3: warn, info, off).
+ *
+ * The rules for the Keep counts and for Leave out log files name their
+ * boxes by id, because Plesk's own rules outrank a class rule of ours: a
+ * form row's name and value are styled through three classes
+ * (.pul-layout__right-sidebar-closed .form-row .field-name), and every div
+ * of a tick group gets display: block, which beats the hidden attribute.
+ * With class rules the Keep counts stood as five lines and Leave out log
+ * files showed while it was hidden (seen in Chromium on Plesk Obsidian
+ * 18.0.81; no test here runs a browser).
  */
 include __DIR__ . '/../index/_destination-style.phtml';
 ?>
@@ -14,7 +23,8 @@ include __DIR__ . '/../index/_destination-style.phtml';
 .relical-group { margin: 0 0 4px; }
 .relical-keep { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: flex-start; }
 .relical-keep .form-row, .relical-sub-option .form-row { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 0; border: 0; width: auto; }
-.relical-keep .form-row > *, .relical-sub-option .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
+#relical-keep-fields .form-row > *, #relical-job-logs .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
+#relical-job-logs[hidden] { display: none; }
 .relical-keep input[type="text"] { width: 4em; }
 .relical-sub-option { margin: 2px 0 6px 24px; }
 .relical-sub-option .form-row { flex-direction: row-reverse; justify-content: flex-end; align-items: center; }

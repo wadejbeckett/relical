@@ -979,6 +979,32 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame('Copy of Website backup', $values('job_name'));
     }
 
+    /**
+     * What only a browser shows (Chromium on Plesk Obsidian 18.0.81): Plesk
+     * styles a form row's name and value through three classes and gives
+     * every div of a tick group display: block. A rule of ours with two
+     * classes, or the hidden attribute alone, loses to them: the Keep
+     * counts stand as five lines, and Leave out log files shows while
+     * Website files is unticked. So both boxes are styled by id.
+     */
+    public function testTheKeepCountsAndLeaveOutLogFilesAreStyledByIdSoPlesksRulesDoNotWin(): void
+    {
+        $html = self::add();
+
+        self::assertMatchesRegularExpression(
+            '/#relical-keep-fields \.form-row > \*, #relical-job-logs \.form-row > \* \{[^}]*width: auto;[^}]*float: none;[^}]*margin: 0;[^}]*\}/',
+            $html,
+            'the name and the value of a Keep count take their own width, so the five stand in one row'
+        );
+        self::assertStringContainsString('#relical-job-logs[hidden] { display: none; }', $html, 'hidden stays hidden inside a tick group');
+        self::assertDoesNotMatchRegularExpression(
+            '/(?<![#\w-])\.relical-keep \.form-row > \*/',
+            $html,
+            'no class rule is left to lose to Plesk\'s'
+        );
+        self::assertStringContainsString('.relical-dest-rows .relical-label { width: 216px;', $html, 'plain rows start where the fields start');
+    }
+
     // ----- the page of one job -----
 
     public function testTheJobPageShowsItsFactsTheToolbarAndTheSavedJobAsText(): void
