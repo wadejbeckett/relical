@@ -1583,6 +1583,23 @@ warning, failure, critical or skipped line), `form_value` (any attribute
 order; of radio buttons the checked one) and `status_row`; seven
 mutations of these helpers each turn it red.
 
+- [x] `lab-lib-test.sh`: PASS, 19 checks (12 November 2026).
+- [x] `SLICE=1 PARTS=regression NAME=relical-v2-s2-f3 v2-lab.sh` on a
+      throwaway package built by `build-panel.sh` from `a756421` (0.4.0
+      release 1, SHA256 235096bb...7221, deleted after the run; the
+      package's files equal those of the trunk at `962525a`, as this
+      task changes only this folder), `BASE_ZIP` the 0.3.0 production
+      package, on
+      `plesk/plesk@sha256:9af0b58c074560557120858846302094dc9bc416851e01544f3f2d995b61bbbd`
+      (Plesk Obsidian 18.0.81.4): PASS in 724 s (12 November 2026), the
+      new steps one ok line each. 25 Relical screens and forms opened,
+      no line added to `panel.log`; 14 screens checked on their HTML.
+      Step times: regression 145, 2, 6, 81, 87, 82 (slice 1), 89
+      (5.1.2), 17 (5.1.3), 104 (5.1.4), 2 (5.1.5), 105 s. Each night
+      found 6 0.3.0 copies, added 3 and left 6; with the job, its 2
+      copies stayed; the 0.3.0 report had 4 OK rows, 0 failed and 0
+      warnings before and with the job.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
