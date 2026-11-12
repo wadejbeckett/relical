@@ -1349,8 +1349,8 @@ type: Host `sftp.example.test`, Port 2222, User `u000000-sub1`, Path
       login` link with `success_redirect_url` opened Overview (200,
       "Relical is installed. Add a destination, then a job.") with curl.
       The lab is left running for the owner.
-- [ ] The held lab opened in the shared Chromium (the coordinating
-      session).
+- [x] The held lab opened in the shared Chromium (the coordinating
+      session): three faults, fixed in the fix pass (the next section).
 
 ## v2 slice 1: the fix pass (tasks S1-F1 and S1-F2, 12 November 2026)
 
@@ -1479,10 +1479,10 @@ without the post method, (c) without the submit type on an input, and
       "Relical is installed. Add a destination, then a job."); the
       installed `DestinationSave.php`, `Inventory.php` and core binary
       match `d8751e6`. The lab is left running for the owner.
-- [ ] The held lab opened in the shared Chromium (the coordinating
-      session).
+- [x] The held lab opened in the shared Chromium (the coordinating
+      session): two faults left on Add job, fixed in S1-F3 ("the second
+      browser pass" below); the lab was made again from that package.
 
-<<<<<<< HEAD
 ## v2 slice 1: the second browser pass (task S1-F3, 12 November 2026)
 
 The coordinating session opened the package of the fix pass (built from
@@ -1536,7 +1536,7 @@ The lesson for every later slice is in the build ledger
 (`docs/build/v2/browser-check.md` of the project records): a rule that
 must win inside Plesk's form names its box by id, and the browser pass
 measures boxes instead of reading the page's text.
-=======
+
 ## v2 slice 2: the upgraded 0.3.0 server with a job (task S2-F3, 12 November 2026)
 
 An independent review of slice 1 found that the regression part never
@@ -1707,7 +1707,6 @@ counted as the licence's refusal), with the three job copies of step
       screens and forms opened with no `panel.log` line, 14 checked on
       their HTML. Step times: regression 186, 4, 5, 100, 107, 86, 82
       (5.1.2), 32 (5.1.3), 91 (5.1.4), 1 (5.1.5), 96 s.
->>>>>>> v2
 
 ## Docker Plesk run, 29 October 2026 (final)
 
