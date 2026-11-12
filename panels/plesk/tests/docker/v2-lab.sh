@@ -511,6 +511,16 @@ plain_snaps() { px "$R snapshots --subscription example.test"; }
 ids() { jq -r '.[].id' | LC_ALL=C sort; }
 # count <unit tag>: the snapshots on stdin that carry the tag.
 count() { jq --arg t "$1" '[.[] | select(.tags | index($t))] | length'; }
+# far_runs: sets RUNS_POST to Add job's Runs fields as a browser posts
+# them (every field of the row, the chosen form's own among them) and
+# RUNS_WEEKDAY to their day: weekly, three days after the container's
+# today, at 01:00, so the jobs timer never starts the job while these
+# checks press Run now and count its copies.
+far_runs() {
+    RUNS_WEEKDAY=$(px 'date -d "+3 days" +%A' | tr '[:upper:]' '[:lower:]')
+    [[ $RUNS_WEEKDAY =~ ^(mon|tues|wednes|thurs|fri|satur|sun)day$ ]] || fail "the container's day in three days: '$RUNS_WEEKDAY'"
+    RUNS_POST=(job_runs_every=weekly job_runs_hours=2 job_runs_minute=0 "job_runs_weekday=$RUNS_WEEKDAY" job_runs_month_day=1 job_runs_at=01:00)
+}
 # repo_ids: the snapshot ids of example.test's repository at the SFTP
 # container, read from its files.
 repo_ids() { docker exec "$SFTP" sh -c "ls $SREPO/example.test/snapshots" | LC_ALL=C sort; }
@@ -665,8 +675,9 @@ regression_1_job() {
     add_destination "$SFTP" sftp.example.test 'Lab SFTP'
     D030=$DEST_ID
     [ "$(get admin "$M/jobs/add" "$WORK/job-add-reg.html")" = 200 ] || fail "Add job on the upgraded server"
+    far_runs
     out=$(postForm admin "$M/jobs/add" "$WORK/job-add-reg.html" 'job_name=Website backup' 'job_sources[]=files' 'job_sources[]=db' job_leave_out_logs=1 \
-        "job_destination=$D030" job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_last=0)
+        "job_destination=$D030" "${RUNS_POST[@]}" job_keep_mode=table job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_last=0)
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add job on the upgraded server did not save: $(head -c 600 <<<"$out")"
     JOB=j1
     px 'cat /etc/relical/config.json' > "$WORK/config-job-1.json"
@@ -674,6 +685,7 @@ regression_1_job() {
         || fail "the destination and the job changed more of the 0.3.0 configuration than their own entries: $(diff <(jq -S . "$WORK/config-job-0.json") <(jq -S . "$WORK/config-job-1.json"))"
     jt "$WORK/config-job-1.json" '.default_destination == "storagebox" and .destinations.'"$D030"'.repository == .destinations.storagebox.repository
         and (.jobs | length) == 1 and .jobs[0].id == "j1" and .jobs[0].sources == ["files", "db"] and .jobs[0].destination == "'"$D030"'"
+        and .jobs[0].runs == {"every": "weekly", "hours": 0, "minute": 0, "at": "01:00", "weekday": "'"$RUNS_WEEKDAY"'", "month_day": ""}
         and .jobs[0].keep == {"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "last": 0, "everything": false}' \
         || fail "config.json after the job: $(jq -c '{default_destination, r: [.destinations[].repository], jobs}' "$WORK/config-job-1.json")"
     px '/opt/psa/admin/sbin/modules/relical/relical-root inventory.php' > "$WORK/inventory-reg-job.json" || fail "inventory.php: $(head -c 600 "$WORK/inventory-reg-job.json")"
@@ -780,21 +792,24 @@ slice_1() {
     grep -qF 'No jobs yet.' "$WORK/jobs-0.html" || fail "the Jobs tab with no job"
     [ "$(get admin "$M/jobs/add" "$WORK/job-add.html")" = 200 ] || fail "Add job"
     grep -qF 'Incremental. The first run copies everything; each later run stores only what changed. Every copy restores on its own, as a full copy would.' "$WORK/job-add.html" \
-        && grep -qF 'When you press Run now' "$WORK/job-add.html" && grep -qF 'The whole server' "$WORK/job-add.html" || fail "Add job lacks the Backup type, Runs or Covers line"
+        && grep -qF 'A run stores what it finds. Something added and deleted again between two runs is not stored.' "$WORK/job-add.html" \
+        && grep -qF 'The whole server' "$WORK/job-add.html" || fail "Add job lacks the Backup type, Runs or Covers line"
+    far_runs
     out=$(postForm admin "$M/jobs/add" "$WORK/job-add.html" 'job_name=Website backup' 'job_sources[]=files' 'job_sources[]=db' job_leave_out_logs=1 \
-        "job_destination=d1" job_keep_hourly=0 job_keep_daily=0 job_keep_weekly=0 job_keep_monthly=0 job_keep_last=1)
+        "job_destination=d1" "${RUNS_POST[@]}" job_keep_mode=table job_keep_hourly=0 job_keep_daily=0 job_keep_weekly=0 job_keep_monthly=0 job_keep_last=1)
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add job did not save: $(head -c 600 <<<"$out")"
     JOB=j1
     px 'cat /etc/relical/config.json' > "$WORK/config-j1.json"
-    jt "$WORK/config-j1.json" '.default_destination == "d1" and (.jobs | length) == 1 and .jobs[0].id == "j1" and .jobs[0].sources == ["files", "db"] and .jobs[0].destination == "d1" and .jobs[0].runs == null
+    jt "$WORK/config-j1.json" '.default_destination == "d1" and (.jobs | length) == 1 and .jobs[0].id == "j1" and .jobs[0].sources == ["files", "db"] and .jobs[0].destination == "d1"
+        and .jobs[0].runs == {"every": "weekly", "hours": 0, "minute": 0, "at": "01:00", "weekday": "'"$RUNS_WEEKDAY"'", "month_day": ""}
         and .jobs[0].keep == {"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 1, "everything": false}' \
         || fail "config.json after Add job: $(jq -c .jobs "$WORK/config-j1.json")"
     px '/opt/psa/admin/sbin/modules/relical/relical-root inventory.php' > "$WORK/inventory-j1.json" || fail "inventory.php: $(head -c 600 "$WORK/inventory-j1.json")"
     jt "$WORK/inventory-j1.json" '(.subscriptions[] | select(.name == "example.test") | .features == [] and .jobs == [{"id": "j1", "retention": null}]) and .server.features == []' \
         || fail "the inventory without 0.3.0 settings: $(jq -c '[.subscriptions[] | {name, features, jobs}], .server.features' "$WORK/inventory-j1.json")"
-    [ "$(get admin "$M/jobs/add" "$WORK/job-add-2.html")" = 200 ] && grep -qF 'This version runs one job.' "$WORK/job-add-2.html" || fail "Add job with the one job saved does not say 'This version runs one job.'"
+    [ "$(get admin "$M/jobs/add" "$WORK/job-add-2.html")" = 200 ] && grep -q 'name="job_name"' "$WORK/job-add-2.html" || fail "Add job with a job saved does not open its form"
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-1.html")" = 200 ] && grep -qF 'Website backup' "$WORK/jobs-1.html" || fail "the Jobs tab does not list Website backup"
-    ok "Website backup saved as j1 (files and databases to d1, Keep Last 1, the rest 0); the inventory gives example.test features [] and jobs j1, the server features []; Add job now says 'This version runs one job.'"
+    ok "Website backup saved as j1 (files and databases to d1, weekly on $RUNS_WEEKDAY at 01:00, Keep table Last 1, the rest 0); the inventory gives example.test features [] and jobs j1, the server features []; Add job still opens its form with a job saved"
 
     say "slice 1.4 three Run nows"
     for n in 1 2 3; do

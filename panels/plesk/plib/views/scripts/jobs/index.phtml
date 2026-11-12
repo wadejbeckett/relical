@@ -2,8 +2,9 @@
 /**
  * The Jobs tab (CONTENT s-jobs): Add job and the list of jobs, sorted by
  * name, or the line of a server with no job. No lead line, no Type, no
- * actions column; a choice with one built option (Covers, Runs) is the
- * same text in every row.
+ * actions column; Covers, with one built option, is the same text in
+ * every row. Runs is one line; Keep the tiers that are set or
+ * "Everything"; Status the pill On with the next run under it, or Off.
  *
  * @var pm_View $this
  */
@@ -45,7 +46,7 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
             <td><?php echo $e($row['runs']); ?></td>
             <td><?php echo $e($row['keep']); ?></td>
             <td><?php $last = $row['last_run']; ?><?php if ($last['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?><?php endif; ?><?php if ($last['reason'] !== ''): ?><br><span class="relical-muted"><?php echo $e($last['reason']); ?></span><?php endif; ?></td>
-            <td><span class="relical-pill <?php echo $e($row['status']['class']); ?>"><?php echo $e($row['status']['word']); ?></span></td>
+            <td><span class="relical-pill <?php echo $e($row['status']['class']); ?>"><?php echo $e($row['status']['word']); ?></span><?php if ($row['status']['next'] !== ''): ?><br><span class="relical-muted">next <?php echo $e($row['status']['next']); ?></span><?php endif; ?></td>
         </tr>
         <?php endforeach; ?>
     </tbody>

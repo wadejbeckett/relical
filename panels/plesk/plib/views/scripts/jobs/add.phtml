@@ -2,11 +2,12 @@
 /**
  * Add job (CONTENT s-job-add), as built in this version: Name, Back up
  * (Website files with Leave out log files, Databases), Covers (the whole
- * server, with the count), Backup type, Destination, Runs ("When you press
- * Run now") and the Keep table in one row, then Save and Cancel. The rows
- * that are no fields of Plesk's form follow the form, and its script sets
- * them in place (_form-tools.phtml). Start from, Mail,
- * Plesk configuration, the Server sources, Except, Keep everything, Warn,
+ * server, with the count), Backup type, Destination, Runs (one row) and
+ * Keep (Keep table in one row, or Keep everything), then Save and Cancel.
+ * The rows that are no fields of Plesk's form follow the form, and its
+ * script sets them in place (_form-tools.phtml, _runs.phtml). After
+ * Duplicate the grey line under the title says which job filled the form.
+ * Start from, Mail, Plesk configuration, the Server sources, Except, Warn,
  * Customers may restore and Mail failures to are not built and left off.
  * No tab bar (an inner page).
  *
@@ -18,6 +19,9 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
 <?php if ($this->error !== ''): ?>
 <p class="relical-error"><?php echo $e($this->error); ?></p>
+<?php endif; ?>
+<?php if ($this->filledFrom !== ''): ?>
+<p class="relical-muted" id="relical-filled-from"><?php echo $e($this->filledFrom); ?></p>
 <?php endif; ?>
 <?php echo $this->form; ?>
 <?php include __DIR__ . '/_form-tools.phtml'; ?>

@@ -95,4 +95,47 @@ final class ControllerRedirectTest extends TestCase
         self::assertStringNotContainsString('isValid', preg_replace('/BackupJobsView::runNow\(.*?\);/s', '', $run[1]) ?? '', 'no second check of the form decides the start');
         self::assertStringNotContainsString('BackupJobsView::busy(', $run[1], 'the decision is runNow()\'s alone');
     }
+
+    /**
+     * Turn off and Turn on (jobs/turn-off, jobs/turn-on) change a job only
+     * on a POST that Plesk's form (with its forgery token) finds valid, as
+     * BackupJobsView::switchJob() decides; a GET only goes to the job's
+     * page and changes nothing; a customer never reaches them, because the
+     * controller refuses every viewer who is not the administrator before
+     * any action runs. After the change, back to the job's page: an HTTP
+     * redirect for the page's plain form, the JSON redirect for Plesk's way
+     * of posting.
+     */
+    public function testTurnOffAndTurnOnArePostOnlyAndAdministratorOnly(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
+
+        // Every action, these two among them, runs after init(), which refuses all but the administrator.
+        self::assertSame(1, preg_match('/public function init\(\)\s*\{\s*parent::init\(\);\s*if \(!pm_Session::getClient\(\)->isAdmin\(\)\) \{\s*throw new pm_Exception\(\'Permission denied\'\);\s*\}/', $source));
+        self::assertSame(1, preg_match('/public function turnOffAction\(\)\s*\{\s*\$this->switchJob\(false\);\s*\}/', $source), 'jobs/turn-off');
+        self::assertSame(1, preg_match('/public function turnOnAction\(\)\s*\{\s*\$this->switchJob\(true\);\s*\}/', $source), 'jobs/turn-on');
+        self::assertSame(1, preg_match('/private function switchJob\(bool \$on\): void\s*\{(.*?)\n    \}/s', $source, $m));
+        $body = $m[1];
+
+        // A GET redirects to the job's page before anything is read or changed.
+        self::assertMatchesRegularExpression("/^\s*\\\$request = \\\$this->getRequest\(\);\s*\\\$id = \\\$this->jobIdParam\([^;]*\);\s*if \(!\\\$request->isPost\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(\\\$this->jobUrl\(\\\$id\), \['prependBase' => false\]\);\s*return;\s*\}/", $body);
+        $get = (int) strpos($body, 'return;');
+        foreach (['switchJob(', 'record(', 'jobsPhp(', 'RootScripts'] as $call) {
+            $at = strpos($body, $call);
+            self::assertTrue($at === false || $at > $get, $call . ' comes after the GET has gone');
+        }
+        // The decision is BackupJobsView::switchJob()'s, handed Plesk's form's own answer.
+        self::assertMatchesRegularExpression(
+            '/BackupJobsView::switchJob\(\s*\$form->isValid\(\$request->getPost\(\)\),\s*\$on,\s*\$this->record\(\$id\),\s*\$form->getValue\(BackupJobsView::REV_ELEMENT\),\s*\$this->actor\(\),\s*\$this->jobsPhp\(\)\s*\)/',
+            $body
+        );
+        self::assertSame(1, substr_count($body, 'isValid'), 'no second check of the form');
+        self::assertStringContainsString("\$this->runForm(\$id, \$on ? 'turn-on' : 'turn-off')", $body);
+        self::assertMatchesRegularExpression(
+            "/if \(!\\\$request->isXmlHttpRequest\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(\\\$this->jobUrl\(\\\$id\), \['prependBase' => false\]\);\s*return;\s*\}\s*\\\$this->_helper->json\(\['redirect' => \\\$this->jobUrl\(\\\$id\)\]\);\s*$/s",
+            $body
+        );
+        // Turn off and Turn on check the revision the page was built from.
+        self::assertMatchesRegularExpression("/if \(\\\$action !== 'run'\) \{\s*\\\$form->addElement\('hidden', BackupJobsView::REV_ELEMENT/", $source);
+    }
 }

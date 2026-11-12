@@ -1,0 +1,51 @@
+<?php
+/**
+ * The Runs row of Add job and of the page of one job (CONTENT s-job-add
+ * item 8), included after the page's one Plesk form: the label, a place
+ * for the Runs fields and the grey line under them (U3).
+ *
+ * The Runs fields are Plesk's own fields (the select "Every N hours ·
+ * Daily · Weekly · Monthly" and the fields each choice needs), so their
+ * names and refusals are as built and each can be read in the HTML as it
+ * arrives. The script, which stands after the form, puts them in this
+ * row in their order and shows only the fields of the chosen form: every
+ * [N] hours at minute [0]; at [01:00]; on [Monday] at [01:00]; on day [1]
+ * at [01:00]. Without it the fields stand as rows of the form and the page
+ * still works.
+ *
+ * @var pm_View $this
+ */
+use Noiz\Relical\BackupJobsView;
+
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+?>
+<div id="relical-runs" data-config="<?php echo $e(json_encode(BackupJobsView::runsScript(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
+    <div class="relical-dest-rows relical-job-plain" id="relical-job-runs">
+        <div class="relical-row"><span class="relical-label">Runs</span><div><div class="relical-runs" id="relical-runs-fields"></div><span class="relical-hint"><?php echo $e(BackupJobsView::RUNS_LINE); ?></span></div></div>
+    </div>
+</div>
+<script type="text/javascript">
+(function () {
+    var box = document.getElementById('relical-runs');
+    if (!box) { return; }
+    var cfg = JSON.parse(box.getAttribute('data-config'));
+    function rowOf(name) {
+        var input = document.querySelector('[name="' + name + '"]');
+        return input && input.closest ? input.closest('.form-row') : null;
+    }
+
+    // The Runs fields in one row, each with its words before it.
+    var fields = document.getElementById('relical-runs-fields');
+    var rows = {};
+    cfg.fields.forEach(function (name) { var row = rowOf(name); if (row) { rows[name] = row; if (fields) { fields.appendChild(row); } } });
+
+    // Only the fields of the chosen form.
+    var every = document.querySelector('[name="' + cfg.every + '"]');
+    function showRuns() {
+        var shown = (every && cfg.shows[every.value]) || [];
+        cfg.fields.forEach(function (name) { if (name !== cfg.every && rows[name]) { rows[name].style.display = shown.indexOf(name) < 0 ? 'none' : ''; } });
+    }
+    if (every) { every.addEventListener('change', showRuns); }
+    showRuns();
+})();
+</script>
