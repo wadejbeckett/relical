@@ -446,7 +446,8 @@ func (e Env) checkOwner(sub inventory.Subscription) error {
 
 // openRepo returns a runner for the subscription's repository, creating
 // the key and the repository on first use and recording the subscription's
-// id as the repository's owner. A repository recorded as another id's is
+// id as the repository's owner. In a job's run a missing repository the
+// job has copied to before is refused (refuseLostJobRepository). A repository recorded as another id's is
 // refused (see checkOwner). A wrong password is an error, never a reason
 // to init.
 func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.Runner, error) {
@@ -471,11 +472,27 @@ func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.R
 		return restic.Runner{}, err
 	}
 	if !exists {
+		if err := e.refuseLostJobRepository(sub); err != nil {
+			return restic.Runner{}, err
+		}
 		if err := r.Init(ctx); err != nil {
 			return restic.Runner{}, err
 		}
 	}
 	return r, nil
+}
+
+// refuseLostJobRepository is openRepo's guard in a job's run against a
+// missing repository: when the job has already copied sub (jobHasCopied),
+// its repository at the job's destination was made and is now lost or
+// unreachable (a box emptied, a destination record pointed elsewhere), so
+// a new one is not made in its place, which would hide the loss.
+func (e Env) refuseLostJobRepository(sub inventory.Subscription) error {
+	if e.Job == nil || !e.jobHasCopied(sub) {
+		return nil
+	}
+	return fmt.Errorf("the repository for %s at %s is missing although job %s has copied there; nothing was created",
+		sub.Name, e.destinationName(sub), e.Job.ID)
 }
 
 // Adopt records the subscription's id as the owner of its existing
