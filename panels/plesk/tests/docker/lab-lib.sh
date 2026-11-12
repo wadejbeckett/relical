@@ -330,6 +330,88 @@ screen_require() {
     [ -z "$missing" ] || fail "screens never checked on their HTML:$missing"
 }
 
+# ---------------------------------------------------------------------------
+# The screens the slice 2 fix pass changed (task S2-F4; TEST-PLAN.md, "v2
+# slice 2: the fix pass"). perl -e "$FIX_PL" <check> <file> [<arg>]
+# prints one line per fault and nothing when the page passes:
+#   tabs      the tab bar Plesk draws (Jsw.bar.Tabs, lab fact 4) reads
+#             Overview, Destinations, Jobs, in that order
+#   empty     Overview with nothing set up reads "Add a destination, then
+#             a job." and not "Relical is installed"
+#   installed the page does not say "Relical is installed"
+#   preset    the extension's content names no preset (dest_preset among
+#             them) and no storage company (Hetzner, Storage Box)
+#   hostkey   the box relical-dest-host-key holds Check host key and its
+#             result line and is no row of its own (no label, not a
+#             relical-dest-rows box), and the page script's data puts it
+#             into the Host row (hostKey: the box and dest_host) instead
+#             of listing it among the rows it orders
+#   nothing   the Backups page of the subscription <arg> that nothing backs
+#             up, as the administrator sees it: "No job backs up <arg> yet,
+#             so there is nothing to restore here." with a link to the
+#             Jobs tab, and the whole body says neither "every night" nor
+#             "config.json"
+# shellcheck disable=SC2016
+FIX_PL='
+use strict;
+use warnings;
+use JSON::PP;
+my ($check, $file, $arg) = @ARGV;
+open(my $fh, "<", $file) or die "cannot read $file\n";
+my $html = do { local $/; <$fh> };
+my ($c) = $html =~ m{<template\s+id="gen-id-[^"]*"\s*>(.*?)</template>}s;
+if (!defined $c) { print "no extension content (no <template id=\"gen-id-...\">)\n"; exit 0; }
+sub unesc { my ($s) = @_; $s =~ s/&quot;/"/g; $s =~ s/&#0*39;/\x27/g; $s =~ s/&lt;/</g; $s =~ s/&gt;/>/g; $s =~ s/&amp;/&/g; return $s; }
+if ($check eq "tabs") {
+    my ($js) = $html =~ m{new Jsw\.bar\.Tabs\((.*?)</script>}s;
+    if (!defined $js) { print "no tab bar (no Jsw.bar.Tabs)\n"; exit 0; }
+    my @t = $js =~ /"containerCls":"[^"]*","title":"([^"]*)"/g;
+    my $got = join(", ", @t);
+    print "the tabs read \"$got\", not \"Overview, Destinations, Jobs\"\n" if $got ne "Overview, Destinations, Jobs";
+} elsif ($check eq "empty") {
+    print "Overview does not read \"Add a destination, then a job.\"\n" if index($c, "Add a destination, then a job.") < 0;
+    print "Overview says \"Relical is installed\"\n" if index($c, "Relical is installed") >= 0;
+} elsif ($check eq "installed") {
+    print "the page says \"Relical is installed\"\n" if index($html, "Relical is installed") >= 0;
+} elsif ($check eq "preset") {
+    my %seen;
+    while ($c =~ /(\w*preset\w*|Hetzner|Storage Box)/gi) { print "the page names \"$1\"\n" unless $seen{lc $1}++; }
+} elsif ($check eq "hostkey") {
+    my ($open, $inner) = $c =~ m{(<div\b[^>]*\sid="relical-dest-host-key"[^>]*>)(.*?)</div>}s;
+    if (!defined $open) { print "no box relical-dest-host-key\n"; }
+    else {
+        print "the box relical-dest-host-key is a row of its own (relical-dest-rows)\n" if $open =~ /\sclass="[^"]*relical-dest-rows/;
+        print "the box relical-dest-host-key has a row or a label of its own\n" if $inner =~ /relical-row|relical-label/;
+        print "the box relical-dest-host-key has no button Check host key\n" unless $inner =~ m{<button\b[^>]*\sid="relical-check-host-key"[^>]*>\s*Check host key\s*</button>};
+        print "the box relical-dest-host-key has no result line\n" unless $inner =~ m{<span\b[^>]*\sid="relical-host-key"[^>]*\srole="status"};
+    }
+    my ($cfg) = $c =~ m{<div\b[^>]*\sid="relical-dest"[^>]*\sdata-config="([^"]*)"};
+    my $d = defined $cfg ? eval { decode_json(unesc($cfg)) } : undef;
+    if (ref $d ne "HASH") { print "the page script has no data (#relical-dest data-config)\n"; }
+    else {
+        my $hk = $d->{hostKey};
+        print "the page script does not put the box into the Host row (hostKey)\n"
+            unless ref $hk eq "HASH" && ($hk->{box} // "") eq "relical-dest-host-key" && ($hk->{field} // "") eq "dest_host";
+        print "the page script orders the box as a row of its own\n" if grep { $_ eq "#relical-dest-host-key" } @{ $d->{order} // [] };
+    }
+} elsif ($check eq "nothing") {
+    my $want = "No job backs up $arg yet, so there is nothing to restore here.";
+    print "the page does not read \"$want\"\n" if index($c, $want) < 0;
+    print "the page has no link to the Jobs tab\n" unless $c =~ m{<a href="/modules/relical/index\.php/jobs(/index)?">Jobs</a>};
+    for my $w ("every night", "config.json") { print "the page says \"$w\"\n" if index($html, $w) >= 0; }
+} else {
+    die "unknown check $check\n";
+}
+'
+
+# fix_check <check> <page file> [<arg>]: FIX_PL's check on a page, failing
+# the run with every fault it found.
+fix_check() {
+    local out
+    out=$(perl -e "$FIX_PL" "$1" "$2" "${3:-}") || fail "the check $1 of $(basename "$2") stopped: $out"
+    [ -z "$out" ] || fail "$(basename "$2") fails the check $1: $(tr '\n' ';' <<<"$out")"
+}
+
 # api <name> <auth> <operation> [<field>=<value>]...: one call of the
 # control interface through Plesk's agent.php, made inside the container.
 # The answer's JSON is kept as $WORK/api-<name>.json. auth: admin or cust.

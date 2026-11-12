@@ -8,7 +8,11 @@
 # HTML (doubled ids, a script before its form, Run now) fail on bad
 # fixture pages and pass on good ones; and the readers of the regression
 # part's 0.3.0 server with a job (retained030, report030, form_value,
-# status_row) on fixtures, and fact_try with px stood in for. It uses
+# status_row) on fixtures, and fact_try with px stood in for; and the
+# checks of the screens the slice 2 fix pass changed (FIX_PL: the tabs,
+# Overview with nothing set up, no preset, the host key box, the plain
+# Backups page) on fixtures shaped as release 2 and the fix pass draw
+# them. It uses
 # only alpine:3 and atmoz/sftp:alpine (both small), publishes no port,
 # and removes every container and network it made.
 #
@@ -497,5 +501,113 @@ log_waits_for backup j1 forget '' forget example.test d2 < "$WORK/log-030.jsonl"
 sed '4s/"ok":true}/"ok":true,"job":"j9"}/' "$WORK/log-030.jsonl" > "$WORK/log-030-job.jsonl"
 if log_waits_for backup j1 forget '' forget example.test d2 < "$WORK/log-030-job.jsonl" > /dev/null 2>&1; then fail "log_waits_for took a job's forget result for the 0.3.0 forget's"; fi
 pass "log_waits_for passes a run that waited for the repository and went on after the holder's result, and fails without the wait note (or one of another run or destination), on a wait or result before the holder's result, a failed result, no holder result, a place note, or a job's result taken for the 0.3.0 run's"
+
+
+# 8. The screens the slice 2 fix pass changed (FIX_PL, fix_check), on
+# fixture pages shaped as the release 2 package (relical-0.4.0-S2-L1-*)
+# drew them and as the fix pass draws them: each check fails on the
+# first, naming the fault, and passes on the second.
+# fix <check> <file> [<arg>]: the faults FIX_PL prints.
+fix() { perl -e "$FIX_PL" "$1" "$2" "${3:-}"; }
+# fix_fails <check> <file> <reason> [<arg>]: the page fails, naming the reason.
+fix_fails() {
+    local out
+    out=$(fix "$1" "$2" "${4:-}")
+    [ -n "$out" ] || fail "the check $1 passed $(basename "$2")"
+    grep -qF -- "$3" <<<"$out" || fail "the check $1 failed $(basename "$2") but not for '$3': $out"
+}
+# fix_passes <check> <file> [<arg>]: the page passes.
+fix_passes() {
+    local out
+    out=$(fix "$1" "$2" "${3:-}")
+    [ -z "$out" ] || fail "the check $1 failed $(basename "$2"): $out"
+}
+# tabs <title>...: the tab bar renderTabs draws (lab fact 4), the first
+# tab active.
+tabs() {
+    local t items= cls=active
+    for t in "$@"; do
+        items+="{\"href\":\"\\/modules\\/relical\\/index.php\\/x\",\"containerCls\":\"$cls\",\"title\":\"$t\"},"
+        cls=
+    done
+    printf '<div id="pm-bar-0a1b" class="tabs"></div><script type="text/javascript">Jsw.onReady(function () { new Jsw.bar.Tabs({"id":"pm-bar-0a1b","items":[%s]}); });</script>' "${items%,}"
+}
+{ tabs Overview Destinations Jobs; printf '<p>Add a destination, then a job.</p>'; } | page "$WORK/fix-overview.html"
+{ tabs Overview Jobs Destinations; printf '<p>Relical is installed. Add a destination, then a job.</p>'; } | page "$WORK/fix-overview-r2.html"
+printf '<p>Add a destination, then a job.</p>' | page "$WORK/fix-notabs.html"
+fix_passes tabs "$WORK/fix-overview.html"
+fix_fails tabs "$WORK/fix-overview-r2.html" 'the tabs read "Overview, Jobs, Destinations", not "Overview, Destinations, Jobs"'
+fix_fails tabs "$WORK/fix-notabs.html" 'no tab bar'
+fix_passes empty "$WORK/fix-overview.html"
+fix_fails empty "$WORK/fix-overview-r2.html" 'Overview says "Relical is installed"'
+printf '<p>Nothing here.</p>' | page "$WORK/fix-blank.html"
+fix_fails empty "$WORK/fix-blank.html" 'Overview does not read "Add a destination, then a job."'
+fix_passes installed "$WORK/fix-overview.html"
+fix_fails installed "$WORK/fix-overview-r2.html" 'the page says "Relical is installed"'
+fix_fails tabs "$WORK/bare.html" 'no extension content'
+pass "the tabs check passes Overview, Destinations, Jobs and fails release 2's Overview, Jobs, Destinations and a page without a tab bar; Overview with nothing set up passes 'Add a destination, then a job.' and fails release 2's 'Relical is installed. ...' and a page without the line; 'installed' fails any page that says Relical is installed"
+
+DEST_FORM='<div class="form-row"><label for="dest_name">Name</label><input type="text" name="dest_name" id="dest_name" value=""></div><div class="form-row"><label for="dest_host">Host</label><div class="field-value"><input type="text" name="dest_host" id="dest_host" value=""></div></div>'
+R2_PRESET='<div class="form-row"><label for="dest_preset">Preset</label><select name="dest_preset" id="dest_preset"><option value="none" selected="selected">None</option><option value="hetzner">Hetzner Storage Box</option></select></div>'
+R3_CFG='{&quot;mode&quot;:&quot;add&quot;,&quot;names&quot;:{&quot;host&quot;:&quot;dest_host&quot;},&quot;order&quot;:[&quot;dest_name&quot;,&quot;dest_host&quot;,&quot;#relical-dest-owner&quot;],&quot;hostKey&quot;:{&quot;box&quot;:&quot;relical-dest-host-key&quot;,&quot;field&quot;:&quot;dest_host&quot;}}'
+R2_CFG='{&quot;mode&quot;:&quot;add&quot;,&quot;names&quot;:{&quot;host&quot;:&quot;dest_host&quot;},&quot;order&quot;:[&quot;dest_name&quot;,&quot;dest_preset&quot;,&quot;dest_host&quot;,&quot;#relical-dest-host-key&quot;,&quot;#relical-dest-owner&quot;],&quot;presets&quot;:{&quot;none&quot;:{&quot;port&quot;:22}}}'
+R3_BOX='<div id="relical-dest-host-key">
+        <button type="button" class="relical-button" id="relical-check-host-key">Check host key</button>
+        <span class="relical-result" id="relical-host-key" role="status"></span>
+    </div>'
+R2_BOX='<div class="relical-dest-rows" id="relical-dest-host-key">
+        <div class="relical-row">
+            <span class="relical-label">Host key</span>
+            <div>
+                <button type="button" class="relical-button" id="relical-check-host-key">Check host key</button>
+                <span class="relical-result" id="relical-host-key" role="status"></span>
+            </div>
+        </div>
+    </div>'
+{ plesk_form "$DEST_FORM"; printf '<div id="relical-dest" data-config="%s">%s<div class="relical-dest-rows" id="relical-dest-owner"></div></div>' "$R3_CFG" "$R3_BOX"; } | page "$WORK/fix-dest.html"
+{ plesk_form "$R2_PRESET$DEST_FORM"; printf '<div id="relical-dest" data-config="%s">%s<div class="relical-dest-rows" id="relical-dest-owner"></div></div>' "$R2_CFG" "$R2_BOX"; } | page "$WORK/fix-dest-r2.html"
+fix_passes preset "$WORK/fix-dest.html"
+fix_fails preset "$WORK/fix-dest-r2.html" 'the page names "dest_preset"'
+out=$(fix preset "$WORK/fix-dest-r2.html")
+for w in dest_preset Preset presets Hetzner 'Storage Box'; do grep -qiF "the page names \"$w\"" <<<"$out" || fail "the preset check of release 2's page does not name $w: $out"; done
+printf '<p>No preset here.</p>' | page "$WORK/fix-dest-word.html"
+fix_fails preset "$WORK/fix-dest-word.html" 'the page names "preset"'
+sed 's#</head>#<script>var preset = 1; /* Plesk: Storage Box */</script></head>#' "$WORK/fix-dest.html" > "$WORK/fix-dest-chrome.html"
+fix_passes preset "$WORK/fix-dest-chrome.html"
+pass "the preset check passes the fix pass's destination form and fails release 2's (dest_preset, Preset, presets, Hetzner, Storage Box each named) and a page that names a preset in its text; Plesk's own markup outside the extension's content is not read"
+
+fix_passes hostkey "$WORK/fix-dest.html"
+out=$(fix hostkey "$WORK/fix-dest-r2.html")
+for r in 'is a row of its own (relical-dest-rows)' 'has a row or a label of its own' 'does not put the box into the Host row (hostKey)' 'orders the box as a row of its own'; do
+    grep -qF -- "$r" <<<"$out" || fail "the hostkey check of release 2's page does not say '$r': $out"
+done
+{ plesk_form "$DEST_FORM"; printf '<div id="relical-dest" data-config="%s"><div id="relical-dest-host-key"><span class="relical-result" id="relical-host-key"></span></div></div>' "$R3_CFG"; } | page "$WORK/fix-dest-nobutton.html"
+out=$(fix hostkey "$WORK/fix-dest-nobutton.html")
+grep -qF 'has no button Check host key' <<<"$out" && grep -qF 'has no result line' <<<"$out" || fail "the hostkey check of a box without the button and the status line: $out"
+{ plesk_form "$DEST_FORM"; printf '<div id="relical-dest" data-config="%s"></div>' "$R3_CFG"; } | page "$WORK/fix-dest-nobox.html"
+fix_fails hostkey "$WORK/fix-dest-nobox.html" 'no box relical-dest-host-key'
+{ plesk_form "$DEST_FORM"; printf '%s' "$R3_BOX"; } | page "$WORK/fix-dest-nocfg.html"
+fix_fails hostkey "$WORK/fix-dest-nocfg.html" 'the page script has no data'
+pass "the hostkey check passes the box with Check host key and its result line that the page script puts into the Host row, and fails release 2's row of its own (its class, its label, no hostKey, ordered as a row), a box without the button or the status line, no box, and a page without the script's data"
+
+NOTHING='<p>No job backs up example.test yet, so there is nothing to restore here.</p>
+<p><a href="/modules/relical/index.php/jobs/index">Jobs</a></p>'
+printf '%s' "$NOTHING" | page "$WORK/fix-nothing.html"
+fix_passes nothing "$WORK/fix-nothing.html" example.test
+printf '<div class="relical-error">The restore points could not be read: open /etc/relical/config.json: no such file or directory</div><p>Backups run every night.</p>' | page "$WORK/fix-nothing-r2.html"
+out=$(fix nothing "$WORK/fix-nothing-r2.html" example.test)
+for r in 'does not read "No job backs up example.test yet' 'no link to the Jobs tab' 'says "every night"' 'says "config.json"'; do
+    grep -qF -- "$r" <<<"$out" || fail "the nothing check of release 2's error page does not say '$r': $out"
+done
+fix_fails nothing "$WORK/fix-nothing.html" 'does not read "No job backs up other.example.test yet' other.example.test
+printf '%s' "$NOTHING" | page "$WORK/fix-nothing-night.html"
+sed -i 's#</body>#<p>Plesk backs up every night.</p></body>#' "$WORK/fix-nothing-night.html"
+fix_fails nothing "$WORK/fix-nothing-night.html" 'says "every night"'
+pass "the nothing check passes the plain Backups page with its Jobs link and fails release 2's core error, a page for another subscription, and 'every night' anywhere in the body"
+
+if (fix_check tabs "$WORK/fix-overview-r2.html") > "$WORK/fix-check.txt" 2>&1; then fail "fix_check passed release 2's tabs"; fi
+grep -qF 'fix-overview-r2.html fails the check tabs: the tabs read' "$WORK/fix-check.txt" || fail "fix_check does not name the page and the fault: $(cat "$WORK/fix-check.txt")"
+(fix_check tabs "$WORK/fix-overview.html") || fail "fix_check failed a passing page"
+pass "fix_check fails the run naming the page, the check and the fault, and passes a passing page"
 
 printf '\nPASS (%s checks)\n' "$PASSES"

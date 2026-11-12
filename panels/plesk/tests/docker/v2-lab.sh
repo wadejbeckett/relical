@@ -24,8 +24,10 @@
 #   upgrade     (SLICE 2 and later) install PREV_ZIP, the slice 1 package
 #               as the owner has it, add a destination and a job there
 #               (a job of slice 1 runs only by Run now), upgrade to ZIP and
-#               check that the jobs timer is installed and that one elapse
-#               of it starts nothing
+#               check that the destination record slice 1 wrote (with its
+#               "preset") still lists, opens, tests, backs up and loses the
+#               key at its next save, that the jobs timer is installed and
+#               that one elapse of it starts nothing
 #
 # The parts use their own containers, so they can run at the same time
 # as separate runs of this script with the same NAME and one part each
@@ -501,26 +503,48 @@ host_fp() { docker exec "$1" ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | 
 # over HTTP as the Add destination page does: Check host key (op=scan),
 # Test connection of the values as typed (op=test), then Save, which tests
 # again and stores the record with the checked key. Sets DEST_ID. The
-# session is the cookie jar "admin".
+# session is the cookie jar "admin". The form is posted as the page posts
+# it: since the fix pass (S2-F4) Add destination and the destination's
+# page carry no preset and name no storage company, the box with Check
+# host key and its result line goes into the Host row, and the record has
+# no "preset" key. With DEST_OLD=1 the page is the slice 1 package's,
+# which posts its Preset select (None, as a browser leaves it), and the
+# record it writes keeps "preset": the upgrade part's starting point.
 add_destination() {
-    local box=$1 host=$2 name=$3 fp out
+    local box=$1 host=$2 name=$3 fp out preset=()
     sftp_authorize "$box"
     [ "$(get admin "$M/index/destination-add" "$WORK/dest-add.html")" = 200 ] || fail "Add destination answered no 200"
     grep -qF "$(px 'cut -d" " -f2 /etc/relical/ssh/id_ed25519.pub')" "$WORK/dest-add.html" || fail "Add destination does not show this server's public key"
+    if [ "${DEST_OLD:-0}" = 1 ]; then
+        grep -q 'name="dest_preset"' "$WORK/dest-add.html" || fail "the slice 1 package's Add destination has no Preset"
+        preset=(dest_preset=none)
+    else
+        fix_check preset "$WORK/dest-add.html"
+        fix_check hostkey "$WORK/dest-add.html"
+    fi
     post admin "$M/index/destination-check" "$WORK/dest-add.html" "op=scan&host=$host&port=2222" > "$WORK/dest-scan.json"
     fp=$(jq -r 'select(.ok) | .fingerprint' "$WORK/dest-scan.json")
     [ -n "$fp" ] && [ "$fp" = "$(host_fp "$box")" ] || fail "Check host key of $host: $(cat "$WORK/dest-scan.json"), not $(host_fp "$box")"
     postForm admin "$M/index/destination-check" "$WORK/dest-add.html" op=test "host=$host" port=2222 user=u000000-sub1 path=relical "fingerprint=$fp" > "$WORK/dest-test.json"
     jt "$WORK/dest-test.json" '.ok == true' || fail "Test connection of $host as typed: $(cat "$WORK/dest-test.json")"
-    out=$(postForm admin "$M/index/destination-add" "$WORK/dest-add.html" "dest_name=$name" dest_preset=none "dest_host=$host" dest_port=2222 \
+    out=$(postForm admin "$M/index/destination-add" "$WORK/dest-add.html" "dest_name=$name" "${preset[@]}" "dest_host=$host" dest_port=2222 \
         dest_user=u000000-sub1 dest_path=relical "dest_fingerprint=$fp")
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/index\\/destinations"' <<<"$out" || fail "Save on Add destination did not store $host: $(head -c 600 <<<"$out")"
     DEST_ID=$(px "grep -l '\"host\": *\"$host\"' /etc/relical/destinations/d*.json" | head -n 1 | sed 's#.*/\(d[0-9]*\)\.json#\1#')
     [[ $DEST_ID =~ ^d[1-9][0-9]*$ ]] || fail "no destination record holds $host: $(px 'ls -l /etc/relical/destinations')"
     [ "$(px "stat -c %a:%U /etc/relical/destinations/$DEST_ID.json /etc/relical/ssh/known_hosts.$DEST_ID" | sort -u)" = 600:root ] || fail "the record or its known_hosts file is not 0600 root"
+    if [ "${DEST_OLD:-0}" = 1 ]; then
+        px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e '.preset == "none"' >/dev/null || fail "the slice 1 package's record of $DEST_ID has no preset 'none': $(px "cat /etc/relical/destinations/$DEST_ID.json")"
+    else
+        px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e 'has("preset") | not' >/dev/null || fail "the record of $DEST_ID has a 'preset' key: $(px "cat /etc/relical/destinations/$DEST_ID.json")"
+    fi
     px "ssh-keygen -lf /etc/relical/ssh/known_hosts.$DEST_ID" | grep -qF "$fp" || fail "known_hosts.$DEST_ID does not pin $fp"
     [ "$(get admin "$M/index/destinations" "$WORK/dests.html")" = 200 ] && grep -qF "$name" "$WORK/dests.html" || fail "the Destinations tab does not list $name"
     [ "$(get admin "$M/index/destination?id=$DEST_ID" "$WORK/dest-page.html")" = 200 ] || fail "the page of $DEST_ID"
+    if [ "${DEST_OLD:-0}" != 1 ]; then
+        fix_check preset "$WORK/dest-page.html"
+        fix_check hostkey "$WORK/dest-page.html"
+    fi
     post admin "$M/index/destination-check" "$WORK/dest-page.html" "op=probe&id=$DEST_ID" > "$WORK/dest-probe.json"
     jt "$WORK/dest-probe.json" '.ok == true' || fail "Test connection of $DEST_ID: $(cat "$WORK/dest-probe.json")"
     px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e '.last_test.ok == true' >/dev/null || fail "$DEST_ID does not keep its passed test"
@@ -813,12 +837,13 @@ regression_1_outside() {
 slice_1_hold() {
     login admin admin
     [ "$(get admin "$M" "$WORK/overview-hold.html")" = 200 ] || fail "Overview"
-    grep -qF 'Relical is installed. Add a destination, then a job.' "$WORK/overview-hold.html" || fail "Overview does not say Relical is installed"
+    fix_check empty "$WORK/overview-hold.html"
+    fix_check tabs "$WORK/overview-hold.html"
     sftp_authorize "$SFTP"
     HOLD_NOTE=$(printf '%s\n' \
-        "Nothing is set up yet. For Add destination: Host sftp.example.test, Port 2222, User u000000-sub1, Path relical" \
-        "(Preset None); this server's key is already in that user's authorized_keys.")
-    ok "fresh install with nothing set up: Overview says Relical is installed; the server's key is authorized at sftp.example.test"
+        "Nothing is set up yet. For Add destination: Host sftp.example.test, Port 2222, User u000000-sub1, Path relical;" \
+        "this server's key is already in that user's authorized_keys.")
+    ok "fresh install with nothing set up: Overview reads 'Add a destination, then a job.' under the tabs Overview, Destinations, Jobs; the server's key is authorized at sftp.example.test"
 }
 
 slice_1() {
@@ -829,11 +854,20 @@ slice_1() {
     say "slice 1.1 nothing set up"
     px 'test ! -e /etc/relical/config.json' || fail "a fresh install with nothing saved wrote config.json"
     [ "$(get admin "$M" "$WORK/overview-0.html")" = 200 ] || fail "Overview"
-    grep -qF 'Relical is installed. Add a destination, then a job.' "$WORK/overview-0.html" || fail "Overview does not say Relical is installed"
+    fix_check empty "$WORK/overview-0.html"
     grep -q 'href="/modules/relical/index.php/index/destination-add"' "$WORK/overview-0.html" && grep -q 'href="/modules/relical/index.php/jobs/add"' "$WORK/overview-0.html" \
         || fail "Overview's two steps do not link Add destination and Add job"
     grep -q 'href="/modules/relical/index.php/index/settings"' "$WORK/overview-0.html" || fail "Overview does not link the 0.3.0 settings page"
-    ok "no config.json; Overview says 'Relical is installed. Add a destination, then a job.' with both steps and the link to index/settings"
+    [ "$(get admin "$M/index/destinations" "$WORK/dests-0.html")" = 200 ] || fail "the Destinations tab"
+    [ "$(get admin "$M/jobs/index" "$WORK/jobs-tab-0.html")" = 200 ] || fail "the Jobs tab"
+    for page in overview-0 dests-0 jobs-tab-0; do fix_check tabs "$WORK/$page.html"; done
+    ok "no config.json; Overview reads 'Add a destination, then a job.' (not 'Relical is installed') with both steps and the link to index/settings; Overview, Destinations and Jobs each draw the tabs Overview, Destinations, Jobs in that order"
+
+    say "slice 1.1.1 the Backups page of a subscription nothing backs up"
+    px 'test ! -e /etc/relical/config.json && test ! -e /etc/relical/panel-settings.json' || fail "a fresh install with nothing saved has config.json or the 0.3.0 settings"
+    [ "$(get admin "$M/restore/index?dom_id=$DOM" "$WORK/restore-nothing.html")" = 200 ] || fail "the Backups page of example.test before any job"
+    fix_check nothing "$WORK/restore-nothing.html" example.test
+    ok "before any job, without the 0.3.0 settings and config.json, the administrator's restore/index?dom_id=$DOM answers 200 with 'No job backs up example.test yet, so there is nothing to restore here.' and the Jobs link, and the body says neither 'every night' nor 'config.json'"
 
     say "slice 1.2 a destination, added and tested over HTTP"
     add_destination "$SFTP" sftp.example.test 'Lab SFTP'
@@ -887,9 +921,16 @@ slice_1() {
     [ "$(get admin "$M" "$WORK/overview-1.html")" = 200 ] || fail "Overview"
     grep -qF '1 OK · 0 failed' "$WORK/overview-1.html" || fail "Overview's Jobs tile does not read '1 OK · 0 failed'"
     grep -q "href=\"/modules/relical/index.php/restore/index?dom_id=$DOM\"" "$WORK/overview-1.html" || fail "Overview's Subscriptions table has no Restore link for example.test"
+    # The address that showed the plain Backups page before the job now
+    # shows the job's restore points, as before the fix pass.
+    [ "$(get admin "$M/restore/index?dom_id=$DOM" "$WORK/restore-job.html")" = 200 ] || fail "the Backups page of example.test with the job"
+    grep -q '<option value="j1"' "$WORK/restore-job.html" && grep -qF 'These are the copies of the job <strong>Website backup</strong>' "$WORK/restore-job.html" \
+        && grep -q "snapshot=$(jq -r '.[] | select(.tags | index("files")) | .id' "$WORK/job-snaps-3.json")" "$WORK/restore-job.html" \
+        || fail "restore/index?dom_id=$DOM with the job does not show the job's restore points"
+    ! grep -qF 'No job backs up' "$WORK/restore-job.html" || fail "restore/index?dom_id=$DOM with the job still says no job backs it up"
     # Every form page has been opened by now: each must have been checked.
     screen_require "${!SCREEN_BOX[@]}"
-    ok "three Run nows each backed up files and example_wp tagged job:j1 and relical-job and thinned the job to its newest copy of each (Keep Last 1); the repository holds just those two; Jobs list, job page and Overview ('1 OK · 0 failed', Restore link) show the run as OK"
+    ok "three Run nows each backed up files and example_wp tagged job:j1 and relical-job and thinned the job to its newest copy of each (Keep Last 1); the repository holds just those two; Jobs list, job page and Overview ('1 OK · 0 failed', Restore link) show the run as OK; restore/index?dom_id=$DOM, plain before the job, now offers j1 and its files copy"
 
     say "slice 1.5 the night's backup --all on this server, started by hand"
     px 'systemctl cat relical-backup.service' | grep -q '^ExecStart=/usr/local/lib/relical/relical .*backup --all' || fail "relical-backup.service does not run backup --all"
@@ -1565,9 +1606,12 @@ dry_run() {
 # upgrade: the slice 1 package (PREV_ZIP) with a destination and its job
 # (which runs only by Run now), upgraded to ZIP: the jobs timer is
 # installed, one elapse runs a pass that starts nothing, and the job's
-# page still reads "When you press Run now".
+# page still reads "When you press Run now". The destination record the
+# slice 1 package wrote, with its "preset" key, still lists, opens, tests
+# OK and backs up after the upgrade, and loses the key at its next save
+# (contract 0.4.0, destination records; task S2-F4).
 upgrade() {
-    local before mark e r out
+    local before mark e r out page rev rec
     lab_names "$NAME-up" "$NAME"
     say "upgrade 1. containers, Plesk and data"
     lab_boot
@@ -1580,7 +1624,8 @@ upgrade() {
 
     say "upgrade 3. a destination and a job on the slice 1 package"
     login admin admin
-    add_destination "$SFTP" sftp.example.test 'Lab SFTP'
+    DEST_OLD=1 add_destination "$SFTP" sftp.example.test 'Lab SFTP'
+    [ "$DEST_ID" = d1 ] || fail "the slice 1 package's first destination is $DEST_ID, not d1"
     [ "$(get admin "$M/jobs/add" "$WORK/job-add-up.html")" = 200 ] || fail "Add job of the slice 1 package"
     out=$(postForm admin "$M/jobs/add" "$WORK/job-add-up.html" 'job_name=Website backup' 'job_sources[]=files' 'job_sources[]=db' job_leave_out_logs=1 \
         "job_destination=$DEST_ID" job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_last=0)
@@ -1589,7 +1634,8 @@ upgrade() {
     jt <(cfg_job j1) '.runs == null' || fail "the slice 1 job has Runs: $(cfg_job j1)"
     run_now up
     px "test ! -e $SYSD/relical-jobs.timer" || fail "the slice 1 package installed a jobs timer"
-    ok "Lab SFTP and the job j1 (runs only by Run now) added over HTTP on the slice 1 package; Run now made its copies; no jobs timer"
+    px 'cat /etc/relical/destinations/d1.json' > "$WORK/d1-slice1.json"
+    ok "Lab SFTP (d1, its record with \"preset\": \"none\" as the slice 1 package writes it) and the job j1 (runs only by Run now) added over HTTP on the slice 1 package; Run now made its copies; no jobs timer"
 
     say "upgrade 4. upgrade to $PKG_VERSION-$PKG_RELEASE"
     lab_install "$ZIP"
@@ -1599,6 +1645,34 @@ upgrade() {
     jt <(cfg_job j1) '.runs == null and .enabled' || fail "the upgrade changed the slice 1 job: $(cfg_job j1)"
     [ "$(get admin "$M/jobs/edit?id=j1" "$WORK/job-up.html")" = 200 ] && grep -qF 'When you press Run now' "$WORK/job-up.html" || fail "the job's page after the upgrade does not read 'When you press Run now'"
     ok "$PKG_NAME installed over the slice 1 package in place; the jobs timer installed (the package's units, enabled, every 15 minutes); j1 unchanged (Runs null, on) and its page reads 'When you press Run now'"
+
+    say "upgrade 4.1. the slice 1 destination after the upgrade"
+    before=$(snaps_of j1)
+    [ "$(px 'cat /etc/relical/destinations/d1.json')" = "$(cat "$WORK/d1-slice1.json")" ] || fail "the upgrade rewrote the record of d1: $(px 'cat /etc/relical/destinations/d1.json')"
+    [ "$(get admin "$M" "$WORK/overview-up.html")" = 200 ] || fail "Overview after the upgrade"
+    fix_check tabs "$WORK/overview-up.html"
+    fix_check installed "$WORK/overview-up.html"
+    [ "$(get admin "$M/index/destinations" "$WORK/dests-up.html")" = 200 ] && grep -qF 'Lab SFTP' "$WORK/dests-up.html" || fail "the Destinations tab after the upgrade does not list Lab SFTP"
+    fix_check tabs "$WORK/dests-up.html"
+    page=$WORK/dest-up.html
+    [ "$(get admin "$M/index/destination?id=d1" "$page")" = 200 ] || fail "the page of d1 after the upgrade"
+    fix_check preset "$page"
+    fix_check hostkey "$page"
+    post admin "$M/index/destination-check" "$page" "op=probe&id=d1" > "$WORK/dest-probe-up.json"
+    jt "$WORK/dest-probe-up.json" '.ok == true' || fail "Test connection of d1 after the upgrade: $(cat "$WORK/dest-probe-up.json")"
+    JOB=j1 run_now up-after
+    [ "$(snaps_of j1 | wc -l)" -gt "$(wc -l <<<"$before")" ] || fail "Run now of j1 after the upgrade made no new copy at d1"
+    px 'cat /etc/relical/destinations/d1.json' | jq -e '.preset == "none"' >/dev/null || fail "reading, testing and backing up rewrote d1 without its key before any save: $(px 'cat /etc/relical/destinations/d1.json')"
+    [ "$(get admin "$M/index/destination?id=d1" "$page")" = 200 ] || fail "the page of d1"
+    rev=$(form_value "$page" dest_rev)
+    [[ $rev =~ ^[0-9]+$ ]] || fail "the page of d1 carries no revision ('$rev')"
+    out=$(postForm admin "$M/index/destination?id=d1" "$page" 'dest_name=Lab SFTP saved' "dest_host=$(form_value "$page" dest_host)" "dest_port=$(form_value "$page" dest_port)" \
+        "dest_user=$(form_value "$page" dest_user)" "dest_path=$(form_value "$page" dest_path)" dest_fingerprint= "dest_rev=$rev")
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/index\\/destination?id=d1"' <<<"$out" || fail "Save on the page of d1 after the upgrade: $(head -c 600 <<<"$out")"
+    rec=$(px 'cat /etc/relical/destinations/d1.json')
+    jq -e --argjson r "$rev" --argjson o "$(cat "$WORK/d1-slice1.json")" '(has("preset") | not) and .name == "Lab SFTP saved" and .rev == $r + 1 and .sftp == $o.sftp' <<<"$rec" >/dev/null \
+        || fail "the record of d1 after its save: $rec"
+    ok "after the upgrade the record d1 the slice 1 package wrote (with \"preset\": \"none\") is unchanged by the install, listed on the Destinations tab, its page opens without a preset and with Check host key in the Host row, Test connection passes and Run now of j1 backs up to it, none of which rewrote it; Save on its page (name 'Lab SFTP saved') wrote revision $((rev + 1)) without the key, the host, port, user and path as before; Overview and Destinations draw the tabs Overview, Destinations, Jobs"
 
     say "upgrade 5. one elapse of the jobs timer (every minute: the lab's drop-in)"
     fast_timer on
@@ -1615,7 +1689,9 @@ upgrade() {
 }
 
 fresh() {
+    local f n
     lab_names "$NAME"
+    touch "$WORK/fresh-start"
     say "fresh 1. containers, Plesk and data"
     lab_boot
     lab_data
@@ -1637,6 +1713,17 @@ fresh() {
     done
 
     if [ "${FACTS:-0}" = 1 ]; then facts; fi
+
+    # No page this part opened says "Relical is installed" (Overview with
+    # nothing set up reads "Add a destination, then a job." since S2-F4).
+    say "fresh 5. no page says 'Relical is installed'"
+    n=0
+    while IFS= read -r f; do
+        fix_check installed "$f"
+        n=$((n + 1))
+    done < <(find "$WORK" -maxdepth 1 -name '*.html' -newer "$WORK/fresh-start" | LC_ALL=C sort)
+    [ "$n" -gt 0 ] || fail "the fresh part kept no page to read"
+    ok "none of the $n pages the fresh part kept says 'Relical is installed'"
 
     if [ "${HOLD:-0}" = 1 ]; then
         say "hold"

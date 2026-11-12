@@ -385,12 +385,13 @@ post() { # post <cookie> <path> <form page> <fields>; prints the JSON answer
 login admin admin
 # Since 0.4.0 the extension opens on Overview (index/index), and the 0.3.0
 # settings page, unchanged, is at index/settings; its saves and every
-# 0.3.0 screen lead back there (task S1-E4). Before any job, Overview says
-# "Nothing set up" and links the settings page.
+# 0.3.0 screen lead back there (task S1-E4). Before any job, Overview reads
+# "Add a destination, then a job." (since task S2-F4, without the words
+# "Relical is installed" before it) and links the settings page.
 SETTINGS=/modules/relical/index.php/index/settings
 SAVED='"redirect":"\\/modules\\/relical\\/index.php\\/index\\/settings"'
 [ "$(get admin /modules/relical/index.php "$WORK/overview.html")" = 200 ] || fail "the Overview"
-grep -q 'Relical is installed. Add a destination, then a job.' "$WORK/overview.html" || fail "Overview before any job does not say Nothing set up"
+grep -qF 'Add a destination, then a job.' "$WORK/overview.html" && ! grep -qF 'Relical is installed' "$WORK/overview.html" || fail "Overview before any job does not read 'Add a destination, then a job.' alone"
 grep -q 'href="/modules/relical/index.php/index/settings"' "$WORK/overview.html" || fail "Overview does not link the 0.3.0 settings page"
 [ "$(get admin "$SETTINGS" "$WORK/admin.html")" = 200 ] || fail "admin settings page"
 grep -q "$(px 'cut -d" " -f2 /etc/relical/ssh/id_ed25519.pub')" "$WORK/admin.html" || fail "the settings page does not show the public key"
