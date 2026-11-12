@@ -202,6 +202,54 @@ final class InventoryJobsTest extends TestCase
     }
 
     /**
+     * A hosted subscription the 0.3.0 scope leaves out, whose files cannot
+     * be backed up (a home outside the files root, or a web_error from
+     * Plesk), fails only for a job that covers it and ticks Website files:
+     * with no job it is not listed at all, as in 0.3.0, and with a job that
+     * ticks only Databases it is listed for that job without a failure.
+     *
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function brokenOutsideTheScope(): iterable
+    {
+        yield 'home outside the files root' => [['home' => '/srv/cust1']];
+        yield 'web_error from Plesk' => [['web_error' => 'the system user is missing']];
+    }
+
+    /**
+     * @dataProvider brokenOutsideTheScope
+     * @param array<string, mixed> $broken
+     */
+    public function testAFilesFailureOutsideTheScopeIsWrittenOnlyForAJobThatCoversItAndTicksFiles(array $broken): void
+    {
+        $webspaces = [
+            self::webspace(['id' => 17, 'name' => 'example.test', 'plan_items' => ['relical-web']]),
+            self::webspace(['id' => 18, 'name' => 'cust1.example.test', 'sys_user' => 'cust1'] + $broken),
+        ];
+        $failures = static function (array $inventory): array {
+            return array_values(array_filter($inventory['skipped'], static fn (array $line): bool => $line['name'] === 'cust1.example.test' && str_starts_with($line['reason'], 'website files: not backed up: ')));
+        };
+
+        $none = Inventory::build($webspaces, 'plan-items', [\Noiz\Relical\Paths::FILES_ROOT], null, [], true);
+        self::assertSame(['example.test'], array_column($none['subscriptions'], 'name'));
+        self::assertSame([], $none['skipped'], 'with no job the inventory is 0.3.0\'s: the subscription is not listed');
+
+        $dbOnly = ConfigWriterTest::jobRecord();
+        $dbOnly['sources'] = ['db'];
+        $withDb = Inventory::build($webspaces, 'plan-items', [\Noiz\Relical\Paths::FILES_ROOT], null, [$dbOnly], true);
+        self::assertSame(['example.test', 'cust1.example.test'], array_column($withDb['subscriptions'], 'name'));
+        self::assertSame([], $failures($withDb), 'a job that ticks only Databases does not want the files');
+        self::assertSame([], $withDb['skipped']);
+        self::assertSame([[], []], [$withDb['subscriptions'][1]['features'], $withDb['subscriptions'][1]['files']]);
+
+        $withFiles = Inventory::build($webspaces, 'plan-items', [\Noiz\Relical\Paths::FILES_ROOT], null, self::jobs(), true);
+        self::assertSame(['example.test', 'cust1.example.test'], array_column($withFiles['subscriptions'], 'name'));
+        self::assertCount(1, $failures($withFiles), 'the job that covers it ticks Website files');
+        self::assertTrue($failures($withFiles)[0]['invalid']);
+        self::assertSame([[], []], [$withFiles['subscriptions'][1]['features'], $withFiles['subscriptions'][1]['files']]);
+    }
+
+    /**
      * While a subscription's settings file cannot be read, its 0.3.0
      * backups and each of its jobs keep every copy (KEEP_EVERYTHING).
      */

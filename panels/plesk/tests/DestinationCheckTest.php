@@ -60,7 +60,7 @@ final class DestinationCheckTest extends TestCase
 
     public function testWithoutAnIdTheDestinationIsTheSavedSettingsPinnedInTheKnownHostsOf030(): void
     {
-        $check = new DestinationCheck(static fn (): array => self::SETTINGS, $this->f->store(), static fn (): string => '', static fn (): array => ['ok' => true, 'message' => '']);
+        $check = new DestinationCheck(static fn (): array => self::SETTINGS, $this->f->store(), static fn (): string => '', static fn (): array => ['ok' => true, 'message' => ''], $this->f->use());
         $destination = $check->destination(null);
 
         self::assertSame(Paths::KNOWN_HOSTS, $destination->knownHosts);

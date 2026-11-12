@@ -151,8 +151,10 @@ final class BackupJobStoreTest extends TestCase
         $zero = ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0];
         yield 'name empty' => [['name' => ''], 'name', 'Give the job a name.'];
         yield 'name only spaces' => [['name' => '   '], 'name', 'Give the job a name.'];
-        yield 'name too long' => [['name' => str_repeat('a', 101)], 'name', 'Use at most 100 characters, without control characters.'];
-        yield 'name with a control character' => [['name' => "Web\tbackup"], 'name', 'Use at most 100 characters, without control characters.'];
+        yield 'name too long' => [['name' => str_repeat('a', 101)], 'name', 'Use at most 100 characters, without control characters, "<" or ">".'];
+        yield 'name with a control character' => [['name' => "Web\tbackup"], 'name', 'Use at most 100 characters, without control characters, "<" or ">".'];
+        yield 'name with "<"' => [['name' => '<img src=x onerror=alert(1)>'], 'name', 'Use at most 100 characters, without control characters, "<" or ">".'];
+        yield 'name with only ">"' => [['name' => 'Sites > nightly'], 'name', 'Use at most 100 characters, without control characters, "<" or ">".'];
         yield 'nothing ticked' => [['sources' => []], 'sources', 'Tick at least one thing to back up.'];
         yield 'no destination' => [['destination' => ''], 'destination', 'Choose a destination.'];
         yield 'a destination that is not there' => [['destination' => 'd7'], 'destination', 'Choose a destination.'];
@@ -285,9 +287,17 @@ final class BackupJobStoreTest extends TestCase
         } catch (BackupJobRefused $e) {
             self::assertSame(['name' => 'Give the job a name.'], $e->errors);
         }
+        foreach (['<b>Nightly</b>', 'Sites > nightly'] as $name) {
+            try {
+                $store->rename('j1', 'admin', 2, $name);
+                self::fail('a name with "<" or ">" was stored');
+            } catch (BackupJobRefused $e) {
+                self::assertSame(['name' => BackupJobRules::NAME_BAD], $e->errors);
+            }
+        }
         self::assertSame($renamed, $store->get('j1'));
-        self::assertSame(['job-add', 'job-set', 'job-set', 'job-set'], array_column($this->auditLines(), 'kind'));
-        self::assertSame(['ok', 'ok', 'refused: ' . BackupJobStore::STALE, 'refused: Give the job a name.'], array_column($this->auditLines(), 'result'));
+        self::assertSame(['job-add', 'job-set', 'job-set', 'job-set', 'job-set', 'job-set'], array_column($this->auditLines(), 'kind'));
+        self::assertSame(['ok', 'ok', 'refused: ' . BackupJobStore::STALE, 'refused: Give the job a name.', 'refused: ' . BackupJobRules::NAME_BAD, 'refused: ' . BackupJobRules::NAME_BAD], array_column($this->auditLines(), 'result'));
     }
 
     /** @return iterable<string, array{string}> */

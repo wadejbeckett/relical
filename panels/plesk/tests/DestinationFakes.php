@@ -8,6 +8,7 @@ use Noiz\Relical\Destination;
 use Noiz\Relical\DestinationCheck;
 use Noiz\Relical\DestinationSave;
 use Noiz\Relical\DestinationStore;
+use Noiz\Relical\DestinationUse;
 use Noiz\Relical\PanelAudit;
 use Noiz\Relical\RootFile;
 use RuntimeException;
@@ -53,6 +54,9 @@ final class DestinationFakes
     /** Whether writing a record file fails (the known_hosts files are still written). */
     public bool $failRecordWrite = false;
 
+    /** @var list<array<string, mixed>> the job records (BackupJobStore::all()) */
+    public array $jobs = [];
+
     public function __construct()
     {
         $this->dir = sys_get_temp_dir() . '/relical-destinations-' . bin2hex(random_bytes(6));
@@ -79,7 +83,25 @@ final class DestinationFakes
 
     public function save(): DestinationSave
     {
-        return new DestinationSave($this->store(), $this->scanner(), $this->tester());
+        return new DestinationSave($this->store(), $this->scanner(), $this->tester(), $this->use());
+    }
+
+    /** The jobs of $jobs, with their locks under locksDir(). */
+    public function use(): DestinationUse
+    {
+        return new DestinationUse(fn (): array => $this->jobs, $this->locksDir());
+    }
+
+    /** Where the job locks are (Paths::LOCKS_DIR on a server). */
+    public function locksDir(): string
+    {
+        return $this->dir . '/var/locks';
+    }
+
+    /** A job lock's file (Paths::jobLock()). */
+    public function jobLock(string $id): string
+    {
+        return $this->locksDir() . '/job-' . $id . '.lock';
     }
 
     /**
@@ -90,7 +112,7 @@ final class DestinationFakes
      */
     public function check(array $settings, string $knownHosts): DestinationCheck
     {
-        return new DestinationCheck(static fn (): array => $settings, $this->store(), $this->scanner(), $this->tester(), $knownHosts);
+        return new DestinationCheck(static fn (): array => $settings, $this->store(), $this->scanner(), $this->tester(), $this->use(), $knownHosts);
     }
 
     /** The legacy known_hosts file of check(), beside the records' files. */

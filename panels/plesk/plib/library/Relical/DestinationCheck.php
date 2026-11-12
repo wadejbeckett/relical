@@ -17,8 +17,9 @@ use RuntimeException;
  * written. With an id last they work on that destination record and its
  * own known_hosts.<id>, and no other file: `trust` pins through
  * DestinationSave::pin() (the connection test with the key must pass, the
- * pin is written under the destinations lock and audited), and probe keeps
- * its outcome as the record's last test.
+ * pin is written under the destinations lock and audited, and it is
+ * refused while a run of a job that names the destination holds its lock),
+ * and probe keeps its outcome as the record's last test, audited as root.
  */
 final class DestinationCheck
 {
@@ -36,13 +37,14 @@ final class DestinationCheck
      * @param callable(): array<string, mixed>                      $settings   Settings::configInput() of the saved settings
      * @param callable(Destination): string                          $scan       ssh-keyscan's output for a destination
      * @param callable(Destination): array{ok: bool, message: string} $test       the connection test of a destination
+     * @param DestinationUse                                         $use        the jobs that name a destination, and their locks
      * @param string                                                 $knownHosts the 0.3.0 destination's known_hosts file
      */
-    public function __construct(callable $settings, DestinationStore $store, callable $scan, callable $test, string $knownHosts = Paths::KNOWN_HOSTS)
+    public function __construct(callable $settings, DestinationStore $store, callable $scan, callable $test, DestinationUse $use, string $knownHosts = Paths::KNOWN_HOSTS)
     {
         $this->settings = $settings;
         $this->store = $store;
-        $this->save = new DestinationSave($store, $scan, $test);
+        $this->save = new DestinationSave($store, $scan, $test, $use);
         $this->scan = $scan;
         $this->test = $test;
         $this->knownHosts = $knownHosts;
@@ -54,7 +56,8 @@ final class DestinationCheck
             static fn (): array => Settings::fromPlesk()->configInput(),
             DestinationStore::fromPlesk(),
             [DestinationSave::class, 'keyscan'],
-            [DestinationSave::class, 'connectionTest']
+            [DestinationSave::class, 'connectionTest'],
+            DestinationUse::fromPlesk()
         );
     }
 
@@ -106,7 +109,8 @@ final class DestinationCheck
 
     /**
      * probe.php `[<id>]`: {ok, message}; with an id the outcome is kept as
-     * the record's last test.
+     * the record's last test, audited as root (the panel's Test connection
+     * runs destinations.php test-saved with its login instead).
      *
      * @param list<string> $args
      * @return array{ok: bool, message: string}
@@ -114,10 +118,10 @@ final class DestinationCheck
     public function probe(array $args): array
     {
         $id = $args[0] ?? null;
-        $result = ($this->test)($this->destination($id));
         if ($id !== null) {
-            $this->store->recordTest($id, 'root', DestinationRecord::test($this->store->now(), $result['ok'], $result['message']));
+            return $this->save->testSaved($id, 'root');
         }
+        $result = ($this->test)($this->destination(null));
 
         return ['ok' => $result['ok'], 'message' => $result['message']];
     }

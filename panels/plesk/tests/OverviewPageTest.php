@@ -415,7 +415,9 @@ final class OverviewPageTest extends TestCase
 
     public function testThePageEscapesNames(): void
     {
-        $rows = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [self::job('j1', 'Sites & <b>more</b>')], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc());
+        // A job name holds no "<" or ">" (BackupJobRules); the page escapes it all the same.
+        $job = array_replace(self::job('j1', 'Sites & more'), ['name' => 'Sites & <b>more</b>']);
+        $rows = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [$job], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc());
         $html = self::render(self::vars(['rows' => $rows]));
 
         self::assertStringContainsString('Sites &amp; &lt;b&gt;more&lt;/b&gt;', $html);

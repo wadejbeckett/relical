@@ -41,8 +41,12 @@ final class BackupJobRules
     public const NO_DESTINATION = 'Choose a destination.';
     public const KEEP_ZERO = 'Keep at least one copy: set one count above 0.';
     public const KEEP_RANGE = 'Use a whole number from 0 to 999.';
-    /** The core's own limit on a name (config.Job). */
-    public const NAME_BAD = 'Use at most 100 characters, without control characters.';
+    /**
+     * The core's own limit on a name (config.Job). "<" and ">" are refused
+     * as in a destination's name, so the name is safe in the page title
+     * whether Plesk escapes it or not.
+     */
+    public const NAME_BAD = 'Use at most 100 characters, without control characters, "<" or ">".';
 
     public const NAME_MAX = 100;
     public const KEEP_MAX = 999;
@@ -347,7 +351,7 @@ final class BackupJobRules
         if ($name === '') {
             return self::NAME_EMPTY;
         }
-        if (preg_match('//u', $name) !== 1 || preg_match('/\p{Cc}/u', $name) === 1 || mb_strlen($name, 'UTF-8') > self::NAME_MAX) {
+        if (preg_match('//u', $name) !== 1 || preg_match('/[\p{Cc}<>]/u', $name) === 1 || mb_strlen($name, 'UTF-8') > self::NAME_MAX) {
             return self::NAME_BAD;
         }
 
