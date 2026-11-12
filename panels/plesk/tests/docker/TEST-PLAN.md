@@ -1711,10 +1711,12 @@ counted as the licence's refusal), with the three job copies of step
 ## v2 slice 2: the lab run (task S2-L1, 12 November 2026)
 
 `v2-lab.sh SLICE=2` proves slice 2 on the real panel with the package
-`relical-0.4.0-S2-L1-8866828.zip` (0.4.0 release 2, built by
-`build-panel.sh` from the task's stamp commit; the later commits change
-only `panels/plesk/tests/docker`, `TEST-PLAN.md` and `CHANGELOG.md`,
-which the package does not ship). Its three parts use their own
+`relical-0.4.0-S2-L1-6faa7e9.zip` (0.4.0 release 2, built by
+`build-panel.sh` from `6faa7e9`, the commit that lists a job that is off
+in the inventory; the later commit changes only
+`panels/plesk/tests/docker`, which the package does not ship). The first
+runs of this task were made on `relical-0.4.0-S2-L1-8866828.zip`, built
+before that fix (see "Found by the lab" below). Its three parts use their own
 containers and ran at the same time as three runs of the script with
 `NAME=relical-v2-s2-l1` and one part each:
 
@@ -1767,18 +1769,20 @@ Hourly sites, `j3` Site archive and `j4` Big sites):
       then saved as daily at the same time, so no hourly slot falls
       while the later steps count its copies.
 - [x] 2.2 The overlap: Big sites (Website files, Keep table) saved with
-      Runs three days ahead, so only Run now starts it. New random data
-      under example.test's `httpdocs`, from 500 MB doubled until a
-      `restic backup --dry-run` of it against the repository took 30
-      seconds: 16000 MB (8000 MB took 25 to 27 s, 16000 MB 45 to 66 s
-      with other labs running). Run now of Big sites; once `pgrep` saw
-      its restic backup with the tag `job:j4`, `relical forget --job j2`
-      (Keep 24/7, with prune) as root. The forget wrote `waiting for the
-      repository of example.test at d1`, and its `... is free after
-      2m33s` and its results come after Big sites' backup result for
-      example.test (the backup took 153 s); no place note (two places,
-      one each); every result OK. The data was then removed from the
-      site and Big sites turned off.
+      Runs three days ahead and then turned off, so only Run now starts
+      it. New random data under example.test's `httpdocs`, from 500 MB
+      doubled until a `restic backup --dry-run` of it against the
+      repository took 30 seconds: 16000 MB (8000 MB took 25 to 27 s,
+      16000 MB 45 to 102 s with other labs running). Run now of Big
+      sites while it is off ran it once: one new copy of its website
+      files tagged `job:j4` and `relical-job`, one start line, and it
+      stays off. Once `pgrep` saw its restic backup with the tag
+      `job:j4`, `relical forget --job j2` (Keep 24/7, with prune) as
+      root. The forget wrote `waiting for the repository of example.test
+      at d1`, and its `... is free after 8m33s` and its results come
+      after Big sites' backup result for example.test (the backup took
+      513 s in the final run); no place note (two places, one each);
+      every result OK. The data was then removed from the site.
 - [x] 2.3 Run all jobs now (Overview's form, posted with the page's
       token) started Website backup, Hourly sites and Site archive
       once each, as their own processes, and not Big sites, which is
@@ -1803,16 +1807,21 @@ Hourly sites, `j3` Site archive and `j4` Big sites):
       copies and none of another job's.
 - [x] 2.8 Duplicate opens Add job filled as "Copy of Hourly sites"; the
       Jobs list shows the four jobs, Big sites Off; Overview's Jobs tile
-      counts the three jobs that are on, none failed.
+      counts the four jobs that ran, Big sites (off) among them, none
+      failed ("4 OK · 0 failed").
 - [x] Every Relical screen opened passed S1-F2's checks (70 opened, 46
       checked on their HTML) and added no line to `panel.log`.
 
 Regression part (on top of S2-F3's steps, which are not repeated):
 
-- [x] After the upgrade from 0.3.0, a server with no job record has no
-      `relical-jobs` unit (and systemd knows none), and the four 0.3.0
-      timers are byte for byte as before (`upgrade_check`,
-      `jobs_units_check`).
+- [x] After the upgrade from 0.3.0, the server has no job record (nothing
+      at all in `/etc/relical/jobs`) and no `relical-jobs` unit (and
+      systemd knows none), and the four 0.3.0 timers are byte for byte as
+      before (`upgrade_check`, `jobs_units_check`). The caller names the
+      state it expects (`none` here, `jobs` after the slices' regression
+      steps added jobs), so an upgrade that wrongly wrote a job record
+      and installed the units fails instead of passing as a server with
+      jobs.
 - [x] 5.2.1 The job that S2-F3's step adds over HTTP installed the jobs
       units: the package's templates byte for byte, enabled, waiting,
       every 15 minutes, no drop-in; the 0.3.0 units unchanged.
@@ -1835,10 +1844,11 @@ Regression part (on top of S2-F3's steps, which are not repeated):
       note is in the run log.
 - [x] 6 Release 3 over release 2 (`NEXT_ZIP`): a throwaway package built
       by `build-panel.sh` from a scratch copy (`git archive`) of
-      `8866828` with `meta.xml`'s release 3, `ApiOps::EXTENSION_VERSION`
+      `6faa7e9` with `meta.xml`'s release 3, `ApiOps::EXTENSION_VERSION`
       `0.4.0-3` and the installer test's stamp changed in that copy
-      only (SHA256 4aa3f391...c5f00, kept out of the packages folder and
-      deleted after the run). Plesk upgrades in place, the control
+      only (SHA256 05d14e9f...0b395d56, kept out of the packages folder
+      and deleted after the run; the earlier runs used one made the same
+      way from `8866828`, SHA256 4aa3f391...dde5c372). Plesk upgrades in place, the control
       interface answers 0.4.0-3, and the jobs units keep their SHA256,
       enabled and waiting, with `relical-backup.timer` and the other
       0.3.0 units unchanged.
@@ -1854,10 +1864,27 @@ Upgrade part (from the slice 1 package as the owner has it,
       `relical-jobs.service` ran (`ExecMainExitTimestamp` after the
       elapse) and j1 was not started: no start line, no new copy.
 
-`run.sh` under `flock` on the same package: PASS (109 screens opened).
+`run.sh` under `flock` on the same package: PASS (109 screens opened; also on `relical-0.4.0-S2-L1-8866828.zip` before the review).
 
-The final runs (12 November 2026, every part PASS, no `panel.log` line
-added by any screen):
+The final runs, on `relical-0.4.0-S2-L1-6faa7e9.zip` after the review
+(12 November 2026, the three parts at the same time, every part PASS,
+no `panel.log` line added by any screen):
+
+- fresh: 2731 s, 70 screens and forms opened, 46 checked on their HTML.
+  Steps: fresh 1 169 s, 2 3 s, 3 4 s; slice 1.1 to 1.7 1, 5, 5, 54, 2,
+  233, 19 s; slice 2.1 1006 s (the wait for the elapse; both jobs
+  started 783 and 784 s after the slot), 2.2 885 s (16000 MB written,
+  dry runs, the backup of the off job and the forget), 2.3 77 s, 2.4
+  7 s, 2.5 221 s, 2.6 14 s, 2.7 24 s, 2.8 2 s.
+- regression: 1796 s, 29 opened, 16 checked. Steps: 157, 3, 5, 82, 81 s;
+  5.1 77 s, 5.1.2 79 s, 5.1.3 22 s, 5.1.4 79 s, 5.1.5 0 s; 5.2.1 1 s,
+  5.2.2 884 s (the wait for the elapse; started 781 s after the slot),
+  5.2.3 87 s, 5.2.4 21 s; 6 216 s.
+- upgrade: 247 s, 12 opened, 6 checked. Steps: 159, 2, 22, 6, 57 s.
+
+The runs before the review, on `relical-0.4.0-S2-L1-8866828.zip` (every
+part PASS, no `panel.log` line added by any screen), with Big sites on
+during its Run now and the tile expecting three jobs:
 
 - fresh: 1985 s, 70 screens and forms opened, 46 checked on their HTML.
   Steps: fresh 1 100 s, 2 2 s, 3 3 s; slice 1.1 to 1.7 1, 4, 5, 40, 2,
@@ -1888,16 +1915,23 @@ list writes Keep everything as "Everything"; `unzip -l | grep -q` under
 
 ### Found by the lab
 
-- Run now of a job that is off backs up nothing: the inventory lists a
-  job that is off for no subscription (`Inventory::jobsCovering`), so
-  `backup --job` finds nothing to do, although the job's page says Run
-  now runs it once. The lab keeps Big sites on until its Run now has
-  run. For the reviewer and a later task; this task changes no product
-  code.
+- Run now of a job that is off backed up nothing: the inventory listed
+  a job that is off for no subscription (`Inventory::jobsCovering`), so
+  `backup --job` found nothing to do, although the job's page says Run
+  now runs it once. The first runs kept Big sites on until its Run now
+  had run.
 - Overview's Jobs tile left the job that is off out of its counts:
-  four jobs that all ran OK read "3 OK · 0 failed" with Big sites off
-  (the tile counts only jobs whose report entry has a last run; why the
-  report gives the off job none was not looked into).
+  four jobs that all ran OK read "3 OK · 0 failed" with Big sites off.
+  Same cause: the report's rows of a job come from the inventory's
+  lists, so the off job had no last run.
+
+The review sent both back to this task. `6faa7e9` lists every job, on
+or off, in the inventory (the contract's section on jobs per
+subscription already said so; its restore paragraph is amended), with
+`InventoryJobsTest::testAJobThatIsOffIsListedLikeOneThatIsOnSoRunNowBacksItUp`;
+an off job is still started neither by `backup --due` nor by Run all
+jobs now. The lab now turns Big sites off before its Run now, checks
+the copy it leaves, and expects the tile to count all four jobs.
 
 ## Docker Plesk run, 29 October 2026 (final)
 

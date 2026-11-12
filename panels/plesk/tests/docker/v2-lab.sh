@@ -227,13 +227,14 @@ settings_check() {
     grep -q '<h3 class="relical-section">Last report' "$page" || fail "$what: index/settings has no Last report"
 }
 
-# upgrade_check <package> <version> <release> <what>: after installing
-# <package> over the server: the stamps, the kept files, the timers' unit
-# files and calendars, the copies made before, the first page, the 0.3.0
-# settings page with the backup made before the upgrade, a backup, and a
-# file restored from the first copy.
+# upgrade_check <package> <version> <release> <what> <none|jobs>: after
+# installing <package> over the server: the stamps, the kept files, the
+# timers' unit files and calendars, the jobs units as <none|jobs> says
+# the server must have them (jobs_units_check), the copies made before,
+# the first page, the 0.3.0 settings page with the backup made before the
+# upgrade, a backup, and a file restored from the first copy.
 upgrade_check() {
-    local zip=$1 v=$2 rel=$3 what=$4 l shown api ju0 jobs_note
+    local zip=$1 v=$2 rel=$3 what=$4 expect=$5 l shown api ju0 jobs_note
     shown=$(shown_last030 example.test)
     ju0=$(jobs_units_state)
     lab_install "$zip"
@@ -252,7 +253,7 @@ upgrade_check() {
     px 'systemctl is-enabled relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer >/dev/null' || fail "$what: the 0.3.0 timers are not enabled"
     [ "$(units030)" = "$UNITS030" ] || fail "$what changed a unit file, a drop-in or a calendar of the 0.3.0 timers: $(diff <(echo "$UNITS030") <(units030))"
     ok "$what: the four 0.3.0 timers and their services (backup, check, archive, escrow) have the unit files byte for byte as before the upgrade, no drop-in, the same calendars"
-    jobs_note=$(jobs_units_check "$what" "$ju0" "$zip")
+    jobs_note=$(jobs_units_check "$what" "$ju0" "$zip" "$expect")
     ok "$what: $jobs_note"
     for u in files db mail; do
         listed "$u" > "$WORK/listed-$u-$rel.txt"
@@ -321,7 +322,9 @@ regression() {
     ok "0.3.0 backed up mail $MAIL1, files $FILES1, db $DB1 and the Plesk configuration"
 
     say "regression 5. upgrade to $PKG_VERSION-$PKG_RELEASE"
-    upgrade_check "$ZIP" "$PKG_VERSION" "$PKG_RELEASE" "the upgrade from 0.3.0"
+    # 0.3.0 has no jobs: the upgrade must leave the server without a job
+    # record and without the jobs units, whatever it wrote.
+    upgrade_check "$ZIP" "$PKG_VERSION" "$PKG_RELEASE" "the upgrade from 0.3.0" none
     for n in $(seq 1 "$SLICE"); do
         if declare -F "regression_$n" >/dev/null; then
             say "regression 5.$n. slice $n"
@@ -335,7 +338,8 @@ regression() {
     else
         raise_release "$ZIP" "$WORK/next.zip"
     fi
-    upgrade_check "$WORK/next.zip" "$PKG_VERSION" "$((PKG_RELEASE + 1))" "$PKG_VERSION-$((PKG_RELEASE + 1)) over $PKG_VERSION-$PKG_RELEASE"
+    # The regression steps of the slices added jobs over HTTP.
+    upgrade_check "$WORK/next.zip" "$PKG_VERSION" "$((PKG_RELEASE + 1))" "$PKG_VERSION-$((PKG_RELEASE + 1)) over $PKG_VERSION-$PKG_RELEASE" jobs
     ok "Plesk upgrades $PKG_VERSION-$PKG_RELEASE to $PKG_VERSION-$((PKG_RELEASE + 1)) in place ($(if [ -n "${NEXT_ZIP:-}" ]; then printf '%s, every stamp raised' "$NEXT_NAME"; else printf 'the package with only meta.xml raised'; fi))"
 
     lab_step_end
@@ -1127,24 +1131,33 @@ jobs_timer_installed() {
     [ -z "$(px 'systemctl show -p DropInPaths --value relical-jobs.timer relical-jobs.service' | tr -d '[:space:]')" ] || fail "$1: the jobs units have a drop-in"
 }
 
-# jobs_units_check <what> <state before> <zip>: after an install, a
-# server with a job record has the jobs units of the package (as before
-# the install, byte for byte, when it had them), and a server without one
-# has none. Prints what held, for the ok line. A package without the
-# jobs units (slice 1) is not checked.
+# jobs_units_check <what> <state before> <zip> <none|jobs>: after an
+# install, the state the caller expects, never one read from the server
+# (an install that wrongly wrote a job record must fail, not pass as a
+# server with jobs). none: the jobs folder holds nothing (no record, no
+# file a faulty install could have left) and there is no relical-jobs
+# unit. jobs: a job record exists and the jobs units are the package's
+# (as before the install, byte for byte, when it had them). Prints what
+# held, for the ok line. A package without the jobs units (slice 1) is
+# not checked.
 jobs_units_check() {
+    local entries
+    [[ $4 == none || $4 == jobs ]] || fail "jobs_units_check: expected none or jobs, got '$4'"
     # grep reads the whole listing (no -q): with pipefail, unzip killed by
     # an early exit of grep would read as a package without the units.
     if [ -z "$(unzip -Z1 "$3" | grep -x 'plib/resources/systemd/relical-jobs.timer')" ]; then
         printf 'the package has no jobs timer (slice 1)'
         return 0
     fi
-    if [ -z "$(px 'ls /etc/relical/jobs/ 2>/dev/null | grep -E "^j[a-z0-9-]+\.json$" || true')" ]; then
+    entries=$(px 'if [ -e /etc/relical/jobs ]; then ls -A /etc/relical/jobs/; fi')
+    if [ "$4" = none ]; then
+        [ -z "$entries" ] || fail "$1: a server without jobs has entries in /etc/relical/jobs: $(tr '\n' ' ' <<<"$entries")"
         px "test ! -e $SYSD/relical-jobs.timer && test ! -e $SYSD/relical-jobs.service" || fail "$1: a server without a job has jobs units: $(px "ls -l $SYSD/relical-jobs.*")"
         px 'systemctl cat relical-jobs.timer >/dev/null 2>&1' && fail "$1: systemd knows relical-jobs.timer on a server without a job"
-        printf 'no job record, and no relical-jobs unit'
+        printf 'no job record (nothing in /etc/relical/jobs), and no relical-jobs unit'
         return 0
     fi
+    grep -qE '^j[a-z0-9-]+\.json$' <<<"$entries" || fail "$1: a server with jobs has no job record in /etc/relical/jobs: '$(tr '\n' ' ' <<<"$entries")'"
     jobs_timer_installed "$1"
     if [[ $2 != *none* ]]; then
         [ "$(jobs_units_state)" = "$2" ] || fail "$1 changed the jobs units: before $2, after $(jobs_units_state)"
@@ -1399,13 +1412,13 @@ slice_2() {
     ok "Hourly sites ($jh, every hour at minute $(at_local "$SLOT" '%M'), Keep Hourly 24 and Daily 7) and Site archive ($ja, daily at $(at_local "$SLOT" '%H:%M'), Keep everything) to d1, saved over HTTP before their slot $(at_local "$SLOT" '%H:%M') (the container's zone $z) and the timer's elapse at $(at_local "$ELAPSE" '%H:%M'), the Jobs list On with that next run; a backup --due pass started them $delay_h and $delay_a seconds after the slot (its notes and start lines, no Run now; the timer as the package installs it); each made one copy of files and example_wp tagged job:<id> and relical-job, Site archive's forget ran nothing ('the job keeps everything'); Hourly sites' Runs then saved as daily at the same time"
 
     say "slice 2.2 a forget beside a long backup in the same repository"
-    # Big sites stays on until the forget below has run: Run now of a job
-    # that is off backs up nothing in this version (the inventory lists no
-    # subscription for it). Its Runs (weekly, three days ahead) never fall
-    # in this run, so only Run now starts it; it is turned off after.
+    # Big sites is saved and then turned off, so only Run now starts it
+    # (its Runs, weekly three days ahead, never fall in this run either):
+    # Run now runs a job that is off once.
     far_runs
     add_job 'Big sites' files 0/14/8/12/0 d1
     jb=$JOB_ID
+    switch_job "$jb" off
     size=500
     while :; do
         px "rm -rf $W/httpdocs/relical-big && mkdir -p $W/httpdocs/relical-big && for i in \$(seq 1 $((size / 100))); do head -c 100M /dev/urandom > $W/httpdocs/relical-big/r\$i.bin; done"
@@ -1426,9 +1439,13 @@ slice_2() {
     wait_note=$(log_since "$mark" | log_waits_for forget "$jh" backup "$jb" backup example.test d1) \
         || fail "forget --job $jh beside the backup of $jb: $(log_since "$mark" | log_waits_for forget "$jh" backup "$jb" backup example.test d1 2>&1 | tail -n 1)"
     n=$(px "$R status --job $jb" | jq -r '.["example.test"].files.backup.seconds // 0 | floor')
+    out=$(px "$R snapshots --subscription example.test --job $jb")
+    [ "$(jq length <<<"$out")" = 1 ] && [ "$(count files <<<"$out")" = 1 ] && jq -e --arg t "job:$jb" 'all(.[]; (.tags | index($t)) and (.tags | index("relical-job")))' <<<"$out" >/dev/null \
+        || fail "Run now of $jb, which is off, did not leave one copy of its website files tagged job:$jb: $(jq -c '[.[] | {id: .id[:8], tags}]' <<<"$out")"
+    [ "$(log_since "$mark" | log_starts "$jb")" = 1 ] || fail "Run now of $jb, which is off, did not start it once"
+    jt <(cfg_job "$jb") '.enabled == false' || fail "Big sites is no longer off after its Run now: $(cfg_job "$jb")"
     px "rm -rf $W/httpdocs/relical-big"
-    switch_job "$jb" off
-    ok "Big sites ($jb, Website files, Keep table, weekly on $RUNS_WEEKDAY at 01:00) saved; $size MB of new random data in example.test (a dry run of it $dry seconds); Run now of $jb, and once its restic backup ran, forget --job $jh (with prune) as root: the forget wrote 'waiting for the repository of example.test at d1' and '$wait_note' after $jb's backup result for example.test (the backup took $n seconds), no place note, every result OK; the data then removed from the site and Big sites turned off"
+    ok "Big sites ($jb, Website files, Keep table, weekly on $RUNS_WEEKDAY at 01:00) saved and turned off; $size MB of new random data in example.test (a dry run of it $dry seconds); Run now of $jb while off ran it once: one new copy of its website files tagged job:$jb and relical-job, and it stays off; once its restic backup ran, forget --job $jh (with prune) as root: the forget wrote 'waiting for the repository of example.test at d1' and '$wait_note' after $jb's backup result for example.test (the backup took $n seconds), no place note, every result OK; the data then removed from the site"
 
     say "slice 2.3 Run all jobs now"
     mark=$(log_mark)
@@ -1525,13 +1542,12 @@ slice_2() {
     for f in 'Hourly sites' 'Site archive' 'Big sites' 'Website backup'; do grep -qF "$f" "$WORK/jobs-s2-1.html" || fail "the Jobs list lacks $f"; done
     grep -q 'relical-pill[^"]*">Off<' "$WORK/jobs-s2-1.html" || fail "the Jobs list does not show Big sites Off"
     [ "$(get admin "$M" "$WORK/overview-s2-1.html")" = 200 ] || fail "Overview"
-    # Every job that is on has run and none failed: each counts as OK or as
-    # a warning. A job that is off covers no subscription in the inventory,
-    # so the report and the tile leave it out.
+    # Every job has run, Big sites (off) by its Run now, and none failed:
+    # each of the four counts as OK or as a warning.
     tile=$(perl -0ne 'print "$1|$2" if /relical-tile-value">(\d+ OK · \d+ failed)<.*?relical-tile-note">(.*?)<\/div>/s' "$WORK/overview-s2-1.html" | sed 's/<[^>]*>//g; s/[[:space:]]\+/ /g')
-    [[ $tile =~ ^([0-9]+)\ OK\ ·\ 0\ failed\|(([0-9]+)\ warnings?)? ]] && [ $((BASH_REMATCH[1] + ${BASH_REMATCH[3]:-0})) = 3 ] || fail "Overview's Jobs tile does not count the three jobs that are on, none failed: '$tile'"
+    [[ $tile =~ ^([0-9]+)\ OK\ ·\ 0\ failed\|(([0-9]+)\ warnings?)? ]] && [ $((BASH_REMATCH[1] + ${BASH_REMATCH[3]:-0})) = 4 ] || fail "Overview's Jobs tile does not count the four jobs that ran, Big sites (off) among them, none failed: '$tile'"
     screen_require jobs/index jobs/add jobs/edit index/index restore/index restore/files
-    ok "Duplicate opens Add job filled as 'Copy of Hourly sites'; the Jobs list shows the four jobs, Big sites Off; Overview's Jobs tile counts the three jobs that are on, none failed ('$tile'; Big sites, off, is left out)"
+    ok "Duplicate opens Add job filled as 'Copy of Hourly sites'; the Jobs list shows the four jobs, Big sites Off; Overview's Jobs tile counts the four jobs that ran, Big sites (off) among them, none failed ('$tile')"
 }
 
 # dry_run <folder>: the seconds `restic backup --dry-run` of the folder
