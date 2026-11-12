@@ -10,23 +10,27 @@ declare(strict_types=1);
  *     relical-root jobs.php get <job id>
  *     relical-root jobs.php add <login> <json>
  *     relical-root jobs.php set <job id> <login> <json>
+ *     relical-root jobs.php turn-off <job id> <login> <json>
+ *     relical-root jobs.php turn-on <job id> <login> <json>
  *
  * <login> is the panel login acting; <json> is what the page sends
  * (BackupJobRules::addPayload(): name, sources, leave_out_logs,
- * destination and the Keep table; setPayload(): rev and name). Every
- * argument is ASCII by its pattern: this script takes no free text and
- * does not decode RootArgs (Command::jobsArgs()).
+ * destination, Runs and Keep; setPayload(): rev, name and Runs;
+ * revPayload() for turn-off and turn-on: rev). Every argument is ASCII by
+ * its pattern: this script takes no free text and does not decode
+ * RootArgs (Command::jobsArgs()).
  *
  * What it does and answers is JobsScript::run():
- * `list` prints {"jobs": [record...]}; `get` prints {"record"}. `add` and
- * `set` store the job and then write the configuration again
- * (ConfigFiles::writeSaved()), so the core runs the job as saved:
- * {"ok": true, "message": "Job (name) saved", "record"}. A job refused at
+ * `list` prints {"jobs": [record...]}; `get` prints {"record"}. `add`,
+ * `set`, `turn-off` and `turn-on` store the job and then write the
+ * configuration again (ConfigFiles::writeSaved()), so the core runs the
+ * job as saved: {"ok": true, "message", "record"}, the message "Job
+ * (name) saved" or the words of Turn off or Turn on. A job refused at
  * Save (GENERIC-JOB 2.6) prints {"ok": false, "message", "errors": {field:
  * message}} and stores nothing. Exit 2 when the arguments or the change
- * are refused otherwise (a second job: "This version runs one job.", a
- * stale revision), 1 when the work failed, including a configuration that
- * could not be written after the job was stored.
+ * are refused otherwise (a Runs no form offers, a stale revision, a job
+ * already off or on), 1 when the work failed, including a configuration
+ * that could not be written after the job was stored.
  */
 
 use Noiz\Relical\BackupJobStore;

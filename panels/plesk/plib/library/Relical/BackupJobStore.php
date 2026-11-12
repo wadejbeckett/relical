@@ -16,14 +16,13 @@ use Throwable;
  * - every write runs only as root (the web process reads and writes these
  *   files only through the root script jobs.php);
  * - every write holds one lock for all records (flock of `<dir>.lock`), so
- *   two pages never both add the one job this version runs, nor take the
- *   same id;
+ *   two pages never take the same id;
  * - a change built from an older `rev` than the record's is refused;
  * - every write appends one line to the panel audit (PanelAudit) with the
  *   record before and after and the result, refusals included; the audit
  *   file is opened before anything changes;
- * - a record file that cannot be read is never overwritten, and a second
- *   job is refused while it is there.
+ * - a record file that cannot be read is never overwritten, and no job is
+ *   added while it is there (the configuration could not be written).
  *
  * A refusal is an InvalidArgumentException with a plain message (a
  * BackupJobRefused for the fields of the form); a file that cannot be
@@ -133,9 +132,10 @@ final class BackupJobStore
     // ----- writes -----
 
     /**
-     * Stores a new job from the Add job form's values, refused while this
-     * version's one job exists. $destinations are the ids of the
-     * destination records the job may write to.
+     * Stores a new job from the Add job form's values (or a Duplicate's),
+     * on, its Runs counting from now. Any number of jobs may be stored;
+     * none while a record file cannot be read. $destinations are the ids
+     * of the destination records the job may write to.
      *
      * @param array<string, mixed> $input  BackupJobRules::addPayload()
      * @param list<string>         $destinations
@@ -145,10 +145,8 @@ final class BackupJobStore
     public function add(string $actor, array $input, array $destinations): array
     {
         return $this->audited('job-add', $actor, null, function (array &$line) use ($actor, $input, $destinations): array {
+            $this->all();
             $ids = $this->files();
-            if (count($ids) >= BackupJobRules::MAX_JOBS) {
-                throw new InvalidArgumentException(BackupJobRules::ONE_JOB);
-            }
             $values = BackupJobRules::values($input, $destinations);
             $id = $this->nextId($ids);
             $line['job'] = $id;
@@ -161,29 +159,65 @@ final class BackupJobStore
     }
 
     /**
-     * Gives a job built from revision $rev a new name. Nothing else of a
-     * saved job changes in this version.
+     * Gives a job built from revision $rev a new name and Runs
+     * (BackupJobRules::changed()). Nothing else of a saved job changes in
+     * this version.
      *
+     * @param ?array<string, int|string> $runs BackupJobRules::setPayload()'s runs
      * @return array<string, mixed> the record as written
      * @throws BackupJobRefused when the name is refused
      */
-    public function rename(string $id, string $actor, int $rev, mixed $name): array
+    public function set(string $id, string $actor, int $rev, mixed $name, ?array $runs): array
     {
-        return $this->audited('job-set', $actor, $id, function (array &$line) use ($id, $actor, $rev, $name): array {
+        return $this->change('job-set', $id, $actor, $rev, fn (array $record, string $actor, string $now): array => BackupJobRules::changed($record, $name, $runs, $actor, $now));
+    }
+
+    /**
+     * Turn off: the job built from revision $rev runs no more until it is
+     * turned on; what it stored stays (BackupJobRules::switched()).
+     *
+     * @return array<string, mixed> the record as written
+     */
+    public function turnOff(string $id, string $actor, int $rev): array
+    {
+        return $this->change('job-off', $id, $actor, $rev, fn (array $record, string $actor, string $now): array => BackupJobRules::switched($record, false, $actor, $now));
+    }
+
+    /**
+     * Turn on: the job built from revision $rev runs again, its Runs
+     * counting from now (BackupJobRules::switched()).
+     *
+     * @return array<string, mixed> the record as written
+     */
+    public function turnOn(string $id, string $actor, int $rev): array
+    {
+        return $this->change('job-on', $id, $actor, $rev, fn (array $record, string $actor, string $now): array => BackupJobRules::switched($record, true, $actor, $now));
+    }
+
+    // ----- internals -----
+
+    /**
+     * One change of a saved job built from revision $rev, a stale one
+     * refused, under the lock with its audit line.
+     *
+     * @param callable(array<string, mixed>, string, string): array<string, mixed> $change the record, the actor and the present
+     * @return array<string, mixed> the record as written
+     */
+    private function change(string $kind, string $id, string $actor, int $rev, callable $change): array
+    {
+        return $this->audited($kind, $actor, $id, function (array &$line) use ($id, $actor, $rev, $change): array {
             $record = $this->require($id);
             if ($record['rev'] !== $rev) {
                 throw new InvalidArgumentException(self::STALE);
             }
             $line['before'] = self::audit($record);
-            $new = BackupJobRules::renamed($record, $name, Command::actor($actor), ($this->now)());
+            $new = $change($record, Command::actor($actor), ($this->now)());
             $this->writeFile($this->path($id), BackupJobRules::encode($new));
             $line['after'] = self::audit($new);
 
             return $new;
         });
     }
-
-    // ----- internals -----
 
     /**
      * The ids of every record file there is, readable or not.

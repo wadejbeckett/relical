@@ -253,10 +253,46 @@ final class ConfigWriterTest extends TestCase
         );
     }
 
-    /** The job of the contract fixture config-jobs.json. */
+    /**
+     * The job of the contract fixture config-jobs.json: the record slice 1
+     * wrote for it (Runs null, no runs_since, no turned_off), as read now.
+     */
     public static function jobRecord(string $destination = 'd1'): array
     {
-        return BackupJobRules::create('j1', BackupJobRules::values(['destination' => $destination] + BackupJobStoreTest::FORM, [$destination]), 'admin', self::NOW);
+        $record = BackupJobRules::decode((string) file_get_contents(BackupJobStoreTest::SLICE_1_RECORD), 'j1');
+
+        return array_replace($record, ['destination' => $destination]);
+    }
+
+    /**
+     * The three jobs of the contract fixture config-jobs-runs.json, as the
+     * Add job form and Turn off save them on 1 November 2026: Hourly sites
+     * (every hour at minute 15, Keep 24 hourly and 7 daily), Weekly sites
+     * (Website files, Sundays at 03:00, the default Keep table, turned
+     * off) and Site archive (daily at 01:00, Keep everything).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function runsJobRecords(): array
+    {
+        $since = '2026-11-01T00:00:00Z';
+        $form = BackupJobStoreTest::FORM;
+        $hourly = BackupJobRules::create('j1', BackupJobRules::values([
+            'name' => 'Hourly sites',
+            'runs' => ['every' => 'hours', 'hours' => 1, 'minute' => 15, 'at' => '', 'weekday' => '', 'month_day' => ''],
+            'keep' => ['hourly' => '24', 'daily' => '7', 'weekly' => '0', 'monthly' => '0', 'last' => '0', 'everything' => false],
+        ] + $form, ['d1']), 'admin', $since);
+        $weekly = BackupJobRules::create('j2', BackupJobRules::values([
+            'name' => 'Weekly sites',
+            'sources' => ['files'],
+            'runs' => ['every' => 'weekly', 'hours' => 0, 'minute' => 0, 'at' => '03:00', 'weekday' => 'sunday', 'month_day' => ''],
+        ] + $form, ['d1']), 'admin', $since);
+        $archive = BackupJobRules::create('j3', BackupJobRules::values([
+            'name' => 'Site archive',
+            'keep' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => true],
+        ] + $form, ['d1']), 'admin', $since);
+
+        return [$hourly, BackupJobRules::switched($weekly, false, 'admin', '2026-11-02T08:00:00Z'), $archive];
     }
 
     /** What Settings::configInput() gives on a server where no 0.3.0 setting was ever saved. */
@@ -311,6 +347,23 @@ final class ConfigWriterTest extends TestCase
         self::assertSame(['d1'], array_keys($config['destinations']), 'no 0.3.0 destination without 0.3.0 settings');
         self::assertSame(0, $config['limit_upload_kib'], 'nothing on a screen sets a limit without 0.3.0 settings');
         self::assertSame(20480, self::unsavedSettings()['limit_upload_kib']);
+    }
+
+    /**
+     * Three jobs with Runs, one of them off and one keeping everything,
+     * render the contract fixture config-jobs-runs.json, which the core
+     * loads through config.Load; the record order does not matter.
+     */
+    public function testThreeJobsWithRunsRenderTheRunsFixture(): void
+    {
+        $records = self::runsJobRecords();
+        $input = ConfigWriter::input(self::unsavedSettings(), [self::destinationRecord()], array_reverse($records));
+        $config = ConfigWriter::render($input, 'host.example.test');
+
+        self::assertSame((string) file_get_contents(__DIR__ . '/fixtures/contract/config-jobs-runs.json'), ConfigWriter::toJson($config));
+        self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => true], $config['jobs'][2]['keep']);
+        self::assertFalse($config['jobs'][1]['enabled']);
+        self::assertSame('2026-11-02T08:00:00Z', $records[1]['turned_off'], 'kept in the record only');
     }
 
     public function testWithoutSettingsAndWithoutRecordsThereIsNoConfiguration(): void
