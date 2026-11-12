@@ -1352,6 +1352,112 @@ type: Host `sftp.example.test`, Port 2222, User `u000000-sub1`, Path
 - [ ] The held lab opened in the shared Chromium (the coordinating
       session).
 
+## v2 slice 1: the fix pass (tasks S1-F1 and S1-F2, 12 November 2026)
+
+After the slice 1 lab run passed, the coordinating session opened the
+lab in a real browser (Chromium) and found three faults that every check
+above had let through:
+
+1. The job's page (`jobs/edit`) carried two Plesk forms: Run now, a
+   `pm_Form_Simple` of its own posting to `jobs/run`, and the job's own
+   form. Plesk gives every such form the same element ids (`btn-send`,
+   `btn-cancel`, the forgery token), and each form's script dresses the
+   first element with the id `btn-send`. Run now's button read "Save"
+   (and still ran the job), and the job form's Save was an empty stub.
+2. On Add job, Add destination and the destination page, the page
+   script that puts the rows in CONTENT's order stood before the form
+   and ran at once, before the form's markup existed: it found nothing
+   and moved nothing. Covers, Backup type, Runs and Keep stood above
+   Name; Leave out log files showed with Website files unticked; on the
+   destination form Check host key and Test connection came before the
+   Host, Port and User they read.
+3. The Keep table was five separate rows instead of one row of five
+   small number fields.
+
+curl missed them because it reads a page as it arrives and runs none of
+its scripts: the text the lab looked for was in the HTML, Run now's
+button included (as a title in a script). S1-F1 fixed the pages (one
+Plesk form per page, Run now a plain form of its own with its text in
+its markup; the page scripts after the form; the Keep row) and the
+restore page's Job choice (the nightly backup offered only where 0.3.0
+settings exist).
+
+S1-F2 makes the lab read every screen as a browser would build it, on
+the HTML as fetched (`screen_check` in `lab-lib.sh`, called by `get`
+for every Relical page that answers 200). Only the extension's own
+content is read: what Plesk hands the page in `<template
+id="gen-id-...">`, which its script moves into `#main`; Plesk's own
+markup around it is not counted.
+
+- (a) No element id occurs twice (script and style bodies left out).
+  The one exception is the as-built 0.3.0 settings page, which has
+  carried two Plesk forms (its settings and its archive form) since
+  0.3.0 and is replaced in slice 7: `index/settings`, and `index/index`
+  of the 0.3.0 package itself in the regression part, which is the same
+  page (`SCREEN_030=1` on that one call). The exception prints its own
+  ok line naming the page and the reason.
+- (b) On `jobs/add`, `index/destination-add`, `index/destination` and
+  `jobs/edit`, no script that looks up markup (`getElementById`,
+  `querySelector`, `getElementsBy...`) stands before the end of the
+  page's form unless it waits for `DOMContentLoaded`; Plesk's own
+  scripts (`Jsw.*`) are not ours. The page's script box that S1-F1
+  left (`#relical-job`, `#relical-job-saved`, `#relical-dest`) must
+  stand after the form, so the check is never empty. Add job with the
+  one job saved has no form and no script box, and passes as such.
+- (c) `jobs/edit` has exactly one Plesk form (one element with the id
+  `btn-send`) and a control with the visible text "Run now" in its own
+  markup (a title set by a script does not count), not carrying
+  `btn-send`, in a form whose method is post and whose action is
+  `.../jobs/run`.
+
+Each check prints one ok line (`ok   screen <page>: ...`) before the
+step's own ok line, or fails the run at that ok with the page, the
+address and the reason (`get` runs in a command substitution, so the
+failure is kept in `$WORK/screen-err.txt` as `plog_screen` keeps ERR
+lines). The summary counts the screens checked. `lab-lib-test.sh` (part
+6) proves each check on fixture pages shaped as Plesk sends them: a
+doubled id fails and the same page without it passes; two Plesk forms
+fail on `btn-send` except on the 0.3.0 settings page; a page without
+the extension's content fails; on each form page the script before the
+form (as at d06faab) fails and after it passes, one that waits for
+`DOMContentLoaded` passes and a missing script box fails; the job's page
+fails with Run now as a second Plesk form (as at d06faab), with its text
+written by a script, posting elsewhere, or with its script before the
+form; `ok()` fails after a check failed in a subshell. Eleven mutations
+of the checks each turn a case red.
+
+- [x] `lab-lib-test.sh` (`T=relical-v2-s1-f2-lab-lib-test`): PASS, 14
+      checks (12 November 2026).
+- [x] `v2-lab.sh SLICE=1 NAME=relical-v2-s1-f2`, both parts, on the
+      package built by `build-panel.sh` from `0035bc9` (0.4.0 release
+      1, SHA256 8a569a42...2bc4; the later commit of the task changes
+      only this file), `BASE_ZIP` the 0.3.0 production package, on
+      `plesk/plesk@sha256:9af0b58c074560557120858846302094dc9bc416851e01544f3f2d995b61bbbd`
+      (Plesk Obsidian 18.0.81.4): PASS in 794 s (12 November 2026). 42
+      Relical screens and forms opened, no line added to `panel.log`;
+      26 screens checked on their HTML, every one passed, the job's page
+      four times with one `btn-send` and Run now in its own markup.
+      Step times: regression 79, 2, 2, 81, 81, 77 (slice 1), 83 s;
+      fresh 76, 2, 2 s; slice 1.1 to 1.7: 0, 3, 3, 35, 1, 246, 20 s.
+- [x] Red on Plesk: `PARTS=fresh` on the first slice 1 package (from
+      `7301771`) fails at step 1.2 on `index/destination-add` and
+      `index/destination`: the script box `#relical-dest` and its
+      script stand before the end of the form.
+- [x] `run.sh` on the same package (`OLD_ZIP` the 0.2.2 package, under
+      `flock /tmp/relical-docker-plesk.lock`): PASS in 906 s (12 November
+      2026), 109 Relical screens and forms opened. It keeps its own
+      helpers and does not run the screen checks.
+- [x] The owner's lab `relical-v2-demo-1` made again from this package
+      (`SLICE=1 HOLD=1`), the first one removed with `OWNER_DONE=1
+      v2-lab-down.sh` (he had not opened it): PASS in 295 s; a fresh
+      install with nothing set up, the server's key in
+      `u000000-sub1`'s `authorized_keys` at `sftp.example.test`. The
+      printed `plesk login` link opened Overview with curl (200,
+      "Relical is installed. Add a destination, then a job."). The lab
+      is left running for the owner.
+- [ ] The held lab opened in the shared Chromium (the coordinating
+      session).
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
