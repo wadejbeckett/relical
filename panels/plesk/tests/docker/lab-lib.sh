@@ -313,6 +313,18 @@ screen_flush() {
     fi
 }
 
+# screen_require <route>...: fails unless each route's page was checked
+# (screen_check, from get) at least once in this run, so a run whose get
+# stopped checking pages, or that never opened a form page, cannot pass
+# with fewer checks than it names.
+screen_require() {
+    local r missing=
+    for r in "$@"; do
+        grep -qxF -- "$r" "$WORK/screens-checked.txt" 2>/dev/null || missing+=" $r"
+    done
+    [ -z "$missing" ] || fail "screens never checked on their HTML:$missing"
+}
+
 # api <name> <auth> <operation> [<field>=<value>]...: one call of the
 # control interface through Plesk's agent.php, made inside the container.
 # The answer's JSON is kept as $WORK/api-<name>.json. auth: admin or cust.

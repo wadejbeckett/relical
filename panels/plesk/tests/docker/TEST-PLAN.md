@@ -1414,17 +1414,31 @@ Each check prints one ok line (`ok   screen <page>: ...`) before the
 step's own ok line, or fails the run at that ok with the page, the
 address and the reason (`get` runs in a command substitution, so the
 failure is kept in `$WORK/screen-err.txt` as `plog_screen` keeps ERR
-lines). The summary counts the screens checked. `lab-lib-test.sh` (part
-6) proves each check on fixture pages shaped as Plesk sends them: a
-doubled id fails and the same page without it passes; two Plesk forms
-fail on `btn-send` except on the 0.3.0 settings page; a page without
-the extension's content fails; on each form page the script before the
-form (as at d06faab) fails and after it passes, one that waits for
-`DOMContentLoaded` passes and a missing script box fails; the job's page
-fails with Run now as a second Plesk form (as at d06faab), with its text
-written by a script, posting elsewhere, or with its script before the
-form; `ok()` fails after a check failed in a subshell. Eleven mutations
-of the checks each turn a case red.
+lines). A run cannot pass with fewer checks than it names:
+`screen_require` fails unless every named page was checked at least
+once, and the lab calls it for the four form pages (`jobs/add`,
+`jobs/edit`, `index/destination-add`, `index/destination`) at the end
+of slice 1.4 and for the two destination pages at the end of the
+regression part's slice 1. The summary counts the screens checked.
+`lab-lib-test.sh` (part 6) proves each check on fixture pages shaped as
+Plesk sends them: a doubled id fails and the same page without it
+passes; two Plesk forms fail on `btn-send` except on the 0.3.0 settings
+page; a page without the extension's content fails; on each form page
+the script before the form (as at d06faab) fails and after it passes,
+one that waits for `DOMContentLoaded` passes and a missing script box
+fails; the job's page passes with Run now as a button or an input of
+type submit, and fails with Run now as a second Plesk form (as at
+d06faab), with no Plesk form at all, with its text written by a script,
+posting elsewhere, in a form sent with GET, as an input that does not
+submit, or with its script before the form; `screen_require` fails
+while a named page was never checked and names it; `get` (curl and the
+container stood in for) checks the page it fetched with a 200 and
+records it, and does not check a page answered otherwise; `ok()` fails
+after a check failed in a subshell. Sixteen mutations of the checks
+each turn a case red, among them `get` no longer calling
+`screen_check`, (c) accepting no Plesk form (`> 1` for `!= 1`), (c)
+without the post method, (c) without the submit type on an input, and
+`screen_require` that never fails.
 
 - [x] `lab-lib-test.sh` (`T=relical-v2-s1-f2-lab-lib-test`): PASS, 14
       checks (12 November 2026).

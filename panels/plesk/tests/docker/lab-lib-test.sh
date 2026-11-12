@@ -241,7 +241,53 @@ screen_fails "$M/jobs/edit?id=j1" "$WORK/edit-script-text.html" '(c) no control 
 screen_fails "$M/jobs/edit?id=j1" "$WORK/edit-wrong-target.html" '(c) no control with the visible text "Run now"'
 { printf '%s\n' "$RUN_FORM"; printf '%s\n' "$SAVED_BOX"; plesk_form "$NAME_ROW"; } | page "$WORK/edit-early.html"
 screen_fails "$M/jobs/edit?id=j1" "$WORK/edit-early.html" '(b) a script that looks up markup runs before the form exists'
-pass "(c) the job's page passes with one Plesk form and Run now in its own form to jobs/run; it fails with Run now as a second Plesk form (as at d06faab), with Run now's text set by a script, posting elsewhere, or with its script before the form"
+{ printf '%s\n' "$RUN_FORM"; printf '%s\n' "$SAVED_BOX"; } | page "$WORK/edit-no-form.html"
+screen_fails "$M/jobs/edit?id=j1" "$WORK/edit-no-form.html" '(c) 0 Plesk forms (elements with the id btn-send), not one'
+{ printf '%s\n' "$RUN_FORM" | sed 's#method="post"#method="get"#'; plesk_form "$NAME_ROW"; printf '%s\n' "$SAVED_BOX"; } | page "$WORK/edit-get.html"
+screen_fails "$M/jobs/edit?id=j1" "$WORK/edit-get.html" '(c) no control with the visible text "Run now"'
+{ printf '%s\n' "$RUN_FORM" | sed 's#<button.*</button>#<input type="button" id="relical-run-now" value="Run now">#'; plesk_form "$NAME_ROW"; printf '%s\n' "$SAVED_BOX"; } | page "$WORK/edit-input-button.html"
+screen_fails "$M/jobs/edit?id=j1" "$WORK/edit-input-button.html" '(c) no control with the visible text "Run now"'
+{ printf '%s\n' "$RUN_FORM" | sed 's#<button.*</button>#<input type="submit" id="relical-run-now" value="Run now">#'; plesk_form "$NAME_ROW"; printf '%s\n' "$SAVED_BOX"; } | page "$WORK/edit-input-submit.html"
+screen_passes "$M/jobs/edit?id=j1" "$WORK/edit-input-submit.html" 3
+pass "(c) the job's page passes with one Plesk form and Run now in its own form to jobs/run (a button, or an input of type submit); it fails with Run now as a second Plesk form (as at d06faab), with no Plesk form at all, with Run now's text set by a script, posting elsewhere, in a form sent with GET, as an input that does not submit, or with its script before the form"
+
+# screen_require: a run fails unless each named page was checked at least
+# once, so a lab whose get stopped checking does not pass with nothing
+# checked.
+rm -f "$WORK/screens-checked.txt"
+if (screen_require jobs/add) > "$WORK/req-out.txt" 2>&1; then fail "screen_require passed with no page checked"; fi
+printf 'jobs/add\nindex/destination-add\n' > "$WORK/screens-checked.txt"
+if (screen_require jobs/add jobs/edit index/destination-add index/destination) > "$WORK/req-out.txt" 2>&1; then fail "screen_require passed with jobs/edit and index/destination never checked"; fi
+grep -qF 'screens never checked on their HTML: jobs/edit index/destination' "$WORK/req-out.txt" || fail "screen_require does not name the pages never checked: $(cat "$WORK/req-out.txt")"
+printf 'jobs/edit\nindex/destination\n' >> "$WORK/screens-checked.txt"
+(screen_require jobs/add jobs/edit index/destination-add index/destination) > "$WORK/req-out.txt" 2>&1 || fail "screen_require failed with every page checked: $(cat "$WORK/req-out.txt")"
+pass "screen_require fails, naming them, while any of the named pages was never checked, and passes once each was"
+
+# get checks every page it fetched with a 200, and only those (curl and
+# the container are stood in for: get fetches the fixture page).
+rm -f "$WORK/screens-checked.txt" "$WORK/screen-ok.txt" "$WORK/screen-err.txt"
+(
+    # shellcheck disable=SC2329
+    px() { printf '0\n'; }
+    # shellcheck disable=SC2329
+    curl() {
+        local out=
+        while [ $# -gt 0 ]; do
+            if [ "$1" = -o ]; then out=$2; shift; fi
+            shift
+        done
+        cp "$WORK/$GOT_PAGE" "$out"
+        printf '%s' "$GOT_CODE"
+    }
+    BASE=https://lab.example.test:8443 COOKIES=$WORK
+    code=$(GOT_PAGE=edit-good.html GOT_CODE=200 get admin "$M/jobs/edit?id=j1" "$WORK/got.html")
+    [ "$code" = 200 ] || fail "get printed '$code', not 200"
+    code=$(GOT_PAGE=dup.html GOT_CODE=403 get admin "$M/jobs/add" "$WORK/got.html")
+    [ "$code" = 403 ] || fail "get printed '$code', not 403"
+) || exit 1
+[ "$(cat "$WORK/screens-checked.txt")" = jobs/edit ] || fail "get did not check the page it fetched with a 200 (and only it): '$(cat "$WORK/screens-checked.txt" 2>/dev/null)'"
+grep -qF 'ok   screen jobs/edit: one Plesk form; Run now is a control of its own' "$WORK/screen-ok.txt" && [ ! -s "$WORK/screen-err.txt" ] || fail "get's check of the job's page kept no pass: $(cat "$WORK/screen-ok.txt" "$WORK/screen-err.txt" 2>/dev/null)"
+pass "get checks the page it fetched with a 200 and records it in screens-checked.txt; a page answered otherwise is not checked"
 
 # ok() fails the run on a screen check that failed in a subshell, and
 # prints the passed checks before its own line.

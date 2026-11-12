@@ -545,6 +545,7 @@ regression_1() {
     [ -z "$(docker exec "$SFTP2" sh -c "find $SREPO -mindepth 1 | head -n 1")" ] || fail "the 0.3.0 backup wrote to the new destination: $(docker exec "$SFTP2" find $SREPO | head)"
     # The next release must keep the new destination too.
     KEPT030=$(kept030)
+    screen_require index/destination-add index/destination
     ok "destination $DEST_ID on sftp2.example.test added over HTTP (host key checked, tested, its own known_hosts.$DEST_ID); config.json gained only its entry, storagebox stays the default with the 0.3.0 known_hosts; settings, host key file, keys and timer unchanged; backup --all ran (files $files listed) and wrote nothing to $DEST_ID"
 }
 
@@ -626,6 +627,8 @@ slice_1() {
     [ "$(get admin "$M" "$WORK/overview-1.html")" = 200 ] || fail "Overview"
     grep -qF '1 OK · 0 failed' "$WORK/overview-1.html" || fail "Overview's Jobs tile does not read '1 OK · 0 failed'"
     grep -q "href=\"/modules/relical/index.php/restore/index?dom_id=$DOM\"" "$WORK/overview-1.html" || fail "Overview's Subscriptions table has no Restore link for example.test"
+    # Every form page has been opened by now: each must have been checked.
+    screen_require "${!SCREEN_BOX[@]}"
     ok "three Run nows each backed up files and example_wp tagged job:j1 and relical-job and thinned the job to its newest copy of each (Keep Last 1); the repository holds just those two; Jobs list, job page and Overview ('1 OK · 0 failed', Restore link) show the run as OK"
 
     say "slice 1.5 the night's backup --all on this server, started by hand"
