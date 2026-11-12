@@ -503,6 +503,43 @@ func TestForgetJobKeepEverythingRunsNoRestic(t *testing.T) {
 	}
 }
 
+// The forget of a Keep everything job contacts no destination, so a
+// breaker that has given up on the job's destination does not turn it
+// into a failure: every covered subscription still gets its OK result
+// with KeepEverythingNote, each one passed to Progress (which records
+// it), and the breaker is left as it was.
+func TestForgetJobKeepEverythingWithTheBreakerOpen(t *testing.T) {
+	e, _, log := jobEnv(t)
+	e.Job.Keep = config.Keep{Everything: true}
+	e.Breaker = NewBreaker()
+	e.Breaker.fails[e.Job.Destination] = BreakerTrips
+	e.Breaker.last[e.Job.Destination] = "connection refused"
+	var progressed []Result
+	e.Progress = func(rs []Result) { progressed = append(progressed, rs...) }
+	subs := e.JobSubscriptions()
+	if len(subs) == 0 {
+		t.Fatal("the job covers no subscription")
+	}
+	rs := e.ForgetJob(context.Background())
+	if len(rs) != len(subs) {
+		t.Fatalf("%+v", rs)
+	}
+	for i, s := range subs {
+		if r := rs[i]; !r.OK || r.Error != "" || r.Note != KeepEverythingNote || r.Subscription != s.Name || r.Action != "forget" || r.Job != e.Job.ID {
+			t.Errorf("%d: %+v", i, r)
+		}
+	}
+	if len(progressed) != len(rs) {
+		t.Errorf("Progress got %d results, want %d: %+v", len(progressed), len(rs), progressed)
+	}
+	if _, open := e.Breaker.open(e.Job.Destination); !open || e.Breaker.fails[e.Job.Destination] != BreakerTrips {
+		t.Errorf("the breaker changed: %+v", e.Breaker)
+	}
+	if log() != "" {
+		t.Errorf("a Keep everything job ran restic:\n%s", log())
+	}
+}
+
 // JobRetentionFor of a job with a Keep table thins: to the
 // subscription's own retention for the job when the inventory gives one,
 // else to the job's Keep table.

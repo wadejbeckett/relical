@@ -153,10 +153,25 @@ const KeepEverythingNote = "the job keeps everything (archive); nothing was forg
 
 // ForgetJob runs forgetJob for every subscription the run's job covers
 // (in inventory order), with the breaker. Without e.Job it forgets
-// nothing.
+// nothing. A job with Keep everything (archive) contacts no destination,
+// so it goes round the breaker: each subscription gets its
+// KeepEverythingNote result even when the breaker has given up on the
+// job's destination, and the breaker counts none of them.
 func (e Env) ForgetJob(ctx context.Context) []Result {
 	if e.Job == nil {
 		return []Result{}
+	}
+	if e.Job.Keep.Everything {
+		results := []Result{}
+		for _, s := range e.JobSubscriptions() {
+			if ctx.Err() != nil {
+				break
+			}
+			rs := []Result{e.forgetJob(ctx, s)}
+			e.progress(rs)
+			results = append(results, rs...)
+		}
+		return results
 	}
 	return e.eachRepository(ctx, e.JobSubscriptions(), "forget", func(s inventory.Subscription) Result { return e.forgetJob(ctx, s) })
 }
