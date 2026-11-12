@@ -734,7 +734,8 @@ const NoUnitsRetentionNote = "no backup unit; retention still applies to existin
 // its repository does (a subscription that became archive-only keeps old
 // mail snapshots, which are thinned to its retention); without a key, or
 // without a repository at its destination while a job covers it at
-// another (missingRepository), there is nothing to forget. The keep-daily, keep-weekly and keep-monthly rules count the
+// another and only a job's run can have given it its key
+// (missingRepository), there is nothing to forget. The keep-daily, keep-weekly and keep-monthly rules count the
 // last days, weeks and months that have a snapshot, not time back from
 // now, so once no new snapshots arrive the newest of them are kept and
 // never age out entirely.
@@ -806,21 +807,38 @@ func (e Env) noRepository(res Result, sub inventory.Subscription, err error) Res
 // missingRepository turns the error of the unlock that starts forget and
 // check into the result. Any error fails, as in 0.3.0, with one
 // exception: restic's exit 10 (the repository does not exist) for a
-// subscription that a job of the config covers at another destination
-// is the note JobDestinationNote. A job's run gives a key to every
-// subscription it covers, also one outside the 0.3.0 scope, while its
-// repository is made only at the job's destination, so for that
-// subscription a key does not mean a repository at its own destination.
-// restic creates nothing on that exit. A config without jobs, or a
-// subscription no job covers elsewhere, keeps the 0.3.0 failure: a
+// subscription that only a job's run can have given a key
+// (onlyAJobGaveItsKey) is the note JobDestinationNote. A job's run gives
+// a key to every subscription it covers, also one outside the 0.3.0
+// scope, while its repository is made only at the job's destination, so
+// for that subscription a key does not mean a repository at its own
+// destination. restic creates nothing on that exit. A config without
+// jobs, and every other subscription, keeps the 0.3.0 failure: a
 // repository missing behind its key is lost or unreachable.
 func (e Env) missingRepository(res Result, sub inventory.Subscription, err error) Result {
-	if restic.ExitCode(err) != restic.ExitNoRepository || !e.coveredElsewhere(sub) {
+	if restic.ExitCode(err) != restic.ExitNoRepository || !e.onlyAJobGaveItsKey(sub) {
 		return failed(res, err)
 	}
 	res.OK = true
 	res.Note = JobDestinationNote
 	return res
+}
+
+// onlyAJobGaveItsKey is whether sub's key can only have come from a
+// job's run: a job of the config covers it at another destination
+// (coveredElsewhere), 0.3.0 does not cover it now (no feature, no
+// archive) and state.json holds no entry at all for it (any unit, any
+// action: a later failed result overwrites one that held a snapshot). An
+// unreadable state.json counts as holding entries.
+func (e Env) onlyAJobGaveItsKey(sub inventory.Subscription) bool {
+	if len(sub.Features) > 0 || sub.Archive != nil || !e.coveredElsewhere(sub) {
+		return false
+	}
+	st, err := ReadState(e.Cfg.StateDir)
+	if err != nil {
+		return false
+	}
+	return len(st[sub.Name]) == 0
 }
 
 // coveredElsewhere is whether a job of the config covers sub and writes
@@ -843,7 +861,8 @@ func (e Env) coveredElsewhere(sub inventory.Subscription) bool {
 
 // JobDestinationNote is the note of the 0.3.0 forget and check for a
 // subscription whose repository is missing at its own destination while
-// a job covers it at another.
+// a job covers it at another, and which 0.3.0 neither covers nor has
+// recorded (onlyAJobGaveItsKey).
 const JobDestinationNote = "no repository at this destination; this subscription's copies are at its job's destination"
 
 const NoRepositoryNote = "no repository yet (nothing has been backed up)"

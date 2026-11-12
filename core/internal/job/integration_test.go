@@ -138,9 +138,10 @@ func TestRealUnreachableDestinationIsGivenUp(t *testing.T) {
 // TestRealJobRunLeavesThe030ForgetAndCheckAlone runs a job with the real
 // restic over a subscription outside the 0.3.0 scope (features []), at a
 // destination other than the default. The job gives the subscription a
-// key, but its 0.3.0 repository was never made: the nightly forget and
-// the weekly check then report JobDestinationNote instead of failing,
-// and create nothing there; the job's repository keeps its snapshot.
+// key, but its 0.3.0 repository was never made: the 0.3.0 forget then
+// reports JobDestinationNote instead of failing, its check has no unit
+// to check, and neither creates anything there; the job's repository
+// keeps its snapshot.
 func TestRealJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
 	bin := os.Getenv("RELICAL_RESTIC")
 	if bin == "" {
@@ -172,13 +173,14 @@ func TestRealJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
 			t.Errorf("%+v", r)
 		}
 	}
-	// Check of a subscription without units runs nothing; with a unit it
-	// reaches restic, which finds no repository.
+	// Check of a subscription without units runs nothing. Once 0.3.0
+	// covers it (a unit), its missing 0.3.0 repository is the 0.3.0
+	// failure again: restic finds no repository and creates none.
 	sub.Features = []string{"db"}
-	if r := e.Check(ctx, sub, ""); !r.OK || r.Note != JobDestinationNote {
+	if r := e.Check(ctx, sub, ""); r.OK || !strings.Contains(r.Error, "restic unlock: exit 10") || r.Note != "" {
 		t.Errorf("check: %+v", r)
 	}
-	if r := e.Forget(ctx, sub); !r.OK || r.Note != JobDestinationNote {
+	if r := e.Forget(ctx, sub); r.OK || !strings.Contains(r.Error, "restic unlock: exit 10") || r.Note != "" {
 		t.Errorf("forget with units: %+v", r)
 	}
 	if _, err := os.Stat(filepath.Join(old, "third.example.test")); !os.IsNotExist(err) {
