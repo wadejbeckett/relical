@@ -85,3 +85,38 @@ func TestRunNowWaiting(t *testing.T) {
 		t.Error("not a job id: taken")
 	}
 }
+
+// forget --job holds locks/forget-<id>.lock for its whole run; the pass
+// reads it as a forget of that job going while it is held.
+func TestHoldForget(t *testing.T) {
+	dir := placesDir(t)
+	if f, err := ForgetRunning(dir, "j1"); err != nil || f {
+		t.Fatalf("%v %v", f, err)
+	}
+	release, ok, err := HoldForget(dir, "j1")
+	if err != nil || !ok {
+		t.Fatalf("%v %v", ok, err)
+	}
+	if f, err := ForgetRunning(dir, "j1"); err != nil || !f {
+		t.Fatalf("held: %v %v", f, err)
+	}
+	if f, err := ForgetRunning(dir, "j2"); err != nil || f {
+		t.Fatalf("another job: %v %v", f, err)
+	}
+	if _, ok, err := HoldForget(dir, "j1"); err != nil || ok {
+		t.Fatalf("held twice: %v %v", ok, err)
+	}
+	release()
+	if f, err := ForgetRunning(dir, "j1"); err != nil || f {
+		t.Fatalf("released: %v %v", f, err)
+	}
+	if _, _, err := HoldForget(dir, "../x"); err == nil {
+		t.Error("not a job id: taken")
+	}
+	if _, err := ForgetRunning(dir, "../x"); err == nil {
+		t.Error("not a job id: read")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "locks", "forget-j1.lock")); err != nil {
+		t.Error(err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/clock"
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/job"
+	"github.com/wadejbeckett/relical/core/internal/testutil"
 )
 
 // Jobs at once (contract 0.4.0, "Jobs at once"): every job run takes one
@@ -45,12 +47,19 @@ func runChild() int {
 	return run(ctx, args, os.Stdout, os.Stderr)
 }
 
-// child is relical started as a process of its own.
+// child is relical started as a process of its own. Its stdout goes to
+// a file, so a test can read what it printed while it runs.
 type child struct {
-	cmd  *exec.Cmd
-	out  bytes.Buffer
-	errs bytes.Buffer
-	done chan int
+	cmd     *exec.Cmd
+	outFile string
+	errs    bytes.Buffer
+	done    chan int
+}
+
+// stdout is what the child has printed so far.
+func (c *child) stdout() string {
+	b, _ := os.ReadFile(c.outFile)
+	return string(b)
 }
 
 // startChild starts relical with args in a process of its own; a Run now
@@ -58,10 +67,15 @@ type child struct {
 func startChild(t *testing.T, args ...string) *child {
 	t.Helper()
 	b, _ := json.Marshal(args)
-	c := &child{done: make(chan int, 1)}
+	c := &child{done: make(chan int, 1), outFile: filepath.Join(t.TempDir(), "stdout")}
+	out, err := os.Create(c.outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
 	c.cmd = exec.Command(os.Args[0], "-test.run=^$")
 	c.cmd.Env = append(os.Environ(), childVar+"="+string(b), childPollVar+"=50ms")
-	c.cmd.Stdout, c.cmd.Stderr = &c.out, &c.errs
+	c.cmd.Stdout, c.cmd.Stderr = out, &c.errs
 	if err := c.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -80,17 +94,17 @@ func (c *child) wait(t *testing.T) (int, string) {
 	t.Helper()
 	select {
 	case code := <-c.done:
-		return code, c.out.String() + c.errs.String()
+		return code, c.stdout() + c.errs.String()
 	case <-time.After(60 * time.Second):
-		t.Fatalf("the child did not end: %s%s", c.out.String(), c.errs.String())
+		t.Fatalf("the child did not end: %s%s", c.stdout(), c.errs.String())
 	}
 	return 0, ""
 }
 
 // gate stands in front of the config's restic and holds the backup of
-// each job whose hold file exists until the test lets it go. Its events
-// file gets "+<job>" when a job's backup reaches restic and "-<job>" when
-// it ends.
+// each job whose hold file exists until the test lets it go, and the
+// forget of job J while hold-forget-J exists. Its events file gets
+// "+<job>" when a job's backup reaches restic and "-<job>" when it ends.
 type gate struct {
 	t   *testing.T
 	dir string
@@ -129,6 +143,12 @@ case " $* " in
       rc=$?
       echo "-$id" >> %[1]s/events
       exit $rc
+    fi ;;
+  *" forget "*)
+    id=$(printf '%%s\n' "$*" | sed -n 's/.*--tag job:\([a-z0-9-]*\).*/\1/p')
+    if [ -n "$id" ] && [ -e %[1]s/hold-forget-$id ]; then
+      : > %[1]s/held-forget-$id
+      while [ -e %[1]s/hold-forget-$id ]; do sleep 0.02; done
     fi ;;
 esac
 exec %[2]s "$@"
@@ -657,7 +677,8 @@ func TestJobsAtOnceMatchesTheContract(t *testing.T) {
 		"job J is due at <slot> and waits for a free place (jobs at once: <n>)",
 		"job J is no longer due; its run due at <slot> was not started",
 		"a Run now waits for a free place: this pass starts no job until it has one",
-		"`locks/place-<n>.lock`", "`locks/runnow-wait-J.lock`", "`forget --job J`",
+		"`locks/place-<n>.lock`", "`locks/runnow-wait-J.lock`", "`forget --job J`", "`locks/forget-J.lock`",
+		"job J is due at <slot> and waits for its forget --job run to end", "The results are printed as they come",
 		"`ConditionPathExists=/etc/relical/config.json`", "`OnFailure=relical-notify@%n.service`",
 		"with `TimeoutStartSec=infinity` instead of `TimeoutStartSec=20h`",
 	} {
@@ -669,5 +690,186 @@ func TestJobsAtOnceMatchesTheContract(t *testing.T) {
 		"KillMode=control-group\nTimeoutStartSec=infinity\nTimeoutStopSec=15min\nSuccessExitStatus=4\nNice=19\nIOSchedulingClass=idle\n```\n"
 	if strings.Count(sec, "```ini\n") != 1 || !strings.Contains(sec, unit) {
 		t.Errorf("the jobs unit's [Service] lines are not\n%s", unit)
+	}
+}
+
+// The first due job without a free place ends the look: a place that
+// frees between two start decisions of one look goes to the job that
+// fell due first (at the next look), never to a later job of that look.
+func TestAPlaceThatFreesInALookGoesToTheEarlierJob(t *testing.T) {
+	nov1 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	// In the config's order jb, ja; they fell due ja (09:00), jb (10:00).
+	cfg, state := dueConfig(t, dueJob("jb", hourlyRuns(0), nov1, true), dueJob("ja", dailyAt("09:00"), nov1, true))
+	oneAtATime(t, cfg)
+	fastLooks(t)
+	g := newGate(t, cfg)
+	os.MkdirAll(filepath.Join(state, "locks"), 0o700)
+	_, releasePlace, err := job.TakePlace(state, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	saved := startDecided
+	// The place frees right after ja found none, before jb is looked at.
+	startDecided = func(id string, o startOutcome) {
+		if id == "ja" && o == startNoPlace {
+			once.Do(releasePlace)
+		}
+	}
+	t.Cleanup(func() {
+		startDecided = saved
+		once.Do(releasePlace)
+	})
+	o := waitPass(t, startPass(t, cfg, day(10, 10)))
+	if o.code != 0 || len(o.rs) != 4 {
+		t.Fatalf("exit %d: %s", o.code, o.out)
+	}
+	if ev := strings.Join(g.events(), " "); ev != "+ja -ja +jb -jb" {
+		t.Errorf("events %s: the place that freed went to a job that fell due later", ev)
+	}
+}
+
+// A Run now that waited for a place backs up the inventory as it is once
+// it has its place: a subscription that came while it waited is backed
+// up too.
+func TestARunNowThatWaitedWorksOnThePresentInventory(t *testing.T) {
+	cfg, state := dueConfig(t, dueJob("j1", nil, day(0, 0), true))
+	oneAtATime(t, cfg)
+	invFile := filepath.Join(t.TempDir(), "inventory.json")
+	writeInv := func(subs []any) {
+		b, _ := json.Marshal(map[string]any{"version": 2, "subscriptions": subs})
+		if err := os.WriteFile(invFile+".new", b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(invFile+".new", invFile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var subs []any
+	editConfig(t, cfg, func(c map[string]any) {
+		subs = c["subscriptions"].([]any)
+		delete(c, "subscriptions")
+		c["inventory_command"] = []string{testutil.FakeInventoryScript(t, "cat '"+invFile+"'")}
+	})
+	writeInv(subs)
+	os.MkdirAll(filepath.Join(state, "locks"), 0o700)
+	_, releasePlace, err := job.TakePlace(state, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	t.Cleanup(func() { once.Do(releasePlace) })
+	runNow := startChild(t, "-config", cfg, "backup", "--job", "j1")
+	if !eventually(func() bool { return strings.Contains(runLog(state), "job j1 waits for a free place") }) {
+		t.Fatalf("no wait:\n%s", runLog(state))
+	}
+	writeInv(append(subs, dueSub("new.example.test", "19", []map[string]any{{"id": "j1"}})))
+	once.Do(releasePlace)
+	if code, out := runNow.wait(t); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if got, want := strings.Join(resticCalls(), ", "), "backup j1 example.test, backup j1 new.example.test, forget j1, forget j1"; got != want {
+		t.Errorf("restic calls %s, want %s", got, want)
+	}
+}
+
+// The pass prints each run's results as the run ends, while its other
+// runs go on, so the journal has them at once and the pass keeps no
+// list of them; what it prints in all is one list, as before.
+func TestThePassPrintsEachRunsResultsAsItEnds(t *testing.T) {
+	cfg, _ := dueConfig(t, dueJob("j1", hourlyRuns(0), day(0, 0), true), dueJob("j2", hourlyRuns(0), day(0, 0), true))
+	g := newGate(t, cfg)
+	g.hold("j2")
+	t.Setenv(clock.TestNowVar, fmt.Sprint(day(10, 10).Unix()))
+	pass := startChild(t, "-config", cfg, "backup", "--due")
+	g.waitHeld("j2")
+	if !eventually(func() bool { return strings.Count(pass.stdout(), `"job": "j1"`) == 2 }) {
+		g.release("j2")
+		t.Fatalf("j1's results were not printed while j2 ran: %q", pass.stdout())
+	}
+	g.release("j2")
+	code, _ := pass.wait(t)
+	var rs []job.Result
+	if err := json.Unmarshal([]byte(pass.stdout()), &rs); code != 0 || err != nil || len(rs) != 4 {
+		t.Fatalf("exit %d, %v: %s", code, err, pass.stdout())
+	}
+	if rs[0].Job != "j1" || rs[2].Job != "j2" {
+		t.Errorf("not in the order the runs ended: %+v", rs)
+	}
+}
+
+// What the pass prints as its runs end is, byte for byte, what emitJSON
+// prints for the same list.
+func TestThePassPrintsItsResultsAsEmitJSONDoes(t *testing.T) {
+	rs := []job.Result{
+		{Job: "j1", Action: "backup", Subscription: "example.test", Unit: "files", OK: true, Snapshot: "abc"},
+		{Job: "j2", Action: "forget", Error: "a <b> & c"},
+		{Job: "j3", Action: "backup", OK: true, Note: "job j3 is already running"},
+	}
+	for n := 0; n <= len(rs); n++ {
+		var want, got bytes.Buffer
+		emitJSON(&want, rs[:n], nil)
+		s := &resultStream{w: &got}
+		for _, r := range rs[:n] {
+			s.add(r)
+		}
+		s.end()
+		if got.String() != want.String() {
+			t.Errorf("%d results:\n%s\nwant\n%s", n, got.String(), want.String())
+		}
+		if s.failed != (n >= 2) {
+			t.Errorf("%d results: failed %v", n, s.failed)
+		}
+	}
+}
+
+// A due job whose forget --job runs (a Run now's prune, which makes no
+// copy) is not skipped for it: it stays due, with a note, and starts
+// once the forget has ended. A second forget --job of it meanwhile is
+// skipped.
+func TestADueJobWaitsForItsForget(t *testing.T) {
+	cfg, state := dueConfig(t, dueJob("j1", hourlyRuns(0), day(0, 0), true))
+	fastLooks(t)
+	g := newGate(t, cfg)
+	// A Run now first, so the job has copies to thin.
+	if code, out := runCLI("-config", cfg, "backup", "--job", "j1"); code != 0 {
+		t.Fatalf("Run now: %d %s", code, out)
+	}
+	g.hold("forget-j1")
+	forget := startChild(t, "-config", cfg, "forget", "--job", "j1")
+	g.waitHeld("forget-j1")
+	if code, out := runCLI("-config", cfg, "forget", "--job", "j1"); code != 0 || !strings.Contains(out, "job j1 is already running; this start was skipped") {
+		t.Errorf("a second forget --job: %d %s", code, out)
+	}
+	done := startPass(t, cfg, day(10, 10))
+	if !eventually(func() bool {
+		return strings.Contains(runLog(state), "job j1 is due at 2026-11-12T10:00:00Z and waits for its forget --job run to end")
+	}) {
+		g.release("forget-j1")
+		t.Fatalf("no note of the wait for the forget:\n%s", runLog(state))
+	}
+	settle()
+	if n := strings.Count(strings.Join(g.events(), " "), "+j1"); n != 1 {
+		t.Fatalf("j1 backed up beside its forget: %v", g.events())
+	}
+	if _, ok := readDues(t, state)["j1"]; ok {
+		t.Fatalf("j1's slot served while its forget ran: %+v", readDues(t, state))
+	}
+	if strings.Count(runLog(state), "waits for its forget --job run to end") != 1 {
+		t.Errorf("the note more than once per slot:\n%s", runLog(state))
+	}
+	g.release("forget-j1")
+	if code, out := forget.wait(t); code != 0 {
+		t.Fatalf("forget --job: exit %d %s", code, out)
+	}
+	o := waitPass(t, done)
+	if o.code != 0 || strings.Count(strings.Join(g.events(), " "), "+j1") != 2 || len(o.rs) != 2 {
+		t.Fatalf("exit %d, events %v: %s", o.code, g.events(), o.out)
+	}
+	if strings.Contains(runLog(state), "was skipped") && !strings.Contains(runLog(state), "this start was skipped") {
+		t.Errorf("a due run was skipped:\n%s", runLog(state))
+	}
+	if e := readDues(t, state)["j1"]; e.Started == nil || !e.Since.Equal(day(10, 0)) {
+		t.Errorf("j1: %+v", e)
 	}
 }

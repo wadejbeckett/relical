@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -63,7 +64,8 @@ func dueNow() time.Time { return clock.Arithmetic()() }
 // next one. It ends when none of its runs is going and nothing is due,
 // or, past dueCap, at the first moment none of its runs is going. Exit 1
 // when a result failed; a stopped pass starts nothing more, its runs end
-// as interrupted, and it exits 4 (run's deferred check).
+// as interrupted, and it exits 4 (run's deferred check). It prints each
+// run's results as the run ends (resultStream), all in one list.
 func runDue(ctx context.Context, cfgPath string, env job.Env, openLog func() *job.Log, stdout, stderr io.Writer) int {
 	cfg := env.Cfg
 	if len(cfg.Jobs) == 0 {
@@ -86,20 +88,59 @@ func runDue(ctx context.Context, cfgPath string, env job.Env, openLog func() *jo
 	if err != nil {
 		return fail(err)
 	}
+	out := &resultStream{w: stdout}
 	p := &jobsPass{
-		cfgPath: cfgPath, base: env, openLog: openLog, stderr: &syncWriter{w: stderr},
+		cfgPath: cfgPath, base: env, openLog: openLog, stderr: &syncWriter{w: stderr}, out: out,
 		cfg: cfg, dues: dues,
-		running: map[string]bool{}, waiting: map[string]time.Time{}, givenUp: map[string]time.Time{},
+		running: map[string]bool{}, waiting: map[string]time.Time{}, givenUp: map[string]time.Time{}, forgetWaits: map[string]time.Time{},
 		done: make(chan runEnd),
 	}
-	results := p.run(ctx)
-	code := emitJSON(stdout, results, nil) // already logged as they came
-	for _, r := range results {
-		if !r.OK {
-			code = 1
-		}
+	p.run(ctx)
+	out.end()
+	if out.failed {
+		return 1
 	}
-	return code
+	return 0
+}
+
+// resultStream prints a pass's results as they come, as one list that is
+// byte for byte what emitJSON prints for it, so the pass keeps none of
+// them however long it lives: the journal has each run's results when the
+// run ends. It remembers only whether one failed, for the exit code.
+type resultStream struct {
+	w      io.Writer
+	n      int
+	failed bool
+}
+
+func (s *resultStream) add(rs ...job.Result) {
+	for _, r := range rs {
+		if !r.OK {
+			s.failed = true
+		}
+		b, err := json.MarshalIndent(r, "  ", "  ")
+		if err != nil {
+			// A Result is plain data and always marshals; keep the list
+			// whole if it ever did not.
+			b, _ = json.Marshal(map[string]string{"job": r.Job, "error": err.Error()})
+			s.failed = true
+		}
+		sep := ",\n  "
+		if s.n == 0 {
+			sep = "[\n  "
+		}
+		s.w.Write(append([]byte(sep), b...))
+		s.n++
+	}
+}
+
+// end closes the list: "[]" when it is empty.
+func (s *resultStream) end() {
+	if s.n == 0 {
+		io.WriteString(s.w, "[]\n")
+		return
+	}
+	io.WriteString(s.w, "\n]\n")
 }
 
 // syncWriter lets the runs of one pass write to one stderr.
@@ -114,7 +155,7 @@ func (s *syncWriter) Write(b []byte) (int, error) {
 	return s.w.Write(b)
 }
 
-// jobsPass is one backup --due pass. Its maps and results belong to the
+// jobsPass is one backup --due pass. Its maps and out belong to the
 // goroutine of run; each started job runs in a goroutine of its own and
 // hands its results back through done.
 type jobsPass struct {
@@ -129,12 +170,16 @@ type jobsPass struct {
 	// that found no free place, by the slot they wait for; givenUp,
 	// the jobs whose start failed, by the slot this pass no longer
 	// tries (the next pass does).
-	running  map[string]bool
-	waiting  map[string]time.Time
-	givenUp  map[string]time.Time
-	yielding bool
-	done     chan runEnd
-	results  []job.Result
+	running map[string]bool
+	waiting map[string]time.Time
+	givenUp map[string]time.Time
+	// forgetWaits are the due jobs whose forget --job runs, by the slot
+	// whose note was written.
+	forgetWaits map[string]time.Time
+	yielding    bool
+	done        chan runEnd
+	// out prints the results as they come.
+	out *resultStream
 }
 
 type runEnd struct {
@@ -151,7 +196,7 @@ const (
 	lookStopStart             // config.json or jobs-due.json cannot be read: start nothing more
 )
 
-func (p *jobsPass) run(ctx context.Context) []job.Result {
+func (p *jobsPass) run(ctx context.Context) {
 	born := time.Now()
 	starting := true
 	for {
@@ -161,14 +206,14 @@ func (p *jobsPass) run(ctx context.Context) []job.Result {
 		if starting {
 			switch p.look(ctx, time.Since(born) >= dueCap) {
 			case lookEnd:
-				return p.results
+				return
 			case lookStopStart:
 				starting = false
 			}
 		}
 		if !starting {
 			if len(p.running) == 0 {
-				return p.results
+				return
 			}
 			p.ended(<-p.done)
 			continue
@@ -184,7 +229,7 @@ func (p *jobsPass) run(ctx context.Context) []job.Result {
 
 func (p *jobsPass) ended(e runEnd) {
 	delete(p.running, e.id)
-	p.results = append(p.results, e.results...)
+	p.out.add(e.results...)
 }
 
 // failed gives job id a failed result with err, in the pass's run log.
@@ -194,13 +239,13 @@ func (p *jobsPass) failed(id string, err error) {
 	} else {
 		p.openLog().Error(err)
 	}
-	p.results = append(p.results, job.Result{Job: id, Action: "backup", Time: p.base.Now().UTC(), Error: err.Error()})
+	p.out.add(job.Result{Job: id, Action: "backup", Time: p.base.Now().UTC(), Error: err.Error()})
 }
 
 // noted gives job id an OK result with note, in the pass's run log.
 func (p *jobsPass) noted(id, note string) {
 	p.openLog().Note(note)
-	p.results = append(p.results, job.Result{Job: id, Action: "backup", Time: p.base.Now().UTC(), OK: true, Note: note})
+	p.out.add(job.Result{Job: id, Action: "backup", Time: p.base.Now().UTC(), OK: true, Note: note})
 }
 
 // dueOrder is job.DueOrder without the jobs this pass gave up on for the
@@ -281,7 +326,9 @@ func (p *jobsPass) look(ctx context.Context, capped bool) look {
 		return lookAgain
 	}
 	for _, d := range order {
-		switch p.start(ctx, d.Job.ID, now) {
+		o := p.start(ctx, d.Job.ID, now)
+		startDecided(d.Job.ID, o)
+		switch o {
 		case startNoPlace:
 			// The places go in the order the jobs fell due: a place
 			// that frees meanwhile is the earlier job's at the next look.
@@ -295,6 +342,10 @@ func (p *jobsPass) look(ctx context.Context, capped bool) look {
 
 type startOutcome int
 
+// startDecided is called after each start decision of a look, with the
+// job and the outcome: a test's hook, which does nothing here.
+var startDecided = func(id string, o startOutcome) {}
+
 const (
 	startDone    startOutcome = iota // started, skipped, not due or given up: go on to the next job
 	startNoPlace                     // due, but every place is held
@@ -303,10 +354,11 @@ const (
 
 // start starts job id when config.json and jobs-due.json, read again now,
 // still have it on and due: its lock, a place, the inventory, then its
-// start recorded in jobs-due.json and the run in a goroutine. A held job
-// lock is a run still going (a Run now): that due time is served and
-// skipped (MODEL 1.2.4). Without a free place nothing is recorded and the
-// job stays due.
+// start recorded in jobs-due.json and the run in a goroutine. A job lock
+// held by a backup still going (a Run now) serves and skips that due time
+// (MODEL 1.2.4); one held by a forget --job, which makes no copy, leaves
+// the job due, with a note once per slot. Without a free place nothing is
+// recorded and the job stays due.
 func (p *jobsPass) start(ctx context.Context, id string, now time.Time) startOutcome {
 	cfg, err := config.Load(p.cfgPath)
 	if err != nil {
@@ -337,8 +389,29 @@ func (p *jobsPass) start(ctx context.Context, id string, now time.Time) startOut
 		return giveUp(err)
 	}
 	unlockJob, err := job.JobLock(cfg.StateDir, id)
+	if errors.Is(err, job.ErrJobRunning) {
+		// A forget --job holds locks/forget-<id>.lock around the job's
+		// lock. Read after the job's lock, so a forget that ended in
+		// between is seen as gone and the job's lock is tried once more.
+		forgetting, ferr := job.ForgetRunning(cfg.StateDir, id)
+		switch {
+		case ferr != nil:
+			return giveUp(ferr)
+		case forgetting:
+			// A forget makes no copy: the job stays due and starts at a
+			// look after the forget has ended.
+			if w, ok := p.forgetWaits[id]; !ok || !w.Equal(slot) {
+				p.forgetWaits[id] = slot
+				p.openLog().Note(fmt.Sprintf("job %s is due at %s and waits for its forget --job run to end", id, slotText(slot)))
+			}
+			return startDone
+		}
+		unlockJob, err = job.JobLock(cfg.StateDir, id)
+	}
 	switch {
 	case errors.Is(err, job.ErrJobRunning):
+		// A backup of the job (a Run now) is going, or waits for its
+		// place: it makes the copy of this due time.
 		delete(p.waiting, id)
 		if err := job.RecordDue(cfg.StateDir, id, slot, nil); err != nil {
 			return giveUp(err)

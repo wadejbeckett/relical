@@ -90,3 +90,29 @@ func RunNowWaiting(stateDir string) (bool, error) {
 	}
 	return false, nil
 }
+
+// HoldForget takes locks/forget-<id>.lock, exclusive and non-blocking,
+// which forget --job holds from before it takes the job's lock until
+// after it lets it go; ok false when another forget --job of the job
+// holds it. The jobs pass reads it (ForgetRunning) to tell a held job
+// lock of a forget, which makes no copy, from that of a backup.
+func HoldForget(stateDir, id string) (release func(), ok bool, err error) {
+	if !config.ValidJobID(id) {
+		return nil, false, fmt.Errorf("%q is not a job id", id)
+	}
+	return tryFlock(filepath.Join(stateDir, "locks", "forget-"+id+".lock"))
+}
+
+// ForgetRunning is whether a forget --job of job id holds
+// locks/forget-<id>.lock.
+func ForgetRunning(stateDir, id string) (bool, error) {
+	release, free, err := HoldForget(stateDir, id)
+	if err != nil {
+		return false, err
+	}
+	if !free {
+		return true, nil
+	}
+	release()
+	return false, nil
+}

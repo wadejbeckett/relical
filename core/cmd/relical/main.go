@@ -770,7 +770,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 // job:<id> made by this server).
 //
 // It takes the job's lock (job.JobLock): a second start of a job that is
-// running is skipped with a note (exit 0). Then one of the Jobs at once
+// running is skipped with a note (exit 0); forget --job first holds
+// locks/forget-<id>.lock (job.HoldForget) until after the job's lock is
+// let go, and is skipped the same way when another forget holds it. Then one of the Jobs at once
 // places, waiting for one with a note in the run log (waitForPlace) and
 // holding the job's lock meanwhile, so the job shows as running and
 // nothing starts it twice; then it loads the inventory and runs, stopped
@@ -779,13 +781,29 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 // from them by the repository lock (job's lockRepository), which it
 // waits for as long as it takes.
 func runJobCommand(ctx context.Context, cmd string, env job.Env, j *config.Job, noForget bool, lg *job.Log, stdout, stderr io.Writer) int {
-	unlock, err := job.JobLock(env.Cfg.StateDir, j.ID)
-	if errors.Is(err, job.ErrJobRunning) {
+	skipped := func() int {
 		note := fmt.Sprintf("job %s is already running; this start was skipped", j.ID)
 		if lg != nil {
 			lg.Note(note)
 		}
 		return emitJSON(stdout, []job.Result{{Job: j.ID, Action: cmd, Time: env.Now().UTC(), OK: true, Note: note}}, nil)
+	}
+	if cmd == "forget" {
+		// Held around the job's lock, so the jobs pass knows a forget
+		// holds it and leaves the job due instead of skipping its due
+		// time (a forget makes no copy). Let go after the job's lock.
+		releaseForget, ok, err := job.HoldForget(env.Cfg.StateDir, j.ID)
+		if err != nil {
+			return emitJSON(stdout, nil, logError(lg, err))
+		}
+		if !ok {
+			return skipped()
+		}
+		defer releaseForget()
+	}
+	unlock, err := job.JobLock(env.Cfg.StateDir, j.ID)
+	if errors.Is(err, job.ErrJobRunning) {
+		return skipped()
 	}
 	if err != nil {
 		return emitJSON(stdout, nil, logError(lg, err))
