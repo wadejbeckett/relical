@@ -410,8 +410,8 @@ func TestMissingRepositoryFailsWithoutAJobElsewhere(t *testing.T) {
 // forget --job j1 thins only j1's copies made by this server, in each
 // subscription's repository at the job's destination: --tag job:j1 and
 // --host, with the subscription's own retention for j1 when the
-// inventory gives one (Inventory::KEEP_EVERYTHING included), else the
-// job's Keep. A subscription j1 does not cover is not touched.
+// inventory gives one (10000 of each included), else the job's Keep. A
+// subscription j1 does not cover is not touched.
 func TestForgetJobUsesItsFiltersAndEachSubscriptionsKeep(t *testing.T) {
 	e, env, log := jobEnv(t)
 	e.Job.Keep = config.Keep{Hourly: 6, Daily: 7, Weekly: 4, Monthly: 3, Last: 1}
@@ -453,6 +453,86 @@ func TestForgetJobUsesItsFiltersAndEachSubscriptionsKeep(t *testing.T) {
 	}
 	if strings.Contains(log(), "relical-job") {
 		t.Errorf("a job's forget keeps relical-job, so it would keep everything:\n%s", log())
+	}
+}
+
+// A job with Keep everything (archive) thins nothing: its forget runs no
+// restic at all (no unlock, no forget, no prune) for any subscription it
+// covers, with or without a key, and each result is OK with the note
+// KeepEverythingNote. A subscription's own retention for the job in the
+// inventory never makes it thin: not the extension's
+// Inventory::KEEP_EVERYTHING (10000 of daily, weekly, monthly and last),
+// not 10000 of each with hourly, not a retention that would thin.
+func TestForgetJobKeepEverythingRunsNoRestic(t *testing.T) {
+	e, env, log := jobEnv(t)
+	e.Job.Keep = config.Keep{Everything: true}
+	extension := config.Retention{Daily: 10000, Weekly: 10000, Monthly: 10000, Last: 10000}
+	all := config.Retention{Hourly: 10000, Daily: 10000, Weekly: 10000, Monthly: 10000, Last: 10000}
+	e.Inv.Subscriptions[1].Jobs = append(e.Inv.Subscriptions[1].Jobs, inventory.SubscriptionJob{ID: "j1", Retention: &extension})
+	e.Inv.Subscriptions[2].Jobs = []inventory.SubscriptionJob{{ID: "j1", Retention: &all}}
+	fourth := e.Inv.Subscriptions[2]
+	fourth.Name = "fourth.example.test"
+	fourth.Jobs = []inventory.SubscriptionJob{{ID: "j1", Retention: &config.Retention{Last: 1}}}
+	e.Inv.Subscriptions = append(e.Inv.Subscriptions, fourth)
+	// Keys for all but third.example.test; a missing repository would
+	// otherwise show as an unlock.
+	for _, s := range []string{"example.test", "other.example.test", "fourth.example.test"} {
+		writeKey(t, e, s)
+	}
+	env["FAKE_UNLOCK_EXIT"] = "10"
+	names := []string{"example.test", "other.example.test", "third.example.test", "fourth.example.test"}
+	for _, s := range e.JobSubscriptions() {
+		if keep, thins := e.JobRetentionFor(s); thins || keep != (config.Retention{}) {
+			t.Errorf("%s: JobRetentionFor = %+v, %v", s.Name, keep, thins)
+		}
+	}
+	rs := e.ForgetJob(context.Background())
+	if len(rs) != len(names) {
+		t.Fatalf("%+v", rs)
+	}
+	for i, name := range names {
+		if r := rs[i]; !r.OK || r.Error != "" || r.Note != KeepEverythingNote || r.Subscription != name || r.Action != "forget" || r.Job != "j1" || r.Unit != "" {
+			t.Errorf("%d: %+v", i, r)
+		}
+	}
+	if log() != "" {
+		t.Errorf("a Keep everything job ran restic:\n%s", log())
+	}
+	if repos := repoEnv(env); repos != "" {
+		t.Errorf("a repository was opened:\n%s", repos)
+	}
+}
+
+// JobRetentionFor of a job with a Keep table thins: to the
+// subscription's own retention for the job when the inventory gives one,
+// else to the job's Keep table.
+func TestJobRetentionForAKeepTable(t *testing.T) {
+	e, _, _ := jobEnv(t)
+	e.Job.Keep = config.Keep{Hourly: 24, Daily: 7}
+	sub := mustSub(t, e, "example.test")
+	if keep, thins := e.JobRetentionFor(sub); !thins || keep != (config.Retention{Hourly: 24, Daily: 7}) {
+		t.Errorf("%+v %v", keep, thins)
+	}
+	sub.Jobs = []inventory.SubscriptionJob{{ID: "j1", Retention: &config.Retention{Daily: 3}}}
+	if keep, thins := e.JobRetentionFor(sub); !thins || keep != (config.Retention{Daily: 3}) {
+		t.Errorf("%+v %v", keep, thins)
+	}
+}
+
+// On a server with a Keep everything job, the 0.3.0 forget runs exactly
+// the 0.3.0 arguments (with --keep-tag relical-job, as since S1-C3), so
+// it never thins that job's copies either.
+func TestThe030ForgetBesideAKeepEverythingJob(t *testing.T) {
+	e, _, log := jobEnv(t)
+	e.Cfg.Jobs[0].Keep = config.Keep{Everything: true}
+	e.Job = nil
+	sub := mustSub(t, e, "other.example.test")
+	writeKey(t, e, sub.Name)
+	if r := e.Forget(context.Background(), sub); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	if got := strings.Join(logLines(log()), "\n"); got != "unlock\nforget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --keep-tag relical-job --prune" {
+		t.Errorf("%s", got)
 	}
 }
 
