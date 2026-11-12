@@ -2,9 +2,11 @@
 #
 # Checks of lab-lib.sh that need Docker but not Plesk: a lab never
 # removes what it did not make, a name that could meet another lab's
-# regression set is refused, the 0.3.0 snapshot ids are real ids, and the
+# regression set is refused, the 0.3.0 snapshot ids are real ids, the
 # SFTP container of a held lab keeps its port when it is restarted after
-# the run's temporary folder is gone. It uses only alpine:3 and
+# the run's temporary folder is gone, and the screen checks of a page's
+# HTML (doubled ids, a script before its form, Run now) fail on bad
+# fixture pages and pass on good ones. It uses only alpine:3 and
 # atmoz/sftp:alpine (both small), publishes no port, and removes every
 # container and network it made.
 #
@@ -129,5 +131,129 @@ pass "snap_id gives the short id and fails on a missing unit or an empty id"
     ! exists_c "$SFTP" && ! exists_n "$NET" || fail "lab_remove left the container or network this run made"
 ) || exit 1
 pass "the SFTP container restarts on port 2222 without the run's folder, and lab_remove removes what the run made"
+
+# 6. The screen checks (screen_check), on fixture pages shaped as Plesk
+# sends an extension's page: the extension's content in a <template> that
+# Plesk's script moves into #main, with Plesk's own markup around it.
+page() { # page <file>: the content on stdin, wrapped as Plesk wraps it
+    {
+        printf '<!DOCTYPE html><html><head><title>Relical for Plesk</title>\n'
+        printf '<input type="hidden" id="forgery_protection_token" value="0123">\n</head><body><div id="main"></div>\n'
+        printf '<template id="gen-id-0123456789abcdef">'
+        cat
+        printf '</template>\n<script>document.getElementById("main");</script>\n</body></html>\n'
+    } > "$1"
+}
+# A Plesk form as pm_Form_Simple draws it: every such form has these ids,
+# and its script dresses the first element with the id btn-send.
+plesk_form() { # plesk_form <rows> [<title>]
+    printf '<form method="post" action="" enctype="application/x-www-form-urlencoded">'
+    printf '<input type="hidden" name="forgery_protection_token" id="form_forgery_protection_token" value="0123">%s' "$1"
+    printf '<div class="btns-box"><button type="submit" id="btn-send"></button> <a id="btn-cancel">Cancel</a></div>'
+    printf '<script type="text/javascript">new Jsw.CommandButton({applyTo: "btn-send", title: "%s"});</script></form>\n' "${2:-Save}"
+}
+NAME_ROW='<div class="form-row"><label for="job_name">Name</label><input type="text" name="job_name" id="job_name" value=""></div>'
+JOB_BOX='<div id="relical-job" data-config="{}"><div id="relical-job-keep">Keep</div></div>
+<script type="text/javascript">(function () { var box = document.getElementById("relical-job"); })();</script>'
+DEST_BOX='<div id="relical-dest" data-config="{}"></div>
+<script type="text/javascript">(function () { var n = document.querySelector("[name=dest_host]"); })();</script>'
+RUN_FORM='<form method="post" action="/modules/relical/index.php/jobs/run" id="relical-run-now-form"><input type="hidden" name="forgery_protection_token" value="0123"><input type="hidden" name="job_id" value="j1"><button type="submit" class="relical-button" id="relical-run-now">Run now</button></form>'
+SAVED_BOX='<div id="relical-job-saved"></div>
+<script type="text/javascript">(function () { var rows = document.getElementById("relical-job-saved"); })();</script>'
+# screen <path> <file>: screen_check alone; succeeds when it kept no fault,
+# the faults are in $WORK/screen-err.txt and the passes in screen-ok.txt.
+screen() {
+    rm -f "$WORK/screen-ok.txt" "$WORK/screen-err.txt"
+    screen_check "$1" "$2"
+    [ ! -s "$WORK/screen-err.txt" ]
+}
+# screen_fails <path> <file> <reason>: the page fails, naming the reason.
+screen_fails() {
+    if screen "$1" "$2"; then fail "the screen check passed $(basename "$2") as $1: $(cat "$WORK/screen-ok.txt")"; fi
+    grep -qF -- "$3" "$WORK/screen-err.txt" || fail "the screen check failed $(basename "$2") but not for '$3': $(cat "$WORK/screen-err.txt")"
+}
+# screen_passes <path> <file> <count>: the page passes with <count> ok lines.
+screen_passes() {
+    screen "$1" "$2" || fail "the screen check failed $(basename "$2") as $1: $(cat "$WORK/screen-err.txt")"
+    [ "$(wc -l < "$WORK/screen-ok.txt")" = "$3" ] || fail "$(basename "$2") as $1 printed not $3 ok lines: $(cat "$WORK/screen-ok.txt")"
+}
+M=/modules/relical/index.php
+
+[ "$(screen_route "$M")" = index/index ] && [ "$(screen_route /modules/relical/)" = index/index ] && [ "$(screen_route "$M/jobs")" = jobs/index ] \
+    && [ "$(screen_route "$M/jobs/edit?id=j1")" = jobs/edit ] && [ "$(screen_route "$M/index/destination?id=d1")" = index/destination ] \
+    || fail "screen_route does not give the controller and action of a page's path"
+pass "screen_route gives the controller and action of a Relical page's path"
+
+# (a) Doubled ids, only inside the extension's content.
+printf '<div class="relical-zone"><span id="zone">Server time: UTC</span></div><p id="note">one</p><p id="note">two</p>' | page "$WORK/dup.html"
+screen_fails "$M" "$WORK/dup.html" 'the id "note" occurs 2 times'
+printf '<div class="relical-zone"><span id="zone">Server time: UTC</span></div><p id="note">one</p>' | page "$WORK/overview.html"
+screen_passes "$M" "$WORK/overview.html" 1
+grep -qF 'ok   screen index/index: no element id twice' "$WORK/screen-ok.txt" || fail "the ok line names no page: $(cat "$WORK/screen-ok.txt")"
+pass "(a) a page with an id twice in its content fails, naming the id; the same page with it once passes (the forgery token of Plesk's own page outside the content is not counted)"
+
+{ plesk_form '<div class="form-row"><input name="sftp_host"></div>'; plesk_form '<div class="form-row"><input name="archive_mode"></div>'; } | page "$WORK/two-forms.html"
+screen_fails "$M/restore/index?dom_id=1" "$WORK/two-forms.html" 'the id "btn-send" occurs 2 times'
+screen_passes "$M/index/settings" "$WORK/two-forms.html" 1
+grep -qF 'the as-built 0.3.0 settings page' "$WORK/screen-ok.txt" || fail "index/settings is let through without naming why: $(cat "$WORK/screen-ok.txt")"
+SCREEN_030=1 screen_passes "$M" "$WORK/two-forms.html" 1
+pass "(a) two Plesk forms on one page fail on btn-send, except the as-built 0.3.0 settings page (index/settings, and the 0.3.0 package's own first page), which is named"
+
+printf '<p>no template</p>' > "$WORK/bare.html"
+screen_fails "$M" "$WORK/bare.html" 'no extension content'
+pass "(a) a page without the extension's content fails rather than passing unread"
+
+# (b) The page scripts after the form: the order of d06faab (the script
+# before the form) fails, the order of S1-F1 passes, on each page.
+{ printf '%s\n' "$JOB_BOX"; plesk_form "$NAME_ROW"; } | page "$WORK/add-early.html"
+screen_fails "$M/jobs/add" "$WORK/add-early.html" '(b) a script that looks up markup runs before the form exists'
+grep -qF 'the page script box #relical-job stands before the end of the form' "$WORK/screen-err.txt" || fail "the early box is not named: $(cat "$WORK/screen-err.txt")"
+{ plesk_form "$NAME_ROW"; printf '%s\n' "$JOB_BOX"; } | page "$WORK/add-good.html"
+screen_passes "$M/jobs/add" "$WORK/add-good.html" 2
+grep -qF 'ok   screen jobs/add: every page script that looks up markup stands after the form' "$WORK/screen-ok.txt" || fail "no ok line for the order: $(cat "$WORK/screen-ok.txt")"
+{ printf '<script>document.addEventListener("DOMContentLoaded", function () { document.getElementById("relical-job"); });</script>'; plesk_form "$NAME_ROW"; printf '%s\n' "$JOB_BOX"; } | page "$WORK/add-waits.html"
+screen_passes "$M/jobs/add" "$WORK/add-waits.html" 2
+plesk_form "$NAME_ROW" | page "$WORK/add-nobox.html"
+screen_fails "$M/jobs/add" "$WORK/add-nobox.html" 'the page script box #relical-job is not on the page'
+printf '<p>This version runs one job.</p>' | page "$WORK/add-one-job.html"
+screen_passes "$M/jobs/add" "$WORK/add-one-job.html" 2
+for route in index/destination-add 'index/destination?id=d1'; do
+    { printf '%s\n' "$DEST_BOX"; plesk_form '<div class="form-row"><input name="dest_host"></div>'; } | page "$WORK/dest-early.html"
+    screen_fails "$M/$route" "$WORK/dest-early.html" '(b) a script that looks up markup runs before the form exists'
+    { plesk_form '<div class="form-row"><input name="dest_host"></div>'; printf '%s\n' "$DEST_BOX"; } | page "$WORK/dest-good.html"
+    screen_passes "$M/$route" "$WORK/dest-good.html" 2
+done
+pass "(b) on Add job and both destination pages a script before the form fails and the box after it passes; one that waits for DOMContentLoaded passes; a form page without its script box fails; Add job with no form (one job saved) passes"
+
+# (c) The job's page: one Plesk form, Run now a control of its own.
+{ printf '%s\n' "$RUN_FORM"; plesk_form "$NAME_ROW"; printf '%s\n' "$SAVED_BOX"; } | page "$WORK/edit-good.html"
+screen_passes "$M/jobs/edit?id=j1" "$WORK/edit-good.html" 3
+grep -qF 'ok   screen jobs/edit: one Plesk form; Run now is a control of its own' "$WORK/screen-ok.txt" || fail "no ok line for Run now: $(cat "$WORK/screen-ok.txt")"
+# As at d06faab: Run now was a Plesk form of its own, its title set by
+# its script, so its button and the job form's share btn-send.
+{ plesk_form '<input type="hidden" name="job_id" value="j1">' 'Run now' | sed 's#action=""#action="/modules/relical/index.php/jobs/run"#'; plesk_form "$NAME_ROW"; printf '%s\n' "$SAVED_BOX"; } | page "$WORK/edit-two-forms.html"
+screen_fails "$M/jobs/edit?id=j1" "$WORK/edit-two-forms.html" '(a) the id "btn-send" occurs 2 times'
+grep -qF '(c) 2 Plesk forms (elements with the id btn-send), not one' "$WORK/screen-err.txt" && grep -qF '(c) no control with the visible text "Run now" in its own markup' "$WORK/screen-err.txt" \
+    || fail "the job's page with two Plesk forms does not fail (c) on both counts: $(cat "$WORK/screen-err.txt")"
+{ printf '%s\n' "$RUN_FORM" | sed 's#<button.*</button>#<script>document.getElementById("relical-run-now-form").innerHTML += "<button type=\\"submit\\" id=\\"relical-run-now\\">Run now</button>";</script>#'; plesk_form "$NAME_ROW"; printf '%s\n' "$SAVED_BOX"; } | page "$WORK/edit-script-text.html"
+screen_fails "$M/jobs/edit?id=j1" "$WORK/edit-script-text.html" '(c) no control with the visible text "Run now" in its own markup'
+{ printf '%s\n' "$RUN_FORM" | sed 's#jobs/run#jobs/edit#'; plesk_form "$NAME_ROW"; printf '%s\n' "$SAVED_BOX"; } | page "$WORK/edit-wrong-target.html"
+screen_fails "$M/jobs/edit?id=j1" "$WORK/edit-wrong-target.html" '(c) no control with the visible text "Run now"'
+{ printf '%s\n' "$RUN_FORM"; printf '%s\n' "$SAVED_BOX"; plesk_form "$NAME_ROW"; } | page "$WORK/edit-early.html"
+screen_fails "$M/jobs/edit?id=j1" "$WORK/edit-early.html" '(b) a script that looks up markup runs before the form exists'
+pass "(c) the job's page passes with one Plesk form and Run now in its own form to jobs/run; it fails with Run now as a second Plesk form (as at d06faab), with Run now's text set by a script, posting elsewhere, or with its script before the form"
+
+# ok() fails the run on a screen check that failed in a subshell, and
+# prints the passed checks before its own line.
+screen "$M" "$WORK/dup.html" || true
+if (ok "after a failed screen check") > "$WORK/ok-out.txt" 2>&1; then fail "ok() passed after a failed screen check"; fi
+grep -qF 'a Relical screen failed a check of its HTML' "$WORK/ok-out.txt" && grep -qF 'screen index/index (GET /modules/relical/index.php): (a) the id "note" occurs 2 times' "$WORK/ok-out.txt" \
+    || fail "ok() after a failed screen check does not name the page and the reason: $(cat "$WORK/ok-out.txt")"
+code=$(get_page() { screen_check "$M/jobs/add" "$WORK/add-good.html"; printf 200; }; rm -f "$WORK/screen-err.txt" "$WORK/screen-ok.txt"; get_page)
+[ "$code" = 200 ] || fail "a screen check printed into get's answer: '$code'"
+ok "after passed screen checks" > "$WORK/ok-out.txt"
+[ "$(tail -n 1 "$WORK/ok-out.txt")" = 'ok   after passed screen checks' ] && grep -qF 'ok   screen jobs/add:' "$WORK/ok-out.txt" && [ ! -s "$WORK/screen-ok.txt" ] \
+    || fail "ok() did not print the passed screen checks once before its line: $(cat "$WORK/ok-out.txt")"
+pass "ok() fails with the page and the reason after a screen check failed in a command substitution, and prints the passed checks once before its own line"
 
 printf '\nPASS (%s checks)\n' "$PASSES"

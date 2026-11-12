@@ -78,6 +78,7 @@ lab_times() {
 }
 ok() {
     if [ -s "$WORK/panel-err.txt" ]; then cat "$WORK/panel-err.txt" >&2; fail "a Relical screen added an ERR line to panel.log"; fi
+    screen_flush
     printf 'ok   %s\n' "$*"
 }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -135,6 +136,181 @@ plog_screen() {
         fi
         printf '%s: %s\n' "$2" "$line"
     done >> "$WORK/panel-err.txt"
+}
+
+# ---------------------------------------------------------------------------
+# The screens as a browser would run them.
+#
+# curl reads a page as it arrives and runs none of its scripts, so a page
+# can pass every grep and still be broken in a browser (TEST-PLAN.md, "v2
+# slice 1: the fix pass"). Every Relical screen that get opens with a 200
+# is also checked on its HTML as fetched, inside the extension's own
+# content (what Plesk hands the page in <template id="gen-id-...">, which
+# its script moves into #main):
+#   (a) no element id occurs twice. Plesk gives every pm_Form_Simple the
+#       same ids (btn-send, btn-cancel, the forgery token), and each form's
+#       script dresses the first element with the id btn-send: with two
+#       forms on a page one button reads the other's title and the other is
+#       an empty stub. The one exception is the as-built 0.3.0 settings
+#       page (index/settings, and index/index of the 0.3.0 package itself,
+#       which is the same page), which has carried two Plesk forms since
+#       0.3.0 and is replaced in slice 7.
+#   (b) on jobs/add, index/destination-add, index/destination and
+#       jobs/edit, no script that looks up markup stands before the end of
+#       the page's form unless it waits for DOMContentLoaded (a script that
+#       runs before the form exists finds nothing and moves nothing); the
+#       page's own script box (SCREEN_BOX) stands after the form, so the
+#       check is never empty. Plesk's own scripts (Jsw.*) are not ours.
+#   (c) jobs/edit has exactly one Plesk form (one element with the id
+#       btn-send) and a control with the visible text "Run now" in its own
+#       markup (not a title a script sets), not carrying btn-send, in a
+#       form that posts to jobs/run.
+# A passed check is kept in $WORK/screen-ok.txt and printed by the next
+# ok(); a failed one is kept in $WORK/screen-err.txt and fails the next
+# ok() with the page and the reason (get runs in a command substitution,
+# where fail would end only that subshell).
+
+# The pages whose own script sets rows of the form, with the id of the
+# element that holds the script's data (S1-F1's markers).
+declare -A SCREEN_BOX=(
+    [jobs/add]=relical-job
+    [jobs/edit]=relical-job-saved
+    [index/destination-add]=relical-dest
+    [index/destination]=relical-dest
+)
+# The as-built 0.3.0 settings page, the one page allowed doubled ids.
+SCREEN_AS_BUILT=index/settings
+
+# The checks on one page's HTML: perl -e "$SCREEN_PL" <check> <file> [<box>]
+# prints one line per fault (nothing when the page passes), or the fault
+# "no extension content" and exits 2 when the page carries no template.
+# A page with no form and no script box exits 3 under "order".
+# shellcheck disable=SC2016
+SCREEN_PL='
+use strict;
+use warnings;
+my ($check, $file, $box) = @ARGV;
+open(my $fh, "<", $file) or die "cannot read $file\n";
+my $html = do { local $/; <$fh> };
+my ($c) = $html =~ m{<template\s+id="gen-id-[^"]*"\s*>(.*?)</template>}s;
+if (!defined $c) { print "no extension content (no <template id=\"gen-id-...\">)\n"; exit 2; }
+(my $markup = $c) =~ s{<(script|style)\b[^>]*>.*?</\1\s*>}{}gis;
+sub ids { my ($s) = @_; my %n; $n{$2}++ while $s =~ /<[a-zA-Z][^>]*?\sid=(["\x27])(.*?)\1/g; return %n; }
+if ($check eq "ids") {
+    my %n = ids($markup);
+    print "the id \"$_\" occurs $n{$_} times\n" for sort grep { $n{$_} > 1 } keys %n;
+} elsif ($check eq "order") {
+    my $end = rindex($c, "</form>");
+    my $at = index($c, "id=\"$box\"");
+    if ($end < 0) {
+        if ($at >= 0) { print "the page script box #$box stands on a page with no form\n"; exit 0; }
+        exit 3;
+    }
+    if ($at < 0) { print "the page script box #$box is not on the page\n"; }
+    elsif ($at < $end) { print "the page script box #$box stands before the end of the form\n"; }
+    while ($c =~ m{<script\b[^>]*>(.*?)</script\s*>}gis) {
+        my ($body, $start) = ($1, $-[0]);
+        next if $body =~ /\bJsw\./;
+        next unless $body =~ /querySelector|getElementById|getElementsBy|\$\(/;
+        next if $start > $end || $body =~ /DOMContentLoaded/;
+        (my $head = $body) =~ s/\s+/ /g;
+        $head =~ s/^ //;
+        print "a script that looks up markup runs before the form exists: " . substr($head, 0, 70) . "\n";
+    }
+} elsif ($check eq "runnow") {
+    my %n = ids($markup);
+    my $forms = $n{"btn-send"} // 0;
+    print "$forms Plesk forms (elements with the id btn-send), not one\n" if $forms != 1;
+    my $found = 0;
+    while ($markup =~ m{(<form\b[^>]*>)(.*?)</form\s*>}gis) {
+        my ($open, $body) = ($1, $2);
+        next unless $open =~ /\saction=["\x27][^"\x27]*\/jobs\/run["\x27]/i && $open =~ /\smethod=["\x27]post["\x27]/i;
+        while ($body =~ m{<button\b([^>]*)>\s*Run now\s*</button>|<input\b([^>]*\svalue=["\x27]Run now["\x27][^>]*)>}gi) {
+            my $attrs = defined $1 ? $1 : $2;
+            next if defined $2 && $attrs !~ /\stype=["\x27]submit["\x27]/i;
+            if ($attrs =~ /\sid=["\x27]btn-send["\x27]/) { print "Run now carries the id btn-send of a Plesk form\n"; next; }
+            $found = 1;
+        }
+    }
+    print "no control with the visible text \"Run now\" in its own markup in a form that posts to jobs/run\n" unless $found;
+} else {
+    die "unknown check $check\n";
+}
+'
+
+# screen_route <path>: the controller/action of a Relical page's path
+# (/modules/relical/index.php/jobs/edit?id=j1 is jobs/edit; the module's
+# own address is index/index).
+screen_route() {
+    local p=${1%%\?*}
+    p=${p#/modules/relical}
+    p=${p#/index.php}
+    p=${p#/}
+    p=${p%/}
+    [ -n "$p" ] || p=index/index
+    case $p in */*) ;; *) p=$p/index ;; esac
+    printf '%s' "$p"
+}
+
+# screen_note <ok|err> <route> <path> <text>: keeps one result of a check.
+screen_note() {
+    if [ "$1" = ok ]; then
+        printf 'ok   screen %s: %s\n' "$2" "$4" >> "$WORK/screen-ok.txt"
+    else
+        printf 'screen %s (GET %s): %s\n' "$2" "$3" "$4" >> "$WORK/screen-err.txt"
+    fi
+}
+
+# screen_check <path> <page file>: the checks (a), (b) and (c) above on a
+# page get fetched with a 200. With SCREEN_030=1 the page is the 0.3.0
+# package's own first page, the as-built settings page at index/index.
+screen_check() {
+    local path=$1 file=$2 route out code line
+    route=$(screen_route "$path")
+    printf '%s\n' "$route" >> "$WORK/screens-checked.txt"
+    out=$(perl -e "$SCREEN_PL" ids "$file") || {
+        screen_note err "$route" "$path" "$out"
+        return 0
+    }
+    if [ "$route" = "$SCREEN_AS_BUILT" ] || [ "${SCREEN_030:-0}" = 1 ]; then
+        screen_note ok "$route" "$path" "doubled ids allowed: the as-built 0.3.0 settings page, two Plesk forms since 0.3.0, replaced in slice 7"
+    elif [ -n "$out" ]; then
+        while IFS= read -r line; do screen_note err "$route" "$path" "(a) $line"; done <<<"$out"
+    else
+        screen_note ok "$route" "$path" "no element id twice in the extension's content"
+    fi
+    if [ -n "${SCREEN_BOX[$route]:-}" ]; then
+        code=0
+        out=$(perl -e "$SCREEN_PL" order "$file" "${SCREEN_BOX[$route]}") || code=$?
+        if [ "$code" = 3 ]; then
+            screen_note ok "$route" "$path" "no form and no page script on the page"
+        elif [ "$code" != 0 ] || [ -n "$out" ]; then
+            while IFS= read -r line; do screen_note err "$route" "$path" "(b) $line"; done <<<"${out:-the order check stopped with $code}"
+        else
+            screen_note ok "$route" "$path" "every page script that looks up markup stands after the form"
+        fi
+    fi
+    if [ "$route" = jobs/edit ]; then
+        out=$(perl -e "$SCREEN_PL" runnow "$file") || out=${out:-the Run now check stopped}
+        if [ -n "$out" ]; then
+            while IFS= read -r line; do screen_note err "$route" "$path" "(c) $line"; done <<<"$out"
+        else
+            screen_note ok "$route" "$path" "one Plesk form; Run now is a control of its own, its text in its markup, posting to jobs/run"
+        fi
+    fi
+}
+
+# screen_flush: fails on a failed screen check, else prints the passed
+# ones (ok() calls it before its own line).
+screen_flush() {
+    if [ -s "$WORK/screen-err.txt" ]; then
+        cat "$WORK/screen-err.txt" >&2
+        fail "a Relical screen failed a check of its HTML (doubled ids, a script before its form, or Run now)"
+    fi
+    if [ -s "$WORK/screen-ok.txt" ]; then
+        cat "$WORK/screen-ok.txt"
+        : > "$WORK/screen-ok.txt"
+    fi
 }
 
 # api <name> <auth> <operation> [<field>=<value>]...: one call of the
@@ -295,10 +471,12 @@ login() { # login <plesk user> <cookie name>
     curl -sk -c "$COOKIES/$2" -b "$COOKIES/$2" -o /dev/null "$BASE/login?secret=$secret"
 }
 get() { # get <cookie> <path> <out file>; prints the HTTP code
-    local l
+    local l code
     l=$(plog_lines)
-    curl -sk -b "$COOKIES/$1" -c "$COOKIES/$1" -o "$3" -w '%{http_code}' "$BASE$2"
+    code=$(curl -sk -b "$COOKIES/$1" -c "$COOKIES/$1" -o "$3" -w '%{http_code}' "$BASE$2")
     plog_screen "$l" "GET $2" "$3"
+    if [ "$code" = 200 ]; then screen_check "$2" "$3"; fi
+    printf '%s' "$code"
 }
 post() { # post <cookie> <path> <form page> <fields>; prints the JSON answer
     local token l
@@ -331,7 +509,8 @@ FORM030='scope=all&sftp_host=sftp.example.test&sftp_port=2222&sftp_user=u000000-
 lab_destination_030() {
     local fp pub
     login admin admin
-    [ "$(get admin /modules/relical/index.php "$WORK/admin030.html")" = 200 ] || fail "the 0.3.0 settings page"
+    # The 0.3.0 package's first page is the as-built 0.3.0 settings page.
+    [ "$(SCREEN_030=1 get admin /modules/relical/index.php "$WORK/admin030.html")" = 200 ] || fail "the 0.3.0 settings page"
     post admin /modules/relical/index.php/index/index "$WORK/admin030.html" "$FORM030" | grep -q '"redirect":"\\/modules\\/relical\\/"' \
         || fail "saving the 0.3.0 settings did not redirect"
     [ "$(px 'stat -c %a:%U /etc/relical/config.json')" = 600:root ] || fail "config.json is not 0600 root"

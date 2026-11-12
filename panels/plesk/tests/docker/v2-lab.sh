@@ -85,7 +85,7 @@ if [ "${HOLD:-0}" = 1 ] && [[ " $PARTS " != *' fresh '* ]]; then fail "HOLD=1 ke
 if [[ " $PARTS " == *' regression '* ]]; then
     [ -n "${BASE_ZIP:-}" ] && [ -f "$BASE_ZIP" ] || fail "BASE_ZIP=<the 0.3.0 package> is required for the regression part ('${BASE_ZIP:-}')"
 fi
-for tool in docker curl openssl jq unzip zip; do command -v "$tool" >/dev/null || fail "$tool is not installed"; done
+for tool in docker curl openssl jq unzip zip perl; do command -v "$tool" >/dev/null || fail "$tool is not installed"; done
 # zip reads its options from the environment variable ZIP, so with ZIP
 # exported a `zip` call would write into the slice package itself. The
 # run works on copies of both packages, and no child process sees either
@@ -757,6 +757,8 @@ done
 for part in $PARTS; do "$part"; done
 
 say "summary"
+screen_flush
 echo "Relical screens and forms opened: $(wc -l < "$WORK/screens.txt"); lines they added to panel.log: $(awk -F'\t' '{s += $1} END {print s + 0}' "$WORK/screens.txt"), none of them an ERR line other than a message the page showed or an expected refusal"
+echo "Relical screens checked on their HTML (doubled ids; on the form pages, scripts after the form; on the job's page, Run now): $(wc -l < "$WORK/screens-checked.txt" 2>/dev/null || echo 0)"
 lab_times
 printf '\nPASS\n'
