@@ -338,7 +338,8 @@ screen_require() {
 #             Overview, Destinations, Jobs, in that order
 #   empty     Overview with nothing set up reads "Add a destination, then
 #             a job." and not "Relical is installed"
-#   installed the page does not say "Relical is installed"
+#   installed the page does not say "Relical is installed" (the whole
+#             page, so also a Plesk page without extension content)
 #   preset    the extension's content names no preset (dest_preset among
 #             them) and no storage company (Hetzner, Storage Box)
 #   hostkey   the box relical-dest-host-key holds Check host key and its
@@ -359,6 +360,10 @@ use JSON::PP;
 my ($check, $file, $arg) = @ARGV;
 open(my $fh, "<", $file) or die "cannot read $file\n";
 my $html = do { local $/; <$fh> };
+if ($check eq "installed") {
+    print "the page says \"Relical is installed\"\n" if index($html, "Relical is installed") >= 0;
+    exit 0;
+}
 my ($c) = $html =~ m{<template\s+id="gen-id-[^"]*"\s*>(.*?)</template>}s;
 if (!defined $c) { print "no extension content (no <template id=\"gen-id-...\">)\n"; exit 0; }
 sub unesc { my ($s) = @_; $s =~ s/&quot;/"/g; $s =~ s/&#0*39;/\x27/g; $s =~ s/&lt;/</g; $s =~ s/&gt;/>/g; $s =~ s/&amp;/&/g; return $s; }
@@ -371,8 +376,6 @@ if ($check eq "tabs") {
 } elsif ($check eq "empty") {
     print "Overview does not read \"Add a destination, then a job.\"\n" if index($c, "Add a destination, then a job.") < 0;
     print "Overview says \"Relical is installed\"\n" if index($c, "Relical is installed") >= 0;
-} elsif ($check eq "installed") {
-    print "the page says \"Relical is installed\"\n" if index($html, "Relical is installed") >= 0;
 } elsif ($check eq "preset") {
     my %seen;
     while ($c =~ /(\w*preset\w*|Hetzner|Storage Box)/gi) { print "the page names \"$1\"\n" unless $seen{lc $1}++; }

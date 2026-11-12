@@ -544,8 +544,14 @@ printf '<p>Nothing here.</p>' | page "$WORK/fix-blank.html"
 fix_fails empty "$WORK/fix-blank.html" 'Overview does not read "Add a destination, then a job."'
 fix_passes installed "$WORK/fix-overview.html"
 fix_fails installed "$WORK/fix-overview-r2.html" 'the page says "Relical is installed"'
+# Plesk's own pages (the login link's landing page) carry no extension
+# content; 'installed' reads them whole all the same.
+printf '<html><body><p>End-User License Agreement</p></body></html>' > "$WORK/fix-plesk-page.html"
+fix_passes installed "$WORK/fix-plesk-page.html"
+printf '<html><body><p>Relical is installed.</p></body></html>' > "$WORK/fix-plesk-page-r2.html"
+fix_fails installed "$WORK/fix-plesk-page-r2.html" 'the page says "Relical is installed"'
 fix_fails tabs "$WORK/bare.html" 'no extension content'
-pass "the tabs check passes Overview, Destinations, Jobs and fails release 2's Overview, Jobs, Destinations and a page without a tab bar; Overview with nothing set up passes 'Add a destination, then a job.' and fails release 2's 'Relical is installed. ...' and a page without the line; 'installed' fails any page that says Relical is installed"
+pass "the tabs check passes Overview, Destinations, Jobs and fails release 2's Overview, Jobs, Destinations and a page without a tab bar; Overview with nothing set up passes 'Add a destination, then a job.' and fails release 2's 'Relical is installed. ...' and a page without the line; 'installed' fails any page that says Relical is installed, a Plesk page without extension content among them, and passes such a page that does not"
 
 DEST_FORM='<div class="form-row"><label for="dest_name">Name</label><input type="text" name="dest_name" id="dest_name" value=""></div><div class="form-row"><label for="dest_host">Host</label><div class="field-value"><input type="text" name="dest_host" id="dest_host" value=""></div></div>'
 R2_PRESET='<div class="form-row"><label for="dest_preset">Preset</label><select name="dest_preset" id="dest_preset"><option value="none" selected="selected">None</option><option value="hetzner">Hetzner Storage Box</option></select></div>'
