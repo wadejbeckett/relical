@@ -4,9 +4,9 @@
  * look for the tab pages) and the pill colours CONTENT gives a job
  * (section 0, C3: warn, info, off).
  *
- * The rules for the Keep counts and for Leave out log files name their
- * boxes by id, because Plesk's own rules outrank a class rule of ours: a
- * form row's name and value are styled through three classes
+ * The rules for the Runs row, the Keep counts and Leave out log files
+ * name their boxes by id, because Plesk's own rules outrank a class rule
+ * of ours: a form row's name and value are styled through three classes
  * (.pul-layout__right-sidebar-closed .form-row .field-name), and every div
  * of a tick group gets display: block, which beats the hidden attribute.
  * With class rules the Keep counts stood as five lines and Leave out log
@@ -21,20 +21,20 @@ include __DIR__ . '/../index/_destination-style.phtml';
 .relical-pill-off { background: #eee; color: #666; }
 .relical-job-plain .relical-hint { margin-top: 2px; }
 .relical-group { margin: 0 0 4px; }
-.relical-keep { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: flex-start; }
-.relical-keep .form-row, .relical-sub-option .form-row { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 0; border: 0; width: auto; }
+#relical-keep-fields, #relical-runs-fields { display: flex; flex-wrap: wrap; align-items: baseline; }
+#relical-keep-fields { gap: 4px 18px; }
+#relical-runs-fields { gap: 4px 8px; }
+#relical-keep-fields .form-row, #relical-runs-fields .form-row, #relical-job-logs .form-row { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 0; border: 0; width: auto; }
 #relical-keep-fields .form-row > *, #relical-job-logs .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
+#relical-runs-fields .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
+#relical-keep-fields input[type="text"], #relical-runs-fields input[type="text"] { width: 4em; }
 #relical-job-logs[hidden] { display: none; }
-.relical-keep input[type="text"] { width: 4em; }
-.relical-sub-option { margin: 2px 0 6px 24px; }
-.relical-sub-option .form-row { flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
+#relical-keep-table, #relical-keep-everything, #relical-job-logs { margin: 2px 0 6px 24px; }
+/* The log files tick stands before its name; no other row turns round. */
+#relical-job-logs .form-row { flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
 .relical-run-now { display: inline; }
-.relical-runs { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
-.relical-runs .form-row { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 0; border: 0; width: auto; }
-.relical-runs .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
-.relical-runs input[type="text"] { width: 4em; }
 /* The select and the hours carry their names for screen readers; the row shows the words of CONTENT. */
-.relical-runs label[for="job_runs_every"], .relical-runs label[for="job_runs_hours"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#relical-runs-fields label[for="job_runs_every"], #relical-runs-fields label[for="job_runs_hours"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 #relical-keep-choice .form-row { margin: 0; padding: 0; border: 0; }
 #relical-keep-choice .form-row > label, #relical-keep-choice .form-row > .field-name { display: none; }
 </style>

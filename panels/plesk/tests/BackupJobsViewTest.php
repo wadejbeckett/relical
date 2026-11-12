@@ -1005,6 +1005,55 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('.relical-dest-rows .relical-label { width: 216px;', $html, 'plain rows start where the fields start');
     }
 
+    /**
+     * The same holds for the Runs row, and for the Keep counts now that
+     * they stand inside Keep table, a div of the Keep radio group: the row
+     * boxes are flex by id, and only Leave out log files (a tick with its
+     * name after it) turns its row round. A class rule that turned every
+     * sub-option's row round put each Keep count's field before its name.
+     */
+    public function testTheRunsRowAndTheKeepCountsStandAsOneRowStyledById(): void
+    {
+        $html = self::add();
+        self::assertSame(2, preg_match_all('#<style type="text/css">(.*?)</style>#s', $html, $m), 'the Destinations tab\'s styles and the Jobs tab\'s');
+        $css = (string) preg_replace('#/\*.*?\*/#s', '', implode("\n", $m[1]));
+        $rules = [];
+        foreach (explode('}', $css) as $rule) {
+            if (str_contains($rule, '{')) {
+                [$selectors, $body] = explode('{', $rule, 2);
+                foreach (explode(',', $selectors) as $selector) {
+                    $rules[] = [trim($selector), $body];
+                }
+            }
+        }
+
+        $body = static function (string $selector) use ($rules): string {
+            $found = '';
+            foreach ($rules as [$name, $text]) {
+                if ($name === $selector) {
+                    $found .= $text;
+                }
+            }
+            return $found;
+        };
+        self::assertStringContainsString('display: flex', $body('#relical-runs-fields'), 'the Runs fields stand in one row');
+        self::assertStringContainsString('display: flex', $body('#relical-keep-fields'), 'the five Keep counts stand in one row inside the tick group');
+        foreach (['#relical-runs-fields .form-row > *', '#relical-keep-fields .form-row > *'] as $selector) {
+            self::assertMatchesRegularExpression('/width: auto;.*float: none;.*margin: 0;/s', $body($selector), $selector);
+        }
+        foreach (['#relical-runs-fields .form-row', '#relical-keep-fields .form-row'] as $selector) {
+            self::assertStringContainsString('display: flex', $body($selector), $selector);
+        }
+        self::assertStringContainsString('flex-direction: row-reverse', $body('#relical-job-logs .form-row'), 'Leave out log files keeps its tick before its name');
+
+        foreach ($rules as [$selector, $text]) {
+            if (str_contains($text, 'row-reverse')) {
+                self::assertStringStartsWith('#relical-job-logs ', $selector, 'no row-reverse reaches the Keep counts or Runs');
+            }
+            self::assertDoesNotMatchRegularExpression('/(?<![#\w-])\.relical-(runs|keep|sub-option)\b/', $selector, 'no class rule is left to lose to Plesk\'s: ' . $selector);
+        }
+    }
+
     // ----- the page of one job -----
 
     public function testTheJobPageShowsItsFactsTheToolbarAndTheSavedJobAsText(): void
