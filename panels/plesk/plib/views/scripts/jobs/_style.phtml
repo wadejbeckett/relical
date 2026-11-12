@@ -12,6 +12,16 @@
  * With class rules the Keep counts stood as five lines and Leave out log
  * files showed while it was hidden (seen in Chromium on Plesk Obsidian
  * 18.0.81; no test here runs a browser).
+ *
+ * Measured in the same browser on 12 November 2026: the Keep mode row's
+ * rules reach that row's own name and value only (the child combinator),
+ * since the five Keep counts stand inside #relical-keep-choice once Keep
+ * table is moved there and a descendant rule hid their names; the mode
+ * row's value drops Plesk's left margin, which put the Keep value 216 px
+ * too far right inside our row. In the Runs row the empty name boxes of
+ * the select and the hours (labels for screen readers only) leave the flow
+ * by their rows' ids (Plesk's <element>-form-row), so no gap stands
+ * before the select.
  */
 include __DIR__ . '/../index/_destination-style.phtml';
 ?>
@@ -35,6 +45,8 @@ include __DIR__ . '/../index/_destination-style.phtml';
 .relical-run-now { display: inline; }
 /* The select and the hours carry their names for screen readers; the row shows the words of CONTENT. */
 #relical-runs-fields label[for="job_runs_every"], #relical-runs-fields label[for="job_runs_hours"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-#relical-keep-choice .form-row { margin: 0; padding: 0; border: 0; }
-#relical-keep-choice .form-row > label, #relical-keep-choice .form-row > .field-name { display: none; }
+#job_runs_every-form-row > .field-name, #job_runs_hours-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#relical-keep-choice > .form-row { margin: 0; padding: 0; border: 0; }
+#relical-keep-choice > .form-row > label, #relical-keep-choice > .form-row > .field-name { display: none; }
+#relical-keep-choice > .form-row > .field-value { margin: 0; padding: 0; width: auto; float: none; }
 </style>

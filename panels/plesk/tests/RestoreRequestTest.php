@@ -298,6 +298,21 @@ final class RestoreRequestTest extends TestCase
         self::assertSame(['jobs', 'example.test'], RestoreRequest::jobsRead('example.test'));
     }
 
+    /**
+     * restore-read.php jobs also says whether the configuration in force
+     * has the 0.3.0 destination: only an explicit false means the nightly
+     * backup does not exist.
+     */
+    public function testTheNightlyBackupIsInForceUnlessTheAnswerSaysOtherwise(): void
+    {
+        self::assertFalse(RestoreRequest::nightlyInForce(['jobs' => [], 'nightly' => false]));
+        self::assertTrue(RestoreRequest::nightlyInForce(['jobs' => [], 'nightly' => true]));
+        self::assertTrue(RestoreRequest::nightlyInForce(['jobs' => []]));
+        self::assertTrue(RestoreRequest::nightlyInForce(['error' => 'restore-read: the job records cannot be read']));
+        self::assertTrue(RestoreRequest::nightlyInForce(null));
+        self::assertTrue(RestoreRequest::nightlyInForce(['jobs' => [], 'nightly' => 0]));
+    }
+
     /** @return iterable<string, array{mixed}> */
     public static function unreadableJobLists(): iterable
     {

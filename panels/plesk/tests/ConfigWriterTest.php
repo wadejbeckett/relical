@@ -246,7 +246,7 @@ final class ConfigWriterTest extends TestCase
     {
         return DestinationRecord::create(
             $id,
-            ['name' => 'Backup host ' . $id, 'preset' => 'none', 'host' => $host, 'port' => 22, 'user' => 'backup', 'path' => 'relical'],
+            ['name' => 'Backup host ' . $id, 'host' => $host, 'port' => 22, 'user' => 'backup', 'path' => 'relical'],
             ['time' => self::NOW, 'ok' => true, 'message' => 'Connected.'],
             'admin',
             self::NOW
@@ -296,7 +296,7 @@ final class ConfigWriterTest extends TestCase
     }
 
     /** What Settings::configInput() gives on a server where no 0.3.0 setting was ever saved. */
-    private static function unsavedSettings(): array
+    public static function unsavedSettings(): array
     {
         return (new Settings(static fn (string $name, ?string $default): ?string => $default))->configInput();
     }

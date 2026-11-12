@@ -114,6 +114,19 @@ final class RestoreRequest
     }
 
     /**
+     * Whether the nightly backup exists as `restore-read.php jobs`
+     * answered: its "nightly" says whether the configuration in force has
+     * the 0.3.0 destination. Only an explicit false means it does not; an
+     * answer without it, or none, never hides the 0.3.0 copies.
+     *
+     * @param mixed $data the decoded output of `restore-read.php jobs`
+     */
+    public static function nightlyInForce($data): bool
+    {
+        return !is_array($data) || ($data['nightly'] ?? true) !== false;
+    }
+
+    /**
      * The jobs restore-read.php listed for the subscription, keyed by id in
      * its order.
      *

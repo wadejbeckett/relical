@@ -1077,9 +1077,11 @@ final class CommandTest extends TestCase
         yield 'destinations get' => ['destinations.php', ['get', 'd1']];
         yield 'destinations scan' => ['destinations.php', ['scan', '{"id":"","host":"backup.example.test","port":22}']];
         yield 'destinations test' => ['destinations.php', ['test', '{"id":"d1","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
-        yield 'destinations add' => ['destinations.php', ['add', 'admin', '{"name":"B\u00fcro","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"' . self::FINGERPRINT . '"}']];
+        yield 'destinations add' => ['destinations.php', ['add', 'admin', '{"name":"B\u00fcro","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"' . self::FINGERPRINT . '"}']];
         yield 'destinations test-saved' => ['destinations.php', ['test-saved', 'd1', 'admin']];
-        yield 'destinations set' => ['destinations.php', ['set', 'd1', 'admin', '{"rev":2,"name":"Box","preset":"hetzner","host":"u000000-sub1.your-storagebox.example","port":23,"user":"u000000-sub1","path":"relical","fingerprint":""}']];
+        yield 'destinations set' => ['destinations.php', ['set', 'd1', 'admin', '{"rev":2,"name":"Box","host":"sftp2.example.test","port":23,"user":"backup2","path":"relical","fingerprint":""}']];
+        // A page opened before the upgrade still sends the preset it had; the key is dropped.
+        yield 'destinations set from a page with a preset' => ['destinations.php', ['set', 'd1', 'admin', '{"rev":2,"name":"Box","preset":"none","host":"sftp2.example.test","port":23,"user":"backup2","path":"relical","fingerprint":""}']];
         yield 'jobs list' => ['jobs.php', ['list']];
         yield 'jobs get' => ['jobs.php', ['get', 'j1']];
         yield 'jobs add' => ['jobs.php', ['add', 'admin', '{"name":"Website backup","sources":["files","db"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
@@ -1214,12 +1216,12 @@ final class CommandTest extends TestCase
         yield 'destinations get of a path' => ['destinations.php', ['get', '../d1']];
         yield 'destinations test-saved without a login' => ['destinations.php', ['test-saved', 'd1']];
         yield 'destinations test-saved with a bad login' => ['destinations.php', ['test-saved', 'd1', '-x']];
-        yield 'destinations add with a bad login' => ['destinations.php', ['add', '-x', '{"name":"B","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
-        yield 'destinations add with an option as host' => ['destinations.php', ['add', 'admin', '{"name":"B","preset":"none","host":"-oProxyCommand=id","port":22,"user":"relical","path":"relical","fingerprint":""}']];
-        yield 'destinations add with an extra key' => ['destinations.php', ['add', 'admin', '{"name":"B","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"","owner":"client"}']];
-        yield 'destinations add with a rev' => ['destinations.php', ['add', 'admin', '{"rev":1,"name":"B","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
-        yield 'destinations set without a rev' => ['destinations.php', ['set', 'd1', 'admin', '{"name":"B","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
-        yield 'destinations add with raw UTF-8' => ['destinations.php', ['add', 'admin', "{\"name\":\"B\xc3\xbcro\",\"preset\":\"none\",\"host\":\"backup.example.test\",\"port\":22,\"user\":\"relical\",\"path\":\"relical\",\"fingerprint\":\"\"}"]];
+        yield 'destinations add with a bad login' => ['destinations.php', ['add', '-x', '{"name":"B","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'destinations add with an option as host' => ['destinations.php', ['add', 'admin', '{"name":"B","host":"-oProxyCommand=id","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'destinations add with an extra key' => ['destinations.php', ['add', 'admin', '{"name":"B","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"","owner":"client"}']];
+        yield 'destinations add with a rev' => ['destinations.php', ['add', 'admin', '{"rev":1,"name":"B","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'destinations set without a rev' => ['destinations.php', ['set', 'd1', 'admin', '{"name":"B","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'destinations add with raw UTF-8' => ['destinations.php', ['add', 'admin', "{\"name\":\"B\xc3\xbcro\",\"host\":\"backup.example.test\",\"port\":22,\"user\":\"relical\",\"path\":\"relical\",\"fingerprint\":\"\"}"]];
         yield 'destinations scan with a bad fingerprint field' => ['destinations.php', ['test', '{"id":"","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"SHA256:x"}']];
         yield 'cli not allowed' => ['cli.php', ['init']];
         yield 'cli probe' => ['cli.php', ['probe']];

@@ -15,7 +15,7 @@ use PHPUnit\Framework\TestCase;
  * The tab frame and the Destinations tab's pages rendered with what
  * IndexController hands them, in CONTENT's words (s-destinations,
  * s-destination-add, s-destination-storagebox), and the scan that keeps
- * "Storage Box" to the preset.
+ * every storage company's name out of them.
  */
 final class DestinationsViewTest extends TestCase
 {
@@ -69,11 +69,11 @@ final class DestinationsViewTest extends TestCase
     }
 
     /** @return array<string, mixed> */
-    private static function record(string $id, string $name, string $preset, ?array $test): array
+    private static function record(string $id, string $name, bool $second, ?array $test): array
     {
-        $values = $preset === 'hetzner' ? DestinationFakes::BOX : DestinationFakes::VALUES;
+        $values = $second ? DestinationFakes::BOX : DestinationFakes::VALUES;
 
-        return DestinationRecord::create($id, ['name' => $name, 'preset' => $preset] + $values, $test ?? ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Connected.'], 'admin', DestinationFakes::NOW)
+        return DestinationRecord::create($id, ['name' => $name] + $values, $test ?? ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Connected.'], 'admin', DestinationFakes::NOW)
             + ['last_test' => $test];
     }
 
@@ -103,14 +103,23 @@ final class DestinationsViewTest extends TestCase
         return new DateTimeZone('Africa/Johannesburg');
     }
 
-    public function testTheTabFrameHasOverviewJobsAndDestinationsWithTheCurrentOneMarked(): void
+    /**
+     * Overview, Destinations, Jobs: a destination comes before the job that
+     * uses it (the owner, 12 November 2026), on every tab page.
+     */
+    public function testTheTabFrameHasOverviewDestinationsAndJobsWithTheCurrentOneMarked(): void
     {
         $tabs = Tabs::admin('destinations', [self::class, 'url']);
 
-        self::assertSame(['Overview', 'Jobs', 'Destinations'], array_column($tabs, 'title'));
-        self::assertSame([false, false, true], array_column($tabs, 'active'));
-        self::assertSame(['/modules/relical/index.php/index/index', '/modules/relical/index.php/jobs/index', '/modules/relical/index.php/index/destinations'], array_column($tabs, 'link'));
-        self::assertSame([true, false, false], array_column(Tabs::admin('overview', [self::class, 'url']), 'active'));
+        self::assertSame(['Overview', 'Destinations', 'Jobs'], array_column($tabs, 'title'));
+        self::assertSame([false, true, false], array_column($tabs, 'active'));
+        self::assertSame(['/modules/relical/index.php/index/index', '/modules/relical/index.php/index/destinations', '/modules/relical/index.php/jobs/index'], array_column($tabs, 'link'));
+        self::assertSame(['relical-tab-overview', 'relical-tab-destinations', 'relical-tab-jobs'], array_column($tabs, 'id'));
+        foreach (['overview' => [true, false, false], 'destinations' => [false, true, false], 'jobs' => [false, false, true]] as $current => $active) {
+            $page = Tabs::admin($current, [self::class, 'url']);
+            self::assertSame(['Overview', 'Destinations', 'Jobs'], array_column($page, 'title'), $current);
+            self::assertSame($active, array_column($page, 'active'), $current);
+        }
         $this->expectException(\InvalidArgumentException::class);
         Tabs::admin('settings', [self::class, 'url']);
     }
@@ -125,8 +134,8 @@ final class DestinationsViewTest extends TestCase
     public function testTheDestinationsTabListsTheRecords(): void
     {
         $records = [
-            self::record('d2', 'Backup host', 'none', ['time' => '2026-11-11T07:00:00Z', 'ok' => false, 'message' => 'No answer.']),
-            self::record('d1', 'Storage two', 'hetzner', ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Connected.']),
+            self::record('d2', 'Backup host', false, ['time' => '2026-11-11T07:00:00Z', 'ok' => false, 'message' => 'No answer.']),
+            self::record('d1', 'Storage two', true, ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Connected.']),
         ];
         $html = self::render(self::VIEWS . 'destinations.phtml', [
             'tabs' => Tabs::admin('destinations', [self::class, 'url']),
@@ -143,7 +152,7 @@ final class DestinationsViewTest extends TestCase
         foreach (['Restore only', 'Recovery file', 'Used by', 'Stored'] as $notBuilt) {
             self::assertStringNotContainsString($notBuilt, $html, 'a column not built in this version is left off');
         }
-        self::assertMatchesRegularExpression('#<a href="/destination\?id=d1">Storage two</a></td>\s*<td>SFTP \(Hetzner Storage Box\)</td>\s*<td>Provider</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>#', $html);
+        self::assertMatchesRegularExpression('#<a href="/destination\?id=d1">Storage two</a></td>\s*<td>SFTP</td>\s*<td>Provider</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>#', $html);
         self::assertMatchesRegularExpression('#<a href="/destination\?id=d2">Backup host</a></td>\s*<td>SFTP</td>\s*<td>Provider</td>\s*<td><span class="relical-pill relical-pill-fail">Failed</span> 11 Nov 2026 09:00</td>#', $html);
         self::assertStringContainsString('2 items total', $html);
 
@@ -165,11 +174,12 @@ final class DestinationsViewTest extends TestCase
         ]);
 
         self::assertStringNotContainsString('class="tabs"', $html, 'an inner page has no tab bar');
-        foreach (['Name *', 'Preset', 'Host *', 'Port', 'User *', 'Path *'] as $label) {
+        foreach (['Name *', 'Host *', 'Port', 'User *', 'Path *'] as $label) {
             self::assertStringContainsString('<label>' . $label . '</label>', $html);
         }
-        self::assertStringContainsString('<option value="none" selected>None</option><option value="hetzner">Hetzner Storage Box</option>', $html);
-        self::assertStringContainsString('<input name="dest_port" value="22">', $html);
+        self::assertStringContainsString('<input name="dest_port" value="22">', $html, 'Port starts at 22');
+        self::assertStringContainsString('<input name="dest_path" value="">', $html, 'Path starts empty');
+        self::assertNoPreset($html);
         self::assertMatchesRegularExpression('#<span class="relical-label">Destination type</span><span>SFTP</span>#', $html);
         self::assertMatchesRegularExpression('#<span class="relical-label">Authentication</span><span>This server&\#039;s key</span>#', $html);
         self::assertMatchesRegularExpression('#<label class="relical-label" for="relical-public-key">This server&\#039;s public key</label>#', $html);
@@ -190,8 +200,7 @@ final class DestinationsViewTest extends TestCase
         self::assertSame('/check', $config['checkUrl']);
         self::assertSame('Saving trusts this key', $config['words']['trusts']);
         self::assertSame('Host key fingerprint:', $config['words']['fingerprint']);
-        self::assertSame(['port' => 23, 'path' => 'relical', 'host_hint' => 'uNNNNNN.your-storagebox.de', 'user_hint' => 'uNNNNNN', 'user_help' => 'uNNNNNN or uNNNNNN-subN'], $config['presets']['hetzner']);
-        self::assertSame(['name' => 'dest_name', 'preset' => 'dest_preset', 'host' => 'dest_host', 'port' => 'dest_port', 'user' => 'dest_user', 'path' => 'dest_path', 'fingerprint' => 'dest_fingerprint'], $config['names']);
+        self::assertSame(['name' => 'dest_name', 'host' => 'dest_host', 'port' => 'dest_port', 'user' => 'dest_user', 'path' => 'dest_path', 'fingerprint' => 'dest_fingerprint'], $config['names']);
         // The page script posts with the form's own forgery token.
         self::assertStringContainsString("document.querySelector('input[name=\"forgery_protection_token\"]')", $html);
 
@@ -203,7 +212,7 @@ final class DestinationsViewTest extends TestCase
 
     public function testADestinationsPageShowsItsFactsAndTheSavedValues(): void
     {
-        $record = self::record('d1', 'Storage two', 'hetzner', ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Connected.']);
+        $record = self::record('d1', 'Storage two', true, ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Connected.']);
         $html = self::render(self::VIEWS . 'destination.phtml', [
             'zone' => 'Server time: SAST (UTC+2)',
             'destinationId' => 'd1',
@@ -219,10 +228,10 @@ final class DestinationsViewTest extends TestCase
         self::assertStringContainsString('<button type="button" class="relical-button" id="relical-probe">Test connection</button>', $html);
         self::assertStringContainsString('>Check host key</button>', $html);
         self::assertStringContainsString('<input name="dest_name" value="Storage two">', $html);
-        self::assertStringContainsString('<option value="hetzner" selected>Hetzner Storage Box</option>', $html);
-        self::assertStringContainsString('<input name="dest_host" value="u000000-sub1.your-storagebox.example">', $html);
+        self::assertStringContainsString('<input name="dest_host" value="sftp2.example.test">', $html);
         self::assertStringContainsString('<input name="dest_port" value="23">', $html);
-        self::assertStringContainsString('<input name="dest_user" value="u000000-sub1">', $html);
+        self::assertStringContainsString('<input name="dest_user" value="backup2">', $html);
+        self::assertNoPreset($html);
         self::assertStringContainsString('<input name="dest_path" value="relical">', $html);
         self::assertMatchesRegularExpression('#<span class="relical-label">Destination type</span><span>SFTP</span>#', $html);
         self::assertStringContainsString('Add it to <span class="relical-code">authorized_keys</span> of the SFTP user', $html);
@@ -252,7 +261,7 @@ final class DestinationsViewTest extends TestCase
      */
     public function testTheDestinationPagesScriptStandsAfterTheFormAndPlacesTheRowsInContentsOrder(): void
     {
-        $record = self::record('d1', 'Storage two', 'hetzner', null);
+        $record = self::record('d1', 'Storage two', true, null);
         $pages = [
             'add' => self::render(self::VIEWS . 'destination-add.phtml', [
                 'zone' => '', 'form' => self::form(null), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
@@ -262,11 +271,12 @@ final class DestinationsViewTest extends TestCase
                 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
             ]),
         ];
-        $order = ['dest_name', '#relical-dest-type', 'dest_preset', 'dest_host', 'dest_port', 'dest_user', 'dest_path',
-            '#relical-dest-auth', '#relical-dest-key', '#relical-dest-host-key', '#relical-dest-owner'];
+        $order = ['dest_name', '#relical-dest-type', 'dest_host', 'dest_port', 'dest_user', 'dest_path',
+            '#relical-dest-auth', '#relical-dest-key', '#relical-dest-owner'];
         foreach ($pages as $mode => $html) {
             self::assertSame([], PageMarkup::scriptsBeforeForm($html), $mode);
             self::assertSame([], PageMarkup::duplicateIds($html), $mode);
+            self::assertSame(1, substr_count($html, '<form'), $mode . ': one Plesk form');
             $config = self::config($html);
             $expected = $mode === 'add' ? array_merge($order, ['#relical-dest-connection']) : $order;
             self::assertSame($expected, $config['order'], $mode);
@@ -279,9 +289,8 @@ final class DestinationsViewTest extends TestCase
             }
         }
         self::assertStringNotContainsString('relical-dest-connection', $pages['edit']);
-        // Check host key and Test connection come after the Host, Port and User they read.
+        // Test connection comes after the Host, Port and User it reads.
         $add = $pages['add'];
-        self::assertLessThan(strpos($add, 'id="relical-dest-host-key"'), strpos($add, 'id="relical-dest-auth"'));
         self::assertLessThan(strpos($add, 'id="relical-dest-connection"'), strpos($add, 'id="relical-dest-owner"'));
     }
 
@@ -297,8 +306,8 @@ final class DestinationsViewTest extends TestCase
                 'zone' => '', 'form' => self::form(null), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
             ]),
             'edit' => self::render(self::VIEWS . 'destination.phtml', [
-                'zone' => '', 'destinationId' => 'd1', 'facts' => DestinationsView::facts(self::record('d1', 'Storage two', 'hetzner', null), null, self::zone()),
-                'form' => self::form(self::record('d1', 'Storage two', 'hetzner', null)), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
+                'zone' => '', 'destinationId' => 'd1', 'facts' => DestinationsView::facts(self::record('d1', 'Storage two', true, null), null, self::zone()),
+                'form' => self::form(self::record('d1', 'Storage two', true, null)), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
             ]),
         ];
         foreach ($pages as $mode => $html) {
@@ -315,6 +324,52 @@ final class DestinationsViewTest extends TestCase
         }
     }
 
+    /**
+     * The owner, 12 November 2026: "Host key button should be next to the
+     * hostname surely?". Check host key and its result line are no row of
+     * their own: the page script puts their box into the Host row's
+     * field-value, right after the Host field (Plesk draws a row as
+     * .form-row > .field-name + .field-value > input), and they are styled
+     * by id, since Plesk's rules outrank a class rule of ours. The button
+     * and the result line are in the HTML as it arrives; the destination
+     * page's fact "Host key" stays as it was.
+     */
+    public function testCheckHostKeyStandsInTheHostRowAfterTheHostField(): void
+    {
+        $record = self::record('d1', 'Storage two', true, null);
+        $pages = [
+            'add' => self::render(self::VIEWS . 'destination-add.phtml', [
+                'zone' => '', 'form' => self::form(null), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
+            ]),
+            'edit' => self::render(self::VIEWS . 'destination.phtml', [
+                'zone' => '', 'destinationId' => 'd1', 'facts' => DestinationsView::facts($record, DestinationFakes::FINGERPRINT, self::zone()),
+                'form' => self::form($record), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
+            ]),
+        ];
+        foreach ($pages as $mode => $html) {
+            self::assertNotContains('#relical-dest-host-key', DestinationsView::formOrder($mode), $mode . ': no row of its own');
+            self::assertSame(['box' => 'relical-dest-host-key', 'field' => 'dest_host'], self::config($html)['hostKey'], $mode);
+            self::assertMatchesRegularExpression(
+                '#<div id="relical-dest-host-key">\s*<button type="button" class="relical-button" id="relical-check-host-key">Check host key</button>\s*'
+                . '<span class="relical-result" id="relical-host-key" role="status"></span>\s*</div>#',
+                $html,
+                $mode . ': the button and its result line, in the HTML as it arrives'
+            );
+            self::assertStringNotContainsString('<span class="relical-label">Host key</span>', $html, $mode . ': the row labelled Host key is gone');
+            self::assertMatchesRegularExpression(
+                "/var hostKey = document\\.getElementById\\(cfg\\.hostKey\\.box\\); var hostField = document\\.querySelector\\('\\[name=\"' \\+ cfg\\.hostKey\\.field \\+ '\"\\]'\\); "
+                . "var hostValue = hostField && hostField\\.closest \\? hostField\\.closest\\('\\.field-value'\\) : null; "
+                . 'if \\(hostKey && hostValue && hostField\\.parentNode === hostValue\\) \\{ hostValue\\.insertBefore\\(hostKey, hostField\\.nextSibling\\); \\}/',
+                PageMarkup::script($html, 'relical-dest'),
+                $mode . ': the script puts the box into the Host row, right after the field'
+            );
+            self::assertStringContainsString('#relical-dest-host-key { display: inline;', $html, $mode . ': the button beside the field, styled by id');
+            self::assertStringContainsString('#relical-host-key { display: block;', $html, $mode . ': the result line under them');
+            self::assertSame([], PageMarkup::duplicateIds($html), $mode);
+        }
+        self::assertMatchesRegularExpression('#<td>Host key</td>\s*<td>trusted, <span class="relical-code">' . preg_quote(DestinationFakes::FINGERPRINT, '#') . '</span></td>#', $pages['edit']);
+    }
+
     public function testTheMessagesOfASave(): void
     {
         self::assertSame('Destination Storage two saved; test OK', DestinationsView::saved('Storage two', true));
@@ -325,7 +380,7 @@ final class DestinationsViewTest extends TestCase
         );
         self::assertSame('Name is already used by another destination', DestinationsView::refusal('refused: Name is already used by another destination'));
         self::assertSame(
-            '{"rev":3,"name":"B' . '\\' . 'u00fcro","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}',
+            '{"rev":3,"name":"B' . '\\' . 'u00fcro","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}',
             DestinationsView::savePayload(['name' => 'Büro'] + DestinationFakes::VALUES, '', 3)
         );
         self::assertSame(
@@ -378,9 +433,10 @@ final class DestinationsViewTest extends TestCase
 
     /**
      * Relical for Plesk is standalone: the destination code and pages never
-     * name a storage company, apart from the Hetzner Storage Box preset.
+     * name a storage company (the owner, 12 November 2026: a preset for one
+     * storage company makes no sense in a generic product).
      */
-    public function testStorageBoxAppearsOnlyInThePreset(): void
+    public function testNoStorageCompanyIsNamed(): void
     {
         $root = __DIR__ . '/../plib/';
         $files = [
@@ -406,26 +462,44 @@ final class DestinationsViewTest extends TestCase
         foreach ($texts as $file => $text) {
             // The route id s-destination-storagebox names a screen of CONTENT, not a company.
             $text = str_replace('s-destination-storagebox', '', $text);
-            if (preg_match_all('/storage[\s_-]*box/i', $text, $m, PREG_OFFSET_CAPTURE) > 0) {
+            if (preg_match_all('/storage[\s_-]*box|hetzner|unnnnnn/i', $text, $m, PREG_OFFSET_CAPTURE) > 0) {
                 foreach ($m[0] as [$word, $offset]) {
                     $line = substr($text, (int) strrpos(substr($text, 0, $offset), "\n") + 1);
                     $found[] = $file . ': ' . trim(strtok($line, "\n"));
                 }
             }
         }
-        self::assertSame([
-            "library/Relical/DestinationRecord.php: 'label' => 'Hetzner Storage Box', 'port' => 23, 'path' => 'relical',",
-            "library/Relical/DestinationRecord.php: 'host_hint' => 'uNNNNNN.your-storagebox.de', 'user_hint' => 'uNNNNNN', 'user_help' => 'uNNNNNN or uNNNNNN-subN',",
-        ], $found);
+        self::assertSame([], $found);
+        // The preset is gone: only DestinationRecord names it, to read a record or a payload of an earlier package.
+        foreach ($texts as $file => $text) {
+            if ($file !== 'library/Relical/DestinationRecord.php') {
+                self::assertStringNotContainsStringIgnoringCase('preset', $text, $file);
+            }
+        }
+        self::assertStringNotContainsString('PRESETS', $texts['library/Relical/DestinationRecord.php']);
+        self::assertStringNotContainsString('PRESET_NONE', $texts['library/Relical/DestinationRecord.php']);
 
         // Every message the pages can show for a destination, and every refusal of its fields.
         $messages = array_merge(
-            array_values(DestinationRecord::errors(['name' => '', 'preset' => 'x', 'host' => 'X', 'port' => 0, 'user' => '@', 'path' => '..'])),
+            array_values(DestinationRecord::errors(['name' => '', 'host' => 'X', 'port' => 0, 'user' => '@', 'path' => '..'])),
             [DestinationsView::saved('x', true), DestinationsView::saved('x', false), DestinationsView::notSaved('x'), DestinationsView::EMPTY]
         );
         foreach ($messages as $message) {
             self::assertStringNotContainsStringIgnoringCase('storage box', $message);
         }
+    }
+
+    /** Add destination and a destination's page as a browser gets them: no preset in any form. */
+    private static function assertNoPreset(string $html): void
+    {
+        self::assertStringNotContainsString('Preset', $html, 'no Preset row');
+        self::assertStringNotContainsString('dest_preset', $html, 'no element named dest_preset');
+        self::assertArrayNotHasKey('presets', self::config($html), 'no preset data in the page script\'s config');
+        foreach (['Hetzner', 'Storage Box', 'uNNNNNN', 'storagebox'] as $word) {
+            self::assertStringNotContainsStringIgnoringCase($word, $html);
+        }
+        self::assertStringNotContainsString('showPreset', $html);
+        self::assertStringNotContainsString('placeholder', $html);
     }
 
     /** @return array<string, mixed> the page script's configuration */

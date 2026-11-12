@@ -9,13 +9,15 @@
  * 'add') and destination.phtml ('edit'), so the form's markup exists when
  * the page script runs.
  *
- * The page script fills in a preset, copies the key, and asks
- * index/destination-check (POST, with the form's forgery token) for the
- * host key and the test; a checked fingerprint goes into the form's hidden
- * field, so Save trusts that key. It also sets the rows in CONTENT's order
- * (DestinationsView::formOrder()), so Check host key and Test connection
- * come after the Host, Port and User they read; without it the rows stand
- * below the form and the page works apart from those buttons.
+ * The page script copies the key, and asks index/destination-check (POST,
+ * with the form's forgery token) for the host key and the test; a checked
+ * fingerprint goes into the form's hidden field, so Save trusts that key.
+ * It also sets the rows in CONTENT's order (DestinationsView::formOrder()),
+ * so Test connection comes after the Host, Port and User it reads, and puts
+ * Check host key with its result line into the Host row, right after the
+ * Host field (DestinationsView::hostKey(); the owner, 12 November 2026).
+ * Without it the rows and the button stand below the form and the page
+ * works apart from those buttons.
  *
  * @var pm_View $this
  * @var string $relicalMode
@@ -29,7 +31,7 @@ $relicalConfig = [
     'checkUrl' => (string) $this->checkUrl,
     'names' => DestinationsView::ELEMENTS + ['fingerprint' => DestinationsView::FINGERPRINT_ELEMENT],
     'order' => DestinationsView::formOrder($relicalMode),
-    'presets' => DestinationsView::presetScript(),
+    'hostKey' => DestinationsView::hostKey(),
     'words' => [
         'fingerprint' => 'Host key fingerprint:',
         'trusts' => DestinationsView::SAVING_TRUSTS,
@@ -65,14 +67,9 @@ $key = $this->publicKey;
             </div>
         </div>
     </div>
-    <div class="relical-dest-rows" id="relical-dest-host-key">
-        <div class="relical-row">
-            <span class="relical-label">Host key</span>
-            <div>
-                <button type="button" class="relical-button" id="relical-check-host-key"><?php echo $e(DestinationsView::CHECK_HOST_KEY); ?></button>
-                <span class="relical-result" id="relical-host-key" role="status"></span>
-            </div>
-        </div>
+    <div id="<?php echo $e(DestinationsView::HOST_KEY_BOX); ?>">
+        <button type="button" class="relical-button" id="relical-check-host-key"><?php echo $e(DestinationsView::CHECK_HOST_KEY); ?></button>
+        <span class="relical-result" id="relical-host-key" role="status"></span>
     </div>
     <div class="relical-dest-rows" id="relical-dest-owner">
         <div class="relical-row"><span class="relical-label">Owner</span><span><?php echo $e(DestinationsView::OWNER); ?></span></div>
@@ -134,26 +131,11 @@ $key = $this->publicKey;
         previous = node;
     });
 
-    var help = document.createElement('span');
-    help.className = 'relical-hint';
-    var user = field('user');
-    if (user && user.parentNode) { user.parentNode.appendChild(help); }
-    function showPreset(fill) {
-        var preset = cfg.presets[value('preset')] || cfg.presets.none;
-        var host = field('host'), port = field('port'), path = field('path');
-        if (host) { host.placeholder = preset.host_hint; }
-        if (user) { user.placeholder = preset.user_hint; }
-        text(help, preset.user_help);
-        help.hidden = preset.user_help === '';
-        if (fill) {
-            if (port) { port.value = String(preset.port); }
-            if (path && (path.value.trim() === '' || path.value.trim() === cfg.presets.none.path || isPresetPath(path.value.trim()))) { path.value = preset.path; }
-        }
-    }
-    function isPresetPath(p) { for (var k in cfg.presets) { if (cfg.presets[k].path === p) { return true; } } return false; }
-    var preset = field('preset');
-    if (preset) { preset.addEventListener('change', function () { showPreset(true); }); }
-    showPreset(false);
+    // Check host key and its result line in the Host row, right after the Host field.
+    var hostKey = document.getElementById(cfg.hostKey.box);
+    var hostField = document.querySelector('[name="' + cfg.hostKey.field + '"]');
+    var hostValue = hostField && hostField.closest ? hostField.closest('.field-value') : null;
+    if (hostKey && hostValue && hostField.parentNode === hostValue) { hostValue.insertBefore(hostKey, hostField.nextSibling); }
 
     var copy = document.getElementById('relical-copy');
     if (copy) {

@@ -173,7 +173,7 @@ final class DestinationUseTest extends TestCase
         self::assertSame("{\"version\": 2}\n", file_get_contents($this->config()));
     }
 
-    public function testANewNamePresetOrHostKeyStillPassesWhileAJobNamesIt(): void
+    public function testANewNameOrHostKeyStillPassesWhileAJobNamesIt(): void
     {
         $this->f->jobs = [ConfigWriterTest::jobRecord('d1')];
 
@@ -181,13 +181,13 @@ final class DestinationUseTest extends TestCase
         self::assertTrue($renamed['ok'] ?? false, json_encode($renamed) ?: '');
         self::assertSame('Renamed', $renamed['record']['name']);
 
-        $preset = $this->scriptSet(self::payload(['name' => 'Renamed', 'preset' => 'hetzner'] + DestinationFakes::VALUES, '', 2));
-        self::assertTrue($preset['ok'] ?? false, json_encode($preset) ?: '');
-        self::assertSame('hetzner', $preset['record']['preset']);
+        $again = $this->scriptSet(self::payload(['name' => 'Renamed again'] + DestinationFakes::VALUES, '', 2));
+        self::assertTrue($again['ok'] ?? false, json_encode($again) ?: '');
+        self::assertArrayNotHasKey('preset', $again['record'], 'a destination has no preset');
 
         // The host now offers another key: checked and pinned with a save, or with hostkey.php trust.
         $this->f->keys['backup.example.test'] = DestinationFakes::OTHER_KEY;
-        $key = $this->scriptSet(self::payload(['name' => 'Renamed', 'preset' => 'hetzner'] + DestinationFakes::VALUES, DestinationFakes::OTHER_FINGERPRINT, 3));
+        $key = $this->scriptSet(self::payload(['name' => 'Renamed again'] + DestinationFakes::VALUES, DestinationFakes::OTHER_FINGERPRINT, 3));
         self::assertTrue($key['ok'] ?? false, json_encode($key) ?: '');
         self::assertSame('backup.example.test ssh-ed25519 ' . DestinationFakes::OTHER_KEY . "\n", $this->f->store()->pinnedLine('d1'));
 

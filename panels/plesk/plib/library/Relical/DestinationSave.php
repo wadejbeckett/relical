@@ -140,7 +140,7 @@ final class DestinationSave
     /**
      * Adds a destination when its test passes.
      *
-     * @param array{rev: ?int, values: array{name: string, preset: string, host: string, port: int, user: string, path: string}, fingerprint: string} $payload DestinationRecord::savePayload()
+     * @param array{rev: ?int, values: array{name: string, host: string, port: int, user: string, path: string}, fingerprint: string} $payload DestinationRecord::savePayload()
      * @return array{ok: bool, message: string, record: ?array<string, mixed>}
      */
     public function add(string $actor, array $payload): array
@@ -166,7 +166,7 @@ final class DestinationSave
      * such a job holds its lock. When the change is stored, the job locks
      * stay held until release().
      *
-     * @param array{rev: ?int, values: array{name: string, preset: string, host: string, port: int, user: string, path: string}, fingerprint: string} $payload DestinationRecord::savePayload()
+     * @param array{rev: ?int, values: array{name: string, host: string, port: int, user: string, path: string}, fingerprint: string} $payload DestinationRecord::savePayload()
      * @return array{ok: bool, message: string, record: ?array<string, mixed>}
      */
     public function set(string $id, string $actor, array $payload): array

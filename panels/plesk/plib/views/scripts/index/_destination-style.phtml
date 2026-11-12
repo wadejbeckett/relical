@@ -6,6 +6,11 @@
  * A row of plain text has a 216px label: Plesk's form gives a field a 200px
  * name and a 16px gap, so the text starts where the fields above and below
  * it start.
+ *
+ * Check host key stands beside the Host field and its result line under
+ * them, in the Host row (_destination-tools.phtml). Both are styled by id,
+ * because Plesk's own rules outrank a class rule of ours (see
+ * jobs/_style.phtml).
  */
 ?>
 <style type="text/css">
@@ -33,4 +38,7 @@
 .relical-dest-rows { margin: 0 0 16px; }
 .relical-dest-rows .relical-row { display: flex; margin: 8px 0; }
 .relical-dest-rows .relical-label { width: 216px; flex: none; color: #555; }
+#relical-dest-host-key { display: inline; margin: 0; padding: 0; }
+#relical-check-host-key { margin: 0 0 0 8px; vertical-align: baseline; }
+#relical-host-key { display: block; margin: 4px 0 0; }
 </style>

@@ -26,7 +26,7 @@ use Throwable;
 final class Overview
 {
     /** "Nothing set up" (CONTENT s-overview, A52): the line, then the first two steps of this version. */
-    public const NOTHING_SET_UP = 'Relical is installed. Add a destination, then a job.';
+    public const NOTHING_SET_UP = 'Add a destination, then a job.';
     public const STEP_DESTINATION = 'Add a destination';
     public const STEP_JOB = 'Add a job';
 

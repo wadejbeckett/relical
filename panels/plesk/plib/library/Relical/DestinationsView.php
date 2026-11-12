@@ -25,13 +25,16 @@ final class DestinationsView
     /** The form's element names (the record's fields, prefixed for Plesk's form). */
     public const ELEMENTS = [
         'name' => 'dest_name',
-        'preset' => 'dest_preset',
         'host' => 'dest_host',
         'port' => 'dest_port',
         'user' => 'dest_user',
         'path' => 'dest_path',
     ];
     public const FINGERPRINT_ELEMENT = 'dest_fingerprint';
+    /** The box of Check host key and its result line (_destination-tools.phtml). */
+    public const HOST_KEY_BOX = 'relical-dest-host-key';
+    /** The Port of Add destination. */
+    public const NEW_PORT = 22;
     public const REV_ELEMENT = 'dest_rev';
 
     public const TYPE = 'SFTP';
@@ -127,12 +130,8 @@ final class DestinationsView
     public static function formFields(?array $record): array
     {
         $values = $record === null
-            ? ['name' => '', 'preset' => DestinationRecord::PRESET_NONE, 'host' => '', 'port' => DestinationRecord::PRESETS[DestinationRecord::PRESET_NONE]['port'], 'user' => '', 'path' => '']
+            ? ['name' => '', 'host' => '', 'port' => self::NEW_PORT, 'user' => '', 'path' => '']
             : DestinationRecord::valuesOf($record);
-        $presets = [];
-        foreach (DestinationRecord::PRESETS as $key => $preset) {
-            $presets[$key] = $preset['label'];
-        }
         $field = static fn (string $key, string $type, string $label, bool $required, array $options = [], string $description = ''): array => [
             'name' => self::ELEMENTS[$key], 'type' => $type, 'label' => $label, 'value' => (string) $values[$key],
             'required' => $required, 'options' => $options, 'description' => $description,
@@ -140,10 +139,8 @@ final class DestinationsView
 
         return [
             $field('name', 'text', 'Name', true),
-            $field('preset', 'select', 'Preset', false, $presets),
             $field('host', 'text', 'Host', true),
             $field('port', 'text', 'Port', false),
-            // The preset's helper under User ("uNNNNNN or uNNNNNN-subN") is shown by the page script, with the preset chosen.
             $field('user', 'text', 'User', true),
             $field('path', 'text', 'Path', true),
         ];
@@ -154,6 +151,7 @@ final class DestinationsView
      * the destination page has no Connection row, its Test connection
      * stands above the form): an element name is the row Plesk's form
      * draws for it, "#id" a row of the page (_destination-tools.phtml).
+     * Check host key is no row: it stands in the Host row (hostKey()).
      *
      * @param string $mode 'add' (Add destination) or 'edit' (a destination's page)
      * @return list<string>
@@ -161,28 +159,24 @@ final class DestinationsView
     public static function formOrder(string $mode): array
     {
         $order = [
-            self::ELEMENTS['name'], '#relical-dest-type', self::ELEMENTS['preset'], self::ELEMENTS['host'], self::ELEMENTS['port'],
-            self::ELEMENTS['user'], self::ELEMENTS['path'], '#relical-dest-auth', '#relical-dest-key', '#relical-dest-host-key', '#relical-dest-owner',
+            self::ELEMENTS['name'], '#relical-dest-type', self::ELEMENTS['host'], self::ELEMENTS['port'],
+            self::ELEMENTS['user'], self::ELEMENTS['path'], '#relical-dest-auth', '#relical-dest-key', '#relical-dest-owner',
         ];
 
         return $mode === 'add' ? array_merge($order, ['#relical-dest-connection']) : $order;
     }
 
     /**
-     * What the page script needs of each preset: the values it fills in and
-     * the hints it shows.
+     * Where Check host key stands (the owner, 12 November 2026: next to the
+     * host name): the page script puts the box with the button and its
+     * result line into the Host row's field-value, right after the Host
+     * field.
      *
-     * @return array<string, array{port: int, path: string, host_hint: string, user_hint: string, user_help: string}>
+     * @return array{box: string, field: string}
      */
-    public static function presetScript(): array
+    public static function hostKey(): array
     {
-        $out = [];
-        foreach (DestinationRecord::PRESETS as $key => $preset) {
-            unset($preset['label']);
-            $out[$key] = $preset;
-        }
-
-        return $out;
+        return ['box' => self::HOST_KEY_BOX, 'field' => self::ELEMENTS['host']];
     }
 
     /**
@@ -204,7 +198,7 @@ final class DestinationsView
     /**
      * The JSON a save sends to destinations.php (DestinationRecord::savePayload()).
      *
-     * @param array{name: string, preset: string, host: string, port: int, user: string, path: string} $values
+     * @param array{name: string, host: string, port: int, user: string, path: string} $values
      */
     public static function savePayload(array $values, string $fingerprint, ?int $rev): string
     {

@@ -14,16 +14,18 @@ use InvalidArgumentException;
  * (pm_View_Helper_RenderTabs: `id`, `title`, `active`, `controller`,
  * `action`, `link`).
  *
- * This version builds three tabs: Overview, Jobs and Destinations. Settings,
- * Recovery and Log come with their slices.
+ * This version builds three tabs: Overview, Destinations and Jobs, in that
+ * order, because a destination comes before the job that uses it (the
+ * owner, 12 November 2026). Settings, Recovery and Log come with their
+ * slices.
  */
 final class Tabs
 {
     /** Each tab: its id, its title, and the controller and action of its page. */
     public const ADMIN = [
         'overview' => ['title' => 'Overview', 'controller' => 'index', 'action' => 'index'],
-        'jobs' => ['title' => 'Jobs', 'controller' => 'jobs', 'action' => 'index'],
         'destinations' => ['title' => 'Destinations', 'controller' => 'index', 'action' => 'destinations'],
+        'jobs' => ['title' => 'Jobs', 'controller' => 'jobs', 'action' => 'index'],
     ];
 
     /**

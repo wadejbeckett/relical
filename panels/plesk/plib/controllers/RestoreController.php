@@ -45,6 +45,14 @@ use Noiz\Relical\Status;
  * passed on. An administrator's pages always read the job list; with no
  * job covering the subscription they are the 0.3.0 pages, unless that
  * read fails and the restore points page says so.
+ *
+ * Without the nightly backup (no 0.3.0 settings, and no 0.3.0 destination
+ * in the config.json in force, which `restore-read.php jobs` reports: a
+ * reinstall without settings keeps the old one in force) there are no
+ * 0.3.0 copies to show: a subscription no job covers, and every
+ * subscription for a customer, get the plain page "Backups"
+ * (RestoreFlow::backups(), decided right after the gate, before anything
+ * reads restore points or mailboxes) instead of the core's error.
  */
 class RestoreController extends pm_Controller_Action
 {
@@ -62,6 +70,14 @@ class RestoreController extends pm_Controller_Action
 
     /** The job whose copies the page reads, from $jobs; '' for the copies without a job. */
     private string $job = '';
+
+    /**
+     * RestoreFlow::backups() of this action: its decision, and the job list
+     * read for it (an administrator's), which the page then uses.
+     *
+     * @var array{decision: string, jobs: array<string, array{name: string, sources: list<string>}>, error: string}
+     */
+    private array $reads = ['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => ''];
 
     public function init()
     {
@@ -87,6 +103,9 @@ class RestoreController extends pm_Controller_Action
         if (!$this->gate('index')) {
             return;
         }
+        if (!$this->backups('index')) {
+            return;
+        }
         if (!$this->chooseJob('')) {
             return;
         }
@@ -108,6 +127,9 @@ class RestoreController extends pm_Controller_Action
     public function mailAction()
     {
         if (!$this->gate('mail')) {
+            return;
+        }
+        if (!$this->backups('mail')) {
             return;
         }
         $this->view->pageTitle = 'Restore mail: ' . $this->access->subscription();
@@ -162,6 +184,9 @@ class RestoreController extends pm_Controller_Action
     public function filesAction()
     {
         if (!$this->gate('files')) {
+            return;
+        }
+        if (!$this->backups('files')) {
             return;
         }
         if (!$this->chooseJob('files')) {
@@ -245,6 +270,9 @@ class RestoreController extends pm_Controller_Action
     public function databaseAction()
     {
         if (!$this->gate('database')) {
+            return;
+        }
+        if (!$this->backups('database')) {
             return;
         }
         if (!$this->chooseJob('db')) {
@@ -342,6 +370,25 @@ class RestoreController extends pm_Controller_Action
         return true;
     }
 
+    /**
+     * RestoreFlow::backups() for this action, right after the gate: the
+     * plain page "Backups" of a subscription nothing backs up (false), or
+     * go on (true) with the job list it read.
+     */
+    private function backups(string $action): bool
+    {
+        $this->reads = RestoreFlow::backups($this->access, $action, self::nightlyBackup(), [RootScripts::class, 'run'], self::SCRIPT_TIMEOUT);
+        if ($this->reads['decision'] !== RestoreFlow::NOTHING) {
+            return true;
+        }
+        $this->view->pageTitle = 'Backups';
+        $this->view->isAdmin = $this->access->isAdmin();
+        $this->view->jobsUrl = pm_Context::getActionUrl('jobs', 'index');
+        $this->_helper->viewRenderer->setRender('nothing');
+
+        return false;
+    }
+
     private function subscription(): string
     {
         return (string) $this->access->subscription();
@@ -398,22 +445,15 @@ class RestoreController extends pm_Controller_Action
     }
 
     /**
-     * The jobs that cover the subscription, read as root; none for a
-     * customer, who restores without job copies in this version.
+     * The jobs that cover the subscription, as backups() read them as
+     * root; none for a customer, who restores without job copies in this
+     * version.
      *
      * @return array{jobs: array<string, array{name: string, sources: list<string>}>, error: string}
      */
     private function jobList(): array
     {
-        if (!$this->access->isAdmin()) {
-            return ['jobs' => [], 'error' => ''];
-        }
-        $result = RootScripts::run('restore-read.php', RestoreRequest::jobsRead($this->subscription()), self::SCRIPT_TIMEOUT);
-        try {
-            return ['jobs' => RestoreRequest::jobs($result['data']), 'error' => ''];
-        } catch (RuntimeException $e) {
-            return ['jobs' => [], 'error' => $result['data'] !== null ? $e->getMessage() : RootScripts::error($result)];
-        }
+        return ['jobs' => $this->reads['jobs'], 'error' => $this->reads['error']];
     }
 
     /**

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Noiz\Relical;
 
 use InvalidArgumentException;
+use stdClass;
 
 /**
  * One destination record (MODEL 1.1): a named place that holds backups,
@@ -31,29 +32,20 @@ final class DestinationRecord
     /** The longest payload the screens send (it crosses mod_wrapper as one argument). */
     public const PAYLOAD_MAX = 4096;
 
-    public const PRESET_NONE = 'none';
-
-    /**
-     * The SFTP presets: what each fills in on the form. A preset only fills
-     * in the form; the record keeps which one was chosen, for the list's
-     * Destination type column.
-     */
-    public const PRESETS = [
-        self::PRESET_NONE => [
-            'label' => 'None', 'port' => 22, 'path' => '',
-            'host_hint' => '', 'user_hint' => '', 'user_help' => '',
-        ],
-        'hetzner' => [
-            'label' => 'Hetzner Storage Box', 'port' => 23, 'path' => 'relical',
-            'host_hint' => 'uNNNNNN.your-storagebox.de', 'user_hint' => 'uNNNNNN', 'user_help' => 'uNNNNNN or uNNNNNN-subN',
-        ],
-    ];
-
     /** The form's fields, in its order. */
-    public const FIELDS = ['name', 'preset', 'host', 'port', 'user', 'path'];
+    public const FIELDS = ['name', 'host', 'port', 'user', 'path'];
 
     /** A record's keys, in the order a file is written. */
-    private const KEYS = ['id', 'rev', 'name', 'type', 'preset', 'sftp', 'owner', 'last_test', 'created', 'changed', 'changed_by'];
+    private const KEYS = ['id', 'rev', 'name', 'type', 'sftp', 'owner', 'last_test', 'created', 'changed', 'changed_by'];
+
+    /**
+     * The key the slice 1 and slice 2 lab packages wrote into a record and
+     * a save payload (a preset that filled in the form; the owner removed
+     * it on 12 November 2026). Reading accepts it and drops it, so such a
+     * record keeps working and its next save writes it without the key;
+     * no record is rewritten for being read.
+     */
+    private const OLD_KEY = 'preset';
 
     private const FINGERPRINT_OR_EMPTY = '/^(SHA256:[A-Za-z0-9+\/]{43})?$/D';
 
@@ -90,11 +82,11 @@ final class DestinationRecord
     }
 
     /**
-     * The form's values, validated: name, preset, host, port (an integer),
-     * user and path (without a trailing "/").
+     * The form's values, validated: name, host, port (an integer), user and
+     * path (without a trailing "/").
      *
      * @param array<string, mixed> $input
-     * @return array{name: string, preset: string, host: string, port: int, user: string, path: string}
+     * @return array{name: string, host: string, port: int, user: string, path: string}
      * @throws InvalidArgumentException with the first refused field's message
      */
     public static function values(array $input): array
@@ -104,7 +96,7 @@ final class DestinationRecord
             $out[$field] = self::field($field, $input[$field] ?? null);
         }
 
-        /** @var array{name: string, preset: string, host: string, port: int, user: string, path: string} $out */
+        /** @var array{name: string, host: string, port: int, user: string, path: string} $out */
         return $out;
     }
 
@@ -138,18 +130,19 @@ final class DestinationRecord
     }
 
     /**
-     * A save's payload: `{"name", "preset", "host", "port", "user", "path",
+     * A save's payload: `{"name", "host", "port", "user", "path",
      * "fingerprint"}` and, for a change of a saved record, `rev`, the
      * revision the page was built from. `fingerprint` is the host key the
      * administrator checked (`SHA256:...`), or "" to keep the key pinned
-     * for an unchanged host and port.
+     * for an unchanged host and port. A `preset` (OLD_KEY), sent by a page
+     * opened before the upgrade, is dropped.
      *
-     * @return array{rev: ?int, values: array{name: string, preset: string, host: string, port: int, user: string, path: string}, fingerprint: string}
+     * @return array{rev: ?int, values: array{name: string, host: string, port: int, user: string, path: string}, fingerprint: string}
      */
     public static function savePayload(string $json, bool $withRev): array
     {
         $keys = array_merge($withRev ? ['rev'] : [], self::FIELDS, ['fingerprint']);
-        $f = StrictJson::fields(StrictJson::object(self::payloadText($json), 'the destination'), $keys, 'the destination');
+        $f = StrictJson::fields(self::withoutOldKey(StrictJson::object(self::payloadText($json), 'the destination')), $keys, 'the destination');
 
         return [
             'rev' => $withRev ? StrictJson::int($f['rev'], 1, PHP_INT_MAX, 'rev') : null,
@@ -198,7 +191,7 @@ final class DestinationRecord
      * A new record from validated values and the outcome of the test that
      * passed before it was stored.
      *
-     * @param array{name: string, preset: string, host: string, port: int, user: string, path: string} $values
+     * @param array{name: string, host: string, port: int, user: string, path: string} $values
      * @param array{time: string, ok: bool, message: string} $test
      * @return array<string, mixed>
      */
@@ -209,7 +202,6 @@ final class DestinationRecord
             'rev' => 1,
             'name' => $values['name'],
             'type' => self::TYPE_SFTP,
-            'preset' => $values['preset'],
             'sftp' => ['host' => $values['host'], 'port' => $values['port'], 'user' => $values['user'], 'path' => $values['path']],
             'owner' => self::OWNER_PROVIDER,
             'last_test' => $test,
@@ -223,7 +215,7 @@ final class DestinationRecord
      * The record with new values, one revision on.
      *
      * @param array<string, mixed> $record
-     * @param array{name: string, preset: string, host: string, port: int, user: string, path: string} $values
+     * @param array{name: string, host: string, port: int, user: string, path: string} $values
      * @param array{time: string, ok: bool, message: string} $test
      * @return array<string, mixed>
      */
@@ -232,7 +224,6 @@ final class DestinationRecord
         return array_replace($record, [
             'rev' => $record['rev'] + 1,
             'name' => $values['name'],
-            'preset' => $values['preset'],
             'sftp' => ['host' => $values['host'], 'port' => $values['port'], 'user' => $values['user'], 'path' => $values['path']],
             'last_test' => $test,
             'changed' => $now,
@@ -244,24 +235,21 @@ final class DestinationRecord
      * The form's values of a record, as values() returns them.
      *
      * @param array<string, mixed> $record
-     * @return array{name: string, preset: string, host: string, port: int, user: string, path: string}
+     * @return array{name: string, host: string, port: int, user: string, path: string}
      */
     public static function valuesOf(array $record): array
     {
-        return ['name' => $record['name'], 'preset' => $record['preset']] + $record['sftp'];
+        return ['name' => $record['name']] + $record['sftp'];
     }
 
     /**
-     * The words of the list's Destination type column: "SFTP", or "SFTP
-     * (<preset>)" when a preset was chosen.
+     * The words of the list's Destination type column.
      *
      * @param array<string, mixed> $record
      */
     public static function typeLabel(array $record): string
     {
-        $preset = (string) $record['preset'];
-
-        return $preset === self::PRESET_NONE ? 'SFTP' : sprintf('SFTP (%s)', self::PRESETS[$preset]['label']);
+        return 'SFTP';
     }
 
     /**
@@ -283,14 +271,15 @@ final class DestinationRecord
 
     /**
      * A record file, read as strictly as it is written: exactly the keys,
-     * each of its type, every value as valid as the form makes it.
+     * each of its type, every value as valid as the form makes it; a
+     * `preset` (OLD_KEY) of an earlier package is dropped.
      *
      * @return array<string, mixed>
      * @throws InvalidArgumentException naming what is wrong
      */
     public static function decode(string $json, string $id): array
     {
-        $f = StrictJson::fields(StrictJson::object($json, 'the destination record'), self::KEYS, 'the destination record');
+        $f = StrictJson::fields(self::withoutOldKey(StrictJson::object($json, 'the destination record')), self::KEYS, 'the destination record');
         if ($f['id'] !== $id) {
             throw new InvalidArgumentException(sprintf('the destination record is not the record of %s', $id));
         }
@@ -298,7 +287,7 @@ final class DestinationRecord
         StrictJson::oneOf($f['type'], [self::TYPE_SFTP], 'type');
         StrictJson::oneOf($f['owner'], [self::OWNER_PROVIDER], 'owner');
         $sftp = StrictJson::fields($f['sftp'], ['host', 'port', 'user', 'path'], 'sftp');
-        $values = self::values(['name' => $f['name'], 'preset' => $f['preset']] + $sftp);
+        $values = self::values(['name' => $f['name']] + $sftp);
         if ($values['path'] !== $sftp['path']) {
             throw new InvalidArgumentException('sftp.path must not end with "/"');
         }
@@ -317,7 +306,6 @@ final class DestinationRecord
             'rev' => $f['rev'],
             'name' => $values['name'],
             'type' => $f['type'],
-            'preset' => $values['preset'],
             'sftp' => ['host' => $values['host'], 'port' => $values['port'], 'user' => $values['user'], 'path' => $values['path']],
             'owner' => $f['owner'],
             'last_test' => $test,
@@ -347,11 +335,6 @@ final class DestinationRecord
         switch ($field) {
             case 'name':
                 return self::name($value);
-            case 'preset':
-                if (!is_string($value) || !array_key_exists($value, self::PRESETS)) {
-                    throw new InvalidArgumentException('Preset must be one of the choices offered');
-                }
-                return $value;
             case 'host':
                 $host = is_string($value) ? trim($value) : '';
                 if ($host === '') {
@@ -398,6 +381,14 @@ final class DestinationRecord
         }
 
         return $value;
+    }
+
+    /** $object without the key OLD_KEY, whatever its value. */
+    private static function withoutOldKey(stdClass $object): stdClass
+    {
+        unset($object->{self::OLD_KEY});
+
+        return $object;
     }
 
     private static function optionalId(mixed $value): ?string

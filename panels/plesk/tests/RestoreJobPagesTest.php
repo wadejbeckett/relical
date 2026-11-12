@@ -54,17 +54,19 @@ final class RestoreJobPagesTest extends TestCase
         // Refused: back to the restore points with the reason, nothing read.
         self::assertMatchesRegularExpression("/catch \\(InvalidArgumentException \\\$e\\) \\{\\s*\\\$this->_status->addMessage\\('error', \\\$e->getMessage\\(\\)\\);\\s*\\\$this->redirectTo\\(\\\$this->url\\('index'\\)\\);\\s*return false;/", $choose);
 
+        // The list is the one RestoreFlow::backups() read right after the gate (a customer's is never used: RestoreFlowTest).
         $list = self::method('private function jobList(): array');
-        self::assertMatchesRegularExpression("/^private function jobList\\(\\): array\\s*\\{\\s*if \\(!\\\$this->access->isAdmin\\(\\)\\) \\{\\s*return \\['jobs' => \\[\\], 'error' => ''\\];/", $list, 'a customer reads no job');
-        self::assertStringContainsString("RootScripts::run('restore-read.php', RestoreRequest::jobsRead(\$this->subscription()), self::SCRIPT_TIMEOUT)", $list);
-        self::assertStringContainsString("RestoreRequest::jobs(\$result['data'])", $list);
+        self::assertStringContainsString("return ['jobs' => \$this->reads['jobs'], 'error' => \$this->reads['error']];", $list);
+        $flow = self::source(__DIR__ . '/../plib/library/Relical/RestoreFlow.php');
+        self::assertStringContainsString("\$run('restore-read.php', RestoreRequest::jobsRead((string) \$access->subscription()), \$timeout)", $flow);
+        self::assertStringContainsString("RestoreRequest::jobs(\$result['data'])", $flow);
     }
 
     public function testThePagesThatReadAJobChooseItRightAfterTheGateAndTheMailPageNever(): void
     {
         foreach (['index' => "''", 'files' => "'files'", 'database' => "'db'"] as $action => $unit) {
             self::assertMatchesRegularExpression(
-                '/public function ' . $action . 'Action\(\)\s*\{\s*if \(!\$this->gate\(\'' . $action . '\'\)\) \{\s*return;\s*\}\s*if \(!\$this->chooseJob\(' . preg_quote($unit, '/') . '\)\) \{\s*return;\s*\}/',
+                '/public function ' . $action . 'Action\(\)\s*\{\s*if \(!\$this->gate\(\'' . $action . '\'\)\) \{\s*return;\s*\}\s*if \(!\$this->backups\(\'' . $action . '\'\)\) \{\s*return;\s*\}\s*if \(!\$this->chooseJob\(' . preg_quote($unit, '/') . '\)\) \{\s*return;\s*\}/',
                 self::source(self::CONTROLLER),
                 $action
             );
@@ -85,7 +87,7 @@ final class RestoreJobPagesTest extends TestCase
         self::assertStringContainsString("RestoreRequest::files(\$this->subscription(), \$form->getValues(), \$points['points'], \$this->job)", $source);
         self::assertStringContainsString("RestoreRequest::database(\$this->subscription(), \$form->getValues(), \$points['points'], \$this->job)", $source);
         // No other read of the subscription's backups.
-        self::assertSame(4, substr_count($source, "RootScripts::run('restore-read.php'"), 'snapshots, mailboxes, ls and jobs');
+        self::assertSame(3, substr_count($source, "RootScripts::run('restore-read.php'"), 'snapshots, mailboxes and ls; the jobs in RestoreFlow::backups()');
         self::assertStringContainsString("RestoreRequest::jobFeatures(\$this->jobs, \$this->job, \$this->access->features())", $source);
         // Every link and form keeps the job once a list is there, and only then.
         $url = self::method('private function url(string $action, array $query = []): string');
@@ -201,7 +203,9 @@ final class RestoreJobPagesTest extends TestCase
         self::assertTrue(is_int($root) && is_int($jobs) && is_int($check) && is_int($cache));
         self::assertTrue($root < $jobs && $jobs < $check && $check < $cache, 'the job is checked before a cached answer is given');
         self::assertStringContainsString('Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), $name)', $read);
-        self::assertStringContainsString("ScriptIO::ok(['jobs' => \$jobs]);", $read);
+        // With whether the configuration in force has the 0.3.0 destination
+        // (a reinstall without settings keeps the old one): RestoreFlow::backups().
+        self::assertStringContainsString("ScriptIO::ok(['jobs' => \$jobs, 'nightly' => Overview::configuredDestination(Paths::CONFIG) !== '']);", $read);
         // The restore points of a job are cached under the job.
         self::assertStringContainsString("'snapshots' => \$job,", $read);
         self::assertStringContainsString("'ls' => (\$job === '' ? '' : \$job . \"\\0\") . implode(\"\\0\", array_slice(\$read, 2)),", $read);

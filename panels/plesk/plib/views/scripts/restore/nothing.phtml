@@ -1,0 +1,17 @@
+<?php
+/**
+ * The Backups page of a subscription nothing backs up (RestoreFlow::NOTHING):
+ * there is no nightly backup, and no job covers the subscription, or the
+ * viewer is a customer, who restores no job copies in this version. Nothing
+ * was read: the administrator is pointed to the Jobs tab.
+ *
+ * @var pm_View $this
+ */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+?>
+<?php if ($this->isAdmin): ?>
+<p>No job backs up <?php echo $e($this->subscription); ?> yet, so there is nothing to restore here.</p>
+<p><a href="<?php echo $e($this->jobsUrl); ?>">Jobs</a></p>
+<?php else: ?>
+<p>There are no backups of <?php echo $e($this->subscription); ?> to restore here yet.</p>
+<?php endif; ?>
