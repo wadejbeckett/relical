@@ -212,7 +212,7 @@ func (e Env) note(s string) {
 // lockRepository does. The key and owner files are one pair per
 // subscription name whatever the destination, so the lock is keyed by
 // the name, not the repository: ensureKey and adopt hold it while they
-// check, make or record them. The holder waits for nothing else while it
+// check, make or record them, and Runner while it reads them. The holder waits for nothing else while it
 // holds it (it only reads and writes those two files), so it can never
 // deadlock with the repository or init locks. A config without jobs
 // takes nothing and creates no file: relical.lock keeps its runs apart.

@@ -405,8 +405,18 @@ func (e Env) runnerWithKey(sub inventory.Subscription, keyPath string) (restic.R
 
 // Runner returns a runner for a subscription that already has a key, and
 // refuses a repository recorded as another subscription id's (see
-// checkOwner).
+// checkOwner). With jobs in the config it reads the key and the owner
+// file under the key lock (lockKey), so a run that makes sub's first key
+// at the same time (ensureKey) is never seen half done: a key without
+// its owner file yet, or either file still empty. The key lock's holder
+// only reads and writes those two files, so the wait is short and is not
+// cut by a stop.
 func (e Env) Runner(sub inventory.Subscription) (restic.Runner, config.Destination, error) {
+	release, err := e.lockKey(context.Background(), sub)
+	if err != nil {
+		return restic.Runner{}, config.Destination{}, err
+	}
+	defer release()
 	kp, err := keys.Path(e.Cfg.KeysDir, sub.Name)
 	if err != nil {
 		return restic.Runner{}, config.Destination{}, err

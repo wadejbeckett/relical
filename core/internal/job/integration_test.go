@@ -997,6 +997,57 @@ func TestRealRepositoryLockLetsJobsOverlap(t *testing.T) {
 	}
 	mu.Unlock()
 
+	// j3's forget holds the repository while its restic forget --prune
+	// runs, not only before it starts: the forget is held inside restic's
+	// call (at gate/forget-j3 until gate/open-j3), and a j1 backup
+	// started meanwhile waits, then succeeds.
+	wrapJ3 := filepath.Join(t.TempDir(), "restic")
+	if err := os.WriteFile(wrapJ3, []byte("#!/bin/sh\ncase \" $* \" in *\" forget \"*) touch '"+gate+"/forget-j3'\n"+
+		"  while [ -d '"+gate+"' ] && [ ! -e '"+gate+"/open-j3' ]; do sleep 0.05; done ;; esac\nexec '"+bin+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgJ3 := *e.Cfg
+	cfgJ3.ResticBin = wrapJ3
+	f3env = e
+	f3env.Cfg = &cfgJ3
+	f3env.Job = &j3
+	f3 = make(chan []Result, 1)
+	go func() { f3 <- f3env.ForgetJob(ctx) }()
+	waitFor("j3's restic forget", func() bool { _, err := os.Stat(filepath.Join(gate, "forget-j3")); return err == nil })
+	dumps := started()
+	var j1Notes []string
+	j1env := e
+	j1env.Job = &j1
+	j1env.Note = func(s string) { mu.Lock(); j1Notes = append(j1Notes, s); mu.Unlock() }
+	b1rs := make(chan []Result, 1)
+	go func() { b1rs <- j1env.BackupJob(ctx) }()
+	time.Sleep(300 * time.Millisecond)
+	if started() != dumps {
+		t.Fatal("j1's backup ran while j3's restic forget --prune ran")
+	}
+	select {
+	case rs := <-b1rs:
+		t.Fatalf("j1's backup ended while j3's restic forget --prune ran: %+v", rs)
+	default:
+	}
+	mu.Lock()
+	if len(j1Notes) != 1 || j1Notes[0] != "waiting for the repository of example.test at other" {
+		t.Errorf("j1's backup did not wait for j3's forget: notes %q", j1Notes)
+	}
+	mu.Unlock()
+	if err := os.WriteFile(filepath.Join(gate, "open-j3"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rs := <-f3; len(rs) != 1 || !rs[0].OK || rs[0].Error != "" || rs[0].Note != "" {
+		t.Fatalf("j3's second forget: %+v", rs)
+	}
+	backedUp("j1 after j3's forget", outcome{rs: <-b1rs}, 2)
+	mu.Lock()
+	if len(j1Notes) != 2 || !strings.HasPrefix(j1Notes[1], "the repository of example.test at other is free after ") {
+		t.Errorf("j1's notes %q", j1Notes)
+	}
+	mu.Unlock()
+
 	// The 0.3.0 forget --all with prune holds the repository (its restic
 	// forget waits at the start for gate/open-030); a job's backup
 	// started meanwhile waits, then succeeds.
@@ -1012,9 +1063,10 @@ func TestRealRepositoryLockLetsJobsOverlap(t *testing.T) {
 	nightly := make(chan []Result, 1)
 	go func() { nightly <- env030.ForgetAll(ctx, env030.Inv.Subscriptions) }()
 	waitFor("the 0.3.0 forget", func() bool { _, err := os.Stat(filepath.Join(gate, "forget-030")); return err == nil })
+	dumps = started()
 	b2 = start(&j2, backup)
 	time.Sleep(300 * time.Millisecond)
-	if started() != 2 {
+	if started() != dumps {
 		t.Fatal("j2's backup ran while the 0.3.0 forget held the repository")
 	}
 	select {

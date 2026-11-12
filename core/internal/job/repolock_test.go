@@ -18,6 +18,7 @@ import (
 
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/inventory"
+	"github.com/wadejbeckett/relical/core/internal/keys"
 )
 
 // fastRepoLock shortens the repository lock's poll for a test.
@@ -684,5 +685,155 @@ func TestKeyIsMadeUnderTheKeyLock(t *testing.T) {
 	}
 	if got := lockFiles(t, e.Cfg.StateDir); len(got) != 0 {
 		t.Fatalf("lock files without jobs: %v", got)
+	}
+}
+
+// heldAs is how the repository lock of repository is held right now,
+// tried without waiting: "free", "shared" or "exclusive".
+func heldAs(t *testing.T, stateDir, repository string) string {
+	t.Helper()
+	if free(t, stateDir, repository) {
+		return "free"
+	}
+	f, err := os.OpenFile(filepath.Join(stateDir, "locks", RepoLockBase(repository)+".lock"), os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return "exclusive"
+	}
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return "shared"
+}
+
+// gateRestic puts a wrapper in front of the run's restic: the first call
+// whose arguments hold verb writes gate/entered and waits until
+// gate/open exists (or gate is removed), then runs restic. It returns
+// the gate's entered and open functions.
+func gateRestic(t *testing.T, e Env, verb string) (entered func() bool, open func()) {
+	t.Helper()
+	gate := t.TempDir()
+	wrapper := filepath.Join(t.TempDir(), "restic")
+	script := "#!/bin/sh\ncase \" $* \" in *\" " + verb + " \"*) touch '" + gate + "/entered'\n" +
+		"  while [ -d '" + gate + "' ] && [ ! -e '" + gate + "/open' ]; do sleep 0.01; done ;; esac\n" +
+		"exec '" + e.Cfg.ResticBin + "' \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.Cfg.ResticBin = wrapper
+	opened := false
+	open = func() {
+		if !opened {
+			opened = true
+			os.WriteFile(filepath.Join(gate, "open"), nil, 0o644)
+		}
+	}
+	t.Cleanup(open)
+	return func() bool { _, err := os.Stat(filepath.Join(gate, "entered")); return err == nil }, open
+}
+
+// The repository lock is held while restic runs, not only before it
+// starts: exclusive through a forget's (the job's and 0.3.0's) unlock and
+// forget --prune, a check's unlock and check, and adopt's look at the
+// repository; shared through a backup's restic backup. Each restic call
+// is held at a gate while the test looks at the lock.
+func TestRepositoryLockIsHeldWhileResticRuns(t *testing.T) {
+	fastRepoLock(t)
+	for _, c := range []struct {
+		name, repo, verb, want string
+		run                    func(e Env) bool
+	}{
+		{"forget --job unlock", "/other/example.test", "unlock", "exclusive", func(e Env) bool { return e.ForgetJob(context.Background())[0].OK }},
+		{"forget --job forget", "/other/example.test", "forget", "exclusive", func(e Env) bool { return e.ForgetJob(context.Background())[0].OK }},
+		{"0.3.0 forget unlock", "/repo/example.test", "unlock", "exclusive", func(e Env) bool {
+			e.Job = nil
+			return e.Forget(context.Background(), mustSub(t, e, "example.test")).OK
+		}},
+		{"0.3.0 forget forget", "/repo/example.test", "forget", "exclusive", func(e Env) bool {
+			e.Job = nil
+			return e.Forget(context.Background(), mustSub(t, e, "example.test")).OK
+		}},
+		{"check unlock", "/repo/example.test", "unlock", "exclusive", func(e Env) bool {
+			e.Job = nil
+			return e.Check(context.Background(), mustSub(t, e, "example.test"), "").OK
+		}},
+		{"check check", "/repo/example.test", "check", "exclusive", func(e Env) bool {
+			e.Job = nil
+			return e.Check(context.Background(), mustSub(t, e, "example.test"), "").OK
+		}},
+		{"adopt", "/repo/example.test", "cat", "exclusive", func(e Env) bool {
+			e.Job = nil
+			e.Cfg.InventoryCommand = []string{"/usr/local/bin/inventory"}
+			sub := mustSub(t, e, "example.test")
+			sub.ID = "17"
+			return e.Adopt(context.Background(), sub).OK
+		}},
+		{"backup --job", "/other/example.test", "backup", "shared", func(e Env) bool {
+			rs := e.BackupJob(context.Background())
+			return len(rs) == 2 && rs[0].OK && rs[1].OK
+		}},
+		{"0.3.0 backup", "/repo/example.test", "backup", "shared", func(e Env) bool {
+			e.Job = nil
+			rs := e.BackupSubscription(context.Background(), mustSub(t, e, "example.test"), "")
+			return len(rs) == 1 && rs[0].OK
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, _, _ := jobEnv(t)
+			keysEnsure(t, e)
+			cfg := *e.Cfg
+			e.Cfg = &cfg
+			entered, open := gateRestic(t, e, c.verb)
+			done := make(chan bool, 1)
+			go func() { done <- c.run(e) }()
+			eventually(t, "restic "+c.verb, entered)
+			if got := heldAs(t, e.Cfg.StateDir, c.repo); got != c.want {
+				t.Errorf("while restic %s runs the repository lock is %s, want %s", c.verb, got, c.want)
+			}
+			open()
+			if !<-done {
+				t.Fatal("the run failed")
+			}
+			if got := heldAs(t, e.Cfg.StateDir, c.repo); got != "free" {
+				t.Errorf("after the run the repository lock is %s", got)
+			}
+		})
+	}
+}
+
+// A forget, check or reader that opens a subscription's repository
+// (Runner) while another run makes its first key never sees the key
+// without its owner file, or either file half written: with jobs, Runner
+// reads them under the key lock. It finds no key (nothing to do yet) or
+// the key with its owner, and never refuses with "no owner file".
+func TestRunnerBesideAFirstKeyNeverSeesItHalfMade(t *testing.T) {
+	fastRepoLock(t)
+	for round := 0; round < 100; round++ {
+		e, _, _ := jobEnv(t)
+		e.Cfg.InventoryCommand = []string{"/usr/local/bin/inventory"}
+		sub := mustSub(t, e, "example.test")
+		sub.ID = "17"
+		made := make(chan error, 1)
+		go func() {
+			_, err := e.ensureKey(context.Background(), sub)
+			made <- err
+		}()
+		for done := false; !done; {
+			select {
+			case err := <-made:
+				if err != nil {
+					t.Fatal(err)
+				}
+				done = true
+			default:
+			}
+			if _, _, err := e.Runner(sub); err != nil && !errors.Is(err, keys.ErrNoKey) {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+		if _, _, err := e.Runner(sub); err != nil {
+			t.Fatalf("round %d, once made: %v", round, err)
+		}
 	}
 }
