@@ -61,7 +61,11 @@ installer prints each step. It:
    `relical-archive.service`, `relical-archive.timer`,
    `relical-escrow.service`, `relical-escrow.timer` and
    `relical-notify@.service` into `/etc/systemd/system/` and enables the
-   four timers.
+   four timers. While a backup job exists (a record in `/etc/relical/jobs`),
+   it also installs `relical-jobs.service` and `relical-jobs.timer`, which
+   runs `relical backup --due` every 15 minutes, and enables that timer;
+   a server without a job gets neither. Saving the first job installs them
+   too, and removing the extension removes them.
 
 The nightly backup starts at the backup time in the settings (01:00 server
 local time by default, within a random delay of up to 30 minutes) and

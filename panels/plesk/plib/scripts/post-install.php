@@ -29,12 +29,17 @@ declare(strict_types=1);
  *    /etc/relical/config.json (as write-config.php does).
  * 7. Installs the backup, check, archive, escrow and notice units into
  *    /etc/systemd/system/, reloads systemd and enables the four timers.
+ *    While a backup job record exists in /etc/relical/jobs (or the records
+ *    cannot be listed) it installs, enables and starts the jobs timer
+ *    (relical-jobs.timer, `backup --due` every 15 minutes) too; with no
+ *    job record it installs none, and removes one that is there.
  *
  * Every step is idempotent and printed. Any failure stops the run with exit
  * code 1 and a message on stderr naming the failed step, the steps already
  * completed, the steps not done, and the command to run it all again.
  */
 
+use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\Command;
 use Noiz\Relical\InstallRunner;
 use Noiz\Relical\ConfigFiles;
@@ -94,7 +99,8 @@ try {
         __DIR__ . '/../bin',
         $probe,
         Installer::findTool($probe, ['/usr/bin/systemctl', '/bin/systemctl']),
-        Installer::findTool($probe, ['/usr/bin/ssh-keygen', '/bin/ssh-keygen'])
+        Installer::findTool($probe, ['/usr/bin/ssh-keygen', '/bin/ssh-keygen']),
+        static fn (): bool => BackupJobStore::fromPlesk()->hasRecords()
     );
 
     // What Plesk holds, or, on a reinstall (Plesk dropped them with the

@@ -62,16 +62,44 @@ final class InstallerTest extends TestCase
             Paths::KNOWN_HOSTS => 'pinned host key',
             Paths::CONFIG => "{\n    \"version\": 2,\n    \"archive\": {\"hold_days\": 365}\n}\n",
         ];
-        foreach (self::units() as $name => $unit) {
-            $files[Units::SYSTEMD_DIR . '/' . $name] = $unit;
+        $units = self::units();
+        foreach (Units::ALL as $name) {
+            $files[Units::SYSTEMD_DIR . '/' . $name] = $units[$name];
         }
 
         return $files;
     }
 
-    private static function installer(FakeProbe $probe): Installer
+    /** @return array<string, ?string> installedServer() with the jobs units installed too */
+    private static function serverWithTheJobsUnits(): array
     {
-        return new Installer(self::BIN, $probe, self::SYSTEMCTL, self::KEYGEN);
+        $files = self::installedServer();
+        foreach (Units::JOBS as $name) {
+            $files[Units::SYSTEMD_DIR . '/' . $name] = self::units()[$name];
+        }
+
+        return $files;
+    }
+
+    /**
+     * @param ?\Closure(): bool $hasJobRecord whether a job record is there
+     *                                       (default: none, as on a 0.3.0 server)
+     */
+    private static function installer(FakeProbe $probe, ?\Closure $hasJobRecord = null): Installer
+    {
+        return new Installer(self::BIN, $probe, self::SYSTEMCTL, self::KEYGEN, $hasJobRecord ?? static fn (): bool => false);
+    }
+
+    private static function withAJob(): \Closure
+    {
+        return static fn (): bool => true;
+    }
+
+    private static function unreadableJobStore(): \Closure
+    {
+        return static function (): bool {
+            throw new RuntimeException('could not list /etc/relical/jobs');
+        };
     }
 
     /**
@@ -415,6 +443,199 @@ final class InstallerTest extends TestCase
             'remove_dir /usr/local/lib/relical',
             'note',
         ], self::summary($plan));
+    }
+
+    /**
+     * A server without a job record (a 0.3.0 server upgraded to this
+     * package, a fresh install before its first job) gets no jobs unit,
+     * and every unit it does get is the 0.3.0 one, byte for byte: the plan
+     * is slice 1's.
+     */
+    public function testWithoutAJobRecordNoJobsUnitIsWrittenAndThe030UnitsAreUnchanged(): void
+    {
+        $units = self::units('02:45');
+        $plans = [
+            'fresh install' => self::installer(new FakeProbe(self::package()))->install(false, $units, self::CONFIG_INPUT, 'host.example.test'),
+            'upgrade' => self::installer(new FakeProbe(self::installedServer()))->install(true, $units, self::CONFIG_INPUT, 'host.example.test'),
+            'settings save' => self::installer(new FakeProbe(self::installedServer()))->unitActions($units),
+        ];
+        $templates = Units::loadTemplates(__DIR__ . '/../plib/resources/systemd');
+        foreach ($plans as $what => $plan) {
+            $written = [];
+            foreach ($plan as $action) {
+                foreach ([(string) $action->path(), ...($action->type === Action::RUN ? $action->params['argv'] : [])] as $word) {
+                    self::assertStringNotContainsString('relical-jobs', $word, $what);
+                }
+                if ($action->type === Action::WRITE_FILE && str_starts_with((string) $action->path(), Units::SYSTEMD_DIR . '/')) {
+                    $written[basename((string) $action->path())] = $action->params['content'];
+                }
+            }
+            foreach ($written as $name => $content) {
+                self::assertContains($name, Units::ALL, $what);
+                self::assertSame(Units::render($templates[$name], '02:45'), $content, $what . ': ' . $name);
+            }
+        }
+        self::assertCount(count(Units::ALL), array_filter(self::summary($plans['fresh install']), static fn (string $l): bool => str_starts_with($l, 'write_file /etc/systemd/system/')));
+        self::assertStringContainsString("OnCalendar=*-*-* 02:45:00\n", self::units('02:45')[Units::BACKUP_TIMER]);
+        self::assertSame(
+            'run /usr/bin/systemctl enable --now relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer',
+            self::summary($plans['settings save'])[10]
+        );
+        self::assertSame('run /usr/bin/systemctl restart relical-backup.timer relical-check.timer', self::summary($plans['settings save'])[11]);
+        self::assertCount(12, self::summary($plans['settings save']), 'seven notes, two timers written, a reload, the enable and the restart: nothing more');
+    }
+
+    /** With one job record, install and upgrade write, enable and start the jobs timer. */
+    public function testWithAJobRecordInstallAndUpgradeInstallTheJobsTimer(): void
+    {
+        $fresh = self::summary(self::installer(new FakeProbe(self::package()), self::withAJob())->install(false, self::units(), self::CONFIG_INPUT, 'host.example.test'));
+        self::assertSame([
+            'write_file /etc/systemd/system/relical-notify@.service',
+            'write_file /etc/systemd/system/relical-jobs.service',
+            'write_file /etc/systemd/system/relical-jobs.timer',
+            'run /usr/bin/systemctl daemon-reload',
+            'run /usr/bin/systemctl enable --now relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer',
+            'run /usr/bin/systemctl enable --now relical-jobs.timer',
+        ], array_slice($fresh, -6));
+
+        // An upgrade of a slice 1 server, which has a job but no jobs timer.
+        $upgrade = self::installer(new FakeProbe(self::installedServer()), self::withAJob())->install(true, self::units(), self::CONFIG_INPUT, 'host.example.test');
+        self::assertSame([
+            'note', 'note', 'note', 'note', 'note', 'note', 'note', 'note', 'note',
+            'write_file /etc/systemd/system/relical-jobs.service',
+            'write_file /etc/systemd/system/relical-jobs.timer',
+            'run /usr/bin/systemctl daemon-reload',
+            'run /usr/bin/systemctl enable --now relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer',
+            'run /usr/bin/systemctl enable --now relical-jobs.timer',
+        ], array_slice(self::summary($upgrade), -14), 'a new jobs timer is enabled, not restarted, and the 0.3.0 timers are untouched');
+        foreach ($upgrade as $action) {
+            if ($action->type === Action::WRITE_FILE && str_contains((string) $action->path(), 'relical-jobs')) {
+                self::assertSame(self::units()[basename((string) $action->path())], $action->params['content']);
+                self::assertSame(0644, $action->params['mode']);
+                self::assertFalse($action->optional);
+            }
+        }
+
+        // Up to date: nothing is written, the timer is enabled again.
+        self::assertSame([
+            'note', 'note', 'note', 'note', 'note', 'note', 'note', 'note', 'note', 'note', 'note',
+            'run /usr/bin/systemctl daemon-reload',
+            'run /usr/bin/systemctl enable --now relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer',
+            'run /usr/bin/systemctl enable --now relical-jobs.timer',
+        ], self::summary(self::installer(new FakeProbe(self::serverWithTheJobsUnits()), self::withAJob())->unitActions(self::units())));
+    }
+
+    /** A changed jobs timer is restarted, with the 0.3.0 timers that changed. */
+    public function testAChangedJobsTimerIsRestarted(): void
+    {
+        $server = self::serverWithTheJobsUnits();
+        $server[Units::SYSTEMD_DIR . '/' . Units::JOBS_TIMER] = "[Timer]\nOnCalendar=hourly\n";
+        $summary = self::summary(self::installer(new FakeProbe($server), self::withAJob())->unitActions(self::units('04:30')));
+
+        self::assertContains('write_file /etc/systemd/system/relical-jobs.timer', $summary);
+        self::assertNotContains('write_file /etc/systemd/system/relical-jobs.service', $summary);
+        self::assertSame('run /usr/bin/systemctl restart relical-backup.timer relical-check.timer relical-jobs.timer', end($summary));
+    }
+
+    /** A job store that cannot be read counts as a job: the timer is installed, never removed on doubt. */
+    public function testAnUnreadableJobStoreCountsAsAJob(): void
+    {
+        $fresh = self::summary(self::installer(new FakeProbe(self::package()), self::unreadableJobStore())->install(false, self::units(), self::CONFIG_INPUT, 'host.example.test'));
+        self::assertContains('write_file /etc/systemd/system/relical-jobs.timer', $fresh);
+        self::assertSame('run /usr/bin/systemctl enable --now relical-jobs.timer', end($fresh));
+
+        $installed = self::summary(self::installer(new FakeProbe(self::serverWithTheJobsUnits()), self::unreadableJobStore())->unitActions(self::units()));
+        self::assertSame('run /usr/bin/systemctl enable --now relical-jobs.timer', end($installed));
+        foreach ($installed as $line) {
+            self::assertStringNotContainsString('disable', $line);
+            self::assertStringStartsNotWith('remove_file', $line);
+        }
+    }
+
+    /**
+     * No job record while the jobs units are installed (only possible by
+     * hand in this slice): they are disabled and removed, after the 0.3.0
+     * steps, which stay slice 1's.
+     */
+    public function testWithoutAJobRecordInstalledJobsUnitsAreDisabledAndRemoved(): void
+    {
+        $settingsSave = self::summary(self::installer(new FakeProbe(self::serverWithTheJobsUnits()))->unitActions(self::units()));
+        $removal = [
+            'run /usr/bin/systemctl disable --now relical-jobs.timer',
+            'remove_file /etc/systemd/system/relical-jobs.service',
+            'remove_file /etc/systemd/system/relical-jobs.timer',
+            'run /usr/bin/systemctl daemon-reload',
+        ];
+        self::assertSame(array_merge(self::summary(self::installer(new FakeProbe(self::installedServer()))->unitActions(self::units())), $removal), $settingsSave);
+
+        $upgrade = self::summary(self::installer(new FakeProbe(self::serverWithTheJobsUnits()))->install(true, self::units(), self::CONFIG_INPUT, 'host.example.test'));
+        self::assertSame($removal, array_slice($upgrade, -4));
+
+        // Only the service file left: it is removed, and no timer is disabled.
+        $server = self::serverWithTheJobsUnits();
+        unset($server[Units::SYSTEMD_DIR . '/' . Units::JOBS_TIMER]);
+        self::assertSame(
+            ['remove_file /etc/systemd/system/relical-jobs.service', 'run /usr/bin/systemctl daemon-reload'],
+            array_slice(self::summary(self::installer(new FakeProbe($server))->unitActions(self::units())), -2)
+        );
+    }
+
+    /** install-timers.php (a 0.3.0 settings save) keeps the jobs timer while a job exists. */
+    public function testASettingsSaveKeepsTheJobsTimerWhileAJobExists(): void
+    {
+        $summary = self::summary(self::installer(new FakeProbe(self::serverWithTheJobsUnits()), self::withAJob())->unitActions(self::units('03:00')));
+
+        self::assertSame('run /usr/bin/systemctl enable --now relical-jobs.timer', $summary[count($summary) - 2]);
+        self::assertSame('run /usr/bin/systemctl restart relical-backup.timer relical-check.timer', end($summary));
+        foreach ($summary as $line) {
+            self::assertStringNotContainsString('disable', $line);
+            self::assertStringNotContainsString('remove_file', $line);
+            self::assertStringNotContainsString('write_file /etc/systemd/system/relical-jobs', $line);
+        }
+
+        $script = (string) file_get_contents(__DIR__ . '/../plib/scripts/install-timers.php');
+        self::assertStringContainsString('static fn (): bool => BackupJobStore::fromPlesk()->hasRecords()', $script);
+        self::assertStringContainsString('$installer->unitActions($units)', $script);
+        self::assertStringContainsString('static fn (): bool => BackupJobStore::fromPlesk()->hasRecords()', (string) file_get_contents(__DIR__ . '/../plib/scripts/post-install.php'));
+    }
+
+    /** jobs.php's step after the first add: only the jobs units, the 0.3.0 ones left as they are. */
+    public function testJobsUnitActionsWriteAndStartOnlyTheJobsTimer(): void
+    {
+        self::assertSame([
+            'write_file /etc/systemd/system/relical-jobs.service',
+            'write_file /etc/systemd/system/relical-jobs.timer',
+            'run /usr/bin/systemctl daemon-reload',
+            'run /usr/bin/systemctl enable --now relical-jobs.timer',
+        ], self::summary(self::installer(new FakeProbe(self::installedServer()), self::withAJob())->jobsUnitActions(self::units('05:00'))));
+
+        self::assertSame(
+            ['note', 'note', 'run /usr/bin/systemctl enable --now relical-jobs.timer'],
+            self::summary(self::installer(new FakeProbe(self::serverWithTheJobsUnits()), self::withAJob())->jobsUnitActions(self::units()))
+        );
+
+        $server = self::serverWithTheJobsUnits();
+        $server[Units::SYSTEMD_DIR . '/' . Units::JOBS_SERVICE] = 'an older unit';
+        self::assertSame([
+            'write_file /etc/systemd/system/relical-jobs.service',
+            'note',
+            'run /usr/bin/systemctl daemon-reload',
+            'run /usr/bin/systemctl enable --now relical-jobs.timer',
+        ], self::summary(self::installer(new FakeProbe($server), self::withAJob())->jobsUnitActions(self::units())));
+    }
+
+    /** Uninstall removes the jobs units always, whatever the job records say. */
+    public function testUninstallRemovesTheJobsUnitsAlways(): void
+    {
+        foreach ([self::withAJob(), self::unreadableJobStore(), static fn (): bool => false] as $jobs) {
+            $summary = self::summary(self::installer(new FakeProbe(self::serverWithTheJobsUnits()), $jobs)->uninstall());
+            self::assertSame('run /usr/bin/systemctl disable --now relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer relical-jobs.timer', $summary[0]);
+            self::assertSame('run /usr/bin/systemctl stop relical-backup.service relical-check.service relical-archive.service relical-escrow.service relical-jobs.service', $summary[1]);
+            self::assertContains('remove_file /etc/systemd/system/relical-jobs.service', $summary);
+            self::assertContains('remove_file /etc/systemd/system/relical-jobs.timer', $summary);
+            self::assertLessThan(array_search('run /usr/bin/systemctl daemon-reload', $summary, true), array_search('remove_file /etc/systemd/system/relical-jobs.timer', $summary, true));
+        }
+        self::assertStringContainsString('$installer->uninstall()', (string) file_get_contents(__DIR__ . '/../plib/scripts/pre-uninstall.php'));
     }
 
     public function testFindToolReturnsTheFirstThatExists(): void

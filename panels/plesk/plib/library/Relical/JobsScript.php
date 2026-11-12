@@ -24,9 +24,11 @@ final class JobsScript
      * @param list<string>             $args           checked by Command::scriptArgs('jobs.php', ...)
      * @param callable(): list<string> $destinationIds the ids of the destination records
      * @param callable(): void         $writeConfig    writes config.json again (ConfigFiles::writeSaved)
+     * @param callable(): void         $jobsTimer      installs and starts the jobs timer
+     *                                                 (Installer::jobsUnitActions run as root)
      * @return array{0: int, 1: array<string, mixed>} the exit code and the JSON answer
      */
-    public static function run(array $args, BackupJobStore $store, callable $destinationIds, callable $writeConfig): array
+    public static function run(array $args, BackupJobStore $store, callable $destinationIds, callable $writeConfig, callable $jobsTimer): array
     {
         try {
             switch ($args[0]) {
@@ -61,6 +63,20 @@ final class JobsScript
             return [1, ['error' => 'jobs: ' . $e->getMessage()]];
         }
 
-        return ConfigFiles::afterSave('jobs', 'job', ['ok' => true, 'message' => $message, 'record' => $record], $writeConfig);
+        $answer = ConfigFiles::afterSave('jobs', 'job', ['ok' => true, 'message' => $message, 'record' => $record], $writeConfig);
+        if ($args[0] !== 'add' || $answer[0] !== 0) {
+            return $answer;
+        }
+        // The jobs timer is installed while a job exists: an add makes sure
+        // it is there once the record is stored and config.json written,
+        // so `backup --due` finds the job. Set, Turn off and Turn on leave
+        // it as it is; a server with every job off keeps it.
+        try {
+            $jobsTimer();
+        } catch (Throwable $e) {
+            return [1, ['error' => sprintf('jobs: job %s was saved, but the jobs timer was not installed: %s', (string) $record['id'], $e->getMessage())]];
+        }
+
+        return $answer;
     }
 }

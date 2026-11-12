@@ -93,6 +93,37 @@ final class BackupJobStore
         return $records;
     }
 
+    /**
+     * Whether a job record file is there, readable or not: while one is,
+     * the jobs timer is installed (Installer). False only when the
+     * directory is missing or holds no record file.
+     *
+     * @throws RuntimeException when the directory cannot be listed (a
+     *                          symbolic link, not a directory, no access),
+     *                          which the installer counts as a job
+     */
+    public function hasRecords(): bool
+    {
+        if (is_link($this->dir)) {
+            throw new RuntimeException(sprintf('%s is a symbolic link', $this->dir));
+        }
+        clearstatcache(true, $this->dir);
+        if (!file_exists($this->dir)) {
+            return false;
+        }
+        $entries = @scandir($this->dir);
+        if ($entries === false) {
+            throw new RuntimeException(sprintf('could not list %s', $this->dir));
+        }
+        foreach ($entries as $entry) {
+            if (str_ends_with($entry, '.json') && preg_match(BackupJobRules::GENERATED_ID, substr($entry, 0, -strlen('.json'))) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** @return ?array<string, mixed> */
     public function get(string $id): ?array
     {

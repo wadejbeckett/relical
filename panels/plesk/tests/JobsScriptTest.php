@@ -26,6 +26,9 @@ final class JobsScriptTest extends TestCase
     private bool $root = true;
     private int $writes = 0;
     private ?string $writeFails = null;
+    /** @var list<array{writes: int, jobs: int}> what was there at each install of the jobs timer */
+    private array $timerInstalls = [];
+    private ?string $timerFails = null;
 
     protected function setUp(): void
     {
@@ -73,6 +76,11 @@ final class JobsScriptTest extends TestCase
             $this->writes++;
             if ($this->writeFails !== null) {
                 throw new RuntimeException($this->writeFails);
+            }
+        }, function (): void {
+            $this->timerInstalls[] = ['writes' => $this->writes, 'jobs' => count($this->store()->all())];
+            if ($this->timerFails !== null) {
+                throw new RuntimeException($this->timerFails);
             }
         });
     }
@@ -207,6 +215,49 @@ final class JobsScriptTest extends TestCase
         self::assertSame('j1', $this->jobs(['get', 'j1'])[1]['record']['id']);
     }
 
+    /**
+     * An add installs and starts the jobs timer (Installer::jobsUnitActions)
+     * once the record is stored and config.json written; set, Turn off and
+     * Turn on leave it as it is, and turning every job off keeps it.
+     */
+    public function testAnAddInstallsTheJobsTimerAfterTheRecordAndTheConfiguration(): void
+    {
+        $this->addJob();
+        self::assertSame([['writes' => 1, 'jobs' => 1]], $this->timerInstalls, 'after the record was stored and the configuration written');
+
+        $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => 'Nightly sites', 'runs' => BackupJobRules::DEFAULT_RUNS])]);
+        $this->jobs(['turn-off', 'j1', 'admin', '{"rev":2}']);
+        $this->jobs(['turn-on', 'j1', 'admin', '{"rev":3}']);
+        $this->jobs(['list']);
+        $this->jobs(['get', 'j1']);
+        self::assertCount(1, $this->timerInstalls, 'only an add installs it; nothing removes it');
+
+        $this->jobs(['add', 'admin', self::json(['name' => 'Second'] + BackupJobStoreTest::FORM)]);
+        self::assertSame(['writes' => 5, 'jobs' => 2], $this->timerInstalls[1], 'every add makes sure it is there');
+    }
+
+    /** An add that stores nothing, or whose configuration was not written, installs no timer. */
+    public function testNoTimerIsInstalledForAnAddThatDidNotGetThatFar(): void
+    {
+        $this->jobs(['add', 'admin', self::json(['name' => ' '] + BackupJobStoreTest::FORM)]);
+        $this->jobs(['add', 'admin', self::json(['mail' => true] + BackupJobStoreTest::FORM)]);
+        $this->writeFails = 'could not write /etc/relical/config.json';
+        $this->jobs(['add', 'admin', self::json(BackupJobStoreTest::FORM)]);
+
+        self::assertSame([], $this->timerInstalls);
+    }
+
+    /** A jobs timer that could not be installed is in the answer, exit 1, and the job stays saved. */
+    public function testAJobsTimerThatCannotBeInstalledIsInTheAnswerAndTheJobStaysSaved(): void
+    {
+        $this->timerFails = 'systemctl enable --now relical-jobs.timer: exit 1';
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(BackupJobStoreTest::FORM)]);
+
+        self::assertSame([1, ['error' => 'jobs: job j1 was saved, but the jobs timer was not installed: systemctl enable --now relical-jobs.timer: exit 1']], [$code, $out]);
+        self::assertSame('j1', $this->jobs(['get', 'j1'])[1]['record']['id']);
+        self::assertSame(1, $this->writes, 'the configuration was written before');
+    }
+
     public function testAFailedWorkExits1(): void
     {
         $this->root = false;
@@ -246,6 +297,7 @@ final class JobsScriptTest extends TestCase
         $jobs = (string) file_get_contents(__DIR__ . '/../plib/scripts/jobs.php');
         self::assertStringContainsString('JobsScript::run($args, BackupJobStore::fromPlesk(),', $jobs);
         self::assertStringContainsString('[ConfigFiles::class, \'writeSaved\']', $jobs);
+        self::assertStringContainsString('->jobsUnitActions(Units::renderAll(Units::loadTemplates(', $jobs);
         self::assertLessThan(strpos($jobs, "ScriptIO::requireRoot('jobs.php')"), strpos($jobs, "Command::scriptArgs('jobs.php'"));
         self::assertLessThan(strpos($jobs, 'JobsScript::run($args'), strpos($jobs, "ScriptIO::requireRoot('jobs.php')"));
 

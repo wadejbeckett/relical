@@ -44,9 +44,9 @@ final class NotifyTest extends TestCase
         return $this->dir() . '/notify-sent.json';
     }
 
-    public function testOnlyTheFourServicesAreReported(): void
+    public function testOnlyTheFourServicesAndTheJobsServiceAreReported(): void
     {
-        self::assertSame(Units::SERVICES, Notify::UNITS);
+        self::assertSame([...Units::SERVICES, Units::JOBS_SERVICE], Notify::UNITS);
         foreach (['relical-backup.service', 'relical-check.service', 'relical-archive.service', 'relical-escrow.service'] as $unit) {
             self::assertSame($unit, Notify::unit($unit));
         }
@@ -57,6 +57,47 @@ final class NotifyTest extends TestCase
         self::assertSame(['relical-job-j1.service' => [$fingerprint => '2026-11-11T02:00:00+00:00']], Notify::parseSent(['relical-job-j1.service' => [$fingerprint => '2026-11-11T02:00:00+00:00']]));
         self::assertStringStartsWith('Backup job j1 (relical-job-j1.service) failed on h.test', Notify::message('relical-job-j1.service', 'h.test', 1762826400, [])['body']);
         foreach (['', 'relical-notify@x.service', 'relical-archive.timer', 'sshd.service', '../x', 'relical-backup.service; id', 'relical-job-J1.service', 'relical-job-.service'] as $bad) {
+            try {
+                Notify::unit($bad);
+                self::fail($bad . ' was accepted');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('notify.php takes', $e->getMessage());
+            }
+        }
+    }
+
+    /**
+     * A failed relical-jobs.service (the jobs timer's `backup --due`) is
+     * logged, kept for the Overview and mailed under its own label.
+     */
+    public function testAFailedJobsServiceIsReportedAndMailed(): void
+    {
+        $unit = 'relical-jobs.service';
+        self::assertSame($unit, Notify::unit($unit));
+        self::assertSame(
+            "2026-10-29T01:00:00+00:00 relical-notify: relical-jobs.service failed; see journalctl -u relical-jobs.service\n",
+            Notify::logLine($unit, self::NOW)
+        );
+        $record = Notify::record($unit, self::NOW);
+        self::assertSame($record, Notify::parseRecord(json_decode((string) json_encode($record), true)));
+
+        $mail = Notify::message($unit, 'h.test', self::NOW, ['line 1'], ['job j1 failed']);
+        self::assertSame('Relical: the scheduled backup jobs failed on h.test', $mail['subject']);
+        self::assertStringStartsWith('The scheduled backup jobs (relical-jobs.service) failed on h.test at 2026-10-29 01:00 UTC.', $mail['body']);
+        self::assertStringContainsString('journalctl -u relical-jobs.service', $mail['body']);
+
+        $calls = 0;
+        $send = static function () use (&$calls): bool {
+            $calls++;
+
+            return true;
+        };
+        $set = Notify::failures(self::report(), 'exit-code')['set'];
+        self::assertSame(['mailed' => true, 'repeat' => false, 'problems' => []], Notify::decideAndRecord($this->sentPath(), $unit, $set, self::NOW, $send));
+        self::assertSame(1, $calls);
+        self::assertArrayHasKey($unit, Notify::parseSent(json_decode((string) file_get_contents($this->sentPath()), true)));
+        self::assertNotContains('relical-jobs.timer', Notify::UNITS);
+        foreach (['relical-jobs.timer', 'relical-jobs@.service', 'relical-jobs.service.service'] as $bad) {
             try {
                 Notify::unit($bad);
                 self::fail($bad . ' was accepted');
@@ -107,6 +148,7 @@ final class NotifyTest extends TestCase
         yield 'check' => ['relical-check.service', 'Relical: the weekly check failed on h.test'];
         yield 'archive' => ['relical-archive.service', 'Relical: an email archive run failed on h.test'];
         yield 'escrow' => ['relical-escrow.service', 'Relical: the key escrow upload failed on h.test'];
+        yield 'jobs' => ['relical-jobs.service', 'Relical: the scheduled backup jobs failed on h.test'];
     }
 
     /** @dataProvider labels */

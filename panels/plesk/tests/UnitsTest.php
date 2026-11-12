@@ -22,7 +22,7 @@ final class UnitsTest extends TestCase
     {
         $units = self::rendered('03:15');
 
-        self::assertSame(Units::ALL, array_keys($units));
+        self::assertSame(array_merge(Units::ALL, Units::JOBS), array_keys($units));
         foreach ($units as $name => $unit) {
             self::assertDoesNotMatchRegularExpression('/\{[a-z_]+\}/', $unit, $name);
         }
@@ -116,8 +116,11 @@ final class UnitsTest extends TestCase
         sort($onDisk);
         sort($all);
 
-        self::assertSame($onDisk, $all);
+        $withJobs = array_merge(Units::ALL, Units::JOBS);
+        sort($withJobs);
+        self::assertSame($onDisk, $withJobs, 'the templates are the 0.3.0 units and the jobs units');
         self::assertSame(count(Units::ALL), count(array_unique(Units::ALL)));
+        self::assertSame([], array_intersect(Units::JOBS, Units::ALL), 'every install writes ALL; the jobs units only while a job exists');
         // Every service and timer is in ALL (so uninstall stops and removes it), and nothing else is.
         $parts = array_merge(Units::SERVICES, Units::TIMERS, [Units::NOTIFY_SERVICE]);
         sort($parts);
@@ -209,13 +212,14 @@ final class UnitsTest extends TestCase
 
     public function testEveryServiceHasALabelAndNothingElseDoes(): void
     {
-        self::assertSame(Units::SERVICES, array_keys(Units::LABELS));
+        self::assertSame([...Units::SERVICES, Units::JOBS_SERVICE], array_keys(Units::LABELS));
         self::assertSame('the nightly backup', Units::label(Units::BACKUP_SERVICE));
+        self::assertSame('the scheduled backup jobs', Units::label(Units::JOBS_SERVICE));
         self::assertSame('the weekly check', Units::label(Units::CHECK_SERVICE));
         self::assertSame('an email archive run', Units::label(Units::ARCHIVE_SERVICE));
         self::assertSame('the key escrow upload', Units::label(Units::ESCROW_SERVICE));
         self::assertSame(count(Units::LABELS), count(array_unique(Units::LABELS)));
-        foreach ([Units::ARCHIVE_TIMER, Units::NOTIFY_SERVICE, 'sshd.service', ''] as $other) {
+        foreach ([Units::ARCHIVE_TIMER, Units::JOBS_TIMER, Units::NOTIFY_SERVICE, 'sshd.service', ''] as $other) {
             try {
                 Units::label($other);
                 self::fail($other . ' has a label');
@@ -223,6 +227,116 @@ final class UnitsTest extends TestCase
                 self::assertStringContainsString('not a Relical service', $e->getMessage());
             }
         }
+    }
+
+    /**
+     * The [Service] lines of relical-jobs.service as the contract's "Jobs
+     * at once" subsection (task S2-C4) gives them, in their order.
+     *
+     * @return list<string>
+     */
+    private static function contractJobsServiceLines(): array
+    {
+        $contract = (string) file_get_contents(dirname(__DIR__, 3) . '/docs/contract/0.4.0.md');
+        $start = strpos($contract, "\n### Jobs at once\n");
+        self::assertNotFalse($start, 'the contract has the "Jobs at once" subsection');
+        $end = strpos($contract, "\n### ", $start + 1);
+        $section = substr($contract, $start, $end === false ? null : $end - $start);
+        $unit = strpos($section, '**The jobs unit.**');
+        self::assertNotFalse($unit, '"Jobs at once" names the jobs unit');
+        self::assertSame(1, preg_match('/```ini\n(.*?)\n```/s', substr($section, $unit), $m), 'the jobs unit\'s lines are an ini block');
+
+        return explode("\n", $m[1]);
+    }
+
+    /** @return list<string> the lines of $unit's [Service] section, comments and blank lines left out */
+    private static function serviceSection(string $unit): array
+    {
+        $lines = [];
+        $in = false;
+        foreach (explode("\n", $unit) as $line) {
+            if (preg_match('/^\[[A-Za-z]+\]$/D', $line) === 1) {
+                $in = $line === '[Service]';
+            }
+            if ($in && $line !== '' && !str_starts_with($line, '#')) {
+                $lines[] = $line;
+            }
+        }
+
+        return $lines;
+    }
+
+    /**
+     * relical-jobs.service runs `backup --due` with exactly the [Service]
+     * lines the contract gives, line for line, read from the contract
+     * itself: a start timeout would kill a pass whose runs overlap, so the
+     * nightly unit's TimeoutStartSec=20h is not copied.
+     */
+    public function testTheJobsServiceHasExactlyTheContractsServiceLines(): void
+    {
+        $want = self::contractJobsServiceLines();
+        self::assertSame('[Service]', $want[0]);
+        self::assertContains('ExecStart=/usr/local/lib/relical/relical -config /etc/relical/config.json backup --due', $want);
+        self::assertContains('TimeoutStartSec=infinity', $want);
+
+        $service = self::rendered()[Units::JOBS_SERVICE];
+        self::assertSame($want, self::serviceSection($service));
+        self::assertStringNotContainsString('TimeoutStartSec=20h', $service);
+        self::assertDoesNotMatchRegularExpression('/^RuntimeMaxSec=/m', $service);
+
+        $unitSection = substr($service, 0, (int) strpos($service, "[Service]\n"));
+        self::assertStringContainsString("\n[Unit]\n", "\n" . $unitSection);
+        self::assertStringContainsString("\nConditionPathExists=/etc/relical/config.json\n", $unitSection);
+        self::assertStringContainsString("\nOnFailure=relical-notify@%n.service\n", $unitSection);
+        self::assertSame((string) file_get_contents(self::TEMPLATES . '/' . Units::JOBS_SERVICE), $service, 'the jobs units depend on no setting');
+    }
+
+    /** relical-jobs.timer elapses every 15 minutes and starts relical-jobs.service. */
+    public function testTheJobsTimerElapsesEveryFifteenMinutes(): void
+    {
+        $timer = self::rendered('04:30')[Units::JOBS_TIMER];
+
+        self::assertSame((string) file_get_contents(self::TEMPLATES . '/' . Units::JOBS_TIMER), $timer, 'no placeholder: the backup time does not move it');
+        self::assertStringContainsString("\n[Timer]\nOnCalendar=*:0/15\n", $timer);
+        self::assertStringContainsString("\nPersistent=true\n", $timer);
+        self::assertStringContainsString("\n[Install]\nWantedBy=timers.target\n", $timer);
+        // It starts the unit of its own name, relical-jobs.service.
+        self::assertDoesNotMatchRegularExpression('/^Unit=/m', $timer);
+        self::assertSame('relical-jobs.timer', Units::JOBS_TIMER);
+        self::assertSame('relical-jobs.service', Units::JOBS_SERVICE);
+        self::assertSame([Units::JOBS_SERVICE, Units::JOBS_TIMER], Units::JOBS);
+        self::assertNotContains(Units::JOBS_TIMER, Units::TIMERS);
+        self::assertNotContains(Units::JOBS_SERVICE, Units::SERVICES);
+    }
+
+    /**
+     * The 0.3.0 units are the templates the 0.3.0 package installed (at
+     * 3d96470), byte for byte: the jobs timer changes none of them.
+     */
+    public function testThe030UnitTemplatesAreUnchanged(): void
+    {
+        $pinned = [
+            'relical-backup.service' => '9cad98ed9f912ad804522a61ab877f87c708d61bdadcb2026cfe70de8c68781f',
+            'relical-backup.timer' => '31b980a25f4a6ccecbdbd79a6660c75780869b9dccc4c37b8fa510a447bd0dea',
+            'relical-check.service' => '85f996fd43e7b0db0777a83a454d4ce757b7f7c872c317dcbece4ad07beb913f',
+            'relical-check.timer' => '5ef711a0124cebb49414d6ffd28d603efda293148cae07ea5537df208d7dd1b1',
+            'relical-archive.service' => '5e6bb0eb8d9cbb4f043cfaa68a547135fd62351ac1b3f3cc81a799e2f75b0d9e',
+            'relical-archive.timer' => '164752e16accb8192e41cb8312ae5373cedd0bb292f3b9aa579f5a4e44d208a4',
+            'relical-escrow.service' => '35db7306ec49104501a129b1e7ac2c4e5953bd682d85b9a6705547cd49c92fcf',
+            'relical-escrow.timer' => 'a9c9414ce2c3c97de537eab2a386d223f5b4119321601cd4ea580fc1481f4edf',
+            'relical-notify@.service' => '5453ba4805f08c0711ddd569b2e83fe0273fcde834e0da90d5073ab836d4ca7c',
+        ];
+        self::assertSame(Units::ALL, array_keys($pinned));
+        foreach ($pinned as $name => $sha256) {
+            self::assertSame($sha256, hash_file('sha256', self::TEMPLATES . '/' . $name), $name);
+        }
+    }
+
+    public function testTheJobsServiceIsAReportedRelicalService(): void
+    {
+        self::assertTrue(Units::isService(Units::JOBS_SERVICE));
+        self::assertFalse(Units::isService(Units::JOBS_TIMER));
+        self::assertNull(Units::jobOfService(Units::JOBS_SERVICE), 'not a Run now unit');
     }
 
     /** @return iterable<array{string}> */
@@ -302,6 +416,15 @@ final class UnitsTest extends TestCase
     {
         $templates = Units::loadTemplates(self::TEMPLATES);
         unset($templates[Units::CHECK_TIMER]);
+
+        $this->expectException(InvalidArgumentException::class);
+        Units::renderAll($templates, '01:00');
+    }
+
+    public function testRefusesASetOfTemplatesWithoutTheJobsUnits(): void
+    {
+        $templates = Units::loadTemplates(self::TEMPLATES);
+        unset($templates[Units::JOBS_TIMER]);
 
         $this->expectException(InvalidArgumentException::class);
         Units::renderAll($templates, '01:00');

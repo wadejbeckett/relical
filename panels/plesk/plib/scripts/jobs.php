@@ -27,7 +27,10 @@ declare(strict_types=1);
  * job as saved: {"ok": true, "message", "record"}, the message "Job
  * (name) saved" or the words of Turn off or Turn on. A job refused at
  * Save (GENERIC-JOB 2.6) prints {"ok": false, "message", "errors": {field:
- * message}} and stores nothing. Exit 2 when the arguments or the change
+ * message}} and stores nothing. After an add it also installs and starts
+ * the jobs timer (relical-jobs.timer) when it is not there or differs;
+ * when that fails it exits 1 with "jobs: job (id) was saved, but the jobs
+ * timer was not installed: ...", and the job stays saved. Exit 2 when the arguments or the change
  * are refused otherwise (a Runs no form offers, a stale revision, a job
  * already off or on), 1 when the work failed, including a configuration
  * that could not be written after the job was stored.
@@ -37,8 +40,14 @@ use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\Command;
 use Noiz\Relical\ConfigFiles;
 use Noiz\Relical\DestinationStore;
+use Noiz\Relical\Installer;
+use Noiz\Relical\InstallRunner;
 use Noiz\Relical\JobsScript;
+use Noiz\Relical\LocalProbe;
+use Noiz\Relical\Paths;
 use Noiz\Relical\ScriptIO;
+use Noiz\Relical\Settings;
+use Noiz\Relical\Units;
 
 // Plesk SDK and module context: see the note in cli.php.
 if (class_exists('pm_Loader')) {
@@ -57,7 +66,22 @@ try {
 }
 ScriptIO::requireRoot('jobs.php');
 
-[$code, $answer] = JobsScript::run($args, BackupJobStore::fromPlesk(), static fn (): array => array_map(static fn (array $d): string => $d['id'], DestinationStore::fromPlesk()->all()), [ConfigFiles::class, 'writeSaved']);
+// Installs and starts the jobs timer, as post-install does for a server
+// with a job; its steps go to a buffer, so only the answer is printed.
+$jobsTimer = static function (): void {
+    $probe = new LocalProbe();
+    $installer = new Installer(
+        __DIR__ . '/../bin',
+        $probe,
+        Installer::findTool($probe, Paths::SYSTEMCTL),
+        '/usr/bin/ssh-keygen', // not used for the jobs units
+        static fn (): bool => true // this add stored a job
+    );
+    $log = fopen('php://memory', 'w+');
+    (new InstallRunner($log, STDERR, ''))->run($installer->jobsUnitActions(Units::renderAll(Units::loadTemplates(__DIR__ . '/../resources/systemd'), Settings::fromPlesk()->backupTime(), Paths::rootScript())));
+};
+
+[$code, $answer] = JobsScript::run($args, BackupJobStore::fromPlesk(), static fn (): array => array_map(static fn (array $d): string => $d['id'], DestinationStore::fromPlesk()->all()), [ConfigFiles::class, 'writeSaved'], $jobsTimer);
 if ($code !== 0) {
     ScriptIO::fail($answer['error'], $code);
 }

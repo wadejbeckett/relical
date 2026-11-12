@@ -5,15 +5,20 @@ declare(strict_types=1);
 /**
  * Re-renders the systemd units from the saved backup time and installs the
  * ones that changed (the same steps as post-install's last part): writes
- * them, reloads systemd, enables both timers and restarts a timer whose
- * schedule changed. The settings screen runs it on every save (a run with
- * nothing changed only reloads systemd and enables the timers):
+ * them, reloads systemd, enables the timers and restarts a timer whose
+ * schedule changed. The jobs timer goes with them while a backup job
+ * exists (or the job records cannot be listed), so a save never removes
+ * it then; with no job record an installed jobs timer is disabled and
+ * removed (Installer::unitActions()). The settings screen runs it on every
+ * save (a run with nothing changed only reloads systemd and enables the
+ * timers):
  *
  *     plesk bin extension --exec relical install-timers.php
  *
  * Takes no arguments. Prints {"ok": true, "steps": [...]} or {"error": ...}.
  */
 
+use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\Command;
 use Noiz\Relical\Installer;
 use Noiz\Relical\InstallRunner;
@@ -46,7 +51,8 @@ try {
         __DIR__ . '/../bin',
         $probe,
         Installer::findTool($probe, Paths::SYSTEMCTL),
-        Installer::findTool($probe, Paths::SSH_KEYGEN)
+        Installer::findTool($probe, Paths::SSH_KEYGEN),
+        static fn (): bool => BackupJobStore::fromPlesk()->hasRecords()
     );
     $units = Units::renderAll(Units::loadTemplates(__DIR__ . '/../resources/systemd'), Settings::fromPlesk()->backupTime(), Paths::rootScript());
 

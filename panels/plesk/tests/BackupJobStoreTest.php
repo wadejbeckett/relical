@@ -237,6 +237,45 @@ final class BackupJobStoreTest extends TestCase
         self::assertFalse(defined(BackupJobRules::class . '::ONE_JOB'));
     }
 
+    /**
+     * hasRecords() decides whether the jobs timer is installed: any record
+     * file counts, readable or not; a store that cannot be listed throws,
+     * which the installer counts as a job.
+     */
+    public function testHasRecordsSeesAnyRecordFileAndThrowsWhenTheStoreCannotBeListed(): void
+    {
+        self::assertFalse($this->store()->hasRecords(), 'no directory');
+        mkdir($this->dir . '/etc/jobs', 0700, true);
+        file_put_contents($this->dir . '/etc/jobs/.j1.json.0123456789ab.tmp', '{}');
+        file_put_contents($this->dir . '/etc/jobs/notes.json', '{}');
+        file_put_contents($this->dir . '/etc/jobs/j0.json', '{}');
+        self::assertFalse($this->store()->hasRecords(), 'no record file among them');
+
+        file_put_contents($this->dir . '/etc/jobs/j7.json', 'not a record');
+        self::assertTrue($this->store()->hasRecords(), 'a record that cannot be read is still a job');
+        unlink($this->dir . '/etc/jobs/j7.json');
+        $this->store()->add('admin', BackupJobRules::addPayload(self::payload(self::FORM)), ['d1']);
+        self::assertTrue($this->store()->hasRecords());
+
+        self::rmTree($this->dir . '/etc/jobs');
+        file_put_contents($this->dir . '/etc/jobs', 'a file');
+        try {
+            $this->store()->hasRecords();
+            self::fail('a store that is not a directory was listed');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('could not list', $e->getMessage());
+        }
+        unlink($this->dir . '/etc/jobs');
+        mkdir($this->dir . '/elsewhere', 0700);
+        symlink($this->dir . '/elsewhere', $this->dir . '/etc/jobs');
+        try {
+            $this->store()->hasRecords();
+            self::fail('a symbolic link was listed');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('is a symbolic link', $e->getMessage());
+        }
+    }
+
     public function testNoJobIsAddedWhileARecordCannotBeRead(): void
     {
         mkdir($this->dir . '/etc/jobs', 0700, true);
