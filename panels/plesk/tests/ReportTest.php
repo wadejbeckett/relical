@@ -159,12 +159,15 @@ final class ReportTest extends TestCase
     public function testTheContractJobsReportHasNoUnknownParts(): void
     {
         // docs/contract/0.4.0.md "Reading a job": a server with a job reports `jobs`,
-        // which this extension reads, so the main page does not ask for an update.
-        $report = Report::fromCli(0, (string) file_get_contents(__DIR__ . '/fixtures/contract/report-jobs.json'), '');
+        // which this extension reads, so the main page does not ask for an update;
+        // slice 2 adds each job's on or off and next run inside its entry, never at the top.
+        foreach (['report-jobs.json', 'report-jobs-runs.json'] as $fixture) {
+            $report = Report::fromCli(0, (string) file_get_contents(__DIR__ . '/fixtures/contract/' . $fixture), '');
 
-        self::assertTrue($report['available']);
-        self::assertSame([], $report['unknown'], 'every key of the contract jobs report is read');
-        self::assertSame([], $report['failures']);
+            self::assertTrue($report['available'], $fixture);
+            self::assertSame([], $report['unknown'], $fixture . ': every key of the contract jobs report is read');
+            self::assertSame([], $report['failures'], $fixture);
+        }
     }
 
     public function testArchivesAreNotBackupFailures(): void

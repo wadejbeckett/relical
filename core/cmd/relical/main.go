@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/archive"
+	"github.com/wadejbeckett/relical/core/internal/clock"
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/destination"
 	"github.com/wadejbeckett/relical/core/internal/escrow"
@@ -37,6 +38,7 @@ commands:
   mailboxes --subscription S
   backup    --subscription S | --all [--unit mail|files|db|panel-config] [--no-forget]
   backup    --job J [--no-forget]
+  backup    --due
   forget    --subscription S | --all
   forget    --job J
   check     --subscription S | --all [--read-data-subset 5%]
@@ -80,7 +82,7 @@ var commandFlags = map[string][]string{
 	"report":    {},
 	"commands":  {},
 	"mailboxes": {"subscription"},
-	"backup":    {"subscription", "all", "unit", "no-forget", "job"},
+	"backup":    {"subscription", "all", "unit", "no-forget", "job", "due"},
 	"forget":    {"subscription", "all", "job"},
 	"check":     {"subscription", "all", "read-data-subset"},
 	"snapshots": {"subscription", "unit", "job"},
@@ -164,7 +166,7 @@ func newFlagSet(cmd string, stderr io.Writer) (*flag.FlagSet, options) {
 		identity:       fs.String("identity", "", "age identity file"),
 		in:             fs.String("in", "", "input file"),
 		out:            fs.String("out", "", "output directory"),
-		due:            fs.Bool("due", false, "every archive (or purge) that is due"),
+		due:            fs.Bool("due", false, "every archive (or purge, or backup job) that is due"),
 		dryRun:         fs.Bool("dry-run", false, "show what would be done; change nothing"),
 		noRemove:       fs.Bool("no-remove", false, "archive: copy only, remove nothing"),
 		held:           fs.Bool("held", false, "archive-list: held and duplicate archives"),
@@ -339,6 +341,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	if len(bad) > 0 {
 		return usageError(stderr, fmt.Sprintf("%s does not take %s", cmd, strings.Join(bad, ", ")))
 	}
+	if cmd == "backup" && !*o.due {
+		// backup --due=false is the backup it would be without the flag.
+		delete(set, "due")
+	}
 	if *unit != "" && !units[*unit] {
 		return usageError(stderr, fmt.Sprintf("unknown unit %q", *unit))
 	}
@@ -363,6 +369,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		d, err := escrow.Decrypt(*o.identity, *o.in, *o.out)
 		return emit(stdout, d, err)
 	case "backup", "forget", "check":
+		if *o.due {
+			// backup --due: the jobs whose time has come, and no other
+			// flag (forget and check do not take --due).
+			for _, f := range []string{"subscription", "all", "unit", "job", "no-forget"} {
+				if set[f] {
+					return usageError(stderr, fmt.Sprintf("backup --due does not take --%s", f))
+				}
+			}
+			break
+		}
 		if set["job"] {
 			// backup --job J (with --no-forget or not) and forget --job J:
 			// the job's run, on its own.
@@ -445,18 +461,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return emit(stdout, nil, fmt.Errorf("unit %s is not supported by this version of relical", *unit))
 	}
 	env := job.Env{Cfg: cfg, Locator: locator.Pattern(cfg.MailboxPattern), Now: time.Now, ExtraEnv: fakeEnvFromProcess()}
+	// The run log's end line, for a log opened here or later (backup
+	// --due opens it only when it starts a job).
+	defer func() {
+		if lg == nil {
+			return
+		}
+		lg.End(code)
+		if lg.Err != nil {
+			fmt.Fprintln(stderr, "warning: the run log could not be written:", lg.Err)
+		}
+	}()
 	if isLogged(cmd, set) {
 		// The state directory holds the log, so it is prepared first.
 		if err := env.Prepare(); err != nil {
 			return emit(stdout, nil, err)
 		}
 		lg = job.OpenLog(cfg, cmd, args, env.Now)
-		defer func() {
-			lg.End(code)
-			if lg.Err != nil {
-				fmt.Fprintln(stderr, "warning: the run log could not be written:", lg.Err)
-			}
-		}()
 	}
 	// A run stopped by SIGINT or SIGTERM (systemctl stop, a reboot) exits
 	// with exitInterrupted, whatever it had done by then, so the units can
@@ -470,6 +491,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	}()
 	if cmd == "report" {
 		return report(ctx, env, stdout)
+	}
+	if cmd == "backup" && *o.due {
+		openLog := func() *job.Log {
+			if lg == nil {
+				lg = job.OpenLog(cfg, cmd, args, env.Now)
+			}
+			return lg
+		}
+		return runDue(ctx, *cfgPath, env, openLog, stdout, stderr)
 	}
 	// snapshots, ls and restore --job J read only J's copies, at J's
 	// destination; without --job they leave out every job's copies.
@@ -733,14 +763,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 // as forget --job does (job.Env.ForgetJob: only snapshots tagged
 // job:<id> made by this server).
 //
-// It takes locks/job-<id>.lock first: a second start of a job that is
-// running is skipped with a note (exit 0) and takes nothing else. Then it
-// takes relical.lock like every 0.3.0 run, so a job's run never overlaps
-// the nightly backup or its forget --prune (refused with "another relical
-// run holds the lock").
+// It takes the job's locks (lockJob): a second start of a job that is
+// running is skipped with a note (exit 0) and takes nothing else; a run
+// that finds relical.lock held fails with "another relical run holds the
+// lock".
 func runJobCommand(ctx context.Context, cmd string, env job.Env, j *config.Job, noForget bool, lg *job.Log, stdout, stderr io.Writer) int {
-	cfg := env.Cfg
-	unlockJob, err := job.JobLock(cfg.StateDir, j.ID)
+	unlock, err := lockJob(env.Cfg.StateDir, j.ID)
 	if errors.Is(err, job.ErrJobRunning) {
 		note := fmt.Sprintf("job %s is already running; this start was skipped", j.ID)
 		if lg != nil {
@@ -751,14 +779,50 @@ func runJobCommand(ctx context.Context, cmd string, env job.Env, j *config.Job, 
 	if err != nil {
 		return emitJSON(stdout, nil, logError(lg, err))
 	}
-	defer unlockJob()
-	unlock, err := job.Lock(cfg.StateDir)
+	defer unlock()
+	results, err := runLockedJob(ctx, cmd, env, j, noForget, lg, stderr)
 	if err != nil {
 		return emitJSON(stdout, nil, logError(lg, err))
 	}
-	defer unlock()
+	code := emitJSON(stdout, results, nil) // already logged as they came
+	for _, r := range results {
+		if !r.OK {
+			code = 1
+		}
+	}
+	return code
+}
+
+// lockJob takes a job run's locks: locks/job-<id>.lock first
+// (job.ErrJobRunning when another run of the job holds it, and nothing
+// else is taken), then relical.lock like every 0.3.0 run (job.ErrLocked
+// when another run holds it), so a job's run never overlaps the nightly
+// backup or its forget --prune. The returned function releases both.
+func lockJob(stateDir, id string) (func(), error) {
+	unlockJob, err := job.JobLock(stateDir, id)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := job.Lock(stateDir)
+	if err != nil {
+		unlockJob()
+		return nil, err
+	}
+	return func() {
+		unlock()
+		unlockJob()
+	}, nil
+}
+
+// runLockedJob is one run of job j (backup, with its forget unless
+// noForget or the run was interrupted, or forget alone) on env.Inv, under
+// the locks lockJob took. Its results reach state-jobs.json,
+// jobs-copied.json and the run log as they come; it returns them all. An
+// error when the staging left by a killed run cannot be removed: then
+// nothing ran.
+func runLockedJob(ctx context.Context, cmd string, env job.Env, j *config.Job, noForget bool, lg *job.Log, stderr io.Writer) ([]job.Result, error) {
 	if err := env.CleanStaging(); err != nil {
-		return emitJSON(stdout, nil, logError(lg, err))
+		return nil, err
 	}
 	env.Job = j
 	env.Breaker = job.NewBreaker()
@@ -800,14 +864,7 @@ func runJobCommand(ctx context.Context, cmd string, env job.Env, j *config.Job, 
 			lg.Note(fmt.Sprintf("job %s covers no subscription in the inventory; nothing was forgotten", j.ID))
 		}
 	}
-	results = append(invalid, results...)
-	code := emitJSON(stdout, results, nil) // already logged as they came
-	for _, r := range results {
-		if !r.OK {
-			code = 1
-		}
-	}
-	return code
+	return append(invalid, results...), nil
 }
 
 // logError writes err to the run log, when there is one, and returns it.
@@ -849,8 +906,13 @@ var logged = map[string]bool{
 }
 
 // isLogged says whether a run of cmd with the flags set is written to the
-// run log: usage only when it writes usage.json.
+// run log from its start: usage only when it writes usage.json, and
+// backup --due not at all, since it opens the log itself only when it
+// starts a job (a pass every 15 minutes with nothing due writes nothing).
 func isLogged(cmd string, set map[string]bool) bool {
+	if cmd == "backup" && set["due"] {
+		return false
+	}
 	return logged[cmd] || cmd == "usage" && set["write"]
 }
 
@@ -896,10 +958,14 @@ func report(ctx context.Context, env job.Env, stdout io.Writer) int {
 	rep := job.BuildReport(st, inv030, invErr, env.Now())
 	rep.AddArchives(archive.ArchiveReportOf(archive.PathsOf(env.Cfg), env.Cfg, st, inv030, env.Now()))
 	if len(env.Cfg.Jobs) > 0 {
-		// The jobs, from state-jobs.json; a file that cannot be read is
-		// each job's warning, so the 0.3.0 report still renders.
+		// The jobs, from state-jobs.json, and their next runs from
+		// jobs-due.json beside it, by the due rule of backup --due (its
+		// zone, its clock); a file that cannot be read is each job's
+		// warning, so the 0.3.0 report still renders.
 		js, jsErr := job.ReadJobState(env.Cfg.StateDir)
-		rep.Jobs = job.BuildJobReport(env.Cfg.Jobs, js, jsErr, inv, env.Now())
+		dues, duesErr := job.ReadJobDues(env.Cfg.StateDir)
+		sched := job.JobSchedule{Dues: dues, DuesErr: duesErr, Loc: dueLocation, Now: clock.Arithmetic()()}
+		rep.Jobs = job.BuildJobReport(env.Cfg.Jobs, js, jsErr, inv, env.Now(), sched)
 	}
 	return emitJSON(stdout, rep, nil)
 }

@@ -303,6 +303,7 @@ final class CommandTest extends TestCase
         yield 'backup a job' => [['backup', '--job', 'j1'], ['backup', '--job', 'j1']];
         yield 'backup a job with a long id' => [['backup', '--job', 'jweb-backup-2'], ['backup', '--job', 'jweb-backup-2']];
         yield 'backup a job without forget' => [['backup', '--no-forget', '--job', 'j1'], ['backup', '--job', 'j1', '--no-forget']];
+        yield 'backup the due jobs' => [['backup', '--due'], ['backup', '--due']];
         yield 'forget a job' => [['forget', '--job', 'j1'], ['forget', '--job', 'j1']];
         yield 'snapshots of a job' => [['snapshots', '--job', 'j1', '--subscription', 'example.test', '--unit', 'files'], ['snapshots', '--subscription', 'example.test', '--unit', 'files', '--job', 'j1']];
         yield 'snapshots of a job, every unit' => [['snapshots', '--subscription', 'example.test', '--job', 'j1'], ['snapshots', '--subscription', 'example.test', '--job', 'j1']];
@@ -414,6 +415,14 @@ final class CommandTest extends TestCase
         yield 'job id too long' => [['backup', '--job', 'j' . str_repeat('a', 32)]];
         yield 'job id with a colon' => [['backup', '--job', 'j1:x']];
         yield 'job id of a panel task' => [['backup', '--job', 'j20261106T030500Z-3fa8c2']];
+        yield 'due with all' => [['backup', '--due', '--all']];
+        yield 'due with a subscription' => [['backup', '--due', '--subscription', 'example.test']];
+        yield 'due with a unit' => [['backup', '--due', '--unit', 'files']];
+        yield 'due with a job' => [['backup', '--due', '--job', 'j1']];
+        yield 'due without forget' => [['backup', '--due', '--no-forget']];
+        yield 'due given a value' => [['backup', '--due', 'true']];
+        yield 'due on forget' => [['forget', '--due']];
+        yield 'due on check' => [['check', '--due']];
         yield 'forget a job with all' => [['forget', '--job', 'j1', '--all']];
         yield 'forget a job with a subscription' => [['forget', '--job', 'j1', '--subscription', 'example.test']];
         yield 'forget a job without a value' => [['forget', '--job']];
@@ -1073,9 +1082,13 @@ final class CommandTest extends TestCase
         yield 'destinations set' => ['destinations.php', ['set', 'd1', 'admin', '{"rev":2,"name":"Box","preset":"hetzner","host":"u000000-sub1.your-storagebox.example","port":23,"user":"u000000-sub1","path":"relical","fingerprint":""}']];
         yield 'jobs list' => ['jobs.php', ['list']];
         yield 'jobs get' => ['jobs.php', ['get', 'j1']];
-        yield 'jobs add' => ['jobs.php', ['add', 'admin', '{"name":"Website backup","sources":["files","db"],"leave_out_logs":true,"destination":"d1","keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0}}']];
-        yield 'jobs add with a refusal for the form' => ['jobs.php', ['add', 'admin', '{"name":"","sources":[],"leave_out_logs":true,"destination":"","keep":{"hourly":0,"daily":0,"weekly":0,"monthly":0,"last":0}}']];
-        yield 'jobs set' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":3,"name":"Nightly sites"}']];
+        yield 'jobs add' => ['jobs.php', ['add', 'admin', '{"name":"Website backup","sources":["files","db"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
+        yield 'jobs add every 6 hours keeping everything' => ['jobs.php', ['add', 'admin', '{"name":"Site archive","sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"hours","hours":6,"minute":30,"at":"","weekday":"","month_day":""},"keep":{"hourly":0,"daily":0,"weekly":0,"monthly":0,"last":0,"everything":true}}']];
+        yield 'jobs add with a refusal for the form' => ['jobs.php', ['add', 'admin', '{"name":"","sources":[],"leave_out_logs":true,"destination":"","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":0,"weekly":0,"monthly":0,"last":0,"everything":false}}']];
+        yield 'jobs set' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":3,"name":"Nightly sites","runs":{"every":"monthly","hours":0,"minute":0,"at":"04:00","weekday":"","month_day":"last"}}']];
+        yield 'jobs set of a job without runs' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":3,"name":"Nightly sites","runs":null}']];
+        yield 'jobs turn-off' => ['jobs.php', ['turn-off', 'j1', 'admin', '{"rev":3}']];
+        yield 'jobs turn-on' => ['jobs.php', ['turn-on', 'j12', 'admin', '{"rev":4}']];
         yield 'cli status' => ['cli.php', ['status']];
         yield 'cli backup one' => ['cli.php', ['backup', '--subscription', 'example.test']];
         yield 'cli mailboxes' => ['cli.php', ['mailboxes', '--subscription', 'example.test']];
@@ -1180,11 +1193,21 @@ final class CommandTest extends TestCase
         yield 'jobs run' => ['jobs.php', ['run', 'j1']];
         yield 'jobs get of a path' => ['jobs.php', ['get', '../j1']];
         yield 'jobs get of an id the extension never gives' => ['jobs.php', ['get', 'jx']];
-        yield 'jobs add with a bad login' => ['jobs.php', ['add', '-x', '{"name":"Website backup","sources":["files","db"],"leave_out_logs":true,"destination":"d1","keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0}}']];
-        yield 'jobs add with mail' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["mail"],"leave_out_logs":true,"destination":"d1","keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0}}']];
-        yield 'jobs add with runs' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["files"],"leave_out_logs":true,"destination":"d1","keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0},"runs":null}']];
-        yield 'jobs set of the destination' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":1,"name":"N","destination":"d2"}']];
-        yield 'jobs set without an id' => ['jobs.php', ['set', 'admin', '{"rev":1,"name":"N"}']];
+        yield 'jobs add with a bad login' => ['jobs.php', ['add', '-x', '{"name":"Website backup","sources":["files","db"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
+        yield 'jobs add with mail' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["mail"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
+        yield 'jobs add without runs' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["files"],"leave_out_logs":true,"destination":"d1","keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false},"runs":null}']];
+        yield 'jobs add every 5 hours' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"hours","hours":5,"minute":0,"at":"","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
+        yield 'jobs add on day 31' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"monthly","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":"31"},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
+        yield 'jobs add with keep everything not a tick' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":"yes"}}']];
+        yield 'jobs set of the destination' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":1,"name":"N","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"destination":"d2"}']];
+        yield 'jobs set without runs' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":1,"name":"N"}']];
+        yield 'jobs set at minute 60' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":1,"name":"N","runs":{"every":"hours","hours":1,"minute":60,"at":"","weekday":"","month_day":""}}']];
+        yield 'jobs set without an id' => ['jobs.php', ['set', 'admin', '{"rev":1,"name":"N","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""}}']];
+        yield 'jobs turn-off without a payload' => ['jobs.php', ['turn-off', 'j1', 'admin']];
+        yield 'jobs turn-off with a name' => ['jobs.php', ['turn-off', 'j1', 'admin', '{"rev":1,"name":"N"}']];
+        yield 'jobs turn-on without an id' => ['jobs.php', ['turn-on', 'admin', '{"rev":1}']];
+        yield 'jobs turn-on of rev 0' => ['jobs.php', ['turn-on', 'j1', 'admin', '{"rev":0}']];
+        yield 'jobs turn-on with a bad login' => ['jobs.php', ['turn-on', 'j1', '-x', '{"rev":1}']];
         yield 'destinations without an operation' => ['destinations.php', []];
         yield 'destinations remove' => ['destinations.php', ['remove', 'd1']];
         yield 'destinations get without an id' => ['destinations.php', ['get']];
@@ -1483,7 +1506,7 @@ final class CommandTest extends TestCase
 
         $result = Process::capture([PHP_BINARY, __DIR__ . '/../plib/scripts/jobs.php', 'delete', 'j1'], 10);
         self::assertSame(2, $result['code']);
-        self::assertStringContainsString('refused: jobs.php takes list, get, add, set', $result['stdout']);
+        self::assertStringContainsString('refused: jobs.php takes list, get, add, set, turn-off, turn-on', $result['stdout']);
     }
 
     /**

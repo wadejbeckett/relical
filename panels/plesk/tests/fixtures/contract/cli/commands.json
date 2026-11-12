@@ -11,7 +11,7 @@
   "archive-repair": {"flags": ["actor", "archive", "dry-run"], "bool": ["dry-run"]},
   "archive-restore": {"flags": ["archive", "as-at", "before", "confirm-account", "domain", "folder-guid", "from", "ignore-quota", "into", "other-account-ok", "request", "since"], "bool": ["ignore-quota", "other-account-ok"]},
   "archive-status": {"flags": ["archive", "domain"], "bool": []},
-  "backup": {"flags": ["all", "job", "no-forget", "subscription", "unit"], "bool": ["all", "no-forget"]},
+  "backup": {"flags": ["all", "due", "job", "no-forget", "subscription", "unit"], "bool": ["all", "due", "no-forget"]},
   "check": {"flags": ["all", "read-data-subset", "subscription"], "bool": ["all"]},
   "commands": {"flags": [], "bool": []},
   "escrow": {"flags": ["dry-run"], "bool": ["dry-run"]},

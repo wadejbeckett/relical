@@ -3,7 +3,9 @@ package config
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -18,8 +20,8 @@ import (
 // config knows each key, but Validate accepts only the values this
 // version builds (validJobs): Website files and Databases, the whole
 // server, Incremental, a destination that prunes locally, a Keep table,
-// no schedule (a job runs only when Run now is pressed) and none of the
-// later options.
+// Runs or none (a job run only when Run now is pressed), on or off, and
+// none of the later options.
 type Job struct {
 	// ID is the job's stable id, ^j[a-z0-9-]{1,31}$ (ValidJobID). It
 	// names the job in the inventory, on the command line and in the
@@ -55,6 +57,12 @@ type Job struct {
 	// Runs is when the job runs (field 6); nil: only when Run now is
 	// pressed.
 	Runs *Runs `json:"runs"`
+	// RunsSince is the time, in RFC 3339, from which the job's Runs
+	// count (RunsSinceTime): the extension sets it to the present when a
+	// job is added, turned on, or its Runs changed, so no slot from before
+	// that is ever due. Required when Runs is set; "" or left out
+	// otherwise is allowed.
+	RunsSince string `json:"runs_since,omitempty"`
 	// Keep is which copies stay (field 7).
 	Keep Keep `json:"keep"`
 	// WarnHours is the age of the newest good copy that raises a warning
@@ -113,7 +121,8 @@ const BackupIncremental = "incremental"
 
 // Runs is a job's schedule (field 6): every Hours hours at Minute, or
 // daily, weekly on Weekday, or monthly on MonthDay ("1" to "28" or
-// "last"), at At (HH:MM, server time). Every names which.
+// "last"), at At (HH:MM, server time). Every names which (Runs*); every
+// field the form does not use is at its zero value.
 type Runs struct {
 	Every    string `json:"every"`
 	Hours    int    `json:"hours"`
@@ -121,6 +130,55 @@ type Runs struct {
 	At       string `json:"at"`
 	Weekday  string `json:"weekday"`
 	MonthDay string `json:"month_day"`
+}
+
+// The forms of Runs (Runs.Every).
+const (
+	RunsHours   = "hours"
+	RunsDaily   = "daily"
+	RunsWeekly  = "weekly"
+	RunsMonthly = "monthly"
+)
+
+var runsForms = []string{RunsHours, RunsDaily, RunsWeekly, RunsMonthly}
+
+// RunsEveryHours are the values of Runs.Hours: each divides a day.
+var RunsEveryHours = []int{1, 2, 3, 4, 6, 8, 12}
+
+// Weekdays are the values of Runs.Weekday, Monday first.
+var Weekdays = []string{"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+
+// RunsLastDay is the Runs.MonthDay of the last day of each month.
+const RunsLastDay = "last"
+
+// MaxRunsMonthDay is the highest numbered Runs.MonthDay: every month has
+// it.
+const MaxRunsMonthDay = 28
+
+var runsAtRE = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+// Clock returns the hour and minute of At, and false when At is not
+// HH:MM from 00:00 to 23:59.
+func (r Runs) Clock() (hour, minute int, ok bool) {
+	if !runsAtRE.MatchString(r.At) {
+		return 0, 0, false
+	}
+	h, _ := strconv.Atoi(r.At[:2])
+	m, _ := strconv.Atoi(r.At[3:])
+	return h, m, true
+}
+
+// RunsSinceTime returns RunsSince as a time, and false when it is left
+// out (or does not parse, which Validate refuses).
+func (j Job) RunsSinceTime() (time.Time, bool) {
+	if j.RunsSince == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, j.RunsSince)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 // MailboxCleanup is a job's mailbox clean-up (field 2d).
@@ -155,6 +213,10 @@ const MaxKeepCount = 999
 
 // MaxJobName bounds a job's name, in characters.
 const MaxJobName = 100
+
+// JobNameBad is the sentence of a job name with "<" or ">", the same as
+// the extension's: a job name reaches Plesk's page titles and messages.
+const JobNameBad = `Use at most 100 characters, without control characters, "<" or ">".`
 
 var jobIDRE = regexp.MustCompile(`^j[a-z0-9-]{1,31}$`)
 
@@ -209,6 +271,8 @@ func (c *Config) validJobs() []error {
 			add("name must have no control characters")
 		case utf8.RuneCountInString(j.Name) > MaxJobName:
 			add("name must be at most %d characters", MaxJobName)
+		case strings.ContainsAny(j.Name, "<>"):
+			add("name: %s", JobNameBad)
 		}
 		errs = append(errs, jobSources(where, j.Sources)...)
 		if len(j.LeaveOut) > 0 {
@@ -240,7 +304,15 @@ func (c *Config) validJobs() []error {
 			add("destination %q prunes on its own host (prune %q); a job may write only to a destination that prunes locally", j.Destination, d.Prune)
 		}
 		if j.Runs != nil {
-			add("runs %s (a job runs only when Run now is pressed)", notBuilt)
+			errs = append(errs, jobRuns(where, *j.Runs)...)
+			if j.RunsSince == "" {
+				add("runs needs runs_since")
+			}
+		}
+		if j.RunsSince != "" {
+			if _, err := time.Parse(time.RFC3339, j.RunsSince); err != nil {
+				add("runs_since %q is not a time in RFC 3339 form (2026-11-01T00:00:00Z)", j.RunsSince)
+			}
 		}
 		errs = append(errs, jobKeep(where, j.Keep)...)
 		if j.WarnHours != 0 {
@@ -251,9 +323,6 @@ func (c *Config) validJobs() []error {
 		}
 		if j.Notify != "" {
 			add("notify " + notBuilt)
-		}
-		if !j.Enabled {
-			add("enabled false (a job turned off) " + notBuilt)
 		}
 	}
 	return errs
@@ -281,17 +350,101 @@ func jobSources(where string, sources []string) []error {
 	return errs
 }
 
-// jobKeep checks a job's Keep: Keep everything is not built yet; each
-// count of the table is 0 to MaxKeepCount and one is above 0.
-func jobKeep(where string, k Keep) []error {
-	if k.Everything {
-		return []error{fmt.Errorf("%s: keep.everything %s", where, notBuilt)}
-	}
+// jobRuns checks a job's Runs: a form, its own fields in range, and
+// every field the form does not use at its zero value.
+func jobRuns(where string, r Runs) []error {
 	var errs []error
-	for _, n := range []struct {
+	add := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf(where+": "+format, args...))
+	}
+	if !contains(runsForms, r.Every) {
+		add("runs.every %q is not a form of runs (%s)", r.Every, strings.Join(runsForms, ", "))
+		return errs
+	}
+	uses := map[string]bool{
+		"hours":     r.Every == RunsHours,
+		"minute":    r.Every == RunsHours,
+		"at":        r.Every != RunsHours,
+		"weekday":   r.Every == RunsWeekly,
+		"month_day": r.Every == RunsMonthly,
+	}
+	if uses["hours"] && !containsInt(RunsEveryHours, r.Hours) {
+		add("runs.hours %d must be one of 1, 2, 3, 4, 6, 8, 12", r.Hours)
+	}
+	if uses["minute"] && (r.Minute < 0 || r.Minute > 59) {
+		add("runs.minute %d must be a whole number from 0 to 59", r.Minute)
+	}
+	if uses["at"] && !runsAtRE.MatchString(r.At) {
+		add("runs.at %q must be a time HH:MM from 00:00 to 23:59", r.At)
+	}
+	if uses["weekday"] && !contains(Weekdays, r.Weekday) {
+		add("runs.weekday %q must be a day from monday to sunday", r.Weekday)
+	}
+	if uses["month_day"] && !validMonthDay(r.MonthDay) {
+		add("runs.month_day %q must be a day from 1 to %d or %s", r.MonthDay, MaxRunsMonthDay, RunsLastDay)
+	}
+	for _, f := range []struct {
+		key  string
+		zero bool
+		as   string
+	}{
+		{"hours", r.Hours == 0, "0"},
+		{"minute", r.Minute == 0, "0"},
+		{"at", r.At == "", `""`},
+		{"weekday", r.Weekday == "", `""`},
+		{"month_day", r.MonthDay == "", `""`},
+	} {
+		if !uses[f.key] && !f.zero {
+			add("runs.%s must be %s when runs.every is %q", f.key, f.as, r.Every)
+		}
+	}
+	return errs
+}
+
+// validMonthDay accepts "1" to "28", without a leading zero, or "last".
+func validMonthDay(d string) bool {
+	if d == RunsLastDay {
+		return true
+	}
+	n, err := strconv.Atoi(d)
+	return err == nil && n >= 1 && n <= MaxRunsMonthDay && strconv.Itoa(n) == d
+}
+
+// MonthDayNumber returns the day of a numbered MonthDay, or 0 for
+// RunsLastDay.
+func (r Runs) MonthDayNumber() int {
+	n, _ := strconv.Atoi(r.MonthDay)
+	return n
+}
+
+func containsInt(list []int, v int) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// jobKeep checks a job's Keep. Keep everything has every count of the
+// table at 0, so a record never means both; otherwise each count of the
+// table is 0 to MaxKeepCount and one is above 0 (keep at least one copy,
+// a rule of the table alone).
+func jobKeep(where string, k Keep) []error {
+	counts := []struct {
 		key string
 		v   int
-	}{{"hourly", k.Hourly}, {"daily", k.Daily}, {"weekly", k.Weekly}, {"monthly", k.Monthly}, {"last", k.Last}} {
+	}{{"hourly", k.Hourly}, {"daily", k.Daily}, {"weekly", k.Weekly}, {"monthly", k.Monthly}, {"last", k.Last}}
+	var errs []error
+	if k.Everything {
+		for _, n := range counts {
+			if n.v != 0 {
+				errs = append(errs, fmt.Errorf("%s: keep.everything keeps every copy, so keep.%s must be 0, not %d", where, n.key, n.v))
+			}
+		}
+		return errs
+	}
+	for _, n := range counts {
 		if n.v < 0 || n.v > MaxKeepCount {
 			errs = append(errs, fmt.Errorf("%s: keep.%s %d must be a whole number from 0 to %d", where, n.key, n.v, MaxKeepCount))
 		}

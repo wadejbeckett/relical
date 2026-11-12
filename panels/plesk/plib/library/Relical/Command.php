@@ -50,6 +50,8 @@ final class Command
         'get' => ['id'],
         'add' => ['login', 'json'],
         'set' => ['id', 'login', 'json'],
+        'turn-off' => ['id', 'login', 'json'],
+        'turn-on' => ['id', 'login', 'json'],
     ];
 
     /**
@@ -114,7 +116,7 @@ final class Command
         'report' => [],
         'commands' => [],
         'mailboxes' => ['subscription'],
-        'backup' => ['subscription', 'all', 'unit', 'no-forget', 'job'],
+        'backup' => ['subscription', 'all', 'unit', 'no-forget', 'job', 'due'],
         'forget' => ['subscription', 'all', 'job'],
         'check' => ['subscription', 'all', 'read-data-subset'],
         'snapshots' => ['subscription', 'unit', 'job'],
@@ -227,6 +229,13 @@ final class Command
 
         switch ($command) {
             case 'backup':
+                if (array_key_exists('due', $flags)) {
+                    // The jobs whose time has come (the jobs timer), as
+                    // the core takes it: no other flag.
+                    self::only($flags, ['due']);
+                    $out = ['--due'];
+                    break;
+                }
                 if (array_key_exists('job', $flags)) {
                     // A job's run, on its own, as the core takes it: its
                     // forget follows unless --no-forget is given.
@@ -970,10 +979,10 @@ final class Command
     /**
      * jobs.php's arguments: one of JOB_OPERATIONS and what it takes, a job
      * id, the panel login acting and the JSON payload
-     * (BackupJobRules::addPayload(), setPayload()), decoded as strictly as
-     * the script decodes it again as root. Every argument is ASCII by its
-     * pattern (a payload writes anything else as a JSON \u escape): the
-     * script does not decode RootArgs.
+     * (BackupJobRules::addPayload(), setPayload(), revPayload()), decoded
+     * as strictly as the script decodes it again as root. Every argument
+     * is ASCII by its pattern (a payload writes anything else as a JSON \u
+     * escape): the script does not decode RootArgs.
      *
      * @param list<string> $args
      * @return list<string> the arguments, unchanged
@@ -995,7 +1004,11 @@ final class Command
             match ($kind) {
                 'id' => BackupJobRules::id($value),
                 'login' => self::actor($value),
-                default => $op === 'add' ? BackupJobRules::addPayload($value) : BackupJobRules::setPayload($value),
+                default => match ($op) {
+                    'add' => BackupJobRules::addPayload($value),
+                    'set' => BackupJobRules::setPayload($value),
+                    default => BackupJobRules::revPayload($value),
+                },
             };
         }
 

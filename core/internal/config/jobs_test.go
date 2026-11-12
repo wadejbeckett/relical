@@ -3,8 +3,11 @@ package config
 import (
 	"encoding/json"
 	"os"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // oneJob is a job of slice 1 as the extension renders it: Website files
@@ -191,9 +194,15 @@ func TestJobRefusals(t *testing.T) {
 		{"keep negative", []map[string]any{jobWith(func(j map[string]any) {
 			j["keep"] = map[string]any{"hourly": -1, "daily": 14, "weekly": 0, "monthly": 0, "last": 0}
 		})}, "job j1: keep.hourly -1 must be a whole number from 0 to 999"},
-		{"keep everything", []map[string]any{jobWith(func(j map[string]any) {
-			j["keep"] = map[string]any{"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 0, "everything": true}
-		})}, "job j1: keep.everything is not built in this version"},
+		{"keep everything with a daily count", []map[string]any{jobWith(func(j map[string]any) {
+			j["keep"] = map[string]any{"hourly": 0, "daily": 14, "weekly": 0, "monthly": 0, "last": 0, "everything": true}
+		})}, "job j1: keep.everything keeps every copy, so keep.daily must be 0, not 14"},
+		{"keep everything with an hourly count", []map[string]any{jobWith(func(j map[string]any) {
+			j["keep"] = map[string]any{"hourly": 1, "daily": 0, "weekly": 0, "monthly": 0, "last": 0, "everything": true}
+		})}, "job j1: keep.everything keeps every copy, so keep.hourly must be 0, not 1"},
+		{"keep everything with a negative count", []map[string]any{jobWith(func(j map[string]any) {
+			j["keep"] = map[string]any{"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": -1, "everything": true}
+		})}, "job j1: keep.everything keeps every copy, so keep.last must be 0, not -1"},
 		{"leave out patterns", []map[string]any{jobWith(func(j map[string]any) { j["leave_out"] = []any{"cache/**"} })}, "job j1: leave_out is not built in this version"},
 		{"extra folders", []map[string]any{jobWith(func(j map[string]any) { j["extra_folders"] = []any{"/srv/data"} })}, "job j1: extra_folders is not built in this version"},
 		{"mailbox clean-up", []map[string]any{jobWith(func(j map[string]any) {
@@ -214,18 +223,45 @@ func TestJobRefusals(t *testing.T) {
 		})}, "job j1: covers.items must be empty when the job covers the whole server"},
 		{"except", []map[string]any{jobWith(func(j map[string]any) { j["except"] = []any{"17"} })}, "job j1: except is not built in this version"},
 		{"backup type full", []map[string]any{jobWith(func(j map[string]any) { j["backup_type"] = "full" })}, `job j1: backup_type "full" is not built in this version (only "incremental")`},
-		{"runs", []map[string]any{jobWith(func(j map[string]any) {
-			j["runs"] = map[string]any{"every": "day", "hours": 0, "minute": 0, "at": "01:00", "weekday": "", "month_day": ""}
-		})}, "job j1: runs is not built in this version (a job runs only when Run now is pressed)"},
 		{"warn hours", []map[string]any{jobWith(func(j map[string]any) { j["warn_hours"] = 48 })}, "job j1: warn_hours is not built in this version"},
 		{"customers may restore", []map[string]any{jobWith(func(j map[string]any) { j["customers_may_restore"] = true })}, "job j1: customers_may_restore is not built in this version"},
 		{"notify", []map[string]any{jobWith(func(j map[string]any) { j["notify"] = "admin@example.test" })}, "job j1: notify is not built in this version"},
-		{"turned off", []map[string]any{jobWith(func(j map[string]any) { j["enabled"] = false })}, "job j1: enabled false (a job turned off) is not built in this version"},
+		{"name with <", []map[string]any{jobWith(func(j map[string]any) { j["name"] = "Sites <b>" })}, `job j1: name: Use at most 100 characters, without control characters, "<" or ">".`},
+		{"name with >", []map[string]any{jobWith(func(j map[string]any) { j["name"] = "a > b" })}, `job j1: name: Use at most 100 characters, without control characters, "<" or ">".`},
 	} {
 		_, err := loadJobs(t, tc.jobs...)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want %q", tc.what, err, tc.want)
 		}
+	}
+}
+
+// Keep everything (archive) loads with the five counts 0, and never as a
+// retention: Keep.Retention of such a Keep keeps nothing, so a forget
+// that used it by mistake would be refused by its guard, not thin.
+func TestKeepEverythingLoads(t *testing.T) {
+	c, err := loadJobs(t, jobWith(func(j map[string]any) {
+		j["keep"] = map[string]any{"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 0, "everything": true}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := c.Jobs[0].Keep; !k.Everything || k.Retention() != (Retention{}) {
+		t.Errorf("%+v", k)
+	}
+	// Every count above 0 beside it is refused, each by name, so a record
+	// can never mean both a Keep table and Keep everything.
+	_, err = loadJobs(t, jobWith(func(j map[string]any) {
+		j["keep"] = map[string]any{"hourly": 24, "daily": 14, "weekly": 8, "monthly": 12, "last": 3, "everything": true}
+	}))
+	for _, k := range []string{"hourly must be 0, not 24", "daily must be 0, not 14", "weekly must be 0, not 8", "monthly must be 0, not 12", "last must be 0, not 3"} {
+		if err == nil || !strings.Contains(err.Error(), "keep.everything keeps every copy, so keep."+k) {
+			t.Errorf("%s: %v", k, err)
+		}
+	}
+	// "Keep at least one copy" is a rule of the Keep table alone.
+	if err != nil && strings.Contains(err.Error(), "keep at least one copy") {
+		t.Errorf("%v", err)
 	}
 }
 
@@ -309,5 +345,268 @@ func TestContractConfigJobsFixtureLoads(t *testing.T) {
 	}
 	if len(c.Jobs) != 1 || c.Jobs[0].Destination != c.DefaultDestination || c.Jobs[0].Keep.Retention() != (Retention{Daily: 14, Weekly: 8, Monthly: 12}) {
 		t.Errorf("%+v", c.Jobs)
+	}
+}
+
+// runsJob is oneJob with runs set and its runs_since.
+func runsJob(runs map[string]any) map[string]any {
+	return jobWith(func(j map[string]any) {
+		j["runs"] = runs
+		j["runs_since"] = "2026-11-01T00:00:00Z"
+	})
+}
+
+// runsOf is a runs value with every field at its zero value but those
+// given.
+func runsOf(fields map[string]any) map[string]any {
+	r := map[string]any{"every": "", "hours": 0, "minute": 0, "at": "", "weekday": "", "month_day": ""}
+	for k, v := range fields {
+		r[k] = v
+	}
+	return r
+}
+
+// Every valid value of runs loads, and reads as written.
+func TestRunsEveryValidValueLoads(t *testing.T) {
+	var valid []map[string]any
+	for _, h := range []int{1, 2, 3, 4, 6, 8, 12} {
+		for _, m := range []int{0, 15, 59} {
+			valid = append(valid, runsOf(map[string]any{"every": "hours", "hours": h, "minute": m}))
+		}
+	}
+	for _, at := range []string{"00:00", "01:00", "09:05", "12:30", "23:59"} {
+		valid = append(valid, runsOf(map[string]any{"every": "daily", "at": at}))
+	}
+	for _, d := range []string{"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"} {
+		valid = append(valid, runsOf(map[string]any{"every": "weekly", "at": "03:00", "weekday": d}))
+	}
+	for d := 1; d <= 28; d++ {
+		valid = append(valid, runsOf(map[string]any{"every": "monthly", "at": "04:00", "month_day": strconv.Itoa(d)}))
+	}
+	valid = append(valid, runsOf(map[string]any{"every": "monthly", "at": "04:00", "month_day": "last"}))
+	for _, r := range valid {
+		c, err := loadJobs(t, runsJob(r))
+		if err != nil {
+			t.Errorf("runs %v: %v", r, err)
+			continue
+		}
+		got := c.Jobs[0].Runs
+		want := Runs{Every: r["every"].(string), Hours: r["hours"].(int), Minute: r["minute"].(int), At: r["at"].(string), Weekday: r["weekday"].(string), MonthDay: r["month_day"].(string)}
+		if got == nil || *got != want {
+			t.Errorf("runs %v read as %+v", r, got)
+		}
+		if since, ok := c.Jobs[0].RunsSinceTime(); !ok || !since.Equal(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)) {
+			t.Errorf("runs_since read as %v %v", since, ok)
+		}
+	}
+}
+
+// Each refusal of a runs value, with the words of its message.
+func TestRunsRefusals(t *testing.T) {
+	hours := func(f map[string]any) map[string]any {
+		f["every"] = "hours"
+		if _, ok := f["hours"]; !ok {
+			f["hours"] = 6
+		}
+		return runsOf(f)
+	}
+	at := func(every string, f map[string]any) map[string]any {
+		f["every"] = every
+		if _, ok := f["at"]; !ok {
+			f["at"] = "01:00"
+		}
+		return runsOf(f)
+	}
+	for _, tc := range []struct {
+		what string
+		runs map[string]any
+		want string
+	}{
+		{"every empty", runsOf(map[string]any{}), `job j1: runs.every "" is not a form of runs (hours, daily, weekly, monthly)`},
+		{"every day", runsOf(map[string]any{"every": "day", "at": "01:00"}), `job j1: runs.every "day" is not a form of runs (hours, daily, weekly, monthly)`},
+		{"every yearly", runsOf(map[string]any{"every": "yearly", "at": "01:00"}), `job j1: runs.every "yearly" is not a form of runs`},
+		{"every in capitals", runsOf(map[string]any{"every": "Daily", "at": "01:00"}), `job j1: runs.every "Daily" is not a form of runs`},
+		{"hours 0", hours(map[string]any{"hours": 0}), "job j1: runs.hours 0 must be one of 1, 2, 3, 4, 6, 8, 12"},
+		{"hours 5", hours(map[string]any{"hours": 5}), "job j1: runs.hours 5 must be one of 1, 2, 3, 4, 6, 8, 12"},
+		{"hours 24", hours(map[string]any{"hours": 24}), "job j1: runs.hours 24 must be one of 1, 2, 3, 4, 6, 8, 12"},
+		{"hours -1", hours(map[string]any{"hours": -1}), "job j1: runs.hours -1 must be one of 1, 2, 3, 4, 6, 8, 12"},
+		{"minute 60", hours(map[string]any{"minute": 60}), "job j1: runs.minute 60 must be a whole number from 0 to 59"},
+		{"minute -1", hours(map[string]any{"minute": -1}), "job j1: runs.minute -1 must be a whole number from 0 to 59"},
+		{"at 24:00", at("daily", map[string]any{"at": "24:00"}), `job j1: runs.at "24:00" must be a time HH:MM from 00:00 to 23:59`},
+		{"at 1:00", at("daily", map[string]any{"at": "1:00"}), `job j1: runs.at "1:00" must be a time HH:MM from 00:00 to 23:59`},
+		{"at 01:60", at("daily", map[string]any{"at": "01:60"}), `job j1: runs.at "01:60" must be a time HH:MM from 00:00 to 23:59`},
+		{"at with seconds", at("daily", map[string]any{"at": "01:00:00"}), `job j1: runs.at "01:00:00" must be a time HH:MM from 00:00 to 23:59`},
+		{"at empty", at("daily", map[string]any{"at": ""}), `job j1: runs.at "" must be a time HH:MM from 00:00 to 23:59`},
+		{"at weekly", at("weekly", map[string]any{"at": "3am", "weekday": "sunday"}), `job j1: runs.at "3am" must be a time HH:MM from 00:00 to 23:59`},
+		{"at monthly", at("monthly", map[string]any{"at": "", "month_day": "1"}), `job j1: runs.at "" must be a time HH:MM from 00:00 to 23:59`},
+		{"weekday empty", at("weekly", map[string]any{}), `job j1: runs.weekday "" must be a day from monday to sunday`},
+		{"weekday in capitals", at("weekly", map[string]any{"weekday": "Sunday"}), `job j1: runs.weekday "Sunday" must be a day from monday to sunday`},
+		{"weekday short", at("weekly", map[string]any{"weekday": "sun"}), `job j1: runs.weekday "sun" must be a day from monday to sunday`},
+		{"month_day empty", at("monthly", map[string]any{}), `job j1: runs.month_day "" must be a day from 1 to 28 or last`},
+		{"month_day 0", at("monthly", map[string]any{"month_day": "0"}), `job j1: runs.month_day "0" must be a day from 1 to 28 or last`},
+		{"month_day 29", at("monthly", map[string]any{"month_day": "29"}), `job j1: runs.month_day "29" must be a day from 1 to 28 or last`},
+		{"month_day 31", at("monthly", map[string]any{"month_day": "31"}), `job j1: runs.month_day "31" must be a day from 1 to 28 or last`},
+		{"month_day 01", at("monthly", map[string]any{"month_day": "01"}), `job j1: runs.month_day "01" must be a day from 1 to 28 or last`},
+		{"month_day Last", at("monthly", map[string]any{"month_day": "Last"}), `job j1: runs.month_day "Last" must be a day from 1 to 28 or last`},
+		// A field the chosen form does not use keeps its zero value.
+		{"hours with at", hours(map[string]any{"at": "01:00"}), `job j1: runs.at must be "" when runs.every is "hours"`},
+		{"hours with weekday", hours(map[string]any{"weekday": "monday"}), `job j1: runs.weekday must be "" when runs.every is "hours"`},
+		{"hours with month_day", hours(map[string]any{"month_day": "1"}), `job j1: runs.month_day must be "" when runs.every is "hours"`},
+		{"daily with hours", at("daily", map[string]any{"hours": 6}), `job j1: runs.hours must be 0 when runs.every is "daily"`},
+		{"daily with minute", at("daily", map[string]any{"minute": 15}), `job j1: runs.minute must be 0 when runs.every is "daily"`},
+		{"daily with weekday", at("daily", map[string]any{"weekday": "monday"}), `job j1: runs.weekday must be "" when runs.every is "daily"`},
+		{"daily with month_day", at("daily", map[string]any{"month_day": "1"}), `job j1: runs.month_day must be "" when runs.every is "daily"`},
+		{"weekly with hours", at("weekly", map[string]any{"weekday": "monday", "hours": 1}), `job j1: runs.hours must be 0 when runs.every is "weekly"`},
+		{"weekly with minute", at("weekly", map[string]any{"weekday": "monday", "minute": 1}), `job j1: runs.minute must be 0 when runs.every is "weekly"`},
+		{"weekly with month_day", at("weekly", map[string]any{"weekday": "monday", "month_day": "last"}), `job j1: runs.month_day must be "" when runs.every is "weekly"`},
+		{"monthly with hours", at("monthly", map[string]any{"month_day": "1", "hours": 12}), `job j1: runs.hours must be 0 when runs.every is "monthly"`},
+		{"monthly with minute", at("monthly", map[string]any{"month_day": "1", "minute": 30}), `job j1: runs.minute must be 0 when runs.every is "monthly"`},
+		{"monthly with weekday", at("monthly", map[string]any{"month_day": "1", "weekday": "friday"}), `job j1: runs.weekday must be "" when runs.every is "monthly"`},
+	} {
+		_, err := loadJobs(t, runsJob(tc.runs))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", tc.what, err, tc.want)
+		}
+	}
+}
+
+// runs_since is required when runs is set, may be left out or given when
+// runs is null (a job of slice 1), and must parse.
+func TestRunsSince(t *testing.T) {
+	daily := runsOf(map[string]any{"every": "daily", "at": "01:00"})
+	for _, tc := range []struct {
+		what string
+		job  map[string]any
+		want string
+	}{
+		{"runs without runs_since", jobWith(func(j map[string]any) { j["runs"] = daily }), "job j1: runs needs runs_since"},
+		{"runs with an empty runs_since", jobWith(func(j map[string]any) { j["runs"] = daily; j["runs_since"] = "" }), "job j1: runs needs runs_since"},
+		{"runs with a null runs_since", jobWith(func(j map[string]any) { j["runs"] = daily; j["runs_since"] = nil }), "job j1: runs needs runs_since"},
+		{"a date only", jobWith(func(j map[string]any) { j["runs"] = daily; j["runs_since"] = "2026-11-01" }), `job j1: runs_since "2026-11-01" is not a time in RFC 3339 form (2026-11-01T00:00:00Z)`},
+		{"no zone", jobWith(func(j map[string]any) { j["runs"] = daily; j["runs_since"] = "2026-11-01T00:00:00" }), `job j1: runs_since "2026-11-01T00:00:00" is not a time in RFC 3339 form`},
+		{"not a time", jobWith(func(j map[string]any) { j["runs"] = daily; j["runs_since"] = "yesterday" }), `job j1: runs_since "yesterday" is not a time in RFC 3339 form`},
+		{"null runs with a bad runs_since", jobWith(func(j map[string]any) { j["runs_since"] = "soon" }), `job j1: runs_since "soon" is not a time in RFC 3339 form`},
+	} {
+		_, err := loadJobs(t, tc.job)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", tc.what, err, tc.want)
+		}
+	}
+	if _, err := loadJobs(t, jobWith(func(j map[string]any) { j["runs_since"] = 5 })); err == nil {
+		t.Error("a runs_since that is not a string loads")
+	}
+
+	// runs null loads with and without runs_since.
+	for _, j := range []map[string]any{oneJob(), jobWith(func(j map[string]any) { j["runs_since"] = "2026-11-01T00:00:00Z" })} {
+		c, err := loadJobs(t, j)
+		if err != nil {
+			t.Errorf("%v: %v", j, err)
+			continue
+		}
+		if c.Jobs[0].Runs != nil {
+			t.Errorf("runs %+v", c.Jobs[0].Runs)
+		}
+	}
+	if c, err := loadJobs(t, oneJob()); err != nil {
+		t.Fatal(err)
+	} else if s, ok := c.Jobs[0].RunsSinceTime(); ok || !s.IsZero() {
+		t.Errorf("runs_since left out reads as %v %v", s, ok)
+	}
+
+	// A runs_since with an offset or a fraction of a second is RFC 3339
+	// and reads as the instant it names.
+	for v, want := range map[string]time.Time{
+		"2026-11-01T02:00:00+02:00":   time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+		"2026-11-01T00:00:00.5Z":      time.Date(2026, 11, 1, 0, 0, 0, 500000000, time.UTC),
+		"2026-11-12T10:42:07Z":        time.Date(2026, 11, 12, 10, 42, 7, 0, time.UTC),
+		"2026-03-29T01:30:00-05:00":   time.Date(2026, 3, 29, 6, 30, 0, 0, time.UTC),
+		"2026-11-01T00:00:00.000000Z": time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+	} {
+		c, err := loadJobs(t, jobWith(func(j map[string]any) { j["runs"] = daily; j["runs_since"] = v }))
+		if err != nil {
+			t.Errorf("%s: %v", v, err)
+			continue
+		}
+		if s, ok := c.Jobs[0].RunsSinceTime(); !ok || !s.Equal(want) {
+			t.Errorf("%s reads as %v %v", v, s, ok)
+		}
+	}
+}
+
+// A job that is off loads, with and without runs.
+func TestRunsJobTurnedOffLoads(t *testing.T) {
+	for _, j := range []map[string]any{
+		jobWith(func(j map[string]any) { j["enabled"] = false }),
+		func() map[string]any {
+			j := runsJob(runsOf(map[string]any{"every": "weekly", "at": "03:00", "weekday": "sunday"}))
+			j["enabled"] = false
+			return j
+		}(),
+	} {
+		c, err := loadJobs(t, j)
+		if err != nil {
+			t.Errorf("%v: %v", j, err)
+			continue
+		}
+		if c.Jobs[0].Enabled {
+			t.Errorf("%+v", c.Jobs[0])
+		}
+	}
+}
+
+// The contract's config with three jobs on their own Runs loads: j1 every
+// hour at minute 15 and on, j2 weekly on Sunday at 03:00 and off, j3
+// daily at 01:00 with Keep everything (archive) and on.
+func TestRunsContractFixtureLoads(t *testing.T) {
+	b, err := os.ReadFile("../../../panels/plesk/tests/fixtures/contract/config-jobs-runs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(write(t, string(b), 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Jobs) != 3 {
+		t.Fatalf("%+v", c.Jobs)
+	}
+	j1, j2, j3 := c.Jobs[0], c.Jobs[1], c.Jobs[2]
+	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	if j1.ID != "j1" || j1.Name != "Hourly sites" || strings.Join(j1.Sources, ",") != "files,db" || !j1.Enabled ||
+		j1.Runs == nil || *j1.Runs != (Runs{Every: RunsHours, Hours: 1, Minute: 15}) ||
+		j1.Keep.Retention() != (Retention{Hourly: 24, Daily: 7}) {
+		t.Errorf("j1 %+v", j1)
+	}
+	if j2.ID != "j2" || j2.Name != "Weekly sites" || strings.Join(j2.Sources, ",") != "files" || j2.Enabled ||
+		j2.Runs == nil || *j2.Runs != (Runs{Every: RunsWeekly, At: "03:00", Weekday: "sunday"}) ||
+		j2.Keep.Retention() != (Retention{Daily: 14, Weekly: 8, Monthly: 12}) {
+		t.Errorf("j2 %+v", j2)
+	}
+	if j3.ID != "j3" || j3.Name != "Site archive" || strings.Join(j3.Sources, ",") != "files,db" || !j3.Enabled ||
+		j3.Runs == nil || *j3.Runs != (Runs{Every: RunsDaily, At: "01:00"}) ||
+		j3.Keep != (Keep{Everything: true}) || j3.Destination != "d1" {
+		t.Errorf("j3 %+v", j3)
+	}
+	for _, j := range c.Jobs {
+		if s, ok := j.RunsSinceTime(); !ok || !s.Equal(since) {
+			t.Errorf("%s runs_since %v %v", j.ID, s, ok)
+		}
+	}
+	// It is config-jobs.json with other jobs: everything but jobs is the
+	// same.
+	slice1, err := os.ReadFile("../../../panels/plesk/tests/fixtures/contract/config-jobs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, z map[string]any
+	if err := json.Unmarshal(b, &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(slice1, &z); err != nil {
+		t.Fatal(err)
+	}
+	delete(a, "jobs")
+	delete(z, "jobs")
+	if !reflect.DeepEqual(a, z) {
+		t.Error("config-jobs-runs.json differs from config-jobs.json outside jobs")
 	}
 }

@@ -29,7 +29,7 @@ final class OverviewPageTest extends TestCase
     private static function job(string $id = 'j1', string $name = 'Website backup'): array
     {
         return BackupJobRules::create($id, BackupJobRules::values([
-            'name' => $name, 'sources' => ['files', 'db'], 'leave_out_logs' => true, 'destination' => 'd1', 'keep' => BackupJobRules::DEFAULT_KEEP,
+            'name' => $name, 'sources' => ['files', 'db'], 'leave_out_logs' => true, 'destination' => 'd1', 'runs' => BackupJobRules::DEFAULT_RUNS, 'keep' => BackupJobRules::DEFAULT_KEEP,
         ], ['d1']), 'admin', self::NOW);
     }
 

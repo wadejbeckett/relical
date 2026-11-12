@@ -12,7 +12,10 @@
 #               a backup still runs and a file restores from the copy made
 #               before the upgrade; then install ZIP again with its
 #               release raised by one, as the next slice's package is
-#               installed over this one, and check the same again;
+#               installed over this one, and check the same again; after
+#               each upgrade also the 0.3.0 settings page with the saved
+#               settings and the status table, and the four 0.3.0 timers'
+#               unit files and calendars byte for byte as before;
 #               regression_<n> for each slice n that has one
 #   fresh       install ZIP on a fresh server with the same data, log in
 #               through a `plesk login` link exactly as a person would,
@@ -133,12 +136,61 @@ kept030() {
     px 'cd /etc/relical && sha256sum config.json panel-settings.json ssh/known_hosts ssh/id_ed25519 ssh/id_ed25519.pub && find keys -type f -exec sha256sum {} + | LC_ALL=C sort' \
         || fail "a file the 0.3.0 server keeps is missing: $(px 'ls -l /etc/relical /etc/relical/ssh')"
 }
+# units030: the unit files of the four 0.3.0 timers (relical-backup,
+# -check, -archive and -escrow) and of the services they start, byte for
+# byte, their drop-ins (none is expected) and each timer's calendar
+# (without the next time it fires: timer_calendars).
+units030() {
+    px 'cd /etc/systemd/system && for t in backup check archive escrow; do
+            sha256sum relical-$t.timer relical-$t.service || exit 1
+            systemctl show -p TimersCalendar relical-$t.timer
+            systemctl show -p DropInPaths relical-$t.timer relical-$t.service
+        done' > "$WORK/units030.txt" || fail "a unit file of the 0.3.0 timers is missing: $(px 'ls -l /etc/systemd/system/ | grep relical')"
+    timer_calendars < "$WORK/units030.txt"
+}
+
+# shown_last030 <subscription>: when the subscription's newest 0.3.0
+# backup that succeeded was made (state.json, as `relical status`
+# prints it), in the form the 0.3.0 settings page's status table shows
+# it: Y-m-d H:i in the panel's time zone, by the panel's own PHP.
+shown_last030() {
+    local t
+    t=$(px "$R status" | jq -r --arg s "$1" '.[$s] // {} | [to_entries[] | select(.key != "repository") | .value.backup? | select(. != null and .ok == true) | .time] | max // empty')
+    [ -n "$t" ] || fail "relical status names no 0.3.0 backup of $1 that succeeded"
+    docker exec "$P" /opt/psa/admin/bin/php -r 'echo (new DateTimeImmutable($argv[1]))->setTimezone(new DateTimeZone(date_default_timezone_get()))->format("Y-m-d H:i");' "$t"
+}
+
+# settings_check <what> <last success shown> <name>: the 0.3.0 settings
+# page (index/settings) answers 200 and shows the saved 0.3.0 settings
+# (FORM030) in its form, and its status table lists example.test with
+# mail, files and example_wp OK and the given last success, and the Plesk
+# configuration OK. The session is the cookie jar "admin".
+settings_check() {
+    local what=$1 shown=$2 page=$WORK/settings-$3.html f v row
+    [ "$(get admin "$M/index/settings" "$page")" = 200 ] || fail "$what: the 0.3.0 settings page at index/settings"
+    for f in scope=all sftp_host=sftp.example.test sftp_port=2222 sftp_user=u000000-sub1 sftp_path=relical \
+        retention_daily=14 retention_weekly=8 retention_monthly=12 backup_time=02:15 limit_upload_kib=0; do
+        v=$(form_value "$page" "${f%%=*}")
+        [ "$v" = "${f#*=}" ] || fail "$what: index/settings shows ${f%%=*} '$v', not the saved '${f#*=}'"
+    done
+    grep -q '<h3 class="relical-section">Status</h3>' "$page" && grep -q '<th>Subscription</th>' "$page" || fail "$what: index/settings has no status table"
+    row=$(status_row "$page" example.test)
+    for f in 'mail OK' 'files OK' 'db:example_wp OK'; do
+        [[ " $row " == *" $f "* ]] || fail "$what: the status row of example.test lacks '$f': '$row'"
+    done
+    [[ $row == *" | $shown | "* ]] || fail "$what: the status row of example.test does not show the last success $shown: '$row'"
+    [[ $(status_row "$page" 'Plesk configuration') == *' panel-config OK '* ]] || fail "$what: the status row of the Plesk configuration: '$(status_row "$page" 'Plesk configuration')'"
+    grep -q '<h3 class="relical-section">Last report' "$page" || fail "$what: index/settings has no Last report"
+}
+
 # upgrade_check <package> <version> <release> <what>: after installing
-# <package> over the server: the stamps, the kept files, the timers, the
-# copies made before, the first page, a backup, and a file restored from
-# the first copy.
+# <package> over the server: the stamps, the kept files, the timers' unit
+# files and calendars, the copies made before, the first page, the 0.3.0
+# settings page with the backup made before the upgrade, a backup, and a
+# file restored from the first copy.
 upgrade_check() {
-    local zip=$1 v=$2 rel=$3 what=$4 l
+    local zip=$1 v=$2 rel=$3 what=$4 l shown
+    shown=$(shown_last030 example.test)
     lab_install "$zip"
     # The control interface names the version the code carries
     # (ApiOps::EXTENSION_VERSION), which is the package's own stamp.
@@ -151,7 +203,8 @@ upgrade_check() {
         || fail "$what: Plesk's record of the extension is '$(module_record)', not id $MODULE_ID with $v release $rel"
     [ "$(kept030)" = "$KEPT030" ] || fail "$what changed the 0.3.0 configuration, the settings mirror, the host key or a key"
     px 'systemctl is-enabled relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer >/dev/null' || fail "$what: the 0.3.0 timers are not enabled"
-    [ "$(px 'systemctl show relical-backup.timer -p TimersCalendar')" = "$TIMER030" ] || fail "$what changed the 0.3.0 backup timer"
+    [ "$(units030)" = "$UNITS030" ] || fail "$what changed a unit file, a drop-in or a calendar of the 0.3.0 timers: $(diff <(echo "$UNITS030") <(units030))"
+    ok "$what: the four 0.3.0 timers and their services (backup, check, archive, escrow) have the unit files byte for byte as before the upgrade, no drop-in, the same calendars"
     for u in files db mail; do
         listed "$u" > "$WORK/listed-$u-$rel.txt"
     done
@@ -160,6 +213,8 @@ upgrade_check() {
     login admin admin
     l=$(get admin /modules/relical/index.php "$WORK/first-$rel.html")
     [ "$l" = 200 ] || fail "$what: the extension's first page answered $l"
+    settings_check "$what" "$shown" "$rel"
+    ok "$what: index/settings answers 200 with the saved 0.3.0 settings in its form (whole server, sftp.example.test:2222, u000000-sub1, relical, 14/8/12, 02:15) and the status table of the backup made before it (example.test mail, files, example_wp OK, last success $shown; Plesk configuration OK)"
     px 'plesk bin extension --exec relical cli.php backup --all' > "$WORK/backup-$rel.json" || { cat "$WORK/backup-$rel.json"; fail "$what: backup --all"; }
     if grep -q '"ok": false' "$WORK/backup-$rel.json"; then cat "$WORK/backup-$rel.json"; fail "$what: a unit failed"; fi
     grep -q '"unit": "files"' "$WORK/backup-$rel.json" || fail "$what: backup --all backed up no files"
@@ -169,7 +224,7 @@ upgrade_check() {
     [ "$(px "cat /var/www/vhosts/example.test/restored-*-$FILES1/httpdocs/relical-test.txt")" = 'relical docker test file' ] \
         || fail "$what: the file restored from $FILES1 differs"
     px 'cp /var/www/vhosts/example.test/restored-*/httpdocs/relical-test.txt /var/www/vhosts/example.test/httpdocs/ && chown exampleuser:psacln /var/www/vhosts/example.test/httpdocs/relical-test.txt && rm -rf /var/www/vhosts/example.test/restored-*'
-    ok "$what: Plesk records $v release $rel on the same extension (id $MODULE_ID), configuration, mirror, host key and keys unchanged, timers as before, $FILES1, $DB1 and $MAIL1 still listed, first page 200, a backup runs, a file restores from $FILES1"
+    ok "$what: Plesk records $v release $rel on the same extension (id $MODULE_ID), configuration, mirror, host key and keys unchanged, timers enabled, $FILES1, $DB1 and $MAIL1 still listed, first page 200, a backup runs, a file restores from $FILES1"
 }
 
 # raise_release <zip> <out>: the same package with <release> raised by
@@ -198,7 +253,7 @@ regression() {
 
     say "regression 3. the 0.3.0 destination"
     lab_destination_030
-    TIMER030=$(px 'systemctl show relical-backup.timer -p TimersCalendar')
+    UNITS030=$(units030)
     ok "destination saved through the 0.3.0 settings form, host key pinned, connection probe passes"
 
     say "regression 4. a 0.3.0 backup"
@@ -262,24 +317,15 @@ login_check() {
     ok "a plain plesk login link lands on /cp/home and one with success_redirect_url on the extension's first page (200, the link's session kept); Plesk is configured and asks for no contact details; every page carries the End-User License Agreement modal for a person to accept"
 }
 
-# facts: the trial licence and Plesk's tabs, printed for TEST-PLAN.md.
-# fact_try <what> <allowed|refused> <command>: runs the command in the
-# Plesk container, prints what Plesk did, and fails when that is not the
-# outcome TEST-PLAN.md records.
-fact_try() {
-    local out got
-    if out=$(px "$3" 2>&1); then got=allowed; else got=refused; fi
-    printf 'fact: %s is %s%s\n' "$1" "$got" "$([ "$got" = refused ] && printf ': %s' "$(tr '\n' ' ' <<<"$out")")"
-    [ "$got" = "$2" ] || fail "$1 is $got, but TEST-PLAN.md records it as $2: the lab fact needs a new look"
-}
-
+# facts: the trial licence and Plesk's tabs, printed for TEST-PLAN.md
+# (fact_try is in lab-lib.sh).
 facts() {
     local ip p
     say "fresh facts. the trial licence"
     px 'plesk bin keyinfo --list' > "$WORK/keyinfo.txt" 2>&1 || true
     grep -E '^lim_(cl|dom|domain_aliases|subdom|resellers|date):' "$WORK/keyinfo.txt" | sed 's/^/  /' || true
     ip=$(px "plesk bin ipmanage --ip_list | awk 'NR==2 {split(\$3, a, \":\"); split(a[2], b, \"/\"); print b[1]}'")
-    fact_try "a second subscription" refused "plesk bin subscription --create second.example.test -owner admin -service-plan 'Default Domain' -ip $ip -login seconduser -passwd 'Sec0nd-Pass-x1'"
+    fact_try "a second subscription" refused "plesk bin subscription --create second.example.test -owner admin -service-plan 'Default Domain' -ip $ip -login seconduser -passwd 'Sec0nd-Pass-x1'" 'no available resources of this type (domains)'
     fact_try "an additional domain in example.test" refused 'plesk bin site --create extra.example.test -webspace-name example.test'
     fact_try "a subdomain of example.test" allowed 'plesk bin subdomain --create sub -domain example.test'
     fact_try "a second customer" refused "plesk bin customer --create cust2 -name 'Customer Two' -passwd 'Cust2-Pass-x9' -email cust2@example.test"
@@ -426,36 +472,38 @@ add_destination() {
 # repo_files <sftp container>: every snapshot file in every repository
 # under $SREPO there, the ground truth of what was written and removed.
 repo_files() { docker exec "$1" sh -c "find $SREPO -path '*/snapshots/*' -type f | sort"; }
-# backup_all_ran: start relical-backup.service by hand and prove that
-# relical itself ran backup --all to its end and exited 0. `systemctl
+# service_ran <backup|check>: start relical-<command>.service by hand
+# (the night's backup --all, or the weekly check --all) and prove that
+# relical itself ran <command> --all to its end and exited 0. `systemctl
 # start` returning 0 and Result=success prove neither: systemd reports
 # both when ConditionPathExists= skipped the run without starting
 # relical, and when relical exited 4 (stopped, SuccessExitStatus=). So
 # the unit must have started a new main process (a new invocation and a
 # new ExecMainStartTimestampMonotonic), its condition must have held,
 # that process must have exited 0, and the run log must hold that
-# process's start line for backup --all and its end line with code 0.
-backup_prop() { px "systemctl show -p $1 --value relical-backup.service"; }
-backup_all_ran() {
-    local u=relical-backup.service log=/var/lib/relical/relical.log inv0 t0 n0 inv t1 pid
-    inv0=$(backup_prop InvocationID)
-    t0=$(backup_prop ExecMainStartTimestampMonotonic)
+# process's start line for <command> --all and its end line with code 0.
+service_prop() { px "systemctl show -p $2 --value $1"; }
+service_ran() {
+    local c=$1 u=relical-$1.service log=/var/lib/relical/relical.log inv0 t0 n0 inv t1 pid
+    inv0=$(service_prop "$u" InvocationID)
+    t0=$(service_prop "$u" ExecMainStartTimestampMonotonic)
     n0=$(px "if [ -f $log ]; then wc -l < $log; else echo 0; fi")
-    px "systemctl start $u" || fail "relical-backup.service failed: $(px "journalctl -u $u --no-pager -n 30")"
-    inv=$(backup_prop InvocationID)
-    t1=$(backup_prop ExecMainStartTimestampMonotonic)
-    pid=$(backup_prop ExecMainPID)
-    [ -n "$inv" ] && [ "$inv" != "$inv0" ] || fail "relical-backup.service started no new invocation (InvocationID '$inv', before '$inv0')"
-    [ "$(backup_prop ConditionResult)" = yes ] || fail "relical-backup.service was skipped: a start condition failed ($(px "systemctl show -p ConditionResult -p ConditionTimestamp $u | tr '\n' ' '"))"
-    [ "$t1" != "$t0" ] && [ "$t1" != 0 ] || fail "relical-backup.service started no process (ExecMainStartTimestampMonotonic '$t1', before '$t0')"
-    [ "$(backup_prop ExecMainStatus)" = 0 ] || fail "relical backup --all exited $(backup_prop ExecMainStatus), not 0: $(px "journalctl _SYSTEMD_INVOCATION_ID=$inv --no-pager -o cat | tail -n 30")"
-    [ "$(backup_prop Result)" = success ] || fail "relical-backup.service did not succeed (Result $(backup_prop Result))"
-    [[ $pid =~ ^[1-9][0-9]*$ ]] || fail "relical-backup.service names no main process (ExecMainPID '$pid')"
-    px "tail -n +$((n0 + 1)) $log" | jq -se --argjson pid "$pid" '
-        (map(.event == "start" and .command == "backup" and .pid == $pid and (.args | index("--all") != null)) | index(true)) as $s
-        | $s != null and (.[$s + 1:] | any(.event == "end" and .command == "backup" and .code == 0))' >/dev/null \
-        || fail "the run log holds no start and end (code 0) of backup --all by process $pid: $(px "tail -n +$((n0 + 1)) $log" | head -c 1500)"
+    px "systemctl start $u" || fail "$u failed: $(px "journalctl -u $u --no-pager -n 30")"
+    inv=$(service_prop "$u" InvocationID)
+    t1=$(service_prop "$u" ExecMainStartTimestampMonotonic)
+    pid=$(service_prop "$u" ExecMainPID)
+    [ -n "$inv" ] && [ "$inv" != "$inv0" ] || fail "$u started no new invocation (InvocationID '$inv', before '$inv0')"
+    [ "$(service_prop "$u" ConditionResult)" = yes ] || fail "$u was skipped: a start condition failed ($(px "systemctl show -p ConditionResult -p ConditionTimestamp $u | tr '\n' ' '"))"
+    [ "$t1" != "$t0" ] && [ "$t1" != 0 ] || fail "$u started no process (ExecMainStartTimestampMonotonic '$t1', before '$t0')"
+    [ "$(service_prop "$u" ExecMainStatus)" = 0 ] || fail "relical $c --all exited $(service_prop "$u" ExecMainStatus), not 0: $(px "journalctl _SYSTEMD_INVOCATION_ID=$inv --no-pager -o cat | tail -n 30")"
+    [ "$(service_prop "$u" Result)" = success ] || fail "$u did not succeed (Result $(service_prop "$u" Result))"
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || fail "$u names no main process (ExecMainPID '$pid')"
+    px "tail -n +$((n0 + 1)) $log" | jq -se --argjson pid "$pid" --arg c "$c" '
+        (map(.event == "start" and .command == $c and .pid == $pid and (.args | index("--all") != null)) | index(true)) as $s
+        | $s != null and (.[$s + 1:] | any(.event == "end" and .command == $c and .code == 0))' >/dev/null \
+        || fail "the run log holds no start and end (code 0) of $c --all by process $pid: $(px "tail -n +$((n0 + 1)) $log" | head -c 1500)"
 }
+backup_all_ran() { service_ran backup; }
 # job_snaps / plain_snaps: example.test's snapshots of job $JOB, and those
 # of no job, as the core lists them (JSON).
 job_snaps() { px "$R snapshots --subscription example.test --job $JOB"; }
@@ -536,17 +584,157 @@ regression_1() {
     jt "$WORK/config-after.json" '.destinations.'"$DEST_ID"'.sftp_args | contains("UserKnownHostsFile=/etc/relical/ssh/known_hosts.'"$DEST_ID"' ")' || fail "$DEST_ID does not use its own known_hosts"
     [ "$(px 'cd /etc/relical && sha256sum panel-settings.json ssh/known_hosts ssh/id_ed25519 ssh/id_ed25519.pub && find keys -type f -exec sha256sum {} + | LC_ALL=C sort')" = "$before" ] \
         || fail "adding $DEST_ID changed the 0.3.0 settings mirror, host key file or keys"
-    [ "$(px 'systemctl show relical-backup.timer -p TimersCalendar')" = "$TIMER030" ] || fail "adding $DEST_ID changed the 0.3.0 backup timer"
+    [ "$(units030)" = "$UNITS030" ] || fail "adding $DEST_ID changed a unit file or a calendar of the 0.3.0 timers"
     px 'plesk bin extension --exec relical cli.php backup --all' > "$WORK/backup-reg1.json" || { cat "$WORK/backup-reg1.json"; fail "backup --all after $DEST_ID was trusted"; }
     if grep -q '"ok": false' "$WORK/backup-reg1.json"; then cat "$WORK/backup-reg1.json"; fail "a unit failed after $DEST_ID was trusted"; fi
     for u in mail files db panel-config; do grep -q "\"unit\": \"$u\"" "$WORK/backup-reg1.json" || fail "no $u result after $DEST_ID was trusted"; done
     files=$(snap_id files "$WORK/backup-reg1.json")
     listed files | grep -q "^$files" || fail "0.3.0 does not list the files backup $files made after $DEST_ID was trusted"
     [ -z "$(docker exec "$SFTP2" sh -c "find $SREPO -mindepth 1 | head -n 1")" ] || fail "the 0.3.0 backup wrote to the new destination: $(docker exec "$SFTP2" find $SREPO | head)"
-    # The next release must keep the new destination too.
-    KEPT030=$(kept030)
     screen_require index/destination-add index/destination
-    ok "destination $DEST_ID on sftp2.example.test added over HTTP (host key checked, tested, its own known_hosts.$DEST_ID); config.json gained only its entry, storagebox stays the default with the 0.3.0 known_hosts; settings, host key file, keys and timer unchanged; backup --all ran (files $files listed) and wrote nothing to $DEST_ID"
+    ok "destination $DEST_ID on sftp2.example.test added over HTTP (host key checked, tested, its own known_hosts.$DEST_ID); config.json gained only its entry, storagebox stays the default with the 0.3.0 known_hosts; settings, host key file, keys and the 0.3.0 timers' units unchanged; backup --all ran (files $files listed) and wrote nothing to $DEST_ID"
+
+    say "regression 5.1.2. the 0.3.0 night and weekly check, before a job"
+    night030 reg0
+    jt "$WORK/report-reg0.json" '.failed == 0 and .ok > 0 and (has("jobs") | not)' || fail "the 0.3.0 report before a job: $(jq -c 'del(.rows)' "$WORK/report-reg0.json")"
+    ok "relical-backup.service and relical-check.service each ran relical ($NIGHT_NOTE); the 0.3.0 report has $(jq .ok "$WORK/report-reg0.json") OK rows, 0 failed, $(jq '.warnings | length' "$WORK/report-reg0.json") warnings and no jobs part"
+
+    say "regression 5.1.3. a job beside 0.3.0 in its repository, Run now"
+    regression_1_job
+
+    say "regression 5.1.4. the 0.3.0 night and weekly check with the job"
+    regression_1_night
+
+    say "regression 5.1.5. a subscription outside the 0.3.0 scope"
+    regression_1_outside
+
+    # The next release must keep the new destinations and the job too.
+    KEPT030=$(kept030)
+}
+
+# night030 <name>: the night's backup and the weekly check of the 0.3.0
+# server, started by hand as their timers start them (service_ran). The
+# backup's new 0.3.0 copies and what its retention removed are read from
+# the repository (`relical snapshots` of the copies of no job before and
+# after, and the snapshot files at the SFTP container), never from exit
+# codes: each unit (mail, files, example_wp) gains one copy and keeps the
+# oldest and newest of the day (retained030), a job's copies all stay, the
+# repository holds the 0.3.0 copies and the job's and nothing else, and
+# the check changes no snapshot. Keeps the 0.3.0 copies before and after
+# ($WORK/plain-<name>-{0,1}.json), the report ($WORK/report-<name>.json)
+# and a line for the ok in NIGHT_NOTE.
+night030() {
+    local jobs0 new before
+    plain_snaps > "$WORK/plain-$1-0.json"
+    jobs0=$(if [ -n "${JOB:-}" ]; then job_snaps | ids; fi)
+    [ "$(repo_ids)" = "$(cat <(ids < "$WORK/plain-$1-0.json") <(printf '%s' "$jobs0" | sed '/^$/d') | LC_ALL=C sort)" ] \
+        || fail "before the night ($1) example.test's repository holds snapshots that are neither 0.3.0's nor the job's"
+    service_ran backup
+    plain_snaps > "$WORK/plain-$1-1.json"
+    new=$(comm -13 <(ids < "$WORK/plain-$1-0.json") <(ids < "$WORK/plain-$1-1.json"))
+    [ "$(grep -c . <<<"$new")" = 3 ] || fail "the night ($1) added $(grep -c . <<<"$new") 0.3.0 copies to example.test's repository, not 3 (mail, files, example_wp)"
+    [ "$(jq -r --argjson n "$(jq -R . <<<"$new" | jq -s .)" '[.[] | select(.id as $i | $n | index($i)) | .tags | map(select(. == "mail" or . == "files" or . == "db:example_wp")) | .[]] | sort | join(" ")' "$WORK/plain-$1-1.json")" = 'db:example_wp files mail' ] \
+        || fail "the night ($1) did not add exactly one 0.3.0 copy of mail, files and example_wp: $(jq -c '[.[] | {id: .id[:8], time, tags}]' "$WORK/plain-$1-1.json")"
+    jq -s 'add | unique_by(.id)' "$WORK/plain-$1-0.json" "$WORK/plain-$1-1.json" > "$WORK/plain-$1-all.json"
+    [ "$(ids < "$WORK/plain-$1-1.json")" = "$(retained030 "$WORK/plain-$1-all.json")" ] \
+        || fail "after the night ($1) the 0.3.0 copies are not those from before and the night's, thinned by the 0.3.0 retention to the oldest and newest of each unit: before $(jq -c '[.[] | {id: .id[:8], time, tags}]' "$WORK/plain-$1-0.json"), after $(jq -c '[.[] | {id: .id[:8], time, tags}]' "$WORK/plain-$1-1.json")"
+    if [ -n "$jobs0" ]; then
+        [ "$(job_snaps | ids)" = "$jobs0" ] || fail "the night ($1) removed or added a copy of the job $JOB: before $jobs0, after $(job_snaps | ids)"
+    fi
+    before=$(repo_ids)
+    [ "$before" = "$(cat <(ids < "$WORK/plain-$1-1.json") <(printf '%s' "$jobs0" | sed '/^$/d') | LC_ALL=C sort)" ] \
+        || fail "after the night ($1) example.test's repository holds snapshots that are neither 0.3.0's nor the job's"
+    service_ran check
+    [ "$(repo_ids)" = "$before" ] || fail "the weekly check ($1) changed the snapshots of example.test's repository"
+    px "$R report" > "$WORK/report-$1.json" || fail "relical report ($1): $(head -c 600 "$WORK/report-$1.json")"
+    NIGHT_NOTE="backup --all and check --all each to its end with exit 0; the 0.3.0 copies $(jq length "$WORK/plain-$1-0.json") before, 3 new, $(jq length "$WORK/plain-$1-1.json") after, the oldest and newest of each unit"
+    if [ -n "$jobs0" ]; then NIGHT_NOTE+=", the job's $(wc -l <<<"$jobs0") copies all kept (--keep-tag relical-job)"; fi
+    NIGHT_NOTE+="; the check changed no snapshot"
+}
+
+# regression_1_job: on the upgraded 0.3.0 server, a destination on the
+# 0.3.0 host, user and path (so the job's copies and the 0.3.0 copies
+# share example.test's repository, as they do when both write to one
+# place) and a job of Website files and Databases to it, added over HTTP;
+# Run now. The 0.3.0 configuration keeps every value (only the
+# destination and the job are added), the 0.3.0 timers' units are
+# unchanged, and the job's run and its forget leave every 0.3.0 copy.
+regression_1_job() {
+    local out p0
+    px 'cat /etc/relical/config.json' > "$WORK/config-job-0.json"
+    add_destination "$SFTP" sftp.example.test 'Lab SFTP'
+    D030=$DEST_ID
+    [ "$(get admin "$M/jobs/add" "$WORK/job-add-reg.html")" = 200 ] || fail "Add job on the upgraded server"
+    out=$(postForm admin "$M/jobs/add" "$WORK/job-add-reg.html" 'job_name=Website backup' 'job_sources[]=files' 'job_sources[]=db' job_leave_out_logs=1 \
+        "job_destination=$D030" job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_last=0)
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add job on the upgraded server did not save: $(head -c 600 <<<"$out")"
+    JOB=j1
+    px 'cat /etc/relical/config.json' > "$WORK/config-job-1.json"
+    [ "$(jq -S "del(.destinations.$D030, .jobs)" "$WORK/config-job-1.json")" = "$(jq -S . "$WORK/config-job-0.json")" ] \
+        || fail "the destination and the job changed more of the 0.3.0 configuration than their own entries: $(diff <(jq -S . "$WORK/config-job-0.json") <(jq -S . "$WORK/config-job-1.json"))"
+    jt "$WORK/config-job-1.json" '.default_destination == "storagebox" and .destinations.'"$D030"'.repository == .destinations.storagebox.repository
+        and (.jobs | length) == 1 and .jobs[0].id == "j1" and .jobs[0].sources == ["files", "db"] and .jobs[0].destination == "'"$D030"'"
+        and .jobs[0].keep == {"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "last": 0, "everything": false}' \
+        || fail "config.json after the job: $(jq -c '{default_destination, r: [.destinations[].repository], jobs}' "$WORK/config-job-1.json")"
+    px '/opt/psa/admin/sbin/modules/relical/relical-root inventory.php' > "$WORK/inventory-reg-job.json" || fail "inventory.php: $(head -c 600 "$WORK/inventory-reg-job.json")"
+    jt "$WORK/inventory-reg-job.json" '.subscriptions[] | select(.name == "example.test") | (.features | index("files") != null and index("mail") != null) and (.jobs | map(.id)) == ["j1"]' \
+        || fail "the inventory with the 0.3.0 settings and the job: $(jq -c '[.subscriptions[] | {name, features, jobs}]' "$WORK/inventory-reg-job.json")"
+    [ "$(units030)" = "$UNITS030" ] || fail "the job changed a unit file or a calendar of the 0.3.0 timers"
+    plain_snaps > "$WORK/plain-job-0.json"
+    p0=$(ids < "$WORK/plain-job-0.json")
+    run_now reg
+    job_snaps > "$WORK/job-snaps-reg.json"
+    [ "$(count files < "$WORK/job-snaps-reg.json")" = 1 ] && [ "$(count db:example_wp < "$WORK/job-snaps-reg.json")" = 1 ] && [ "$(jq length "$WORK/job-snaps-reg.json")" = 2 ] \
+        || fail "Run now on the upgraded server did not leave one job copy of each: $(jq -c '[.[] | {id: .id[:8], tags}]' "$WORK/job-snaps-reg.json")"
+    jq -e 'all(.[]; (.tags | index("job:j1")) and (.tags | index("relical-job")))' "$WORK/job-snaps-reg.json" >/dev/null || fail "a job copy lacks the tag job:j1 or relical-job"
+    [ "$(plain_snaps | ids)" = "$p0" ] || fail "Run now and the job's forget removed or added a 0.3.0 copy: $(diff <(echo "$p0") <(plain_snaps | ids))"
+    [ "$(repo_ids)" = "$(cat <(echo "$p0") <(ids < "$WORK/job-snaps-reg.json") | LC_ALL=C sort)" ] || fail "example.test's repository holds other snapshots than the 0.3.0 copies and the job's two"
+    # Two more job copies of each, without the job's forget, so that each
+    # job group holds three copies made on one day: the 0.3.0 retention
+    # (Daily 14, Weekly 8, Monthly 12, grouped by tags) would remove the
+    # middle one of each, so the night's forget leaves them all only
+    # through --keep-tag relical-job (as slice 1.6 does on a fresh server).
+    for n in 1 2; do
+        px "$R backup --job j1 --no-forget" > "$WORK/bjob-reg-$n.json" || { cat "$WORK/bjob-reg-$n.json"; fail "backup --job j1 --no-forget $n on the upgraded server"; }
+        jt "$WORK/bjob-reg-$n.json" 'all(.[]; .ok == true) and all(.[]; .action != "forget")' || fail "backup --job j1 --no-forget $n on the upgraded server: $(cat "$WORK/bjob-reg-$n.json")"
+    done
+    job_snaps > "$WORK/job-snaps-reg.json"
+    [ "$(count files < "$WORK/job-snaps-reg.json")" = 3 ] && [ "$(count db:example_wp < "$WORK/job-snaps-reg.json")" = 3 ] && [ "$(jq length "$WORK/job-snaps-reg.json")" = 6 ] \
+        || fail "three job copies of each expected on the upgraded server: $(jq -c '[.[] | {id: .id[:8], tags}]' "$WORK/job-snaps-reg.json")"
+    [ "$(retained030 "$WORK/job-snaps-reg.json" | wc -l)" = 4 ] \
+        || fail "the job's copies are not three of each made on one day, which the 0.3.0 retention without --keep-tag relical-job would thin to two: $(jq -c '[.[] | {id: .id[:8], time, tags}]' "$WORK/job-snaps-reg.json")"
+    [ "$(plain_snaps | ids)" = "$p0" ] || fail "backup --job j1 --no-forget removed or added a 0.3.0 copy: $(diff <(echo "$p0") <(plain_snaps | ids))"
+    [ "$(repo_ids)" = "$(cat <(echo "$p0") <(ids < "$WORK/job-snaps-reg.json") | LC_ALL=C sort)" ] || fail "example.test's repository holds other snapshots than the 0.3.0 copies and the job's six"
+    ok "destination $D030 on the 0.3.0 host, user and path and the job j1 (Website files, Databases, Keep 0/14/8/12/0) added over HTTP; config.json gained only their entries, the 0.3.0 timers' units unchanged, the inventory keeps example.test's 0.3.0 features and adds j1; Run now made one job copy of each (job:j1, relical-job) in the 0.3.0 repository and left all $(wc -l <<<"$p0") 0.3.0 copies; two runs of backup --job j1 --no-forget made three job copies of each on one day, of which the 0.3.0 retention alone would remove the middle one"
+}
+
+# regression_1_night: the night's backup and the weekly check again, now
+# with the job: both run relical to its end with exit 0, the 0.3.0 copies
+# and the job's are as night030 says, and the 0.3.0 report is what it was
+# before the job apart from its jobs part (report030). The 0.3.0 settings
+# page still shows its status table with the night's backup.
+regression_1_night() {
+    local shown row
+    night030 reg1
+    [ "$(report030 "$WORK/report-reg1.json")" = "$(report030 "$WORK/report-reg0.json")" ] \
+        || fail "the 0.3.0 report with the job differs from the one before it: $(diff <(report030 "$WORK/report-reg0.json") <(report030 "$WORK/report-reg1.json"))"
+    jt "$WORK/report-reg1.json" '(.jobs | length) == 1 and .jobs[0].job == "j1" and .jobs[0].ok == true and .jobs[0].failed == 0' \
+        || fail "the report's jobs part: $(jq -c .jobs "$WORK/report-reg1.json")"
+    shown=$(shown_last030 example.test)
+    settings_check "with the job" "$shown" job
+    row=$(status_row "$WORK/settings-job.html" example.test)
+    ok "with the job: $NIGHT_NOTE; the 0.3.0 report's counts, rows, warnings, failures and skipped lines are those from before the job ($(jq .ok "$WORK/report-reg1.json") OK, $(jq .failed "$WORK/report-reg1.json") failed, $(jq '.warnings | length' "$WORK/report-reg1.json") warnings), its jobs part has j1 OK; index/settings shows the 0.3.0 settings and the night's backup ($row)"
+}
+
+# regression_1_outside: a second subscription, outside the 0.3.0 scope and
+# with a broken home, cannot be made under the trial licence (TEST-PLAN.md,
+# lab fact 3); the check fails when the licence allows it, so the lab is
+# extended then instead of passing without it.
+regression_1_outside() {
+    local ip
+    ip=$(px "plesk bin ipmanage --ip_list | awk 'NR==2 {split(\$3, a, \":\"); split(a[2], b, \"/\"); print b[1]}'")
+    fact_try "a second subscription" refused "plesk bin subscription --create second.example.test -owner admin -service-plan 'Default Domain' -ip $ip -login seconduser -passwd 'Sec0nd-Pass-x1'" 'no available resources of this type (domains)'
+    ok "a second subscription is refused by the trial licence (lab fact 3), so a subscription outside the 0.3.0 scope with a broken home is not made here; the core's TestJobOnlyInvalidLineIsNoPartOfThe030Runs, TestJobsOnlyLineIsNoPartOfThe030Runs and TestReportLeavesJobOnlySubscriptionsOutOfThe030Part and the extension's testAFilesFailureOnlyAJobWantsIsMarkedJobsOnly and testAFilesFailureOutsideTheScopeIsWrittenOnlyForAJobThatCoversItAndTicksFiles prove it, with the other tests TEST-PLAN.md names"
 }
 
 # slice_1_hold: the owner's lab. The server is left as a fresh install

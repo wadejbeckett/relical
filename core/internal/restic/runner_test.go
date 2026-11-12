@@ -138,10 +138,20 @@ func TestForgetJobArgs(t *testing.T) {
 	if !strings.HasSuffix(log(), want) {
 		t.Errorf("%s\nwant %s", log(), want)
 	}
-	// The extension's Inventory::KEEP_EVERYTHING (10000 of each) passes as
-	// it is, hourly included.
+	// The extension's Inventory::KEEP_EVERYTHING (10000 each of daily,
+	// weekly, monthly and last, no hourly) passes as it is, without
+	// --keep-hourly.
+	ext := config.Retention{Daily: 10000, Weekly: 10000, Monthly: 10000, Last: 10000}
+	args, err := ForgetJobArgs("tags", "job:j2", "host.example.test", ext, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(args, " "), "forget --tag job:j2 --host host.example.test --group-by tags --keep-daily 10000 --keep-weekly 10000 --keep-monthly 10000 --keep-last 10000 --keep-tag archive"; got != want {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+	// A retention of 10000 of each passes as it is, hourly included.
 	all := config.Retention{Hourly: 10000, Daily: 10000, Weekly: 10000, Monthly: 10000, Last: 10000}
-	args, err := ForgetJobArgs("tags", "job:j2", "host.example.test", all, false)
+	args, err = ForgetJobArgs("tags", "job:j2", "host.example.test", all, false)
 	if err != nil {
 		t.Fatal(err)
 	}
