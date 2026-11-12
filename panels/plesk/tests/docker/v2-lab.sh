@@ -426,6 +426,36 @@ add_destination() {
 # repo_files <sftp container>: every snapshot file in every repository
 # under $SREPO there, the ground truth of what was written and removed.
 repo_files() { docker exec "$1" sh -c "find $SREPO -path '*/snapshots/*' -type f | sort"; }
+# backup_all_ran: start relical-backup.service by hand and prove that
+# relical itself ran backup --all to its end and exited 0. `systemctl
+# start` returning 0 and Result=success prove neither: systemd reports
+# both when ConditionPathExists= skipped the run without starting
+# relical, and when relical exited 4 (stopped, SuccessExitStatus=). So
+# the unit must have started a new main process (a new invocation and a
+# new ExecMainStartTimestampMonotonic), its condition must have held,
+# that process must have exited 0, and the run log must hold that
+# process's start line for backup --all and its end line with code 0.
+backup_prop() { px "systemctl show -p $1 --value relical-backup.service"; }
+backup_all_ran() {
+    local u=relical-backup.service log=/var/lib/relical/relical.log inv0 t0 n0 inv t1 pid
+    inv0=$(backup_prop InvocationID)
+    t0=$(backup_prop ExecMainStartTimestampMonotonic)
+    n0=$(px "if [ -f $log ]; then wc -l < $log; else echo 0; fi")
+    px "systemctl start $u" || fail "relical-backup.service failed: $(px "journalctl -u $u --no-pager -n 30")"
+    inv=$(backup_prop InvocationID)
+    t1=$(backup_prop ExecMainStartTimestampMonotonic)
+    pid=$(backup_prop ExecMainPID)
+    [ -n "$inv" ] && [ "$inv" != "$inv0" ] || fail "relical-backup.service started no new invocation (InvocationID '$inv', before '$inv0')"
+    [ "$(backup_prop ConditionResult)" = yes ] || fail "relical-backup.service was skipped: a start condition failed ($(px "systemctl show -p ConditionResult -p ConditionTimestamp $u | tr '\n' ' '"))"
+    [ "$t1" != "$t0" ] && [ "$t1" != 0 ] || fail "relical-backup.service started no process (ExecMainStartTimestampMonotonic '$t1', before '$t0')"
+    [ "$(backup_prop ExecMainStatus)" = 0 ] || fail "relical backup --all exited $(backup_prop ExecMainStatus), not 0: $(px "journalctl _SYSTEMD_INVOCATION_ID=$inv --no-pager -o cat | tail -n 30")"
+    [ "$(backup_prop Result)" = success ] || fail "relical-backup.service did not succeed (Result $(backup_prop Result))"
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || fail "relical-backup.service names no main process (ExecMainPID '$pid')"
+    px "tail -n +$((n0 + 1)) $log" | jq -se --argjson pid "$pid" '
+        (map(.event == "start" and .command == "backup" and .pid == $pid and (.args | index("--all") != null)) | index(true)) as $s
+        | $s != null and (.[$s + 1:] | any(.event == "end" and .command == "backup" and .code == 0))' >/dev/null \
+        || fail "the run log holds no start and end (code 0) of backup --all by process $pid: $(px "tail -n +$((n0 + 1)) $log" | head -c 1500)"
+}
 # job_snaps / plain_snaps: example.test's snapshots of job $JOB, and those
 # of no job, as the core lists them (JSON).
 job_snaps() { px "$R snapshots --subscription example.test --job $JOB"; }
@@ -602,11 +632,10 @@ slice_1() {
     px 'systemctl cat relical-backup.service' | grep -q '^ExecStart=/usr/local/lib/relical/relical .*backup --all' || fail "relical-backup.service does not run backup --all"
     px 'systemctl is-enabled relical-backup.timer >/dev/null' || fail "the 0.3.0 backup timer is not enabled on a fresh install"
     before=$(repo_files "$SFTP")
-    px 'systemctl start relical-backup.service' || fail "relical-backup.service failed: $(px 'journalctl -u relical-backup.service --no-pager -n 30')"
-    [ "$(px 'systemctl show -p Result --value relical-backup.service')" = success ] || fail "relical-backup.service did not succeed"
+    backup_all_ran
     after=$(repo_files "$SFTP")
     [ "$after" = "$before" ] || fail "backup --all without 0.3.0 settings wrote or removed a snapshot: $(diff <(echo "$before") <(echo "$after"))"
-    ok "relical-backup.service (backup --all) ran without 0.3.0 settings: no snapshot written, none removed ($(wc -l <<<"$before") snapshot files before and after)"
+    ok "relical-backup.service started relical backup --all, which ran to its end and exited 0 (new invocation and main process, condition met, run log start and end of that process) without 0.3.0 settings: no snapshot written, none removed ($(wc -l <<<"$before") snapshot files before and after)"
 
     say "slice 1.6 forget --all and forget --job leave each other's copies"
     settings_030

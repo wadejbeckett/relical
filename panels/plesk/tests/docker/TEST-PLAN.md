@@ -1270,9 +1270,18 @@ Fresh part (`slice_1`), on a server with no 0.3.0 settings:
    list and the job page show OK, Overview reads "1 OK · 0 failed" with
    a Restore link for example.test.
 5. `systemctl start relical-backup.service` (the night's `backup --all`,
-   timer enabled on every install) succeeds and the snapshot files of
-   every repository at the SFTP container are the same before and after:
-   nothing written, nothing removed.
+   timer enabled on every install) runs relical itself: the unit has a
+   new `InvocationID` and a new `ExecMainStartTimestampMonotonic`,
+   `ConditionResult=yes`, `ExecMainStatus=0` and `Result=success`, and
+   the run log holds the start line of `backup --all` by that
+   `ExecMainPID` and, after it, its end line with code 0. `systemctl
+   start` and `Result=success` alone would also pass when
+   `ConditionPathExists=` skipped the run or relical exited 4
+   (`SuccessExitStatus=`); both were shown on a kept lab (config.json
+   moved aside; a drop-in whose ExecStart exits 4): the old check passed,
+   this one failed. The snapshot files of every repository at the SFTP
+   container are the same before and after: nothing written, nothing
+   removed.
 6. The 0.3.0 settings are then saved through `index/settings` to the
    same SFTP user and path, so the 0.3.0 copies and the job's share one
    repository (`storagebox` and `d1` name the same repository; `j1`
@@ -1328,6 +1337,14 @@ type: Host `sftp.example.test`, Port 2222, User `u000000-sub1`, Path
       `plesk/plesk@sha256:9af0b58c074560557120858846302094dc9bc416851e01544f3f2d995b61bbbd`
       (Plesk Obsidian 18.0.81.4): PASS in 768 s (12 November 2026). 42
       Relical screens and forms opened, no line added to `panel.log`.
+- [x] After the review, check 5 proves that relical ran (above):
+      `v2-lab.sh SLICE=1 NAME=relical-v2-s1-l3 PARTS=fresh KEEP=1` on
+      the same package: PASS in 367 s (12 November 2026), 31 screens and
+      forms, no line added to `panel.log`. On the kept lab, with
+      `config.json` moved aside and then with a drop-in whose ExecStart
+      exits 4, the previous check passed and `backup_all_ran` failed
+      ("started no new invocation"; "exited 4, not 0"); with both undone
+      it passed. The lab was then removed.
 - [x] `SLICE=1 HOLD=1 NAME=relical-v2-demo-1`: PASS; a fresh `plesk
       login` link with `success_redirect_url` opened Overview (200,
       "Relical is installed. Add a destination, then a job.") with curl.
