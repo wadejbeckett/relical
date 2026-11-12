@@ -1,0 +1,557 @@
+package job
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/wadejbeckett/relical/core/internal/config"
+	"github.com/wadejbeckett/relical/core/internal/inventory"
+)
+
+// fastRepoLock shortens the repository lock's poll for a test.
+func fastRepoLock(t *testing.T) {
+	t.Helper()
+	old := RepoLockPoll
+	RepoLockPoll = 5 * time.Millisecond
+	t.Cleanup(func() { RepoLockPoll = old })
+}
+
+// notes collects an Env's notes for the run log.
+type notes struct {
+	mu sync.Mutex
+	l  []string
+}
+
+func (n *notes) add(s string) { n.mu.Lock(); n.l = append(n.l, s); n.mu.Unlock() }
+
+func (n *notes) all() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]string{}, n.l...)
+}
+
+func (n *notes) has(prefix string) bool {
+	for _, s := range n.all() {
+		if strings.HasPrefix(s, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// eventually waits up to five seconds for cond.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// hold takes the repository lock of repository as another run would.
+func hold(t *testing.T, stateDir, repository string, exclusive bool) func() {
+	t.Helper()
+	l, err := TakeRepoLock(context.Background(), stateDir, repository, exclusive, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l.Release
+}
+
+// free is whether the repository lock of repository could be taken
+// exclusively right now (nothing holds it), tried without waiting.
+func free(t *testing.T, stateDir, repository string) bool {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(stateDir, "locks", RepoLockBase(repository)+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return false
+	}
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return true
+}
+
+// lockFiles lists the state directory's locks/.
+func lockFiles(t *testing.T, stateDir string) []string {
+	t.Helper()
+	es, err := os.ReadDir(filepath.Join(stateDir, "locks"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range es {
+		out = append(out, e.Name())
+	}
+	sort.Strings(out)
+	return out
+}
+
+// The lock files are repo-<the first 16 hex digits of the SHA-256 of the
+// repository string, {subscription} filled in>.lock and .intent, never
+// job-*.lock (the extension reads those as running jobs). Two destination
+// names with the same repository share one lock; two subscriptions do
+// not.
+func TestRepoLockFilesAreKeyedByTheRepository(t *testing.T) {
+	sum := sha256.Sum256([]byte("/other/example.test"))
+	if got, want := RepoLockBase("/other/example.test"), "repo-"+hex.EncodeToString(sum[:])[:16]; got != want {
+		t.Fatalf("%s, want %s", got, want)
+	}
+	if !regexp.MustCompile(`^repo-[0-9a-f]{16}$`).MatchString(RepoLockBase("sftp:u000000-sub1@sftp.example.test:relical/example.test")) {
+		t.Fatal(RepoLockBase("sftp:u000000-sub1@sftp.example.test:relical/example.test"))
+	}
+
+	e, _, _ := jobEnv(t)
+	e.Cfg.Destinations["alias"] = config.Destination{Repository: "/other/{subscription}", Prune: "local"}
+	files := func(dest, sub string) []string {
+		t.Helper()
+		dir := t.TempDir()
+		c := *e.Cfg
+		c.StateDir = dir
+		e := e
+		e.Cfg = &c
+		j := *e.Job
+		j.Destination = dest
+		e.Job = &j
+		release, err := e.lockRepository(context.Background(), mustSub(t, e, sub), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		return lockFiles(t, dir)
+	}
+	got := files("other", "example.test")
+	base := RepoLockBase("/other/example.test")
+	if strings.Join(got, " ") != base+".intent "+base+".lock" {
+		t.Fatalf("lock files %v, want %s.intent and %s.lock", got, base, base)
+	}
+	for _, f := range got {
+		if strings.HasPrefix(f, "job-") {
+			t.Errorf("%s reads as a running job", f)
+		}
+	}
+	if alias := files("alias", "example.test"); strings.Join(alias, " ") != strings.Join(got, " ") {
+		t.Errorf("two destination names with one repository: %v and %v", got, alias)
+	}
+	if other := files("other", "other.example.test"); strings.Join(other, " ") == strings.Join(got, " ") {
+		t.Errorf("two subscriptions share a lock: %v", other)
+	}
+}
+
+// Shared holders run side by side; an exclusive taker waits for them, and
+// a shared taker waits for an exclusive holder.
+func TestRepoLockSharedAndExclusive(t *testing.T) {
+	fastRepoLock(t)
+	dir := t.TempDir()
+	const repo = "/repo/example.test"
+	try := func(exclusive bool) (bool, bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		waited := false
+		l, err := TakeRepoLock(ctx, dir, repo, exclusive, func() { waited = true })
+		if err != nil {
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+			return false, waited
+		}
+		l.Release()
+		return true, waited
+	}
+	s1 := hold(t, dir, repo, false)
+	if got, waited := try(false); !got || waited {
+		t.Errorf("a second shared taker beside a shared holder: got %v, waited %v", got, waited)
+	}
+	if got, waited := try(true); got || !waited {
+		t.Errorf("an exclusive taker beside a shared holder: got %v, waited %v", got, waited)
+	}
+	s1()
+	x := hold(t, dir, repo, true)
+	if got, waited := try(false); got || !waited {
+		t.Errorf("a shared taker beside an exclusive holder: got %v, waited %v", got, waited)
+	}
+	if got, _ := try(true); got {
+		t.Error("two exclusive holders")
+	}
+	x()
+	if got, waited := try(true); !got || waited {
+		t.Errorf("exclusive once free: got %v, waited %v", got, waited)
+	}
+	// Another repository is another lock.
+	x = hold(t, dir, repo, true)
+	defer x()
+	if _, err := TakeRepoLock(context.Background(), dir, "/repo/other.example.test", true, nil); err != nil {
+		t.Errorf("another repository: %v", err)
+	}
+}
+
+// Writer preference: a forget waiting behind a stream of overlapping
+// shared holders (each new one starting before the last ends, so the
+// repository is never free of shared holders) gets the lock once the
+// holders present when it began waiting have released it, and no shared
+// holder that arrived after it starts before it. Without the intent lock
+// flock would let the stream pass for ever.
+func TestRepoLockWriterPreference(t *testing.T) {
+	fastRepoLock(t)
+	dir := t.TempDir()
+	const repo = "/other/example.test"
+	var mu sync.Mutex
+	var events []string
+	logEvent := func(s string) { mu.Lock(); events = append(events, s); mu.Unlock() }
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				logEvent(fmt.Sprintf("S%d arrives", i))
+				l, err := TakeRepoLock(context.Background(), dir, repo, false, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				logEvent(fmt.Sprintf("S%d starts", i))
+				time.Sleep(60 * time.Millisecond)
+				logEvent(fmt.Sprintf("S%d ends", i))
+				l.Release()
+			}(i)
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
+	time.Sleep(150 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	logEvent("X arrives")
+	l, err := TakeRepoLock(ctx, dir, repo, true, func() { logEvent("X waits") })
+	if err != nil {
+		close(stop)
+		wg.Wait()
+		t.Fatalf("the forget never got the lock: %v", err)
+	}
+	logEvent("X starts")
+	time.Sleep(50 * time.Millisecond)
+	logEvent("X ends")
+	l.Release()
+	time.Sleep(100 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	at := map[string]int{}
+	for i, ev := range events {
+		at[ev] = i
+	}
+	if _, ok := at["X waits"]; !ok {
+		t.Fatalf("the forget did not wait: %v", events)
+	}
+	var present, later int
+	for i := 0; ; i++ {
+		arr, ok := at[fmt.Sprintf("S%d arrives", i)]
+		if !ok {
+			break
+		}
+		st, started := at[fmt.Sprintf("S%d starts", i)]
+		switch {
+		case arr < at["X arrives"] && started && st < at["X waits"]:
+			// Present when the forget began waiting: it ends first.
+			present++
+			if end := at[fmt.Sprintf("S%d ends", i)]; end > at["X starts"] {
+				t.Errorf("S%d still held the lock when the forget started: %v", i, events)
+			}
+		case arr > at["X arrives"]:
+			later++
+			if !started || st < at["X ends"] {
+				t.Errorf("S%d arrived after the forget and started before it ended: %v", i, events)
+			}
+		}
+	}
+	if present == 0 || later == 0 {
+		t.Fatalf("no overlap to prove: %d present, %d later: %v", present, later, events)
+	}
+}
+
+// A stop (SIGTERM cancels the run's context) ends the wait with the
+// context's error and leaves nothing held.
+func TestRepoLockStopWhileWaiting(t *testing.T) {
+	fastRepoLock(t)
+	dir := t.TempDir()
+	const repo = "/repo/example.test"
+	release := hold(t, dir, repo, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	if _, err := TakeRepoLock(ctx, dir, repo, true, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("%v", err)
+	}
+	release()
+	if !free(t, dir, repo) {
+		t.Fatal("the stopped taker holds the lock")
+	}
+	// Nor is the intent lock held: a shared taker gets in at once.
+	l, err := TakeRepoLock(context.Background(), dir, repo, false, func() { t.Error("waited") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Release()
+}
+
+// A job's backup takes its repository's lock shared: it runs beside
+// another backup, and waits (with the run log's notes) while a forget
+// holds it, running no restic until it is free.
+func TestBackupTakesTheRepositoryLockShared(t *testing.T) {
+	fastRepoLock(t)
+	e, _, log := jobEnv(t)
+	var n notes
+	e.Note = n.add
+	const repo = "/other/example.test"
+	release := hold(t, e.Cfg.StateDir, repo, false)
+	if rs := e.BackupJob(context.Background()); len(rs) != 2 || !rs[0].OK || !rs[1].OK {
+		t.Fatalf("beside a shared holder: %+v", rs)
+	}
+	release()
+	if len(n.all()) != 0 {
+		t.Errorf("notes without a wait: %v", n.all())
+	}
+
+	before := log()
+	release = hold(t, e.Cfg.StateDir, repo, true)
+	done := make(chan []Result)
+	go func() { done <- e.BackupJob(context.Background()) }()
+	eventually(t, "the wait note", func() bool { return n.has(RepoWaitNote("example.test", "other")) })
+	time.Sleep(50 * time.Millisecond)
+	if strings.TrimPrefix(log(), before) != "" {
+		t.Fatalf("restic ran while a forget held the repository:\n%s", strings.TrimPrefix(log(), before))
+	}
+	release()
+	rs := <-done
+	if len(rs) != 2 || !rs[0].OK || !rs[1].OK {
+		t.Fatalf("after the wait: %+v", rs)
+	}
+	got := n.all()
+	if len(got) != 2 || got[0] != "waiting for the repository of example.test at other" ||
+		!regexp.MustCompile(`^the repository of example\.test at other is free after [0-9]+s$`).MatchString(got[1]) {
+		t.Errorf("notes %q", got)
+	}
+}
+
+// Forget (the job's and 0.3.0's), check and adopt take the repository
+// lock exclusive: each waits while a backup holds it shared, runs no
+// restic meanwhile (not even the unlock), and goes on once it is free.
+func TestForgetCheckAndAdoptTakeTheRepositoryLockExclusive(t *testing.T) {
+	fastRepoLock(t)
+	for _, c := range []struct {
+		name, repo, dest string
+		run              func(e Env) Result
+	}{
+		{"forget --job", "/other/example.test", "other", func(e Env) Result { return e.ForgetJob(context.Background())[0] }},
+		{"0.3.0 forget", "/repo/example.test", "d", func(e Env) Result {
+			e.Job = nil
+			return e.Forget(context.Background(), mustSub(t, e, "example.test"))
+		}},
+		{"check", "/repo/example.test", "d", func(e Env) Result {
+			e.Job = nil
+			return e.Check(context.Background(), mustSub(t, e, "example.test"), "")
+		}},
+		{"adopt", "/repo/example.test", "d", func(e Env) Result {
+			e.Job = nil
+			e.Cfg.InventoryCommand = []string{"/usr/local/bin/inventory"}
+			sub := mustSub(t, e, "example.test")
+			sub.ID = "17"
+			return e.Adopt(context.Background(), sub)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, _, log := jobEnv(t)
+			keysEnsure(t, e)
+			var n notes
+			e.Note = n.add
+			release := hold(t, e.Cfg.StateDir, c.repo, false)
+			done := make(chan Result)
+			go func() { done <- c.run(e) }()
+			eventually(t, "the wait note", func() bool { return n.has(RepoWaitNote("example.test", c.dest)) })
+			time.Sleep(50 * time.Millisecond)
+			if log() != "" {
+				t.Fatalf("restic ran while a backup held the repository:\n%s", log())
+			}
+			release()
+			if r := <-done; !r.OK {
+				t.Fatalf("%+v", r)
+			}
+			if log() == "" {
+				t.Fatal("no restic ran once the repository was free")
+			}
+			if got := n.all(); len(got) != 2 || !strings.HasPrefix(got[1], "the repository of example.test at "+c.dest+" is free after ") {
+				t.Errorf("notes %q", got)
+			}
+		})
+	}
+}
+
+// A run holds one repository lock at a time: while a job's forget waits
+// for its second subscription's repository, the first one's is free.
+func TestRepositoryLocksAreNeverNested(t *testing.T) {
+	fastRepoLock(t)
+	e, _, _ := jobEnv(t)
+	keysEnsure(t, e)
+	os.WriteFile(filepath.Join(e.Cfg.KeysDir, "other.example.test.key"), []byte("k\n"), 0o600)
+	e.Inv.Subscriptions[1].Jobs = []inventory.SubscriptionJob{{ID: "j1"}, {ID: "j2"}}
+	var n notes
+	e.Note = n.add
+	release := hold(t, e.Cfg.StateDir, "/other/other.example.test", false)
+	done := make(chan []Result)
+	go func() { done <- e.ForgetJob(context.Background()) }()
+	eventually(t, "the wait note", func() bool { return n.has(RepoWaitNote("other.example.test", "other")) })
+	if !free(t, e.Cfg.StateDir, "/other/example.test") {
+		t.Error("the first subscription's repository is still locked while the run waits for the second's")
+	}
+	release()
+	if rs := <-done; len(rs) != 2 || !rs[0].OK || !rs[1].OK {
+		t.Fatalf("%+v", rs)
+	}
+	if !free(t, e.Cfg.StateDir, "/other/example.test") || !free(t, e.Cfg.StateDir, "/other/other.example.test") {
+		t.Error("a lock outlived the run")
+	}
+}
+
+// A stop while waiting for the repository: the forget runs no restic and
+// fails with the stopped note; the backup gives one failed result per
+// unit it would have run, and runs no restic.
+func TestStopWhileWaitingForTheRepository(t *testing.T) {
+	fastRepoLock(t)
+	e, _, log := jobEnv(t)
+	keysEnsure(t, e)
+	release := hold(t, e.Cfg.StateDir, "/other/example.test", true)
+	defer release()
+	stopped := RepoWaitStoppedNote("example.test", "other")
+	for _, forget := range []bool{true, false} {
+		n := &notes{}
+		e.Note = n.add
+		run := e.BackupJob
+		if forget {
+			run = e.ForgetJob
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			for !n.has(RepoWaitNote("example.test", "other")) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			cancel()
+		}()
+		rs := run(ctx)
+		cancel()
+		if len(rs) == 0 {
+			t.Fatal("no result")
+		}
+		for _, r := range rs {
+			if r.OK || r.Error != stopped {
+				t.Errorf("%+v", r)
+			}
+		}
+		if got := n.all(); len(got) != 2 || got[1] != stopped {
+			t.Errorf("notes %q", got)
+		}
+	}
+	if log() != "" {
+		t.Errorf("restic ran:\n%s", log())
+	}
+}
+
+// A config without jobs takes no repository lock and creates no lock
+// file: backup, forget, check and adopt run exactly as in 0.3.0, even
+// while a lock file of the repository is held.
+func TestNoJobsTakesNoRepositoryLock(t *testing.T) {
+	fastRepoLock(t)
+	e, _, _ := setup(t, "local")
+	allFeatures(e)
+	keysEnsure(t, e)
+	e.Note = func(s string) { t.Errorf("note %q", s) }
+	ctx := context.Background()
+	if rs := e.BackupAll(ctx, ""); len(rs) == 0 {
+		t.Fatal("no results")
+	}
+	if rs := e.ForgetAll(ctx, e.Inv.Subscriptions); len(rs) != 1 || !rs[0].OK {
+		t.Fatalf("%+v", rs)
+	}
+	if rs := e.CheckAll(ctx, e.Inv.Subscriptions, ""); len(rs) != 1 || !rs[0].OK {
+		t.Fatalf("%+v", rs)
+	}
+	e.Cfg.InventoryCommand = []string{"/usr/local/bin/inventory"}
+	sub := mustSub(t, e, "example.test")
+	sub.ID = "17"
+	if r := e.Adopt(ctx, sub); !r.OK {
+		t.Fatalf("adopt: %+v", r)
+	}
+	if got := lockFiles(t, e.Cfg.StateDir); len(got) != 0 {
+		t.Fatalf("lock files without jobs: %v", got)
+	}
+}
+
+// Two backups that find no repository at once never both run restic
+// init: under the init lock the second looks again. Without jobs there is
+// no second look (0.3.0 runs restic cat config once).
+func TestInitIsTakenInTurn(t *testing.T) {
+	fastRepoLock(t)
+	e, env, log := jobEnv(t)
+	env["FAKE_CAT_EXIT"] = "10"
+	j := *e.Job
+	j.Sources = []string{"files"}
+	e.Job = &j
+	f, err := os.OpenFile(filepath.Join(e.Cfg.StateDir, "locks", RepoLockBase("/other/example.test")+".init"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []Result)
+	go func() { done <- e.BackupJob(context.Background()) }()
+	eventually(t, "the first look", func() bool { return strings.Count(log(), "cat config") == 1 })
+	time.Sleep(50 * time.Millisecond)
+	if strings.Contains(log(), "init") || strings.Count(log(), "cat config") != 1 {
+		t.Fatalf("went on while another backup was making the repository:\n%s", log())
+	}
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	f.Close()
+	if rs := <-done; len(rs) != 1 || !rs[0].OK {
+		t.Fatalf("%+v", rs)
+	}
+	if got := regexp.MustCompile(`(?m)^.*(cat config|init).*$`).FindAllString(log(), -1); len(got) != 3 ||
+		!strings.Contains(got[0], "cat config") || !strings.Contains(got[1], "cat config") || !strings.Contains(got[2], "init") {
+		t.Errorf("%q", got)
+	}
+
+	e, env, log = setup(t, "local")
+	env["FAKE_CAT_EXIT"] = "10"
+	allFeatures(e)
+	if r := e.BackupFiles(context.Background(), mustSub(t, e, "example.test")); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	if strings.Count(log(), "cat config") != 1 || strings.Count(log(), "init --repository-version") != 1 {
+		t.Errorf("without jobs:\n%s", log())
+	}
+}

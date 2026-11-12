@@ -321,29 +321,26 @@ func TestBackupDueSkipsAJobThatIsRunning(t *testing.T) {
 	}
 }
 
-// A job not started because another run holds relical.lock (the 0.3.0
-// nightly run) stays due: its since is not moved, and the next pass runs
-// it.
-func TestBackupDueLeavesAJobDueWhileTheRunLockIsHeld(t *testing.T) {
+// A job's run does not take relical.lock: while another run holds it
+// (the 0.3.0 nightly run), backup --due starts the job that is due all
+// the same, moves its since, and records its results.
+func TestBackupDueStartsAJobWhileTheRunLockIsHeld(t *testing.T) {
 	cfg, state := dueConfig(t, dueJob("j1", hourlyRuns(0), day(0, 0), true))
 	os.MkdirAll(state, 0o711)
 	unlock, err := job.Lock(state)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer unlock()
 	code, rs, _ := duePass(t, cfg, day(10, 10))
-	unlock()
-	if code != 0 || len(rs) != 1 || !rs[0].OK || !strings.Contains(rs[0].Note, "another relical run holds the lock; it stays due") || fakeLog() != "" {
+	if code != 0 || len(rs) != 2 || !rs[0].OK || !rs[1].OK || strings.Join(resticCalls(), ", ") != "backup j1 example.test, forget j1" {
 		t.Fatalf("%d %+v\n%s", code, rs, fakeLog())
 	}
-	if _, ok := readDues(t, state)["j1"]; ok {
-		t.Fatalf("since moved: %+v", readDues(t, state))
+	if _, ok := readDues(t, state)["j1"]; !ok {
+		t.Fatalf("since not moved: %+v", readDues(t, state))
 	}
-	if lg, _ := os.ReadFile(filepath.Join(state, job.LogName)); !strings.Contains(string(lg), "another relical run holds the lock") {
-		t.Errorf("the run log does not say why:\n%s", lg)
-	}
-	if code, _, _ := duePass(t, cfg, day(10, 25)); code != 0 || strings.Join(resticCalls(), ", ") != "backup j1 example.test, forget j1" {
-		t.Errorf("not run once the lock was free: %d %s", code, fakeLog())
+	if lg, _ := os.ReadFile(filepath.Join(state, job.LogName)); strings.Contains(string(lg), "holds the lock") {
+		t.Errorf("the run log speaks of relical.lock:\n%s", lg)
 	}
 }
 

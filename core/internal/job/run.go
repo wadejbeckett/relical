@@ -59,6 +59,9 @@ type Env struct {
 	// its tags on every snapshot, and Job on every result, so the results
 	// go to state-jobs.json. nil is the 0.3.0 run.
 	Job *config.Job
+	// Note, when set, gets the run's notes for the run log as they come,
+	// such as a wait for a repository lock (lockRepository).
+	Note func(string)
 }
 
 func (e Env) progress(rs []Result) {
@@ -472,6 +475,20 @@ func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.R
 		return restic.Runner{}, err
 	}
 	if !exists {
+		// With jobs, another backup of this repository may be making it
+		// right now: one at a time, and look again under the lock.
+		release, locked, err := e.lockInit(ctx, sub)
+		if err != nil {
+			return restic.Runner{}, err
+		}
+		defer release()
+		if locked {
+			if exists, err = r.Exists(ctx); err != nil {
+				return restic.Runner{}, err
+			}
+		}
+	}
+	if !exists {
 		if err := e.refuseLostRepository(sub); err != nil {
 			return restic.Runner{}, err
 		}
@@ -571,6 +588,11 @@ func (e Env) Adopt(ctx context.Context, sub inventory.Subscription) Result {
 	if err != nil {
 		return failed(res, err)
 	}
+	release, err := e.lockRepository(ctx, sub, true)
+	if err != nil {
+		return failed(res, err)
+	}
+	defer release()
 	exists, err := r.Exists(ctx)
 	if err != nil {
 		return failed(res, err)
@@ -663,6 +685,13 @@ func (e Env) BackupSubscription(ctx context.Context, sub inventory.Subscription,
 		res.Note = noUnits
 		return []Result{res}
 	}
+	// Shared: the backups of other jobs (and the 0.3.0 run) of this
+	// repository go on beside it; a forget, prune or check waits.
+	release, err := e.lockRepository(ctx, sub, false)
+	if err != nil {
+		return e.notTried(sub, unit)(err.Error())
+	}
+	defer release()
 	var out []Result
 	for _, u := range unitOrder {
 		if (unit != "" && u != unit) || !e.has(sub, u) {
@@ -831,6 +860,12 @@ func (e Env) Forget(ctx context.Context, sub inventory.Subscription) Result {
 		}
 		return res
 	}
+	// Exclusive: no backup of a job writes to the repository meanwhile.
+	release, err := e.lockRepository(ctx, sub, true)
+	if err != nil {
+		return failed(res, err)
+	}
+	defer release()
 	// A restic killed mid-run (SIGKILL, OOM, power loss) leaves a stale lock
 	// that would make forget --prune and check fail until it is removed.
 	if err := r.Unlock(ctx); err != nil {
@@ -943,6 +978,12 @@ func (e Env) Check(ctx context.Context, sub inventory.Subscription, subset strin
 	if err != nil {
 		return e.noRepository(res, sub, err)
 	}
+	// Exclusive, as restic's check locks the repository.
+	release, err := e.lockRepository(ctx, sub, true)
+	if err != nil {
+		return failed(res, err)
+	}
+	defer release()
 	if err := r.Unlock(ctx); err != nil {
 		return e.missingRepository(res, sub, err)
 	}

@@ -649,8 +649,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return emit(stdout, res, err)
 	}
 
-	// backup --job and forget --job: the job's lock, then the run lock,
-	// then the job's run.
+	// backup --job and forget --job: the job's lock, then the job's run.
 	if runJob != nil {
 		return runJobCommand(ctx, cmd, env, runJob, *noForget, lg, stdout, stderr)
 	}
@@ -725,6 +724,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 			}
 		}
 	}
+	if lg != nil {
+		// With jobs in the config, a wait for a repository lock.
+		env.Note = lg.Note
+	}
 	results := []job.Result{}
 	switch {
 	case cmd == "backup" && *all:
@@ -763,12 +766,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 // as forget --job does (job.Env.ForgetJob: only snapshots tagged
 // job:<id> made by this server).
 //
-// It takes the job's locks (lockJob): a second start of a job that is
-// running is skipped with a note (exit 0) and takes nothing else; a run
-// that finds relical.lock held fails with "another relical run holds the
-// lock".
+// It takes the job's lock (job.JobLock): a second start of a job that is
+// running is skipped with a note (exit 0). It does not take relical.lock,
+// so it runs beside the 0.3.0 runs and other jobs; each repository it
+// works on is kept apart from them by the repository lock (job's
+// lockRepository), which it waits for as long as it takes.
 func runJobCommand(ctx context.Context, cmd string, env job.Env, j *config.Job, noForget bool, lg *job.Log, stdout, stderr io.Writer) int {
-	unlock, err := lockJob(env.Cfg.StateDir, j.ID)
+	unlock, err := job.JobLock(env.Cfg.StateDir, j.ID)
 	if errors.Is(err, job.ErrJobRunning) {
 		note := fmt.Sprintf("job %s is already running; this start was skipped", j.ID)
 		if lg != nil {
@@ -793,39 +797,19 @@ func runJobCommand(ctx context.Context, cmd string, env job.Env, j *config.Job, 
 	return code
 }
 
-// lockJob takes a job run's locks: locks/job-<id>.lock first
-// (job.ErrJobRunning when another run of the job holds it, and nothing
-// else is taken), then relical.lock like every 0.3.0 run (job.ErrLocked
-// when another run holds it), so a job's run never overlaps the nightly
-// backup or its forget --prune. The returned function releases both.
-func lockJob(stateDir, id string) (func(), error) {
-	unlockJob, err := job.JobLock(stateDir, id)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := job.Lock(stateDir)
-	if err != nil {
-		unlockJob()
-		return nil, err
-	}
-	return func() {
-		unlock()
-		unlockJob()
-	}, nil
-}
-
 // runLockedJob is one run of job j (backup, with its forget unless
 // noForget or the run was interrupted, or forget alone) on env.Inv, under
-// the locks lockJob took. Its results reach state-jobs.json,
-// jobs-copied.json and the run log as they come; it returns them all. An
-// error when the staging left by a killed run cannot be removed: then
-// nothing ran.
+// the job's lock. Its results reach state-jobs.json, jobs-copied.json and
+// the run log as they come, with the notes of its waits for a repository
+// lock; it returns them all. It does not clean the panel configuration's
+// staging (CleanStaging): that is safe only under relical.lock, which a
+// job's run does not take, and a job stages nothing.
 func runLockedJob(ctx context.Context, cmd string, env job.Env, j *config.Job, noForget bool, lg *job.Log, stderr io.Writer) ([]job.Result, error) {
-	if err := env.CleanStaging(); err != nil {
-		return nil, err
-	}
 	env.Job = j
 	env.Breaker = job.NewBreaker()
+	if lg != nil {
+		env.Note = lg.Note
+	}
 	// Invalid inventory entries were left out: the job covers the whole
 	// server, so they fail its run, as they fail backup --all; they are
 	// logged but not recorded.

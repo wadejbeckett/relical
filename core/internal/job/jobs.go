@@ -212,6 +212,13 @@ func (e Env) forgetJob(ctx context.Context, sub inventory.Subscription) Result {
 			repo, strings.Join(args, " "))
 		return res
 	}
+	// Exclusive: no other job's backup writes to the repository while
+	// this one prunes it.
+	release, err := e.lockRepository(ctx, sub, true)
+	if err != nil {
+		return failed(res, err)
+	}
+	defer release()
 	if err := r.Unlock(ctx); err != nil {
 		if restic.ExitCode(err) == restic.ExitNoRepository && !e.jobHasCopied(sub) {
 			res.OK = true

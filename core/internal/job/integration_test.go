@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -772,5 +773,322 @@ func TestRealHourlyOnDailyRuns(t *testing.T) {
 		if len(kept) != c.want || !reflect.DeepEqual(kept, newest) {
 			t.Errorf("%s keeps %d copies %v, want the %d newest %v", c.name, len(kept), kept, c.want, made[40-c.want:])
 		}
+	}
+}
+
+// TestRealRepositoryLockLetsJobsOverlap proves the repository lock with
+// the real restic on one subscription's repository, shared by the 0.3.0
+// runs, three jobs and a second host:
+//
+//   - The backups of j1 (Website files and Databases) and j2 (Databases)
+//     overlap: each is held inside its database dump, with restic's own
+//     lock on the repository, until both have started. Meanwhile j3's
+//     forget with prune is started: it waits for them (the wait is a note)
+//     instead of meeting restic's lock and failing after --retry-lock,
+//     runs once they have finished, and none of the three fails.
+//   - The 0.3.0 forget --all with prune holds the repository (held at the
+//     start of its restic forget); j2's backup started meanwhile waits,
+//     then succeeds.
+//
+// After all of it the repository's snapshot ids, listed with restic
+// snapshots --json, are exactly those before for the 0.3.0 runs, for the
+// second host and for j1 and j2 (plus the copies their backups made),
+// j3's forget has thinned only j3's own copies of this host to its
+// newest, and the oldest copy of every kind restores byte for byte.
+func TestRealRepositoryLockLetsJobsOverlap(t *testing.T) {
+	bin := os.Getenv("RELICAL_RESTIC")
+	if bin == "" {
+		t.Skip("RELICAL_RESTIC not set (run make tools, then make integration)")
+	}
+	old := RepoLockPoll
+	RepoLockPoll = 20 * time.Millisecond
+	t.Cleanup(func() { RepoLockPoll = old })
+	ctx := context.Background()
+	e, _, _ := jobEnv(t)
+	e.Cfg.ResticBin = bin
+	e.ExtraEnv = nil
+	repos := t.TempDir()
+	for _, d := range []string{"d", "other"} {
+		e.Cfg.Destinations[d] = config.Destination{Repository: repos + "/{subscription}", Prune: "local"}
+	}
+	// Every 0.3.0 snapshot below is on a day of its own, so this
+	// retention keeps them all: the 0.3.0 forget removes nothing, and
+	// the test proves it waits and others wait for it.
+	e.Cfg.Retention = config.Retention{Daily: 14, Weekly: 8, Monthly: 12}
+	j1 := e.Cfg.Jobs[0]
+	j1.Sources, j1.Keep = []string{"files", "db"}, config.Keep{Last: 1}
+	j2 := j1
+	j2.ID, j2.Name, j2.Sources = "j2", "Databases", []string{"db"}
+	j3 := j1
+	j3.ID, j3.Name, j3.Sources = "j3", "Site files", []string{"files"}
+	e.Cfg.Jobs = []config.Job{j1, j2, j3}
+	src := t.TempDir()
+	sub := &e.Inv.Subscriptions[0]
+	sub.Features, sub.Files, sub.FileExcludes = []string{"files"}, []string{src}, nil
+	sub.Jobs = []inventory.SubscriptionJob{{ID: "j1"}, {ID: "j2"}, {ID: "j3"}}
+	e.Inv.Subscriptions = e.Inv.Subscriptions[:1]
+
+	// The database dump waits in gate until gate/open exists, after
+	// writing gate/started.<pid>, so the test can hold a backup inside
+	// restic with restic's lock taken. A test that fails leaves no dump
+	// waiting: the scripts stop waiting once gate is removed.
+	gate := t.TempDir()
+	dump := filepath.Join(t.TempDir(), "mysqldump")
+	if err := os.WriteFile(dump, []byte("#!/bin/sh\nfor a in \"$@\"; do db=\"$a\"; done\ntouch '"+gate+"'/started.$$\n"+
+		"while [ -d '"+gate+"' ] && [ ! -e '"+gate+"/open' ]; do sleep 0.05; done\nprintf -- '-- dump of %s\\n' \"$db\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.Cfg.MysqldumpBin = dump
+	started := func() int {
+		m, _ := filepath.Glob(filepath.Join(gate, "started.*"))
+		return len(m)
+	}
+	waitFor := func(what string, cond func() bool) {
+		t.Helper()
+		for end := time.Now().Add(2 * time.Minute); !cond(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+
+	e.Job = nil
+	run, err := e.openRepo(ctx, *sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := run
+	other.Host = "other-host.example.test"
+	seeds := []struct {
+		kind string
+		r    restic.Runner
+		tags []string
+	}{
+		{"0.3.0", run, []string{FilesTag}},
+		{"0.3.0 other host", other, []string{FilesTag}},
+		{"j1", run, []string{FilesTag, "job:j1", JobTag}},
+		{"j2", run, []string{FilesTag, "job:j2", JobTag}},
+		{"j3", run, []string{FilesTag, "job:j3", JobTag}},
+		{"j3 other host", other, []string{FilesTag, "job:j3", JobTag}},
+	}
+	// Each kind's copies hold a file of their own, so a restore shows
+	// that the oldest copy of each kind kept its data.
+	oldest, newestSeed := map[string]string{}, map[string]string{}
+	content := map[string][]byte{}
+	for i, k := range seeds {
+		b := make([]byte, 256<<10)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		content[k.kind] = b
+		if err := os.WriteFile(filepath.Join(src, "data.bin"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for day := 1; day <= 3; day++ {
+			sum, err := k.r.Backup(ctx, []string{src}, k.tags, nil, "--time", fmt.Sprintf("2026-10-%02d 02:00:00", 3*i+day))
+			if err != nil {
+				t.Fatalf("seed %s: %v", k.kind, err)
+			}
+			if day == 1 {
+				oldest[k.kind] = sum.SnapshotID
+			}
+			newestSeed[k.kind] = sum.SnapshotID
+		}
+	}
+	ids := func() map[string][]string {
+		t.Helper()
+		snaps, err := run.Snapshots(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string][]string{}
+		for _, s := range snaps {
+			kind := "0.3.0"
+			for _, tag := range s.Tags {
+				if strings.HasPrefix(tag, JobTagPrefix) {
+					kind = strings.TrimPrefix(tag, JobTagPrefix)
+				}
+			}
+			if s.Hostname != e.Cfg.ServerID {
+				kind += " other host"
+			}
+			out[kind] = append(out[kind], s.ID)
+		}
+		for _, v := range out {
+			sort.Strings(v)
+		}
+		return out
+	}
+	before := ids()
+	for _, k := range seeds {
+		if len(before[k.kind]) != 3 {
+			t.Fatalf("before: %v", before)
+		}
+	}
+
+	type outcome struct {
+		rs    []Result
+		notes []string
+	}
+	start := func(j *config.Job, do func(Env) []Result) chan outcome {
+		ch := make(chan outcome, 1)
+		env := e
+		env.Job = j
+		var mu sync.Mutex
+		var notes []string
+		env.Note = func(s string) { mu.Lock(); notes = append(notes, s); mu.Unlock() }
+		go func() {
+			rs := do(env)
+			mu.Lock()
+			defer mu.Unlock()
+			ch <- outcome{rs, append([]string{}, notes...)}
+		}()
+		return ch
+	}
+	backup := func(env Env) []Result { return env.BackupJob(ctx) }
+	var made []string
+	backedUp := func(name string, o outcome, n int) {
+		t.Helper()
+		if len(o.rs) != n {
+			t.Fatalf("%s: %+v", name, o.rs)
+		}
+		for _, r := range o.rs {
+			if !r.OK || r.Error != "" || r.Snapshot == "" {
+				t.Fatalf("%s: %+v", name, o.rs)
+			}
+			made = append(made, r.Snapshot)
+		}
+	}
+
+	// Two backups overlap, and a forget with prune waits for both.
+	b1 := start(&j1, backup)
+	waitFor("j1's dump", func() bool { return started() == 1 })
+	b2 := start(&j2, backup)
+	waitFor("j2's dump", func() bool { return started() == 2 })
+	var forgetNotes []string
+	var mu sync.Mutex
+	f3env := e
+	f3env.Job = &j3
+	f3env.Note = func(s string) { mu.Lock(); forgetNotes = append(forgetNotes, s); mu.Unlock() }
+	f3 := make(chan []Result, 1)
+	go func() { f3 <- f3env.ForgetJob(ctx) }()
+	waitFor("j3's forget to wait", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(forgetNotes) == 1 && forgetNotes[0] == "waiting for the repository of example.test at other"
+	})
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case rs := <-f3:
+		t.Fatalf("j3's forget ran beside the backups: %+v", rs)
+	default:
+	}
+	if err := os.WriteFile(filepath.Join(gate, "open"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backedUp("j1", <-b1, 2)
+	backedUp("j2", <-b2, 1)
+	if rs := <-f3; len(rs) != 1 || !rs[0].OK || rs[0].Error != "" || rs[0].Note != "" {
+		t.Fatalf("j3's forget: %+v", rs)
+	}
+	mu.Lock()
+	if len(forgetNotes) != 2 || !strings.HasPrefix(forgetNotes[1], "the repository of example.test at other is free after ") {
+		t.Errorf("j3's notes %q", forgetNotes)
+	}
+	mu.Unlock()
+
+	// The 0.3.0 forget --all with prune holds the repository (its restic
+	// forget waits at the start for gate/open-030); a job's backup
+	// started meanwhile waits, then succeeds.
+	wrapper := filepath.Join(t.TempDir(), "restic")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\ncase \" $* \" in *\" forget \"*) touch '"+gate+"/forget-030'\n"+
+		"  while [ -d '"+gate+"' ] && [ ! -e '"+gate+"/open-030' ]; do sleep 0.05; done ;; esac\nexec '"+bin+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg030 := *e.Cfg
+	cfg030.ResticBin = wrapper
+	env030 := e
+	env030.Cfg = &cfg030
+	nightly := make(chan []Result, 1)
+	go func() { nightly <- env030.ForgetAll(ctx, env030.Inv.Subscriptions) }()
+	waitFor("the 0.3.0 forget", func() bool { _, err := os.Stat(filepath.Join(gate, "forget-030")); return err == nil })
+	b2 = start(&j2, backup)
+	time.Sleep(300 * time.Millisecond)
+	if started() != 2 {
+		t.Fatal("j2's backup ran while the 0.3.0 forget held the repository")
+	}
+	select {
+	case o := <-b2:
+		t.Fatalf("j2's backup ended while the 0.3.0 forget held the repository: %+v", o.rs)
+	default:
+	}
+	if err := os.WriteFile(filepath.Join(gate, "open-030"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rs := <-nightly; len(rs) != 1 || !rs[0].OK || rs[0].Error != "" {
+		t.Fatalf("the 0.3.0 forget: %+v", rs)
+	}
+	o := <-b2
+	backedUp("j2 after the 0.3.0 forget", o, 1)
+	if len(o.notes) != 2 || o.notes[0] != "waiting for the repository of example.test at other" ||
+		!strings.HasPrefix(o.notes[1], "the repository of example.test at other is free after ") {
+		t.Errorf("j2's notes %q", o.notes)
+	}
+
+	after := ids()
+	for _, k := range []string{"0.3.0", "0.3.0 other host", "j3 other host"} {
+		if !reflect.DeepEqual(after[k], before[k]) {
+			t.Errorf("%s: %v, before %v", k, after[k], before[k])
+		}
+	}
+	newOf := func(kind string) []string {
+		var out []string
+		for _, id := range after[kind] {
+			if !contains(before[kind], id) {
+				out = append(out, id)
+			}
+		}
+		return out
+	}
+	for _, k := range []string{"j1", "j2"} {
+		for _, id := range before[k] {
+			if !contains(after[k], id) {
+				t.Errorf("%s lost %s: %v", k, id, after[k])
+			}
+		}
+	}
+	var got []string
+	for _, k := range []string{"j1", "j2"} {
+		got = append(got, newOf(k)...)
+	}
+	sort.Strings(got)
+	sort.Strings(made)
+	if !reflect.DeepEqual(got, made) {
+		t.Errorf("new copies %v, the backups made %v", got, made)
+	}
+	if len(after["j3"]) != 1 || after["j3"][0] != newestSeed["j3"] {
+		t.Errorf("j3 keeps %v of %v, want its newest %s", after["j3"], before["j3"], newestSeed["j3"])
+	}
+	if len(after) != len(seeds) {
+		t.Errorf("kinds %v", after)
+	}
+
+	// The oldest copy of every kind restores byte for byte (j3's oldest
+	// is forgotten: its newest does).
+	for _, k := range seeds {
+		id := oldest[k.kind]
+		if k.kind == "j3" {
+			id = after["j3"][0]
+		}
+		target := t.TempDir()
+		if err := run.Restore(ctx, id, target, nil); err != nil {
+			t.Fatalf("%s: %v", k.kind, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(target, src, "data.bin")); err != nil || !bytes.Equal(b, content[k.kind]) {
+			t.Errorf("%s's copy %s restores %d bytes, want its own %d: %v", k.kind, id, len(b), len(content[k.kind]), err)
+		}
+	}
+	if err := run.Check(ctx, "100%"); err != nil {
+		t.Errorf("check: %v", err)
 	}
 }

@@ -79,6 +79,12 @@ func (e Env) BackupPanelConfig(ctx context.Context) Result {
 	if err != nil {
 		return failed(res, err)
 	}
+	// Shared, as every backup (lockRepository): with jobs in the config.
+	release, err := e.lockRepository(ctx, sub, false)
+	if err != nil {
+		return failed(res, err)
+	}
+	defer release()
 	r, err := e.openRepo(ctx, sub)
 	if err != nil {
 		return failed(res, err)

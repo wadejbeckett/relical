@@ -226,9 +226,12 @@ func TestBackupJobRefusals(t *testing.T) {
 	}
 }
 
-// A job run takes relical.lock, so it never overlaps a 0.3.0 run (the
-// nightly forget --prune among them).
-func TestBackupJobTakesTheRunLock(t *testing.T) {
+// A job's run does not take relical.lock: it runs while another run
+// holds it (the 0.3.0 nightly run), and leaves relical.lock alone. It does
+// not clean the panel configuration's staging either, which is safe only
+// under relical.lock: the file of a panel configuration backup in
+// progress stays.
+func TestBackupJobRunsBesideTheRunLock(t *testing.T) {
 	cfg, state := jobConfig(t)
 	os.MkdirAll(state, 0o711)
 	unlock, err := job.Lock(state)
@@ -236,18 +239,28 @@ func TestBackupJobTakesTheRunLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
+	staging := filepath.Join(state, "staging")
+	os.MkdirAll(staging, 0o700)
+	inProgress := filepath.Join(staging, "panel-config-20261014T020000Z.tar")
+	if err := os.WriteFile(inProgress, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	code, out := runCLI("-config", cfg, "backup", "--job", "j1")
-	if code != 1 || !strings.Contains(out, "another relical run holds the lock") || fakeLog() != "" {
+	var rs []job.Result
+	if code != 0 || json.Unmarshal([]byte(out), &rs) != nil || len(rs) != 3 || rs[0].Action != "backup" || rs[2].Action != "forget" {
 		t.Fatalf("%d %s\n%s", code, out, fakeLog())
+	}
+	if _, err := os.Stat(inProgress); err != nil {
+		t.Errorf("a job's run removed the staging file of a panel configuration backup in progress: %v", err)
+	}
+	if code, out := runCLI("-config", cfg, "forget", "--job", "j1"); code != 0 || !strings.Contains(out, `"forget"`) {
+		t.Errorf("forget --job beside relical.lock: %d %s", code, out)
 	}
 }
 
 // A second start of a running job is skipped with a note: nothing runs,
-// nothing is recorded, and it exits 0. A running job holds relical.lock
-// as well as its own lock, so the second start must look at the job lock
-// first: taking relical.lock first would fail it with "another relical
-// run holds the lock" instead. The job lock alone (a job that has not yet
-// reached relical.lock) is skipped the same way.
+// nothing is recorded, and it exits 0, whether or not another run holds
+// relical.lock as well (a job's run takes only its own lock).
 func TestBackupJobSecondStartIsSkipped(t *testing.T) {
 	for _, both := range []bool{true, false} {
 		t.Run(fmt.Sprintf("relical.lock held %v", both), func(t *testing.T) { secondStartIsSkipped(t, both) })
@@ -334,7 +347,7 @@ func TestBackupJobInterruptedSkipsForget(t *testing.T) {
 
 // forget --job j1 on its own: the job's forget of every subscription it
 // covers, with the subscription's own retention for j1 from the
-// inventory, under the job's lock and relical.lock, recorded in
+// inventory, under the job's lock, recorded in
 // state-jobs.json; the 0.3.0 forget --all of the same server keeps every
 // job copy (--keep-tag relical-job) and filters nothing.
 func TestForgetJob(t *testing.T) {
@@ -374,17 +387,8 @@ func TestForgetJob(t *testing.T) {
 		t.Errorf("not in the run log:\n%s", b)
 	}
 
-	// relical.lock held: refused, nothing runs.
-	before := fakeLog()
-	unlock, err := job.Lock(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code, out := runCLI("-config", cfg, "forget", "--job", "j1"); code != 1 || !strings.Contains(out, "another relical run holds the lock") {
-		t.Errorf("%d %s", code, out)
-	}
-	unlock()
 	// The job running: skipped with a note.
+	before := fakeLog()
 	unlockJob, err := job.JobLock(state, "j1")
 	if err != nil {
 		t.Fatal(err)
@@ -483,5 +487,148 @@ func TestJobOnlySubscriptionIsLeftOutOfThe030Runs(t *testing.T) {
 	env, _ := os.ReadFile(os.Getenv("FAKE_LOG") + ".env")
 	if !strings.Contains(string(env), "RESTIC_REPOSITORY=/jobrepo/other.example.test\n") {
 		t.Errorf("the job left out other.example.test:\n%s", env)
+	}
+}
+
+// holdRepository takes the repository lock of repository in state, as
+// another run's backup (shared) or forget (exclusive) would, with a short
+// poll for the run under test.
+func holdRepository(t *testing.T, state, repository string, exclusive bool) func() {
+	t.Helper()
+	old := job.RepoLockPoll
+	job.RepoLockPoll = 10 * time.Millisecond
+	t.Cleanup(func() { job.RepoLockPoll = old })
+	l, err := job.TakeRepoLock(context.Background(), state, repository, exclusive, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l.Release
+}
+
+// runLogHas is whether the run log in state holds s.
+func runLogHas(state, s string) bool {
+	b, _ := os.ReadFile(filepath.Join(state, job.LogName))
+	return strings.Contains(string(b), s)
+}
+
+// forget --job waits while another run's backup holds the repository
+// (instead of failing after restic's --retry-lock): the wait is a note in
+// the run log when it starts and when it ends, and the forget then runs
+// and succeeds. No restic runs while it waits.
+func TestForgetJobWaitsForTheRepository(t *testing.T) {
+	cfg, state := jobConfig(t)
+	keys := filepath.Join(filepath.Dir(cfg), "keys")
+	os.WriteFile(filepath.Join(keys, "example.test.key"), []byte("k\n"), 0o600)
+	release := holdRepository(t, state, "/jobrepo/example.test", false)
+	type outcome struct {
+		code int
+		out  string
+	}
+	done := make(chan outcome)
+	go func() {
+		code, out := runCLI("-config", cfg, "forget", "--job", "j1")
+		done <- outcome{code, out}
+	}()
+	wait := `"waiting for the repository of example.test at jd"`
+	for end := time.Now().Add(5 * time.Second); !runLogHas(state, wait); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("no wait note in the run log")
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if fakeLog() != "" {
+		t.Fatalf("restic ran while the repository was held:\n%s", fakeLog())
+	}
+	release()
+	o := <-done
+	var rs []job.Result
+	if o.code != 0 || json.Unmarshal([]byte(o.out), &rs) != nil || len(rs) != 1 || !rs[0].OK || rs[0].Action != "forget" {
+		t.Fatalf("%d %s", o.code, o.out)
+	}
+	if !strings.Contains(fakeLog(), "forget --tag job:j1") {
+		t.Errorf("%s", fakeLog())
+	}
+	if !runLogHas(state, `"the repository of example.test at jd is free after `) {
+		b, _ := os.ReadFile(filepath.Join(state, job.LogName))
+		t.Errorf("no end note:\n%s", b)
+	}
+}
+
+// A stop (SIGTERM) while a job's run waits for a repository ends the run
+// as interrupted (exit 4), with the stopped note in the run log; no
+// restic runs.
+func TestJobStoppedWhileWaitingForTheRepository(t *testing.T) {
+	for _, cmd := range []string{"backup", "forget"} {
+		t.Run(cmd, func(t *testing.T) {
+			cfg, state := jobConfig(t)
+			keys := filepath.Join(filepath.Dir(cfg), "keys")
+			os.WriteFile(filepath.Join(keys, "example.test.key"), []byte("k\n"), 0o600)
+			release := holdRepository(t, state, "/jobrepo/example.test", true)
+			defer release()
+			ctx, cancel := context.WithCancel(context.Background())
+			go func() {
+				for !runLogHas(state, "waiting for the repository of example.test at jd") {
+					time.Sleep(10 * time.Millisecond)
+				}
+				cancel()
+			}()
+			var out, errb bytes.Buffer
+			if code := run(ctx, []string{"-config", cfg, cmd, "--job", "j1"}, &out, &errb); code != exitInterrupted {
+				t.Fatalf("exit %d %s %s", code, out.String(), errb.String())
+			}
+			cancel()
+			if fakeLog() != "" {
+				t.Errorf("restic ran:\n%s", fakeLog())
+			}
+			if !runLogHas(state, job.RepoWaitStoppedNote("example.test", "jd")) || !runLogHas(state, fmt.Sprintf(`"code":%d`, exitInterrupted)) {
+				b, _ := os.ReadFile(filepath.Join(state, job.LogName))
+				t.Errorf("run log:\n%s", b)
+			}
+		})
+	}
+}
+
+// A job's backup runs while the 0.3.0 run holds relical.lock and another
+// job's backup holds the repository shared: neither keeps it waiting.
+func TestBackupJobBesideAnotherBackup(t *testing.T) {
+	cfg, state := jobConfig(t)
+	os.MkdirAll(state, 0o711)
+	unlock, err := job.Lock(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	release := holdRepository(t, state, "/jobrepo/example.test", false)
+	defer release()
+	code, out := runCLI("-config", cfg, "backup", "--job", "j1", "--no-forget")
+	var rs []job.Result
+	if code != 0 || json.Unmarshal([]byte(out), &rs) != nil || len(rs) != 2 || !rs[0].OK || !rs[1].OK {
+		t.Fatalf("%d %s", code, out)
+	}
+	if runLogHas(state, "waiting for the repository") {
+		t.Error("a backup waited for another backup")
+	}
+}
+
+// A config without jobs creates no repository lock file: the 0.3.0 runs
+// leave the state directory as 0.3.0 left it.
+func TestNoJobsCreatesNoRepositoryLock(t *testing.T) {
+	cfg := cliSetup(t)
+	state := filepath.Join(filepath.Dir(cfg), "state")
+	for _, args := range [][]string{{"backup", "--all"}, {"forget", "--all"}, {"check", "--all"}, {"backup", "--subscription", "example.test"}} {
+		if code, out := runCLI(append([]string{"-config", cfg}, args...)...); code != 0 {
+			t.Fatalf("%q: %d %s", args, code, out)
+		}
+	}
+	es, _ := os.ReadDir(filepath.Join(state, "locks"))
+	if len(es) != 0 {
+		var names []string
+		for _, e := range es {
+			names = append(names, e.Name())
+		}
+		t.Errorf("locks/ holds %v", names)
+	}
+	if runLogHas(state, "the repository of") {
+		t.Error("a note about a repository lock without jobs")
 	}
 }

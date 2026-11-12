@@ -37,10 +37,11 @@ var dueLocation = time.Local
 // the job and leaves it due). Its due slot is written to
 // jobs-due.json (job.RecordDue, under state.lock) just before the job
 // runs, and also when the job's own lock is held (a Run now still going:
-// that due time is skipped, MODEL 1.2.4). A job not started because
-// another run holds relical.lock stays due, with a note. Exit 1 when a
-// job's run failed; an interrupted pass starts nothing more and exits 4
-// (run's deferred check).
+// that due time is skipped, MODEL 1.2.4). A job's run does not take
+// relical.lock: the 0.3.0 nightly run never keeps a job from starting,
+// and the job waits for a repository the nightly run is pruning (the
+// repository lock). Exit 1 when a job's run failed; an interrupted pass
+// starts nothing more and exits 4 (run's deferred check).
 func runDue(ctx context.Context, cfgPath string, env job.Env, openLog func() *job.Log, stdout, stderr io.Writer) int {
 	cfg := env.Cfg
 	if len(cfg.Jobs) == 0 {
@@ -118,7 +119,7 @@ func startDueJob(ctx context.Context, cfgPath, id string, base job.Env, now func
 		return failed(err), false
 	}
 	at := slot.In(dueLocation).Format(time.RFC3339)
-	unlock, err := lockJob(cfg.StateDir, id)
+	unlock, err := job.JobLock(cfg.StateDir, id)
 	switch {
 	case errors.Is(err, job.ErrJobRunning):
 		// Its previous run (a Run now) is still going: this due time is
@@ -127,8 +128,6 @@ func startDueJob(ctx context.Context, cfgPath, id string, base job.Env, now func
 			return failed(err), false
 		}
 		return noted(fmt.Sprintf("job %s is already running; its run due at %s was skipped", id, at)), false
-	case errors.Is(err, job.ErrLocked):
-		return noted(fmt.Sprintf("job %s was not started: another relical run holds the lock; it stays due for %s", id, at)), false
 	case err != nil:
 		return failed(err), false
 	}
