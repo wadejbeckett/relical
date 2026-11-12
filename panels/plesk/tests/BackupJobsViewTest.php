@@ -382,7 +382,7 @@ final class BackupJobsViewTest extends TestCase
             ['job_keep_daily' => 'Use a whole number from 0 to 999.', 'job_keep_monthly' => 'Use a whole number from 0 to 999.'],
             BackupJobsView::errorElements(BackupJobRules::errors(['name' => 'a', 'sources' => ['db'], 'leave_out_logs' => true, 'destination' => 'd1', 'keep' => $keep], ['d1']), $keep)
         );
-        self::assertSame(['job_name' => 'Use at most 100 characters, without control characters.'], BackupJobsView::errorElements(['name' => BackupJobRules::NAME_BAD], []));
+        self::assertSame(['job_name' => 'Use at most 100 characters, without control characters, "<" or ">".'], BackupJobsView::errorElements(['name' => BackupJobRules::NAME_BAD], []));
     }
 
     /**

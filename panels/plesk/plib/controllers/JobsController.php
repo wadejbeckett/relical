@@ -115,7 +115,7 @@ class JobsController extends pm_Controller_Action
         $results = $this->results();
         $facts = BackupJobsView::facts($record, $results, $this->locks(), self::zone());
 
-        // The name holds no control character (BackupJobRules); the view escapes it.
+        // The name holds no "<" or ">" (BackupJobRules), so it is safe whether Plesk escapes the title or not.
         $this->view->pageTitle = (string) $record['name'];
         $this->view->zone = self::zoneLine();
         $this->view->facts = $facts;
