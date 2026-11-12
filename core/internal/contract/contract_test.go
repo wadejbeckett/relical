@@ -52,6 +52,7 @@ var coreFixtures = map[string]coreFixture{
 	"inventory.json":                   {decode: loadInventory},
 	"report.json":                      {decode: decodeInto[job.Report]},
 	"report-jobs.json":                 {decode: decodeInto[job.Report]},
+	"report-jobs-runs.json":            {decode: decodeInto[job.Report]},
 	"usage.json":                       {decode: decodeInto[job.Usage]},
 	"escrow-record.json":               {decode: decodeInto[escrow.Record]},
 	"cli/archive.json":                 {decode: decodeInto[[]job.Result]},
@@ -556,6 +557,7 @@ func TestArchiveReadAndRestoreDocumentsRoundTrip(t *testing.T) {
 		"cli/archive-grace.json":           roundTrip[[]job.Result],
 		"report.json":                      roundTrip[job.Report],
 		"report-jobs.json":                 roundTrip[job.Report],
+		"report-jobs-runs.json":            roundTrip[job.Report],
 		"cli/status-job.json":              roundTrip[job.State],
 		"usage.json":                       roundTrip[job.Usage],
 	} {

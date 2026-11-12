@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wadejbeckett/relical/core/internal/archive"
+	"github.com/wadejbeckett/relical/core/internal/clock"
 	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/destination"
 	"github.com/wadejbeckett/relical/core/internal/escrow"
@@ -957,10 +958,14 @@ func report(ctx context.Context, env job.Env, stdout io.Writer) int {
 	rep := job.BuildReport(st, inv030, invErr, env.Now())
 	rep.AddArchives(archive.ArchiveReportOf(archive.PathsOf(env.Cfg), env.Cfg, st, inv030, env.Now()))
 	if len(env.Cfg.Jobs) > 0 {
-		// The jobs, from state-jobs.json; a file that cannot be read is
-		// each job's warning, so the 0.3.0 report still renders.
+		// The jobs, from state-jobs.json, and their next runs from
+		// jobs-due.json beside it, by the due rule of backup --due (its
+		// zone, its clock); a file that cannot be read is each job's
+		// warning, so the 0.3.0 report still renders.
 		js, jsErr := job.ReadJobState(env.Cfg.StateDir)
-		rep.Jobs = job.BuildJobReport(env.Cfg.Jobs, js, jsErr, inv, env.Now())
+		dues, duesErr := job.ReadJobDues(env.Cfg.StateDir)
+		sched := job.JobSchedule{Dues: dues, DuesErr: duesErr, Loc: dueLocation, Now: clock.Arithmetic()()}
+		rep.Jobs = job.BuildJobReport(env.Cfg.Jobs, js, jsErr, inv, env.Now(), sched)
 	}
 	return emitJSON(stdout, rep, nil)
 }

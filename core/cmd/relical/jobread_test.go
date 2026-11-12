@@ -2,12 +2,20 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/wadejbeckett/relical/core/internal/clock"
 	"github.com/wadejbeckett/relical/core/internal/job"
 	"github.com/wadejbeckett/relical/core/internal/restic"
+
+	// The zone of the next-run golden comes from the Go zone database,
+	// so it does not depend on the machine's.
+	_ "time/tzdata"
 )
 
 // jobReadConfig is jobConfig on a server without 0.3.0 settings: no
@@ -54,6 +62,10 @@ func TestGoldenJobStatusAndReport(t *testing.T) {
 	var rep job.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Jobs) != 1 || !rep.Jobs[0].OK || len(rep.Jobs[0].Rows) != 2 || len(rep.Rows) != 0 {
 		t.Errorf("%v %s", err, out)
+	}
+	// j1 is on and has no Runs: no next run.
+	if j := rep.Jobs[0]; !j.Enabled || j.NextRun != nil || j.NextRunLocal != nil {
+		t.Errorf("on without Runs: %s", out)
 	}
 	// status without --job is state.json: the job's run wrote none.
 	if code, out := runCLI("-config", cfg, "status"); code != 0 || strings.TrimSpace(out) != "{}" {
@@ -169,4 +181,82 @@ func writeTestKey(t *testing.T, cfgPath, sub string) {
 	if err := os.WriteFile(cfg.KeysDir+"/"+sub+".key", []byte("k\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// report of the jobs of config-jobs-runs.json (j1 every hour at minute
+// 15, on; j2 weekly, off; j3 daily at 01:00 with Keep everything, on) at
+// 10:20 UTC on 12 November 2026, in a zone an hour ahead of UTC, is the
+// contract's report-jobs-runs.json: j1 served at 10:15 runs next at
+// 11:15; j3, served for yesterday's 01:00 and due for today's, shows
+// today's 01:00 until backup --due starts it; j2 is off and has none.
+// Nothing has run, so nothing reads restic.
+func TestGoldenReportJobsRuns(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(cliFixtureDir, "config-jobs-runs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Jobs []map[string]any `json:"jobs"`
+	}
+	if err := json.Unmarshal(b, &fixture); err != nil || len(fixture.Jobs) != 3 {
+		t.Fatalf("%v %d", err, len(fixture.Jobs))
+	}
+	for _, j := range fixture.Jobs {
+		j["destination"] = "jd"
+	}
+	cfg, state := dueConfig(t, fixture.Jobs...)
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dueLocation = berlin
+	t.Setenv(clock.TestNowVar, fmt.Sprint(day(10, 20).Unix()))
+	writeDues(t, state, job.JobDues{"j1": {Since: day(10, 15)}, "j3": {Since: day(0, 0).AddDate(0, 0, -1)}})
+	code, out := runCLI("-config", cfg, "report")
+	if code != 0 {
+		t.Fatalf("%d %s", code, out)
+	}
+	golden(t, "report-jobs-runs.json", out)
+	var rep job.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Jobs) != 3 {
+		t.Fatalf("%v %s", err, out)
+	}
+	var got []string
+	for _, j := range rep.Jobs {
+		got = append(got, fmt.Sprintf("%s %v %s %s %s", j.Job, j.Enabled, deref(j.NextRun), deref(j.NextRunLocal), j.Warning))
+	}
+	want := []string{
+		"j1 true 2026-11-12T11:15:00Z 2026-11-12T12:15:00+01:00 never run",
+		"j2 false - - never run",
+		"j3 true 2026-11-12T00:00:00Z 2026-11-12T01:00:00+01:00 never run",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if fakeLog() != "" {
+		t.Errorf("ran restic: %s", fakeLog())
+	}
+	// A jobs-due.json that cannot be read is no error of the report:
+	// the jobs that are on have no next run and their warning names it.
+	if err := os.WriteFile(filepath.Join(state, job.JobDueFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out = runCLI("-config", cfg, "report")
+	rep = job.Report{}
+	if err := json.Unmarshal([]byte(out), &rep); code != 0 || err != nil || len(rep.Jobs) != 3 {
+		t.Fatalf("%d %v %s", code, err, out)
+	}
+	for _, j := range rep.Jobs {
+		named := strings.Contains(j.Warning, "the next run cannot be worked out: "+job.JobDueFile)
+		if j.NextRun != nil || j.NextRunLocal != nil || named != j.Enabled {
+			t.Errorf("unreadable jobs-due.json: %s: %s", j.Job, out)
+		}
+	}
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return "-"
+	}
+	return *p
 }

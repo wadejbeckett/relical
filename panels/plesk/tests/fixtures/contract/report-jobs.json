@@ -12,7 +12,8 @@
   "archives": [],
   "critical": [],
   "jobs": [
-    {"job": "j1", "name": "Website backup", "ok": true, "subscriptions": 1, "failed": 0,
+    {"job": "j1", "name": "Website backup", "enabled": true, "next_run": null, "next_run_local": null,
+     "ok": true, "subscriptions": 1, "failed": 0,
      "last_run": "2026-11-11T02:00:04Z", "last_success": "2026-11-11T02:00:04Z",
      "rows": [
        {"subscription": "example.test", "unit": "db:example_wp", "ok": true, "time": "2026-11-11T02:00:04Z", "error": ""},
