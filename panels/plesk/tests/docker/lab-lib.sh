@@ -575,6 +575,12 @@ report030() {
         archives: [.archives[]? | {domain, subscription, archive, state, ok}]}' "$1"
 }
 
+# timer_calendars: on stdin what units030 prints (unit file hashes,
+# `systemctl show -p TimersCalendar` and `-p DropInPaths`); on stdout the
+# same without each calendar's next_elapse, the next time the timer
+# fires, which moves on whenever the timer fires during a run.
+timer_calendars() { sed -E 's/ ; next_elapse=[^}]*}/ }/'; }
+
 # form_value <page> <field>: the value the form would send for the input
 # named <field> on a Plesk form page (of a radio button or a checkbox,
 # the checked one's), whatever the order of its attributes; nothing when

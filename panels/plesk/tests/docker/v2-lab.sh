@@ -138,13 +138,15 @@ kept030() {
 }
 # units030: the unit files of the four 0.3.0 timers (relical-backup,
 # -check, -archive and -escrow) and of the services they start, byte for
-# byte, their drop-ins (none is expected) and each timer's calendar.
+# byte, their drop-ins (none is expected) and each timer's calendar
+# (without the next time it fires: timer_calendars).
 units030() {
     px 'cd /etc/systemd/system && for t in backup check archive escrow; do
             sha256sum relical-$t.timer relical-$t.service || exit 1
             systemctl show -p TimersCalendar relical-$t.timer
             systemctl show -p DropInPaths relical-$t.timer relical-$t.service
-        done' || fail "a unit file of the 0.3.0 timers is missing: $(px 'ls -l /etc/systemd/system/ | grep relical')"
+        done' > "$WORK/units030.txt" || fail "a unit file of the 0.3.0 timers is missing: $(px 'ls -l /etc/systemd/system/ | grep relical')"
+    timer_calendars < "$WORK/units030.txt"
 }
 
 # shown_last030 <subscription>: when the subscription's newest 0.3.0

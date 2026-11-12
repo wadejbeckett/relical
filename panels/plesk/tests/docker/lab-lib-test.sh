@@ -373,6 +373,19 @@ EOH
 [ -z "$(status_row "$WORK/settings.html" other.example.test)" ] || fail "status_row gave a row for a subscription not in the table"
 pass "form_value reads a field's value in any attribute order, of radio buttons the checked one's; status_row gives a status row's cells as text, nothing for a subscription not listed"
 
+# timer_calendars: a timer's calendar as units030 compares it, without
+# the next time it fires, which moves on whenever the timer fires during a
+# run (the hourly archive timer does, in any run that crosses an hour).
+printf 'abc  relical-archive.timer\nTimersCalendar={ OnCalendar=*-*-* *:05:00 ; next_elapse=Thu 2026-11-12 04:05:00 UTC }\nDropInPaths=\n' > "$WORK/cal-0.txt"
+sed 's/04:05:00 UTC/05:05:00 UTC/' "$WORK/cal-0.txt" > "$WORK/cal-1.txt"
+[ "$(timer_calendars < "$WORK/cal-1.txt")" = "$(timer_calendars < "$WORK/cal-0.txt")" ] || fail "timer_calendars differs when only the next time the timer fires moved: $(diff <(timer_calendars < "$WORK/cal-0.txt") <(timer_calendars < "$WORK/cal-1.txt"))"
+grep -qxF 'TimersCalendar={ OnCalendar=*-*-* *:05:00 }' <(timer_calendars < "$WORK/cal-0.txt") || fail "timer_calendars did not keep the calendar: $(timer_calendars < "$WORK/cal-0.txt")"
+for change in 's/\*:05:00 ;/*:06:00 ;/' 's/^abc /abd /' 's/^DropInPaths=$/DropInPaths=\/etc\/x.conf/'; do
+    sed "$change" "$WORK/cal-0.txt" > "$WORK/cal-2.txt"
+    [ "$(timer_calendars < "$WORK/cal-2.txt")" != "$(timer_calendars < "$WORK/cal-0.txt")" ] || fail "timer_calendars does not see the change $change"
+done
+pass "timer_calendars leaves out only the next time a timer fires, and sees a change of calendar, unit file hash or drop-in"
+
 # fact_try: a lab fact holds only when Plesk did what TEST-PLAN.md
 # records, and a refusal counts only when Plesk gave the reason the fact
 # names (a refusal for another reason, such as a bad option, is no fact).

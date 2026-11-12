@@ -1508,7 +1508,10 @@ upgrade (`upgrade_check`, from 0.3.0 and to the next release):
    start (`relical-backup`, `-check`, `-archive`, `-escrow`) have the
    SHA256 they had after the 0.3.0 settings were saved, neither has a
    drop-in, and each timer's calendar (`TimersCalendar`) is the same
-   (`units030`).
+   (`units030`). The calendar is compared without `next_elapse`, the
+   next time the timer fires (`timer_calendars`): the hourly archive
+   timer fires during any run that crosses an hour, which moved it in a
+   run of this task and failed the check with nothing changed.
 
 And after slice 1's step on the upgraded server (`regression_1`: a v2
 destination `d1` on a second SFTP host, which nothing is written to):
@@ -1597,7 +1600,9 @@ jobs part, times and sizes; different for a change of any count, row,
 warning, failure, critical or skipped line), `form_value` (any attribute
 order; of radio buttons the checked one) and `status_row`; seven
 mutations of these helpers each turn it red. Part 7 also proves
-`fact_try` (moved to `lab-lib.sh`) with `px` stood in for: the licence's
+`timer_calendars` (a moved `next_elapse` is no change; a changed
+calendar, unit file hash or drop-in is) and `fact_try` (moved to
+`lab-lib.sh`) with `px` stood in for: the licence's
 refusal passes, a refusal for another reason fails and shows Plesk's
 output, and a command recorded as refused that Plesk allows fails.
 
