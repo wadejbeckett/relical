@@ -638,20 +638,36 @@ final class BackupJobStoreTest extends TestCase
         yield 'a 0.3.0 destination name' => [['destination' => 'storagebox']];
         yield 'keep all zero' => [['keep' => ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => false]]];
         yield 'an unknown key' => [['schedule' => 'nightly']];
+        yield 'runs_since without turned_off' => [[], ['turned_off']];
+        yield 'no Runs, runs_since without turned_off' => [['runs' => null], ['turned_off']];
+        yield 'Runs without runs_since or turned_off' => [[], ['runs_since', 'turned_off']];
+        yield 'Runs with turned_off but no runs_since' => [[], ['runs_since']];
+        yield 'runs_since written as null' => [['runs' => null, 'runs_since' => null]];
     }
 
     /**
      * @dataProvider recordsNotBuilt
      * @param array<string, mixed> $override
+     * @param list<string>         $drop    keys the record file leaves out
      */
-    public function testARecordFileIsReadAsStrictlyAsItIsWritten(array $override): void
+    public function testARecordFileIsReadAsStrictlyAsItIsWritten(array $override, array $drop = []): void
     {
         $values = BackupJobRules::values(self::FORM, ['d1']);
-        $record = array_replace(BackupJobRules::create('j1', $values, 'admin', self::NOW), $override);
+        $record = array_diff_key(array_replace(BackupJobRules::create('j1', $values, 'admin', self::NOW), $override), array_flip($drop));
         self::assertSame(BackupJobRules::create('j1', $values, 'admin', self::NOW), BackupJobRules::decode(json_encode(BackupJobRules::create('j1', $values, 'admin', self::NOW), JSON_THROW_ON_ERROR), 'j1'));
 
         $this->expectException(InvalidArgumentException::class);
         BackupJobRules::decode(json_encode($record, JSON_THROW_ON_ERROR), 'j1');
+    }
+
+    public function testASlice1RecordSavedBySlice2WithoutRunsIsRead(): void
+    {
+        $record = BackupJobRules::decode((string) file_get_contents(self::SLICE_1_RECORD), 'j1');
+        $off = BackupJobRules::switched($record, false, 'admin', self::LATER);
+        $text = BackupJobRules::encode($off);
+
+        self::assertArrayNotHasKey('runs_since', json_decode($text, true, 32, JSON_THROW_ON_ERROR));
+        self::assertSame($off, BackupJobRules::decode($text, 'j1'));
     }
 
     public function testARecordOffWithItsTimeIsRead(): void

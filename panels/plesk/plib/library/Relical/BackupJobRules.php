@@ -398,9 +398,11 @@ final class BackupJobRules
 
     /**
      * A record file, read as strictly as it is written: exactly the keys,
-     * each of its type, every value one this version builds. A record
-     * slice 1 wrote, without `runs_since` and `turned_off`, reads with both
-     * null.
+     * each of its type, every value one this version builds. Two shapes
+     * are written: a record slice 1 wrote (Runs null, neither `runs_since`
+     * nor `turned_off`), which reads with both null, and a record this
+     * version writes (`turned_off` always, `runs_since` once it is set,
+     * which it is whenever the job has Runs).
      *
      * @return array<string, mixed>
      * @throws InvalidArgumentException naming what is wrong
@@ -409,6 +411,8 @@ final class BackupJobRules
     {
         $object = StrictJson::object($json, 'the job record');
         $have = get_object_vars($object);
+        $since = array_key_exists('runs_since', $have);
+        $off = array_key_exists('turned_off', $have);
         $keys = array_values(array_filter(
             self::KEYS,
             static fn (string $key): bool => !in_array($key, self::KEYS_SINCE_SLICE_2, true) || array_key_exists($key, $have)
@@ -417,6 +421,15 @@ final class BackupJobRules
         $f += ['runs_since' => null, 'turned_off' => null];
         if ($f['id'] !== $id) {
             throw new InvalidArgumentException(sprintf('the job record is not the record of %s', $id));
+        }
+        if (!$off && ($since || $f['runs'] !== null)) {
+            throw new InvalidArgumentException('the job record misses turned_off');
+        }
+        if ($f['runs'] !== null && !$since) {
+            throw new InvalidArgumentException('the job record has Runs, so it needs runs_since');
+        }
+        if ($since && $f['runs_since'] === null) {
+            throw new InvalidArgumentException('the job record writes runs_since only once it is set');
         }
         $covers = StrictJson::fields($f['covers'], ['kind', 'items'], 'covers');
         $f['covers'] = ['kind' => $covers['kind'], 'items' => $covers['items']];
