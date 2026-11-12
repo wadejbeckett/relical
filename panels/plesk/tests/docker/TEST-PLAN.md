@@ -1160,7 +1160,8 @@ the tabs but does not call `renderTabs` draws no tabs (no `div.tabs`, no
 
 From 0.4.0 the extension opens on the Overview tab (`index/index`). With
 no job it reads "Relical is installed. Add a destination, then a job."
-with the steps Add a destination and Add a job as links; with a job it
+(since the slice 2 fix pass, S2-F4: "Add a destination, then a job."
+alone) with the steps Add a destination and Add a job as links; with a job it
 shows the Jobs tile and the Subscriptions table, from the job records
 and the `jobs` of the core's report. The 0.3.0 settings page moved,
 unchanged, to its own action `index/settings`, which Overview links in
@@ -1180,7 +1181,8 @@ This changes 0.3.0 behaviour on purpose, so `run.sh` changes with it:
   rollback) keep the old addresses, since 0.2.2 has no `index/settings`.
 - Step 4 first opens `/modules/relical/index.php` and checks that
   Overview says "Relical is installed. Add a destination, then a job."
-  and links `index/settings`.
+  and links `index/settings`. Since S2-L2 it checks for "Add a
+  destination, then a job." without "Relical is installed" (S2-F4).
 - Step 7's customer-denial checks cover `index/index` and `index/settings`,
   for a customer of another account and for the owning customer.
 - Step 14 compares the control interface's info envelope with its
@@ -1327,7 +1329,8 @@ add the destination and the job himself (the slice's "What the owner can
 click"); the only thing done for him is the server's key in the SFTP
 user's `authorized_keys`, and the hand-over text gives the values to
 type: Host `sftp.example.test`, Port 2222, User `u000000-sub1`, Path
-`relical`, Preset None.
+`relical`, Preset None. (Since the slice 2 fix pass the form has no
+Preset, and the hand-over text no longer names one.)
 
 - [x] `v2-lab.sh SLICE=1 NAME=relical-v2-s1-l3`, both parts, on the
       package built by `build-panel.sh` from `7301771` (0.4.0 release 1,
@@ -1932,6 +1935,57 @@ subscription already said so; its restore paragraph is amended), with
 an off job is still started neither by `backup --due` nor by Run all
 jobs now. The lab now turns Big sites off before its Run now, checks
 the copy it leaves, and expects the tile to count all four jobs.
+
+## v2 slice 2: the fix pass (task S2-L2, 12 November 2026)
+
+S2-F4 changed screens the lab quoted and S2-F5 changed how a pass lets
+a job's lock go. The lab now reads the new screens and adds checks, each
+in `lab-lib.sh` (`FIX_PL`, `fix_check`) with fixture tests in
+`lab-lib-test.sh` section 8:
+
+- the tab bar reads Overview, Destinations, Jobs on all three tab pages;
+- Overview with nothing set up reads "Add a destination, then a job."
+  (not "Relical is installed"), in `v2-lab.sh` and in `run.sh` step 4,
+  and no page the fresh part kept says "Relical is installed";
+- Add destination and a destination's page name no preset (no
+  `dest_preset`) and no storage company, the lab posts no preset, and
+  the saved record has no `preset` key;
+- the box `relical-dest-host-key` holds Check host key and its result
+  line, is no row of its own, and the page script puts it into the Host
+  row;
+- before any job, without the 0.3.0 settings and `config.json`, the
+  administrator's `restore/index?dom_id=<example.test>` answers 200 with
+  "No job backs up example.test yet, so there is nothing to restore
+  here." and a Jobs link, and the body says neither "every night" nor
+  "config.json"; once the job has run, the same address shows the job's
+  restore points as before;
+- the upgrade part: the record the slice 1 package wrote with `"preset":
+  "none"` is unchanged by the install, listed, opens without a preset,
+  tests OK (the test's last-result write leaves the key out, as the
+  contract says of any write), backs up by Run now, and its Save writes
+  the next revision without the key.
+
+Each new check was run once against the release 2 package
+(`relical-0.4.0-S2-L1-6faa7e9.zip`) on a fresh lab server of its own,
+reading its pages with the same `FIX_PL` checks and the same posts: every
+check failed there, for the reason it names (tabs Overview, Jobs,
+Destinations; "Relical is installed"; the core's `config.json` error on
+the Backups page; `dest_preset`, Preset and the storage company on both
+destination pages; the host key box a row of its own; the record and its
+next save keeping `preset`).
+
+- [ ] Release 3 (`relical-0.4.0-S2-L2-47d4ba9.zip`): stopped by a
+      finding. The fresh part failed at slice 1.1.1: every restore page
+      answers 500, "Class "Noiz\Relical\RestoreFlow" not found" at
+      `RestoreController.php:80` in `panel.log`. S2-F4 gave the
+      controller a property default that reads `RestoreFlow::PROCEED`;
+      PHP evaluates it when Plesk creates the controller, before
+      `init()` loads the autoloader (the fault S1-E4 found with class
+      constants; `ControllerConstantsTest` checks constants only). The
+      upgrade part found a fault of the lab, now fixed: it expected the
+      key to stay until the Save, but Test connection writes the record.
+      The regression part was stopped; `run.sh` and the owner's lab were
+      not run on this package.
 
 ## Docker Plesk run, 29 October 2026 (final)
 

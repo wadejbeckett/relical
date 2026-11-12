@@ -1658,11 +1658,16 @@ upgrade() {
     [ "$(get admin "$M/index/destination?id=d1" "$page")" = 200 ] || fail "the page of d1 after the upgrade"
     fix_check preset "$page"
     fix_check hostkey "$page"
+    # Listing and opening only read the record: it is as slice 1 wrote it.
+    [ "$(px 'cat /etc/relical/destinations/d1.json')" = "$(cat "$WORK/d1-slice1.json")" ] || fail "listing or opening d1 rewrote its record: $(px 'cat /etc/relical/destinations/d1.json')"
     post admin "$M/index/destination-check" "$page" "op=probe&id=d1" > "$WORK/dest-probe-up.json"
     jt "$WORK/dest-probe-up.json" '.ok == true' || fail "Test connection of d1 after the upgrade: $(cat "$WORK/dest-probe-up.json")"
+    # Test connection keeps its result as the record's last test: a write,
+    # which leaves the key out (contract 0.4.0, destination records).
+    px 'cat /etc/relical/destinations/d1.json' | jq -e --argjson o "$(cat "$WORK/d1-slice1.json")" '(has("preset") | not) and .rev == $o.rev and .sftp == $o.sftp and .last_test.ok == true' >/dev/null \
+        || fail "d1 after Test connection: $(px 'cat /etc/relical/destinations/d1.json')"
     JOB=j1 run_now up-after
     [ "$(snaps_of j1 | wc -l)" -gt "$(wc -l <<<"$before")" ] || fail "Run now of j1 after the upgrade made no new copy at d1"
-    px 'cat /etc/relical/destinations/d1.json' | jq -e '.preset == "none"' >/dev/null || fail "reading, testing and backing up rewrote d1 without its key before any save: $(px 'cat /etc/relical/destinations/d1.json')"
     [ "$(get admin "$M/index/destination?id=d1" "$page")" = 200 ] || fail "the page of d1"
     rev=$(form_value "$page" dest_rev)
     [[ $rev =~ ^[0-9]+$ ]] || fail "the page of d1 carries no revision ('$rev')"
@@ -1672,7 +1677,7 @@ upgrade() {
     rec=$(px 'cat /etc/relical/destinations/d1.json')
     jq -e --argjson r "$rev" --argjson o "$(cat "$WORK/d1-slice1.json")" '(has("preset") | not) and .name == "Lab SFTP saved" and .rev == $r + 1 and .sftp == $o.sftp' <<<"$rec" >/dev/null \
         || fail "the record of d1 after its save: $rec"
-    ok "after the upgrade the record d1 the slice 1 package wrote (with \"preset\": \"none\") is unchanged by the install, listed on the Destinations tab, its page opens without a preset and with Check host key in the Host row, Test connection passes and Run now of j1 backs up to it, none of which rewrote it; Save on its page (name 'Lab SFTP saved') wrote revision $((rev + 1)) without the key, the host, port, user and path as before; Overview and Destinations draw the tabs Overview, Destinations, Jobs"
+    ok "after the upgrade the record d1 the slice 1 package wrote (with \"preset\": \"none\") is unchanged by the install, listed on the Destinations tab and its page opens without a preset and with Check host key in the Host row, neither of which rewrote it; Test connection passes and its last-test write leaves the key out (same revision, same place), Run now of j1 backs up to it; Save on its page (name 'Lab SFTP saved') wrote revision $((rev + 1)) without the key, the host, port, user and path as before; Overview and Destinations draw the tabs Overview, Destinations, Jobs"
 
     say "upgrade 5. one elapse of the jobs timer (every minute: the lab's drop-in)"
     fast_timer on
