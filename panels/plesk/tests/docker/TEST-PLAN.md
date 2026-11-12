@@ -1213,6 +1213,128 @@ that reads another class.
       109 Relical screens and forms opened, none with an unexplained
       `ERR` line in `panel.log`.
 
+## v2 slice 1: the lab run (task S1-L3, 12 November 2026)
+
+`v2-lab.sh SLICE=1` proves slice 1 ("One job, end to end") in the lab,
+in the two parts of the harness above. Every screen is reached over
+HTTP with curl, as a browser would post it (Plesk's form token, the
+page script's JSON calls); the core is called directly only where the
+slice has no screen (`backup --all`, `forget`).
+
+    ZIP=<slice package> BASE_ZIP=<0.3.0 package> SLICE=1 \
+        panels/plesk/tests/docker/v2-lab.sh
+    SLICE=1 HOLD=1 NAME=relical-v2-demo-1 ZIP=<slice package> \
+        panels/plesk/tests/docker/v2-lab.sh
+
+Regression part (`regression_1`, after the upgrade from 0.3.0 and its
+checks): a second SFTP container, another host (`sftp2.example.test`,
+`<set>-sftp2`, its own host key), stands in for a v2 destination. It is
+added on Add destination: Check host key (`destination-check`,
+`op=scan`) must answer the container's own fingerprint, Test connection
+of the values as typed (`op=test`) must pass, Save stores `d1` with its
+own `known_hosts.d1` (0600 root), the Destinations tab lists it, and
+Test connection of the saved record (`op=probe`) passes and is kept as
+its last test. Then: `config.json` equals the 0.3.0 one with only the
+entry `destinations.d1` added (compared with jq), `storagebox` stays the
+default with the 0.3.0 `known_hosts`, there is no `jobs` key; the
+settings mirror, the 0.3.0 host key file and the keys are byte-identical
+and the backup timer's calendar is unchanged; `backup --all` backs up
+mail, files, databases and the Plesk configuration, 0.3.0 lists the new
+files copy, and nothing at all is written to the second host. The next
+release installed over it (regression 6) keeps the configuration with
+`d1` in it.
+
+Fresh part (`slice_1`), on a server with no 0.3.0 settings:
+
+1. Nothing set up: no `config.json`; Overview says "Relical is
+   installed. Add a destination, then a job." with Add a destination and
+   Add a job as links, and links `index/settings`.
+2. The destination `Lab SFTP` (the SFTP container, port 2222, path
+   `relical`) added as above: `d1`; `config.json` is written with `d1`
+   as the only and default destination, no `jobs`, and no 0.3.0
+   `known_hosts`.
+3. The Jobs tab says "No jobs yet."; Add job shows the Backup type, Runs
+   and Covers lines; the job `Website backup` (Website files with Leave
+   out log files, Databases, `d1`, Keep Hourly 0, Daily 0, Weekly 0,
+   Monthly 0, Last 1) is saved as `j1`; the inventory gives example.test
+   `features: []` and `jobs: [{"id": "j1", "retention": null}]` and the
+   server `features: []`; Add job then says "This version runs one
+   job.".
+4. Run now three times on the job's page: each run's results in
+   `state-jobs.json` (files, `db:example_wp`, the forget under
+   `repository`) are OK and newer than the press, and after each the job
+   keeps exactly one copy of each unit, the one that run made. The
+   copies carry `job:j1` and `relical-job` and the server id as host;
+   the copies of no job are none; the repository's own `snapshots`
+   folder at the SFTP container holds exactly the job's two. The Jobs
+   list and the job page show OK, Overview reads "1 OK · 0 failed" with
+   a Restore link for example.test.
+5. `systemctl start relical-backup.service` (the night's `backup --all`,
+   timer enabled on every install) succeeds and the snapshot files of
+   every repository at the SFTP container are the same before and after:
+   nothing written, nothing removed.
+6. The 0.3.0 settings are then saved through `index/settings` to the
+   same SFTP user and path, so the 0.3.0 copies and the job's share one
+   repository (`storagebox` and `d1` name the same repository; `j1`
+   stays). Three `backup --all --no-forget` and two `backup --job j1
+   --no-forget` give three 0.3.0 and three job copies of each unit, the
+   same day. `forget --all` keeps every job copy and removes the middle
+   0.3.0 copy of each group (mail, files, `db:example_wp`); then `forget
+   --job j1` keeps every 0.3.0 copy and leaves the job its newest copy of
+   each.
+7. The restore pages as administrator: `restore/index?job=j1` names the
+   job and offers its files copy and no 0.3.0 copy, `job=` (the copies
+   of no job) offers 0.3.0's and not the job's. The files page of the
+   job's copy lists `httpdocs/relical-test.txt`, its form restores
+   `httpdocs` into `restored-<date>-<id>`, and every file there has the
+   SHA256 of the site's. The database form restores the job's
+   `example_wp` copy; the dump `restored-<date>-<id>/example_wp.sql`
+   (0600 exampleuser) is loaded into a scratch database whose
+   `mysqldump` equals that of `example_wp`.
+
+restic 0.19 keeps the oldest copy of a daily, weekly or monthly count it
+cannot fill ("oldest daily snapshot"), so two copies made the same day
+both survive the 0.3.0 retention (14, 8, 12). The first draft of check 6
+expected two to become one and failed against restic, not Relical; with
+three copies the middle one is the one the retention removes, which is
+also the job copy `--keep-tag relical-job` must protect.
+
+What the lab cannot show, and where it is proved instead: the host
+filter of a job's forget (a second server id in one repository) and the
+per-subscription retention for a job are in the core's integration test
+of task S1-C3 (real restic); more than one subscription is refused by
+the trial licence (lab fact 3) and is covered by `PleskStandIn` and the
+core's tests.
+
+The first lab run found a fault: Check host key answered "User is
+required." whenever User was empty, which is how the page sends it (host
+and port only), so no key could be checked before User and Path were
+typed. The controller now builds both buttons' payloads with
+`DestinationsView::checkPayload()`, which takes only the host and port
+for Check host key (`DestinationsViewTest`).
+
+`HOLD=1` leaves the fresh install with nothing set up, for the owner to
+add the destination and the job himself (the slice's "What the owner can
+click"); the only thing done for him is the server's key in the SFTP
+user's `authorized_keys`, and the hand-over text gives the values to
+type: Host `sftp.example.test`, Port 2222, User `u000000-sub1`, Path
+`relical`, Preset None.
+
+- [x] `v2-lab.sh SLICE=1 NAME=relical-v2-s1-l3`, both parts, on the
+      package built by `build-panel.sh` from `7301771` (0.4.0 release 1,
+      SHA256 b63c4af9...7553; the later commits of the task change only
+      this folder, which the package does not ship), `BASE_ZIP` the 0.3.0
+      production package (SHA256 90d9c1eb...1a34), on
+      `plesk/plesk@sha256:9af0b58c074560557120858846302094dc9bc416851e01544f3f2d995b61bbbd`
+      (Plesk Obsidian 18.0.81.4): PASS in 768 s (12 November 2026). 42
+      Relical screens and forms opened, no line added to `panel.log`.
+- [x] `SLICE=1 HOLD=1 NAME=relical-v2-demo-1`: PASS; a fresh `plesk
+      login` link with `success_redirect_url` opened Overview (200,
+      "Relical is installed. Add a destination, then a job.") with curl.
+      The lab is left running for the owner.
+- [ ] The held lab opened in the shared Chromium (the coordinating
+      session).
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
