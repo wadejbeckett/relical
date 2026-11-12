@@ -454,16 +454,8 @@ func (e Env) checkOwner(sub inventory.Subscription) error {
 // repository recorded as another id's is refused (see checkOwner). A
 // wrong password is an error, never a reason to init.
 func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.Runner, error) {
-	if err := e.checkOwner(sub); err != nil {
-		return restic.Runner{}, err
-	}
-	kp, _, err := keys.Ensure(e.Cfg.KeysDir, sub.Name)
+	kp, err := e.ensureKey(ctx, sub)
 	if err != nil {
-		return restic.Runner{}, err
-	}
-	// Recorded before init, so that a failed init does not leave a key
-	// without an owner, which checkOwner would then refuse.
-	if err := keys.RecordOwner(e.Cfg.KeysDir, sub.Name, sub.ID); err != nil {
 		return restic.Runner{}, err
 	}
 	r, _, err := e.runnerWithKey(sub, kp)
@@ -497,6 +489,32 @@ func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.R
 		}
 	}
 	return r, nil
+}
+
+// ensureKey checks sub's owner (checkOwner), creates its key if it has
+// none and records sub's id as the owner, all under the key lock
+// (lockKey) when jobs are in the config: runs that back up sub at the
+// same time, at one destination or several, then never see the key or
+// the owner file half made. The owner is recorded before init, so that a
+// failed init does not leave a key without an owner, which checkOwner
+// would then refuse.
+func (e Env) ensureKey(ctx context.Context, sub inventory.Subscription) (string, error) {
+	release, err := e.lockKey(ctx, sub)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	if err := e.checkOwner(sub); err != nil {
+		return "", err
+	}
+	kp, _, err := keys.Ensure(e.Cfg.KeysDir, sub.Name)
+	if err != nil {
+		return "", err
+	}
+	if err := keys.RecordOwner(e.Cfg.KeysDir, sub.Name, sub.ID); err != nil {
+		return "", err
+	}
+	return kp, nil
 }
 
 // refuseLostRepository is openRepo's guard against a missing
@@ -600,6 +618,11 @@ func (e Env) Adopt(ctx context.Context, sub inventory.Subscription) Result {
 	if !exists {
 		return failed(res, fmt.Errorf("the key for %s exists but its repository does not; nothing was recorded", sub.Name))
 	}
+	releaseKey, err := e.lockKey(ctx, sub)
+	if err != nil {
+		return failed(res, err)
+	}
+	defer releaseKey()
 	if err := keys.RecordOwner(e.Cfg.KeysDir, sub.Name, sub.ID); err != nil {
 		return failed(res, err)
 	}

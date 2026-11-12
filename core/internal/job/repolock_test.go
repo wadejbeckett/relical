@@ -555,3 +555,134 @@ func TestInitIsTakenInTurn(t *testing.T) {
 		t.Errorf("without jobs:\n%s", log())
 	}
 }
+
+// The panel configuration's backup takes the _server repository's lock
+// shared, as every backup does: it runs beside a shared holder, and while
+// a forget holds the lock exclusive it waits, with the run log's notes,
+// and neither runs config_command nor restic until the lock is free.
+func TestPanelConfigBackupTakesTheRepositoryLockShared(t *testing.T) {
+	fastRepoLock(t)
+	e, _, log := jobEnv(t)
+	e.Job = nil // the 0.3.0 run of a config with jobs: destination d
+	ran := filepath.Join(t.TempDir(), "ran")
+	withServer(t, &e, `echo x >> `+ran+`; `+writeTar)
+	var n notes
+	e.Note = n.add
+	const repo = "/repo/_server"
+	release := hold(t, e.Cfg.StateDir, repo, false)
+	if r := e.BackupPanelConfig(context.Background()); !r.OK {
+		t.Fatalf("beside a shared holder: %+v", r)
+	}
+	release()
+	if len(n.all()) != 0 {
+		t.Errorf("notes without a wait: %v", n.all())
+	}
+
+	before := log()
+	os.Remove(ran)
+	release = hold(t, e.Cfg.StateDir, repo, true)
+	done := make(chan Result)
+	go func() { done <- e.BackupPanelConfig(context.Background()) }()
+	eventually(t, "the wait note", func() bool { return n.has(RepoWaitNote("_server", "d")) })
+	time.Sleep(50 * time.Millisecond)
+	if strings.TrimPrefix(log(), before) != "" {
+		t.Fatalf("restic ran while a forget held the repository:\n%s", strings.TrimPrefix(log(), before))
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("config_command ran while a forget held the repository")
+	}
+	release()
+	if r := <-done; !r.OK || r.Snapshot == "" {
+		t.Fatalf("after the wait: %+v", r)
+	}
+	if got := n.all(); len(got) != 2 || got[0] != "waiting for the repository of _server at d" ||
+		!strings.HasPrefix(got[1], "the repository of _server at d is free after ") {
+		t.Errorf("notes %q", got)
+	}
+}
+
+// Two backups of a subscription that has no key yet, started together
+// (two jobs at two destinations, and the 0.3.0 run beside them), make one
+// key between them and record one owner: none fails on the other's half
+// written key or owner file.
+func TestFirstBackupsMakeOneKeyInTurn(t *testing.T) {
+	fastRepoLock(t)
+	for round := 0; round < 25; round++ {
+		e, _, _ := jobEnv(t)
+		e.Cfg.InventoryCommand = []string{"/usr/local/bin/inventory"}
+		sub := mustSub(t, e, "example.test")
+		sub.ID = "17"
+		var wg sync.WaitGroup
+		errs := make(chan error, 6)
+		for i := 0; i < 6; i++ {
+			e := e
+			switch i % 3 {
+			case 0:
+				j := e.Cfg.Jobs[0] // destination other
+				e.Job = &j
+			case 1:
+				j := e.Cfg.Jobs[1] // destination d
+				e.Job = &j
+			default:
+				e.Job = nil // the 0.3.0 run, destination d
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := e.openRepo(context.Background(), sub)
+				errs <- err
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+		if b, err := os.ReadFile(filepath.Join(e.Cfg.KeysDir, "example.test.id")); err != nil || string(b) != "17\n" {
+			t.Fatalf("round %d: owner %q %v", round, b, err)
+		}
+	}
+}
+
+// While another run makes the subscription's key, a backup waits for it
+// and touches neither the key nor restic; the key lock is
+// locks/key-<16 hex digits>.lock, never job-*.lock, and without jobs no
+// such file is made.
+func TestKeyIsMadeUnderTheKeyLock(t *testing.T) {
+	fastRepoLock(t)
+	e, _, log := jobEnv(t)
+	j := *e.Job
+	j.Sources = []string{"files"}
+	e.Job = &j
+	sum := sha256.Sum256([]byte("example.test"))
+	name := "key-" + hex.EncodeToString(sum[:])[:16] + ".lock"
+	f, err := os.OpenFile(filepath.Join(e.Cfg.StateDir, "locks", name), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []Result)
+	go func() { done <- e.BackupJob(context.Background()) }()
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(e.Cfg.KeysDir, "example.test.key")); err == nil || log() != "" {
+		t.Fatalf("went on while another run held the key lock (key: %v):\n%s", err, log())
+	}
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	f.Close()
+	if rs := <-done; len(rs) != 1 || !rs[0].OK {
+		t.Fatalf("%+v", rs)
+	}
+
+	e, _, _ = setup(t, "local")
+	allFeatures(e)
+	if r := e.BackupFiles(context.Background(), mustSub(t, e, "example.test")); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	if got := lockFiles(t, e.Cfg.StateDir); len(got) != 0 {
+		t.Fatalf("lock files without jobs: %v", got)
+	}
+}

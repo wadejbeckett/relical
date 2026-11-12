@@ -38,6 +38,10 @@ import (
 // lock shared on its way in, so once a forget waits no new backup starts
 // ahead of it. Neither file is ever named job-*.lock (the extension reads
 // those as running jobs). A run never holds two repository locks at once.
+// Two leaf locks sit under it, each held without waiting for anything
+// else: locks/repo-<hash>.init around restic init (lockInit) and
+// locks/key-<hash>.lock, keyed by the subscription's name, around the
+// key and owner files (lockKey).
 //
 // Readers (snapshots, ls, restore, stats, the screens) take none; restic's
 // own lock wait stays the backstop against other hosts and stray
@@ -201,6 +205,41 @@ func (e Env) note(s string) {
 	if e.Note != nil {
 		e.Note(s)
 	}
+}
+
+// lockKey takes locks/key-<hash>.lock exclusively, where hash is the
+// first 16 hex digits of the SHA-256 of sub's name, waiting as
+// lockRepository does. The key and owner files are one pair per
+// subscription name whatever the destination, so the lock is keyed by
+// the name, not the repository: ensureKey and adopt hold it while they
+// check, make or record them. The holder waits for nothing else while it
+// holds it (it only reads and writes those two files), so it can never
+// deadlock with the repository or init locks. A config without jobs
+// takes nothing and creates no file: relical.lock keeps its runs apart.
+func (e Env) lockKey(ctx context.Context, sub inventory.Subscription) (func(), error) {
+	if len(e.Cfg.Jobs) == 0 {
+		return func() {}, nil
+	}
+	dir := filepath.Join(e.Cfg.StateDir, "locks")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(sub.Name))
+	f, err := os.OpenFile(filepath.Join(dir, "key-"+hex.EncodeToString(sum[:])[:16]+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := flockWait(ctx, f, syscall.LOCK_EX, func() {}); err != nil {
+		f.Close()
+		if ctx.Err() != nil {
+			return nil, errors.New(RepoWaitStoppedNote(sub.Name, e.destinationName(sub)))
+		}
+		return nil, err
+	}
+	return func() {
+		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	}, nil
 }
 
 // lockInit takes locks/repo-<hash>.init exclusively for sub's repository
