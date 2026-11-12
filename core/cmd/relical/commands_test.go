@@ -242,8 +242,10 @@ func TestCommandsFixtureIsTheContractTable(t *testing.T) {
 	}
 	types := newFlagTypes(t)
 	for f, isBool := range addedTypes {
-		if _, ok := types[f]; ok {
-			t.Errorf("--%s is listed as new in 0.3.0 and as added in 0.4.0", f)
+		// A flag new in 0.3.0 may be added to another command in 0.4.0
+		// (backup --due, after archive --due), with the same type.
+		if was, ok := types[f]; ok && was != isBool {
+			t.Errorf("--%s is listed as new in 0.3.0 and as added in 0.4.0 with another type", f)
 		}
 		types[f] = isBool
 	}
@@ -354,7 +356,7 @@ func validInvocations() map[string][][]string {
 	return map[string][][]string{
 		"version": {{}}, "inventory": {{}}, "status": {{}, {"--job", "j1"}}, "report": {{}}, "commands": {{}},
 		"mailboxes": {{"--subscription", "example.test"}},
-		"backup":    {{"--subscription", "example.test"}, {"--all", "--unit", "mail", "--no-forget"}, {"--job", "j1"}, {"--job", "j1", "--no-forget"}},
+		"backup":    {{"--subscription", "example.test"}, {"--all", "--unit", "mail", "--no-forget"}, {"--job", "j1"}, {"--job", "j1", "--no-forget"}, {"--due"}},
 		"forget":    {{"--all"}, {"--subscription", "example.test"}, {"--job", "j1"}},
 		"check":     {{"--subscription", "example.test", "--read-data-subset", "5%"}, {"--all"}},
 		"snapshots": {{"--subscription", "example.test", "--unit", "mail"}, {"--subscription", "example.test", "--job", "j1"}},
@@ -558,7 +560,7 @@ func TestCommandHelpListsOnlyItsFlags(t *testing.T) {
 	}
 	var out, errb bytes.Buffer
 	run(context.Background(), []string{"backup", "-h"}, &out, &errb)
-	for _, f := range []string{"archive", "due", "dry-run", "actor", "identity"} {
+	for _, f := range []string{"archive", "dry-run", "actor", "identity"} {
 		if strings.Contains(errb.String(), "-"+f) {
 			t.Errorf("backup -h names --%s:\n%s", f, errb.String())
 		}

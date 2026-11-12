@@ -114,7 +114,7 @@ final class Command
         'report' => [],
         'commands' => [],
         'mailboxes' => ['subscription'],
-        'backup' => ['subscription', 'all', 'unit', 'no-forget', 'job'],
+        'backup' => ['subscription', 'all', 'unit', 'no-forget', 'job', 'due'],
         'forget' => ['subscription', 'all', 'job'],
         'check' => ['subscription', 'all', 'read-data-subset'],
         'snapshots' => ['subscription', 'unit', 'job'],
@@ -227,6 +227,13 @@ final class Command
 
         switch ($command) {
             case 'backup':
+                if (array_key_exists('due', $flags)) {
+                    // The jobs whose time has come (the jobs timer), as
+                    // the core takes it: no other flag.
+                    self::only($flags, ['due']);
+                    $out = ['--due'];
+                    break;
+                }
                 if (array_key_exists('job', $flags)) {
                     // A job's run, on its own, as the core takes it: its
                     // forget follows unless --no-forget is given.

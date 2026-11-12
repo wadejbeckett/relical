@@ -953,6 +953,9 @@ func (e Env) Check(ctx context.Context, sub inventory.Subscription, subset strin
 	return res
 }
 
+// ErrLocked is Lock's error when another run holds relical.lock.
+var ErrLocked = errors.New("another relical run holds the lock")
+
 // Lock takes an exclusive, non-blocking lock so that runs never overlap.
 func Lock(stateDir string) (func(), error) {
 	f, err := os.OpenFile(filepath.Join(stateDir, "relical.lock"), os.O_CREATE|os.O_RDWR, 0o600)
@@ -961,7 +964,7 @@ func Lock(stateDir string) (func(), error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, errors.New("another relical run holds the lock")
+		return nil, ErrLocked
 	}
 	return func() {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)

@@ -303,6 +303,7 @@ final class CommandTest extends TestCase
         yield 'backup a job' => [['backup', '--job', 'j1'], ['backup', '--job', 'j1']];
         yield 'backup a job with a long id' => [['backup', '--job', 'jweb-backup-2'], ['backup', '--job', 'jweb-backup-2']];
         yield 'backup a job without forget' => [['backup', '--no-forget', '--job', 'j1'], ['backup', '--job', 'j1', '--no-forget']];
+        yield 'backup the due jobs' => [['backup', '--due'], ['backup', '--due']];
         yield 'forget a job' => [['forget', '--job', 'j1'], ['forget', '--job', 'j1']];
         yield 'snapshots of a job' => [['snapshots', '--job', 'j1', '--subscription', 'example.test', '--unit', 'files'], ['snapshots', '--subscription', 'example.test', '--unit', 'files', '--job', 'j1']];
         yield 'snapshots of a job, every unit' => [['snapshots', '--subscription', 'example.test', '--job', 'j1'], ['snapshots', '--subscription', 'example.test', '--job', 'j1']];
@@ -414,6 +415,14 @@ final class CommandTest extends TestCase
         yield 'job id too long' => [['backup', '--job', 'j' . str_repeat('a', 32)]];
         yield 'job id with a colon' => [['backup', '--job', 'j1:x']];
         yield 'job id of a panel task' => [['backup', '--job', 'j20261106T030500Z-3fa8c2']];
+        yield 'due with all' => [['backup', '--due', '--all']];
+        yield 'due with a subscription' => [['backup', '--due', '--subscription', 'example.test']];
+        yield 'due with a unit' => [['backup', '--due', '--unit', 'files']];
+        yield 'due with a job' => [['backup', '--due', '--job', 'j1']];
+        yield 'due without forget' => [['backup', '--due', '--no-forget']];
+        yield 'due given a value' => [['backup', '--due', 'true']];
+        yield 'due on forget' => [['forget', '--due']];
+        yield 'due on check' => [['check', '--due']];
         yield 'forget a job with all' => [['forget', '--job', 'j1', '--all']];
         yield 'forget a job with a subscription' => [['forget', '--job', 'j1', '--subscription', 'example.test']];
         yield 'forget a job without a value' => [['forget', '--job']];
