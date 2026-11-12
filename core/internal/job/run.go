@@ -446,9 +446,10 @@ func (e Env) checkOwner(sub inventory.Subscription) error {
 
 // openRepo returns a runner for the subscription's repository, creating
 // the key and the repository on first use and recording the subscription's
-// id as the repository's owner. A repository recorded as another id's is
-// refused (see checkOwner). A wrong password is an error, never a reason
-// to init.
+// id as the repository's owner. A missing repository where a copy is
+// recorded is refused instead of made again (refuseLostRepository). A
+// repository recorded as another id's is refused (see checkOwner). A
+// wrong password is an error, never a reason to init.
 func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.Runner, error) {
 	if err := e.checkOwner(sub); err != nil {
 		return restic.Runner{}, err
@@ -471,11 +472,75 @@ func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.R
 		return restic.Runner{}, err
 	}
 	if !exists {
+		if err := e.refuseLostRepository(sub); err != nil {
+			return restic.Runner{}, err
+		}
 		if err := r.Init(ctx); err != nil {
 			return restic.Runner{}, err
 		}
 	}
 	return r, nil
+}
+
+// refuseLostRepository is openRepo's guard against a missing
+// repository at the destination of this run (destinationName): when a
+// copy of sub is recorded there, the repository was made and is now lost
+// or unreachable (a box emptied, a destination record pointed
+// elsewhere), so a new one is not made in its place, which would hide the
+// loss. Two records count: any job at that repository that has copied sub
+// (jobsCopiedAt), in a job's run and in a 0.3.0 run alike, and, in a job's
+// run at sub's 0.3.0 destination, a 0.3.0 backup with a snapshot in
+// state.json (copied030At). A record that cannot be read counts as a copy.
+// A config without jobs keeps the 0.3.0 path: nothing is consulted.
+func (e Env) refuseLostRepository(sub inventory.Subscription) error {
+	dest := e.destinationName(sub)
+	ids, err := e.jobsCopiedAt(sub, dest)
+	if err != nil {
+		return fmt.Errorf("the repository for %s at %s is missing and the record of job copies cannot be read (%v), so a job may have copied there; nothing was created",
+			sub.Name, dest, err)
+	}
+	switch len(ids) {
+	case 0:
+	case 1:
+		return fmt.Errorf("the repository for %s at %s is missing although job %s has copied there; nothing was created",
+			sub.Name, dest, ids[0])
+	default:
+		return fmt.Errorf("the repository for %s at %s is missing although jobs %s and %s have copied there; nothing was created",
+			sub.Name, dest, strings.Join(ids[:len(ids)-1], ", "), ids[len(ids)-1])
+	}
+	copied, err := e.copied030At(sub, dest)
+	if err != nil {
+		return fmt.Errorf("the repository for %s at %s is missing and the record of 0.3.0 backups cannot be read (%v), so a 0.3.0 backup may have copied there; nothing was created",
+			sub.Name, dest, err)
+	}
+	if copied {
+		return fmt.Errorf("the repository for %s at %s is missing although a 0.3.0 backup has copied there; nothing was created",
+			sub.Name, dest)
+	}
+	return nil
+}
+
+// copied030At is whether, in a job's run whose destination dest is sub's
+// own 0.3.0 destination (by name or by repository), state.json records a
+// 0.3.0 backup of sub with a snapshot. Outside a job's run, or at another
+// repository, it is false without reading state.json. An error when
+// state.json cannot be read.
+func (e Env) copied030At(sub inventory.Subscription, dest string) (bool, error) {
+	if e.Job == nil {
+		return false, nil
+	}
+	own := e.Cfg.DefaultDestination
+	if sub.Destination != "" {
+		own = sub.Destination
+	}
+	if !e.sameRepository(dest, own) {
+		return false, nil
+	}
+	st, err := ReadState(e.Cfg.StateDir)
+	if err != nil {
+		return false, err
+	}
+	return hasSnapshot(st[sub.Name]), nil
 }
 
 // Adopt records the subscription's id as the owner of its existing
@@ -734,7 +799,8 @@ const NoUnitsRetentionNote = "no backup unit; retention still applies to existin
 // its repository does (a subscription that became archive-only keeps old
 // mail snapshots, which are thinned to its retention); without a key, or
 // without a repository at its destination while a job covers it at
-// another (missingRepository), there is nothing to forget. The keep-daily, keep-weekly and keep-monthly rules count the
+// another and only a job's run can have given it its key
+// (missingRepository), there is nothing to forget. The keep-daily, keep-weekly and keep-monthly rules count the
 // last days, weeks and months that have a snapshot, not time back from
 // now, so once no new snapshots arrive the newest of them are kept and
 // never age out entirely.
@@ -806,21 +872,38 @@ func (e Env) noRepository(res Result, sub inventory.Subscription, err error) Res
 // missingRepository turns the error of the unlock that starts forget and
 // check into the result. Any error fails, as in 0.3.0, with one
 // exception: restic's exit 10 (the repository does not exist) for a
-// subscription that a job of the config covers at another destination
-// is the note JobDestinationNote. A job's run gives a key to every
-// subscription it covers, also one outside the 0.3.0 scope, while its
-// repository is made only at the job's destination, so for that
-// subscription a key does not mean a repository at its own destination.
-// restic creates nothing on that exit. A config without jobs, or a
-// subscription no job covers elsewhere, keeps the 0.3.0 failure: a
+// subscription that only a job's run can have given a key
+// (onlyAJobGaveItsKey) is the note JobDestinationNote. A job's run gives
+// a key to every subscription it covers, also one outside the 0.3.0
+// scope, while its repository is made only at the job's destination, so
+// for that subscription a key does not mean a repository at its own
+// destination. restic creates nothing on that exit. A config without
+// jobs, and every other subscription, keeps the 0.3.0 failure: a
 // repository missing behind its key is lost or unreachable.
 func (e Env) missingRepository(res Result, sub inventory.Subscription, err error) Result {
-	if restic.ExitCode(err) != restic.ExitNoRepository || !e.coveredElsewhere(sub) {
+	if restic.ExitCode(err) != restic.ExitNoRepository || !e.onlyAJobGaveItsKey(sub) {
 		return failed(res, err)
 	}
 	res.OK = true
 	res.Note = JobDestinationNote
 	return res
+}
+
+// onlyAJobGaveItsKey is whether sub's key can only have come from a
+// job's run: a job of the config covers it at another destination
+// (coveredElsewhere), 0.3.0 does not cover it now (no feature, no
+// archive) and state.json holds no entry at all for it (any unit, any
+// action: a later failed result overwrites one that held a snapshot). An
+// unreadable state.json counts as holding entries.
+func (e Env) onlyAJobGaveItsKey(sub inventory.Subscription) bool {
+	if len(sub.Features) > 0 || sub.Archive != nil || !e.coveredElsewhere(sub) {
+		return false
+	}
+	st, err := ReadState(e.Cfg.StateDir)
+	if err != nil {
+		return false
+	}
+	return len(st[sub.Name]) == 0
 }
 
 // coveredElsewhere is whether a job of the config covers sub and writes
@@ -843,7 +926,8 @@ func (e Env) coveredElsewhere(sub inventory.Subscription) bool {
 
 // JobDestinationNote is the note of the 0.3.0 forget and check for a
 // subscription whose repository is missing at its own destination while
-// a job covers it at another.
+// a job covers it at another, and which 0.3.0 neither covers nor has
+// recorded (onlyAJobGaveItsKey).
 const JobDestinationNote = "no repository at this destination; this subscription's copies are at its job's destination"
 
 const NoRepositoryNote = "no repository yet (nothing has been backed up)"

@@ -314,11 +314,14 @@ func TestJobLock(t *testing.T) {
 }
 
 // A job covers subscriptions outside the 0.3.0 scope (features []) and
-// gives them a key, at the job's destination. The 0.3.0 forget and check
-// then find a key but no repository at the subscription's 0.3.0
-// destination: that is the note JobDestinationNote, with no forget, prune or
-// check run there (only the unlock, which finds no repository), never a
-// failure of the nightly run.
+// gives them a key, at the job's destination. The 0.3.0 forget then finds
+// a key but no repository at the subscription's 0.3.0 destination: for a
+// subscription that 0.3.0 does not cover and never recorded in
+// state.json, that is the note JobDestinationNote, with no forget or
+// prune run there (only the unlock, which finds no repository), never a
+// failure. Its check has no unit to check and runs nothing. A
+// subscription 0.3.0 covers keeps the 0.3.0 failure
+// (TestMissing030RepositoryFailsAlthoughAJobCoversIt).
 func TestJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
 	e, env, log := jobEnv(t)
 	third := &e.Inv.Subscriptions[2]
@@ -338,8 +341,8 @@ func TestJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
 	if len(rs) != 1 || !rs[0].OK || rs[0].Error != "" || rs[0].Note != JobDestinationNote {
 		t.Fatalf("forget: %+v", rs)
 	}
-	c := e.Check(context.Background(), e.Inv.Subscriptions[0], "")
-	if !c.OK || c.Error != "" || c.Note != JobDestinationNote {
+	c := e.Check(context.Background(), e.Inv.Subscriptions[2], "")
+	if !c.OK || c.Error != "" || c.Note != noUnits {
 		t.Fatalf("check: %+v", c)
 	}
 	for _, l := range logLines(log())[before:] {

@@ -138,9 +138,10 @@ func TestRealUnreachableDestinationIsGivenUp(t *testing.T) {
 // TestRealJobRunLeavesThe030ForgetAndCheckAlone runs a job with the real
 // restic over a subscription outside the 0.3.0 scope (features []), at a
 // destination other than the default. The job gives the subscription a
-// key, but its 0.3.0 repository was never made: the nightly forget and
-// the weekly check then report JobDestinationNote instead of failing,
-// and create nothing there; the job's repository keeps its snapshot.
+// key, but its 0.3.0 repository was never made: the 0.3.0 forget then
+// reports JobDestinationNote instead of failing, its check has no unit
+// to check, and neither creates anything there; the job's repository
+// keeps its snapshot.
 func TestRealJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
 	bin := os.Getenv("RELICAL_RESTIC")
 	if bin == "" {
@@ -172,13 +173,14 @@ func TestRealJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
 			t.Errorf("%+v", r)
 		}
 	}
-	// Check of a subscription without units runs nothing; with a unit it
-	// reaches restic, which finds no repository.
+	// Check of a subscription without units runs nothing. Once 0.3.0
+	// covers it (a unit), its missing 0.3.0 repository is the 0.3.0
+	// failure again: restic finds no repository and creates none.
 	sub.Features = []string{"db"}
-	if r := e.Check(ctx, sub, ""); !r.OK || r.Note != JobDestinationNote {
+	if r := e.Check(ctx, sub, ""); r.OK || !strings.Contains(r.Error, "restic unlock: exit 10") || r.Note != "" {
 		t.Errorf("check: %+v", r)
 	}
-	if r := e.Forget(ctx, sub); !r.OK || r.Note != JobDestinationNote {
+	if r := e.Forget(ctx, sub); r.OK || !strings.Contains(r.Error, "restic unlock: exit 10") || r.Note != "" {
 		t.Errorf("forget with units: %+v", r)
 	}
 	if _, err := os.Stat(filepath.Join(old, "third.example.test")); !os.IsNotExist(err) {
@@ -191,6 +193,44 @@ func TestRealJobRunLeavesThe030ForgetAndCheckAlone(t *testing.T) {
 	}
 	if snaps, err := run.Snapshots(ctx, DBTag); err != nil || len(snaps) != 1 || snaps[0].ID != rs[0].Snapshot {
 		t.Fatalf("job snapshots %+v %v", snaps, err)
+	}
+}
+
+// TestRealJobRunRefusesToRecreateALostRepository proves with the real
+// restic that a job's run whose repository at the job's destination has
+// gone (the directory removed) after the job recorded a copy fails with
+// "nothing was created" and leaves the place empty, instead of making a
+// new repository there.
+func TestRealJobRunRefusesToRecreateALostRepository(t *testing.T) {
+	bin := os.Getenv("RELICAL_RESTIC")
+	if bin == "" {
+		t.Skip("RELICAL_RESTIC not set (run make tools, then make integration)")
+	}
+	ctx := context.Background()
+	e, _, _ := jobEnv(t)
+	e.Cfg.ResticBin = bin
+	e.ExtraEnv = map[string]string{"FAKE_LOG": filepath.Join(t.TempDir(), "log")}
+	jobs := t.TempDir()
+	e.Cfg.Destinations["d"] = config.Destination{Repository: t.TempDir() + "/{subscription}", Prune: "local"}
+	e.Cfg.Destinations["other"] = config.Destination{Repository: jobs + "/{subscription}", Prune: "local"}
+	e.Job.Sources = []string{"db"}
+	rs := e.BackupJob(ctx)
+	if len(rs) != 1 || !rs[0].OK || rs[0].Snapshot == "" {
+		t.Fatalf("first run: %+v", rs)
+	}
+	if err := e.Record(rs); err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(jobs, "example.test")
+	if err := os.RemoveAll(repo); err != nil {
+		t.Fatal(err)
+	}
+	rs = e.BackupJob(ctx)
+	if len(rs) != 1 || rs[0].OK || !strings.Contains(rs[0].Error, "nothing was created") {
+		t.Fatalf("lost repository: %+v", rs)
+	}
+	if _, err := os.Stat(repo); !os.IsNotExist(err) {
+		t.Errorf("a new repository was made: %v", err)
 	}
 }
 
