@@ -1623,6 +1623,29 @@ output, and a command recorded as refused that Plesk allows fails.
       copies stayed; the 0.3.0 report had 4 OK rows, 0 failed and 0
       warnings before and with the job.
 
+After the review (findings: the night could not prove the keep tag with
+two job copies of a unit; any failure of `subscription --create`
+counted as the licence's refusal), with the three job copies of step
+4, `fact_try` with the licence's reason and `timer_calendars`:
+
+- [x] `lab-lib-test.sh`: PASS, 21 checks (12 November 2026).
+- [x] `SLICE=1 PARTS=regression NAME=relical-v2-s2-f3 v2-lab.sh` on a
+      throwaway package built by `build-panel.sh` from `7d20997`, the
+      task with `v2` merged (0.4.0 release 1, SHA256 823f1478...2bee,
+      deleted after the run), same `BASE_ZIP` and image: PASS in 815 s
+      (12 November 2026). A first run on `64b60ed` failed in the upgrade
+      check: the archive timer had fired between the two looks at its
+      calendar and its `next_elapse` had moved an hour, which
+      `timer_calendars` now leaves out. 25 Relical screens and forms
+      opened, no line added to `panel.log`; 14 screens checked on their
+      HTML. Step times: regression 209, 2, 2, 90, 95, 84 (slice 1), 84
+      (5.1.2), 36 (5.1.3), 107 (5.1.4), 1 (5.1.5), 103 s. Each night
+      found 6 0.3.0 copies, added 3 and left 6; with the job, its 6
+      copies (three of each unit, made the same day) all stayed; the
+      0.3.0 report had 4 OK rows, 0 failed and 0 warnings before and
+      with the job. The second subscription was refused with "There are
+      no available resources of this type (domains) left".
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
