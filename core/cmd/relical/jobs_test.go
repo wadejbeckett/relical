@@ -52,6 +52,75 @@ func jobConfig(t *testing.T) (cfgPath, stateDir string) {
 	return cfgPath, filepath.Join(filepath.Dir(cfgPath), "state")
 }
 
+// keepEverything rewrites the config at cfgPath so its job j1 keeps
+// everything (archive): the five counts 0.
+func keepEverything(t *testing.T, cfgPath string) {
+	t.Helper()
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg["jobs"].([]any)[0].(map[string]any)["keep"] = map[string]any{"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 0, "everything": true}
+	if b, err = json.Marshal(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A job with Keep everything (archive) thins nothing. backup --job runs
+// its backups and then its forget, which runs no restic at all (no
+// unlock, no forget, no prune) and is OK with KeepEverythingNote;
+// forget --job runs no restic either. Both record the forget in
+// state-jobs.json.
+func TestKeepEverythingJobRunsNoForget(t *testing.T) {
+	cfg, state := jobConfig(t)
+	keepEverything(t, cfg)
+	code, out := runCLI("-config", cfg, "backup", "--job", "j1")
+	var rs []job.Result
+	if code != 0 || json.Unmarshal([]byte(out), &rs) != nil || len(rs) != 3 {
+		t.Fatalf("%d %s", code, out)
+	}
+	if r := rs[2]; !r.OK || r.Job != "j1" || r.Subscription != "example.test" || r.Action != "forget" || r.Note != job.KeepEverythingNote || r.Error != "" {
+		t.Errorf("forget: %+v", r)
+	}
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(fakeLog()), "\n") {
+		if l != "cat config" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) != 2 || !strings.Contains(lines[0], " backup ") || !strings.Contains(lines[1], " backup ") {
+		t.Errorf("not the two backups alone:\n%s", fakeLog())
+	}
+	for _, word := range []string{"unlock", "forget", "prune"} {
+		if strings.Contains(fakeLog(), word) {
+			t.Errorf("ran %s:\n%s", word, fakeLog())
+		}
+	}
+	if err := os.Truncate(os.Getenv("FAKE_LOG"), 0); err != nil {
+		t.Fatal(err)
+	}
+	code, out = runCLI("-config", cfg, "forget", "--job", "j1")
+	if code != 0 || json.Unmarshal([]byte(out), &rs) != nil || len(rs) != 1 {
+		t.Fatalf("%d %s", code, out)
+	}
+	if r := rs[0]; !r.OK || r.Job != "j1" || r.Subscription != "example.test" || r.Action != "forget" || r.Note != job.KeepEverythingNote {
+		t.Errorf("forget --job: %+v", r)
+	}
+	if l := fakeLog(); l != "" {
+		t.Errorf("forget --job ran restic:\n%s", l)
+	}
+	if js, _ := job.ReadJobState(state); js["j1"]["example.test"]["repository"]["forget"].Note != job.KeepEverythingNote {
+		t.Errorf("the forget is not in state-jobs.json: %+v", js)
+	}
+}
+
 func fakeLog() string {
 	b, _ := os.ReadFile(os.Getenv("FAKE_LOG"))
 	return string(b)

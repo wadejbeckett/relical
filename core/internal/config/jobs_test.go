@@ -194,9 +194,15 @@ func TestJobRefusals(t *testing.T) {
 		{"keep negative", []map[string]any{jobWith(func(j map[string]any) {
 			j["keep"] = map[string]any{"hourly": -1, "daily": 14, "weekly": 0, "monthly": 0, "last": 0}
 		})}, "job j1: keep.hourly -1 must be a whole number from 0 to 999"},
-		{"keep everything", []map[string]any{jobWith(func(j map[string]any) {
-			j["keep"] = map[string]any{"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 0, "everything": true}
-		})}, "job j1: keep.everything is not built in this version"},
+		{"keep everything with a daily count", []map[string]any{jobWith(func(j map[string]any) {
+			j["keep"] = map[string]any{"hourly": 0, "daily": 14, "weekly": 0, "monthly": 0, "last": 0, "everything": true}
+		})}, "job j1: keep.everything keeps every copy, so keep.daily must be 0, not 14"},
+		{"keep everything with an hourly count", []map[string]any{jobWith(func(j map[string]any) {
+			j["keep"] = map[string]any{"hourly": 1, "daily": 0, "weekly": 0, "monthly": 0, "last": 0, "everything": true}
+		})}, "job j1: keep.everything keeps every copy, so keep.hourly must be 0, not 1"},
+		{"keep everything with a negative count", []map[string]any{jobWith(func(j map[string]any) {
+			j["keep"] = map[string]any{"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": -1, "everything": true}
+		})}, "job j1: keep.everything keeps every copy, so keep.last must be 0, not -1"},
 		{"leave out patterns", []map[string]any{jobWith(func(j map[string]any) { j["leave_out"] = []any{"cache/**"} })}, "job j1: leave_out is not built in this version"},
 		{"extra folders", []map[string]any{jobWith(func(j map[string]any) { j["extra_folders"] = []any{"/srv/data"} })}, "job j1: extra_folders is not built in this version"},
 		{"mailbox clean-up", []map[string]any{jobWith(func(j map[string]any) {
@@ -227,6 +233,35 @@ func TestJobRefusals(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want %q", tc.what, err, tc.want)
 		}
+	}
+}
+
+// Keep everything (archive) loads with the five counts 0, and never as a
+// retention: Keep.Retention of such a Keep keeps nothing, so a forget
+// that used it by mistake would be refused by its guard, not thin.
+func TestKeepEverythingLoads(t *testing.T) {
+	c, err := loadJobs(t, jobWith(func(j map[string]any) {
+		j["keep"] = map[string]any{"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 0, "everything": true}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := c.Jobs[0].Keep; !k.Everything || k.Retention() != (Retention{}) {
+		t.Errorf("%+v", k)
+	}
+	// Every count above 0 beside it is refused, each by name, so a record
+	// can never mean both a Keep table and Keep everything.
+	_, err = loadJobs(t, jobWith(func(j map[string]any) {
+		j["keep"] = map[string]any{"hourly": 24, "daily": 14, "weekly": 8, "monthly": 12, "last": 3, "everything": true}
+	}))
+	for _, k := range []string{"hourly must be 0, not 24", "daily must be 0, not 14", "weekly must be 0, not 8", "monthly must be 0, not 12", "last must be 0, not 3"} {
+		if err == nil || !strings.Contains(err.Error(), "keep.everything keeps every copy, so keep."+k) {
+			t.Errorf("%s: %v", k, err)
+		}
+	}
+	// "Keep at least one copy" is a rule of the Keep table alone.
+	if err != nil && strings.Contains(err.Error(), "keep at least one copy") {
+		t.Errorf("%v", err)
 	}
 }
 
@@ -519,8 +554,9 @@ func TestRunsJobTurnedOffLoads(t *testing.T) {
 	}
 }
 
-// The contract's config with two jobs on their own Runs loads: j1 every
-// hour at minute 15 and on, j2 weekly on Sunday at 03:00 and off.
+// The contract's config with three jobs on their own Runs loads: j1 every
+// hour at minute 15 and on, j2 weekly on Sunday at 03:00 and off, j3
+// daily at 01:00 with Keep everything (archive) and on.
 func TestRunsContractFixtureLoads(t *testing.T) {
 	b, err := os.ReadFile("../../../panels/plesk/tests/fixtures/contract/config-jobs-runs.json")
 	if err != nil {
@@ -530,10 +566,10 @@ func TestRunsContractFixtureLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Jobs) != 2 {
+	if len(c.Jobs) != 3 {
 		t.Fatalf("%+v", c.Jobs)
 	}
-	j1, j2 := c.Jobs[0], c.Jobs[1]
+	j1, j2, j3 := c.Jobs[0], c.Jobs[1], c.Jobs[2]
 	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	if j1.ID != "j1" || j1.Name != "Hourly sites" || strings.Join(j1.Sources, ",") != "files,db" || !j1.Enabled ||
 		j1.Runs == nil || *j1.Runs != (Runs{Every: RunsHours, Hours: 1, Minute: 15}) ||
@@ -544,6 +580,11 @@ func TestRunsContractFixtureLoads(t *testing.T) {
 		j2.Runs == nil || *j2.Runs != (Runs{Every: RunsWeekly, At: "03:00", Weekday: "sunday"}) ||
 		j2.Keep.Retention() != (Retention{Daily: 14, Weekly: 8, Monthly: 12}) {
 		t.Errorf("j2 %+v", j2)
+	}
+	if j3.ID != "j3" || j3.Name != "Site archive" || strings.Join(j3.Sources, ",") != "files,db" || !j3.Enabled ||
+		j3.Runs == nil || *j3.Runs != (Runs{Every: RunsDaily, At: "01:00"}) ||
+		j3.Keep != (Keep{Everything: true}) || j3.Destination != "d1" {
+		t.Errorf("j3 %+v", j3)
 	}
 	for _, j := range c.Jobs {
 		if s, ok := j.RunsSinceTime(); !ok || !s.Equal(since) {
