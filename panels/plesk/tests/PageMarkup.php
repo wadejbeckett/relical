@@ -73,11 +73,97 @@ final class PageMarkup
     /** The JSON of a page script's data-config attribute on the element with $id. */
     public static function config(string $html, string $id): array
     {
-        if (preg_match('/<div id="' . preg_quote($id, '/') . '" data-config="([^"]*)"/', $html, $m) !== 1) {
+        if (preg_match('/<div\b[^>]*\sid="' . preg_quote($id, '/') . '" data-config="([^"]*)"/', $html, $m) !== 1) {
             return [];
         }
 
         return (array) json_decode(html_entity_decode($m[1], ENT_QUOTES), true);
+    }
+
+    /**
+     * The "#id" parts of the order list of the element with $box whose
+     * markup does not stand before the page script that reads that element
+     * (getElementById('$box')): a browser runs the script as it reaches
+     * it, so getElementById finds nothing for such a part and the row is
+     * left where it stands.
+     *
+     * @return list<string> the parts the script cannot find
+     */
+    public static function orderedIdsAfterScript(string $html, string $box): array
+    {
+        $scriptAt = false;
+        preg_match_all('#<script[^>]*>(.*?)</script>#s', $html, $m, PREG_OFFSET_CAPTURE);
+        foreach ($m[0] as $i => [, $at]) {
+            if (str_contains($m[1][$i][0], "getElementById('" . $box . "')")) {
+                $scriptAt = $at;
+                break;
+            }
+        }
+        if ($scriptAt === false) {
+            return ['(no script reads #' . $box . ')'];
+        }
+        $late = [];
+        foreach ((array) (self::config($html, $box)['order'] ?? []) as $part) {
+            if (!is_string($part) || $part === '' || $part[0] !== '#') {
+                continue;
+            }
+            $at = strpos($html, 'id="' . substr($part, 1) . '"');
+            if ($at === false || $at > $scriptAt) {
+                $late[] = $part;
+            }
+        }
+
+        return $late;
+    }
+
+    /**
+     * The elements of $receivers (ids of the page's own markup that a page
+     * script fills with rows of Plesk's form) that would stay outside the
+     * form: neither inside the form nor inside a row that the order list
+     * of the script box $box moves into it. A field moved there is no
+     * longer part of the form, and Plesk's submit leaves it out.
+     *
+     * @param list<string> $receivers
+     * @return list<string> the receivers left outside the form, each with why
+     */
+    public static function receiversOutsideForm(string $html, string $box, array $receivers): array
+    {
+        $ordered = [];
+        foreach ((array) (self::config($html, $box)['order'] ?? []) as $part) {
+            if (is_string($part) && $part !== '' && $part[0] === '#') {
+                $ordered[substr($part, 1)] = true;
+            }
+        }
+        $dom = new \DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $dom->loadHTML('<!DOCTYPE html><html><body>' . $html . '</body></html>');
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+        $xpath = new \DOMXPath($dom);
+        $outside = [];
+        foreach ($receivers as $id) {
+            $found = $xpath->query('//*[@id="' . $id . '"]');
+            if ($found === false || $found->length !== 1) {
+                $outside[] = $id . ' (not on the page once)';
+                continue;
+            }
+            $inside = false;
+            for ($node = $found->item(0); $node instanceof \DOMElement; $node = $node->parentNode) {
+                $pleskForm = $node->tagName === 'form' && !str_contains($node->getAttribute('class'), 'relical-run-now');
+                if ($pleskForm || isset($ordered[$node->getAttribute('id')])) {
+                    $inside = true;
+                    break;
+                }
+            }
+            if (!$inside) {
+                $outside[] = $id;
+            }
+        }
+
+        return $outside;
     }
 
     /**

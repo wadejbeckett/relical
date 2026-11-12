@@ -796,9 +796,9 @@ final class BackupJobsViewTest extends TestCase
                 self::assertMatchesRegularExpression('/name="' . $part . '(\[\])?"/', $html, $part);
             }
         }
-        $at = -1;
+        $formEnd = (int) strrpos($html, '</form>');
         foreach (['id="relical-job-covers"', 'id="relical-job-type"', 'id="relical-job-keep"', 'id="relical-job-runs"'] as $part) {
-            self::assertGreaterThan($at, $at = (int) strpos($html, $part), $part . ' follows');
+            self::assertGreaterThan($formEnd, (int) strpos($html, $part), $part . ' follows the form');
         }
         // Leave out log files stands under Website files, and the group line above the ticks.
         self::assertSame('job_leave_out_logs', $config['names']['leave_out_logs']);
@@ -806,6 +806,33 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame('For each covered subscription:', $config['group']);
         self::assertSame([], PageMarkup::duplicateIds($html));
         self::assertSame(1, substr_count($html, 'id="btn-send"'), 'one Plesk form');
+    }
+
+    /**
+     * A browser runs each page script as it reaches it, so every row the
+     * order list names by id must stand before the script that reads the
+     * list, or the row stays below the form. And the rows that take in
+     * Plesk's own fields (the Runs fields, the Keep radios and counts)
+     * must end up inside the form, or Plesk's submit leaves those fields
+     * out and Save is refused: on Add job, blank and after Duplicate, and
+     * on the page of one job.
+     */
+    public function testEveryRowTheOrderListNamesStandsBeforeItsScriptAndItsFieldsStayInTheForm(): void
+    {
+        $pages = [
+            'Add job' => [self::add(), 'relical-job', ['relical-runs-fields', 'relical-keep-fields', 'relical-keep-choice']],
+            'Add job after Duplicate' => [self::add(self::DESTINATIONS, [], 334, self::fixtureRecords()[2]), 'relical-job', ['relical-runs-fields', 'relical-keep-fields', 'relical-keep-choice']],
+            'the page of one job' => [self::edit(self::job(), self::runsResults(), self::locks()), 'relical-job-saved', ['relical-runs-fields']],
+        ];
+        foreach ($pages as $page => [$html, $box, $receivers]) {
+            self::assertNotSame([], PageMarkup::config($html, $box)['order'] ?? [], $page);
+            self::assertSame([], PageMarkup::orderedIdsAfterScript($html, $box), $page . ': rows the script cannot find');
+            self::assertSame([], PageMarkup::receiversOutsideForm($html, $box, $receivers), $page . ': fields left outside the form');
+        }
+        // The checks themselves: a row that follows the script, and a place for fields outside every ordered row, are caught.
+        $late = '<form></form><div id="b" data-config="' . htmlspecialchars('{"order":["x","#r1","#r2"]}', ENT_QUOTES) . '"><div id="r1"><div id="f1"></div></div></div><script>document.getElementById(\'b\');</script><div id="r2"></div><div id="f2"></div>';
+        self::assertSame(['#r2'], PageMarkup::orderedIdsAfterScript($late, 'b'));
+        self::assertSame(['f2'], PageMarkup::receiversOutsideForm($late, 'b', ['f1', 'f2']));
     }
 
     /**

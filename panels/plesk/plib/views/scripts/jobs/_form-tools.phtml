@@ -7,14 +7,18 @@
  * Keep everything; and the place of Leave out log files under Website
  * files.
  *
- * The page script stands after the form, so the form's markup exists when
- * it runs. It sets the rows in CONTENT's order (BackupJobsView::FORM_ORDER),
- * puts the Keep radios and the five Keep counts of Plesk's form into the
- * Keep row (they stay Plesk's fields, so their names and refusals are as
- * built) and shows the Keep table only while it is chosen, adds the group
- * line above the Back up ticks, puts Leave out log files under Website files
- * and shows it only while Website files is ticked, and keeps the G13 line
- * true to Runs and the Keep table as they change. Every line is in the HTML
+ * The page script stands after the form and after every row it places
+ * (the Runs row comes first, with its own script, which fills it with the
+ * Runs fields), so their markup exists when it runs: a row its order list
+ * names that stood after it would stay below the form, and the Runs
+ * fields in it would no longer be posted. It sets the rows in CONTENT's
+ * order (BackupJobsView::FORM_ORDER) inside the form, puts the Keep radios
+ * and the five Keep counts of Plesk's form into the Keep row (they stay
+ * Plesk's fields, so their names and refusals are as built) and shows the
+ * Keep table only while it is chosen, adds the group line above the Back
+ * up ticks, puts Leave out log files under Website files and shows it
+ * only while Website files is ticked, and keeps the G13 line true to Runs
+ * and the Keep table as they change. Every line is in the HTML
  * as it arrives: the G13 line for the form's values, and Keep everything's
  * line. Without the script these rows stand below the form and the page
  * still works.
@@ -25,6 +29,7 @@ use Noiz\Relical\BackupJobsView;
 
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 ?>
+<?php include __DIR__ . '/_runs.phtml'; ?>
 <div id="relical-job" data-config="<?php echo $e(json_encode(BackupJobsView::formScript(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
     <?php foreach ($this->plainRows as $row): ?>
     <div class="relical-dest-rows relical-job-plain" id="<?php echo $e($row['id']); ?>">
@@ -137,4 +142,3 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
     showG13();
 })();
 </script>
-<?php include __DIR__ . '/_runs.phtml'; ?>
