@@ -55,6 +55,24 @@ final class ControllerRedirectTest extends TestCase
     }
 
     /**
+     * Overview counts a running job by the job locks that are held, not
+     * by its last result: indexAction reads running.php, turns it into
+     * locks with BackupJobsView::locks and gives their 'jobs' list to the
+     * Jobs tile (Overview::jobsTile, tested in OverviewPageTest). Without
+     * that last argument the tile never says "n running".
+     */
+    public function testOverviewGivesTheHeldJobLocksToTheJobsTile(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/IndexController.php');
+        self::assertSame(1, preg_match('/public function indexAction\(\)\s*\{(.*?)\n    \}/s', $source, $m));
+        $body = $m[1];
+
+        self::assertSame(1, preg_match('/\$(\w+) = RootScripts::run\(\'running\.php\', \[\], self::SCRIPT_TIMEOUT\);/', $body, $run), 'Overview reads the held locks');
+        self::assertSame(1, preg_match('/\$(\w+) = BackupJobsView::locks\(\$' . $run[1] . '\[\'code\'\] === 0 \? \$' . $run[1] . '\[\'data\'\] : null, RootScripts::error\(\$' . $run[1] . '\)\);/', $body, $locks), 'running.php goes through BackupJobsView::locks');
+        self::assertSame(1, preg_match('/Overview::jobsTile\(\$records, \$results, self::zone\(\), new DateTimeImmutable\(\'now\'\), \$' . $locks[1] . '\[\'jobs\'\]\);/', $body), 'the Jobs tile gets the held job locks');
+    }
+
+    /**
      * Every POST of the Jobs pages (Add job, a job's Save, Run now) is
      * answered with Plesk's JSON redirect, to an absolute action URL, and
      * Run now's GET only redirects to the job's page.
