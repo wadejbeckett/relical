@@ -1540,10 +1540,21 @@ destination `d1` on a second SFTP host, which nothing is written to):
    lists `j1`; the 0.3.0 units are unchanged. Run now on the job's page:
    one job copy of each (`job:j1`, `relical-job`) in the 0.3.0
    repository, and every 0.3.0 copy left by the run and the job's forget.
+   Then `backup --job j1 --no-forget` twice, as slice 1.6 does: three job
+   copies of each unit, all made the same day, and the 0.3.0 copies
+   unchanged. The step fails unless the 0.3.0 retention, applied to the
+   job's copies alone (`retained030`), would keep only four of the six.
 5. The night with the job (regression 5.1.4): the same as 3, and the
-   job's copies are all still there after the night's 0.3.0 forget (they
-   lie between the oldest 0.3.0 copy and the night's, where the 0.3.0
-   retention would remove them without `--keep-tag relical-job`). The
+   job's six copies are all still there after the night's 0.3.0 forget.
+   The 0.3.0 forget groups by tags, so the job's copies form their own
+   groups beside the 0.3.0 ones; with two copies of a unit made on one
+   day restic keeps both whatever the tags (the day's last, and the
+   oldest for a count it cannot fill), so the third copy of step 4 is
+   what makes this a proof: without `--keep-tag relical-job` the night
+   removes the middle job copy of each unit (checked with restic 0.19.1
+   on a scratch repository: `forget --dry-run --group-by tags
+   --keep-daily 14 --keep-weekly 8 --keep-monthly 12` keeps 2 of 3 job
+   copies, and all 3 with `--keep-tag relical-job`). The
    0.3.0 report's counts, rows (subscription, unit, result, error),
    warnings, critical lines, renamed and skipped lines and archives are
    those of the report before the job (`report030` leaves out only the
@@ -1557,7 +1568,11 @@ destination `d1` on a second SFTP host, which nothing is written to):
    files failure. The trial licence refuses a second subscription (lab
    fact 3); the step tries to make one and fails the run if the licence
    ever allows it, so the lab is extended then instead of passing without
-   it. Until then it is proved by the core's
+   it. The refusal counts only when Plesk gives the licence's reason, `no
+   available resources of this type (domains)` (`fact_try` with a
+   reason, also in the fresh part's facts): a refusal for another reason,
+   such as a wrong IP address, a missing plan or a changed option, fails
+   the run with Plesk's output. Until then it is proved by the core's
    `TestJobOnlyInvalidLineIsNoPartOfThe030Runs`,
    `TestJobsOnlyLineIsNoPartOfThe030Runs` and
    `TestReportLeavesJobOnlySubscriptionsOutOfThe030Part`
@@ -1581,7 +1596,10 @@ tags in any order, refused across two days), `report030` (equal across a
 jobs part, times and sizes; different for a change of any count, row,
 warning, failure, critical or skipped line), `form_value` (any attribute
 order; of radio buttons the checked one) and `status_row`; seven
-mutations of these helpers each turn it red.
+mutations of these helpers each turn it red. Part 7 also proves
+`fact_try` (moved to `lab-lib.sh`) with `px` stood in for: the licence's
+refusal passes, a refusal for another reason fails and shows Plesk's
+output, and a command recorded as refused that Plesk allows fails.
 
 - [x] `lab-lib-test.sh`: PASS, 19 checks (12 November 2026).
 - [x] `SLICE=1 PARTS=regression NAME=relical-v2-s2-f3 v2-lab.sh` on a

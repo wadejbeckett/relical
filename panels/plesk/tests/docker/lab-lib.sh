@@ -589,3 +589,18 @@ form_value() {
 status_row() {
     perl -0ne 'my $s = "'"$2"'"; while (m{<tr\b[^>]*>(.*?)</tr>}gs) { my @c = map { my $t = $_; $t =~ s/<[^>]*>/ /g; $t =~ s/\s+/ /g; $t =~ s/^ | $//g; $t } ($1 =~ m{<td\b[^>]*>(.*?)</td>}gs); next unless @c && $c[0] eq $s; print join(" | ", grep { $_ ne "" } @c); last }' "$1"
 }
+
+# fact_try <what> <allowed|refused> <command> [<reason>]: runs the
+# command in the Plesk container, prints what Plesk did, and fails when
+# that is not the outcome TEST-PLAN.md records; with <reason>, a refusal
+# counts only when Plesk's output contains it (a refusal for another
+# reason, such as a changed option, is not the lab fact).
+fact_try() {
+    local out got
+    if out=$(px "$3" 2>&1); then got=allowed; else got=refused; fi
+    printf 'fact: %s is %s%s\n' "$1" "$got" "$([ "$got" = refused ] && printf ': %s' "$(tr '\n' ' ' <<<"$out")")"
+    [ "$got" = "$2" ] || fail "$1 is $got, but TEST-PLAN.md records it as $2: the lab fact needs a new look"
+    if [ "$got" = refused ] && [ -n "${4:-}" ] && ! grep -qF -- "$4" <<<"$out"; then
+        fail "$1 was refused, but not for the reason TEST-PLAN.md records ('$4'): $out"
+    fi
+}

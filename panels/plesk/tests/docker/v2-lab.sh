@@ -315,24 +315,15 @@ login_check() {
     ok "a plain plesk login link lands on /cp/home and one with success_redirect_url on the extension's first page (200, the link's session kept); Plesk is configured and asks for no contact details; every page carries the End-User License Agreement modal for a person to accept"
 }
 
-# facts: the trial licence and Plesk's tabs, printed for TEST-PLAN.md.
-# fact_try <what> <allowed|refused> <command>: runs the command in the
-# Plesk container, prints what Plesk did, and fails when that is not the
-# outcome TEST-PLAN.md records.
-fact_try() {
-    local out got
-    if out=$(px "$3" 2>&1); then got=allowed; else got=refused; fi
-    printf 'fact: %s is %s%s\n' "$1" "$got" "$([ "$got" = refused ] && printf ': %s' "$(tr '\n' ' ' <<<"$out")")"
-    [ "$got" = "$2" ] || fail "$1 is $got, but TEST-PLAN.md records it as $2: the lab fact needs a new look"
-}
-
+# facts: the trial licence and Plesk's tabs, printed for TEST-PLAN.md
+# (fact_try is in lab-lib.sh).
 facts() {
     local ip p
     say "fresh facts. the trial licence"
     px 'plesk bin keyinfo --list' > "$WORK/keyinfo.txt" 2>&1 || true
     grep -E '^lim_(cl|dom|domain_aliases|subdom|resellers|date):' "$WORK/keyinfo.txt" | sed 's/^/  /' || true
     ip=$(px "plesk bin ipmanage --ip_list | awk 'NR==2 {split(\$3, a, \":\"); split(a[2], b, \"/\"); print b[1]}'")
-    fact_try "a second subscription" refused "plesk bin subscription --create second.example.test -owner admin -service-plan 'Default Domain' -ip $ip -login seconduser -passwd 'Sec0nd-Pass-x1'"
+    fact_try "a second subscription" refused "plesk bin subscription --create second.example.test -owner admin -service-plan 'Default Domain' -ip $ip -login seconduser -passwd 'Sec0nd-Pass-x1'" 'no available resources of this type (domains)'
     fact_try "an additional domain in example.test" refused 'plesk bin site --create extra.example.test -webspace-name example.test'
     fact_try "a subdomain of example.test" allowed 'plesk bin subdomain --create sub -domain example.test'
     fact_try "a second customer" refused "plesk bin customer --create cust2 -name 'Customer Two' -passwd 'Cust2-Pass-x9' -email cust2@example.test"
@@ -655,7 +646,7 @@ night030() {
     [ "$(repo_ids)" = "$before" ] || fail "the weekly check ($1) changed the snapshots of example.test's repository"
     px "$R report" > "$WORK/report-$1.json" || fail "relical report ($1): $(head -c 600 "$WORK/report-$1.json")"
     NIGHT_NOTE="backup --all and check --all each to its end with exit 0; the 0.3.0 copies $(jq length "$WORK/plain-$1-0.json") before, 3 new, $(jq length "$WORK/plain-$1-1.json") after, the oldest and newest of each unit"
-    if [ -n "$jobs0" ]; then NIGHT_NOTE+=", the job's $(wc -l <<<"$jobs0") copies all kept"; fi
+    if [ -n "$jobs0" ]; then NIGHT_NOTE+=", the job's $(wc -l <<<"$jobs0") copies all kept (--keep-tag relical-job)"; fi
     NIGHT_NOTE+="; the check changed no snapshot"
 }
 
@@ -696,7 +687,23 @@ regression_1_job() {
     jq -e 'all(.[]; (.tags | index("job:j1")) and (.tags | index("relical-job")))' "$WORK/job-snaps-reg.json" >/dev/null || fail "a job copy lacks the tag job:j1 or relical-job"
     [ "$(plain_snaps | ids)" = "$p0" ] || fail "Run now and the job's forget removed or added a 0.3.0 copy: $(diff <(echo "$p0") <(plain_snaps | ids))"
     [ "$(repo_ids)" = "$(cat <(echo "$p0") <(ids < "$WORK/job-snaps-reg.json") | LC_ALL=C sort)" ] || fail "example.test's repository holds other snapshots than the 0.3.0 copies and the job's two"
-    ok "destination $D030 on the 0.3.0 host, user and path and the job j1 (Website files, Databases, Keep 0/14/8/12/0) added over HTTP; config.json gained only their entries, the 0.3.0 timers' units unchanged, the inventory keeps example.test's 0.3.0 features and adds j1; Run now made one job copy of each (job:j1, relical-job) in the 0.3.0 repository and left all $(wc -l <<<"$p0") 0.3.0 copies"
+    # Two more job copies of each, without the job's forget, so that each
+    # job group holds three copies made on one day: the 0.3.0 retention
+    # (Daily 14, Weekly 8, Monthly 12, grouped by tags) would remove the
+    # middle one of each, so the night's forget leaves them all only
+    # through --keep-tag relical-job (as slice 1.6 does on a fresh server).
+    for n in 1 2; do
+        px "$R backup --job j1 --no-forget" > "$WORK/bjob-reg-$n.json" || { cat "$WORK/bjob-reg-$n.json"; fail "backup --job j1 --no-forget $n on the upgraded server"; }
+        jt "$WORK/bjob-reg-$n.json" 'all(.[]; .ok == true) and all(.[]; .action != "forget")' || fail "backup --job j1 --no-forget $n on the upgraded server: $(cat "$WORK/bjob-reg-$n.json")"
+    done
+    job_snaps > "$WORK/job-snaps-reg.json"
+    [ "$(count files < "$WORK/job-snaps-reg.json")" = 3 ] && [ "$(count db:example_wp < "$WORK/job-snaps-reg.json")" = 3 ] && [ "$(jq length "$WORK/job-snaps-reg.json")" = 6 ] \
+        || fail "three job copies of each expected on the upgraded server: $(jq -c '[.[] | {id: .id[:8], tags}]' "$WORK/job-snaps-reg.json")"
+    [ "$(retained030 "$WORK/job-snaps-reg.json" | wc -l)" = 4 ] \
+        || fail "the job's copies are not three of each made on one day, which the 0.3.0 retention without --keep-tag relical-job would thin to two: $(jq -c '[.[] | {id: .id[:8], time, tags}]' "$WORK/job-snaps-reg.json")"
+    [ "$(plain_snaps | ids)" = "$p0" ] || fail "backup --job j1 --no-forget removed or added a 0.3.0 copy: $(diff <(echo "$p0") <(plain_snaps | ids))"
+    [ "$(repo_ids)" = "$(cat <(echo "$p0") <(ids < "$WORK/job-snaps-reg.json") | LC_ALL=C sort)" ] || fail "example.test's repository holds other snapshots than the 0.3.0 copies and the job's six"
+    ok "destination $D030 on the 0.3.0 host, user and path and the job j1 (Website files, Databases, Keep 0/14/8/12/0) added over HTTP; config.json gained only their entries, the 0.3.0 timers' units unchanged, the inventory keeps example.test's 0.3.0 features and adds j1; Run now made one job copy of each (job:j1, relical-job) in the 0.3.0 repository and left all $(wc -l <<<"$p0") 0.3.0 copies; two runs of backup --job j1 --no-forget made three job copies of each on one day, of which the 0.3.0 retention alone would remove the middle one"
 }
 
 # regression_1_night: the night's backup and the weekly check again, now
@@ -724,7 +731,7 @@ regression_1_night() {
 regression_1_outside() {
     local ip
     ip=$(px "plesk bin ipmanage --ip_list | awk 'NR==2 {split(\$3, a, \":\"); split(a[2], b, \"/\"); print b[1]}'")
-    fact_try "a second subscription" refused "plesk bin subscription --create second.example.test -owner admin -service-plan 'Default Domain' -ip $ip -login seconduser -passwd 'Sec0nd-Pass-x1'"
+    fact_try "a second subscription" refused "plesk bin subscription --create second.example.test -owner admin -service-plan 'Default Domain' -ip $ip -login seconduser -passwd 'Sec0nd-Pass-x1'" 'no available resources of this type (domains)'
     ok "a second subscription is refused by the trial licence (lab fact 3), so a subscription outside the 0.3.0 scope with a broken home is not made here; the core's TestJobOnlyInvalidLineIsNoPartOfThe030Runs, TestJobsOnlyLineIsNoPartOfThe030Runs and TestReportLeavesJobOnlySubscriptionsOutOfThe030Part and the extension's testAFilesFailureOnlyAJobWantsIsMarkedJobsOnly and testAFilesFailureOutsideTheScopeIsWrittenOnlyForAJobThatCoversItAndTicksFiles prove it, with the other tests TEST-PLAN.md names"
 }
 

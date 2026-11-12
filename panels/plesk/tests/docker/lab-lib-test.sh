@@ -8,9 +8,9 @@
 # HTML (doubled ids, a script before its form, Run now) fail on bad
 # fixture pages and pass on good ones; and the readers of the regression
 # part's 0.3.0 server with a job (retained030, report030, form_value,
-# status_row) on fixtures. It uses only alpine:3 and
-# atmoz/sftp:alpine (both small), publishes no port, and removes every
-# container and network it made.
+# status_row) on fixtures, and fact_try with px stood in for. It uses
+# only alpine:3 and atmoz/sftp:alpine (both small), publishes no port,
+# and removes every container and network it made.
 #
 # Usage:
 #   panels/plesk/tests/docker/lab-lib-test.sh
@@ -372,5 +372,24 @@ EOH
 [ "$(status_row "$WORK/settings.html" 'Plesk configuration')" = 'Plesk configuration | panel-config OK | 2026-11-12 03:02' ] || fail "status_row of the Plesk configuration"
 [ -z "$(status_row "$WORK/settings.html" other.example.test)" ] || fail "status_row gave a row for a subscription not in the table"
 pass "form_value reads a field's value in any attribute order, of radio buttons the checked one's; status_row gives a status row's cells as text, nothing for a subscription not listed"
+
+# fact_try: a lab fact holds only when Plesk did what TEST-PLAN.md
+# records, and a refusal counts only when Plesk gave the reason the fact
+# names (a refusal for another reason, such as a bad option, is no fact).
+# px is stood in for by a function that prints a message and exits 1 or 0.
+LIC='Error: no available resources of this type (domains) left'
+(px() { printf '%s\n' "$LIC"; return 1; }; fact_try "a second subscription" refused cmd 'no available resources of this type (domains)') > "$WORK/fact-lic.txt" 2>&1 \
+    || fail "fact_try failed on the licence's refusal: $(cat "$WORK/fact-lic.txt")"
+grep -qF 'fact: a second subscription is refused: Error: no available resources' "$WORK/fact-lic.txt" || fail "fact_try did not print the refusal: $(cat "$WORK/fact-lic.txt")"
+if (px() { printf 'Unable to find service plan Default Domain\n'; return 1; }; fact_try "a second subscription" refused cmd 'no available resources of this type (domains)') > "$WORK/fact-other.txt" 2>&1; then
+    fail "fact_try counted a refusal for another reason as the licence's: $(cat "$WORK/fact-other.txt")"
+fi
+grep -qF 'Unable to find service plan Default Domain' "$WORK/fact-other.txt" || fail "fact_try did not show the other refusal's output: $(cat "$WORK/fact-other.txt")"
+if (px() { return 0; }; fact_try "a second subscription" refused cmd 'no available resources of this type (domains)') > "$WORK/fact-allowed.txt" 2>&1; then
+    fail "fact_try passed a fact recorded as refused that Plesk allowed"
+fi
+(px() { printf 'Error: something\n'; return 1; }; fact_try "a second customer" refused cmd) > "$WORK/fact-any.txt" 2>&1 || fail "fact_try without a reason refused a refusal: $(cat "$WORK/fact-any.txt")"
+(px() { return 0; }; fact_try "a subdomain" allowed cmd) > /dev/null 2>&1 || fail "fact_try failed on an allowed fact recorded as allowed"
+pass "fact_try passes the refusal TEST-PLAN.md records only with the reason it names, fails on a refusal for another reason (showing Plesk's output) and on an allowed command"
 
 printf '\nPASS (%s checks)\n' "$PASSES"
