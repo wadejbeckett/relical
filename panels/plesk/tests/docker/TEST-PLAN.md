@@ -1708,6 +1708,197 @@ counted as the licence's refusal), with the three job copies of step
       their HTML. Step times: regression 186, 4, 5, 100, 107, 86, 82
       (5.1.2), 32 (5.1.3), 91 (5.1.4), 1 (5.1.5), 96 s.
 
+## v2 slice 2: the lab run (task S2-L1, 12 November 2026)
+
+`v2-lab.sh SLICE=2` proves slice 2 on the real panel with the package
+`relical-0.4.0-S2-L1-8866828.zip` (0.4.0 release 2, built by
+`build-panel.sh` from the task's stamp commit; the later commits change
+only `panels/plesk/tests/docker`, `TEST-PLAN.md` and `CHANGELOG.md`,
+which the package does not ship). Its three parts use their own
+containers and ran at the same time as three runs of the script with
+`NAME=relical-v2-s2-l1` and one part each:
+
+    SLICE=2 NAME=relical-v2-s2-l1 PARTS=fresh ZIP=<package> v2-lab.sh
+    SLICE=2 NAME=relical-v2-s2-l1 PARTS=regression ZIP=<package> BASE_ZIP=<0.3.0> NEXT_ZIP=<release 3> v2-lab.sh
+    SLICE=2 NAME=relical-v2-s2-l1 PARTS=upgrade ZIP=<package> PREV_ZIP=<slice 1 package> v2-lab.sh
+
+### The timer in the lab
+
+`relical-jobs.timer` elapses at :00, :15, :30 and :45; the checks wait
+for the real timer and never start `relical-jobs.service` by hand. A
+job's slot is the first whole minute at least a minute ahead of the
+container's clock (`date +%Z%z` in the container: the core's zone, the
+zone Runs are counted in; UTC+0000 in the image), and the timer's next
+elapse (`NextElapseUSecRealtime`) must be at least two minutes away,
+else the check waits for it to pass (`lab_slot`, `wait_elapse_gap`).
+A start must come from `backup --due`: the run log's note `job J
+started, due at <slot>` for that slot, and every start line of `backup
+--job J` written by a pass (its pid is that of a start line of `backup
+--due`), none by Run now (`log_due_start`). Each wait has a budget of
+1020 seconds from the slot to the start and 1800 seconds for the run.
+A pass that should start nothing is proved by
+`ExecMainExitTimestamp` of `relical-jobs.service` later than the
+elapse, with no start line and no new copy of the job. The first timer
+check of each part runs against the timer as the package installs it.
+The later waits (Turn off and Turn on, the upgrade from the slice 1
+package) add, in the lab container only, the drop-in
+`relical-jobs.timer.d/lab-every-minute.conf` (`OnCalendar=`,
+`OnCalendar=*:*:00`, `AccuracySec=1s`) after the installed unit files'
+checksums are kept, and remove it again with the files checked byte
+for byte (`fast_timer`); each such step says so in its ok line. The
+owner's lab runs the timer as installed.
+
+### What the lab proved
+
+Fresh part (slice 1's checks, then slice 2's on the same server: the
+slice 1 job `Website backup` is `j1`, so the slice 2 jobs are `j2`
+Hourly sites, `j3` Site archive and `j4` Big sites):
+
+- [x] 2.1 Hourly sites (every hour at the slot's minute, Keep Hourly 24
+      and Daily 7) and Site archive (daily at the slot's time, Keep
+      everything), both to `d1`, added over HTTP before the slot and
+      the elapse; the Jobs list shows both On with the slot as next run
+      and Keep "Everything". The first elapse after the slot started
+      both through `backup --due` (786 s after the slot in the first
+      run, where the slot fell 13 minutes before the elapse; within the
+      budget each time); each made one copy of files and `example_wp`
+      tagged `job:<id>` and `relical-job`, and Site archive's forget ran
+      no restic ("the job keeps everything"). Hourly sites' Runs were
+      then saved as daily at the same time, so no hourly slot falls
+      while the later steps count its copies.
+- [x] 2.2 The overlap: Big sites (Website files, Keep table) saved with
+      Runs three days ahead, so only Run now starts it. New random data
+      under example.test's `httpdocs`, from 500 MB doubled until a
+      `restic backup --dry-run` of it against the repository took 30
+      seconds: 16000 MB (8000 MB took 25 to 27 s, 16000 MB 45 to 66 s
+      with other labs running). Run now of Big sites; once `pgrep` saw
+      its restic backup with the tag `job:j4`, `relical forget --job j2`
+      (Keep 24/7, with prune) as root. The forget wrote `waiting for the
+      repository of example.test at d1`, and its `... is free after
+      2m33s` and its results come after Big sites' backup result for
+      example.test (the backup took 153 s); no place note (two places,
+      one each); every result OK. The data was then removed from the
+      site and Big sites turned off.
+- [x] 2.3 Run all jobs now (Overview's form, posted with the page's
+      token) started Website backup, Hourly sites and Site archive
+      once each, as their own processes, and not Big sites, which is
+      off; Overview says "Started: Hourly sites, Site archive, Website
+      backup. Backup jobs beyond 2 at once wait for a free place."
+- [x] 2.4 Site archive's third run (Run now): 6 copies.
+- [x] 2.5 Turn off and Turn on (the lab's drop-in): Hourly sites' Runs
+      saved as daily at the next minute, then Turn off, both before
+      that minute; the pass at that minute ran and started nothing.
+      Turn on before the next elapse, nothing else set: `runs_since`
+      moved past the missed slot, and the next pass did not run it.
+      Runs saved as daily at the next minute: that elapse started it
+      through `backup --due` (1 s after the slot), its run and forget
+      OK. The drop-in removed, the units byte for byte as before.
+- [x] 2.6 After Hourly sites' prunes, the slice 1 job's and a 0.3.0
+      `forget --all` with prune, all 6 snapshot ids of Site archive's
+      three runs are files in example.test's `snapshots/` at the SFTP
+      container (`ls`), and `relical-test.txt` restored over HTTP from
+      its first copy matches the site's.
+- [x] 2.7 The restore page of example.test offers every job, Big sites
+      (off) among them; each job's restore points offer its own files
+      copies and none of another job's.
+- [x] 2.8 Duplicate opens Add job filled as "Copy of Hourly sites"; the
+      Jobs list shows the four jobs, Big sites Off; Overview's Jobs tile
+      counts the three jobs that are on, none failed.
+- [x] Every Relical screen opened passed S1-F2's checks (70 opened, 46
+      checked on their HTML) and added no line to `panel.log`.
+
+Regression part (on top of S2-F3's steps, which are not repeated):
+
+- [x] After the upgrade from 0.3.0, a server with no job record has no
+      `relical-jobs` unit (and systemd knows none), and the four 0.3.0
+      timers are byte for byte as before (`upgrade_check`,
+      `jobs_units_check`).
+- [x] 5.2.1 The job that S2-F3's step adds over HTTP installed the jobs
+      units: the package's templates byte for byte, enabled, waiting,
+      every 15 minutes, no drop-in; the 0.3.0 units unchanged.
+- [x] 5.2.2 Daily sites, added over HTTP with its slot before the next
+      elapse, was started by that elapse through `backup --due` (781 s
+      after the slot in the final run, 421 s in an earlier one): one
+      copy of files and `example_wp`.
+- [x] 5.2.3 `relical-backup.service` beside the two jobs ran `backup
+      --all` to exit 0: 3 new 0.3.0 copies, listed, a file restored from
+      the night's copy matches; every job copy kept.
+- [x] 5.2.4 The 0.3.0 `forget --all` with prune, and while its restic
+      forget ran (`pgrep`), Run now of j1: the job's backup wrote
+      `waiting for the repository of example.test at d2`, then `... is
+      free after` after the forget's result; both OK, no place note.
+      The 0.3.0 forget of one small repository holds it for a second or
+      two, less than Run now takes to reach it (three runs lost that
+      race), so the SFTP container is paused once the restic forget
+      runs, at most 90 seconds (within the ssh keepalive of 120), as a
+      destination that stalls; it is unpaused as soon as the job's wait
+      note is in the run log.
+- [x] 6 Release 3 over release 2 (`NEXT_ZIP`): a throwaway package built
+      by `build-panel.sh` from a scratch copy (`git archive`) of
+      `8866828` with `meta.xml`'s release 3, `ApiOps::EXTENSION_VERSION`
+      `0.4.0-3` and the installer test's stamp changed in that copy
+      only (SHA256 4aa3f391...c5f00, kept out of the packages folder and
+      deleted after the run). Plesk upgrades in place, the control
+      interface answers 0.4.0-3, and the jobs units keep their SHA256,
+      enabled and waiting, with `relical-backup.timer` and the other
+      0.3.0 units unchanged.
+
+Upgrade part (from the slice 1 package as the owner has it,
+`relical-0.4.0-S1-F3-27de0ae.zip`):
+
+- [x] On release 1: Lab SFTP and the job j1 added over HTTP (no Runs),
+      Run now; no jobs timer. Release 2 over it, in place: the jobs
+      timer installed (the package's units, enabled, every 15 minutes),
+      j1 unchanged (Runs null, on) and its page reads "When you press
+      Run now". Over one elapse (the lab's drop-in)
+      `relical-jobs.service` ran (`ExecMainExitTimestamp` after the
+      elapse) and j1 was not started: no start line, no new copy.
+
+`run.sh` under `flock` on the same package: PASS (109 screens opened).
+
+The final runs (12 November 2026, every part PASS, no `panel.log` line
+added by any screen):
+
+- fresh: 1985 s, 70 screens and forms opened, 46 checked on their HTML.
+  Steps: fresh 1 100 s, 2 2 s, 3 3 s; slice 1.1 to 1.7 1, 4, 5, 40, 2,
+  230, 15 s; slice 2.1 655 s (the wait for the elapse), 2.2 596 s (16000
+  MB written, dry runs, the backup and the forget), 2.3 70 s, 2.4 7 s,
+  2.5 216 s, 2.6 13 s, 2.7 23 s, 2.8 3 s.
+- regression: 1646 s, 29 opened, 16 checked. Steps: 90, 1, 3, 81, 84 s;
+  5.1 79 s, 5.1.2 87 s, 5.1.3 36 s, 5.1.4 85 s, 5.1.5 1 s; 5.2.2 913 s
+  (the wait for the elapse), 5.2.3 87 s, 5.2.4 11 s; 6 87 s. An earlier
+  run failed in S2-F3's step 5.1 when the second SFTP container did not
+  yet offer its ed25519 host key; the rerun passed.
+- upgrade: 143 s, 12 opened, 6 checked. Steps: 105, 1, 17, 3, 17 s.
+
+Earlier runs of this task found the lab's own faults, fixed before the
+final runs: the pass's start line carries its whole command line
+(`-config ... backup --due`) and a Run now's start line too, so the run
+log readers match `--due` and `--job <id>` within the args; the Jobs
+list writes Keep everything as "Everything"; `unzip -l | grep -q` under
+`pipefail` read a package as one without the jobs units.
+
+### What the lab could not show
+
+- Daylight saving (a slot the clock skips or repeats), monthly on the
+  last day, and Jobs at once above 2 (the extension writes no
+  `jobs_at_once`): proved by the core's unit tests only (S2-C1, S2-C4).
+- A real stalled destination for the regression's overlap: the pause of
+  the SFTP container stands in for it.
+
+### Found by the lab
+
+- Run now of a job that is off backs up nothing: the inventory lists a
+  job that is off for no subscription (`Inventory::jobsCovering`), so
+  `backup --job` finds nothing to do, although the job's page says Run
+  now runs it once. The lab keeps Big sites on until its Run now has
+  run. For the reviewer and a later task; this task changes no product
+  code.
+- Overview's Jobs tile left the job that is off out of its counts:
+  four jobs that all ran OK read "3 OK · 0 failed" with Big sites off
+  (the tile counts only jobs whose report entry has a last run; why the
+  report gives the off job none was not looked into).
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls

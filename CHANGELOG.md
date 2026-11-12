@@ -16,6 +16,16 @@ Relical for Plesk becomes a general backup suite: any number of jobs, each with 
 - Restore from a job: the restore pages of a subscription let you choose the job whose copies you restore from, for files and for databases. The copies of the 0.3.0 nightly backup are offered only on a server that has 0.3.0 settings. Without jobs the restore pages are as in 0.3.0.
 - The 0.3.0 settings page, with the 0.3.0 status and email archiving, keeps working unchanged at its own address, linked from Overview. A server with 0.3.0 settings and no jobs backs up exactly as before.
 
+### Relical for Plesk: any number of jobs, each on its own schedule
+
+- Any number of jobs can be saved, each with its own data sources, destination, Runs and Keep. Several jobs can write to the same destination; they share each subscription's repository there and never thin, lock out or fail each other's copies.
+- Runs: every 1, 2, 3, 4, 6, 8 or 12 hours at a chosen minute, daily at a time, weekly on a day, or monthly on day 1 to 28 or the last day. The times are the server's own time. A job saved before this version keeps running only when you press Run now until its Runs are set.
+- Jobs run by themselves. The server checks for due jobs every 15 minutes, so a job starts up to 15 minutes after its time; a run missed while the server was off runs once. Two jobs run at once; the others wait for a free place. A job that removes old copies waits for the backups writing to the same repository instead of failing.
+- Keep everything (archive): a job can keep every copy it makes, so nothing it stored is ever thinned or removed. With Runs daily, Hourly in the Keep table counts the newest daily copies.
+- The Jobs list shows each job's Runs, Keep, last run and whether it is on, with its next run. On a job's page: Turn off (the job makes no new copies, and what it stored stays restorable), Turn on (a run missed while it was off is not made up), Duplicate (Add job filled from the job, named "Copy of ..."), and changing its name and Runs.
+- Overview's Run all jobs now starts every job that is on and not already running. The restore page of a subscription lists every job that covers it, also one that is off, and each job shows only its own copies.
+- The scheduled check for due jobs is installed only on a server that has a job; a server without jobs keeps exactly the 0.3.0 timers.
+
 ## 0.3.0 (unreleased)
 
 Email archiving: every message of an archived mail domain is kept in an archive of its own, read back before it counts, and can be restored into a new folder. Where chosen, old mail is removed from the mailboxes once it is proved to be in the archive. The products are now named Relical (the core), Relical for Plesk (the extension) and Relical for WHMCS (the billing module, in `billing/whmcs/` with its own changelog).

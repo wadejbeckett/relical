@@ -405,4 +405,97 @@ fi
 (px() { return 0; }; fact_try "a subdomain" allowed cmd) > /dev/null 2>&1 || fail "fact_try failed on an allowed fact recorded as allowed"
 pass "fact_try passes the refusal TEST-PLAN.md records only with the reason it names, fails on a refusal for another reason (showing Plesk's output) and on an allowed command"
 
+# page_token: the first form field with a token, else the page's meta tag.
+A=0123456789abcdef0123456789abcdef B=fedcba9876543210fedcba9876543210
+printf '<meta name="forgery_protection_token" id="forgery_protection_token" content="%s">\n<input type="hidden" name="forgery_protection_token" value="">\n<input type="hidden" name="forgery_protection_token" value="%s">\n' "$A" "$B" > "$WORK/tok-1.html"
+[ "$(page_token "$WORK/tok-1.html")" = "$B" ] || fail "page_token with a filled field: $(page_token "$WORK/tok-1.html")"
+printf '<meta name="forgery_protection_token" id="forgery_protection_token" content="%s">\n<input type="hidden" name="forgery_protection_token" value="">\n' "$A" > "$WORK/tok-2.html"
+[ "$(page_token "$WORK/tok-2.html")" = "$A" ] || fail "page_token with only an empty field: $(page_token "$WORK/tok-2.html")"
+printf '<input type="hidden" name="forgery_protection_token" value="">\n' > "$WORK/tok-3.html"
+[ -z "$(page_token "$WORK/tok-3.html")" ] || fail "page_token made up a token"
+pass "page_token takes the first field that carries a token, else the page's meta tag, and nothing when neither has one"
+
+# lab_slot: the first whole minute at least a minute ahead, and before
+# the timer's next elapse; none when the elapse is under two minutes away.
+E=1794470400 # a quarter hour (:00)
+[ "$(lab_slot $((E - 600)) $E)" = $((E - 540)) ] || fail "lab_slot 10 minutes before the elapse: $(lab_slot $((E - 600)) $E)"
+[ "$(lab_slot $((E - 599)) $E)" = $((E - 480)) ] || fail "lab_slot 9:59 before the elapse: $(lab_slot $((E - 599)) $E)"
+[ "$(lab_slot $((E - 120)) $E)" = $((E - 60)) ] || fail "lab_slot two minutes before the elapse: $(lab_slot $((E - 120)) $E)"
+for d in 119 60 1 0 -5; do
+    if lab_slot $((E - d)) $E >/dev/null; then fail "lab_slot gave a slot $d seconds before the elapse"; fi
+done
+if lab_slot x $E >/dev/null; then fail "lab_slot took a time that is not a number"; fi
+pass "lab_slot gives the first whole minute at least 60 seconds ahead, before the elapse, and nothing when the elapse is under two minutes away"
+
+# The run log readers, on fixture lines as the core writes them.
+logl() { # logl <event> <command> <pid or ""> <json result or ""> [<args json>]
+    jq -cn --arg e "$1" --arg c "$2" --arg p "$3" --arg r "$4" --arg a "${5:-}" \
+        '{time: "2026-11-12T10:15:02Z", event: $e, command: $c} + (if $a != "" then {args: ($a | fromjson)} else {} end)
+         + (if $p != "" then {pid: ($p | tonumber)} else {} end) + (if $r != "" then {result: ($r | fromjson)} else {} end)'
+}
+note() { logl note "$1" "" "$(jq -cn --arg n "$2" '$n')"; }
+res() { logl result "$1" "" "$2"; }
+{
+    logl start backup 41 '' '["-config","/etc/relical/config.json","backup","--due"]'
+    note backup 'job j2 started, due at 2026-11-12T10:14:00Z'
+    logl start backup 41 '' '["--job","j2"]'
+    res backup '{"subscription":"example.test","unit":"files","action":"backup","ok":true,"job":"j2"}'
+} > "$WORK/log-due.jsonl"
+[ "$(log_due_start j2 < "$WORK/log-due.jsonl")" = "$(printf '2026-11-12T10:15:02Z\t2026-11-12T10:14:00Z')" ] || fail "log_due_start on a pass's start: $(log_due_start j2 < "$WORK/log-due.jsonl" 2>&1)"
+[ "$(log_starts j2 < "$WORK/log-due.jsonl")" = 2 ] && [ "$(log_starts j3 < "$WORK/log-due.jsonl")" = 0 ] || fail "log_starts: j2 $(log_starts j2 < "$WORK/log-due.jsonl"), j3 $(log_starts j3 < "$WORK/log-due.jsonl")"
+{ cat "$WORK/log-due.jsonl"; logl start backup 77 '' '["-config","/etc/relical/config.json","backup","--job","j2"]'; } > "$WORK/log-runnow.jsonl"
+[ "$(log_starts j2 < "$WORK/log-runnow.jsonl")" = 3 ] || fail "log_starts does not count a Run now's start line (its args are the command line)"
+if log_due_start j2 < "$WORK/log-runnow.jsonl" 2> "$WORK/log-runnow.err"; then fail "log_due_start passed a start of j2 by another process (Run now)"; fi
+grep -q 'not written by a backup --due pass' "$WORK/log-runnow.err" || fail "log_due_start's reason: $(cat "$WORK/log-runnow.err")"
+sed '/"--due"/d' "$WORK/log-due.jsonl" > "$WORK/log-nopass.jsonl"
+if log_due_start j2 < "$WORK/log-nopass.jsonl" 2>/dev/null; then fail "log_due_start passed a start with no backup --due pass"; fi
+grep -v 'started, due at' "$WORK/log-due.jsonl" > "$WORK/log-nonote.jsonl"
+if log_due_start j2 < "$WORK/log-nonote.jsonl" 2>/dev/null; then fail "log_due_start passed without the pass's note"; fi
+if log_due_start j3 < "$WORK/log-due.jsonl" 2>/dev/null; then fail "log_due_start passed a job that was not started"; fi
+if log_due_start j < "$WORK/log-due.jsonl" 2>/dev/null; then fail "log_due_start took j2's note for the job j"; fi
+pass "log_due_start passes a job started by a backup --due pass and fails on a start by Run now, with no pass, without the pass's note, or for a job not started; log_starts counts a job's start lines and notes"
+
+W8='waiting for the repository of example.test at d1'
+FREE='the repository of example.test at d1 is free after 41s'
+{
+    logl start backup 50 '' '["--job","j4"]'
+    logl start forget 51 '' '["--job","j2"]'
+    note forget "$W8"
+    res backup '{"subscription":"example.test","unit":"files","action":"backup","ok":true,"job":"j4"}'
+    note forget "$FREE"
+    res forget '{"subscription":"example.test","action":"forget","ok":true,"job":"j2"}'
+    res backup '{"subscription":"example.test","unit":"repository","action":"forget","ok":true,"job":"j4"}'
+} > "$WORK/log-wait.jsonl"
+waits() { log_waits_for forget j2 backup j4 backup example.test d1; }
+[ "$(waits < "$WORK/log-wait.jsonl")" = "$FREE" ] || fail "log_waits_for on a forget that waited for a backup: $(waits < "$WORK/log-wait.jsonl" 2>&1)"
+bad_wait() { # bad_wait <what> <sed script> <reason the check must give>
+    sed "$2" "$WORK/log-wait.jsonl" > "$WORK/log-bad.jsonl"
+    if waits < "$WORK/log-bad.jsonl" > /dev/null 2> "$WORK/log-bad.err"; then fail "log_waits_for passed $1"; fi
+    grep -qF -- "$3" "$WORK/log-bad.err" || fail "log_waits_for on $1 gave: $(cat "$WORK/log-bad.err")"
+}
+bad_wait "a forget that never waited" "/waiting for the repository/d" 'it did not wait'
+bad_wait "a wait note of the backup, not the forget" 's/"command":"forget","result":"waiting/"command":"backup","result":"waiting/' 'it did not wait'
+bad_wait "a wait at another destination" 's/example.test at d1"/example.test at d2"/' 'it did not wait'
+bad_wait "a wait that ended before the backup's result" '4{h;d};5{G}' 'ended before'
+bad_wait "a forget result before the backup's result" '4{h;d};6{G}' 'ended before'
+bad_wait "a failed forget" '6s/"ok":true/"ok":false/' 'is not OK'
+bad_wait "a failed backup of the holder" '7s/"ok":true/"ok":false/' 'is not OK'
+bad_wait "no backup result of the holder" '4d' 'no backup result'
+{ cat "$WORK/log-wait.jsonl"; note backup 'job j4 waits for a free place (jobs at once: 2)'; } > "$WORK/log-place.jsonl"
+if waits < "$WORK/log-place.jsonl" > /dev/null 2> "$WORK/log-place.err"; then fail "log_waits_for passed a wait for a place"; fi
+grep -qF 'a wait for a place' "$WORK/log-place.err" || fail "log_waits_for on a place note gave: $(cat "$WORK/log-place.err")"
+# A job's Run now that waited for the 0.3.0 forget (a result of no job).
+{
+    logl start forget 60 '' '["--all"]'
+    logl start backup 61 '' '["--job","j1"]'
+    note backup 'waiting for the repository of example.test at d2'
+    res forget '{"subscription":"example.test","action":"forget","ok":true}'
+    note backup 'the repository of example.test at d2 is free after 3s'
+    res backup '{"subscription":"example.test","unit":"files","action":"backup","ok":true,"job":"j1"}'
+} > "$WORK/log-030.jsonl"
+log_waits_for backup j1 forget '' forget example.test d2 < "$WORK/log-030.jsonl" > /dev/null || fail "log_waits_for on a Run now that waited for the 0.3.0 forget: $(log_waits_for backup j1 forget '' forget example.test d2 < "$WORK/log-030.jsonl" 2>&1)"
+sed '4s/"ok":true}/"ok":true,"job":"j9"}/' "$WORK/log-030.jsonl" > "$WORK/log-030-job.jsonl"
+if log_waits_for backup j1 forget '' forget example.test d2 < "$WORK/log-030-job.jsonl" > /dev/null 2>&1; then fail "log_waits_for took a job's forget result for the 0.3.0 forget's"; fi
+pass "log_waits_for passes a run that waited for the repository and went on after the holder's result, and fails without the wait note (or one of another run or destination), on a wait or result before the holder's result, a failed result, no holder result, a place note, or a job's result taken for the 0.3.0 run's"
+
 printf '\nPASS (%s checks)\n' "$PASSES"

@@ -21,6 +21,15 @@
 #               through a `plesk login` link exactly as a person would,
 #               open the extension's first page; slice_<n> for slices 1 to
 #               SLICE (SLICE=0 runs none)
+#   upgrade     (SLICE 2 and later) install PREV_ZIP, the slice 1 package
+#               as the owner has it, add a destination and a job there
+#               (a job of slice 1 runs only by Run now), upgrade to ZIP and
+#               check that the jobs timer is installed and that one elapse
+#               of it starts nothing
+#
+# The parts use their own containers, so they can run at the same time
+# as separate runs of this script with the same NAME and one part each
+# (PARTS=regression, PARTS=fresh, PARTS=upgrade).
 #
 # Each step prints its time, and the run ends with every step's time.
 # Every Relical screen and form is checked for new ERR lines in panel.log
@@ -36,9 +45,17 @@
 #   ZIP=<path>     the slice package (required)
 #   BASE_ZIP=<path> the 0.3.0 package as installed in production
 #                  (required for the regression part)
+#   PREV_ZIP=<path> the slice 1 package (0.4.0 release 1) as the owner
+#                  has it (required for the upgrade part)
+#   NEXT_ZIP=<path> a throwaway package of the same version with the
+#                  release raised by one and every stamp of it changed,
+#                  built from a scratch copy of the commit; the regression
+#                  part's step 6 installs it over ZIP. Without it, step 6
+#                  installs ZIP with only meta.xml's release raised.
 #   NAME=<prefix>  the lab's name (default relical-v2-<SLICE>); containers
 #                  and the network are <prefix>-reg-* in the regression
-#                  part and <prefix>-* in the fresh part, all labelled
+#                  part, <prefix>-up-* in the upgrade part and <prefix>-*
+#                  in the fresh part, all labelled
 #                  relical.lab=<prefix>. Must match
 #                  relical-v2-[a-z0-9-]+, so it never meets run.sh's
 #                  relical-plesk and relical-sftp, and must not end in
@@ -47,7 +64,8 @@
 #                  name still there, held for the owner or still running)
 #                  stops before it makes or removes anything; the run
 #                  removes only the containers and network it made.
-#   PARTS=<list>   which parts run, "regression fresh" by default
+#   PARTS=<list>   which parts run, "regression fresh" by default, and
+#                  "regression fresh upgrade" from SLICE=2
 #   HOLD=1         keep the fresh part's containers running for the owner
 #                  and print the administrator's login link; needs NAME;
 #                  PARTS defaults to "fresh"; remove the lab with
@@ -79,10 +97,16 @@ if [ "${HOLD:-0}" = 1 ]; then
 fi
 NAME=${NAME:-relical-v2-$SLICE}
 lab_name_ok "$NAME"
+if [ "$SLICE" -ge 2 ]; then PARTS=${PARTS:-regression fresh upgrade}; fi
 PARTS=${PARTS:-regression fresh}
 for part in $PARTS; do
-    case $part in regression | fresh) ;; *) fail "PARTS: unknown part '$part' (regression, fresh)" ;; esac
+    case $part in regression | fresh | upgrade) ;; *) fail "PARTS: unknown part '$part' (regression, fresh, upgrade)" ;; esac
 done
+if [[ " $PARTS " == *' upgrade '* ]]; then
+    [ "$SLICE" -ge 2 ] || fail "the upgrade part checks the upgrade from the slice 1 package, so it needs SLICE=2 or later"
+    [ -n "${PREV_ZIP:-}" ] && [ -f "$PREV_ZIP" ] || fail "PREV_ZIP=<the slice 1 package> is required for the upgrade part ('${PREV_ZIP:-}')"
+fi
+if [ -n "${NEXT_ZIP:-}" ]; then [ -f "$NEXT_ZIP" ] || fail "NEXT_ZIP '$NEXT_ZIP' does not exist"; fi
 if [ "${HOLD:-0}" = 1 ] && [[ " $PARTS " != *' fresh '* ]]; then fail "HOLD=1 keeps the fresh part, and PARTS has no fresh"; fi
 [ -n "${ZIP:-}" ] && [ -f "$ZIP" ] || fail "ZIP=<slice package> is required and must exist ('${ZIP:-}')"
 if [[ " $PARTS " == *' regression '* ]]; then
@@ -101,15 +125,35 @@ if [[ " $PARTS " == *' regression '* ]]; then
     cp -- "$BASE_ZIP" "$WORK/base.zip"
     BASE_ZIP=$WORK/base.zip
 fi
-export -n ZIP BASE_ZIP
+if [[ " $PARTS " == *' upgrade '* ]]; then
+    PREV_NAME=$(basename "$PREV_ZIP")
+    cp -- "$PREV_ZIP" "$WORK/prev.zip"
+    PREV_ZIP=$WORK/prev.zip
+fi
+if [ -n "${NEXT_ZIP:-}" ]; then
+    NEXT_NAME=$(basename "$NEXT_ZIP")
+    cp -- "$NEXT_ZIP" "$WORK/next-given.zip"
+    NEXT_ZIP=$WORK/next-given.zip
+fi
+export -n ZIP BASE_ZIP PREV_ZIP NEXT_ZIP
 
 PKG_VERSION=$(pkg_stamp "$ZIP" version)
 PKG_RELEASE=$(pkg_stamp "$ZIP" release)
 [[ $PKG_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $PKG_RELEASE =~ ^[0-9]+$ ]] || fail "$ZIP's meta.xml names no version and release ('$PKG_VERSION', '$PKG_RELEASE')"
+[ "$(api_stamp "$ZIP")" = "$PKG_VERSION-$PKG_RELEASE" ] || fail "the package's control interface names $(api_stamp "$ZIP"), but its meta.xml $PKG_VERSION-$PKG_RELEASE"
 if [[ " $PARTS " == *' regression '* ]]; then
     BASE_VERSION=$(pkg_stamp "$BASE_ZIP" version)
     BASE_RELEASE=$(pkg_stamp "$BASE_ZIP" release)
     [ "$BASE_VERSION" = 0.3.0 ] || fail "BASE_ZIP is version '$BASE_VERSION', not 0.3.0"
+fi
+if [[ " $PARTS " == *' upgrade '* ]]; then
+    [ "$(pkg_stamp "$PREV_ZIP" version)-$(pkg_stamp "$PREV_ZIP" release)" = "$PKG_VERSION-1" ] \
+        || fail "PREV_ZIP is $(pkg_stamp "$PREV_ZIP" version)-$(pkg_stamp "$PREV_ZIP" release), not the slice 1 package $PKG_VERSION-1"
+fi
+if [ -n "${NEXT_ZIP:-}" ]; then
+    [ "$(pkg_stamp "$NEXT_ZIP" version)-$(pkg_stamp "$NEXT_ZIP" release)" = "$PKG_VERSION-$((PKG_RELEASE + 1))" ] \
+        || fail "NEXT_ZIP is $(pkg_stamp "$NEXT_ZIP" version)-$(pkg_stamp "$NEXT_ZIP" release), not $PKG_VERSION-$((PKG_RELEASE + 1))"
+    [ "$(api_stamp "$NEXT_ZIP")" = "$PKG_VERSION-$((PKG_RELEASE + 1))" ] || fail "NEXT_ZIP's control interface names $(api_stamp "$NEXT_ZIP"), not $PKG_VERSION-$((PKG_RELEASE + 1)): its stamps were not all changed"
 fi
 HELD=
 cleanup() {
@@ -189,13 +233,16 @@ settings_check() {
 # settings page with the backup made before the upgrade, a backup, and a
 # file restored from the first copy.
 upgrade_check() {
-    local zip=$1 v=$2 rel=$3 what=$4 l shown
+    local zip=$1 v=$2 rel=$3 what=$4 l shown api ju0 jobs_note
     shown=$(shown_last030 example.test)
+    ju0=$(jobs_units_state)
     lab_install "$zip"
     # The control interface names the version the code carries
-    # (ApiOps::EXTENSION_VERSION), which is the package's own stamp.
+    # (ApiOps::EXTENSION_VERSION): the package's own stamp, or for a
+    # package whose meta.xml alone was raised, the stamp of the code in it.
+    api=$(api_stamp "$zip")
     api "info-$rel" admin info
-    jt "$WORK/api-info-$rel.json" '.ok and .extension_version == "'"$PKG_VERSION-$PKG_RELEASE"'"' || fail "$what: the control interface does not answer $PKG_VERSION-$PKG_RELEASE: $(cat "$WORK/api-info-$rel-response.xml")"
+    jt "$WORK/api-info-$rel.json" '.ok and .extension_version == "'"$api"'"' || fail "$what: the control interface does not answer $api: $(cat "$WORK/api-info-$rel-response.xml")"
     px '/usr/local/lib/relical/relical version' | grep -qF "\"version\": \"$v\"" || fail "$what: the core was not replaced: $(px '/usr/local/lib/relical/relical version')"
     # In place: Plesk keeps the extension's row (its id) and stamps the
     # new version and release on it.
@@ -205,6 +252,8 @@ upgrade_check() {
     px 'systemctl is-enabled relical-backup.timer relical-check.timer relical-archive.timer relical-escrow.timer >/dev/null' || fail "$what: the 0.3.0 timers are not enabled"
     [ "$(units030)" = "$UNITS030" ] || fail "$what changed a unit file, a drop-in or a calendar of the 0.3.0 timers: $(diff <(echo "$UNITS030") <(units030))"
     ok "$what: the four 0.3.0 timers and their services (backup, check, archive, escrow) have the unit files byte for byte as before the upgrade, no drop-in, the same calendars"
+    jobs_note=$(jobs_units_check "$what" "$ju0" "$zip")
+    ok "$what: $jobs_note"
     for u in files db mail; do
         listed "$u" > "$WORK/listed-$u-$rel.txt"
     done
@@ -281,9 +330,13 @@ regression() {
     done
 
     say "regression 6. the next release over this one, in place"
-    raise_release "$ZIP" "$WORK/next.zip"
+    if [ -n "${NEXT_ZIP:-}" ]; then
+        cp -- "$NEXT_ZIP" "$WORK/next.zip"
+    else
+        raise_release "$ZIP" "$WORK/next.zip"
+    fi
     upgrade_check "$WORK/next.zip" "$PKG_VERSION" "$((PKG_RELEASE + 1))" "$PKG_VERSION-$((PKG_RELEASE + 1)) over $PKG_VERSION-$PKG_RELEASE"
-    ok "Plesk upgrades $PKG_VERSION-$PKG_RELEASE to $PKG_VERSION-$((PKG_RELEASE + 1)) in place"
+    ok "Plesk upgrades $PKG_VERSION-$PKG_RELEASE to $PKG_VERSION-$((PKG_RELEASE + 1)) in place ($(if [ -n "${NEXT_ZIP:-}" ]; then printf '%s, every stamp raised' "$NEXT_NAME"; else printf 'the package with only meta.xml raised'; fi))"
 
     lab_step_end
     if [ "${KEEP:-0}" != 1 ] || [[ " $PARTS " == *' fresh '* ]]; then lab_remove; fi
@@ -914,6 +967,635 @@ slice_1() {
     [ "$(px "$DUMP scratch_wp")" = "$(px "$DUMP example_wp")" ] || fail "the database restored from the dump differs from example_wp: $(diff <(px "$DUMP example_wp") <(px "$DUMP scratch_wp") | head -n 20)"
     px "$SQL -e 'DROP DATABASE scratch_wp'"
     ok "the restore pages offer j1's copies under the job and only 0.3.0's under no job; httpdocs from j1 restored into $(basename "$rf") matches the site file for file; the dump $(basename "$(dirname "$rd")")/example_wp.sql from j1 loads into a database identical to example_wp"
+}
+
+# ---------------------------------------------------------------------------
+# Slice 2: any number of jobs, each on its own schedule (plan slice 2;
+# TEST-PLAN.md, "v2 slice 2: the lab run").
+#
+# The jobs timer elapses at :00, :15, :30 and :45. The checks wait for the
+# real timer and never start relical-jobs.service by hand: a job's slot is
+# set a minute ahead of the container's clock (the core's zone, the zone
+# Runs are counted in) and before the timer's next elapse (lab_slot), and
+# each wait has its budget. The first timer check and the regression's
+# run against the timer as the package installs it; the later waits (Turn
+# off and Turn on, the upgrade from the slice 1 package) add a drop-in in
+# the lab container only that makes it elapse every minute (fast_timer),
+# after the installed unit files' checksums are kept, and say so.
+
+LOG=/var/lib/relical/relical.log
+SYSD=/etc/systemd/system
+# What a job's start may take after its slot (the timer's quarter hour and
+# a margin), and a run after its start.
+START_BUDGET=1020
+RUN_BUDGET=1800
+# The drop-in fast_timer adds, in the lab container only.
+FAST_DROPIN=$SYSD/relical-jobs.timer.d/lab-every-minute.conf
+
+# unit_time <unit> <property>: a time systemctl shows for the unit, as
+# seconds since the epoch; 0 when there is none.
+unit_time() {
+    px "t=\$(systemctl show -p $2 --value $1); case \$t in '' | n/a | 0) echo 0 ;; *) date -d \"\$t\" +%s ;; esac"
+}
+now_s() { px 'date +%s'; }
+# at_local <epoch> <format>: the time in the container's (the core's) zone.
+at_local() { px "date -d @$1 '+$2'"; }
+log_mark() { px "if [ -f $LOG ]; then wc -l < $LOG; else echo 0; fi"; }
+log_since() { px "if [ -f $LOG ]; then tail -n +$(($1 + 1)) $LOG; fi"; }
+# job_id <name>: the id of the one job of that name in config.json.
+job_id() {
+    local id
+    id=$(px 'cat /etc/relical/config.json' | jq -r --arg n "$1" '[.jobs[]? | select(.name == $n) | .id] | if length == 1 then .[0] else empty end')
+    [[ $id =~ ^j[a-z0-9-]+$ ]] || fail "config.json holds no single job named '$1'"
+    printf '%s' "$id"
+}
+# cfg_job <id>: the job's entry in config.json.
+cfg_job() { px 'cat /etc/relical/config.json' | jq -c --arg j "$1" '.jobs[] | select(.id == $j)'; }
+# snaps_of <job>: the full ids of example.test's copies of the job, sorted.
+snaps_of() { px "$R snapshots --subscription example.test --job $1" | ids; }
+
+# runs_post <every> <values>: sets RUNS_POST to the Runs fields as a
+# browser posts them, every field of the row with the chosen form's own:
+#   hours <n> <minute> | daily <HH:MM> | weekly <day> <HH:MM>
+runs_post() {
+    local hours=2 minute=0 weekday=monday at=01:00
+    case $1 in
+        hours) hours=$2 minute=$3 ;;
+        daily) at=$2 ;;
+        weekly) weekday=$2 at=$3 ;;
+        *) fail "runs_post: unknown form $1" ;;
+    esac
+    RUNS_POST=("job_runs_every=$1" "job_runs_hours=$hours" "job_runs_minute=$minute" "job_runs_weekday=$weekday" job_runs_month_day=1 "job_runs_at=$at")
+}
+
+# add_job <name> <sources> <keep> <destination>: Add job over HTTP with the
+# Runs of RUNS_POST, as a browser posts the form. <sources> holds files,
+# leave (Leave out log files ticked) and db, comma separated; <keep> is
+# everything or H/D/W/M/L. Sets JOB_ID.
+add_job() {
+    local name=$1 src=$2 keep=$3 dest=$4 out h d w m l
+    local f=(job_name="$name")
+    case ,$src, in *,files,*) f+=('job_sources[]=files') ;; esac
+    case ,$src, in *,leave,*) f+=(job_leave_out_logs=1) ;; *) f+=(job_leave_out_logs=0) ;; esac
+    case ,$src, in *,db,*) f+=('job_sources[]=db') ;; esac
+    f+=("job_destination=$dest" "${RUNS_POST[@]}")
+    if [ "$keep" = everything ]; then
+        f+=(job_keep_mode=everything job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_last=0)
+    else
+        IFS=/ read -r h d w m l <<<"$keep"
+        f+=(job_keep_mode=table "job_keep_hourly=$h" "job_keep_daily=$d" "job_keep_weekly=$w" "job_keep_monthly=$m" "job_keep_last=$l")
+    fi
+    [ "$(get admin "$M/jobs/add" "$WORK/job-add-s2.html")" = 200 ] || fail "Add job"
+    out=$(postForm admin "$M/jobs/add" "$WORK/job-add-s2.html" "${f[@]}")
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add job '$name' did not save: $(head -c 600 <<<"$out")"
+    JOB_ID=$(job_id "$name")
+}
+
+# set_runs <job>: Save on the job's page with its name and the Runs of
+# RUNS_POST, from the revision the page was built from.
+set_runs() {
+    local page=$WORK/job-$1-set.html out name rev
+    [ "$(get admin "$M/jobs/edit?id=$1" "$page")" = 200 ] || fail "the page of $1"
+    name=$(form_value "$page" job_name)
+    rev=$(form_value "$page" job_rev)
+    [ -n "$name" ] && [[ $rev =~ ^[0-9]+$ ]] || fail "the page of $1 has no name or revision ('$name', '$rev')"
+    out=$(postForm admin "$M/jobs/edit?id=$1" "$page" "job_name=$name" "${RUNS_POST[@]}" "job_rev=$rev")
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$1"'"' <<<"$out" || fail "Save on the page of $1: $(head -c 600 <<<"$out")"
+}
+
+# switch_job <job> <off|on>: Turn off or Turn on on the job's page, then
+# the page again with the message.
+switch_job() {
+    local page=$WORK/job-$1-$2.html out rev name msg
+    [ "$(get admin "$M/jobs/edit?id=$1" "$page")" = 200 ] || fail "the page of $1"
+    grep -q "id=\"relical-turn-$2\"" "$page" || fail "the page of $1 has no Turn $2"
+    rev=$(perl -0ne 'print $1 if /<form[^>]*id="relical-switch-form".*?name="job_rev" value="([0-9]+)"/s' "$page")
+    name=$(form_value "$page" job_name)
+    [[ $rev =~ ^[0-9]+$ ]] || fail "Turn $2 of $1 carries no revision"
+    out=$(postForm admin "$M/jobs/turn-$2" "$page" "job_id=$1" "job_rev=$rev")
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$1"'"' <<<"$out" || fail "Turn $2 of $1: $(head -c 600 <<<"$out")"
+    [ "$(get admin "$M/jobs/edit?id=$1" "$page")" = 200 ] || fail "the page of $1 after Turn $2"
+    if [ "$2" = off ]; then msg="$name is off: it makes no new copies. What it stored stays restorable; nothing is deleted."; else msg="$name is on"; fi
+    grep -qF "$msg" "$page" || fail "the page of $1 after Turn $2 does not say '$msg'"
+    grep -q "id=\"relical-turn-$([ "$2" = off ] && echo on || echo off)\"" "$page" || fail "the page of $1 after Turn $2 does not offer the other"
+    [ "$(cfg_job "$1" | jq -r .enabled)" = "$([ "$2" = off ] && echo false || echo true)" ] || fail "config.json after Turn $2 of $1: $(cfg_job "$1")"
+}
+
+# press_run_now <job>: presses Run now on the job's page (no wait).
+press_run_now() {
+    local page=$WORK/job-$1-run.html
+    [ "$(get admin "$M/jobs/edit?id=$1" "$page")" = 200 ] || fail "the page of $1"
+    postForm admin "$M/jobs/run" "$page" "job_id=$1" > "$WORK/run-$1.json"
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$1"'"' "$WORK/run-$1.json" || fail "Run now of $1: $(cat "$WORK/run-$1.json")"
+}
+
+# job_wait <job> <since> <budget> <unit>...: waits until the job's lock is
+# free and `status --job` holds, for example.test, the backup of each
+# unit (files, db:example_wp) and the forget after them, each OK, made
+# by the job at <since> (RFC 3339 UTC) or later.
+job_wait() {
+    local j=$1 t=$2 end=$((SECONDS + $3)) u keys=
+    shift 3
+    for u in "$@"; do keys+="$(jq -cn --arg u "$u" '$u'),"; done
+    keys="[${keys%,}]"
+    until px "$R status --job $j" 2>/dev/null | jq -e --arg t "$t" --arg j "$j" --argjson u "$keys" '.["example.test"] as $s | $s != null
+            and ([$u[] | $s[.].backup] + [$s.repository.forget] | all(. != null and .time >= $t and .job == $j))' >/dev/null \
+        && px "flock -n /var/lib/relical/locks/job-$j.lock true"; do
+        [ $SECONDS -lt $end ] || fail "the run of $j since $t did not finish in $3 seconds: $(px "$R status --job $j" | head -c 1500)"
+        sleep 5
+    done
+    px "$R status --job $j" | jq -e --arg t "$t" --argjson u "$keys" '.["example.test"] as $s | [$u[] | $s[.].backup] + [$s.repository.forget] | all(.ok == true)' >/dev/null \
+        || fail "a result of the run of $j is not OK: $(px "$R status --job $j")"
+}
+
+# jobs_units_state: the jobs units' checksums, or "none <unit>".
+jobs_units_state() {
+    px "cd $SYSD && for u in relical-jobs.timer relical-jobs.service; do if [ -e \$u ]; then sha256sum \$u; else echo \"none \$u\"; fi; done"
+}
+
+# jobs_timer_installed <what>: the jobs units are the package's
+# templates byte for byte, the timer is enabled and waiting, elapses
+# every 15 minutes and has no drop-in.
+jobs_timer_installed() {
+    local t=/opt/psa/admin/plib/modules/relical/resources/systemd
+    px "cmp $SYSD/relical-jobs.timer $t/relical-jobs.timer && cmp $SYSD/relical-jobs.service $t/relical-jobs.service" \
+        || fail "$1: the jobs units are not the package's templates: $(px "ls -l $SYSD/relical-jobs.* $t/relical-jobs.*" 2>&1)"
+    [ "$(px 'systemctl is-enabled relical-jobs.timer')" = enabled ] && [ "$(px 'systemctl is-active relical-jobs.timer')" = active ] \
+        || fail "$1: relical-jobs.timer is $(px 'systemctl is-enabled relical-jobs.timer' || true) and $(px 'systemctl is-active relical-jobs.timer' || true)"
+    px 'systemctl show -p TimersCalendar --value relical-jobs.timer' | grep -qF 'OnCalendar=*-*-* *:00/15:00' \
+        || fail "$1: relical-jobs.timer does not elapse every 15 minutes: $(px 'systemctl show -p TimersCalendar --value relical-jobs.timer')"
+    [ -z "$(px 'systemctl show -p DropInPaths --value relical-jobs.timer relical-jobs.service' | tr -d '[:space:]')" ] || fail "$1: the jobs units have a drop-in"
+}
+
+# jobs_units_check <what> <state before> <zip>: after an install, a
+# server with a job record has the jobs units of the package (as before
+# the install, byte for byte, when it had them), and a server without one
+# has none. Prints what held, for the ok line. A package without the
+# jobs units (slice 1) is not checked.
+jobs_units_check() {
+    # grep reads the whole listing (no -q): with pipefail, unzip killed by
+    # an early exit of grep would read as a package without the units.
+    if [ -z "$(unzip -Z1 "$3" | grep -x 'plib/resources/systemd/relical-jobs.timer')" ]; then
+        printf 'the package has no jobs timer (slice 1)'
+        return 0
+    fi
+    if [ -z "$(px 'ls /etc/relical/jobs/ 2>/dev/null | grep -E "^j[a-z0-9-]+\.json$" || true')" ]; then
+        px "test ! -e $SYSD/relical-jobs.timer && test ! -e $SYSD/relical-jobs.service" || fail "$1: a server without a job has jobs units: $(px "ls -l $SYSD/relical-jobs.*")"
+        px 'systemctl cat relical-jobs.timer >/dev/null 2>&1' && fail "$1: systemd knows relical-jobs.timer on a server without a job"
+        printf 'no job record, and no relical-jobs unit'
+        return 0
+    fi
+    jobs_timer_installed "$1"
+    if [[ $2 != *none* ]]; then
+        [ "$(jobs_units_state)" = "$2" ] || fail "$1 changed the jobs units: before $2, after $(jobs_units_state)"
+        printf 'a job record, and the jobs units byte for byte as before (%s), the timer enabled and waiting, every 15 minutes, no drop-in' "$(tr '\n' ' ' <<<"$2" | awk '{printf "%s %s, %s %s", substr($1,1,12), $2, substr($3,1,12), $4}')"
+    else
+        printf 'a job record, and the jobs units installed as the package has them, the timer enabled and waiting, every 15 minutes'
+    fi
+}
+
+# fast_timer <on|off>: in the lab container only, a drop-in that makes
+# relical-jobs.timer elapse every minute (AccuracySec=1s), or its
+# removal. The unit files themselves are never changed: their checksums
+# before the drop-in are kept in FAST_UNITS and checked when it goes.
+fast_timer() {
+    if [ "$1" = on ]; then
+        FAST_UNITS=$(jobs_units_state)
+        [[ $FAST_UNITS != *none* ]] || fail "fast_timer: the jobs units are not installed"
+        px "mkdir -p $(dirname "$FAST_DROPIN") && printf '%s\n' '# v2-lab.sh, lab container only: elapse every minute.' '[Timer]' 'OnCalendar=' 'OnCalendar=*:*:00' 'AccuracySec=1s' > $FAST_DROPIN && systemctl daemon-reload && systemctl restart relical-jobs.timer"
+        px 'systemctl show -p TimersCalendar --value relical-jobs.timer' | grep -qF 'OnCalendar=*-*-* *:*:00' || fail "fast_timer: the drop-in did not take"
+    else
+        px "rm -f $FAST_DROPIN && rmdir $(dirname "$FAST_DROPIN") && systemctl daemon-reload && systemctl restart relical-jobs.timer"
+        [ "$(jobs_units_state)" = "$FAST_UNITS" ] || fail "the jobs units changed while the drop-in was there: $(jobs_units_state)"
+        jobs_timer_installed "after the lab's drop-in was removed"
+    fi
+}
+
+# wait_elapse_gap: waits, when the jobs timer's next elapse is under two
+# minutes away, until it has passed and its pass has ended; then sets
+# SLOT (lab_slot) and ELAPSE, the elapse that must start the job.
+wait_elapse_gap() {
+    local now
+    while :; do
+        now=$(now_s)
+        ELAPSE=$(unit_time relical-jobs.timer NextElapseUSecRealtime)
+        [ "$ELAPSE" -gt "$now" ] || fail "relical-jobs.timer has no next elapse ($ELAPSE)"
+        if SLOT=$(lab_slot "$now" "$ELAPSE"); then return 0; fi
+        sleep $((ELAPSE - now + 5))
+        timeout 600 bash -c "while [ \"\$(docker exec $P systemctl is-active relical-jobs.service)\" = activating ]; do sleep 2; done" || true
+    done
+}
+
+# minute_ahead: with the every-minute drop-in, waits until the clock is at
+# most 15 seconds into a minute and sets SLOT to the next whole minute,
+# which is also the timer's next elapse (ELAPSE).
+minute_ahead() {
+    local now
+    now=$(now_s)
+    if [ $((now % 60)) -gt 15 ]; then sleep $((61 - now % 60)); now=$(now_s); fi
+    SLOT=$(((now / 60 + 1) * 60))
+    ELAPSE=$(unit_time relical-jobs.timer NextElapseUSecRealtime)
+    [ "$ELAPSE" = "$SLOT" ] || fail "with the drop-in the timer's next elapse is $ELAPSE, not the next minute $SLOT"
+}
+
+# pass_ran_after <elapse> <budget>: waits until relical-jobs.service has
+# run a pass that ended after <elapse> (ExecMainExitTimestamp) and is
+# no longer running; prints that time.
+pass_ran_after() {
+    local end=$((SECONDS + $2)) t
+    while :; do
+        t=$(unit_time relical-jobs.service ExecMainExitTimestamp)
+        if [ "$t" -ge "$1" ] && [ "$(px 'systemctl is-active relical-jobs.service' || true)" != activating ]; then
+            printf '%s' "$t"
+            return 0
+        fi
+        [ $SECONDS -lt $end ] || fail "relical-jobs.service ran no pass after $(at_local "$1" '%H:%M:%S') within $2 seconds (last exit $(at_local "$t" '%H:%M:%S'))"
+        sleep 3
+    done
+}
+
+# due_started <job> <slot> <log mark>: waits until a backup --due pass has
+# started the job for <slot> (the note "job J started, due at <slot>"),
+# at most START_BUDGET seconds after the slot, and checks with
+# log_due_start that every start of the job since the mark was the pass's.
+# Prints how many seconds after the slot it started.
+due_started() {
+    local j=$1 slot=$2 mark=$3 line t s
+    until line=$(log_since "$mark" | log_due_start "$j" 2>/dev/null); do
+        [ "$(now_s)" -lt $((slot + START_BUDGET)) ] || fail "no backup --due pass started $j within $START_BUDGET seconds of its slot $(at_local "$slot" '%H:%M'): $(log_since "$mark" | log_due_start "$j" 2>&1 | tail -n 1)"
+        sleep 10
+    done
+    t=$(px "date -d '$(cut -f1 <<<"$line")' +%s")
+    s=$(px "date -d '$(cut -f2 <<<"$line")' +%s")
+    [ "$s" = "$slot" ] || fail "$j was started for the slot $(cut -f2 <<<"$line"), not $(at_local "$slot" '%Y-%m-%dT%H:%M:%S%:z')"
+    [ "$t" -ge "$slot" ] && [ $((t - slot)) -le "$START_BUDGET" ] || fail "$j started $((t - slot)) seconds after its slot, beyond the budget of $START_BUDGET"
+    printf '%s' "$((t - slot))"
+}
+
+# regression_2: on the server upgraded from 0.3.0 (regression_1 left the
+# job j1 there, Runs weekly in three days): the jobs timer that the job's
+# add installed (upgrade_check showed none before it); a second job added
+# over HTTP with its slot before the timer's next elapse, started by that
+# elapse; the 0.3.0 night still backs up, lists and restores with both
+# jobs; and a job's Run now beside the 0.3.0 forget waits for the
+# repository instead of failing.
+regression_2() {
+    local mark j2 delay z before after night new r a out t n
+    say "regression 5.2.1. the jobs timer, installed when the job was added"
+    jobs_timer_installed "the upgraded 0.3.0 server with a job"
+    [ "$(units030)" = "$UNITS030" ] || fail "the jobs timer changed a unit file or a calendar of the 0.3.0 timers"
+    ok "the job's Add installed relical-jobs.timer and .service (none after the upgrade from 0.3.0 without a job): the package's templates byte for byte, enabled and waiting, every 15 minutes; the 0.3.0 timers' units and calendars, relical-backup.timer among them, unchanged"
+
+    say "regression 5.2.2. a job added with its slot before the next elapse, started by it"
+    z=$(px 'date "+%Z%z"')
+    wait_elapse_gap
+    runs_post daily "$(at_local "$SLOT" '%H:%M')"
+    mark=$(log_mark)
+    login admin admin
+    add_job 'Daily sites' files,leave,db 0/7/0/0/0 "$D030"
+    j2=$JOB_ID
+    [ "$(now_s)" -lt "$SLOT" ] || fail "the job was saved after its slot"
+    jt <(cfg_job "$j2") '.enabled and .runs.every == "daily" and .runs.at == "'"$(at_local "$SLOT" '%H:%M')"'"' || fail "config.json after Add job: $(cfg_job "$j2")"
+    before=$(snaps_of "$j2")
+    [ -z "$before" ] || fail "$j2 has copies before its first run"
+    delay=$(due_started "$j2" "$SLOT" "$mark")
+    job_wait "$j2" "$(px "date -u -d @$((SLOT - 1)) +%Y-%m-%dT%H:%M:%SZ")" "$RUN_BUDGET" files db:example_wp
+    after=$(px "$R snapshots --subscription example.test --job $j2")
+    [ "$(count files <<<"$after")" = 1 ] && [ "$(count db:example_wp <<<"$after")" = 1 ] && jq -e --arg t "job:$j2" 'all(.[]; .tags | index($t))' <<<"$after" >/dev/null \
+        || fail "the run of $j2 did not leave one copy of each tagged job:$j2: $(jq -c '[.[] | {id: .id[:8], tags}]' <<<"$after")"
+    ok "'Daily sites' ($j2, daily at $(at_local "$SLOT" '%H:%M'), the container's zone $z) saved over HTTP with its slot before the timer's elapse at $(at_local "$ELAPSE" '%H:%M'); a backup --due pass started it $delay seconds after the slot (the pass's note and start line, no Run now; the timer as the package installs it); one copy of files and example_wp tagged job:$j2"
+
+    say "regression 5.2.3. the 0.3.0 night with two jobs"
+    plain_snaps > "$WORK/plain-reg2-0.json"
+    before="$(snaps_of j1)$(snaps_of "$j2")"
+    service_ran backup
+    plain_snaps > "$WORK/plain-reg2-1.json"
+    new=$(comm -13 <(ids < "$WORK/plain-reg2-0.json") <(ids < "$WORK/plain-reg2-1.json"))
+    [ "$(grep -c . <<<"$new")" = 3 ] || fail "the night with two jobs added $(grep -c . <<<"$new") 0.3.0 copies, not 3"
+    [ "$(snaps_of j1)$(snaps_of "$j2")" = "$before" ] || fail "the night with two jobs removed or added a job copy"
+    night=$(jq -r --argjson n "$(jq -R . <<<"$new" | jq -s .)" '.[] | select(.id as $i | $n | index($i)) | select(.tags | index("files")) | .id[:8]' "$WORK/plain-reg2-1.json")
+    listed files | grep -q "^$night" || fail "0.3.0 does not list the night's files copy $night"
+    px 'rm -f /var/www/vhosts/example.test/httpdocs/relical-test.txt'
+    asPanel "restore-run.php $(newId) --admin restore --subscription example.test --unit files --snapshot $night --path httpdocs/relical-test.txt" > "$WORK/restore-reg2.json" \
+        || fail "restoring a file from the night's copy $night: $(cat "$WORK/restore-reg2.json")"
+    [ "$(px "cat /var/www/vhosts/example.test/restored-*-$night/httpdocs/relical-test.txt")" = 'relical docker test file' ] || fail "the file restored from $night differs"
+    px 'cp /var/www/vhosts/example.test/restored-*/httpdocs/relical-test.txt /var/www/vhosts/example.test/httpdocs/ && chown exampleuser:psacln /var/www/vhosts/example.test/httpdocs/relical-test.txt && rm -rf /var/www/vhosts/example.test/restored-*'
+    ok "relical-backup.service ran backup --all to its end with exit 0 beside two jobs: 3 new 0.3.0 copies, files $night listed and a file restored from it that matches; every copy of j1 and $j2 kept"
+
+    say "regression 5.2.4. a job's Run now beside the 0.3.0 forget"
+    # The 0.3.0 forget of one small repository holds it for a second or
+    # two, less than Run now takes to reach it. So while its restic forget
+    # runs, the SFTP container is paused (a destination that stalls, at
+    # most 90 seconds, within the ssh keepalive of 120): the forget keeps
+    # the repository until the Run now's backup has written its wait note.
+    for a in 1 2 3; do
+        mark=$(log_mark)
+        t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+        docker exec "$P" bash -c "$R forget --all > /root/forget-all-reg2.json 2>&1" &
+        r=$!
+        docker exec "$P" bash -c 'for i in $(seq 1200); do pgrep -f "relical/r[e]stic .*forget" >/dev/null && exit 0; sleep 0.05; done; exit 1' \
+            || { wait "$r" || true; fail "no restic forget process of the 0.3.0 forget --all was seen: $(px 'cat /root/forget-all-reg2.json' | head -c 600)"; }
+        docker pause "$SFTP" >/dev/null
+        press_run_now j1
+        n=0
+        until log_since "$mark" | jq -se --arg w "waiting for the repository of example.test at $D030" 'any(.[]; .event == "note" and .command == "backup" and .result == $w)' >/dev/null 2>&1 || [ $n -ge 90 ]; do
+            sleep 1
+            n=$((n + 1))
+        done
+        docker unpause "$SFTP" >/dev/null
+        wait "$r" || fail "the 0.3.0 forget --all beside the Run now of j1: $(px 'cat /root/forget-all-reg2.json' | head -c 1500)"
+        px 'cat /root/forget-all-reg2.json' > "$WORK/forget-all-reg2-$a.json"
+        jt "$WORK/forget-all-reg2-$a.json" 'all(.[]; .ok == true) and any(.[]; .subscription == "example.test" and .action == "forget")' || fail "the 0.3.0 forget --all: $(cat "$WORK/forget-all-reg2-$a.json")"
+        job_wait j1 "$t" "$RUN_BUDGET" files db:example_wp
+        if out=$(log_since "$mark" | log_waits_for backup j1 forget '' forget example.test "$D030" 2> "$WORK/waits-reg2.err"); then break; fi
+        grep -q 'it did not wait' "$WORK/waits-reg2.err" && [ "$a" -lt 3 ] || fail "the Run now of j1 beside the 0.3.0 forget: $(cat "$WORK/waits-reg2.err")"
+        printf 'note: attempt %s: the 0.3.0 forget had let the repository go before the Run now of j1 reached it; again\n' "$a"
+    done
+    ok "while the 0.3.0 forget --all (with prune) ran restic forget (the SFTP container paused ${n} seconds to hold it there), Run now of j1 started; its backup wrote 'waiting for the repository of example.test at $D030', then '$out' after the forget's result, and both are OK (attempt $a; no place note)"
+
+    # The next release must keep the second job too.
+    KEPT030=$(kept030)
+}
+
+# slice_2_hold: the owner's lab. Over HTTP as a person would: the
+# destination d1 and two jobs, Hourly sites (every hour at minute 0,
+# Keep Hourly 24 and Daily 7) and Site archive (daily at 01:00, Keep
+# everything), each run once by Run now, so the Jobs list, Overview and
+# the restore page show both with an OK run and the next time. The
+# timer runs as the package installs it.
+slice_2_hold() {
+    local jh ja
+    login admin admin
+    add_destination "$SFTP" sftp.example.test 'Lab SFTP'
+    [ "$DEST_ID" = d1 ] || fail "the first destination is $DEST_ID, not d1"
+    runs_post hours 1 0
+    add_job 'Hourly sites' files,leave,db 24/7/0/0/0 d1
+    jh=$JOB_ID
+    runs_post daily 01:00
+    add_job 'Site archive' files,db everything d1
+    ja=$JOB_ID
+    [ "$jh $ja" = 'j1 j2' ] || fail "the jobs are $jh and $ja, not j1 and j2"
+    JOB=j1 run_now hold-1
+    JOB=j2 run_now hold-2
+    [ "$(get admin "$M/jobs/index" "$WORK/jobs-hold.html")" = 200 ] || fail "the Jobs list"
+    [ "$(grep -c 'relical-pill-ok">OK<' "$WORK/jobs-hold.html")" -ge 2 ] && [ "$(grep -c '>next ' "$WORK/jobs-hold.html")" = 2 ] \
+        || fail "the Jobs list does not show both jobs OK with a next run"
+    [ "$(get admin "$M" "$WORK/overview-hold-2.html")" = 200 ] && grep -qF '2 OK · 0 failed' "$WORK/overview-hold-2.html" && grep -q 'id="relical-run-all"' "$WORK/overview-hold-2.html" \
+        || fail "Overview does not read '2 OK · 0 failed' with Run all jobs now"
+    [ "$(get admin "$M/restore/index?dom_id=$DOM" "$WORK/restore-hold.html")" = 200 ] && grep -q '<option value="j1"' "$WORK/restore-hold.html" && grep -q '<option value="j2"' "$WORK/restore-hold.html" \
+        || fail "the restore page of example.test does not offer both jobs"
+    HOLD_NOTE=$(printf '%s\n' \
+        "Set up: the destination Lab SFTP (sftp.example.test, port 2222, user u000000-sub1, path relical) and two jobs, each run once:" \
+        "Hourly sites (website files without log files, and databases; every hour at minute 0; Keep 24 hourly and 7 daily copies)" \
+        "and Site archive (website files and databases; daily at 01:00; Keep everything)." \
+        "Hourly sites also runs by itself every hour on the hour, and Site archive every night at 01:00. The server checks for" \
+        "due jobs every 15 minutes, so a job starts up to 15 minutes after its time." \
+        "To try: Add job with each Runs choice; Turn off and Turn on on a job's page; Duplicate; Run all jobs now on Overview;" \
+        "restore a file or a database of example.test from either job (Restore on Overview, then choose the job).")
+    ok "Lab SFTP saved as d1; Hourly sites (j1, every hour at minute 0, Keep 24/7/0/0/0) and Site archive (j2, daily at 01:00, Keep everything) added over HTTP and each run once by Run now, OK; the Jobs list shows both OK with their next run, Overview '2 OK · 0 failed' with Run all jobs now, the restore page of example.test both jobs"
+}
+
+slice_2() {
+    if [ "${HOLD:-0}" = 1 ]; then slice_2_hold; return; fi
+    local z mark jh ja jb t delay_h delay_a size dry n wait_note out arch ids_a f r id first rf j page before tile
+    login admin admin
+
+    say "slice 2.1 two jobs to one destination, started by the jobs timer"
+    jobs_timer_installed "a fresh server with a job"
+    z=$(px 'date "+%Z%z"')
+    wait_elapse_gap
+    mark=$(log_mark)
+    runs_post hours 1 "$((10#$(at_local "$SLOT" '%M')))"
+    add_job 'Hourly sites' files,leave,db 24/7/0/0/0 d1
+    jh=$JOB_ID
+    runs_post daily "$(at_local "$SLOT" '%H:%M')"
+    add_job 'Site archive' files,db everything d1
+    ja=$JOB_ID
+    [ "$(now_s)" -lt "$SLOT" ] || fail "the jobs were saved after their slot"
+    jt <(cfg_job "$jh") '.enabled and .runs == {"every": "hours", "hours": 1, "minute": '"$((10#$(at_local "$SLOT" '%M')))"', "at": "", "weekday": "", "month_day": ""}
+        and .keep == {"hourly": 24, "daily": 7, "weekly": 0, "monthly": 0, "last": 0, "everything": false}' || fail "config.json of Hourly sites: $(cfg_job "$jh")"
+    jt <(cfg_job "$ja") '.enabled and .runs.every == "daily" and .runs.at == "'"$(at_local "$SLOT" '%H:%M')"'"
+        and .keep == {"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 0, "everything": true}' || fail "config.json of Site archive: $(cfg_job "$ja")"
+    [ "$(get admin "$M/jobs/index" "$WORK/jobs-s2-0.html")" = 200 ] || fail "the Jobs list"
+    [ "$(grep -c ">next $(at_local "$SLOT" '%-d %b %Y %H:%M')<" "$WORK/jobs-s2-0.html")" = 2 ] || fail "the Jobs list does not show both new jobs On with the next run $(at_local "$SLOT" '%-d %b %Y %H:%M')"
+    grep -q '<td>Everything</td>' "$WORK/jobs-s2-0.html" || fail "the Jobs list does not show Keep 'Everything' for Site archive"
+    delay_h=$(due_started "$jh" "$SLOT" "$mark")
+    delay_a=$(due_started "$ja" "$SLOT" "$mark")
+    t=$(px "date -u -d @$((SLOT - 1)) +%Y-%m-%dT%H:%M:%SZ")
+    job_wait "$jh" "$t" "$RUN_BUDGET" files db:example_wp
+    job_wait "$ja" "$t" "$RUN_BUDGET" files db:example_wp
+    for j in "$jh" "$ja"; do
+        out=$(px "$R snapshots --subscription example.test --job $j")
+        [ "$(count files <<<"$out")" = 1 ] && [ "$(count db:example_wp <<<"$out")" = 1 ] && jq -e --arg t "job:$j" 'all(.[]; (.tags | index($t)) and (.tags | index("relical-job")))' <<<"$out" >/dev/null \
+            || fail "the first run of $j did not leave one copy of each tagged job:$j: $(jq -c '[.[] | {id: .id[:8], tags}]' <<<"$out")"
+    done
+    [ "$(px "$R status --job $ja" | jq -r '.["example.test"].repository.forget.note')" = 'the job keeps everything (archive); nothing was forgotten or pruned' ] \
+        || fail "the forget of Site archive: $(px "$R status --job $ja" | jq -c '.["example.test"].repository')"
+    # From here on only the timer checks below may start Hourly sites:
+    # its hourly slot moves to a daily one at the same time.
+    runs_post daily "$(at_local "$SLOT" '%H:%M')"
+    set_runs "$jh"
+    jt <(cfg_job "$jh") '.runs.every == "daily"' || fail "Save of Hourly sites' Runs: $(cfg_job "$jh")"
+    ok "Hourly sites ($jh, every hour at minute $(at_local "$SLOT" '%M'), Keep Hourly 24 and Daily 7) and Site archive ($ja, daily at $(at_local "$SLOT" '%H:%M'), Keep everything) to d1, saved over HTTP before their slot $(at_local "$SLOT" '%H:%M') (the container's zone $z) and the timer's elapse at $(at_local "$ELAPSE" '%H:%M'), the Jobs list On with that next run; a backup --due pass started them $delay_h and $delay_a seconds after the slot (its notes and start lines, no Run now; the timer as the package installs it); each made one copy of files and example_wp tagged job:<id> and relical-job, Site archive's forget ran nothing ('the job keeps everything'); Hourly sites' Runs then saved as daily at the same time"
+
+    say "slice 2.2 a forget beside a long backup in the same repository"
+    # Big sites stays on until the forget below has run: Run now of a job
+    # that is off backs up nothing in this version (the inventory lists no
+    # subscription for it). Its Runs (weekly, three days ahead) never fall
+    # in this run, so only Run now starts it; it is turned off after.
+    far_runs
+    add_job 'Big sites' files 0/14/8/12/0 d1
+    jb=$JOB_ID
+    size=500
+    while :; do
+        px "rm -rf $W/httpdocs/relical-big && mkdir -p $W/httpdocs/relical-big && for i in \$(seq 1 $((size / 100))); do head -c 100M /dev/urandom > $W/httpdocs/relical-big/r\$i.bin; done"
+        dry=$(dry_run "$W/httpdocs/relical-big")
+        printf 'note: a dry run of %s MB of new random data took %s seconds\n' "$size" "$dry"
+        [ "$dry" -lt 30 ] || break
+        [ "$size" -lt 16000 ] || fail "a dry run of $size MB still took under 30 seconds"
+        size=$((size * 2))
+    done
+    mark=$(log_mark)
+    t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    press_run_now "$jb"
+    docker exec "$P" bash -c 'for i in $(seq 1200); do pgrep -f "relical/r[e]stic .*backup .*job:'"$jb"'( |$)" >/dev/null && exit 0; sleep 0.1; done; exit 1' \
+        || fail "no restic backup process of $jb was seen within two minutes of Run now"
+    px "$R forget --job $jh" > "$WORK/forget-jh.json" || fail "forget --job $jh beside the backup of $jb: $(cat "$WORK/forget-jh.json")"
+    jt "$WORK/forget-jh.json" 'length == 1 and .[0].ok == true and .[0].job == "'"$jh"'" and .[0].subscription == "example.test"' || fail "forget --job $jh: $(cat "$WORK/forget-jh.json")"
+    job_wait "$jb" "$t" "$RUN_BUDGET" files
+    wait_note=$(log_since "$mark" | log_waits_for forget "$jh" backup "$jb" backup example.test d1) \
+        || fail "forget --job $jh beside the backup of $jb: $(log_since "$mark" | log_waits_for forget "$jh" backup "$jb" backup example.test d1 2>&1 | tail -n 1)"
+    n=$(px "$R status --job $jb" | jq -r '.["example.test"].files.backup.seconds // 0 | floor')
+    px "rm -rf $W/httpdocs/relical-big"
+    switch_job "$jb" off
+    ok "Big sites ($jb, Website files, Keep table, weekly on $RUNS_WEEKDAY at 01:00) saved; $size MB of new random data in example.test (a dry run of it $dry seconds); Run now of $jb, and once its restic backup ran, forget --job $jh (with prune) as root: the forget wrote 'waiting for the repository of example.test at d1' and '$wait_note' after $jb's backup result for example.test (the backup took $n seconds), no place note, every result OK; the data then removed from the site and Big sites turned off"
+
+    say "slice 2.3 Run all jobs now"
+    mark=$(log_mark)
+    t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    [ "$(get admin "$M" "$WORK/overview-s2.html")" = 200 ] || fail "Overview"
+    grep -q 'id="relical-run-all-form"' "$WORK/overview-s2.html" || fail "Overview has no Run all jobs now"
+    out=$(postForm admin "$M/jobs/run-all" "$WORK/overview-s2.html")
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/index\\/index"' <<<"$out" || fail "Run all jobs now: $(head -c 600 <<<"$out")"
+    [ "$(get admin "$M" "$WORK/overview-s2-run.html")" = 200 ] || fail "Overview after Run all jobs now"
+    grep -qF 'Started: Hourly sites, Site archive, Website backup.' "$WORK/overview-s2-run.html" && grep -qF 'Backup jobs beyond 2 at once wait for a free place.' "$WORK/overview-s2-run.html" \
+        || fail "Overview after Run all jobs now does not name the three jobs that are on: $(grep -o 'Started[^"<]*' "$WORK/overview-s2-run.html" | head -n 3)"
+    ! grep -qF 'Big sites' "$WORK/overview-s2-run.html" || fail "Run all jobs now names Big sites, which is off"
+    for j in j1 "$jh" "$ja"; do job_wait "$j" "$t" "$RUN_BUDGET" files db:example_wp; done
+    [ "$(log_since "$mark" | log_starts "$jb")" = 0 ] || fail "Run all jobs now started Big sites, which is off"
+    for j in j1 "$jh" "$ja"; do
+        [ "$(log_since "$mark" | jq -sr --arg j "$j" "$LOG_JQ_DEFS"'starts($j) as $s | passes as $p | if any($s[]; .pid as $x | $p | index($x) != null) then "pass" else ($s | length) end')" = 1 ] || fail "Run all jobs now did not start $j once, by itself"
+    done
+    ok "Run all jobs now started Website backup (j1), Hourly sites and Site archive, each once, and not Big sites, which is off; Overview: 'Started: Hourly sites, Site archive, Website backup. Backup jobs beyond 2 at once wait for a free place.'; each run OK"
+
+    say "slice 2.4 Site archive's third run"
+    JOB=$ja run_now s2-3
+    ids_a=$(snaps_of "$ja")
+    [ "$(wc -l <<<"$ids_a")" = 6 ] || fail "Site archive does not hold 6 copies after three runs: $ids_a"
+    ok "Site archive's third run (Run now): it holds all 6 copies of its three runs"
+
+    say "slice 2.5 Turn off and Turn on (the timer elapses every minute: the lab's drop-in)"
+    fast_timer on
+    minute_ahead
+    runs_post daily "$(at_local "$SLOT" '%H:%M')"
+    set_runs "$jh"
+    switch_job "$jh" off
+    [ "$(now_s)" -lt "$SLOT" ] || fail "Turn off came after the slot"
+    mark=$(log_mark)
+    before=$(snaps_of "$jh")
+    r=$(pass_ran_after "$ELAPSE" 300)
+    [ "$(log_since "$mark" | log_starts "$jh")" = 0 ] && [ "$(snaps_of "$jh")" = "$before" ] || fail "Hourly sites, turned off, was started at the elapse at $(at_local "$ELAPSE" '%H:%M')"
+    ok "Hourly sites' Runs saved as daily at $(at_local "$SLOT" '%H:%M'), then Turn off, both before that minute; the pass at $(at_local "$ELAPSE" '%H:%M') ran (ended $(at_local "$r" '%H:%M:%S')) and started nothing: no start line, no new copy (the timer elapsing every minute through the lab's drop-in)"
+    first=$SLOT
+    switch_job "$jh" on
+    jt <(cfg_job "$jh") '.enabled and .runs_since > "'"$(px "date -u -d @$first +%Y-%m-%dT%H:%M:%SZ")"'"' || fail "Turn on did not move runs_since past the slot that fell while off: $(cfg_job "$jh")"
+    mark=$(log_mark)
+    ELAPSE=$(unit_time relical-jobs.timer NextElapseUSecRealtime)
+    r=$(pass_ran_after "$ELAPSE" 300)
+    [ "$(log_since "$mark" | log_starts "$jh")" = 0 ] && [ "$(snaps_of "$jh")" = "$before" ] || fail "Turn on ran the slot $(at_local "$first" '%H:%M') that fell while Hourly sites was off"
+    ok "Turn on before the next elapse, nothing else set: the pass at $(at_local "$ELAPSE" '%H:%M') ran (ended $(at_local "$r" '%H:%M:%S')) and did not run the slot $(at_local "$first" '%H:%M') missed while off: no start line, no new copy (the lab's drop-in)"
+    minute_ahead
+    runs_post daily "$(at_local "$SLOT" '%H:%M')"
+    mark=$(log_mark)
+    set_runs "$jh"
+    [ "$(now_s)" -lt "$SLOT" ] || fail "the Runs were saved after the slot"
+    delay_h=$(due_started "$jh" "$SLOT" "$mark")
+    job_wait "$jh" "$(px "date -u -d @$((SLOT - 1)) +%Y-%m-%dT%H:%M:%SZ")" "$RUN_BUDGET" files db:example_wp
+    fast_timer off
+    ok "Hourly sites' Runs saved as daily at $(at_local "$SLOT" '%H:%M'): a backup --due pass started it $delay_h seconds after that slot, its run and its forget (Keep Hourly 24, Daily 7) OK (the lab's drop-in); the drop-in removed, the jobs units byte for byte as before it, every 15 minutes again"
+
+    say "slice 2.6 a 0.3.0 forget, then what Keep everything kept"
+    px "$R forget --all" > "$WORK/forget-all-s2.json" || fail "forget --all: $(cat "$WORK/forget-all-s2.json")"
+    jt "$WORK/forget-all-s2.json" 'all(.[]; .ok == true) and any(.[]; .subscription == "example.test" and .action == "forget")' || fail "forget --all: $(cat "$WORK/forget-all-s2.json")"
+    docker exec "$SFTP" sh -c "ls $SREPO/example.test/snapshots" | LC_ALL=C sort > "$WORK/repo-ls-s2.txt"
+    [ "$(comm -23 <(printf '%s\n' "$ids_a") "$WORK/repo-ls-s2.txt")" = '' ] || fail "a copy of Site archive is gone from the repository: $(comm -23 <(printf '%s\n' "$ids_a") "$WORK/repo-ls-s2.txt")"
+    [ "$(snaps_of "$ja")" = "$ids_a" ] || fail "Site archive's copies changed"
+    arch=$(px "$R snapshots --subscription example.test --job $ja" | jq -r 'sort_by(.time) | map(select(.tags | index("files"))) | .[0].id')
+    B="$M/restore/files?dom_id=$DOM&job=$ja&snapshot=$arch&path=httpdocs"
+    [ "$(get admin "$B" "$WORK/r-files-a.html")" = 200 ] && grep -qF 'relical-test.txt' "$WORK/r-files-a.html" || fail "Site archive's first copy of httpdocs does not list relical-test.txt"
+    postForm admin "$B" "$WORK/r-files-a.html" "snapshot=$arch" path=httpdocs what=folder > "$WORK/r-files-a-post.json"
+    id=$(restore_wait "$WORK/r-files-a-post.json" "the restore of httpdocs from Site archive")
+    rf=$(px "ls -d $W/restored-*-${arch:0:8}")
+    [ "$(px "sha256sum < $rf/httpdocs/relical-test.txt")" = "$(px "sha256sum < $W/httpdocs/relical-test.txt")" ] || fail "relical-test.txt restored from Site archive's first copy differs from the site's"
+    px "rm -rf $W/restored-*"
+    ok "after the forgets and prunes of Hourly sites (Keep 24/7), the slice 1 job's, and the 0.3.0 forget --all with prune: all 6 copies of Site archive's three runs are files in example.test's snapshots/ at the SFTP container (ls), and relical-test.txt restored from its first copy ${arch:0:8} (restore $id) matches the site's"
+
+    say "slice 2.7 each job's restore page lists only its own copies"
+    for j in j1 "$jh" "$ja" "$jb"; do
+        page=$WORK/r-idx-$j.html
+        [ "$(get admin "$M/restore/index?dom_id=$DOM&job=$j" "$page")" = 200 ] || fail "the restore points of $j"
+        for f in $(px "$R snapshots --subscription example.test --job $j" | jq -r '.[] | select(.tags | index("files")) | .id'); do
+            grep -q "snapshot=$f" "$page" || fail "the restore points of $j do not offer its copy ${f:0:8}"
+        done
+        for r in j1 "$jh" "$ja" "$jb"; do
+            [ "$r" != "$j" ] || continue
+            for f in $(px "$R snapshots --subscription example.test --job $r" | jq -r '.[] | select(.tags | index("files")) | .id'); do
+                ! grep -q "snapshot=$f" "$page" || fail "the restore points of $j offer ${f:0:8} of $r"
+            done
+        done
+    done
+    [ "$(get admin "$M/restore/index?dom_id=$DOM" "$WORK/r-idx-s2.html")" = 200 ] || fail "the restore page of example.test"
+    for j in j1 "$jh" "$ja" "$jb"; do grep -q "<option value=\"$j\"" "$WORK/r-idx-s2.html" || fail "the restore page's Job does not offer $j"; done
+    ok "the restore page of example.test offers every job, Big sites (off) among them, and each job's restore points offer its own copies and none of another job's"
+
+    say "slice 2.8 Duplicate, the Jobs list and Overview"
+    [ "$(get admin "$M/jobs/add?from=$jh" "$WORK/job-dup.html")" = 200 ] || fail "Duplicate of Hourly sites"
+    [ "$(form_value "$WORK/job-dup.html" job_name)" = 'Copy of Hourly sites' ] || fail "Duplicate does not fill the name 'Copy of Hourly sites': '$(form_value "$WORK/job-dup.html" job_name)'"
+    [ "$(get admin "$M/jobs/index" "$WORK/jobs-s2-1.html")" = 200 ] || fail "the Jobs list"
+    for f in 'Hourly sites' 'Site archive' 'Big sites' 'Website backup'; do grep -qF "$f" "$WORK/jobs-s2-1.html" || fail "the Jobs list lacks $f"; done
+    grep -q 'relical-pill[^"]*">Off<' "$WORK/jobs-s2-1.html" || fail "the Jobs list does not show Big sites Off"
+    [ "$(get admin "$M" "$WORK/overview-s2-1.html")" = 200 ] || fail "Overview"
+    # Every job that is on has run and none failed: each counts as OK or as
+    # a warning. A job that is off covers no subscription in the inventory,
+    # so the report and the tile leave it out.
+    tile=$(perl -0ne 'print "$1|$2" if /relical-tile-value">(\d+ OK · \d+ failed)<.*?relical-tile-note">(.*?)<\/div>/s' "$WORK/overview-s2-1.html" | sed 's/<[^>]*>//g; s/[[:space:]]\+/ /g')
+    [[ $tile =~ ^([0-9]+)\ OK\ ·\ 0\ failed\|(([0-9]+)\ warnings?)? ]] && [ $((BASH_REMATCH[1] + ${BASH_REMATCH[3]:-0})) = 3 ] || fail "Overview's Jobs tile does not count the three jobs that are on, none failed: '$tile'"
+    screen_require jobs/index jobs/add jobs/edit index/index restore/index restore/files
+    ok "Duplicate opens Add job filled as 'Copy of Hourly sites'; the Jobs list shows the four jobs, Big sites Off; Overview's Jobs tile counts the three jobs that are on, none failed ('$tile'; Big sites, off, is left out)"
+}
+
+# dry_run <folder>: the seconds `restic backup --dry-run` of the folder
+# takes against example.test's repository at d1 (it reads and hashes
+# every file and stores nothing).
+dry_run() {
+    local repo sargs
+    repo=$(px 'cat /etc/relical/config.json' | jq -r '.destinations.d1.repository | sub("\\{subscription\\}"; "example.test")')
+    sargs=$(px 'cat /etc/relical/config.json' | jq -r '.destinations.d1.sftp_args')
+    docker exec -e RESTIC_REPOSITORY="$repo" -e RESTIC_PASSWORD_FILE=/etc/relical/keys/example.test.key -e SARGS="$sargs" -e DIR="$1" "$P" \
+        bash -c 's=$(date +%s); /usr/local/lib/relical/restic -o "sftp.args=$SARGS" --no-cache backup --dry-run --quiet --host relical-lab-dry-run "$DIR" >/dev/null || exit 1; echo $(($(date +%s) - s))' \
+        || fail "the dry run of $1"
+}
+
+# upgrade: the slice 1 package (PREV_ZIP) with a destination and its job
+# (which runs only by Run now), upgraded to ZIP: the jobs timer is
+# installed, one elapse runs a pass that starts nothing, and the job's
+# page still reads "When you press Run now".
+upgrade() {
+    local before mark e r out
+    lab_names "$NAME-up" "$NAME"
+    say "upgrade 1. containers, Plesk and data"
+    lab_boot
+    lab_data
+
+    say "upgrade 2. install the slice 1 package"
+    lab_install "$PREV_ZIP"
+    [ "$(module_record | cut -f2,3)" = "$(printf '%s\t1' "$PKG_VERSION")" ] || fail "Plesk's record of the slice 1 package: '$(module_record)'"
+    ok "$PREV_NAME installed ($PKG_VERSION-1)"
+
+    say "upgrade 3. a destination and a job on the slice 1 package"
+    login admin admin
+    add_destination "$SFTP" sftp.example.test 'Lab SFTP'
+    [ "$(get admin "$M/jobs/add" "$WORK/job-add-up.html")" = 200 ] || fail "Add job of the slice 1 package"
+    out=$(postForm admin "$M/jobs/add" "$WORK/job-add-up.html" 'job_name=Website backup' 'job_sources[]=files' 'job_sources[]=db' job_leave_out_logs=1 \
+        "job_destination=$DEST_ID" job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_last=0)
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add job of the slice 1 package did not save: $(head -c 600 <<<"$out")"
+    JOB=j1
+    jt <(cfg_job j1) '.runs == null' || fail "the slice 1 job has Runs: $(cfg_job j1)"
+    run_now up
+    px "test ! -e $SYSD/relical-jobs.timer" || fail "the slice 1 package installed a jobs timer"
+    ok "Lab SFTP and the job j1 (runs only by Run now) added over HTTP on the slice 1 package; Run now made its copies; no jobs timer"
+
+    say "upgrade 4. upgrade to $PKG_VERSION-$PKG_RELEASE"
+    lab_install "$ZIP"
+    [ "$(module_record | cut -f2,3)" = "$(printf '%s\t%s' "$PKG_VERSION" "$PKG_RELEASE")" ] || fail "Plesk's record after the upgrade: '$(module_record)'"
+    login admin admin
+    jobs_timer_installed "the upgrade from the slice 1 package"
+    jt <(cfg_job j1) '.runs == null and .enabled' || fail "the upgrade changed the slice 1 job: $(cfg_job j1)"
+    [ "$(get admin "$M/jobs/edit?id=j1" "$WORK/job-up.html")" = 200 ] && grep -qF 'When you press Run now' "$WORK/job-up.html" || fail "the job's page after the upgrade does not read 'When you press Run now'"
+    ok "$PKG_NAME installed over the slice 1 package in place; the jobs timer installed (the package's units, enabled, every 15 minutes); j1 unchanged (Runs null, on) and its page reads 'When you press Run now'"
+
+    say "upgrade 5. one elapse of the jobs timer (every minute: the lab's drop-in)"
+    fast_timer on
+    before=$(snaps_of j1)
+    mark=$(log_mark)
+    e=$(unit_time relical-jobs.timer NextElapseUSecRealtime)
+    r=$(pass_ran_after "$e" 300)
+    [ "$(log_since "$mark" | log_starts j1)" = 0 ] && [ "$(snaps_of j1)" = "$before" ] || fail "the pass after the upgrade started j1, whose Runs are null"
+    fast_timer off
+    ok "relical-jobs.service ran a pass at the elapse at $(at_local "$e" '%H:%M') (ended $(at_local "$r" '%H:%M:%S')) and did not start j1: no start line, no new copy (the lab's drop-in, removed again, the units byte for byte as before it)"
+
+    lab_step_end
+    if [ "${KEEP:-0}" != 1 ]; then lab_remove; fi
 }
 
 fresh() {

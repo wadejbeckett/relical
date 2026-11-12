@@ -96,6 +96,11 @@ jt() { jq -e "$2" "$1" >/dev/null 2>&1; }
 pkg_stamp() {
     unzip -p "$1" meta.xml | sed -n "s#.*<$2>\([^<]*\)</$2>.*#\1#p" | head -n 1
 }
+# api_stamp <zip>: the version and release the package's control
+# interface reports (ApiOps::EXTENSION_VERSION in the package's code).
+api_stamp() {
+    unzip -p "$1" plib/library/Relical/ApiOps.php | sed -n "s/.*EXTENSION_VERSION = '\([^']*\)'.*/\1/p" | head -n 1
+}
 # zipdir <out>: zips the current folder into <out>, never reading options
 # from the environment (zip takes them from ZIP and ZIPOPT).
 zipdir() { env -u ZIP -u ZIPOPT zip -rqX "$1" .; }
@@ -490,9 +495,20 @@ get() { # get <cookie> <path> <out file>; prints the HTTP code
     if [ "$code" = 200 ]; then screen_check "$2" "$3"; fi
     printf '%s' "$code"
 }
+# page_token <page>: Plesk's forgery token as a browser posts it: the
+# first form field that carries one, or else the page's own (the meta tag
+# a page's script copies into a field that the server left empty).
+page_token() {
+    local t
+    t=$(grep -o 'name="forgery_protection_token" value="[0-9a-f]\{32\}"' "$1" | head -n 1 | grep -o '[0-9a-f]\{32\}') || t=
+    if [ -z "$t" ]; then
+        t=$(grep -o '<meta [^>]*name="forgery_protection_token"[^>]*content="[0-9a-f]\{32\}"' "$1" | head -n 1 | grep -o 'content="[0-9a-f]\{32\}"' | grep -o '[0-9a-f]\{32\}') || t=
+    fi
+    printf '%s' "$t"
+}
 post() { # post <cookie> <path> <form page> <fields>; prints the JSON answer
     local token l
-    token=$(grep -o 'name="forgery_protection_token" value="[0-9a-f]*"' "$3" | head -n 1 | grep -o '[0-9a-f]\{32\}')
+    token=$(page_token "$3")
     l=$(plog_lines)
     curl -sk -b "$COOKIES/$1" -c "$COOKIES/$1" -H 'X-Requested-With: XMLHttpRequest' \
         --data "forgery_protection_token=$token&$4" "$BASE$2"
@@ -501,7 +517,7 @@ post() { # post <cookie> <path> <form page> <fields>; prints the JSON answer
 postForm() { # postForm <cookie> <path> <form page> <field=value>...: each field url-encoded
     local c=$1 path=$2 page=$3 token f l
     shift 3
-    token=$(grep -o 'name="forgery_protection_token" value="[0-9a-f]*"' "$page" | head -n 1 | grep -o '[0-9a-f]\{32\}')
+    token=$(page_token "$page")
     local args=(--data-urlencode "forgery_protection_token=$token")
     for f in "$@"; do args+=(--data-urlencode "$f"); done
     l=$(plog_lines)
@@ -594,6 +610,94 @@ form_value() {
 # joined with " | " (spaces folded); nothing when there is no such row.
 status_row() {
     perl -0ne 'my $s = "'"$2"'"; while (m{<tr\b[^>]*>(.*?)</tr>}gs) { my @c = map { my $t = $_; $t =~ s/<[^>]*>/ /g; $t =~ s/\s+/ /g; $t =~ s/^ | $//g; $t } ($1 =~ m{<td\b[^>]*>(.*?)</td>}gs); next unless @c && $c[0] eq $s; print join(" | ", grep { $_ ne "" } @c); last }' "$1"
+}
+
+# ---------------------------------------------------------------------------
+# The jobs timer and the run log (v2-lab.sh, slice 2).
+
+# lab_slot <now> <next elapse>: for a job that the jobs timer's next
+# elapse must start, the slot (seconds since the epoch): the first whole
+# minute at least 60 seconds after <now>. Prints nothing and fails when
+# the elapse is under two minutes away (the check waits for it to pass
+# first), so the slot always falls before the elapse and after the save.
+lab_slot() {
+    local now=$1 elapse=$2 slot
+    [[ $now =~ ^[0-9]+$ && $elapse =~ ^[0-9]+$ ]] || return 1
+    slot=$(((now + 60 + 59) / 60 * 60))
+    [ $((elapse - now)) -ge 120 ] && [ "$slot" -le "$elapse" ] || return 1
+    printf '%s\n' "$slot"
+}
+
+# The run log's start line of a backup --due pass (its args are the
+# command line: -config <file> backup --due; a job's start inside a pass
+# has the args --job <id>, a Run now's its command line), the note a pass writes
+# when it starts a job, and the notes of a wait for a place (contract
+# 0.4.0, "backup --due" and "Jobs at once").
+# shellcheck disable=SC2016
+LOG_JQ_DEFS='
+def passes: [.[] | select(.event == "start" and .command == "backup" and ((.args // []) | index("--due")) != null) | .pid];
+def jobargs($j): (.args // []) as $a | any(range(0; ($a | length) - 1); $a[.] == "--job" and $a[. + 1] == $j);
+def starts($j): [.[] | select(.event == "start" and .command == "backup" and jobargs($j))];
+def started($j): [.[] | select(.event == "note" and (.result | type) == "string" and (.result | startswith("job " + $j + " started, due at ")))];
+def place_notes: [.[] | select(.event == "note" and (.result | type) == "string" and (.result | test("a free place|has a free place")))];
+'
+
+# log_due_start <job>: on stdin the run log's lines. Succeeds when <job>
+# was started by a backup --due pass and by nothing else: a note "job
+# <job> started, due at <slot>", start lines of backup --job <job>, and
+# each of them written by a pass (its pid is the pid of a start line of
+# backup --due), so none by Run now, which runs in a process of its own.
+# Prints "<note time>TAB<slot>" of the first such note; on a fault, the
+# reason on stderr.
+log_due_start() {
+    jq -sr --arg j "$1" "$LOG_JQ_DEFS"'
+        passes as $p | starts($j) as $s | started($j) as $n
+        | if ($s | length) == 0 then error("no start line of backup --job " + $j)
+          elif any($s[]; .pid as $x | $p | index($x) == null) then error("a start line of backup --job " + $j + " was not written by a backup --due pass (pids of the passes: \($p), of the starts: \([$s[].pid]))")
+          elif ($n | length) == 0 then error("no note \"job " + $j + " started, due at ...\"")
+          else "\($n[0].time)\t\($n[0].result | ltrimstr("job " + $j + " started, due at "))" end'
+}
+
+# log_starts <job>: on stdin the run log's lines; prints how many start
+# lines of backup --job <job> and notes "job <job> started" they hold
+# (0 when the job was not started).
+log_starts() {
+    jq -sr --arg j "$1" "$LOG_JQ_DEFS"'(starts($j) | length) + (started($j) | length)'
+}
+
+# log_waits_for <waiter command> <waiter job> <holder command> <holder
+# job, or "" for a 0.3.0 run> <holder action> <subscription> <destination>:
+# on stdin the run log's lines. Succeeds when the waiter waited for the
+# repository the holder held and got it only after the holder was done:
+# the waiter's note "waiting for the repository of <subscription> at
+# <destination>" (contract 0.4.0, "The repository lock"), its note "the
+# repository of ... is free after ..." and its results all after the
+# holder's last result of <holder action> for the subscription; every
+# result of the waiter and of the holder OK; and no note of a wait for a
+# place (both took a place, or the holder none, and two were free).
+# Prints the waiter's "is free after" note; on a fault, the reason on
+# stderr.
+log_waits_for() {
+    jq -sr --arg wc "$1" --arg wj "$2" --arg hc "$3" --arg hj "$4" --arg ha "$5" --arg s "$6" --arg d "$7" "$LOG_JQ_DEFS"'
+        def at(f): [to_entries[] | select(.value | f) | .key];
+        def ofjob($j): if $j == "" then (.result.job // "") == "" else .result.job == $j end;
+        ("waiting for the repository of " + $s + " at " + $d) as $wait
+        | ("the repository of " + $s + " at " + $d + " is free after ") as $free
+        | at(.event == "note" and .command == $wc and .result == $wait) as $w
+        | at(.event == "note" and .command == $wc and (.result | type) == "string" and (.result | startswith($free))) as $f
+        | at(.event == "result" and .command == $wc and (.result | type) == "object" and ofjob($wj)) as $wr
+        | at(.event == "result" and .command == $hc and (.result | type) == "object" and ofjob($hj)) as $hr
+        | at(.event == "result" and .command == $hc and (.result | type) == "object" and ofjob($hj) and .result.action == $ha and .result.subscription == $s) as $h
+        | . as $l
+        | if ($w | length) == 0 then error("the " + $wc + " run of " + (if $wj == "" then "0.3.0" else $wj end) + " wrote no note \"" + $wait + "\": it did not wait")
+          elif ($h | length) == 0 then error("no " + $ha + " result of the " + $hc + " run for " + $s)
+          elif ($f | length) == 0 then error("no note \"" + $free + "...\" after the wait")
+          elif $f[0] < $h[-1] then error("the wait ended before the holder'"'"'s last " + $ha + " result for " + $s)
+          elif ($wr | length) == 0 then error("the waiting run has no result")
+          elif $wr[0] < $h[-1] then error("a result of the waiting run comes before the holder'"'"'s last " + $ha + " result")
+          elif any(($wr + $hr)[]; $l[.].result.ok != true) then error("a result is not OK: \([($wr + $hr)[] | $l[.].result | select(.ok != true)])")
+          elif (place_notes | length) > 0 then error("a note of a wait for a place: \([place_notes[].result])")
+          else $l[$f[0]].result end'
 }
 
 # fact_try <what> <allowed|refused> <command> [<reason>]: runs the
