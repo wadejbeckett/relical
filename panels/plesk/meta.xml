@@ -5,7 +5,7 @@
     <description>Relical for Plesk backs up each subscription's mail, website files and databases, plus the Plesk configuration, into encrypted restic repositories and restores them beside the live data without overwriting it. Its email archiving keeps a copy of every message of a domain, and where chosen removes old mail from the mailboxes once it is archived.</description>
     <category>backup</category>
     <version>0.4.0</version>
-    <release>1</release>
+    <release>2</release>
     <vendor>Wade John Beckett</vendor>
     <vendorUrl>https://github.com/wadejbeckett/relical</vendorUrl>
     <url>https://github.com/wadejbeckett/relical</url>

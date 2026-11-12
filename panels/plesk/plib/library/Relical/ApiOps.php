@@ -40,7 +40,7 @@ final class ApiOps
 {
     public const API_VERSION = 1;
     /** This package's version and release (meta.xml), as `info` reports it. */
-    public const EXTENSION_VERSION = '0.4.0-1';
+    public const EXTENSION_VERSION = '0.4.0-2';
 
     public const OPERATIONS = [
         'info', 'subscription-get', 'archive-get', 'archive-enable', 'archive-freeze', 'archive-unfreeze', 'archive-end', 'usage',
