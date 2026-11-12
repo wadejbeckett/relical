@@ -24,7 +24,10 @@
 // decision reads config.json and jobs-due.json again (the job present,
 // on and due), and every job run loads the inventory when it starts. Job
 // runs take their job lock (locks/job-<id>.lock) and a place, never
-// relical.lock (task S2-C5 drops it from job runs). The prototype leaves
+// relical.lock (task S2-C5 drops it from job runs). A Run now that waits
+// for a place holds locks/runnow-wait-<id>.lock, and design A's pass
+// starts nothing while one is held, so a Run now takes the next place
+// that frees before the pass's waiting due jobs. The prototype leaves
 // out CleanStaging (the panel configuration's staging, which slice 2
 // leaves out).
 //
@@ -195,6 +198,33 @@ func TakePlace(stateDir string, n int) (int, func(), error) {
 	return 0, nil, nil
 }
 
+// runNowWaitLock is the lock a Run now holds while it waits for a place:
+// locks/runnow-wait-<id>.lock (RunLocks reads only locks/job-*.lock).
+func runNowWaitLock(stateDir, id string) string {
+	return filepath.Join(stateDir, "locks", "runnow-wait-"+id+".lock")
+}
+
+// RunNowWaiting is whether a Run now waits for a place: one of the
+// locks/runnow-wait-*.lock files is held. A file nobody holds is left
+// from a Run now that has its place or has ended.
+func RunNowWaiting(stateDir string) (bool, error) {
+	paths, err := filepath.Glob(filepath.Join(stateDir, "locks", "runnow-wait-*.lock"))
+	if err != nil {
+		return false, err
+	}
+	for _, p := range paths {
+		unlock, free, err := flockNB(p)
+		if err != nil {
+			return false, err
+		}
+		if !free {
+			return true, nil
+		}
+		unlock()
+	}
+	return false, nil
+}
+
 // FakeEnv is the FAKE_* environment of this process, which the fake
 // restic reads (job.Env.ExtraEnv).
 func FakeEnv() map[string]string {
@@ -326,6 +356,9 @@ type Options struct {
 	Tick     time.Duration // simulated: how often a waiting process looks again
 	Sim      Sim
 	Rec      Recorder
+	// AfterNoPlace, when set, is called by design A's pass after each
+	// start decision that found no free place (a test's seam).
+	AfterNoPlace func(id string)
 }
 
 // sleep waits simulated d, or until ctx ends.
@@ -343,7 +376,12 @@ func fmtSlot(t time.Time) string { return t.In(Loc).Format(time.RFC3339) }
 // Each tick it reads the config and jobs-due.json again and goes through
 // the due jobs in the order they fell due: each is started in a goroutine
 // when a place is free; the first without a place stops the tick, so a
-// later job never takes a place before an earlier one. It exits when
+// place that frees during the tick (one of its own runs ending between
+// two start decisions) goes to the earlier job at the next tick, not to
+// a later one. While a Run now waits for a place (its
+// locks/runnow-wait-<id>.lock held) the pass starts nothing: the Run now
+// takes the next place that frees, within its own poll, so the pass
+// cannot take back every place it frees before a Run now looks. It exits when
 // none of its jobs runs and nothing is due, and, once older than its cap,
 // at the first moment none of its jobs runs; it never stops a running
 // job, and before the cap it never stops starting due jobs.
@@ -372,6 +410,7 @@ func RunA(ctx context.Context, o Options) int {
 	born := o.Sim.Now()
 	running := map[string]bool{}
 	waiting := map[string]time.Time{} // job -> the slot it waits a place for
+	yielding := false                 // a Run now waited at the last look
 	done := make(chan string, 64)
 	code := 0
 	finished := 0
@@ -409,6 +448,21 @@ func RunA(ctx context.Context, o Options) int {
 				delete(waiting, id)
 			}
 		}
+		runNow, err := RunNowWaiting(cfg.StateDir)
+		if err != nil {
+			o.Rec.Emit(Event{Ev: "note", Note: "locks: " + err.Error()})
+			code = 1
+			break
+		}
+		if runNow != yielding {
+			yielding = runNow
+			if runNow {
+				o.Rec.Emit(Event{Ev: "yield", Note: "a Run now waits for a place: it goes first"})
+			}
+		}
+		if runNow {
+			order = nil
+		}
 		for _, d := range order {
 			out, s, err := TryStart(o.CfgPath, d.Job.ID, o.Places, now)
 			if err != nil {
@@ -435,6 +489,9 @@ func RunA(ctx context.Context, o Options) int {
 				if w, ok := waiting[d.Job.ID]; !ok || !w.Equal(s.Slot) {
 					waiting[d.Job.ID] = s.Slot
 					o.Rec.Emit(Event{Ev: "wait", Job: d.Job.ID, Due: fmtSlot(s.Slot)})
+				}
+				if o.AfterNoPlace != nil {
+					o.AfterNoPlace(d.Job.ID)
 				}
 				stop = true // keep the order the jobs fell due
 			case Skipped:
@@ -569,7 +626,8 @@ func RunBJob(ctx context.Context, o Options, id string) int {
 
 // RunNow is Run now (job-run.php's backup --job in its own transient
 // unit): the job lock first (a run going: this start is skipped), then a
-// place, waiting for one like a due run.
+// place. While it waits for one it holds locks/runnow-wait-<id>.lock, so
+// design A's pass leaves the next place that frees to it.
 func RunNow(ctx context.Context, o Options, id string) int {
 	o.Rec.Emit(Event{Ev: "proc-start", Job: id})
 	defer o.Rec.Emit(Event{Ev: "proc-exit", Job: id})
@@ -594,12 +652,16 @@ func RunNow(ctx context.Context, o Options, id string) int {
 	}
 	defer unlockJob()
 	waited := false
+	unlockWait := func() {}
+	defer func() { unlockWait() }()
 	for {
 		place, unlockPlace, err := TakePlace(cfg.StateDir, o.Places)
 		if err != nil {
 			return 1
 		}
 		if place > 0 {
+			unlockWait()
+			unlockWait = func() {}
 			o.Rec.Emit(Event{Ev: "start", Job: id, Place: place, Note: "Run now"})
 			rs, c := RunJob(ctx, cfg, j, o.Sim.Now)
 			o.Rec.Emit(Event{Ev: "end", Job: id, Place: place, N: len(rs), OK: c == 0, Intr: c == 4, Note: "Run now"})
@@ -608,6 +670,13 @@ func RunNow(ctx context.Context, o Options, id string) int {
 		}
 		if !waited {
 			waited = true
+			unlock, ok, err := flockNB(runNowWaitLock(cfg.StateDir, id))
+			if err != nil {
+				return 1
+			}
+			if ok {
+				unlockWait = unlock
+			}
 			o.Rec.Emit(Event{Ev: "wait", Job: id, Note: "Run now"})
 		}
 		o.sleep(ctx, o.Tick)

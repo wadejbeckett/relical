@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wadejbeckett/relical/core/internal/config"
 	"github.com/wadejbeckett/relical/core/internal/job"
 	"github.com/wadejbeckett/relical/core/internal/keys"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
@@ -572,7 +573,7 @@ func (l *lab) report(name string, rs []runRec) {
 	lines = append(lines, fmt.Sprintf("timer: %d elapses, %d dropped while relical-jobs.service was active; most runs at once: %d", el, dr, maxAtOnce(rs)))
 	for _, e := range l.read() {
 		switch e.Ev {
-		case "skip", "not-started", "wait", "spawn":
+		case "skip", "not-started", "wait", "spawn", "yield":
 			lines = append(lines, fmt.Sprintf("%s %s %s %s %s", e.Sim[11:16], e.Role, e.Ev, e.Job, e.Note))
 		case "note":
 			if e.Role == "due-a" && strings.HasPrefix(e.Note, "lived") {
@@ -763,9 +764,10 @@ func TestFreshness(t *testing.T) {
 }
 
 // What systemd's default KillMode=control-group does to each design:
-// design B's job process is stopped when backup --due exits, so the run
-// never finishes, yet jobs-due.json says it started and the next pass
-// does not start it again; design A's run ends OK.
+// design B's job process is stopped when backup --due exits, before it
+// records a start, so jobs-due.json is untouched, the job stays due and
+// every elapse spawns it again, and no run of it ever starts or
+// finishes; design A's run ends OK.
 func TestBUnderControlGroup(t *testing.T) {
 	for _, design := range []string{"a", "b"} {
 		t.Run(strings.ToUpper(design), func(t *testing.T) {
@@ -840,5 +842,172 @@ func TestAJobLimit(t *testing.T) {
 		}
 	}
 	checkNeverTwice(t, rs)
+	l.checkFiles(rs)
+}
+
+// Design A keeps the order the jobs fell due when a place frees during a
+// round: jc (due 01:30) and jd (due 01:40) both wait while the test holds
+// both places, and the place the test frees right after jc's first try
+// (as one of the pass's own runs ending between two start decisions of
+// one round would) goes to jc in the next round, not to jd later in the
+// same round. The pass runs in this process so that the place can be
+// freed at exactly that moment (Options.AfterNoPlace).
+func TestAOrderWhenAPlaceFreesInARound(t *testing.T) {
+	l := newLab(t, "a", true, simDay(1, 20),
+		spec{id: "jc", runs: daily("01:30"), on: true, takes: time.Hour},
+		spec{id: "jd", runs: daily("01:40"), on: true, takes: time.Hour},
+	)
+	for _, kv := range l.env {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	cfg, err := config.Load(l.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (job.Env{Cfg: cfg}).Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	var held []func()
+	for i := 1; i <= l.places; i++ {
+		unlock, ok, err := flockNB(filepath.Join(l.stateDir, "locks", fmt.Sprintf("place-%d.lock", i)))
+		if err != nil || !ok {
+			t.Fatalf("place %d: ok=%v %v", i, ok, err)
+		}
+		held = append(held, unlock)
+	}
+	defer func() {
+		for _, u := range held {
+			if u != nil {
+				u()
+			}
+		}
+	}()
+	sim := Sim{Real0: time.Now(), Sim0: simDay(1, 45), Scale: scale}
+	var tried []string
+	o := Options{
+		CfgPath: l.cfgPath, Places: l.places, Cap: 2 * time.Hour, JobLimit: 20 * time.Hour, Tick: time.Minute,
+		Sim: sim, Rec: Recorder{Path: l.events, Role: "due-a", Sim: sim},
+		AfterNoPlace: func(id string) {
+			tried = append(tried, id)
+			if len(tried) == 1 {
+				held[0]()
+				held[0] = nil
+			}
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ret := make(chan int, 1)
+	go func() { ret <- RunA(ctx, o) }()
+	var first runRec
+	for deadline := time.Now().Add(20 * time.Second); ; {
+		if rs := runs(l.read()); len(rs) > 0 {
+			first = rs[0]
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no job started within 20 seconds")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-ret
+	l.report("order-when-a-place-frees/a", runs(l.read()))
+	if first.job != "jc" || first.place != 1 {
+		t.Errorf("the place freed during the round went to %s (place %d), want jc, which fell due first", first.job, first.place)
+	}
+	if len(tried) == 0 || tried[0] != "jc" {
+		t.Errorf("first start decisions without a place: %v, want jc first", tried)
+	}
+}
+
+// Design A's lifetime cap ends a pass: once past its cap (one hour here)
+// with none of its own runs going, the pass exits although jb is due and
+// waits for the one place, which a Run now holds; the next elapse starts
+// a fresh pass, which starts jb when the Run now ends.
+func TestACapEndsAPass(t *testing.T) {
+	l := newLab(t, "a", true, simDay(0, 50),
+		spec{id: "ja", runs: daily("01:00"), on: true, takes: 90 * time.Minute},
+		spec{id: "jb", runs: daily("02:10"), on: true, takes: 10 * time.Minute},
+		spec{id: "jr", on: true, takes: time.Hour},
+	)
+	l.places = 1
+	l.cap = time.Hour
+	l.run(simDay(4, 0), action{simDay(2, 5), func() { l.runNow("jr") }})
+	events := l.read()
+	rs := runs(events)
+	l.report("cap-ends-a-pass/a", rs)
+	checkNeverTwice(t, rs)
+	ja, jb, jr := l.starts(rs, "ja"), l.starts(rs, "jb"), l.starts(rs, "jr")
+	if len(ja) != 1 || len(jb) != 1 || len(jr) != 1 || !ja[0].ok || !jb[0].ok || !jr[0].ok {
+		t.Fatalf("runs: ja %+v, jb %+v, jr %+v; want one OK run each", ja, jb, jr)
+	}
+	capExit, exited := false, false
+	for _, e := range events {
+		if e.PID != ja[0].pid || e.Role != "due-a" {
+			continue
+		}
+		if e.Ev == "note" && strings.HasPrefix(e.Note, "past its cap") {
+			capExit = true
+		}
+		if e.Ev == "proc-exit" && e.Real < jb[0].realStart {
+			exited = true
+		}
+	}
+	if !capExit || !exited {
+		t.Errorf("the pass that ran ja (pid %d): cap note %v, exited before jb started %v; want both", ja[0].pid, capExit, exited)
+	}
+	if jb[0].pid == ja[0].pid {
+		t.Errorf("jb was started by the capped pass %d, want a fresh pass", jb[0].pid)
+	}
+	if jb[0].realStart < jr[0].realEnd {
+		t.Errorf("jb started at %s, before the Run now that held the place ended", jb[0].start.Format("15:04"))
+	}
+	l.checkFiles(rs)
+}
+
+// A Run now is not starved by the pass: jlong holds one place, four
+// half-hour jobs due from 01:05 to 01:20 queue for the other, and a Run
+// now pressed at 01:40 takes the next place that frees (02:05), before
+// the due jobs still waiting, instead of waiting until the queue is
+// empty because the pass takes back each place it frees at once.
+func TestARunNowNotStarved(t *testing.T) {
+	l := newLab(t, "a", true, simDay(0, 50),
+		spec{id: "jlong", runs: daily("01:00"), on: true, takes: 4 * time.Hour},
+		spec{id: "jd1", runs: daily("01:05"), on: true, takes: 30 * time.Minute},
+		spec{id: "jd2", runs: daily("01:10"), on: true, takes: 30 * time.Minute},
+		spec{id: "jd3", runs: daily("01:15"), on: true, takes: 30 * time.Minute},
+		spec{id: "jd4", runs: daily("01:20"), on: true, takes: 30 * time.Minute},
+		spec{id: "jr", on: true, takes: 20 * time.Minute},
+	)
+	l.run(simDay(5, 15), action{simDay(1, 40), func() { l.runNow("jr") }})
+	rs := runs(l.read())
+	l.report("run-now-not-starved/a", rs)
+	checkNeverTwice(t, rs)
+	if n := maxAtOnce(rs); n != 2 {
+		t.Errorf("most runs at once: %d, want 2", n)
+	}
+	jr := l.starts(rs, "jr")
+	if len(jr) != 1 || !jr[0].ok {
+		t.Fatalf("the Run now: %+v, want one run that ends OK", jr)
+	}
+	// The first place to free after 01:40 is jd2's (due at 02:05; later
+	// when the machine is loaded): the Run now takes it within its poll.
+	jd2 := l.starts(rs, "jd2")
+	if len(jd2) != 1 || jd2[0].end.IsZero() {
+		t.Fatalf("jd2: %+v, want one run that ended", jd2)
+	}
+	if d := jr[0].start.Sub(jd2[0].end); d > 15*time.Minute {
+		t.Errorf("the Run now pressed at 01:40 started at %s, %s after the place jd2 freed at %s; want it in that place", jr[0].start.Format("15:04"), d, jd2[0].end.Format("15:04"))
+	}
+	for _, id := range []string{"jd3", "jd4"} {
+		s := l.starts(rs, id)
+		if len(s) != 1 || !s[0].ok {
+			t.Errorf("job %s: %+v, want one run that ends OK", id, s)
+		} else if s[0].realStart < jr[0].realStart {
+			t.Errorf("job %s started at %s, before the Run now that waited since 01:40", id, s[0].start.Format("15:04"))
+		}
+	}
 	l.checkFiles(rs)
 }
