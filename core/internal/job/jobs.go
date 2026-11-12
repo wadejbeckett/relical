@@ -195,23 +195,34 @@ func (e Env) forgetJob(ctx context.Context, sub inventory.Subscription) Result {
 }
 
 // jobHasCopied is whether a copy of sub is recorded at the repository
-// the run's job writes to (jobsCopiedHere): by this job or by any other
+// the run's job writes to (jobsCopiedAt): by this job or by any other
 // job of the config at the same repository. An unreadable record counts
 // as a copy, so a missing repository then fails.
 func (e Env) jobHasCopied(sub inventory.Subscription) bool {
-	ids, err := e.jobsCopiedHere(sub)
+	ids, err := e.jobsCopiedAt(sub, e.Job.Destination)
 	return err != nil || len(ids) > 0
 }
 
-// jobsCopiedHere lists, in the config's order, the jobs that write to the
-// same repository as the run's job (sameRepository: the run's job
-// included) and have recorded a copy of sub: an entry in
-// jobs-copied.json (JobCopies), which a failed backup never clears, or a
-// snapshot in state-jobs.json. Several jobs can share one subscription's
-// repository (a duplicated job keeps its destination), so a copy by any
-// of them means the repository was made there. An error when either file
-// cannot be read.
-func (e Env) jobsCopiedHere(sub inventory.Subscription) ([]string, error) {
+// jobsCopiedAt lists, in the config's order, the jobs that write to the
+// same repository as destination dest (sameRepository) and have recorded
+// a copy of sub: an entry in jobs-copied.json (JobCopies), which a failed
+// backup never clears, or a snapshot in state-jobs.json. Several jobs can
+// share one subscription's repository (a duplicated job keeps its
+// destination, and a 0.3.0 destination can be a job's), so a copy by any
+// of them means the repository was made there. When no job of the config
+// writes there and this is no job's run, nothing is read, so a config
+// without jobs, or with jobs only elsewhere, keeps the 0.3.0 path. An
+// error when either file cannot be read.
+func (e Env) jobsCopiedAt(sub inventory.Subscription, dest string) ([]string, error) {
+	var here []string
+	for _, j := range e.Cfg.Jobs {
+		if e.sameRepository(j.Destination, dest) {
+			here = append(here, j.ID)
+		}
+	}
+	if len(here) == 0 && e.Job == nil {
+		return nil, nil
+	}
 	copies, err := ReadJobCopies(e.Cfg.StateDir)
 	if err != nil {
 		return nil, err
@@ -221,12 +232,9 @@ func (e Env) jobsCopiedHere(sub inventory.Subscription) ([]string, error) {
 		return nil, err
 	}
 	var ids []string
-	for _, j := range e.Cfg.Jobs {
-		if !e.sameRepository(j.Destination, e.Job.Destination) {
-			continue
-		}
-		if _, ok := copies[j.ID][sub.Name]; ok || hasSnapshot(js[j.ID][sub.Name]) {
-			ids = append(ids, j.ID)
+	for _, id := range here {
+		if _, ok := copies[id][sub.Name]; ok || hasSnapshot(js[id][sub.Name]) {
+			ids = append(ids, id)
 		}
 	}
 	return ids, nil

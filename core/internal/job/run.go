@@ -446,9 +446,9 @@ func (e Env) checkOwner(sub inventory.Subscription) error {
 
 // openRepo returns a runner for the subscription's repository, creating
 // the key and the repository on first use and recording the subscription's
-// id as the repository's owner. In a job's run a missing repository
-// that a job has copied to before is refused (refuseLostJobRepository).
-// A repository recorded as another id's is refused (see checkOwner). A
+// id as the repository's owner. A missing repository where a copy is
+// recorded is refused instead of made again (refuseLostRepository). A
+// repository recorded as another id's is refused (see checkOwner). A
 // wrong password is an error, never a reason to init.
 func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.Runner, error) {
 	if err := e.checkOwner(sub); err != nil {
@@ -472,7 +472,7 @@ func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.R
 		return restic.Runner{}, err
 	}
 	if !exists {
-		if err := e.refuseLostJobRepository(sub); err != nil {
+		if err := e.refuseLostRepository(sub); err != nil {
 			return restic.Runner{}, err
 		}
 		if err := r.Init(ctx); err != nil {
@@ -482,31 +482,65 @@ func (e Env) openRepo(ctx context.Context, sub inventory.Subscription) (restic.R
 	return r, nil
 }
 
-// refuseLostJobRepository is openRepo's guard in a job's run against a
-// missing repository: when any job at the run's job's repository has
-// already copied sub (jobsCopiedHere), the repository was made and is now
-// lost or unreachable (a box emptied, a destination record pointed
+// refuseLostRepository is openRepo's guard against a missing
+// repository at the destination of this run (destinationName): when a
+// copy of sub is recorded there, the repository was made and is now lost
+// or unreachable (a box emptied, a destination record pointed
 // elsewhere), so a new one is not made in its place, which would hide the
-// loss from the job that copied. A record that cannot be read counts as a
-// copy.
-func (e Env) refuseLostJobRepository(sub inventory.Subscription) error {
-	if e.Job == nil {
-		return nil
-	}
-	ids, err := e.jobsCopiedHere(sub)
+// loss. Two records count: any job at that repository that has copied sub
+// (jobsCopiedAt), in a job's run and in a 0.3.0 run alike, and, in a job's
+// run at sub's 0.3.0 destination, a 0.3.0 backup with a snapshot in
+// state.json (copied030At). A record that cannot be read counts as a copy.
+// A config without jobs keeps the 0.3.0 path: nothing is consulted.
+func (e Env) refuseLostRepository(sub inventory.Subscription) error {
+	dest := e.destinationName(sub)
+	ids, err := e.jobsCopiedAt(sub, dest)
 	if err != nil {
 		return fmt.Errorf("the repository for %s at %s is missing and the record of job copies cannot be read (%v), so a job may have copied there; nothing was created",
-			sub.Name, e.destinationName(sub), err)
+			sub.Name, dest, err)
 	}
 	switch len(ids) {
 	case 0:
-		return nil
 	case 1:
 		return fmt.Errorf("the repository for %s at %s is missing although job %s has copied there; nothing was created",
-			sub.Name, e.destinationName(sub), ids[0])
+			sub.Name, dest, ids[0])
+	default:
+		return fmt.Errorf("the repository for %s at %s is missing although jobs %s and %s have copied there; nothing was created",
+			sub.Name, dest, strings.Join(ids[:len(ids)-1], ", "), ids[len(ids)-1])
 	}
-	return fmt.Errorf("the repository for %s at %s is missing although jobs %s and %s have copied there; nothing was created",
-		sub.Name, e.destinationName(sub), strings.Join(ids[:len(ids)-1], ", "), ids[len(ids)-1])
+	copied, err := e.copied030At(sub, dest)
+	if err != nil {
+		return fmt.Errorf("the repository for %s at %s is missing and the record of 0.3.0 backups cannot be read (%v), so a 0.3.0 backup may have copied there; nothing was created",
+			sub.Name, dest, err)
+	}
+	if copied {
+		return fmt.Errorf("the repository for %s at %s is missing although a 0.3.0 backup has copied there; nothing was created",
+			sub.Name, dest)
+	}
+	return nil
+}
+
+// copied030At is whether, in a job's run whose destination dest is sub's
+// own 0.3.0 destination (by name or by repository), state.json records a
+// 0.3.0 backup of sub with a snapshot. Outside a job's run, or at another
+// repository, it is false without reading state.json. An error when
+// state.json cannot be read.
+func (e Env) copied030At(sub inventory.Subscription, dest string) (bool, error) {
+	if e.Job == nil {
+		return false, nil
+	}
+	own := e.Cfg.DefaultDestination
+	if sub.Destination != "" {
+		own = sub.Destination
+	}
+	if !e.sameRepository(dest, own) {
+		return false, nil
+	}
+	st, err := ReadState(e.Cfg.StateDir)
+	if err != nil {
+		return false, err
+	}
+	return hasSnapshot(st[sub.Name]), nil
 }
 
 // Adopt records the subscription's id as the owner of its existing

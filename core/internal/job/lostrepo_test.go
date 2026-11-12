@@ -57,6 +57,133 @@ func TestJobRunDoesNotRecreateARepositoryItHasCopiedTo(t *testing.T) {
 	}
 }
 
+// A snapshot in state-jobs.json is a recorded copy on its own, without an
+// entry in jobs-copied.json (a state written before that file existed, or
+// one damaged by hand): the backup makes no repository and the forget
+// fails on the missing one.
+func TestJobRunCountsASnapshotInTheJobStateAsACopy(t *testing.T) {
+	e, env, log := jobEnv(t)
+	copied := Result{Job: "j1", Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), OK: true, Snapshot: "abc"}
+	if err := e.Record([]Result{copied}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(e.Cfg.StateDir, JobCopiesFile)); err != nil {
+		t.Fatal(err)
+	}
+	if js, err := ReadJobState(e.Cfg.StateDir); err != nil || js["j1"]["example.test"][FilesTag]["backup"].Snapshot != "abc" {
+		t.Fatalf("state-jobs.json: %+v %v", js, err)
+	}
+	env["FAKE_CAT_EXIT"] = "10"
+	want := "the repository for example.test at other is missing although job j1 has copied there; nothing was created"
+	rs := e.BackupJob(context.Background())
+	if len(rs) != 2 || rs[0].OK || !strings.Contains(rs[0].Error, want) {
+		t.Errorf("backup: %+v", rs)
+	}
+	if hasLine(log(), "init") || hasLine(log(), "backup") {
+		t.Errorf("ran on a lost repository:\n%s", log())
+	}
+	writeKey(t, e, "example.test")
+	env["FAKE_UNLOCK_EXIT"] = "10"
+	if rs := e.ForgetJob(context.Background()); len(rs) != 1 || rs[0].OK || !strings.Contains(rs[0].Error, "restic unlock: exit 10") {
+		t.Errorf("forget: %+v", rs)
+	}
+}
+
+// A 0.3.0 run (backup --all) makes no new repository at a subscription's
+// own destination where a job at that destination (by name or by
+// repository) has recorded a copy: the loss of the job's copies is
+// reported instead of hidden behind a new repository that the job's next
+// run would then use. A subscription no job has copied still gets its
+// repository, and a config whose jobs all write elsewhere is not held up
+// even by an unreadable copy record.
+func TestA030RunDoesNotRecreateARepositoryAJobCopiedTo(t *testing.T) {
+	for _, dest := range []string{"d", "alias"} {
+		t.Run(dest, func(t *testing.T) {
+			e, env, log := jobEnv(t)
+			e.Cfg.Destinations["alias"] = e.Cfg.Destinations["d"]
+			e.Cfg.Jobs[0].Destination = dest
+			copied := Result{Job: "j1", Subscription: "example.test", Unit: FilesTag, Action: "backup", Time: e.Now(), OK: true, Snapshot: "abc"}
+			if err := e.Record([]Result{copied}); err != nil {
+				t.Fatal(err)
+			}
+			e.Job = nil
+			env["FAKE_CAT_EXIT"] = "10"
+			want := "the repository for example.test at d is missing although job j1 has copied there; nothing was created"
+			rs := e.BackupSubscription(context.Background(), mustSub(t, e, "example.test"), "")
+			if len(rs) == 0 {
+				t.Fatal("no results")
+			}
+			for _, r := range rs {
+				if r.OK || r.Snapshot != "" || !strings.Contains(r.Error, want) {
+					t.Errorf("%+v", r)
+				}
+			}
+			if hasLine(log(), "init") || hasLine(log(), "backup") {
+				t.Errorf("ran on a lost repository:\n%s", log())
+			}
+			// A subscription no job has copied still gets its repository.
+			if rs := e.BackupSubscription(context.Background(), mustSub(t, e, "third.example.test"), ""); len(rs) != 1 || !rs[0].OK || !hasLine(log(), "init") {
+				t.Errorf("a subscription no job copied: %+v\n%s", rs, log())
+			}
+		})
+	}
+
+	// Jobs that write elsewhere do not hold up the 0.3.0 run.
+	e, env, log := jobEnv(t)
+	if err := os.WriteFile(filepath.Join(e.Cfg.StateDir, JobCopiesFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.Cfg.Jobs = e.Cfg.Jobs[:1] // j1 writes to other; the 0.3.0 default is d
+	e.Job = nil
+	env["FAKE_CAT_EXIT"] = "10"
+	sub := mustSub(t, e, "example.test")
+	if rs := e.BackupSubscription(context.Background(), sub, MailTag); len(rs) != 1 || !rs[0].OK || !hasLine(log(), "init") {
+		t.Errorf("jobs elsewhere: %+v\n%s", rs, log())
+	}
+}
+
+// The other way round: a job's run at a subscription's 0.3.0 destination
+// makes no new repository where state.json records a 0.3.0 backup with a
+// snapshot, so the loss of the 0.3.0 copies is not hidden from the 0.3.0
+// forget and check. At another repository the job still makes its own.
+func TestJobRunDoesNotRecreateARepositoryA030BackupCopiedTo(t *testing.T) {
+	e, env, log := jobEnv(t)
+	e.Cfg.Jobs[0].Destination = "d"
+	j := e.Cfg.Jobs[0]
+	e.Job = &j
+	old := Result{Subscription: "example.test", Unit: MailTag, Action: "backup", Time: e.Now(), OK: true, Snapshot: "abc"}
+	if err := e.Record([]Result{old}); err != nil {
+		t.Fatal(err)
+	}
+	env["FAKE_CAT_EXIT"] = "10"
+	want := "the repository for example.test at d is missing although a 0.3.0 backup has copied there; nothing was created"
+	rs := e.BackupJob(context.Background())
+	if len(rs) != 2 || rs[0].OK || !strings.Contains(rs[0].Error, want) {
+		t.Errorf("%+v", rs)
+	}
+	if hasLine(log(), "init") || hasLine(log(), "backup") {
+		t.Errorf("ran on a lost repository:\n%s", log())
+	}
+
+	if err := os.WriteFile(filepath.Join(e.Cfg.StateDir, "state.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rs := e.BackupJob(context.Background()); len(rs) != 2 || rs[0].OK ||
+		!strings.Contains(rs[0].Error, "the repository for example.test at d is missing and the record of 0.3.0 backups cannot be read") {
+		t.Errorf("unreadable state.json: %+v", rs)
+	}
+
+	// At another repository the 0.3.0 copy says nothing about the job's.
+	e2, env2, log2 := jobEnv(t)
+	if err := e2.Record([]Result{old}); err != nil {
+		t.Fatal(err)
+	}
+	env2["FAKE_CAT_EXIT"] = "10"
+	if rs := e2.BackupJob(context.Background()); len(rs) != 2 || !rs[0].OK || !hasLine(log2(), "init") {
+		t.Errorf("elsewhere: %+v\n%s", rs, log2())
+	}
+}
+
 // hasLine is whether a line of the fake restic's log starts with cmd.
 func hasLine(log, cmd string) bool {
 	for _, l := range logLines(log) {
