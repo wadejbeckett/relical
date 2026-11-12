@@ -135,6 +135,7 @@
     "backup": {
       "flags": [
         "all",
+        "due",
         "job",
         "no-forget",
         "subscription",
@@ -142,6 +143,7 @@
       ],
       "bool": [
         "all",
+        "due",
         "no-forget"
       ]
     },

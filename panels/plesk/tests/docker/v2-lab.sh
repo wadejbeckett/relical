@@ -85,7 +85,7 @@ if [ "${HOLD:-0}" = 1 ] && [[ " $PARTS " != *' fresh '* ]]; then fail "HOLD=1 ke
 if [[ " $PARTS " == *' regression '* ]]; then
     [ -n "${BASE_ZIP:-}" ] && [ -f "$BASE_ZIP" ] || fail "BASE_ZIP=<the 0.3.0 package> is required for the regression part ('${BASE_ZIP:-}')"
 fi
-for tool in docker curl openssl jq unzip zip; do command -v "$tool" >/dev/null || fail "$tool is not installed"; done
+for tool in docker curl openssl jq unzip zip perl; do command -v "$tool" >/dev/null || fail "$tool is not installed"; done
 # zip reads its options from the environment variable ZIP, so with ZIP
 # exported a `zip` call would write into the slice package itself. The
 # run works on copies of both packages, and no child process sees either
@@ -545,6 +545,7 @@ regression_1() {
     [ -z "$(docker exec "$SFTP2" sh -c "find $SREPO -mindepth 1 | head -n 1")" ] || fail "the 0.3.0 backup wrote to the new destination: $(docker exec "$SFTP2" find $SREPO | head)"
     # The next release must keep the new destination too.
     KEPT030=$(kept030)
+    screen_require index/destination-add index/destination
     ok "destination $DEST_ID on sftp2.example.test added over HTTP (host key checked, tested, its own known_hosts.$DEST_ID); config.json gained only its entry, storagebox stays the default with the 0.3.0 known_hosts; settings, host key file, keys and timer unchanged; backup --all ran (files $files listed) and wrote nothing to $DEST_ID"
 }
 
@@ -626,6 +627,8 @@ slice_1() {
     [ "$(get admin "$M" "$WORK/overview-1.html")" = 200 ] || fail "Overview"
     grep -qF '1 OK · 0 failed' "$WORK/overview-1.html" || fail "Overview's Jobs tile does not read '1 OK · 0 failed'"
     grep -q "href=\"/modules/relical/index.php/restore/index?dom_id=$DOM\"" "$WORK/overview-1.html" || fail "Overview's Subscriptions table has no Restore link for example.test"
+    # Every form page has been opened by now: each must have been checked.
+    screen_require "${!SCREEN_BOX[@]}"
     ok "three Run nows each backed up files and example_wp tagged job:j1 and relical-job and thinned the job to its newest copy of each (Keep Last 1); the repository holds just those two; Jobs list, job page and Overview ('1 OK · 0 failed', Restore link) show the run as OK"
 
     say "slice 1.5 the night's backup --all on this server, started by hand"
@@ -757,6 +760,8 @@ done
 for part in $PARTS; do "$part"; done
 
 say "summary"
+screen_flush
 echo "Relical screens and forms opened: $(wc -l < "$WORK/screens.txt"); lines they added to panel.log: $(awk -F'\t' '{s += $1} END {print s + 0}' "$WORK/screens.txt"), none of them an ERR line other than a message the page showed or an expected refusal"
+echo "Relical screens checked on their HTML (doubled ids; on the form pages, scripts after the form; on the job's page, Run now): $(wc -l < "$WORK/screens-checked.txt" 2>/dev/null || echo 0)"
 lab_times
 printf '\nPASS\n'
