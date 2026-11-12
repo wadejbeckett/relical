@@ -20,6 +20,13 @@ import (
 // inventory, as 0.3.0's inventory did.
 func jobOnlyInventoryConfig(t *testing.T, skipped []any, keepJobOnly bool) (cfgPath, stateDir string) {
 	t.Helper()
+	return jobOnlyInventoryConfigWith(t, skipped, keepJobOnly, nil)
+}
+
+// jobOnlyInventoryConfigWith is jobOnlyInventoryConfig with other, the
+// entry of other.example.test, changed by edit first when edit is not nil.
+func jobOnlyInventoryConfigWith(t *testing.T, skipped []any, keepJobOnly bool, edit func(other map[string]any)) (cfgPath, stateDir string) {
+	t.Helper()
 	cfgPath, stateDir = jobOnlyConfig(t)
 	b, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -30,6 +37,9 @@ func jobOnlyInventoryConfig(t *testing.T, skipped []any, keepJobOnly bool) (cfgP
 		t.Fatal(err)
 	}
 	subs := cfg["subscriptions"].([]any)
+	if edit != nil {
+		edit(subs[1].(map[string]any))
+	}
 	if !keepJobOnly {
 		subs = subs[:1]
 	}
@@ -152,5 +162,48 @@ func TestReportLeavesJobOnlySubscriptionsOutOfThe030Part(t *testing.T) {
 		if strings.Contains(w, "other.example.test") {
 			t.Errorf("warning about the job-only subscription: %q", w)
 		}
+	}
+}
+
+// A subscription the 0.3.0 scope covers without Website files (here for
+// databases only; in Plesk one covered for its email archive only), whose
+// hosted webspace has a website problem, got no files failure under
+// 0.3.0. Once
+// a job that ticks Website files covers it, the adapter gives the job's
+// failure line "jobs_only": true. The 0.3.0 runs ignore that line (they
+// exit 0 and still back up the databases), backup --job still fails on
+// it, and the same line without the mark (the 0.3.0 scope wants the
+// files) stays a 0.3.0 failure.
+func TestJobsOnlyLineIsNoPartOfThe030Runs(t *testing.T) {
+	dbOnly := func(other map[string]any) {
+		other["features"] = []string{"db"}
+		other["files"] = []string{}
+		other["sys_user"], other["uid"], other["gid"], other["home"] = "", 0, 0, ""
+		other["databases"] = []any{map[string]any{"type": "mysql", "name": "other_db"}}
+	}
+	marked := map[string]any{"name": "other.example.test", "reason": "website files: not backed up: the home directory is outside the vhosts directory",
+		"invalid": true, "jobs_only": true}
+	for _, args := range [][]string{{"backup", "--all"}, {"forget", "--all"}, {"check", "--all"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cfg, _ := jobOnlyInventoryConfigWith(t, []any{marked}, true, dbOnly)
+			code, out := runCLI(append([]string{"-config", cfg}, args...)...)
+			if code != 0 || strings.Contains(out, "website files") || !strings.Contains(out, "other.example.test") {
+				t.Fatalf("%d %s", code, out)
+			}
+			if args[0] == "backup" && !strings.Contains(out, "other_db") {
+				t.Errorf("the 0.3.0 run left out the databases: %s", out)
+			}
+
+			cfg, _ = jobOnlyInventoryConfigWith(t, []any{jobOnlyFilesLine}, true, dbOnly)
+			code, out = runCLI(append([]string{"-config", cfg}, args...)...)
+			if code != 1 || !strings.Contains(out, "website files: not backed up") {
+				t.Fatalf("a 0.3.0 failure line was dropped: %d %s", code, out)
+			}
+		})
+	}
+	cfg, _ := jobOnlyInventoryConfigWith(t, []any{marked}, true, dbOnly)
+	code, out := runCLI("-config", cfg, "backup", "--job", "j1")
+	if code != 1 || !strings.Contains(out, "website files: not backed up") {
+		t.Fatalf("backup --job: %d %s", code, out)
 	}
 }

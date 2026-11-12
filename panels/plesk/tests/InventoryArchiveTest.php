@@ -241,6 +241,40 @@ final class InventoryArchiveTest extends TestCase
     }
 
     /**
+     * A subscription the 0.3.0 scope covers for its email archive only
+     * (relical-mail, no relical-web) whose hosted webspace has a website
+     * problem got no files failure under 0.3.0. A job that covers it and
+     * ticks Website files gets the failure line, marked "jobs_only": true,
+     * so the 0.3.0 runs, which still archive its mail, leave the line to
+     * the job. When the 0.3.0 scope wants the files too (relical-web) the
+     * line is 0.3.0's own and carries no mark.
+     */
+    public function testAFilesFailureOnlyAJobWantsIsMarkedJobsOnly(): void
+    {
+        $broken = ['sys_user' => 'u17', 'uid' => 10017, 'gid' => 1004, 'home' => '/home/example.test'];
+        $archiveOnly = self::ws(17, 'example.test', self::G_MAIN, $broken + ['plan_items' => ['relical-mail']]);
+        $files = static fn (array $inventory): array => array_values(array_filter($inventory['skipped'], static fn (array $line): bool => str_starts_with($line['reason'], 'website files: not backed up: ')));
+
+        $none = Inventory::build([$archiveOnly], 'plan-items', ['/var/www/vhosts'], self::settings());
+        self::assertSame([], $files($none), 'without a job, as in 0.3.0');
+
+        $withJob = Inventory::build([$archiveOnly], 'plan-items', ['/var/www/vhosts'], self::settings(), [ConfigWriterTest::jobRecord()]);
+        self::assertSame([], $withJob['subscriptions'][0]['features']);
+        self::assertNotNull($withJob['subscriptions'][0]['archive']);
+        self::assertSame([[
+            'name' => 'example.test',
+            'reason' => 'website files: not backed up: the home directory "/home/example.test" is not /var/www/vhosts/example.test',
+            'invalid' => true,
+            'jobs_only' => true,
+        ]], $files($withJob));
+
+        $web = self::ws(17, 'example.test', self::G_MAIN, $broken + ['plan_items' => ['relical-mail', 'relical-web']]);
+        $own = $files(Inventory::build([$web], 'plan-items', ['/var/www/vhosts'], self::settings(), [ConfigWriterTest::jobRecord()]));
+        self::assertCount(1, $own);
+        self::assertArrayNotHasKey('jobs_only', $own[0], 'the 0.3.0 scope wants the files');
+    }
+
+    /**
      * A website problem drops only the website files: the archive of a
      * hosted subscription whose home is wrong is kept.
      */

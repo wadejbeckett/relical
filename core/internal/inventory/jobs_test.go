@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -156,5 +157,56 @@ func TestWithout030JobOnlyDropsItsSkippedLines(t *testing.T) {
 	}
 	if len(inv.Skipped) != 5 {
 		t.Errorf("the inventory itself changed: %d", len(inv.Skipped))
+	}
+}
+
+// A line marked jobs_only (what only the subscription's jobs back up,
+// such as Website files a job ticks while the 0.3.0 scope does not) is
+// no part of the 0.3.0 view when it names a listed subscription that
+// carries jobs. A mark on a line with an empty name, about a subscription
+// that is not listed, or about one without jobs is not honoured: the
+// line stays a 0.3.0 line. The inventory itself keeps every line.
+func TestWithout030JobOnlyDropsJobsOnlyLines(t *testing.T) {
+	j1 := []SubscriptionJob{{ID: "j1"}}
+	inv := Inventory{
+		Subscriptions: []Subscription{
+			{Name: "a.example.test", Features: []string{"db"}, Jobs: j1},
+			{Name: "c.example.test", Features: []string{"db"}},
+			{Name: "m.example.test", Archive: &Archive{}, Jobs: j1},
+		},
+		Skipped: []Skip{
+			{Name: "a.example.test", Reason: "website files: not backed up: x", Invalid: true, JobsOnly: true},
+			{Name: "a.example.test", Reason: "website files: not backed up: y", Invalid: true},
+			{Name: "", Reason: "z", Invalid: true, JobsOnly: true},
+			{Name: "gone.example.test", Reason: "w", Invalid: true, JobsOnly: true},
+			{Name: "c.example.test", Reason: "v", Invalid: true, JobsOnly: true},
+			{Name: "m.example.test", Reason: "website files: not backed up: u", Invalid: true, JobsOnly: true},
+		},
+	}
+	var got []string
+	for _, s := range inv.Without030JobOnly().Skipped {
+		got = append(got, s.Name+": "+s.Reason)
+	}
+	want := "a.example.test: website files: not backed up: y|: z|gone.example.test: w|c.example.test: v"
+	if strings.Join(got, "|") != want {
+		t.Errorf("kept %q", got)
+	}
+	if len(inv.Skipped) != 6 {
+		t.Errorf("the inventory itself changed: %d", len(inv.Skipped))
+	}
+}
+
+// Only a JSON true marks a line jobs_only, as for invalid.
+func TestSkipJobsOnlyIsOnlyAJSONTrue(t *testing.T) {
+	for in, want := range map[string]bool{
+		`{"name": "a.example.test", "reason": "r", "jobs_only": true}`:   true,
+		`{"name": "a.example.test", "reason": "r", "jobs_only": "true"}`: false,
+		`{"name": "a.example.test", "reason": "r", "jobs_only": 1}`:      false,
+		`{"name": "a.example.test", "reason": "r"}`:                      false,
+	} {
+		var s Skip
+		if err := json.Unmarshal([]byte(in), &s); err != nil || s.JobsOnly != want {
+			t.Errorf("%s: %+v %v", in, s, err)
+		}
 	}
 }
