@@ -33,14 +33,18 @@ type Retention struct {
 	Daily   int `json:"daily"`
 	Weekly  int `json:"weekly"`
 	Monthly int `json:"monthly"`
+	// Yearly keeps the newest snapshot of each of the last Yearly years
+	// that have one (0: none beyond the others). It is new in 0.4.0
+	// slice 3 and, like Hourly, left out of the JSON when 0.
+	Yearly int `json:"yearly,omitempty"`
 	// Last keeps the newest Last snapshots whatever their age (0: none
 	// beyond the daily, weekly and monthly ones).
 	Last int `json:"last"`
 }
 
-// MaxRetentionLast bounds Retention.Last and Retention.Hourly. The
-// extension's Inventory::KEEP_EVERYTHING (10000 of each count) is the
-// largest retention it writes.
+// MaxRetentionLast bounds Retention.Last, Retention.Hourly and
+// Retention.Yearly. The extension's Inventory::KEEP_EVERYTHING (10000 of
+// daily, weekly, monthly and last) is the largest retention it writes.
 const MaxRetentionLast = 10000
 
 // Validate refuses a policy that would keep nothing.
@@ -51,7 +55,10 @@ func (r Retention) Validate() error {
 	if r.Hourly < 0 || r.Hourly > MaxRetentionLast {
 		return fmt.Errorf("retention.hourly %d must be 0-%d", r.Hourly, MaxRetentionLast)
 	}
-	if r.Daily < 0 || r.Weekly < 0 || r.Monthly < 0 || r.Hourly+r.Daily+r.Weekly+r.Monthly+r.Last == 0 {
+	if r.Yearly < 0 || r.Yearly > MaxRetentionLast {
+		return fmt.Errorf("retention.yearly %d must be 0-%d", r.Yearly, MaxRetentionLast)
+	}
+	if r.Daily < 0 || r.Weekly < 0 || r.Monthly < 0 || r.Hourly+r.Daily+r.Weekly+r.Monthly+r.Yearly+r.Last == 0 {
 		return errors.New("retention must keep at least one snapshot")
 	}
 	return nil

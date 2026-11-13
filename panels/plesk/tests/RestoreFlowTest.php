@@ -60,7 +60,7 @@ final class RestoreFlowTest extends TestCase
     }
 
     /** The administrator's controllers: init() refuses everybody else. */
-    private const ADMIN_CONTROLLERS = ['IndexController.php', 'JobsController.php'];
+    private const ADMIN_CONTROLLERS = ['IndexController.php', 'JobsController.php', 'LogController.php', 'RecoveryController.php', 'SettingsController.php'];
 
     /**
      * The customer controllers and the flow class whose ACTIONS list their

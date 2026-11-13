@@ -1,0 +1,18 @@
+<?php
+/**
+ * The Recovery tab (SCREENS-3.md section 2), not built yet: the tab row with
+ * Recovery marked, the zone line, then the one line of the shared "Not
+ * available yet" pattern, id relical-not-available. Nothing else: no
+ * button, no link.
+ *
+ * @var pm_View $this
+ */
+use Noiz\Relical\NotAvailable;
+
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+?>
+<?php echo $this->renderTabs($this->tabs); ?>
+<?php include __DIR__ . '/../index/_destination-style.phtml'; ?>
+<?php include __DIR__ . '/../index/_not-available-style.phtml'; ?>
+<div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
+<p id="relical-not-available"><?php echo $e(NotAvailable::TAB_LINE); ?></p>

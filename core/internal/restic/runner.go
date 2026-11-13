@@ -429,9 +429,10 @@ const (
 
 // ForgetArgs is the restic forget command line (without the global
 // flags the runner adds) that Forget runs: keep applied to every group
-// of snapshots, --keep-hourly only when keep.Hourly is above 0 (so a
-// retention without it gives the arguments of 0.3.0), --keep-last only
-// when keep.Last is above 0, --keep-tag archive and --keep-tag
+// of snapshots, --keep-hourly only when keep.Hourly is above 0 and
+// --keep-yearly (after --keep-monthly) only when keep.Yearly is above 0
+// (so a retention without them gives the arguments of 0.3.0), --keep-last
+// only when keep.Last is above 0, --keep-tag archive and --keep-tag
 // relical-job always, and --prune when prune is set. The note for a
 // destination that prunes on its own host prints the same arguments.
 func ForgetArgs(groupBy string, keep config.Retention, prune bool) []string {
@@ -454,6 +455,9 @@ func keepArgs(keep config.Retention) []string {
 		"--keep-daily", strconv.Itoa(keep.Daily),
 		"--keep-weekly", strconv.Itoa(keep.Weekly),
 		"--keep-monthly", strconv.Itoa(keep.Monthly))
+	if keep.Yearly > 0 {
+		args = append(args, "--keep-yearly", strconv.Itoa(keep.Yearly))
+	}
 	if keep.Last > 0 {
 		args = append(args, "--keep-last", strconv.Itoa(keep.Last))
 	}
@@ -463,10 +467,12 @@ func keepArgs(keep config.Retention) []string {
 // ForgetJobArgs is the restic forget command line of one job's forget:
 // only the snapshots tagged jobTag (job:<id>) that host made (--tag and
 // --host, which restic applies before grouping), then the group and keep
-// arguments of ForgetArgs less --keep-tag relical-job, which every such
-// snapshot carries. Its guards: it refuses a jobTag that is not one
-// job:<id> tag, an empty host and a keep that would keep nothing, so a
-// job's forget never runs without its filters.
+// arguments of ForgetArgs (--keep-hourly and --keep-yearly only when
+// above 0) less --keep-tag relical-job, which every such snapshot
+// carries. Its guards: it refuses a jobTag that is not one job:<id> tag,
+// an empty host and a keep that would keep nothing or has a count out of
+// range (config.Retention.Validate), so a job's forget never runs
+// without its filters.
 func ForgetJobArgs(groupBy, jobTag, host string, keep config.Retention, prune bool) ([]string, error) {
 	id := strings.TrimPrefix(jobTag, JobTagPrefix)
 	if id == jobTag || !config.ValidJobID(id) {

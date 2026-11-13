@@ -126,5 +126,21 @@
             "-i /k\\ x",
             "-p 23\n-i /k"
         ]
+    },
+    "keep": {
+        "about": "A job's keep as the core's jobKeep takes it; the extension's BackupJobRules keep rules must accept and refuse exactly these.",
+        "accept": [
+            {"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0, "last": 0, "everything": false},
+            {"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "last": 0, "everything": false},
+            {"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "yearly": 2, "last": 0, "everything": false},
+            {"hourly": 24, "daily": 7, "weekly": 0, "monthly": 0, "last": 0, "everything": false},
+            {"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "yearly": 0, "last": 0, "everything": true}
+        ],
+        "refuse": [
+            {"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "yearly": 1000, "last": 0, "everything": false},
+            {"hourly": 0, "daily": 14, "weekly": 0, "monthly": 0, "yearly": -1, "last": 0, "everything": false},
+            {"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "yearly": 0, "last": 0, "everything": false},
+            {"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "yearly": 1, "last": 0, "everything": true}
+        ]
     }
 }

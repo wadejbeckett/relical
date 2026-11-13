@@ -1,0 +1,22 @@
+{
+    "id": "h1",
+    "what": "job-backups",
+    "job": "j1",
+    "job_name_at_hold": "Website backup",
+    "subscription": "9b8c7d6e-5f4a-4b3c-9d2e-1f0b9c8d7e6f",
+    "name_at_hold": "old.example.test",
+    "parts": [
+        "files",
+        "db:old_wp"
+    ],
+    "destination": "d1",
+    "repository": "sftp:backup@backup.example.test:relical/old.example.test",
+    "snapshots": [
+        "34ee82392c182b7b4961e0f82d4c7573c659345cc29476830e2b14d5da661b5c",
+        "b5dd3b394b62f8491f3646a3ad1151b94b3ec00af1c54a87abe4ad10e38499cc"
+    ],
+    "reason": "subscription-recreated",
+    "held_since": "2026-11-11T02:00:05Z",
+    "purge_from": "2027-11-11T02:00:05Z",
+    "purged": null
+}
