@@ -10,11 +10,13 @@ use Throwable;
 /**
  * Two things share this class.
  *
- * The Overview tab (CONTENT s-overview, index/index): "Nothing set up"
- * while no job exists, else the Jobs tile (jobsTile()) and the
- * Subscriptions table (subscriptionRows()), both from the job records and
- * the `jobs` of the core's report, which the core builds from
- * state-jobs.json (contract 0.4.0 "Reading a job").
+ * The Overview tab (SCREENS-3.md section 1, index/index): the set-up
+ * block "Set up backups in three steps" (setupSteps()), from the
+ * destination and job records, on top in every state; once a job exists,
+ * the Jobs tile (jobsTile()) and the Subscriptions table
+ * (subscriptionRows()), both from the job records and the `jobs` of the
+ * core's report, which the core builds from state-jobs.json (contract
+ * 0.4.0 "Reading a job").
  *
  * The 0.3.0 settings page's read-only data (index/settings) in one root
  * call (overview.php): the extension's public key, `relical status`,
@@ -25,10 +27,24 @@ use Throwable;
  */
 final class Overview
 {
-    /** "Nothing set up" (CONTENT s-overview, A52): the line, then the first two steps of this version. */
-    public const NOTHING_SET_UP = 'Add a destination, then a job.';
-    public const STEP_DESTINATION = 'Add a destination';
-    public const STEP_JOB = 'Add a job';
+    /** The set-up block (SCREENS-3.md 1b), on top of Overview in every state. */
+    public const SETUP_HEADING = 'Set up backups in three steps';
+    public const STEP_DESTINATIONS = 'Destinations';
+    public const STEP_DESTINATIONS_TEXT = 'Where backups are stored: another server, a storage service or a disk you mounted.';
+    public const ADD_DESTINATION = 'Add a destination';
+    public const STEP_JOBS = 'Jobs';
+    public const STEP_JOBS_TEXT = 'What is backed up and when. A new job opens with the usual settings: every subscription, every night, and one backup a month for the last 12 months.';
+    public const ADD_JOB = 'Add a job';
+    public const ADD_DESTINATION_FIRST = 'Add a destination first';
+    public const STEP_RECOVERY = 'Recovery';
+    public const STEP_RECOVERY_TEXT = 'A key you keep off this server, so that a lost server can be rebuilt on a new one.';
+    public const SET_UP_RECOVERY = 'Set up recovery';
+    /** A step's pill ("Words for states"). */
+    public const DONE = 'Done';
+    public const NOT_DONE = 'Not done';
+    /** The line under the steps. */
+    public const RECOVER_QUESTION = 'Is this a new server that replaces a lost one?';
+    public const RECOVER_LOST = 'Recover a lost server';
 
     /** The link to the 0.3.0 settings page (index/settings), on Overview in both states. */
     public const SETTINGS_LINK = '0.3.0 settings, status and email archiving';
@@ -47,6 +63,115 @@ final class Overview
 
     /** The warning the core gives every job when state-jobs.json cannot be read (contract 0.4.0 "Reading a job"). */
     private const UNREADABLE = 'the results of job runs cannot be read: ';
+
+    /**
+     * The three set-up steps (SCREENS-3.md 1b), top to bottom, from the
+     * records destinations.php list and jobs.php list return. A step is
+     * "Done" once one record of its kind exists (a destination record exists
+     * only after its test passed, contract 4.6a); Recovery is not built yet.
+     * Each button is primary while its step is not done and plain once it
+     * is; Add a job is disabled while no destination exists. `link` names
+     * the page the button opens (destination-add, job-add) or is empty for
+     * a disabled button that leads nowhere; the controller gives the
+     * addresses. `done` is the grey line under a done step's text.
+     *
+     * @param list<array<string, mixed>> $destinations destinations.php list
+     * @param list<array<string, mixed>> $jobs jobs.php list
+     * @return list<array{id: string, number: int, name: string, text: string, button: string, button_id: string, link: string, state: string, note: string, pill: string, pill_class: string, done: string, done_id: string}>
+     */
+    public static function setupSteps(array $destinations, array $jobs, \DateTimeZone $zone): array
+    {
+        $haveDestination = $destinations !== [];
+        $haveJob = $jobs !== [];
+
+        $destinationsDone = '';
+        if (count($destinations) === 1) {
+            $destinationsDone = self::destinationDone($destinations[array_key_first($destinations)], $zone);
+        } elseif ($haveDestination) {
+            $destinationsDone = sprintf('%d destinations', count($destinations));
+        }
+        $jobsDone = '';
+        if (count($jobs) === 1) {
+            $jobsDone = (string) ($jobs[array_key_first($jobs)]['name'] ?? '');
+        } elseif ($haveJob) {
+            $jobsDone = sprintf('%d jobs', count($jobs));
+        }
+
+        return [
+            [
+                'id' => 'relical-step-destinations',
+                'number' => 1,
+                'name' => self::STEP_DESTINATIONS,
+                'text' => self::STEP_DESTINATIONS_TEXT,
+                'button' => self::ADD_DESTINATION,
+                'button_id' => 'relical-step-add-destination',
+                'link' => 'destination-add',
+                'state' => $haveDestination ? 'plain' : 'primary',
+                'note' => '',
+            ] + self::stepState($haveDestination, $destinationsDone, 'relical-step-destinations-done'),
+            [
+                'id' => 'relical-step-jobs',
+                'number' => 2,
+                'name' => self::STEP_JOBS,
+                'text' => self::STEP_JOBS_TEXT,
+                'button' => self::ADD_JOB,
+                'button_id' => 'relical-step-add-job',
+                'link' => $haveDestination ? 'job-add' : '',
+                'state' => !$haveDestination ? 'disabled' : ($haveJob ? 'plain' : 'primary'),
+                'note' => $haveDestination ? '' : self::ADD_DESTINATION_FIRST,
+            ] + self::stepState($haveJob, $jobsDone, 'relical-step-jobs-done'),
+            [
+                'id' => 'relical-step-recovery',
+                'number' => 3,
+                'name' => self::STEP_RECOVERY,
+                'text' => self::STEP_RECOVERY_TEXT,
+                'button' => self::SET_UP_RECOVERY,
+                'button_id' => 'relical-step-recovery-button',
+                'link' => '',
+                'state' => 'disabled',
+                'note' => NotAvailable::NOTE,
+                'pill' => NotAvailable::NOTE,
+                'pill_class' => 'relical-pill-off',
+                'done' => '',
+                'done_id' => '',
+            ],
+        ];
+    }
+
+    /**
+     * @return array{pill: string, pill_class: string, done: string, done_id: string}
+     */
+    private static function stepState(bool $done, string $line, string $doneId): array
+    {
+        return [
+            'pill' => $done ? self::DONE : self::NOT_DONE,
+            'pill_class' => $done ? 'relical-pill-ok' : 'relical-pill-off',
+            'done' => $done ? $line : '',
+            'done_id' => $doneId,
+        ];
+    }
+
+    /**
+     * Step 1's line for one destination: "{name}, test OK {time}" or
+     * "{name}, test failed {time}" from its last test, in the fact format;
+     * the name alone when it has no last test.
+     *
+     * @param array<string, mixed> $record
+     */
+    private static function destinationDone(array $record, \DateTimeZone $zone): string
+    {
+        $name = (string) ($record['name'] ?? '');
+        $test = $record['last_test'] ?? null;
+        if (!is_array($test) || !is_bool($test['ok'] ?? null) || !is_string($test['time'] ?? null)) {
+            return $name;
+        }
+        $time = DestinationsView::time($test['time'], $zone);
+        if ($time === '') {
+            return $name;
+        }
+
+        return sprintf($test['ok'] ? '%s, test OK %s' : '%s, test failed %s', $name, $time);
+    }
 
     /**
      * $results as Overview reads them: when the core could not read

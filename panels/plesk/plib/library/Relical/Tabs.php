@@ -14,10 +14,13 @@ use InvalidArgumentException;
  * (pm_View_Helper_RenderTabs: `id`, `title`, `active`, `controller`,
  * `action`, `link`).
  *
- * This version builds three tabs: Overview, Destinations and Jobs, in that
- * order, because a destination comes before the job that uses it (the
- * owner, 12 November 2026). Settings, Recovery and Log come with their
- * slices.
+ * Six tabs from the start (SCREENS-3.md 1a; MODEL 7): Overview,
+ * Destinations, Jobs, Recovery, Settings and Log, in that order, because a
+ * destination comes before the job that uses it (the owner, 12 November
+ * 2026). Recovery, Settings and Log open pages of their own
+ * (recovery/index, settings/index, log/index) that say "Not available yet
+ * in this version." until their slices build them; the 0.3.0 pages
+ * index/settings and index/log stay as built and no tab points at them.
  */
 final class Tabs
 {
@@ -26,6 +29,9 @@ final class Tabs
         'overview' => ['title' => 'Overview', 'controller' => 'index', 'action' => 'index'],
         'destinations' => ['title' => 'Destinations', 'controller' => 'index', 'action' => 'destinations'],
         'jobs' => ['title' => 'Jobs', 'controller' => 'jobs', 'action' => 'index'],
+        'recovery' => ['title' => 'Recovery', 'controller' => 'recovery', 'action' => 'index'],
+        'settings' => ['title' => 'Settings', 'controller' => 'settings', 'action' => 'index'],
+        'log' => ['title' => 'Log', 'controller' => 'log', 'action' => 'index'],
     ];
 
     /**
