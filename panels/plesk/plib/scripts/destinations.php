@@ -28,13 +28,17 @@ declare(strict_types=1);
  * "other" when it has another key pinned there, and "none" otherwise; or
  * {"ok": false, "message"} when the host gave no key in time. A payload
  * without "type" is an SFTP one; "type" "folder" names a folder on this
- * server, whose add, set and test are refused (exit 2) in this build.
- * `test` tests the values as typed and stores nothing: {"ok", "message"}. `test-saved`
- * tests the saved destination with its own known_hosts file and keeps the
- * outcome as its last test, audited with <login>: {"ok", "message"}.
- * `add` and `set`
- * run the same test and store the record and its own known_hosts file only
- * when it passes (DestinationSave), then write the configuration again
+ * server.
+ * `test` runs the write test of rule 30 (DestinationWriteTest) on the
+ * values as typed: one file of its own, under a name nobody has, written,
+ * read back, compared and removed, the folder made when it is missing,
+ * and nothing else in the folder listed, changed or removed; it stores no
+ * record: {"ok", "message"}. `test-saved` runs the same test on the saved
+ * destination (an SFTP server with its own known_hosts file, a folder on
+ * this server on its path) and keeps the outcome as its last test, audited
+ * with <login>: {"ok", "message"}. `add` and `set` run the same test and
+ * store the record (and an SFTP server's own known_hosts file) only when
+ * it passes (DestinationSave), then write the configuration again
  * (ConfigFiles::writeSaved()): {"ok": true, "message", "record"}, or
  * {"ok": false, "message"} with nothing stored. Exit 2 when the arguments
  * or the change are refused, 1 when the work failed, including a

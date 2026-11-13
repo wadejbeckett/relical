@@ -93,4 +93,38 @@ final class DestinationTest extends TestCase
         self::assertTrue($destination->pathMissing("Can't ls: \"/relical\" not found\n"));
         self::assertFalse($destination->pathMissing(''));
     }
+
+    public function testTheWriteTestNamesOnlyTheFolderItsPartsAndTheOneTestFile(): void
+    {
+        $relative = Destination::fromRecord(['host' => 'backup.example.test', 'port' => 22, 'user' => 'relical', 'path' => 'relical/host1'], '/etc/relical/ssh/known_hosts.d1');
+        $full = Destination::fromRecord(['host' => 'backup.example.test', 'port' => 22, 'user' => 'relical', 'path' => '/srv/relical'], '/etc/relical/ssh/known_hosts.d1');
+        $name = '.relical-test-0123456789abcdef';
+
+        self::assertSame(['relical', 'relical/host1'], $relative->folderParts());
+        self::assertSame(['/srv', '/srv/relical'], $full->folderParts());
+        self::assertSame("-ls \"relical/host1/{$name}\"\ncd \"relical\"\ncd \"host1\"\n", $relative->writeTestLookCommands($name));
+        self::assertSame("-ls \"/srv/relical/{$name}\"\ncd \"/\"\ncd \"srv\"\ncd \"relical\"\n", $full->writeTestLookCommands($name));
+        self::assertSame(
+            "mkdir \"relical/host1\"\n-put \"/etc/relical/ssh/a.sent\" \"relical/host1/{$name}\"\n-get \"relical/host1/{$name}\" \"/etc/relical/ssh/a.received\"\nrm \"relical/host1/{$name}\"\n",
+            $relative->writeTestCommands(['relical/host1'], '/etc/relical/ssh/a.sent', '/etc/relical/ssh/a.received', $name)
+        );
+        self::assertSame("pwd\n-ls \"relical/host1\"\n", $relative->probeCommands(), 'the 0.3.0 probe is as it was');
+    }
+
+    /** @return iterable<string, array{callable(Destination): string}> */
+    public static function badWriteTests(): iterable
+    {
+        yield 'a name that is not a test file' => [static fn (Destination $d): string => $d->writeTestLookCommands('config')];
+        yield 'a glob as the name' => [static fn (Destination $d): string => $d->writeTestCommands([], '/tmp/a', '/tmp/b', '.relical-test-*')];
+        yield 'a folder that is not a part of the path' => [static fn (Destination $d): string => $d->writeTestCommands(['other'], '/tmp/a', '/tmp/b', '.relical-test-0123456789abcdef')];
+        yield 'a local file with a quote' => [static fn (Destination $d): string => $d->writeTestCommands([], '/tmp/a" "x', '/tmp/b', '.relical-test-0123456789abcdef')];
+        yield 'a relative local file' => [static fn (Destination $d): string => $d->writeTestCommands([], 'a', '/tmp/b', '.relical-test-0123456789abcdef')];
+    }
+
+    /** @dataProvider badWriteTests */
+    public function testTheWriteTestRefusesAnythingElse(callable $build): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $build(Destination::fromRecord(['host' => 'backup.example.test', 'port' => 22, 'user' => 'relical', 'path' => 'relical'], '/etc/relical/ssh/known_hosts.d1'));
+    }
 }

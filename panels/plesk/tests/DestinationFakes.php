@@ -70,6 +70,12 @@ final class DestinationFakes
     /** @var list<array{host: string, known_hosts: string, content: string}> every test run, with the file it was given */
     public array $tests = [];
 
+    /** @var array{ok: bool, message: string} what the test of a folder on this server answers */
+    public array $folderAnswer = ['ok' => true, 'message' => 'Relical wrote, read back and removed a test file in /var/backups/relical.'];
+
+    /** @var list<string> every folder on this server tested, with the path it was given */
+    public array $folderTests = [];
+
     /** Whether writing a record file fails (the known_hosts files are still written). */
     public bool $failRecordWrite = false;
 
@@ -109,7 +115,7 @@ final class DestinationFakes
 
     public function save(): DestinationSave
     {
-        return new DestinationSave($this->store(), $this->scanner(), $this->tester(), $this->use());
+        return new DestinationSave($this->store(), $this->scanner(), $this->tester(), $this->use(), $this->folderTester());
     }
 
     /** The jobs of $jobs, with their locks under locksDir(). */
@@ -138,7 +144,7 @@ final class DestinationFakes
      */
     public function check(array $settings, string $knownHosts): DestinationCheck
     {
-        return new DestinationCheck(static fn (): array => $settings, $this->store(), $this->scanner(), $this->tester(), $this->use(), $knownHosts);
+        return new DestinationCheck(static fn (): array => $settings, $this->store(), $this->scanner(), $this->tester(), $this->tester(), $this->use(), $knownHosts, $this->folderTester());
     }
 
     /** The legacy known_hosts file of check(), beside the records' files. */
@@ -172,6 +178,203 @@ final class DestinationFakes
 
             return $this->answer;
         };
+    }
+
+    /** @return callable(string): array{ok: bool, message: string} */
+    private function folderTester(): callable
+    {
+        return function (string $path): array {
+            $this->folderTests[] = $path;
+
+            return $this->folderAnswer;
+        };
+    }
+
+    // ----- a backup server's SFTP, for DestinationWriteTest -----
+
+    /** The SFTP user's home on the fake server: a relative folder starts here. */
+    public string $remoteHome = '/home/relical';
+
+    /** @var list<string> the folders on the fake server */
+    public array $remoteDirs = ['/', '/home', '/home/relical'];
+
+    /** @var array<string, string> the files on the fake server: absolute path => content */
+    public array $remoteFiles = [];
+
+    /**
+     * @var list<array{argv: list<string>, timeout: float, stdin: string}> every sftp session, as
+     *      DestinationWriteTest started it
+     */
+    public array $sessions = [];
+
+    /**
+     * What goes wrong on the fake server: 'connect' => [code, stderr] (no
+     * command runs), 'timeout' => [session number from 1, commands run
+     * before the time runs out], 'mkdir'|'put'|'get'|'rm' => the reason
+     * the server gives, 'partial' => the bytes a put writes before it
+     * fails with 'put''s reason, 'corrupt' => true (a get reads other
+     * bytes than the file holds).
+     *
+     * @var array<string, mixed>
+     */
+    public array $sftpFails = [];
+
+    /**
+     * Process::capture for sftp in batch mode against the fake server: it
+     * echoes each command to stdout as sftp does ("sftp> ..."), writes
+     * OpenSSH 9's error lines to stderr, stops at the first failing
+     * command without a leading "-" (exit 1), and copies files between
+     * this machine and the fake server for put and get.
+     *
+     * @return callable(list<string>, float, string): array{code: int, stdout: string, stderr: string, timed_out: bool}
+     */
+    public function sftpCapture(): callable
+    {
+        return function (array $argv, float $timeout, string $stdin = ''): array {
+            $this->sessions[] = ['argv' => $argv, 'timeout' => $timeout, 'stdin' => $stdin];
+            if (isset($this->sftpFails['connect'])) {
+                [$code, $stderr] = $this->sftpFails['connect'];
+
+                return ['code' => $code, 'stdout' => '', 'stderr' => $stderr, 'timed_out' => false];
+            }
+            [$timeoutSession, $runBeforeTimeout] = $this->sftpFails['timeout'] ?? [0, 0];
+            $timesOut = $timeoutSession === count($this->sessions);
+            $out = '';
+            $err = '';
+            $cwd = $this->remoteHome;
+            $ran = 0;
+            foreach (explode("\n", $stdin) as $line) {
+                if ($line === '') {
+                    continue;
+                }
+                if ($timesOut && $ran === $runBeforeTimeout) {
+                    return ['code' => -1, 'stdout' => $out, 'stderr' => $err, 'timed_out' => true];
+                }
+                $ran++;
+                $out .= 'sftp> ' . $line . "\n";
+                $soft = $line[0] === '-';
+                preg_match_all('/"([^"]*)"/', $line, $m);
+                $args = $m[1];
+                $command = strtok(ltrim($line, '-'), ' ');
+                $error = $this->sftpCommand((string) $command, $args, $cwd, $out);
+                if ($error !== null) {
+                    $err .= $error . "\n";
+                    if (!$soft) {
+                        return ['code' => 1, 'stdout' => $out, 'stderr' => $err, 'timed_out' => false];
+                    }
+                }
+            }
+            if ($timesOut) {
+                return ['code' => -1, 'stdout' => $out, 'stderr' => $err, 'timed_out' => true];
+            }
+
+            return ['code' => 0, 'stdout' => $out, 'stderr' => $err, 'timed_out' => false];
+        };
+    }
+
+    /**
+     * One command on the fake server; null when it worked, else its error line.
+     *
+     * @param list<string> $args
+     */
+    private function sftpCommand(string $command, array $args, string &$cwd, string &$out): ?string
+    {
+        $remote = fn (string $path): string => self::normal($path[0] === '/' ? $path : $cwd . '/' . $path);
+        switch ($command) {
+            case 'ls':
+                $path = $remote($args[0]);
+                if (isset($this->remoteFiles[$path])) {
+                    $out .= $args[0] . "\n";
+
+                    return null;
+                }
+                if (in_array($path, $this->remoteDirs, true)) {
+                    foreach (array_merge($this->remoteDirs, array_keys($this->remoteFiles)) as $entry) {
+                        if (dirname($entry) === $path && $entry !== $path) {
+                            $out .= basename($entry) . "\n";
+                        }
+                    }
+
+                    return null;
+                }
+
+                return sprintf('Can\'t ls: "%s" not found', $path);
+            case 'cd':
+                $path = $remote($args[0]);
+                if (in_array($path, $this->remoteDirs, true)) {
+                    $cwd = $path;
+
+                    return null;
+                }
+
+                return isset($this->remoteFiles[$path]) ? sprintf('Can\'t change directory: "%s" is not a directory', $path) : 'stat remote: No such file or directory';
+            case 'mkdir':
+                $path = $remote($args[0]);
+                if (isset($this->sftpFails['mkdir'])) {
+                    return sprintf('remote mkdir "%s": %s', $path, $this->sftpFails['mkdir']);
+                }
+                if (in_array($path, $this->remoteDirs, true) || isset($this->remoteFiles[$path])) {
+                    return sprintf('remote mkdir "%s": Failure', $path);
+                }
+                if (!in_array(dirname($path), $this->remoteDirs, true)) {
+                    return sprintf('remote mkdir "%s": No such file or directory', $path);
+                }
+                $this->remoteDirs[] = $path;
+
+                return null;
+            case 'put':
+                $path = $remote($args[1]);
+                if (!in_array(dirname($path), $this->remoteDirs, true)) {
+                    return sprintf('dest open "%s": No such file or directory', $path);
+                }
+                if (isset($this->sftpFails['partial'])) {
+                    $this->remoteFiles[$path] = substr((string) file_get_contents($args[0]), 0, (int) $this->sftpFails['partial']);
+
+                    return sprintf('Couldn\'t write to remote file "%s": %s', $path, $this->sftpFails['put'] ?? 'Failure');
+                }
+                if (isset($this->sftpFails['put'])) {
+                    return sprintf('dest open "%s": %s', $path, $this->sftpFails['put']);
+                }
+                $this->remoteFiles[$path] = (string) file_get_contents($args[0]);
+
+                return null;
+            case 'get':
+                $path = $remote($args[0]);
+                if (!isset($this->remoteFiles[$path])) {
+                    return sprintf('File "%s" not found.', $path);
+                }
+                if (isset($this->sftpFails['get'])) {
+                    return sprintf('remote open "%s": %s', $path, $this->sftpFails['get']);
+                }
+                file_put_contents($args[1], ($this->sftpFails['corrupt'] ?? false) ? strrev($this->remoteFiles[$path]) . 'x' : $this->remoteFiles[$path]);
+
+                return null;
+            case 'rm':
+                $path = $remote($args[0]);
+                if (isset($this->sftpFails['rm'])) {
+                    return sprintf('remote delete %s: %s', $path, $this->sftpFails['rm']);
+                }
+                if (!isset($this->remoteFiles[$path])) {
+                    return sprintf('remote delete %s: No such file or directory', $path);
+                }
+                unset($this->remoteFiles[$path]);
+
+                return null;
+        }
+
+        return sprintf('Invalid command "%s".', $command);
+    }
+
+    private static function normal(string $path): string
+    {
+        $parts = [];
+        foreach (explode('/', $path) as $part) {
+            if ($part !== '' && $part !== '.') {
+                $parts[] = $part;
+            }
+        }
+
+        return '/' . implode('/', $parts);
     }
 
     public function audit(): string

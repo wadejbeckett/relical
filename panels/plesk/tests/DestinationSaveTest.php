@@ -13,13 +13,13 @@ use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
 /**
- * What DestinationSave refuses about the type of a destination, as
- * destinations.php and hostkey.php reach it: a folder on this server is
- * not tested, added or changed in this build (exit 2), a change never
- * changes a saved record's type, and a folder record has no host key to
- * pin. Each refusal comes before anything connects and leaves the record
- * byte for byte. And a key scan that runs out of time keeps its 0.3.0
- * words for hostkey.php.
+ * What DestinationSave does with the type of a destination, as
+ * destinations.php, probe.php and hostkey.php reach it: a folder on this
+ * server is tested, added and changed with its own write test and no host
+ * key, a change never changes a saved record's type, and a folder record
+ * has no host key to pin. Each refusal comes before anything connects and
+ * leaves the record byte for byte. And a key scan that runs out of time
+ * keeps its 0.3.0 words for hostkey.php.
  */
 final class DestinationSaveTest extends TestCase
 {
@@ -36,7 +36,7 @@ final class DestinationSaveTest extends TestCase
         $this->f->remove();
     }
 
-    /** d1, a folder on this server, stored by the store itself (Save refuses it in this build). */
+    /** d1, a folder on this server, stored by the store itself. */
     private function addFolder(): string
     {
         $this->f->store()->add('admin', DestinationFakes::FOLDER, '', ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Written and read back.'], 'folder');
@@ -53,29 +53,44 @@ final class DestinationSaveTest extends TestCase
         );
     }
 
-    public function testAFolderIsNotTestedAddedOrChangedInThisBuild(): void
+    /**
+     * Test connection, Save and a saved change of a folder on this server
+     * run the folder's write test on its path, never the SFTP one and no
+     * host key, and store the record alone after it passed.
+     */
+    public function testAFolderIsTestedAddedAndChangedWithItsOwnWriteTest(): void
     {
-        $record = $this->addFolder();
-        $files = $this->f->files();
-        $audit = count($this->f->auditLines());
+        $test = $this->f->save()->test(DestinationRecord::testPayload('{"type":"folder","id":"","path":"/var/backups/relical"}'));
+        self::assertSame($this->f->folderAnswer, $test);
+        self::assertSame([], $this->f->files(), 'a test stores nothing');
 
-        foreach ([
-            'test' => fn () => $this->f->save()->test(DestinationRecord::testPayload('{"type":"folder","id":"","path":"/var/backups/relical"}')),
-            'add' => fn () => $this->f->save()->add('admin', self::folderPayload(null)),
-            'set' => fn () => $this->f->save()->set('d1', 'admin', self::folderPayload(1)),
-        ] as $what => $call) {
-            try {
-                $call();
-                self::fail($what . ' of a folder went through');
-            } catch (InvalidArgumentException $e) {
-                self::assertSame('a folder on this server cannot be tested in this build yet', $e->getMessage(), $what);
-                self::assertSame(DestinationSave::FOLDER_NOT_YET, $e->getMessage());
-            }
-        }
-        self::assertSame([], $this->f->tests, 'nothing was tested');
-        self::assertSame($files, $this->f->files());
-        self::assertSame($record, file_get_contents($this->f->dir . '/etc/destinations/d1.json'));
-        self::assertCount($audit, $this->f->auditLines(), 'refused before anything else');
+        $added = $this->f->save()->add('admin', self::folderPayload(null));
+        self::assertTrue($added['ok'], $added['message']);
+        self::assertSame(['etc/destinations/d1.json'], $this->f->files(), 'no known_hosts file');
+        self::assertSame(['time' => DestinationFakes::NOW, 'ok' => true, 'message' => $this->f->folderAnswer['message']], $added['record']['last_test']);
+        self::assertSame(['path' => '/var/backups/relical'], $added['record']['folder']);
+
+        $this->f->folderAnswer = ['ok' => true, 'message' => 'Relical created the folder /var/backups/relical2, then wrote, read back and removed a test file in it.'];
+        $changed = $this->f->save()->set('d1', 'admin', DestinationRecord::savePayload('{"type":"folder","rev":1,"name":"Local disk","path":"/var/backups/relical2"}', true));
+        self::assertTrue($changed['ok'], $changed['message']);
+        self::assertSame(2, $changed['record']['rev']);
+        self::assertSame(['path' => '/var/backups/relical2'], $changed['record']['folder']);
+
+        self::assertSame(['/var/backups/relical', '/var/backups/relical', '/var/backups/relical2'], $this->f->folderTests);
+        self::assertSame([], $this->f->tests, 'never tested as an SFTP server');
+        self::assertSame(['destination-add', 'destination-set'], array_column($this->f->auditLines(), 'kind'));
+    }
+
+    public function testAFolderWhoseTestFailsIsNotStored(): void
+    {
+        $this->f->folderAnswer = ['ok' => false, 'message' => 'Relical could not create the folder /var/backups/relical: permission denied. Check that the disk is mounted and writable, then test again.'];
+
+        $out = $this->f->save()->add('admin', self::folderPayload(null));
+
+        self::assertSame(['ok' => false, 'message' => $this->f->folderAnswer['message'], 'record' => null], $out);
+        self::assertSame([], $this->f->files());
+        $line = $this->f->auditLines()[0];
+        self::assertSame(['destination-add', 'failed: ' . $this->f->folderAnswer['message']], [$line['kind'], $line['result']]);
     }
 
     /** @return iterable<string, array{string}> */
@@ -155,9 +170,16 @@ final class DestinationSaveTest extends TestCase
             $this->f->save()->set('d1', 'admin', self::folderPayload(1));
             self::fail('an SFTP server became a folder');
         } catch (InvalidArgumentException $e) {
-            self::assertSame(DestinationSave::FOLDER_NOT_YET, $e->getMessage());
+            self::assertSame(DestinationRecord::TYPE_FIXED, $e->getMessage());
+        }
+        try {
+            $this->f->save()->test(DestinationRecord::testPayload('{"type":"folder","id":"d1","path":"/var/backups/relical"}'));
+            self::fail('an SFTP server was tested as a folder');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame(DestinationRecord::TYPE_FIXED, $e->getMessage());
         }
         self::assertSame($tests, count($this->f->tests));
+        self::assertSame([], $this->f->folderTests);
         self::assertSame($record, file_get_contents($this->f->dir . '/etc/destinations/d1.json'));
     }
 
@@ -181,24 +203,42 @@ final class DestinationSaveTest extends TestCase
         self::assertSame(['destination-pin', 'refused: ' . DestinationStore::NO_HOST_KEY], [$line['kind'], $line['result']]);
     }
 
-    /** hostkey.php scan <folder id>, probe.php <folder id> and Test connection on its page are refused, not run as SFTP. */
+    /** hostkey.php scan <folder id> is refused, not run as SFTP. */
     public function testAFolderIsNeverReachedAsAnSftpServer(): void
     {
         $this->addFolder();
 
-        foreach ([
-            'hostkey scan' => fn () => $this->f->check([], $this->f->legacyKnownHosts())->hostkey(['scan', 'd1']),
-            'probe' => fn () => $this->f->check([], $this->f->legacyKnownHosts())->probe(['d1']),
-            'test-saved' => fn () => $this->f->save()->testSaved('d1', 'admin'),
-        ] as $what => $call) {
-            try {
-                $call();
-                self::fail($what . ' ran on a folder');
-            } catch (InvalidArgumentException $e) {
-                self::assertSame('destination d1 is a folder on this server, not an SFTP server', $e->getMessage(), $what);
-            }
+        try {
+            $this->f->check([], $this->f->legacyKnownHosts())->hostkey(['scan', 'd1']);
+            self::fail('hostkey scan ran on a folder');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('destination d1 is a folder on this server, not an SFTP server', $e->getMessage());
         }
         self::assertSame([], $this->f->tests);
+    }
+
+    /**
+     * probe.php <folder id> and Test connection on its page run the
+     * folder's write test on the saved path and keep it as the last test,
+     * without a new revision.
+     */
+    public function testASavedFolderIsTestedOnItsPathAndTheOutcomeKept(): void
+    {
+        $this->addFolder();
+        $this->f->folderAnswer = ['ok' => false, 'message' => 'Relical could not write a test file in /var/backups/relical: read-only file system. Check that the disk is mounted and writable, then test again.'];
+
+        self::assertSame($this->f->folderAnswer, $this->f->check([], $this->f->legacyKnownHosts())->probe(['d1']));
+        self::assertFalse($this->f->store()->require('d1')['last_test']['ok']);
+        $this->f->folderAnswer = ['ok' => true, 'message' => 'Relical wrote, read back and removed a test file in /var/backups/relical.'];
+        self::assertSame($this->f->folderAnswer, $this->f->save()->testSaved('d1', 'admin'));
+
+        self::assertSame(['/var/backups/relical', '/var/backups/relical'], $this->f->folderTests);
+        self::assertSame([], $this->f->tests);
+        $record = $this->f->store()->require('d1');
+        self::assertSame(['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Relical wrote, read back and removed a test file in /var/backups/relical.'], $record['last_test']);
+        self::assertSame(1, $record['rev']);
+        $lines = array_slice($this->f->auditLines(), -2);
+        self::assertSame([['destination-test', 'root'], ['destination-test', 'admin']], [[$lines[0]['kind'], $lines[0]['actor']], [$lines[1]['kind'], $lines[1]['actor']]]);
     }
 
     /** hostkey.php keeps printing what it printed when a key scan runs out of time. */

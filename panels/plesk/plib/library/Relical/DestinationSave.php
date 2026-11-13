@@ -13,7 +13,11 @@ use Throwable;
  * form: check the host key, test the connection, and save. Save runs the
  * test (CONTENT s-destination-add, A14), and a destination is stored only
  * when the test passed: a failed test answers why and stores nothing, not
- * the record, not its key.
+ * the record, not its key. The test of a destination record is the write
+ * test of rule 30 (DestinationWriteTest): one file of its own written,
+ * read back and removed, for an SFTP server and for a folder on this
+ * server alike; the 0.3.0 list-only test (connectionTest()) stays for
+ * probe.php without an id.
  *
  * The host key: a save or a test with a fingerprint pins the key a fresh
  * scan finds only when it has that fingerprint (HostKey::trustedLine);
@@ -32,10 +36,9 @@ use Throwable;
  * them until release(), so destinations.php writes the configuration
  * before a run can start.
  *
- * A folder on this server is not tested in this build yet, so its add,
- * set and test are refused (FOLDER_NOT_YET) until its write test is built;
- * a change whose type is not the saved record's is refused (a saved type
- * never changes), and a folder record has no host key to pin.
+ * A folder on this server is tested as root on its path, with no host
+ * key; a change whose type is not the saved record's is refused (a saved
+ * type never changes), and a folder record has no host key to pin.
  *
  * Every save, pin and test of a saved destination is audited with the
  * login acting: a change refused here (a taken name, a stale revision, a
@@ -54,9 +57,6 @@ final class DestinationSave
     /** The answer of a host key check that got no answer in time (SCREENS-3 4c): host, port, seconds. */
     public const NO_ANSWER = 'No answer from %s on port %d within %d seconds. Check the host name and the port, and that the backup server lets this server in, then press Check host key again.';
 
-    /** The refusal of a test or save of a folder on this server until its write test is built. */
-    public const FOLDER_NOT_YET = 'a folder on this server cannot be tested in this build yet';
-
     /** The scan reply's `trusted`: no key trusted for the saved id at this host and port, the scanned one, or another. */
     public const TRUSTED_NONE = 'none';
     public const TRUSTED_SAME = 'same';
@@ -68,24 +68,31 @@ final class DestinationSave
     /** @var callable(Destination): array{ok: bool, message: string} */
     private $test;
     private DestinationUse $use;
+    /** @var callable(string): array{ok: bool, message: string} */
+    private $folderTest;
 
     /**
-     * @param callable(Destination): string                               $scan ssh-keyscan's output for the destination
-     * @param callable(Destination): array{ok: bool, message: string}      $test ConnectionTest::run() for the destination
-     * @param DestinationUse                                               $use  the jobs that name a destination, and their locks
+     * @param callable(Destination): string                               $scan       ssh-keyscan's output for the destination
+     * @param callable(Destination): array{ok: bool, message: string}      $test       the write test of an SFTP destination (DestinationWriteTest::sftp())
+     * @param DestinationUse                                               $use        the jobs that name a destination, and their locks
+     * @param ?callable(string): array{ok: bool, message: string}          $folderTest the write test of a folder on this server (DestinationWriteTest::folder());
+     *                                                                                 the server's when not given
      */
-    public function __construct(DestinationStore $store, callable $scan, callable $test, DestinationUse $use)
+    public function __construct(DestinationStore $store, callable $scan, callable $test, DestinationUse $use, ?callable $folderTest = null)
     {
         $this->store = $store;
         $this->scan = $scan;
         $this->test = $test;
         $this->use = $use;
+        $this->folderTest = $folderTest ?? static fn (string $path): array => DestinationWriteTest::fromPlesk($store->sshDir())->folder($path);
     }
 
-    /** On a server: ssh-keyscan and ConnectionTest with the extension's key. */
+    /** On a server: ssh-keyscan and the write test with the extension's key. */
     public static function fromPlesk(DestinationStore $store): self
     {
-        return new self($store, [self::class, 'keyscan'], [self::class, 'connectionTest'], DestinationUse::fromPlesk());
+        $write = DestinationWriteTest::fromPlesk($store->sshDir());
+
+        return new self($store, [self::class, 'keyscan'], [$write, 'sftp'], DestinationUse::fromPlesk(), [$write, 'folder']);
     }
 
     /**
@@ -107,7 +114,8 @@ final class DestinationSave
 
     /**
      * ConnectionTest::run() with the extension's key and the destination's
-     * known_hosts file, as probe.php ran it in 0.3.0.
+     * known_hosts file, as probe.php ran it in 0.3.0: the list-only test of
+     * the 0.3.0 destination (probe.php without an id).
      *
      * @return array{ok: bool, message: string}
      */
@@ -162,22 +170,31 @@ final class DestinationSave
     }
 
     /**
-     * Tests values that are not stored (the form as typed); stores nothing.
-     * Values of another type than the saved record `id` names (absent:
-     * sftp) are refused before its block is read, as in set().
+     * Tests values that are not stored (the form as typed) with the write
+     * test; stores nothing but what the test itself makes (a missing
+     * folder). Values of another type than the saved record `id` names
+     * (absent: sftp) are refused before its block is read, as in set(). An
+     * SFTP test without a checked host key, and with no key pinned for the
+     * saved record's unchanged host and port, is a failed test.
      *
      * @param array{type?: string, id: ?string, connection?: array{host: string, port: int, user: string, path: string}, path?: string, fingerprint: string} $payload DestinationRecord::testPayload()
      * @return array{ok: bool, message: string}
      */
     public function test(array $payload): array
     {
-        self::refuseFolderUntilBuilt($payload);
+        $type = $payload['type'] ?? DestinationRecord::TYPE_SFTP;
         $record = $payload['id'] !== null ? $this->store->require($payload['id']) : null;
-        if ($record !== null && $record['type'] !== ($payload['type'] ?? DestinationRecord::TYPE_SFTP)) {
+        if ($record !== null && $record['type'] !== $type) {
             throw new InvalidArgumentException(DestinationRecord::TYPE_FIXED);
+        }
+        if ($type === DestinationRecord::TYPE_FOLDER) {
+            return $this->testFolder((string) $payload['path']);
         }
         try {
             $line = $this->line($payload['connection'], $payload['fingerprint'], $record);
+            if ($line === null) {
+                return ['ok' => false, 'message' => DestinationWriteTest::NOT_CHECKED];
+            }
 
             return $this->tryWith($payload['connection'], $line);
         } catch (RuntimeException $e) {
@@ -193,19 +210,19 @@ final class DestinationSave
      */
     public function add(string $actor, array $payload): array
     {
-        self::refuseFolderUntilBuilt($payload);
         Command::actor($actor);
+        $type = $payload['type'] ?? DestinationRecord::TYPE_SFTP;
         $values = $payload['values'];
-        $tried = $this->tried('destination-add', $actor, null, function () use ($values, $payload): array {
+        $tried = $this->tried('destination-add', $actor, null, function () use ($type, $values, $payload): array {
             $this->refuseTakenName($values['name'], null);
 
-            return $this->lineAndTest($values, $payload['fingerprint'], null);
+            return $this->testOfType($type, $values, $payload['fingerprint'], null);
         });
         if (!$tried['ok']) {
             return ['ok' => false, 'message' => $tried['message'], 'record' => null];
         }
 
-        return ['ok' => true, 'message' => $tried['message'], 'record' => $this->store->add($actor, $values, $tried['line'], $this->outcome($tried))];
+        return ['ok' => true, 'message' => $tried['message'], 'record' => $this->store->add($actor, $values, $tried['line'], $this->outcome($tried), $type)];
     }
 
     /**
@@ -221,23 +238,23 @@ final class DestinationSave
      */
     public function set(string $id, string $actor, array $payload): array
     {
-        self::refuseFolderUntilBuilt($payload);
         Command::actor($actor);
+        $type = $payload['type'] ?? DestinationRecord::TYPE_SFTP;
         $values = $payload['values'];
         try {
-            $tried = $this->tried('destination-set', $actor, $id, function () use ($id, $values, $payload): array {
+            $tried = $this->tried('destination-set', $actor, $id, function () use ($id, $type, $values, $payload): array {
                 if ($payload['rev'] === null) {
                     throw new InvalidArgumentException('a change of a destination needs the revision it was built from');
                 }
                 $record = $this->store->current($id, $payload['rev']);
-                if ($record['type'] !== ($payload['type'] ?? DestinationRecord::TYPE_SFTP)) {
+                if ($record['type'] !== $type) {
                     throw new InvalidArgumentException(DestinationRecord::TYPE_FIXED);
                 }
                 $this->refuseTakenName($values['name'], $id);
                 $this->use->refuseMove($record, $values);
                 $this->use->hold($id);
 
-                return $this->lineAndTest($values, $payload['fingerprint'], $record);
+                return $this->testOfType($type, $values, $payload['fingerprint'], $record);
             });
             if (!$tried['ok']) {
                 $this->use->release();
@@ -245,7 +262,7 @@ final class DestinationSave
                 return ['ok' => false, 'message' => $tried['message'], 'record' => null];
             }
 
-            return ['ok' => true, 'message' => $tried['message'], 'record' => $this->store->set($id, $actor, (int) $payload['rev'], $values, $tried['line'], $this->outcome($tried))];
+            return ['ok' => true, 'message' => $tried['message'], 'record' => $this->store->set($id, $actor, (int) $payload['rev'], $values, $tried['line'], $this->outcome($tried), $type)];
         } catch (Throwable $e) {
             $this->use->release();
             throw $e;
@@ -253,10 +270,11 @@ final class DestinationSave
     }
 
     /**
-     * Pins the key a fresh scan of a saved destination finds, only when it
-     * has the confirmed fingerprint and the connection test with it passes
-     * (hostkey.php trust <fingerprint> <id>), never while a run of a job
-     * that names the destination holds its lock.
+     * Pins the key a fresh scan of a saved SFTP destination finds, only
+     * when it has the confirmed fingerprint and the write test with it
+     * passes (hostkey.php trust <fingerprint> <id>), never while a run of a
+     * job that names the destination holds its lock. A folder record has
+     * no host key.
      *
      * @return array{ok: bool, message: string, record: ?array<string, mixed>}
      */
@@ -288,17 +306,21 @@ final class DestinationSave
     }
 
     /**
-     * Tests the saved destination with its own known_hosts file and keeps
-     * the outcome as the record's last test, audited with the login acting
-     * (Test connection on its page: destinations.php test-saved <id>
-     * <login>).
+     * Tests the saved destination by its type with the write test (an
+     * SFTP server with its own known_hosts file, a folder on this server on
+     * its path) and keeps the outcome as the record's last test, audited
+     * with the login acting (Test connection on its page: destinations.php
+     * test-saved <id> <login>; probe.php <id> as root).
      *
      * @return array{ok: bool, message: string}
      */
     public function testSaved(string $id, string $actor): array
     {
         Command::actor($actor);
-        $result = ($this->test)($this->store->destination($id));
+        $record = $this->store->require($id);
+        $result = $record['type'] === DestinationRecord::TYPE_FOLDER
+            ? ($this->folderTest)((string) $record['folder']['path'])
+            : ($this->test)($this->store->destination($id));
         if (!is_bool($result['ok'] ?? null) || !is_string($result['message'] ?? null)) {
             throw new RuntimeException('the connection test gave no answer');
         }
@@ -338,17 +360,54 @@ final class DestinationSave
     }
 
     /**
+     * The write test of values of $type before they are stored, with the
+     * known_hosts line an SFTP destination is then pinned with ("" for a
+     * folder on this server).
+     *
+     * @param array<string, string|int> $values DestinationRecord::values() of $type
+     * @param ?array<string, mixed> $record the saved record, when the values change one
+     * @return array{ok: bool, message: string, line: string}
+     */
+    private function testOfType(string $type, array $values, string $fingerprint, ?array $record): array
+    {
+        if ($type === DestinationRecord::TYPE_FOLDER) {
+            return $this->testFolder((string) $values['path']) + ['line' => ''];
+        }
+
+        return $this->lineAndTest($values, $fingerprint, $record);
+    }
+
+    /**
+     * The write test of a folder on this server.
+     *
+     * @return array{ok: bool, message: string}
+     */
+    private function testFolder(string $path): array
+    {
+        $result = ($this->folderTest)($path);
+        if (!is_bool($result['ok'] ?? null) || !is_string($result['message'] ?? null)) {
+            throw new RuntimeException('the connection test gave no answer');
+        }
+
+        return ['ok' => $result['ok'], 'message' => $result['message']];
+    }
+
+    /**
      * The line to pin and the test with it; a host that answers with
      * another key or not at all is a failed test.
      *
      * @param array{host: string, port: int, user: string, path: string} $connection
      * @param ?array<string, mixed> $record
      * @return array{ok: bool, message: string, line: string}
+     * @throws InvalidArgumentException CHECK_FIRST when no host key was checked and none is pinned for an unchanged host and port
      */
     private function lineAndTest(array $connection, string $fingerprint, ?array $record): array
     {
         try {
             $line = $this->line($connection, $fingerprint, $record);
+            if ($line === null) {
+                throw new InvalidArgumentException(self::CHECK_FIRST);
+            }
 
             return $this->tryWith($connection, $line) + ['line' => $line];
         } catch (RuntimeException $e) {
@@ -357,31 +416,38 @@ final class DestinationSave
     }
 
     /**
-     * The known_hosts line the destination would be pinned with.
+     * The known_hosts line the destination would be pinned with, or null
+     * when no host key was checked and none is pinned for the saved
+     * record's unchanged host and port.
      *
      * @param array{host: string, port: int, user: string, path: string} $connection
      * @param ?array<string, mixed> $record the saved record, when the values change one
-     * @throws InvalidArgumentException CHECK_FIRST
-     * @throws RuntimeException when the host now offers another key than the confirmed one, or does not answer
+     * @throws RuntimeException when the host now offers another key than the confirmed one (SCREENS-3 4d "Host key
+     *                          changed"), offers none, or does not answer within KEYSCAN_TIMEOUT (4d "No answer")
      */
-    private function line(array $connection, string $fingerprint, ?array $record): string
+    private function line(array $connection, string $fingerprint, ?array $record): ?string
     {
         $destination = Destination::fromRecord($connection, $this->scratchPath());
         if ($fingerprint !== '') {
             try {
-                return HostKey::trustedLine(($this->scan)($destination), $destination, $fingerprint);
+                $scanned = ($this->scan)($destination);
+            } catch (HostNoAnswer $e) {
+                throw new RuntimeException(sprintf(DestinationWriteTest::NO_ANSWER, $destination->host, $destination->port, self::KEYSCAN_TIMEOUT), 0, $e);
+            }
+            try {
+                return HostKey::trustedLine($scanned, $destination, $fingerprint);
             } catch (InvalidArgumentException $e) {
                 // A scan without the one key expected is an answer of the host, not a refused value.
                 throw new RuntimeException($e->getMessage(), 0, $e);
+            } catch (RuntimeException $e) {
+                throw new RuntimeException(DestinationWriteTest::HOST_KEY_CHANGED, 0, $e);
             }
         }
         if ($record !== null && $record['sftp']['host'] === $connection['host'] && $record['sftp']['port'] === $connection['port']) {
-            $pinned = $this->store->pinnedLine((string) $record['id']);
-            if ($pinned !== null) {
-                return $pinned;
-            }
+            return $this->store->pinnedLine((string) $record['id']);
         }
-        throw new InvalidArgumentException(self::CHECK_FIRST);
+
+        return null;
     }
 
     /**
@@ -405,19 +471,6 @@ final class DestinationSave
         }
 
         return ['ok' => $result['ok'], 'message' => $result['message']];
-    }
-
-    /**
-     * Refuses a payload of a folder on this server, before anything else,
-     * until its write test is built.
-     *
-     * @param array<string, mixed> $payload
-     */
-    private static function refuseFolderUntilBuilt(array $payload): void
-    {
-        if (($payload['type'] ?? DestinationRecord::TYPE_SFTP) === DestinationRecord::TYPE_FOLDER) {
-            throw new InvalidArgumentException(self::FOLDER_NOT_YET);
-        }
     }
 
     /**
