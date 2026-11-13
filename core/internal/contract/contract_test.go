@@ -112,6 +112,11 @@ func commandsAreTheCores(t *testing.T, b []byte) error {
 var extensionFixtures = map[string]bool{
 	"subscription-settings.json": true,
 	"domain-settings.json":       true,
+	"record-recovery.json":       true,
+	"record-settings.json":       true,
+	"record-held.json":           true,
+	"record-own-schedule.json":   true,
+	"record-run.json":            true,
 }
 
 func read(t *testing.T, name string) []byte {
