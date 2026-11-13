@@ -97,15 +97,15 @@ final class RecordRefsTest extends TestCase
         $held = [self::held('h1', 'd1'), self::held('h2', 'd2'), self::held('h3', 'd1')];
 
         self::assertSame(
-            ['jobs' => ['j1', 'j10'], 'held' => ['h1', 'h3'], 'server_copy' => true, 'own_schedules' => [self::OTHER_GUID, self::OWN_GUID]],
+            ['jobs' => ['j1', 'j10'], 'held' => ['h1', 'h3'], 'server_copy' => true, 'own_schedule_store' => true, 'own_schedules' => [self::OTHER_GUID, self::OWN_GUID]],
             RecordRefs::usersOf('d1', $jobs, $held, self::recovery(), self::settings('d1'), self::own())
         );
         self::assertSame(
-            ['jobs' => ['j2'], 'held' => ['h2'], 'server_copy' => false, 'own_schedules' => []],
+            ['jobs' => ['j2'], 'held' => ['h2'], 'server_copy' => false, 'own_schedule_store' => false, 'own_schedules' => []],
             RecordRefs::usersOf('d2', $jobs, $held, self::recovery(), self::settings('d1'), self::own())
         );
         self::assertSame(
-            ['jobs' => [], 'held' => [], 'server_copy' => true, 'own_schedules' => []],
+            ['jobs' => [], 'held' => [], 'server_copy' => true, 'own_schedule_store' => false, 'own_schedules' => []],
             RecordRefs::usersOf('d3', $jobs, $held, self::recovery(), self::settings('d1'), self::own())
         );
     }
@@ -116,7 +116,7 @@ final class RecordRefsTest extends TestCase
         $held = [self::held('h1', 'd1')];
 
         self::assertSame(
-            ['jobs' => [], 'held' => [], 'server_copy' => false, 'own_schedules' => []],
+            ['jobs' => [], 'held' => [], 'server_copy' => false, 'own_schedule_store' => false, 'own_schedules' => []],
             RecordRefs::usersOf('d9', $jobs, $held, self::recovery(), self::settings('d1'), self::own())
         );
     }
@@ -128,7 +128,7 @@ final class RecordRefsTest extends TestCase
         self::assertSame(['d1'], $absent['server_copy']['destinations'], 'the default ticks d1');
 
         $users = RecordRefs::usersOf('d1', [], [], $absent, ServerSettingsRecord::read($this->dir . '/settings.json'), []);
-        self::assertSame(['jobs' => [], 'held' => [], 'server_copy' => false, 'own_schedules' => []], $users);
+        self::assertSame(['jobs' => [], 'held' => [], 'server_copy' => false, 'own_schedule_store' => false, 'own_schedules' => []], $users);
     }
 
     public function testOwnSchedulesUseOnlyTheStoreSettingsNames(): void
@@ -137,6 +137,20 @@ final class RecordRefsTest extends TestCase
         self::assertSame([self::OTHER_GUID, self::OWN_GUID], RecordRefs::usersOf('d2', [], [], self::recovery(), self::settings('d2'), self::own())['own_schedules']);
         $none = ServerSettingsRecord::read($this->dir . '/settings.json');
         self::assertSame([], RecordRefs::usersOf('d1', [], [], self::recovery(), $none, self::own())['own_schedules']);
+    }
+
+    public function testTheStoreOfOwnSchedulesIsUsedBeforeAnyIsSaved(): void
+    {
+        $users = RecordRefs::usersOf('d1', [], [], self::recovery(), self::settings('d1'), []);
+        self::assertSame(['jobs' => [], 'held' => [], 'server_copy' => true, 'own_schedule_store' => true, 'own_schedules' => []], $users);
+        self::assertFalse(RecordRefs::usersOf('d2', [], [], self::recovery(), self::settings('d1'), [])['own_schedule_store']);
+    }
+
+    public function testAPurgedHeldItemStillUsesItsDestination(): void
+    {
+        $purged = HeldItem::decode(self::json('record-held.json', ['purged' => ['time' => '2027-11-12T08:00:00Z', 'by' => 'admin']]), 'h1');
+        self::assertNotNull($purged['purged']);
+        self::assertSame(['h1'], RecordRefs::usersOf('d1', [], [$purged], self::recovery(), self::settings('d2'), [])['held']);
     }
 
     /** @return array<string, string> */
@@ -163,7 +177,7 @@ final class RecordRefsTest extends TestCase
     public function testFromFilesReadsEachRecordOnce(): void
     {
         $p = $this->layout();
-        self::assertSame(['jobs' => [], 'held' => [], 'server_copy' => false, 'own_schedules' => []], self::fromFiles('d1', $p), 'nothing saved');
+        self::assertSame(['jobs' => [], 'held' => [], 'server_copy' => false, 'own_schedule_store' => false, 'own_schedules' => []], self::fromFiles('d1', $p), 'nothing saved');
 
         mkdir($p['jobs'], 0700);
         copy(__DIR__ . '/fixtures/job-record-slice-1.json', $p['jobs'] . '/j1.json');
@@ -174,8 +188,8 @@ final class RecordRefsTest extends TestCase
         mkdir($p['own'], 0700);
         file_put_contents($p['own'] . '/' . self::OWN_GUID . '.json', self::json('record-own-schedule.json'));
 
-        self::assertSame(['jobs' => ['j1'], 'held' => ['h1'], 'server_copy' => true, 'own_schedules' => [self::OWN_GUID]], self::fromFiles('d1', $p));
-        self::assertSame(['jobs' => [], 'held' => [], 'server_copy' => false, 'own_schedules' => []], self::fromFiles('d2', $p));
+        self::assertSame(['jobs' => ['j1'], 'held' => ['h1'], 'server_copy' => true, 'own_schedule_store' => true, 'own_schedules' => [self::OWN_GUID]], self::fromFiles('d1', $p));
+        self::assertSame(['jobs' => [], 'held' => [], 'server_copy' => false, 'own_schedule_store' => false, 'own_schedules' => []], self::fromFiles('d2', $p));
     }
 
     public function testFromFilesFailsWhenARecordCannotBeRead(): void

@@ -92,6 +92,22 @@ final class HeldItem
         if ($parts === [] || count(array_unique($parts)) !== count($parts)) {
             throw new InvalidArgumentException('parts must name at least one part, each once');
         }
+        // Backups made before the upgrade and an old server's backups carry
+        // no GUID (0.3.0 tags none, and a subscription deleted before the
+        // upgrade has none left to read), and 0.3.0's own panel copies are
+        // the server's, `_server` (WORKING-MODEL rule 57).
+        $subscription = null;
+        if ($f['subscription'] !== null || $what === 'job-backups') {
+            $subscription = RecordFields::guid($f['subscription'], 'subscription');
+        }
+        if ($f['name_at_hold'] === RecordFields::SERVER) {
+            if ($subscription !== null || $parts !== ['panel-config']) {
+                throw new InvalidArgumentException('name_at_hold may be _server only for the server\'s own panel configuration: subscription null and parts ["panel-config"]');
+            }
+            $name = RecordFields::SERVER;
+        } else {
+            $name = RecordFields::subscriptionName($f['name_at_hold'], 'name_at_hold');
+        }
         $purged = null;
         if ($f['purged'] !== null) {
             $p = StrictJson::fields($f['purged'], ['time', 'by'], 'purged');
@@ -103,8 +119,8 @@ final class HeldItem
             'what' => $what,
             'job' => $job,
             'job_name_at_hold' => $job === null ? null : RecordFields::text($f['job_name_at_hold'], 'job_name_at_hold'),
-            'subscription' => RecordFields::guid($f['subscription'], 'subscription'),
-            'name_at_hold' => RecordFields::subscriptionName($f['name_at_hold'], 'name_at_hold'),
+            'subscription' => $subscription,
+            'name_at_hold' => $name,
             'parts' => $parts,
             'destination' => StrictJson::matching($f['destination'], DestinationRecord::ID, 'destination', 'a destination id (d1, d2, ...)'),
             'repository' => RecordFields::text($f['repository'], 'repository'),

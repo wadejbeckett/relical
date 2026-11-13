@@ -23,8 +23,10 @@ final class RecordFields
     public const SNAPSHOT = '/^[0-9a-f]{64}$/D';
     /** A time of day, server time. */
     public const HHMM = '/^([01][0-9]|2[0-3]):[0-5][0-9]$/D';
-    /** The core's name of the server's own backups (contract 4.3, `_server`). */
+    /** The core's name of the server's own backups (contract 4.3, `_server`): 0.3.0's panel copies. */
     public const SERVER = '_server';
+    /** The reserved repository of the server copy (WORKING-MODEL rules 32 and 33). */
+    public const SERVER_COPY = '_server-copy';
     /** The parts a job, a held item and an own schedule name (BackupJobRules::SOURCES that a subscription has). */
     public const PARTS = ['files', 'db', 'mail', 'panel-config'];
     /** The core's units without a name: Website files, Mail, the Plesk configuration, the key escrow. */
@@ -135,11 +137,12 @@ final class RecordFields
     // ----- files -----
 
     /**
-     * The text of a record file, or null when there is none.
+     * The text of a record file, or null when there is none. With $most,
+     * a file of more bytes fails.
      *
-     * @throws RuntimeException when it is a symbolic link or cannot be read
+     * @throws RuntimeException when it is a symbolic link, cannot be read or is larger than $most
      */
-    public static function readFile(string $path): ?string
+    public static function readFile(string $path, ?int $most = null): ?string
     {
         if (is_link($path)) {
             throw new RuntimeException(sprintf('%s is a symbolic link', $path));
@@ -148,9 +151,13 @@ final class RecordFields
         if (!file_exists($path)) {
             return null;
         }
-        $text = is_file($path) ? @file_get_contents($path) : false;
+        // With a bound, at most one byte past it is read: enough to tell.
+        $text = is_file($path) ? @file_get_contents($path, false, null, 0, $most === null ? null : $most + 1) : false;
         if ($text === false) {
             throw new RuntimeException(sprintf('could not read %s', $path));
+        }
+        if ($most !== null && strlen($text) > $most) {
+            throw new RuntimeException(sprintf('%s is larger than %d bytes', $path, $most));
         }
 
         return $text;

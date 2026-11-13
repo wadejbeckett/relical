@@ -182,6 +182,7 @@ final class RecordReadersTest extends TestCase
         yield 'a relative folder' => ['extra_folders', ['srv/data'], 'extra_folders', false];
         yield 'the root folder' => ['extra_folders', ['/'], 'extra_folders', false];
         yield 'an unclean folder' => ['extra_folders', ['/srv/../etc'], 'extra_folders', false];
+        yield 'a folder twice' => ['extra_folders', ['/srv/data', '/srv/data'], 'extra_folders', false];
         yield 'bad server id' => ['server_id', '-host', 'server_id', false];
         yield 'rev out of range' => ['rev', 0, 'rev', false];
         yield 'bad changed_by' => ['changed_by', 'a b', 'changed_by', false];
@@ -336,6 +337,70 @@ final class RecordReadersTest extends TestCase
         yield 'bad held_since' => ['held_since', '2026-11-11', 'held_since', false];
         yield 'purged without by' => ['purged', ['time' => '2027-11-12T08:00:00Z'], 'by', false];
         yield 'purged as true' => ['purged', true, 'purged', false];
+        yield 'a control character' => ['job_name_at_hold', "Web\x01site", 'job_name_at_hold', false];
+        yield 'text too long' => ['job_name_at_hold', str_repeat('a', 2001), 'job_name_at_hold', false];
+        yield 'the key escrow as a part' => ['parts', ['escrow'], 'parts', false];
+        yield 'a bad database' => ['parts', ['db:bad name'], 'parts', false];
+        yield 'job backups without a subscription' => ['subscription', null, 'subscription', false];
+        yield 'the server on job backups' => ['name_at_hold', '_server', 'name_at_hold', false];
+    }
+
+    /** @return array<string, mixed> the held fixture as an item made before the upgrade, with $changes */
+    private static function preUpgrade(array $changes): array
+    {
+        return $changes + ['what' => 'pre-upgrade-backups', 'job' => null, 'job_name_at_hold' => null, 'reason' => 'made-before-upgrade']
+            + self::fixtureArray('record-held.json');
+    }
+
+    public function testHeldItemsWithoutAGuidAreRead(): void
+    {
+        $server = self::preUpgrade(['subscription' => null, 'name_at_hold' => '_server', 'parts' => ['panel-config']]);
+        $read = HeldItem::decode(json_encode($server, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES), 'h1');
+        self::assertNull($read['subscription']);
+        self::assertSame('_server', $read['name_at_hold']);
+        self::assertSame(['panel-config'], $read['parts']);
+
+        $deleted = self::preUpgrade(['subscription' => null, 'name_at_hold' => 'gone.example.test']);
+        self::assertNull(HeldItem::decode(json_encode($deleted, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES), 'h1')['subscription']);
+
+        $old = self::preUpgrade(['what' => 'old-server-backups', 'reason' => 'from-old-server', 'subscription' => null]);
+        $read = HeldItem::decode(json_encode($old, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES), 'h1');
+        self::assertNull($read['subscription']);
+        self::assertSame('old.example.test', $read['name_at_hold']);
+
+        $guid = self::preUpgrade([]);
+        self::assertSame('9b8c7d6e-5f4a-4b3c-9d2e-1f0b9c8d7e6f', HeldItem::decode(json_encode($guid, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES), 'h1')['subscription']);
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, string}> */
+    public static function heldVariantsRefused(): iterable
+    {
+        yield 'the server with files' => [['subscription' => null, 'name_at_hold' => '_server', 'parts' => ['files']], 'name_at_hold'];
+        yield 'the server with a part more' => [['subscription' => null, 'name_at_hold' => '_server', 'parts' => ['panel-config', 'files']], 'name_at_hold'];
+        yield 'the server with a GUID' => [['name_at_hold' => '_server', 'parts' => ['panel-config']], 'name_at_hold'];
+        yield 'a job name without a job' => [['job_name_at_hold' => 'x'], 'job_name_at_hold'];
+        yield 'job backups without a job' => [['what' => 'job-backups', 'reason' => 'left-the-job'], 'job'];
+        yield 'a job name without a job, old server' => [['what' => 'old-server-backups', 'reason' => 'from-old-server', 'job_name_at_hold' => 'x'], 'job_name_at_hold'];
+    }
+
+    /**
+     * @dataProvider heldVariantsRefused
+     * @param array<string, mixed> $changes
+     */
+    public function testHeldItemsWithoutAJobAreReadStrictly(array $changes, string $field): void
+    {
+        self::assertRefused(
+            static fn (string $json): array => HeldItem::decode($json, 'h1'),
+            json_encode(self::preUpgrade($changes), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            $field
+        );
+    }
+
+    public function testTextOfTheLongestLengthIsRead(): void
+    {
+        $name = str_repeat('é', 2000);
+        $read = HeldItem::decode(self::changed(self::fixtureArray('record-held.json'), 'job_name_at_hold', $name), 'h1');
+        self::assertSame($name, $read['job_name_at_hold']);
     }
 
     /** @dataProvider heldRefused */
@@ -393,6 +458,109 @@ final class RecordReadersTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('symbolic link');
         HeldItem::readAll($this->dir . '/held');
+    }
+
+    /**
+     * The path of each record kind and a read of it.
+     *
+     * @return iterable<string, array{string}>
+     */
+    public static function recordKinds(): iterable
+    {
+        foreach (['recovery', 'settings', 'held', 'own', 'runs'] as $kind) {
+            yield $kind => [$kind];
+        }
+    }
+
+    /** @return array{string, callable(): mixed} the file a record of $kind is read from, and its read */
+    private function record(string $kind): array
+    {
+        switch ($kind) {
+            case 'recovery':
+                return [$this->dir . '/recovery.json', fn (): array => RecoveryRecord::read($this->dir . '/recovery.json', [])];
+            case 'settings':
+                return [$this->dir . '/settings.json', fn (): array => ServerSettingsRecord::read($this->dir . '/settings.json')];
+            case 'held':
+                @mkdir($this->dir . '/held', 0700);
+                return [$this->dir . '/held/h1.json', fn (): array => HeldItem::readAll($this->dir . '/held')];
+            case 'own':
+                @mkdir($this->dir . '/own', 0700);
+                return [$this->dir . '/own/' . self::OWN_GUID . '.json', fn (): array => OwnSchedule::readAll($this->dir . '/own')];
+            default:
+                return [$this->dir . '/runs.jsonl', fn (): array => RunRecord::read($this->dir . '/runs.jsonl')];
+        }
+    }
+
+    private static function validRecord(string $kind): string
+    {
+        $fixture = ['recovery' => 'record-recovery.json', 'settings' => 'record-settings.json', 'held' => 'record-held.json',
+            'own' => 'record-own-schedule.json', 'runs' => 'record-run.json'][$kind];
+
+        return json_encode(self::fixtureArray($fixture), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES) . "\n";
+    }
+
+    /** @dataProvider recordKinds */
+    public function testARecordFileThatIsALinkFailsTheRead(string $kind): void
+    {
+        [$path, $read] = $this->record($kind);
+        file_put_contents($this->dir . '/elsewhere.json', self::validRecord($kind));
+        self::assertNotSame([], $this->readable($path, $read, $kind), 'the record itself is valid');
+        symlink($this->dir . '/elsewhere.json', $path);
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('symbolic link');
+        $read();
+    }
+
+    /** The record read from a plain copy at $path, which is then removed. */
+    private function readable(string $path, callable $read, string $kind): mixed
+    {
+        file_put_contents($path, self::validRecord($kind));
+        $out = $read();
+        unlink($path);
+
+        return $out;
+    }
+
+    /** @dataProvider recordKinds */
+    public function testARecordFileThatIsAFolderFailsTheRead(string $kind): void
+    {
+        [$path, $read] = $this->record($kind);
+        mkdir($path, 0700);
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('could not read');
+        $read();
+    }
+
+    /** @dataProvider recordKinds */
+    public function testAnEmptyRecordFileFailsTheRead(string $kind): void
+    {
+        if ($kind === 'runs') {
+            self::assertSame([], RunRecord::read($this->dir . '/runs.jsonl'));
+            file_put_contents($this->dir . '/runs.jsonl', '');
+            self::assertSame([], RunRecord::read($this->dir . '/runs.jsonl'), 'a run record with no line has no runs');
+            return;
+        }
+        [$path, $read] = $this->record($kind);
+        file_put_contents($path, '');
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage(basename($path) . ' cannot be read');
+        $read();
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function folderKinds(): iterable
+    {
+        yield 'held' => ['held'];
+        yield 'own' => ['own'];
+    }
+
+    /** @dataProvider folderKinds */
+    public function testARecordFolderThatIsAFileFailsTheRead(string $kind): void
+    {
+        file_put_contents($this->dir . '/' . $kind, 'not a folder');
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('could not list');
+        $kind === 'held' ? HeldItem::readAll($this->dir . '/held') : OwnSchedule::readAll($this->dir . '/own');
     }
 
     // ----- own schedules -----
@@ -472,15 +640,71 @@ final class RecordReadersTest extends TestCase
         self::assertSame(self::fixtureArray('record-run.json'), RunRecord::decodeLine(self::fixture('record-run.json')));
     }
 
-    public function testAServerCopyRunAndAFailedPartAreRead(): void
+    private const COPY_1 = '0a7d7e2f4c1b9e8d6a5f3c2b1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d';
+    private const COPY_2 = '1b8e8f3a5d2c0f9e7b6a4d3c2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e';
+
+    /** @return array<string, mixed> a server copy run to two destinations, the recovery file to d2 failed */
+    private static function serverCopyRun(): array
     {
-        $doc = ['job' => null, 'trigger' => 'server-copy', 'by' => null,
-            'results' => [['subscription' => '_server', 'part' => 'escrow', 'ok' => false, 'snapshot' => null, 'added_bytes' => 0, 'error' => 'upload failed']],
-            'forget' => [['subscription' => '_server', 'removed' => null, 'note' => 'keeps every backup']],
-            'warnings' => ['d2 could not be reached']] + self::fixtureArray('record-run.json');
-        $read = RunRecord::decodeLine(json_encode($doc, JSON_THROW_ON_ERROR));
+        $row = static fn (string $destination, string $part, bool $ok, ?string $snapshot, string $error): array => [
+            'subscription' => '_server-copy', 'destination' => $destination, 'part' => $part, 'ok' => $ok,
+            'snapshot' => $snapshot, 'added_bytes' => $snapshot === null ? 0 : 1048576, 'error' => $error,
+        ];
+
+        return ['job' => null, 'trigger' => 'server-copy', 'by' => null,
+            'results' => [
+                $row('d1', 'server-copy', true, self::COPY_1, ''),
+                $row('d1', 'escrow', true, null, ''),
+                $row('d2', 'server-copy', true, self::COPY_2, ''),
+                $row('d2', 'escrow', false, null, 'the upload could not be read back'),
+            ],
+            'forget' => [],
+            'warnings' => ['d2 holds no good recovery file']] + self::fixtureArray('record-run.json');
+    }
+
+    public function testAServerCopyRunToTwoDestinationsIsRead(): void
+    {
+        $read = RunRecord::decodeLine(json_encode(self::serverCopyRun(), JSON_THROW_ON_ERROR));
         self::assertNull($read['job']);
         self::assertSame(array_keys(self::fixtureArray('record-run.json')), array_keys($read));
+        self::assertSame(
+            [['d1', 'server-copy', self::COPY_1], ['d1', 'escrow', null], ['d2', 'server-copy', self::COPY_2], ['d2', 'escrow', null]],
+            array_map(static fn (array $r): array => [$r['destination'], $r['part'], $r['snapshot']], $read['results'])
+        );
+        self::assertSame(['_server-copy'], array_values(array_unique(array_column($read['results'], 'subscription'))));
+        self::assertFalse($read['results'][3]['ok']);
+    }
+
+    public function testTheContractsServerCopyExampleIsRead(): void
+    {
+        $doc = (string) file_get_contents(__DIR__ . '/../../../docs/contract/0.4.0.md');
+        $at = strpos($doc, 'A run to two destinations whose recovery file to `d2` failed:');
+        self::assertNotFalse($at);
+        self::assertSame(1, preg_match('/```json\n(.*?)\n```/s', $doc, $m, 0, $at));
+        $read = RunRecord::decodeLine($m[1]);
+        self::assertSame('server-copy', $read['trigger']);
+        self::assertSame(['d1', 'd1', 'd2', 'd2'], array_column($read['results'], 'destination'));
+    }
+
+    /** @return iterable<string, array{string, mixed, string}> */
+    public static function serverCopyRefused(): iterable
+    {
+        yield 'a subscription in the server copy' => ['results.0.subscription', 'example.test', 'subscription'];
+        yield 'the server in the server copy' => ['results.0.subscription', '_server', 'subscription'];
+        yield 'a part of a subscription' => ['results.0.part', 'files', 'part'];
+        yield 'a recovery file with a snapshot' => ['results.1.snapshot', self::COPY_1, 'snapshot'];
+        yield 'no destination' => ['results.0.destination', null, 'destination'];
+        yield 'a forget' => ['forget', [['subscription' => 'example.test', 'removed' => [], 'note' => '']], 'forget'];
+    }
+
+    /** @dataProvider serverCopyRefused */
+    public function testAServerCopyRunIsReadStrictly(string $path, mixed $value, string $field): void
+    {
+        self::assertRefused(
+            static fn (string $json): array => RunRecord::decodeLine($json),
+            self::changed(self::serverCopyRun(), $path, $value),
+            $field
+        );
     }
 
     /** @return iterable<string, array{string, mixed, string, bool}> */
@@ -505,6 +729,16 @@ final class RecordReadersTest extends TestCase
         yield 'bad removed' => ['forget.0.removed', ['f718'], 'removed', false];
         yield 'nothing removed and no note' => ['forget.0.removed', null, 'note', false];
         yield 'a warning not text' => ['warnings', [3], 'warnings', false];
+        yield 'a warning with a control character' => ['warnings', ["one\ntwo"], 'warnings', false];
+        yield 'an error too long' => ['results.0.error', str_repeat('e', 2001), 'error', false];
+        yield 'missing result destination' => ['results.0.destination', null, 'destination', true];
+        yield 'bad result destination' => ['results.0.destination', 'storagebox', 'destination', false];
+        yield 'the server in a job run' => ['results.0.subscription', '_server', 'subscription', false];
+        yield 'the server copy in a job run' => ['results.0.subscription', '_server-copy', 'subscription', false];
+        yield 'the key escrow in a job run' => ['results.0.part', 'escrow', 'part', false];
+        yield 'the server copy part in a job run' => ['results.0.part', 'server-copy', 'part', false];
+        yield 'a bad database' => ['results.1.part', 'db:bad name', 'part', false];
+        yield 'the server in a forget' => ['forget.0.subscription', '_server', 'subscription', false];
     }
 
     /** @dataProvider runRefused */
@@ -546,5 +780,31 @@ final class RecordReadersTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('line 2');
         RunRecord::read($this->dir . '/runs.jsonl');
+    }
+
+    public function testATornLastLineIsNotARun(): void
+    {
+        $doc = self::fixtureArray('record-run.json');
+        $line = json_encode($doc, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        $second = self::changed($doc, 'run', 'r20261112T020000Z-0d1e2f');
+        file_put_contents($this->dir . '/runs.jsonl', $line . "\n" . substr($second, 0, 40));
+        self::assertSame(['r20261111T020000Z-7c3e9a'], array_column(RunRecord::read($this->dir . '/runs.jsonl'), 'run'));
+
+        file_put_contents($this->dir . '/runs.jsonl', $line . "\n" . $second);
+        self::assertSame(['r20261111T020000Z-7c3e9a'], array_column(RunRecord::read($this->dir . '/runs.jsonl'), 'run'), 'a whole line still being written');
+
+        file_put_contents($this->dir . '/runs.jsonl', $line);
+        self::assertSame([], RunRecord::read($this->dir . '/runs.jsonl'));
+    }
+
+    public function testARunRecordPastItsBoundFailsTheRead(): void
+    {
+        self::assertSame(16 * 1024 * 1024, RunRecord::MOST_BYTES);
+        $line = json_encode(self::fixtureArray('record-run.json'), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES) . "\n";
+        file_put_contents($this->dir . '/runs.jsonl', $line . $line);
+        self::assertCount(2, RunRecord::read($this->dir . '/runs.jsonl', 2 * strlen($line)));
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('runs.jsonl is larger than');
+        RunRecord::read($this->dir . '/runs.jsonl', 2 * strlen($line) - 1);
     }
 }

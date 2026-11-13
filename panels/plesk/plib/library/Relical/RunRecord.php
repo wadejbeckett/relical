@@ -14,7 +14,10 @@ use InvalidArgumentException;
  * by this record, never by a restic tag (rule 10).
  *
  * Declared ahead: slice 7 writes it. This class only reads it, strictly:
- * a line that cannot be read fails the whole read, naming the line.
+ * a line that cannot be read fails the whole read, naming the line. A
+ * last line without its newline is an append still being written, or
+ * torn by a crash, and is not a run. The writer moves the file aside
+ * before it passes MOST_BYTES, so a file past it fails the read.
  */
 final class RunRecord
 {
@@ -27,22 +30,35 @@ final class RunRecord
     /** What started the run; `server-copy` is the one run without a job. */
     public const TRIGGERS = ['timer', 'run-now', 'run-all', 'backup-now', 'own-schedule', 'server-copy'];
 
-    public const RESULT_KEYS = ['subscription', 'part', 'ok', 'snapshot', 'added_bytes', 'error'];
+    /** The most bytes runs.jsonl holds; the writer starts a new file before an append would pass it. */
+    public const MOST_BYTES = 16 * 1024 * 1024;
+
+    /** The part of a server copy result that names its snapshot in `_server-copy`. */
+    public const SERVER_COPY_PART = 'server-copy';
+
+    public const RESULT_KEYS = ['subscription', 'destination', 'part', 'ok', 'snapshot', 'added_bytes', 'error'];
     public const FORGET_KEYS = ['subscription', 'removed', 'note'];
 
     /**
      * Every run in the file, in its order; none when there is no file.
+     * A file of more than $most bytes fails.
      *
      * @return list<array<string, mixed>>
      * @throws \RuntimeException when the file or one line cannot be read
      */
-    public static function read(string $path): array
+    public static function read(string $path, int $most = self::MOST_BYTES): array
     {
-        $text = RecordFields::readFile($path);
-        if ($text === null || $text === '') {
+        $text = RecordFields::readFile($path, $most);
+        if ($text === null) {
             return [];
         }
-        $lines = explode("\n", str_ends_with($text, "\n") ? substr($text, 0, -1) : $text);
+        // Only lines ending in a newline are runs: what follows the last
+        // newline is an append still being written, or torn by a crash.
+        $end = strrpos($text, "\n");
+        if ($end === false) {
+            return [];
+        }
+        $lines = explode("\n", substr($text, 0, $end));
         $runs = [];
         foreach ($lines as $i => $line) {
             try {
@@ -66,7 +82,8 @@ final class RunRecord
         $f = StrictJson::fields(StrictJson::object($json, 'the run'), self::KEYS, 'the run');
         $trigger = StrictJson::oneOf($f['trigger'], self::TRIGGERS, 'trigger');
         $job = $f['job'] === null ? null : StrictJson::matching($f['job'], BackupJobRules::ID, 'job', 'null or a job id');
-        if (($job === null) !== ($trigger === 'server-copy')) {
+        $copy = $trigger === 'server-copy';
+        if (($job === null) !== $copy) {
             throw new InvalidArgumentException('job must be null for the server copy and a job id for every other run');
         }
 
@@ -79,26 +96,36 @@ final class RunRecord
             if ($ok !== ($error === '')) {
                 throw new InvalidArgumentException(sprintf('%s.error must be "" when ok is true and say what failed when it is false', $where));
             }
+            $part = $copy ? self::serverCopyPart($r['part'], $where . '.part') : RecordFields::unit($r['part'], $where . '.part', false);
+            $snapshot = $r['snapshot'] === null ? null
+                : StrictJson::matching($r['snapshot'], RecordFields::SNAPSHOT, $where . '.snapshot', 'null or a snapshot id of 64 hexadecimal digits');
+            if ($part === 'escrow' && $snapshot !== null) {
+                throw new InvalidArgumentException(sprintf('%s.snapshot must be null for the recovery file, which is not a snapshot', $where));
+            }
             $results[] = [
-                'subscription' => self::subscription($r['subscription'], $where . '.subscription'),
-                'part' => RecordFields::unit($r['part'], $where . '.part'),
+                'subscription' => self::subscription($r['subscription'], $where . '.subscription', $copy),
+                'destination' => StrictJson::matching($r['destination'], DestinationRecord::ID, $where . '.destination', 'a destination id (d1, d2, ...)'),
+                'part' => $part,
                 'ok' => $ok,
-                'snapshot' => $r['snapshot'] === null ? null
-                    : StrictJson::matching($r['snapshot'], RecordFields::SNAPSHOT, $where . '.snapshot', 'null or a snapshot id of 64 hexadecimal digits'),
+                'snapshot' => $snapshot,
                 'added_bytes' => StrictJson::int($r['added_bytes'], 0, PHP_INT_MAX, $where . '.added_bytes'),
                 'error' => $error,
             ];
         }
 
         $forget = [];
-        foreach (RecordFields::list($f['forget'], 'forget') as $i => $entry) {
+        $entries = RecordFields::list($f['forget'], 'forget');
+        if ($copy && $entries !== []) {
+            throw new InvalidArgumentException('forget must be empty for the server copy, which no forget reaches');
+        }
+        foreach ($entries as $i => $entry) {
             $where = 'forget ' . $i;
             $g = StrictJson::fields($entry, self::FORGET_KEYS, $where);
             $removed = $g['removed'] === null ? null
                 : RecordFields::distinct($g['removed'], RecordFields::SNAPSHOT, $where . '.removed', 'a snapshot id of 64 hexadecimal digits');
             $note = RecordFields::text($g['note'], $where . '.note', $removed !== null);
             $forget[] = [
-                'subscription' => self::subscription($g['subscription'], $where . '.subscription'),
+                'subscription' => RecordFields::subscriptionName($g['subscription'], $where . '.subscription'),
                 'removed' => $removed,
                 'note' => $note,
             ];
@@ -122,9 +149,27 @@ final class RunRecord
         ];
     }
 
-    /** A subscription's name, or `_server` for the server's own backups. */
-    private static function subscription(mixed $value, string $where): string
+    /** A job's subscription by name; the server copy's results all name `_server-copy`. */
+    private static function subscription(mixed $value, string $where, bool $copy): string
     {
-        return $value === RecordFields::SERVER ? RecordFields::SERVER : RecordFields::subscriptionName($value, $where);
+        if ($copy) {
+            if ($value !== RecordFields::SERVER_COPY) {
+                throw new InvalidArgumentException(sprintf('%s must be %s in a server copy run', $where, RecordFields::SERVER_COPY));
+            }
+
+            return RecordFields::SERVER_COPY;
+        }
+
+        return RecordFields::subscriptionName($value, $where);
+    }
+
+    /** A server copy result: its snapshot in `_server-copy`, or its recovery file (`escrow`). */
+    private static function serverCopyPart(mixed $value, string $where): string
+    {
+        if ($value !== self::SERVER_COPY_PART && $value !== 'escrow') {
+            throw new InvalidArgumentException(sprintf('%s must be %s or escrow in a server copy run', $where, self::SERVER_COPY_PART));
+        }
+
+        return $value;
     }
 }

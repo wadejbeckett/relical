@@ -8,6 +8,7 @@
     "results": [
         {
             "subscription": "example.test",
+            "destination": "d1",
             "part": "files",
             "ok": true,
             "snapshot": "314c4911cebeeedeea27683348039933dfbdbeaa832b650ef69b50425a10c009",
@@ -16,6 +17,7 @@
         },
         {
             "subscription": "example.test",
+            "destination": "d1",
             "part": "db:example_wp",
             "ok": true,
             "snapshot": "e7175a968f61ece315ac6a1d174ad7211951424fa73afcbb37d6333a15baf65e",

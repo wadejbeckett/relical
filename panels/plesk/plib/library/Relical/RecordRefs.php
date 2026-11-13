@@ -6,10 +6,11 @@ namespace Noiz\Relical;
 
 /**
  * Who uses a destination, from the records (WORKING-MODEL 4.2 to 4.6):
- * the jobs that store there, the held items kept there, the server copy
- * when the saved recovery record sends one there, and the own schedules
- * when Settings names it as their store (an own schedule writes there,
- * 4.5). The Held list (slice 8) and Remove (slice 9) ask it; nothing calls
+ * the jobs that store there, the held items kept there (purged or not),
+ * the server copy when the saved recovery record sends one there,
+ * whether Settings names it as the store of own schedules (whether or not
+ * one is saved yet), and the own schedules then, since an own schedule
+ * writes there (4.5). The Held list (slice 8) and Remove (slice 9) ask it; nothing calls
  * it in slice 3.
  *
  * usersOf() is pure; fromFiles() reads each record once, as root (the
@@ -24,7 +25,7 @@ final class RecordRefs
      * @param array<string, mixed>       $recovery the recovery record in force (RecoveryRecord::read())
      * @param array<string, mixed>       $settings the settings in force (ServerSettingsRecord::read())
      * @param list<array<string, mixed>> $own      own schedules (OwnSchedule::readAll())
-     * @return array{jobs: list<string>, held: list<string>, server_copy: bool, own_schedules: list<string>}
+     * @return array{jobs: list<string>, held: list<string>, server_copy: bool, own_schedule_store: bool, own_schedules: list<string>}
      */
     public static function usersOf(string $destinationId, array $jobs, array $held, array $recovery, array $settings, array $own): array
     {
@@ -55,13 +56,19 @@ final class RecordRefs
         }
         sort($guids, SORT_STRING);
 
-        return ['jobs' => $jobIds, 'held' => $heldIds, 'server_copy' => $serverCopy, 'own_schedules' => $guids];
+        return [
+            'jobs' => $jobIds,
+            'held' => $heldIds,
+            'server_copy' => $serverCopy,
+            'own_schedule_store' => ($settings['own_schedule_destination'] ?? null) === $destinationId,
+            'own_schedules' => $guids,
+        ];
     }
 
     /**
      * usersOf() over the records on this server, each read once.
      *
-     * @return array{jobs: list<string>, held: list<string>, server_copy: bool, own_schedules: list<string>}
+     * @return array{jobs: list<string>, held: list<string>, server_copy: bool, own_schedule_store: bool, own_schedules: list<string>}
      * @throws \RuntimeException when a record cannot be read
      */
     public static function fromFiles(
