@@ -15,14 +15,24 @@ use InvalidArgumentException;
  * Pure. A record holds every field of the generic job as the core's
  * configuration names it (contract 0.4.0, "Jobs in the configuration"),
  * so a later slice adds values, not keys; this version builds what slices
- * 1 and 2 build and refuses every other value: Name, Back up (Website
- * files with Leave out log files, Databases), Destination, Runs (every 1,
- * 2, 3, 4, 6, 8 or 12 hours at a minute, daily, weekly or monthly at a
- * time), Keep (the Keep table or Keep everything) and On or off; Covers is
- * the whole server and the backup type Incremental, each the only choice
- * built. Any number of jobs may be saved. A saved job's name and Runs can
- * change; its Destination, ticks and Keep stay as saved until a later
- * slice says what a change does to the copies already stored.
+ * 1 to 3 build and refuses every other value: Name, Back up (the whole
+ * subscription, or only these parts: Website files with Leave out log
+ * files, Databases, Mail), Destination, Runs (every 1, 2, 3, 4, 6, 8 or
+ * 12 hours at a minute, daily, weekly or monthly at a time), Keep (the
+ * Keep table or Keep everything) and On or off; Covers is the whole
+ * server and the backup type Incremental, each the only choice built.
+ * Any number of jobs may be saved. What a saved job may change is
+ * changeable(): its name, Runs, Leave out log files (with Website files)
+ * and On or off; its Back up, Destination and Keep stay as saved until a
+ * later slice says what a change does to the copies already stored
+ * (WORKING-MODEL rules 21 and 29).
+ *
+ * `whole_subscription` (slice 3) is written right after `name` and only
+ * when true; a record without it reads false, so every record releases 1
+ * to 3 wrote reads and writes back byte for byte. It never reaches the
+ * configuration: a whole-subscription job's entry lists every part this
+ * version builds (BUILT_SOURCES), so a part a later version builds joins
+ * the job without a change of its record (rule 22).
  *
  * Besides the job's fields a record keeps `runs_since`, the time from
  * which its Runs count (set to the present on add, on Turn on and when a
@@ -42,7 +52,7 @@ final class BackupJobRules
 
     // The refusals, word for word (GENERIC-JOB 2.6; CONTENT s-job-add).
     public const NAME_EMPTY = 'Give the job a name.';
-    public const NOTHING_TICKED = 'Tick at least one thing to back up.';
+    public const NOTHING_TICKED = 'Tick at least one part.';
     public const NO_DESTINATION = 'Choose a destination.';
     public const KEEP_ZERO = 'Keep at least one copy: set one count above 0.';
     public const KEEP_RANGE = 'Use a whole number from 0 to 999.';
@@ -58,8 +68,8 @@ final class BackupJobRules
 
     /** Every data source of the generic job, in the order a run takes them. */
     public const SOURCES = ['files', 'db', 'mail', 'panel-config', 'server-settings', 'extra-folders'];
-    /** The data sources this version builds: Website files and Databases. */
-    public const BUILT_SOURCES = ['files', 'db'];
+    /** The data sources this version builds, in run order: Website files, Databases and Mail. */
+    public const BUILT_SOURCES = ['files', 'db', 'mail'];
 
     public const KEEP_KEYS = ['hourly', 'daily', 'weekly', 'monthly', 'last'];
     /** The Keep table's defaults (decisions 040, 041). */
@@ -86,10 +96,10 @@ final class BackupJobRules
     public const DEFAULT_RUNS = ['every' => 'daily', 'hours' => 0, 'minute' => 0, 'at' => '01:00', 'weekday' => '', 'month_day' => ''];
 
     /** The Add job form's fields, in its order: the keys of add's payload and of a refusal. */
-    public const FIELDS = ['name', 'sources', 'leave_out_logs', 'destination', 'runs', 'keep'];
+    public const FIELDS = ['name', 'whole_subscription', 'sources', 'leave_out_logs', 'destination', 'runs', 'keep'];
 
-    /** Set's payload: the revision the page was built from, the name and the Runs. */
-    public const SET_FIELDS = ['rev', 'name', 'runs'];
+    /** Set's payload: the revision the page was built from, the name, the Runs and Leave out log files. */
+    public const SET_FIELDS = ['rev', 'name', 'runs', 'leave_out_logs'];
 
     /** The longest payload the screens send (it crosses mod_wrapper as one argument). */
     public const PAYLOAD_MAX = 4096;
@@ -118,18 +128,19 @@ final class BackupJobRules
     ];
 
     /**
-     * A record's keys, in the order a file is written. `turned_off` is the
-     * record's own and never reaches the configuration; `runs_since` is
-     * written only once it is set.
+     * A record's keys, in the order a file is written. `turned_off` and
+     * `whole_subscription` are the record's own and never reach the
+     * configuration; `runs_since` is written only once it is set,
+     * `whole_subscription` only when true.
      */
     private const KEYS = [
-        'id', 'rev', 'name', 'sources', 'leave_out_logs', 'leave_out', 'extra_folders', 'mailbox_cleanup',
+        'id', 'rev', 'name', 'whole_subscription', 'sources', 'leave_out_logs', 'leave_out', 'extra_folders', 'mailbox_cleanup',
         'covers', 'except', 'backup_type', 'destination', 'runs', 'runs_since', 'keep', 'warn_hours',
         'customers_may_restore', 'notify', 'enabled', 'turned_off', 'created', 'changed', 'changed_by',
     ];
 
-    /** The keys a record slice 1 wrote does not have. */
-    private const KEYS_SINCE_SLICE_2 = ['runs_since', 'turned_off'];
+    /** The keys a record may leave out: slice 1 wrote neither of the first two, releases 1 to 3 never the third. */
+    private const KEYS_OPTIONAL = ['runs_since', 'turned_off', 'whole_subscription'];
 
     /** @throws InvalidArgumentException when $id is not a job id this extension gives */
     public static function id(string $id): string
@@ -152,7 +163,7 @@ final class BackupJobRules
      * values it takes, so a Runs the core would refuse is a refused payload
      * (runs()). With Keep everything the five counts are not read.
      *
-     * @param array{name: mixed, sources: mixed, leave_out_logs: mixed, destination: mixed, keep: mixed} $input
+     * @param array{name: mixed, whole_subscription: mixed, sources: mixed, leave_out_logs: mixed, destination: mixed, keep: mixed} $input
      * @param list<string> $destinations
      * @return array<string, string> field => message
      * @throws InvalidArgumentException for a value no screen offers
@@ -164,6 +175,9 @@ final class BackupJobRules
         if ($name !== null) {
             $errors['name'] = $name;
         }
+        // Add's payload always holds whole_subscription (addPayload());
+        // values built by the code itself may leave it out: false.
+        self::bool($input['whole_subscription'] ?? false, 'whole_subscription');
         if (self::sources($input['sources'] ?? null) === []) {
             $errors['sources'] = self::NOTHING_TICKED;
         }
@@ -182,14 +196,15 @@ final class BackupJobRules
     }
 
     /**
-     * The form's values, checked: name (trimmed), sources (in run order),
+     * The form's values, checked: name (trimmed), whole_subscription,
+     * sources (in run order),
      * leave_out_logs, destination, runs (runs()) and keep (five whole
      * numbers and everything; with Keep everything the five counts are 0
      * whatever was posted).
      *
      * @param array<string, mixed> $input
      * @param list<string>         $destinations
-     * @return array{name: string, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array{hourly: int, daily: int, weekly: int, monthly: int, last: int, everything: bool}}
+     * @return array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array{hourly: int, daily: int, weekly: int, monthly: int, last: int, everything: bool}}
      * @throws BackupJobRefused when a field is refused
      * @throws InvalidArgumentException for a Runs no screen offers
      */
@@ -202,6 +217,7 @@ final class BackupJobRules
 
         return [
             'name' => trim((string) $input['name']),
+            'whole_subscription' => ($input['whole_subscription'] ?? false) === true,
             'sources' => self::sources($input['sources']),
             'leave_out_logs' => (bool) $input['leave_out_logs'],
             'destination' => (string) $input['destination'],
@@ -211,15 +227,16 @@ final class BackupJobRules
     }
 
     /**
-     * Add's payload: `{"name", "sources", "leave_out_logs", "destination",
-     * "runs": {"every", "hours", "minute", "at", "weekday", "month_day"},
-     * "keep": {"hourly", "daily", "weekly", "monthly", "last",
-     * "everything"}}`, exactly these keys. Runs must be one the form offers
+     * Add's payload: `{"name", "whole_subscription", "sources",
+     * "leave_out_logs", "destination", "runs": {"every", "hours", "minute",
+     * "at", "weekday", "month_day"}, "keep": {"hourly", "daily", "weekly",
+     * "monthly", "last", "everything"}}`, exactly these keys;
+     * `whole_subscription` is true or false. Runs must be one the form offers
      * (runs()). The counts may be whole numbers or the digits the form
      * posts; anything else in them is refused under Keep, not here, and
      * with `everything` true they are not read.
      *
-     * @return array{name: mixed, sources: mixed, leave_out_logs: mixed, destination: mixed, runs: array<string, int|string>, keep: mixed}
+     * @return array{name: mixed, whole_subscription: bool, sources: mixed, leave_out_logs: mixed, destination: mixed, runs: array<string, int|string>, keep: mixed}
      */
     public static function addPayload(string $json): array
     {
@@ -229,21 +246,24 @@ final class BackupJobRules
         if (!is_string($f['name']) || !is_string($f['destination'])) {
             throw new InvalidArgumentException('the job\'s name and destination must be strings');
         }
+        self::bool($f['whole_subscription'], 'whole_subscription');
         self::sources($f['sources']);
         self::bool($f['leave_out_logs'], 'leave_out_logs');
         $f['runs'] = self::runs(self::runsObject($f['runs']));
 
-        /** @var array{name: mixed, sources: mixed, leave_out_logs: mixed, destination: mixed, runs: array<string, int|string>, keep: mixed} $f */
+        /** @var array{name: mixed, whole_subscription: bool, sources: mixed, leave_out_logs: mixed, destination: mixed, runs: array<string, int|string>, keep: mixed} $f */
         return $f;
     }
 
     /**
-     * Set's payload: `{"rev", "name", "runs"}`, the revision the page was
-     * built from, the name and the Runs (as in add's payload, or null for a
-     * job slice 1 saved without Runs, which keeps it so: see changed()).
-     * Nothing else of a saved job changes in this version.
+     * Set's payload: `{"rev", "name", "runs", "leave_out_logs"}`, the
+     * revision the page was built from, the name, the Runs (as in add's
+     * payload, or null for a job slice 1 saved without Runs, which keeps
+     * it so: see changed()) and Leave out log files (true or false; for a
+     * job without Website files it must be the saved value). Nothing else
+     * of a saved job changes in this version (changeable()).
      *
-     * @return array{rev: int, name: mixed, runs: ?array<string, int|string>}
+     * @return array{rev: int, name: mixed, runs: ?array<string, int|string>, leave_out_logs: bool}
      */
     public static function setPayload(string $json): array
     {
@@ -256,6 +276,7 @@ final class BackupJobRules
             'rev' => self::rev($f['rev']),
             'name' => $f['name'],
             'runs' => $f['runs'] === null ? null : self::runs(self::runsObject($f['runs'])),
+            'leave_out_logs' => self::bool($f['leave_out_logs'], 'leave_out_logs'),
         ];
     }
 
@@ -272,7 +293,7 @@ final class BackupJobRules
      * A new record from checked values (values()), on and counting its
      * Runs from $now. Duplicate is an add like any other.
      *
-     * @param array{name: string, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array<string, int|bool>} $values
+     * @param array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array<string, int|bool>} $values
      * @return array<string, mixed>
      */
     public static function create(string $id, array $values, string $actor, string $now): array
@@ -282,7 +303,7 @@ final class BackupJobRules
             $record[$key] = match ($key) {
                 'id' => self::id($id),
                 'rev' => 1,
-                'name', 'sources', 'leave_out_logs', 'destination' => $values[$key],
+                'name', 'whole_subscription', 'sources', 'leave_out_logs', 'destination' => $values[$key],
                 'runs' => self::runs($values['runs']),
                 'runs_since', 'created', 'changed' => $now,
                 'keep' => self::keep($values['keep']),
@@ -297,22 +318,46 @@ final class BackupJobRules
     }
 
     /**
-     * The record with a new name and Runs, one revision on. `runs_since`
-     * moves to $now only when the Runs differ from the saved Runs, so a
-     * save that changes only the name keeps every due time. Runs null is
-     * taken only for a job saved without Runs (slice 1), which keeps it.
+     * What a saved job may change, in the order of its page: the name, the
+     * Runs, Leave out log files (only for a job that backs up Website
+     * files: the whole subscription, or files among its parts) and On or
+     * off (Turn off, Turn on). Back up, Subscriptions, Except, Destination
+     * and Keep are not among them (WORKING-MODEL rules 21 and 29): a change
+     * there would leave earlier backups outside the job's Keep.
+     *
+     * @param array<string, mixed> $record
+     * @return list<string>
+     */
+    public static function changeable(array $record): array
+    {
+        $files = ($record['whole_subscription'] ?? false) === true || in_array('files', (array) ($record['sources'] ?? []), true);
+
+        return $files ? ['name', 'runs', 'leave_out_logs', 'enabled'] : ['name', 'runs', 'enabled'];
+    }
+
+    /**
+     * The record with a new name, Runs and Leave out log files, one
+     * revision on: only what changeable() names. `runs_since` moves to
+     * $now only when the Runs differ from the saved Runs, so a save that
+     * changes only the name keeps every due time. Runs null is taken only
+     * for a job saved without Runs (slice 1), which keeps it. For a job
+     * without Website files Leave out log files must be the saved value.
      *
      * @param array<string, mixed>            $record
      * @param ?array<string, int|string>      $runs   setPayload()'s runs
      * @return array<string, mixed>
      * @throws BackupJobRefused when the name is refused
-     * @throws InvalidArgumentException when Runs would be taken away
+     * @throws InvalidArgumentException when Runs would be taken away or a
+     *                                  value changeable() does not name differs
      */
-    public static function changed(array $record, mixed $name, ?array $runs, string $actor, string $now): array
+    public static function changed(array $record, mixed $name, ?array $runs, bool $leaveOutLogs, string $actor, string $now): array
     {
         $error = self::nameError($name);
         if ($error !== null) {
             throw new BackupJobRefused(['name' => $error]);
+        }
+        if (!in_array('leave_out_logs', self::changeable($record), true) && $leaveOutLogs !== $record['leave_out_logs']) {
+            throw new InvalidArgumentException(sprintf('job %s backs up no Website files, so leave_out_logs must stay as saved', $record['id']));
         }
         if ($runs === null && $record['runs'] !== null) {
             throw new InvalidArgumentException(sprintf('job %s runs on its Runs; a save cannot take them away', $record['id']));
@@ -324,6 +369,7 @@ final class BackupJobRules
             'name' => trim((string) $name),
             'runs' => $runs,
             'runs_since' => $runs === $record['runs'] ? $record['runs_since'] : $now,
+            'leave_out_logs' => $leaveOutLogs,
             'turned_off' => $record['turned_off'] ?? null,
             'changed' => $now,
             'changed_by' => $actor,
@@ -356,9 +402,10 @@ final class BackupJobRules
 
     /**
      * The job's entry in the configuration's `jobs` (contract 0.4.0): the
-     * record without its revision, `turned_off` and times, checked again.
-     * `runs_since` is left out while it is not set (a job slice 1 saved),
-     * so such a job renders exactly as slice 1 rendered it.
+     * record without its revision, `turned_off`, `whole_subscription` and
+     * times, checked again. `runs_since` is left out while it is not set
+     * (a job slice 1 saved), so such a job renders exactly as slice 1
+     * rendered it. A whole-subscription job's `sources` are BUILT_SOURCES.
      *
      * @param array<string, mixed> $record
      * @return array<string, mixed>
@@ -373,13 +420,16 @@ final class BackupJobRules
             }
             $out[$key] = $record[$key];
         }
+        if ($record['whole_subscription']) {
+            $out['sources'] = self::BUILT_SOURCES;
+        }
 
         return $out;
     }
 
     /**
      * The record file's text: every key of the record, `runs_since` only
-     * once it is set.
+     * once it is set, `whole_subscription` only when true.
      *
      * @param array<string, mixed> $record
      */
@@ -388,6 +438,9 @@ final class BackupJobRules
         $file = [];
         foreach (self::KEYS as $key) {
             if ($key === 'runs_since' && ($record[$key] ?? null) === null) {
+                continue;
+            }
+            if ($key === 'whole_subscription' && ($record[$key] ?? false) !== true) {
                 continue;
             }
             $file[$key] = array_key_exists($key, $record) ? $record[$key] : null;
@@ -402,7 +455,8 @@ final class BackupJobRules
      * are written: a record slice 1 wrote (Runs null, neither `runs_since`
      * nor `turned_off`), which reads with both null, and a record this
      * version writes (`turned_off` always, `runs_since` once it is set,
-     * which it is whenever the job has Runs).
+     * which it is whenever the job has Runs). `whole_subscription` is
+     * written only when true and reads false when it is not there.
      *
      * @return array<string, mixed>
      * @throws InvalidArgumentException naming what is wrong
@@ -415,10 +469,13 @@ final class BackupJobRules
         $off = array_key_exists('turned_off', $have);
         $keys = array_values(array_filter(
             self::KEYS,
-            static fn (string $key): bool => !in_array($key, self::KEYS_SINCE_SLICE_2, true) || array_key_exists($key, $have)
+            static fn (string $key): bool => !in_array($key, self::KEYS_OPTIONAL, true) || array_key_exists($key, $have)
         ));
         $f = StrictJson::fields($object, $keys, 'the job record');
-        $f += ['runs_since' => null, 'turned_off' => null];
+        if (array_key_exists('whole_subscription', $f) && $f['whole_subscription'] !== true) {
+            throw new InvalidArgumentException('the job record writes whole_subscription only when it is true');
+        }
+        $f += ['runs_since' => null, 'turned_off' => null, 'whole_subscription' => false];
         if ($f['id'] !== $id) {
             throw new InvalidArgumentException(sprintf('the job record is not the record of %s', $id));
         }
@@ -474,9 +531,10 @@ final class BackupJobRules
         if (self::nameError($name) !== null || $name !== trim((string) $name)) {
             throw new InvalidArgumentException(sprintf('the name of job %s is not a name the form gives', $record['id']));
         }
+        self::bool($record['whole_subscription'] ?? null, 'whole_subscription');
         $sources = self::sources($record['sources'] ?? null);
         if ($sources === [] || $sources !== $record['sources']) {
-            throw new InvalidArgumentException(sprintf('the sources of job %s must be Website files and Databases, at least one, in that order', $record['id']));
+            throw new InvalidArgumentException(sprintf('the sources of job %s must be Website files, Databases and Mail, at least one, in that order', $record['id']));
         }
         self::bool($record['leave_out_logs'] ?? null, 'leave_out_logs');
         DestinationRecord::id(is_string($record['destination'] ?? null) ? $record['destination'] : '');

@@ -763,8 +763,8 @@ final class ContractFixturesTest extends TestCase
         foreach (Command::JOB_OPERATIONS as $op => $takes) {
             self::assertStringContainsString($takes === [] ? '`jobs.php ' . $op . '`' : '`' . $op . ' <' . implode('> <', $takes) . '>`', $both, $op);
         }
-        self::assertStringContainsString('`{"name", "sources", "leave_out_logs", "destination", "runs", "keep": {"' . implode('", "', BackupJobRules::KEEP_PAYLOAD_KEYS) . '"}}`', $section);
-        self::assertSame(['name', 'sources', 'leave_out_logs', 'destination', 'runs', 'keep'], BackupJobRules::FIELDS);
+        self::assertStringContainsString('`{"name", "whole_subscription", "sources", "leave_out_logs", "destination", "runs", "keep": {"' . implode('", "', BackupJobRules::KEEP_PAYLOAD_KEYS) . '"}}`', $section);
+        self::assertSame(['name', 'whole_subscription', 'sources', 'leave_out_logs', 'destination', 'runs', 'keep'], BackupJobRules::FIELDS);
         self::assertStringContainsString('`{"' . implode('", "', BackupJobRules::SET_FIELDS) . '"}`', $section);
         self::assertStringContainsString('(`' . implode('`, `', BackupJobRules::RUNS_KEYS) . '`, in any order', $section);
         self::assertStringContainsString('"' . sprintf(JobsScript::TURNED_OFF, '<name>') . '"', $section);
@@ -776,5 +776,24 @@ final class ContractFixturesTest extends TestCase
             self::assertStringContainsString('| `' . $kind . '` |', $section);
         }
         self::assertStringNotContainsString('one job', $both);
+    }
+
+    /**
+     * "Job records: the whole subscription, Mail and the issued ids"
+     * (slice 3) names the payloads, the sources, the ledger and the words
+     * as the code has them.
+     */
+    public function testTheSlice3JobRecordsSectionNamesWhatTheCodeDoes(): void
+    {
+        $section = self::section('### Job records: the whole subscription, Mail and the issued ids', '### Job records: years in Keep and Run now only');
+
+        self::assertStringContainsString('`{"' . implode('", "', BackupJobRules::FIELDS) . '"}`', $section);
+        self::assertStringContainsString('`{"' . implode('", "', BackupJobRules::SET_FIELDS) . '"}`', $section);
+        self::assertStringContainsString('`["' . implode('", "', BackupJobRules::BUILT_SOURCES) . '"]`', $section);
+        self::assertStringContainsString('`' . \Noiz\Relical\Paths::JOB_IDS . '`', $section);
+        self::assertStringContainsString('"' . BackupJobRules::NOTHING_TICKED . '"', $section);
+        self::assertStringContainsString('"' . sprintf(JobsScript::TURNED_OFF, '<name>') . '"', $section);
+        self::assertStringContainsString('`name`, `runs`, `leave_out_logs`', $section);
+        self::assertStringContainsString('"' . BackupJobRules::NOTHING_TICKED . '"', self::section('### 4.6b Backup job records (0.4.0, slice 1)', '### 4.6c One configuration input (0.4.0, slice 1)'));
     }
 }

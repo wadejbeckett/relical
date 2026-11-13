@@ -53,7 +53,7 @@ final class ConfigFilesTest extends TestCase
         }
         $audit = new PanelAudit($this->dir . '/audit.jsonl');
 
-        return [new DestinationStore($this->dir . '/destinations', $this->dir . '/ssh', $audit), new BackupJobStore($this->dir . '/jobs', $audit)];
+        return [new DestinationStore($this->dir . '/destinations', $this->dir . '/ssh', $audit), new BackupJobStore($this->dir . '/jobs', $audit, null, BackupJobStore::LOCK_WAIT, null, $this->dir . '/ids.json', $this->dir . '/config.json', $this->dir . '/state')];
     }
 
     /** @param array<string, string> $values the saved pm_Settings */
@@ -105,7 +105,7 @@ final class ConfigFilesTest extends TestCase
     public function testKeepEverythingReachesTheConfigurationFromAddsPayload(): void
     {
         [$destinations] = $this->records(false);
-        $jobs = new BackupJobStore($this->dir . '/jobs', new PanelAudit($this->dir . '/audit.jsonl'), null, 1.0, static fn (): bool => true);
+        $jobs = new BackupJobStore($this->dir . '/jobs', new PanelAudit($this->dir . '/audit.jsonl'), null, 1.0, static fn (): bool => true, $this->dir . '/ids.json', $this->dir . '/config.json', $this->dir . '/state');
         $payload = (string) json_encode(['name' => 'Site archive', 'keep' => ['hourly' => '24', 'daily' => '7', 'weekly' => '0', 'monthly' => '0', 'last' => '0', 'everything' => true]] + BackupJobStoreTest::FORM);
         $jobs->add('admin', BackupJobRules::addPayload($payload), ['d1']);
 

@@ -605,7 +605,7 @@ final class BackupJobsView
      *
      * @param callable(string): mixed      $value the form's value of an element name
      * @param array<string, int|string>    $runs
-     * @return array{name: string, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array<string, int|string|bool>}
+     * @return array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array<string, int|string|bool>}
      */
     public static function posted(callable $value, array $runs, bool $everything): array
     {
@@ -619,6 +619,7 @@ final class BackupJobsView
 
         return [
             'name' => $text(self::ELEMENTS['name']),
+            'whole_subscription' => false,
             'sources' => array_values(array_intersect(array_keys(self::SOURCE_LABELS), $sources)),
             'leave_out_logs' => in_array($text(self::ELEMENTS['leave_out_logs']), ['1', 'on', 'true'], true),
             'destination' => $text(self::ELEMENTS['destination']),
@@ -755,7 +756,7 @@ final class BackupJobsView
         }
         $rev = $value(self::REV_ELEMENT);
         try {
-            $payload = self::setPayload(is_string($rev) && ctype_digit($rev) ? (int) $rev : 0, is_string($name = $value(self::ELEMENTS['name'])) ? $name : '', $runs);
+            $payload = self::setPayload(is_string($rev) && ctype_digit($rev) ? (int) $rev : 0, is_string($name = $value(self::ELEMENTS['name'])) ? $name : '', $runs, (bool) $record['leave_out_logs']);
         } catch (Throwable $e) {
             return self::refused(ucfirst($e->getMessage()) . '.');
         }
@@ -831,14 +832,15 @@ final class BackupJobsView
 
     /**
      * jobs.php set's payload: the revision the page was built from, the
-     * new name and the Runs (null only for a job saved without Runs that
-     * keeps running by Run now).
+     * new name, the Runs (null only for a job saved without Runs that
+     * keeps running by Run now) and Leave out log files (the saved value
+     * while the page has no tick for it).
      *
      * @param ?array<string, int|string> $runs
      */
-    public static function setPayload(int $rev, string $name, ?array $runs): string
+    public static function setPayload(int $rev, string $name, ?array $runs, bool $leaveOutLogs): string
     {
-        return (string) json_encode(['rev' => $rev, 'name' => $name, 'runs' => $runs], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        return (string) json_encode(['rev' => $rev, 'name' => $name, 'runs' => $runs, 'leave_out_logs' => $leaveOutLogs], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 
     /**
@@ -898,10 +900,10 @@ final class BackupJobsView
         return sprintf('Filled from the job %1$s. Saved, the new job backs up again on its own; it does not copy what %1$s has already stored.', $name);
     }
 
-    /** After Turn off (CONTENT, the page of one job; C14). */
+    /** After Turn off (SCREENS-3 section 10, J8). */
     public static function turnedOff(string $name): string
     {
-        return sprintf('%s is off: it makes no new copies. What it stored stays restorable; nothing is deleted.', $name);
+        return sprintf('%s is off: it makes no new backups. What it stored stays restorable; nothing is deleted.', $name);
     }
 
     /** After Turn on. */

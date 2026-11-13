@@ -17,6 +17,13 @@ use Throwable;
  *   files only through the root script jobs.php);
  * - every write holds one lock for all records (flock of `<dir>.lock`), so
  *   two pages never take the same id;
+ * - a new id comes from the issued-ids ledger (`/etc/relical/ids.json`,
+ *   `{"version": 1, "job": <highest job number ever issued>}`), written
+ *   before the record, so an id is never given twice, not even after its
+ *   record was removed by hand: a job's forget selects its snapshots by
+ *   the tag `job:<id>`, and a second job with the same id would thin the
+ *   first one's backups. Without a ledger it is seeded from every id the
+ *   server still names (nextId());
  * - a change built from an older `rev` than the record's is refused;
  * - every write appends one line to the panel audit (PanelAudit) with the
  *   record before and after and the result, refusals included; the audit
@@ -34,6 +41,11 @@ final class BackupJobStore
     /** How long a write waits for another writer, in seconds. */
     public const LOCK_WAIT = 10.0;
 
+    /** The highest job number ever given (j999999999). */
+    private const ID_MAX = 999999999;
+    /** The issued-ids ledger's version. */
+    private const LEDGER_VERSION = 1;
+
     /** The refusal of a change built from an older revision. */
     public const STALE = 'this job was changed since the page was opened; open it again and repeat the change';
 
@@ -44,23 +56,42 @@ final class BackupJobStore
     private float $lockWait;
     /** @var callable(): bool */
     private $isRoot;
+    private ?string $ledger;
+    private ?string $config;
+    private ?string $stateDir;
 
     /**
+     * $ledger, $config and $stateDir are the issued-ids ledger, config.json
+     * and the core's state folder (state-jobs.json, jobs-copied.json).
+     * They have no default: only fromPlesk() passes the server's, and a
+     * store built without them reads and changes jobs but adds none.
+     *
      * @param ?callable(): string $now    the time as the contract writes it
      * @param ?callable(): bool   $isRoot whether this process runs as root
      */
-    public function __construct(string $dir, PanelAudit $audit, ?callable $now = null, float $lockWait = self::LOCK_WAIT, ?callable $isRoot = null)
-    {
+    public function __construct(
+        string $dir,
+        PanelAudit $audit,
+        ?callable $now = null,
+        float $lockWait = self::LOCK_WAIT,
+        ?callable $isRoot = null,
+        ?string $ledger = null,
+        ?string $config = null,
+        ?string $stateDir = null
+    ) {
         $this->dir = rtrim($dir, '/');
         $this->audit = $audit;
         $this->now = $now ?? static fn (): string => gmdate('Y-m-d\TH:i:s\Z');
         $this->lockWait = $lockWait;
         $this->isRoot = $isRoot ?? static fn (): bool => function_exists('posix_geteuid') && posix_geteuid() === 0;
+        $this->ledger = $ledger;
+        $this->config = $config;
+        $this->stateDir = $stateDir === null ? null : rtrim($stateDir, '/');
     }
 
     public static function fromPlesk(): self
     {
-        return new self(Paths::BACKUP_JOBS_DIR, PanelAudit::fromPlesk());
+        return new self(Paths::BACKUP_JOBS_DIR, PanelAudit::fromPlesk(), null, self::LOCK_WAIT, null, Paths::JOB_IDS, Paths::CONFIG, Paths::STATE_DIR);
     }
 
     public function path(string $id): string
@@ -177,9 +208,8 @@ final class BackupJobStore
     {
         return $this->audited('job-add', $actor, null, function (array &$line) use ($actor, $input, $destinations): array {
             $this->all();
-            $ids = $this->files();
             $values = BackupJobRules::values($input, $destinations);
-            $id = $this->nextId($ids);
+            $id = $this->nextId();
             $line['job'] = $id;
             $record = BackupJobRules::create($id, $values, Command::actor($actor), ($this->now)());
             $this->writeFile($this->path($id), BackupJobRules::encode($record));
@@ -190,17 +220,17 @@ final class BackupJobStore
     }
 
     /**
-     * Gives a job built from revision $rev a new name and Runs
-     * (BackupJobRules::changed()). Nothing else of a saved job changes in
-     * this version.
+     * Gives a job built from revision $rev a new name, Runs and Leave out
+     * log files (BackupJobRules::changed(), within changeable()). Nothing
+     * else of a saved job changes in this version.
      *
      * @param ?array<string, int|string> $runs BackupJobRules::setPayload()'s runs
      * @return array<string, mixed> the record as written
      * @throws BackupJobRefused when the name is refused
      */
-    public function set(string $id, string $actor, int $rev, mixed $name, ?array $runs): array
+    public function set(string $id, string $actor, int $rev, mixed $name, ?array $runs, bool $leaveOutLogs): array
     {
-        return $this->change('job-set', $id, $actor, $rev, fn (array $record, string $actor, string $now): array => BackupJobRules::changed($record, $name, $runs, $actor, $now));
+        return $this->change('job-set', $id, $actor, $rev, fn (array $record, string $actor, string $now): array => BackupJobRules::changed($record, $name, $runs, $leaveOutLogs, $actor, $now));
     }
 
     /**
@@ -270,22 +300,142 @@ final class BackupJobStore
     }
 
     /**
-     * The next id: one above the highest record file, so an id is never
-     * given twice while its file is there.
+     * The next id, issued in the ledger before its record is written (under
+     * the lock): one above the higher of the ledger and the highest record
+     * file. A record removed by hand so never frees its id, and a record
+     * write that fails after the ledger leaves the number used.
      *
-     * @param list<string> $ids
+     * Without a ledger (a server releases 1 to 3 set up) it is seeded from
+     * the highest id the server still names: the record files, the `jobs`
+     * of config.json, and the top-level keys of the core's state-jobs.json
+     * and jobs-copied.json (which the core never clears). Only ids this
+     * extension gives count. A seed file that is not there is none; one
+     * that is there but cannot be read refuses the add. A ledger that is
+     * there is never seeded again: one that is a symbolic link, cannot be
+     * read or is not exactly `{"version": 1, "job": <1 to 999999999>}`
+     * refuses the add and is left as it is.
+     *
+     * @throws RuntimeException naming the file that cannot be read
      */
-    private function nextId(array $ids): string
+    private function nextId(): string
     {
-        $highest = 0;
-        foreach ($ids as $id) {
-            $highest = max($highest, (int) substr($id, 1));
+        if ($this->ledger === null || $this->config === null || $this->stateDir === null) {
+            throw new RuntimeException('no job can be added: this store was built without the issued-ids ledger, config.json and state paths');
         }
-        if ($highest >= 999999999) {
+        $records = 0;
+        foreach ($this->files() as $id) {
+            $records = max($records, self::number($id));
+        }
+        $issued = $this->readLedger();
+        if ($issued === null) {
+            $issued = max(
+                $this->configIds(),
+                $this->stateIds($this->stateDir . '/state-jobs.json'),
+                $this->stateIds($this->stateDir . '/jobs-copied.json')
+            );
+        }
+        $highest = max($issued, $records);
+        if ($highest >= self::ID_MAX) {
             throw new RuntimeException('no job id is left');
         }
+        $next = $highest + 1;
+        RootFile::ensureDir(dirname($this->ledger), 0700);
+        RootFile::write($this->ledger, json_encode(['version' => self::LEDGER_VERSION, 'job' => $next], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR) . "\n", 0600);
 
-        return 'j' . ($highest + 1);
+        return 'j' . $next;
+    }
+
+    /** The highest job number the ledger holds, or null when there is no ledger. */
+    private function readLedger(): ?int
+    {
+        $path = (string) $this->ledger;
+        if (is_link($path)) {
+            throw new RuntimeException(sprintf('%s is a symbolic link; it is left as it is', $path));
+        }
+        clearstatcache(true, $path);
+        if (!file_exists($path)) {
+            return null;
+        }
+        $json = is_file($path) ? @file_get_contents($path) : false;
+        if ($json === false) {
+            throw new RuntimeException(sprintf('could not read %s; it is left as it is', $path));
+        }
+        try {
+            $f = StrictJson::fields(StrictJson::object($json, 'the issued-ids ledger'), ['version', 'job'], 'the issued-ids ledger');
+            StrictJson::int($f['version'], self::LEDGER_VERSION, self::LEDGER_VERSION, 'the ledger\'s version');
+
+            return StrictJson::int($f['job'], 1, self::ID_MAX, 'the ledger\'s job');
+        } catch (InvalidArgumentException $e) {
+            throw new RuntimeException(sprintf('%s cannot be read (%s); it is left as it is', $path, $e->getMessage()));
+        }
+    }
+
+    /** The highest job number in the `jobs` of config.json; 0 when there is none. */
+    private function configIds(): int
+    {
+        $config = $this->readObject((string) $this->config);
+        if ($config === null || !array_key_exists('jobs', $config)) {
+            return 0;
+        }
+        $jobs = $config['jobs'];
+        if (!is_array($jobs) || !array_is_list($jobs)) {
+            throw new RuntimeException(sprintf('%s cannot be read (its jobs are not a list)', $this->config));
+        }
+        $highest = 0;
+        foreach ($jobs as $job) {
+            if (!is_array($job) || !is_string($job['id'] ?? null)) {
+                throw new RuntimeException(sprintf('%s cannot be read (a job without an id)', $this->config));
+            }
+            $highest = max($highest, self::number($job['id']));
+        }
+
+        return $highest;
+    }
+
+    /** The highest job number among the top-level keys of a core state file; 0 when there is none. */
+    private function stateIds(string $path): int
+    {
+        $state = $this->readObject($path);
+        $highest = 0;
+        foreach (array_keys($state ?? []) as $id) {
+            $highest = max($highest, self::number((string) $id));
+        }
+
+        return $highest;
+    }
+
+    /**
+     * A JSON object file as an array, or null when it is not there.
+     *
+     * @return ?array<string, mixed>
+     * @throws RuntimeException when it is there but cannot be read or is not one JSON object
+     */
+    private function readObject(string $path): ?array
+    {
+        clearstatcache(true, $path);
+        if (!file_exists($path) && !is_link($path)) {
+            return null;
+        }
+        $json = is_file($path) ? @file_get_contents($path) : false;
+        if ($json === false) {
+            throw new RuntimeException(sprintf('could not read %s, so no job id can be given', $path));
+        }
+        try {
+            $value = json_decode($json, false, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
+        } catch (\JsonException $e) {
+            throw new RuntimeException(sprintf('%s cannot be read (not valid JSON), so no job id can be given', $path));
+        }
+        if (!$value instanceof \stdClass) {
+            throw new RuntimeException(sprintf('%s cannot be read (not a JSON object), so no job id can be given', $path));
+        }
+
+        return json_decode($json, true, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
+    }
+
+    /** The number of a job id this extension gives (j1 is 1); 0 for any other id. */
+    private static function number(string $id): int
+    {
+        return preg_match(BackupJobRules::GENERATED_ID, $id) === 1 ? (int) substr($id, 1) : 0;
     }
 
     /**
