@@ -1,0 +1,36 @@
+{
+    "run": "r20261111T020000Z-7c3e9a",
+    "job": "j1",
+    "trigger": "run-now",
+    "by": "admin",
+    "started": "2026-11-11T02:00:00Z",
+    "ended": "2026-11-11T02:00:06Z",
+    "results": [
+        {
+            "subscription": "example.test",
+            "part": "files",
+            "ok": true,
+            "snapshot": "314c4911cebeeedeea27683348039933dfbdbeaa832b650ef69b50425a10c009",
+            "added_bytes": 18350080,
+            "error": ""
+        },
+        {
+            "subscription": "example.test",
+            "part": "db:example_wp",
+            "ok": true,
+            "snapshot": "e7175a968f61ece315ac6a1d174ad7211951424fa73afcbb37d6333a15baf65e",
+            "added_bytes": 524288,
+            "error": ""
+        }
+    ],
+    "forget": [
+        {
+            "subscription": "example.test",
+            "removed": [
+                "f7184fcf00076474d71f8c14b813a001a9b55827229204d9a653a5261506d008"
+            ],
+            "note": ""
+        }
+    ],
+    "warnings": []
+}

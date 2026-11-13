@@ -1,0 +1,16 @@
+{
+    "jobs_at_once": 2,
+    "low_priority": true,
+    "notify": "backups@example.test",
+    "download_days": 3,
+    "customer_restores_a_day": 3,
+    "customer_backup_now_a_day": 1,
+    "backup_now_most": 10,
+    "own_schedule_destination": "d1",
+    "own_schedule_most": 60,
+    "held_hold_days": 365,
+    "rev": 2,
+    "created": "2026-11-06T10:20:00Z",
+    "changed": "2026-11-06T10:24:00Z",
+    "changed_by": "admin"
+}
