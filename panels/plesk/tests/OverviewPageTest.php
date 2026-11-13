@@ -8,16 +8,18 @@ use DateTimeImmutable;
 use DateTimeZone;
 use Noiz\Relical\BackupJobRules;
 use Noiz\Relical\BackupJobsView;
+use Noiz\Relical\DestinationRecord;
+use Noiz\Relical\NotAvailable;
 use Noiz\Relical\Overview;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The Overview tab (CONTENT s-overview) in its two states: "Nothing set
- * up" while no job exists, else the Jobs tile and the Subscriptions table
- * (Subscription, Last backup, Jobs, Restore), whose results come from the
- * core's report (`jobs`, built from state-jobs.json; contract 0.4.0
- * "Reading a job"). Both states link to the 0.3.0 page, now at
- * index/settings.
+ * The Overview tab (SCREENS-3.md section 1): "Set up backups in three
+ * steps" with a state per step and the recover line, always on top; once a
+ * job exists, the Jobs tile and the Subscriptions table (Subscription,
+ * Last backup, Jobs, Restore), whose results come from the core's report
+ * (`jobs`, built from state-jobs.json; contract 0.4.0 "Reading a job").
+ * Every state links to the 0.3.0 page, now at index/settings.
  */
 final class OverviewPageTest extends TestCase
 {
@@ -355,6 +357,15 @@ final class OverviewPageTest extends TestCase
         return $html;
     }
 
+    /** @return array<string, mixed> a destination record, as destinations.php list returns it */
+    private static function destination(string $id = 'd1', string $name = 'Backup host', ?array $test = ['time' => '2026-11-11T09:00:00Z', 'ok' => true, 'message' => 'Connected.']): array
+    {
+        $record = DestinationRecord::create($id, ['name' => $name] + DestinationFakes::VALUES, ['time' => '2026-11-11T09:00:00Z', 'ok' => true, 'message' => 'Connected.'], 'admin', self::NOW);
+        $record['last_test'] = $test;
+
+        return $record;
+    }
+
     /** @return array<string, mixed> what IndexController::indexAction hands the view */
     private static function vars(array $set = []): array
     {
@@ -362,7 +373,9 @@ final class OverviewPageTest extends TestCase
             'tabs' => \Noiz\Relical\Tabs::admin('overview', static fn (string $controller, string $action): string => '/' . $controller . '/' . $action),
             'zone' => 'Server time: UTC',
             'error' => '',
-            'nothingSetUp' => false,
+            'destinationsError' => '',
+            'steps' => Overview::setupSteps([self::destination()], [self::job()], self::utc()),
+            'hasJobs' => true,
             'destinationAddUrl' => '/modules/relical/index.php/index/destination-add',
             'jobAddUrl' => '/modules/relical/index.php/jobs/add',
             'jobsUrl' => '/modules/relical/index.php/jobs/index',
@@ -376,42 +389,261 @@ final class OverviewPageTest extends TestCase
         ];
     }
 
-    public function testNothingSetUpShowsTheLineAndTwoStepsWithLinks(): void
+    /** What the page shows while no job exists: the block, the recover line and the 0.3.0 link. */
+    private static function noJob(array $destinations, array $jobs = []): array
     {
-        $html = self::render(self::vars(['nothingSetUp' => true, 'tile' => null, 'rows' => []]));
-
-        self::assertStringContainsString('<div class="tabs">Overview* Destinations Jobs</div>', $html);
-        self::assertStringContainsString('Server time: UTC', $html);
-        self::assertStringContainsString('<p>Add a destination, then a job.</p>', $html);
-        self::assertMatchesRegularExpression('#<ol class="relical-steps">\s*<li><a href="/modules/relical/index.php/index/destination-add">Add a destination</a></li>\s*<li><a href="/modules/relical/index.php/jobs/add">Add a job</a></li>\s*</ol>#', $html);
-        self::assertSame(2, substr_count($html, '<li>'), 'two steps');
-        self::assertStringNotContainsString('class="relical-tile', $html, 'no tiles');
-        self::assertStringNotContainsString('Subscriptions</h3>', $html, 'no subscription list');
-        self::assertStringNotContainsString('Run all jobs now', $html, 'no toolbar: nothing to run (CONTENT, Nothing set up item 3)');
-        self::assertStringNotContainsString('class="relical-toolbar"', $html);
-        self::assertStringNotContainsString('<form', $html);
-        self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);
+        return self::vars(['steps' => Overview::setupSteps($destinations, $jobs, self::utc()), 'hasJobs' => $jobs !== [], 'tile' => null, 'rows' => []]);
     }
 
-    /** The owner, 12 November 2026: the line is the two steps alone, and no page says "Relical is installed". */
+    /** One step's row as the page draws it. */
+    private static function stepRow(string $html, string $id): string
+    {
+        self::assertSame(1, preg_match('#<div class="relical-step" id="' . $id . '">(.*?)\n</div>#s', $html, $m), $id . ' is drawn');
+
+        return $m[1];
+    }
+
+    /** Every word of the set-up block, letter for letter as SCREENS-3.md 1b and "Words for states" give them. */
+    public function testTheSetUpWordsAreTheSheets(): void
+    {
+        self::assertSame('Set up backups in three steps', Overview::SETUP_HEADING);
+        self::assertSame(['Destinations', 'Jobs', 'Recovery'], [Overview::STEP_DESTINATIONS, Overview::STEP_JOBS, Overview::STEP_RECOVERY]);
+        self::assertSame('Where backups are stored: another server, a storage service or a disk you mounted.', Overview::STEP_DESTINATIONS_TEXT);
+        self::assertSame('What is backed up and when. A new job opens with the usual settings: every subscription, every night, and one backup a month for the last 12 months.', Overview::STEP_JOBS_TEXT);
+        self::assertSame('A key you keep off this server, so that a lost server can be rebuilt on a new one.', Overview::STEP_RECOVERY_TEXT);
+        self::assertSame(['Add a destination', 'Add a job', 'Set up recovery'], [Overview::ADD_DESTINATION, Overview::ADD_JOB, Overview::SET_UP_RECOVERY]);
+        self::assertSame('Add a destination first', Overview::ADD_DESTINATION_FIRST);
+        self::assertSame(['Done', 'Not done'], [Overview::DONE, Overview::NOT_DONE]);
+        self::assertSame('Is this a new server that replaces a lost one?', Overview::RECOVER_QUESTION);
+        self::assertSame('Recover a lost server', Overview::RECOVER_LOST);
+        self::assertSame('Not available yet', NotAvailable::NOTE);
+    }
+
+    public function testSetupStepsWithNothingSetUp(): void
+    {
+        $steps = Overview::setupSteps([], [], self::utc());
+
+        self::assertSame(['relical-step-destinations', 'relical-step-jobs', 'relical-step-recovery'], array_column($steps, 'id'));
+        self::assertSame([1, 2, 3], array_column($steps, 'number'));
+        self::assertSame(['Destinations', 'Jobs', 'Recovery'], array_column($steps, 'name'));
+        self::assertSame(['Add a destination', 'Add a job', 'Set up recovery'], array_column($steps, 'button'));
+        self::assertSame(['relical-step-add-destination', 'relical-step-add-job', 'relical-step-recovery-button'], array_column($steps, 'button_id'));
+        self::assertSame(['destination-add', '', ''], array_column($steps, 'link'), 'a disabled button leads nowhere');
+        self::assertSame(['primary', 'disabled', 'disabled'], array_column($steps, 'state'));
+        self::assertSame(['', 'Add a destination first', 'Not available yet'], array_column($steps, 'note'));
+        self::assertSame(['Not done', 'Not done', 'Not available yet'], array_column($steps, 'pill'));
+        self::assertSame(['relical-pill-off', 'relical-pill-off', 'relical-pill-off'], array_column($steps, 'pill_class'));
+        self::assertSame(['', '', ''], array_column($steps, 'done'));
+        self::assertSame(['relical-step-destinations-done', 'relical-step-jobs-done', ''], array_column($steps, 'done_id'));
+    }
+
+    public function testSetupStepsWithADestinationAndAJob(): void
+    {
+        $steps = Overview::setupSteps([self::destination()], [self::job()], self::utc());
+
+        self::assertSame(['plain', 'plain', 'disabled'], array_column($steps, 'state'));
+        self::assertSame(['', '', 'Not available yet'], array_column($steps, 'note'));
+        self::assertSame(['Done', 'Done', 'Not available yet'], array_column($steps, 'pill'));
+        self::assertSame(['relical-pill-ok', 'relical-pill-ok', 'relical-pill-off'], array_column($steps, 'pill_class'));
+        self::assertSame(['Backup host, test OK 11 Nov 2026 09:00', 'Website backup', ''], array_column($steps, 'done'));
+    }
+
+    public function testSetupStepsDoneLines(): void
+    {
+        $zone = new DateTimeZone('Africa/Johannesburg');
+        $failed = self::destination('d1', 'Backup host', ['time' => '2026-11-11T09:00:00Z', 'ok' => false, 'message' => 'The test failed.']);
+
+        self::assertSame('Backup host, test OK 11 Nov 2026 11:00', Overview::setupSteps([self::destination()], [], $zone)[0]['done'], 'the server\'s time');
+        self::assertSame('Backup host, test failed 11 Nov 2026 09:00', Overview::setupSteps([$failed], [], self::utc())[0]['done']);
+        self::assertSame('Backup host', Overview::setupSteps([self::destination('d1', 'Backup host', null)], [], self::utc())[0]['done'], 'no last test: the name alone');
+        self::assertSame('2 destinations', Overview::setupSteps([self::destination(), self::destination('d2', 'Second host')], [], self::utc())[0]['done']);
+        self::assertSame('2 jobs', Overview::setupSteps([self::destination()], [self::job('j1', 'A'), self::job('j2', 'B')], self::utc())[1]['done']);
+        self::assertSame('Done', Overview::setupSteps([self::destination(), self::destination('d2', 'Second host')], [], self::utc())[0]['pill']);
+    }
+
+    /** A job whose destination record is gone: step 2 is done, its button still waits for a destination. */
+    public function testSetupStepsWithAJobAndNoDestination(): void
+    {
+        $steps = Overview::setupSteps([], [self::job()], self::utc());
+
+        self::assertSame(['Not done', 'Done'], [$steps[0]['pill'], $steps[1]['pill']]);
+        self::assertSame(['primary', 'disabled'], [$steps[0]['state'], $steps[1]['state']]);
+        self::assertSame('Add a destination first', $steps[1]['note']);
+    }
+
+    public function testNothingSetUpShowsTheThreeStepsAndTheRecoverLine(): void
+    {
+        $html = self::render(self::noJob([]));
+
+        self::assertStringContainsString('<div class="tabs">Overview* Destinations Jobs Recovery Settings Log</div>', $html);
+        self::assertStringContainsString('Server time: UTC', $html);
+        self::assertMatchesRegularExpression('#<div id="relical-setup">\s*<h3>Set up backups in three steps</h3>\s*<div class="relical-step" id="relical-step-destinations">#', $html);
+        self::assertLessThan(strpos($html, 'id="relical-step-jobs"'), strpos($html, 'id="relical-step-destinations"'));
+        self::assertLessThan(strpos($html, 'id="relical-step-recovery"'), strpos($html, 'id="relical-step-jobs"'));
+
+        $one = self::stepRow($html, 'relical-step-destinations');
+        self::assertStringContainsString('<span class="relical-step-number">1</span>', $one);
+        self::assertStringContainsString('<div class="relical-step-name">Destinations</div>', $one);
+        self::assertStringContainsString('<div class="relical-step-text">Where backups are stored: another server, a storage service or a disk you mounted.</div>', $one);
+        self::assertStringContainsString('<a href="/modules/relical/index.php/index/destination-add" class="relical-button relical-primary" id="relical-step-add-destination">Add a destination</a>', $one);
+        self::assertStringContainsString('<span class="relical-pill relical-pill-off">Not done</span>', $one);
+        self::assertStringNotContainsString('relical-step-destinations-done', $one);
+
+        $two = self::stepRow($html, 'relical-step-jobs');
+        self::assertStringContainsString('<span class="relical-step-number">2</span>', $two);
+        self::assertStringContainsString('<div class="relical-step-text">What is backed up and when. A new job opens with the usual settings: every subscription, every night, and one backup a month for the last 12 months.</div>', $two);
+        self::assertStringContainsString('<span class="relical-button" aria-disabled="true" id="relical-step-add-job">Add a job</span> <span class="relical-not-available">Add a destination first</span>', $two);
+        self::assertStringNotContainsString('<a ', $two, 'a disabled button links nowhere');
+        self::assertStringContainsString('<span class="relical-pill relical-pill-off">Not done</span>', $two);
+
+        $three = self::stepRow($html, 'relical-step-recovery');
+        self::assertStringContainsString('<span class="relical-step-number">3</span>', $three);
+        self::assertStringContainsString('<div class="relical-step-name">Recovery</div>', $three);
+        self::assertStringContainsString('<div class="relical-step-text">A key you keep off this server, so that a lost server can be rebuilt on a new one.</div>', $three);
+        self::assertStringContainsString('<span class="relical-button" aria-disabled="true" id="relical-step-recovery-button">Set up recovery</span> <span class="relical-not-available">Not available yet</span>', $three);
+        self::assertStringContainsString('<span class="relical-pill relical-pill-off">Not available yet</span>', $three);
+
+        self::assertMatchesRegularExpression('#<hr class="relical-rule">\s*<p id="relical-recover-lost">Is this a new server that replaces a lost one\? <span class="relical-button" aria-disabled="true" id="relical-recover-lost-button">Recover a lost server</span> <span class="relical-not-available">Not available yet</span></p>\s*</div>#', $html);
+        self::assertLessThan(strpos($html, 'id="relical-recover-lost"'), strpos($html, 'id="relical-step-recovery"'));
+
+        self::assertStringNotContainsString('class="relical-tile', $html, 'no tiles');
+        self::assertStringNotContainsString('Subscriptions</h3>', $html, 'no subscription list');
+        self::assertStringNotContainsString('Run all jobs now', $html, 'no toolbar: nothing to run');
+        self::assertStringNotContainsString('class="relical-toolbar"', $html);
+        self::assertStringNotContainsString('<form', $html);
+        self::assertStringNotContainsString('Add a destination, then a job.', $html);
+        self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);
+        self::assertLessThan(strpos($html, Overview::SETTINGS_LINK), strpos($html, 'id="relical-recover-lost"'));
+        self::assertStringContainsString('.relical-not-available', $html, 'the shared style is included');
+        self::assertSame([], PageMarkup::duplicateIds($html));
+        self::assertSame(0, preg_match('#<(a|span|button)[^>]*class="relical-button[^"]*"[^>]*>\s*</\1>#', $html), 'no button without text');
+    }
+
+    public function testOneDestinationAndNoJob(): void
+    {
+        $html = self::render(self::noJob([self::destination()]));
+
+        $one = self::stepRow($html, 'relical-step-destinations');
+        self::assertStringContainsString('<a href="/modules/relical/index.php/index/destination-add" class="relical-button" id="relical-step-add-destination">Add a destination</a>', $one, 'a plain button once done');
+        self::assertStringContainsString('<span class="relical-pill relical-pill-ok">Done</span>', $one);
+        self::assertStringContainsString('<div class="relical-muted" id="relical-step-destinations-done">Backup host, test OK 11 Nov 2026 09:00</div>', $one);
+
+        $two = self::stepRow($html, 'relical-step-jobs');
+        self::assertStringContainsString('<a href="/modules/relical/index.php/jobs/add" class="relical-button relical-primary" id="relical-step-add-job">Add a job</a>', $two);
+        self::assertStringContainsString('<span class="relical-pill relical-pill-off">Not done</span>', $two);
+        self::assertStringNotContainsString('relical-step-jobs-done', $two);
+        self::assertStringNotContainsString('Add a destination first', $html);
+
+        self::assertStringContainsString('id="relical-recover-lost"', $html);
+        self::assertStringNotContainsString('class="relical-tile', $html);
+        self::assertStringNotContainsString('class="relical-toolbar"', $html);
+        self::assertStringNotContainsString('Subscriptions</h3>', $html);
+        self::assertStringContainsString(Overview::SETTINGS_LINK, $html);
+        self::assertSame([], PageMarkup::duplicateIds($html));
+    }
+
+    public function testADestinationWhoseLastTestFailed(): void
+    {
+        $failed = self::destination('d1', 'Backup host', ['time' => '2026-11-11T09:00:00Z', 'ok' => false, 'message' => 'The test failed.']);
+        $html = self::render(self::noJob([$failed]));
+
+        self::assertStringContainsString('<div class="relical-muted" id="relical-step-destinations-done">Backup host, test failed 11 Nov 2026 09:00</div>', $html);
+        self::assertStringContainsString('<span class="relical-pill relical-pill-ok">Done</span>', self::stepRow($html, 'relical-step-destinations'));
+    }
+
+    public function testTwoDestinations(): void
+    {
+        $html = self::render(self::noJob([self::destination(), self::destination('d2', 'Second host')]));
+
+        self::assertStringContainsString('<div class="relical-muted" id="relical-step-destinations-done">2 destinations</div>', $html);
+    }
+
+    public function testADestinationNameIsEscaped(): void
+    {
+        $html = self::render(self::noJob([self::destination('d1', 'Host & <b>one</b>')]));
+
+        self::assertStringContainsString('Host &amp; &lt;b&gt;one&lt;/b&gt;, test OK', $html);
+        self::assertStringNotContainsString('<b>one</b>', $html);
+    }
+
+    /** SCREENS-3.md 1c: both steps done, then the tile, the toolbar, the table and the link as built. */
+    public function testADestinationAndAJob(): void
+    {
+        $html = self::render(self::vars());
+
+        $one = self::stepRow($html, 'relical-step-destinations');
+        $two = self::stepRow($html, 'relical-step-jobs');
+        self::assertStringContainsString('<span class="relical-pill relical-pill-ok">Done</span>', $one);
+        self::assertStringContainsString('<span class="relical-pill relical-pill-ok">Done</span>', $two);
+        self::assertStringContainsString('<a href="/modules/relical/index.php/jobs/add" class="relical-button" id="relical-step-add-job">Add a job</a>', $two);
+        self::assertStringContainsString('<div class="relical-muted" id="relical-step-jobs-done">Website backup</div>', $two);
+        self::assertStringContainsString('<span class="relical-pill relical-pill-off">Not available yet</span>', self::stepRow($html, 'relical-step-recovery'));
+
+        $setup = strpos($html, 'id="relical-setup"');
+        $recover = strpos($html, 'id="relical-recover-lost"');
+        $tile = strpos($html, 'class="relical-tile"');
+        $toolbar = strpos($html, 'class="relical-toolbar"');
+        $table = strpos($html, 'Subscriptions</h3>');
+        $link = strpos($html, Overview::SETTINGS_LINK);
+        foreach ([$setup, $recover, $tile, $toolbar, $table, $link] as $at) {
+            self::assertIsInt($at);
+        }
+        self::assertTrue($setup < $recover && $recover < $tile && $tile < $toolbar && $toolbar < $table && $table < $link, 'block, recover line, tile, toolbar, table, link');
+        self::assertSame([], PageMarkup::duplicateIds($html));
+        self::assertSame([], PageMarkup::scriptsBeforeForm($html));
+        self::assertSame(1, substr_count($html, '<form'), 'one form, the toolbar\'s');
+    }
+
+    public function testTwoJobsAreCounted(): void
+    {
+        $steps = Overview::setupSteps([self::destination()], [self::job('j1', 'A'), self::job('j2', 'B')], self::utc());
+        $html = self::render(self::vars(['steps' => $steps]));
+
+        self::assertStringContainsString('<div class="relical-muted" id="relical-step-jobs-done">2 jobs</div>', $html);
+    }
+
+    /** SCREENS-3.md 1b, last bullet: the destinations cannot be read, so the error stands where the block stood. */
+    public function testADestinationsReadErrorReplacesOnlyTheBlock(): void
+    {
+        $html = self::render(self::vars(['steps' => [], 'destinationsError' => 'The destinations could not be read: busy']));
+
+        self::assertStringContainsString('<p class="relical-error">The destinations could not be read: busy</p>', $html);
+        self::assertStringNotContainsString('id="relical-setup"', $html);
+        self::assertStringNotContainsString('class="relical-step', $html);
+        self::assertStringNotContainsString('id="relical-recover-lost"', $html);
+        self::assertStringContainsString('class="relical-tile"', $html);
+        self::assertStringContainsString('id="relical-run-all-form"', $html);
+        self::assertStringContainsString('Subscriptions</h3>', $html);
+        self::assertStringContainsString(Overview::SETTINGS_LINK, $html);
+        self::assertLessThan(strpos($html, 'class="relical-tile"'), strpos($html, 'The destinations could not be read'));
+
+        $html = self::render(self::vars(['steps' => [], 'destinationsError' => 'The destinations could not be read: busy', 'hasJobs' => false, 'tile' => null, 'rows' => []]));
+        self::assertStringContainsString('<p class="relical-error">The destinations could not be read: busy</p>', $html);
+        self::assertStringNotContainsString('class="relical-tile', $html);
+        self::assertStringContainsString(Overview::SETTINGS_LINK, $html);
+    }
+
+    /** The owner, 12 November 2026: no page says "Relical is installed", and the old two-step line is gone. */
     public function testNoPageSaysRelicalIsInstalled(): void
     {
-        self::assertSame('Add a destination, then a job.', Overview::NOTHING_SET_UP);
         $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(__DIR__ . '/../plib', \FilesystemIterator::SKIP_DOTS));
         $found = [];
         foreach ($files as $file) {
-            if (preg_match('/\.(php|phtml)$/', (string) $file) === 1 && str_contains((string) file_get_contents((string) $file), 'Relical is installed')) {
-                $found[] = (string) $file;
+            if (preg_match('/\.(php|phtml)$/', (string) $file) === 1) {
+                $source = (string) file_get_contents((string) $file);
+                if (str_contains($source, 'Relical is installed') || str_contains($source, 'Add a destination, then a job.')) {
+                    $found[] = (string) $file;
+                }
             }
         }
         self::assertSame([], $found);
+        self::assertFalse(defined(Overview::class . '::NOTHING_SET_UP'));
     }
 
     public function testNormalShowsTheJobsTileAndTheSubscriptionsTable(): void
     {
         $html = self::render(self::vars());
 
-        self::assertStringNotContainsString('Add a destination, then a job.', $html);
         self::assertMatchesRegularExpression('#<div class="relical-tile">\s*<div class="relical-tile-title"><a href="/modules/relical/index.php/jobs/index">Jobs</a></div>\s*<div class="relical-tile-value">1 OK · 0 failed</div>\s*<div class="relical-tile-note">last run <span title="11 Nov 2026 02:00">today 02:00</span></div>#', $html);
         self::assertStringContainsString('Subscriptions</h3>', $html);
         self::assertMatchesRegularExpression('#<tr><th>Subscription</th><th>Last backup</th><th>Jobs</th><th></th></tr>#', $html);
@@ -430,7 +662,8 @@ final class OverviewPageTest extends TestCase
     {
         $html = self::render(self::vars());
 
-        self::assertSame(1, preg_match('#<div class="relical-toolbar">\s*<form method="post" action="/modules/relical/index.php/jobs/run-all" id="relical-run-all-form" class="relical-run-now">\s*<input type="hidden" name="forgery_protection_token" value="' . PageMarkup::TOKEN . '">\s*<button type="submit" class="relical-button relical-primary" id="relical-run-all">Run all jobs now</button>\s*</form>\s*</div>#', $html));
+        self::assertSame(1, preg_match('#<div class="relical-toolbar">\s*<form method="post" action="/modules/relical/index.php/jobs/run-all" id="relical-run-all-form" class="relical-run-now">\s*<input type="hidden" name="forgery_protection_token" value="' . PageMarkup::TOKEN . '">\s*<input type="hidden" name="return" value="overview">\s*<button type="submit" class="relical-button relical-primary" id="relical-run-all">Run all jobs now</button>\s*</form>\s*</div>#', $html));
+        self::assertSame(1, substr_count($html, 'name="return"'), 'one return field, inside the form (SCREENS-3.md 8a)');
         self::assertSame(1, substr_count($html, 'Run all jobs now'));
         self::assertStringNotContainsString('Held list', $html);
         self::assertLessThan(strpos($html, 'id="relical-run-all-form"'), strpos($html, 'class="relical-tile"'));
@@ -503,10 +736,11 @@ final class OverviewPageTest extends TestCase
 
     public function testAJobsReadErrorStillLinksTheSettingsPage(): void
     {
-        $html = self::render(self::vars(['error' => 'The jobs could not be read: busy', 'tile' => null, 'rows' => []]));
+        $html = self::render(self::vars(['error' => 'The jobs could not be read: busy', 'steps' => [], 'hasJobs' => false, 'tile' => null, 'rows' => []]));
 
         self::assertStringContainsString('<p class="relical-error">The jobs could not be read: busy</p>', $html);
-        self::assertStringNotContainsString('Add a destination, then a job.', $html);
+        self::assertStringNotContainsString('id="relical-setup"', $html);
+        self::assertStringNotContainsString('id="relical-recover-lost"', $html);
         self::assertStringNotContainsString('class="relical-tile', $html);
         self::assertStringNotContainsString('Run all jobs now', $html);
         self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);
@@ -525,7 +759,7 @@ final class OverviewPageTest extends TestCase
 
     public function testTheOverviewNamesNoProviderOrBillingSystem(): void
     {
-        $text = (string) file_get_contents(self::VIEW) . implode("\n", [Overview::NOTHING_SET_UP, Overview::SETTINGS_LINK, Overview::STEP_DESTINATION, Overview::STEP_JOB]);
+        $text = (string) file_get_contents(self::VIEW) . implode("\n", [Overview::SETTINGS_LINK, Overview::SETUP_HEADING, Overview::STEP_DESTINATIONS_TEXT, Overview::STEP_JOBS_TEXT, Overview::STEP_RECOVERY_TEXT, Overview::RECOVER_QUESTION, Overview::RECOVER_LOST]);
 
         foreach (['Storage Box', 'Hetzner', 'WHMCS', 'billing'] as $name) {
             self::assertStringNotContainsStringIgnoringCase($name, $text);

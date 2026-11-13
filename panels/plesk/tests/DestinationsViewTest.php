@@ -104,24 +104,29 @@ final class DestinationsViewTest extends TestCase
     }
 
     /**
-     * Overview, Destinations, Jobs: a destination comes before the job that
-     * uses it (the owner, 12 November 2026), on every tab page.
+     * Overview, Destinations, Jobs, Recovery, Settings, Log: a destination
+     * comes before the job that uses it (the owner, 12 November 2026), and
+     * every tab is shown from the start (SCREENS-3.md 1a), on every tab
+     * page.
      */
-    public function testTheTabFrameHasOverviewDestinationsAndJobsWithTheCurrentOneMarked(): void
+    public function testTheTabFrameHasTheSixTabsWithTheCurrentOneMarked(): void
     {
+        $titles = ['Overview', 'Destinations', 'Jobs', 'Recovery', 'Settings', 'Log'];
         $tabs = Tabs::admin('destinations', [self::class, 'url']);
 
-        self::assertSame(['Overview', 'Destinations', 'Jobs'], array_column($tabs, 'title'));
-        self::assertSame([false, true, false], array_column($tabs, 'active'));
-        self::assertSame(['/modules/relical/index.php/index/index', '/modules/relical/index.php/index/destinations', '/modules/relical/index.php/jobs/index'], array_column($tabs, 'link'));
-        self::assertSame(['relical-tab-overview', 'relical-tab-destinations', 'relical-tab-jobs'], array_column($tabs, 'id'));
-        foreach (['overview' => [true, false, false], 'destinations' => [false, true, false], 'jobs' => [false, false, true]] as $current => $active) {
+        self::assertSame($titles, array_column($tabs, 'title'));
+        self::assertSame([false, true, false, false, false, false], array_column($tabs, 'active'));
+        self::assertSame(['/modules/relical/index.php/index/index', '/modules/relical/index.php/index/destinations', '/modules/relical/index.php/jobs/index', '/modules/relical/index.php/recovery/index', '/modules/relical/index.php/settings/index', '/modules/relical/index.php/log/index'], array_column($tabs, 'link'));
+        self::assertSame(['relical-tab-overview', 'relical-tab-destinations', 'relical-tab-jobs', 'relical-tab-recovery', 'relical-tab-settings', 'relical-tab-log'], array_column($tabs, 'id'));
+        foreach (['overview' => 0, 'destinations' => 1, 'jobs' => 2, 'recovery' => 3, 'settings' => 4, 'log' => 5] as $current => $at) {
+            $active = array_fill(0, 6, false);
+            $active[$at] = true;
             $page = Tabs::admin($current, [self::class, 'url']);
-            self::assertSame(['Overview', 'Destinations', 'Jobs'], array_column($page, 'title'), $current);
+            self::assertSame($titles, array_column($page, 'title'), $current);
             self::assertSame($active, array_column($page, 'active'), $current);
         }
         $this->expectException(\InvalidArgumentException::class);
-        Tabs::admin('settings', [self::class, 'url']);
+        Tabs::admin('archive', [self::class, 'url']);
     }
 
     public function testTheOverviewDrawsTheTabBarAndTheSettingsPageNone(): void

@@ -77,15 +77,20 @@ class IndexController extends pm_Controller_Action
     }
 
     /**
-     * The Overview tab (CONTENT s-overview): "Nothing set up" while no job
-     * exists, else the Jobs tile, the toolbar with Run all jobs now and
-     * the Subscriptions table (Overview). It only reads: the job records
-     * (jobs.php), the core's report for the job results (cli.php report,
-     * from state-jobs.json), the held job locks (running.php) and Plesk's
-     * subscriptions. Run all jobs now posts to jobs/run-all
+     * The Overview tab (SCREENS-3.md section 1): on top, "Set up backups in
+     * three steps" with a state per step (Overview::setupSteps, from the
+     * job records and the destination records, one read each) and the
+     * recover line; once a job exists, the Jobs tile, the toolbar with Run
+     * all jobs now and the Subscriptions table (Overview). It only reads:
+     * the job records (jobs.php), the destination records
+     * (destinations.php), the core's report for the job results (cli.php
+     * report, from state-jobs.json), the held job locks (running.php) and
+     * Plesk's subscriptions. A jobs read error leaves only its line and the
+     * link; a destinations read error stands in place of the set-up block
+     * only. Run all jobs now posts to jobs/run-all
      * (JobsController::runAllAction) with Plesk's forgery token, read from
      * a form that is only rendered for it (runAllForm()). The 0.3.0
-     * settings page is at index/settings, linked from here in both states.
+     * settings page is at index/settings, linked from here in every state.
      */
     public function indexAction()
     {
@@ -96,7 +101,9 @@ class IndexController extends pm_Controller_Action
         $this->view->jobAddUrl = pm_Context::getActionUrl('jobs', 'add');
         $this->view->jobsUrl = pm_Context::getActionUrl('jobs', 'index');
         $this->view->error = '';
-        $this->view->nothingSetUp = false;
+        $this->view->destinationsError = '';
+        $this->view->steps = [];
+        $this->view->hasJobs = false;
         $this->view->tile = null;
         $this->view->rows = [];
         $this->view->subscriptionsError = '';
@@ -110,10 +117,16 @@ class IndexController extends pm_Controller_Action
             return;
         }
         $records = array_values(array_filter($jobs['data']['jobs'], 'is_array'));
+        $destinations = RootScripts::run('destinations.php', ['list'], self::SCRIPT_TIMEOUT);
+        if ($destinations['code'] !== 0 || !is_array($destinations['data']['destinations'] ?? null)) {
+            $this->view->destinationsError = 'The destinations could not be read: ' . RootScripts::error($destinations);
+        } else {
+            $this->view->steps = Overview::setupSteps(array_values(array_filter($destinations['data']['destinations'], 'is_array')), $records, self::zone());
+        }
         if ($records === []) {
-            $this->view->nothingSetUp = true;
             return;
         }
+        $this->view->hasJobs = true;
         $report = RootScripts::run('cli.php', ['report'], self::reportTimeout());
         $results = Overview::readable(BackupJobsView::results($report['code'], $report['stdout'], $report['timed_out']));
         $this->view->resultsMessage = $results['message'];
