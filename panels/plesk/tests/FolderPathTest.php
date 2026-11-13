@@ -40,6 +40,9 @@ final class FolderPathTest extends TestCase
         yield 'a quote' => ['/var/backups/x"y', 'Path may hold only letters, digits, "_", ".", "/" and "-"'];
         yield 'a ..' => ['/var/backups/../www', 'Path must not have an empty, "." or ".." part, or a part named _archive or _escrow'];
         yield 'an empty part' => ['/var//backups', 'Path must not have an empty, "." or ".." part, or a part named _archive or _escrow'];
+        yield 'an empty first part' => ['//var/backups/relical', 'Path must not have an empty, "." or ".." part, or a part named _archive or _escrow'];
+        yield 'an empty first part before a kept folder' => ['//var/www/vhosts/x', 'Path must not have an empty, "." or ".." part, or a part named _archive or _escrow'];
+        yield 'three slashes first' => ['///srv/relical', 'Path must not have an empty, "." or ".." part, or a part named _archive or _escrow'];
         yield 'an _archive part' => ['/var/backups/_archive', 'Path must not have an empty, "." or ".." part, or a part named _archive or _escrow'];
         yield 'an _escrow part' => ['/srv/_escrow/x', 'Path must not have an empty, "." or ".." part, or a part named _archive or _escrow'];
         yield 'the sheet\'s example' => ['/var/www/vhosts/x', '/var/www/vhosts/x is inside /var/www/vhosts, which holds the subscriptions\' websites. ' . self::EXAMPLE];
@@ -98,11 +101,25 @@ final class FolderPathTest extends TestCase
     /** @dataProvider sharedFolders */
     public function testEverySharedFolderItselfIsRefused(string $path): void
     {
+        // /var/lib/relical is Relical's own working folder, so /var/lib suggests another one.
+        $suggested = $path === '/var/lib' ? '/var/lib/relical-backups' : $path . '/relical';
         try {
             FolderPath::lexical($path);
             self::fail('accepted ' . $path);
         } catch (InvalidArgumentException $e) {
-            self::assertSame('Choose a folder of its own inside ' . $path . ', for example ' . $path . '/relical', $e->getMessage());
+            self::assertSame('Choose a folder of its own inside ' . $path . ', for example ' . $suggested, $e->getMessage());
+        }
+    }
+
+    /** @dataProvider sharedFolders */
+    public function testTheFolderEverySharedRefusalSuggestsPasses(string $path): void
+    {
+        try {
+            FolderPath::lexical($path);
+            self::fail('accepted ' . $path);
+        } catch (InvalidArgumentException $e) {
+            self::assertSame(1, preg_match('/, for example (\S+)$/', $e->getMessage(), $m), $e->getMessage());
+            self::assertSame($m[1], FolderPath::lexical($m[1]), 'the suggestion is refused itself');
         }
     }
 
@@ -264,6 +281,119 @@ final class FolderPathTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage($t . '/top leads to /. Choose a folder, not / itself');
         $rule->check($t . '/top');
+    }
+
+    /**
+     * A kept, system or shared folder that is itself a link (the websites
+     * moved to a bigger disk, /var/www/vhosts -> /data/vhosts): the real
+     * folder it leads to is kept out too, typed directly or reached
+     * through another link.
+     *
+     * @return array{FolderPath, string}
+     */
+    private function linkedTree(): array
+    {
+        [, $t] = $this->tree();
+        mkdir($t . '/data/vhosts/example.test', 0700, true);
+        mkdir($t . '/data/sys', 0700, true);
+        mkdir($t . '/data/shared', 0700, true);
+        symlink($t . '/data/vhosts', $t . '/vhostslink');
+        symlink($t . '/data/sys', $t . '/syslink');
+        symlink($t . '/data/shared', $t . '/sharedlink');
+        $rule = new FolderPath(
+            [$t . '/vhostslink' => 'which holds the subscriptions\' websites'],
+            [$t . '/syslink'],
+            [$t . '/sharedlink']
+        );
+
+        return [$rule, $t];
+    }
+
+    public function testTheRealFolderOfAKeptFolderThatIsALinkIsRefused(): void
+    {
+        [$rule, $t] = $this->linkedTree();
+        $why = ', which holds the subscriptions\' websites. ' . self::EXAMPLE;
+
+        try {
+            $rule->check($t . '/data/vhosts/example.test/relical');
+            self::fail('the real folder of the websites passed');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame($t . '/data/vhosts/example.test/relical is inside ' . $t . '/data/vhosts' . $why, $e->getMessage());
+        }
+        try {
+            $rule->check($t . '/data/vhosts');
+            self::fail('the real folder of the websites passed');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame($t . '/data/vhosts is inside ' . $t . '/data/vhosts' . $why, $e->getMessage());
+        }
+        mkdir($t . '/plain/b', 0700);
+        symlink($t . '/vhostslink/example.test', $t . '/plain/b/link');
+        try {
+            $rule->check($t . '/plain/b/link/relical');
+            self::fail('a link into the websites passed');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame($t . '/plain/b/link/relical leads to ' . $t . '/data/vhosts/example.test/relical, which is inside ' . $t . '/data/vhosts' . $why, $e->getMessage());
+        }
+        self::assertSame($t . '/data/relical', $rule->check($t . '/data/relical'), 'beside it is fine');
+    }
+
+    public function testTheRealFolderOfASystemOrSharedFolderThatIsALinkIsRefused(): void
+    {
+        [$rule, $t] = $this->linkedTree();
+
+        try {
+            $rule->check($t . '/data/sys/backups');
+            self::fail('the real folder of a system folder passed');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame($t . '/data/sys/backups is inside ' . $t . '/data/sys, which the system manages. ' . self::EXAMPLE, $e->getMessage());
+        }
+        try {
+            $rule->check($t . '/data/shared');
+            self::fail('the real folder of a shared folder passed');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('Choose a folder of its own inside ' . $t . '/data/shared, for example ' . $t . '/data/shared/relical', $e->getMessage());
+        }
+        self::assertSame($t . '/data/shared/relical', $rule->check($t . '/data/shared/relical'));
+    }
+
+    /** A bind mount shows the same folder under two names with no link between them: the folder's device and inode tell. */
+    public function testAFolderMountedAgainUnderAnotherNameIsRefused(): void
+    {
+        $ids = ['/var/www/vhosts' => '8:1', '/home/vhosts' => '8:1', '/var/www' => '8:2', '/home' => '8:3', '/var' => '8:4', '/' => '8:5'];
+        $rule = new FolderPath(
+            ['/var/www/vhosts' => 'which holds the subscriptions\' websites'],
+            [],
+            [],
+            static fn (string $path): string|false => $path,
+            static fn (string $path): bool => isset($ids[$path]),
+            static fn (string $path): ?string => $ids[$path] ?? null
+        );
+
+        self::assertSame('/home/other/relical', $rule->check('/home/other/relical'));
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('/home/vhosts/example.test/relical is inside /home/vhosts, which holds the subscriptions\' websites. ' . self::EXAMPLE);
+        $rule->check('/home/vhosts/example.test/relical');
+    }
+
+    /** A shared folder reached through a link suggests a folder that passes, even where {path}/relical is a kept folder. */
+    public function testTheSuggestionOfASharedFolderReachedThroughALinkPasses(): void
+    {
+        [, $t] = $this->tree();
+        mkdir($t . '/lib', 0700);
+        $rule = new FolderPath(
+            [$t . '/lib/relical' => 'where Relical keeps its working files and cleans them up by itself'],
+            [],
+            [$t . '/lib']
+        );
+        symlink($t . '/lib', $t . '/l');
+
+        try {
+            $rule->check($t . '/l');
+            self::fail('a link to a shared folder passed');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('Choose a folder of its own inside ' . $t . '/l, for example ' . $t . '/l/relical-backups', $e->getMessage());
+        }
+        self::assertSame($t . '/l/relical-backups', $rule->check($t . '/l/relical-backups'));
     }
 
     /** The filesystem calls come from the constructor, so the store's tests can name links that are not on disk. */

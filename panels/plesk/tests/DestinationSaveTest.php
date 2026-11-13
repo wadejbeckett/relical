@@ -112,6 +112,38 @@ final class DestinationSaveTest extends TestCase
         self::assertSame('folder', $this->f->store()->require('d1')['type'], 'the list still reads');
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function sftpTestsOnAFolder(): iterable
+    {
+        foreach (['' => 'without a fingerprint', DestinationFakes::FINGERPRINT => 'with a fingerprint'] as $fingerprint => $what) {
+            yield 'an SFTP test ' . $what => ['{"type":"sftp","id":"d1","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"' . $fingerprint . '"}'];
+            yield 'a test without type ' . $what => ['{"id":"d1","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"' . $fingerprint . '"}'];
+        }
+    }
+
+    /**
+     * Test connection of the form, with the id of a folder record and SFTP
+     * values: refused like a set of another type, before the record's
+     * block is read as an sftp one and before anything connects.
+     *
+     * @dataProvider sftpTestsOnAFolder
+     */
+    public function testAnSftpTestWithTheIdOfAFolderIsRefused(string $json): void
+    {
+        $record = $this->addFolder();
+        $files = $this->f->files();
+
+        try {
+            $this->f->save()->test(DestinationRecord::testPayload($json));
+            self::fail('a folder was tested as an SFTP server');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame(DestinationRecord::TYPE_FIXED, $e->getMessage());
+        }
+        self::assertSame([], $this->f->tests, 'nothing was tested');
+        self::assertSame($files, $this->f->files());
+        self::assertSame($record, file_get_contents($this->f->dir . '/etc/destinations/d1.json'));
+    }
+
     public function testAFolderPayloadOnAnSftpRecordIsRefused(): void
     {
         $out = $this->f->save()->add('admin', DestinationRecord::savePayload('{"name":"Backup host","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"' . DestinationFakes::FINGERPRINT . '"}', false));

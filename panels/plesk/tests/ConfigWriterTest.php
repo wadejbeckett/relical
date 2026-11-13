@@ -401,6 +401,7 @@ final class ConfigWriterTest extends TestCase
         yield 'a path inside the websites' => [array_replace($folder, ['folder' => ['path' => '/var/www/vhosts/example.test']]), '/var/www/vhosts/example.test is inside /var/www/vhosts'];
         yield 'a path inside a system folder' => [array_replace($folder, ['folder' => ['path' => '/etc/backups']]), '/etc/backups is inside /etc, which the system manages'];
         yield 'a relative path' => [array_replace($folder, ['folder' => ['path' => 'relical']]), 'Use a full path that starts with /'];
+        yield 'a path with an empty first part' => [array_replace($folder, ['folder' => ['path' => '//var/backups/relical']]), 'Path must not have an empty, "." or ".." part'];
         yield 'no path' => [array_replace($folder, ['folder' => []]), 'Path is required'];
     }
 

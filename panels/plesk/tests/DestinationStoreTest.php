@@ -659,6 +659,7 @@ final class DestinationStoreTest extends TestCase
         yield 'no type' => [static fn (array $r): array => array_diff_key($r, ['type' => 1]), 'the destination record is missing "type"'];
         yield 'a path inside the websites' => [static fn (array $r): array => ['folder' => ['path' => '/var/www/vhosts/x']] + $r, '/var/www/vhosts/x is inside /var/www/vhosts'];
         yield 'a relative path' => [static fn (array $r): array => ['folder' => ['path' => 'relical']] + $r, 'Use a full path that starts with /'];
+        yield 'a path with an empty first part' => [static fn (array $r): array => ['folder' => ['path' => '//var/backups/relical']] + $r, 'Path must not have an empty, "." or ".." part'];
         yield 'a path with a trailing slash' => [static fn (array $r): array => ['folder' => ['path' => '/var/backups/relical/']] + $r, 'folder.path must be written without spaces around it and without a trailing "/"'];
         yield 'a folder block with a host' => [static fn (array $r): array => ['folder' => ['path' => '/var/backups/relical', 'host' => 'x']] + $r, 'folder has the unknown key "host"'];
     }

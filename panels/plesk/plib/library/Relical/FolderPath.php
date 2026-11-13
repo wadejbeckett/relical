@@ -23,7 +23,12 @@ use InvalidArgumentException;
  *   its lock) and before a folder is tested: the lexical part, then the
  *   same folders on the real path, found from realpath() of the deepest
  *   part of the path that exists with the missing rest appended, so a
- *   symbolic link cannot get round the rule.
+ *   symbolic link cannot get round the rule. Each folder counts both as
+ *   written and as its own realpath(), and a part of the real path that
+ *   is the same folder on disk (device and inode) as a kept or system
+ *   folder counts as that folder, so a kept folder that is itself a link
+ *   or a bind mount (the websites moved to a bigger disk) cannot get
+ *   round it either.
  *
  * Every refusal is an InvalidArgumentException with the sheet's words
  * without the final full stop (the page adds it, as for every refusal of
@@ -66,6 +71,8 @@ final class FolderPath
     private $realpath;
     /** @var callable(string): bool */
     private $exists;
+    /** @var callable(string): ?string */
+    private $identity;
 
     /**
      * @param array<string, string>               $kept     folder => why
@@ -73,8 +80,10 @@ final class FolderPath
      * @param list<string>                         $shared   shared folders
      * @param ?callable(string): (string|false)    $realpath realpath()
      * @param ?callable(string): bool              $exists   whether a path is there (a link that points nowhere is)
+     * @param ?callable(string): ?string           $identity the device and inode of the folder a path leads to, null when
+     *                                                       it is not there (stat(); none when $realpath is given alone)
      */
-    public function __construct(array $kept, array $system, array $shared, ?callable $realpath = null, ?callable $exists = null)
+    public function __construct(array $kept, array $system, array $shared, ?callable $realpath = null, ?callable $exists = null, ?callable $identity = null)
     {
         $this->roots = $kept;
         foreach ($system as $folder) {
@@ -87,6 +96,12 @@ final class FolderPath
             return realpath($path);
         };
         $this->exists = $exists ?? static fn (string $path): bool => file_exists($path) || is_link($path);
+        $this->identity = $identity ?? ($realpath !== null ? static fn (string $path): ?string => null : static function (string $path): ?string {
+            clearstatcache(true);
+            $stat = @stat($path);
+
+            return $stat === false ? null : $stat['dev'] . ':' . $stat['ino'];
+        });
     }
 
     /** The server's folders and filesystem. */
@@ -117,25 +132,26 @@ final class FolderPath
     {
         $path = $this->typed($path);
         $real = $this->real($path);
-        if ($real === $path) {
-            return $path;
-        }
         if ($real === '/') {
             throw new InvalidArgumentException(sprintf('%s leads to /. %s', $path, self::TOP));
         }
-        $root = $this->rootOf($real);
-        if ($root !== null) {
+        $found = $this->rootOnDisk($real);
+        if ($found !== null) {
+            [$root, $why] = $found;
+            if ($real === $path) {
+                throw new InvalidArgumentException(sprintf('%s is inside %s, %s. Choose a folder outside it, for example %s', $path, $root, $why, self::EXAMPLE));
+            }
             throw new InvalidArgumentException(sprintf(
                 '%s leads to %s, which is inside %s, %s. Choose a folder outside it, for example %s',
                 $path,
                 $real,
                 $root,
-                $this->roots[$root],
+                $why,
                 self::EXAMPLE
             ));
         }
-        if (in_array($real, $this->shared, true)) {
-            throw new InvalidArgumentException(self::sharedRefusal($path));
+        if ($this->sharedOnDisk($real)) {
+            throw new InvalidArgumentException($this->sharedRefusal($path, true));
         }
 
         return $path;
@@ -155,6 +171,14 @@ final class FolderPath
             throw new InvalidArgumentException(self::TOP);
         }
         $path = ConfigWriter::path($path, 'Path');
+        if (str_starts_with($path, '//')) {
+            // An empty first part, which ConfigWriter::path() allows: the
+            // same folder as with one slash, written another way.
+            throw new InvalidArgumentException(sprintf(
+                'Path must not have an empty, "." or ".." part, or a part named %s',
+                implode(' or ', CoreRules::RESERVED_COMPONENTS)
+            ));
+        }
         $root = $this->rootOf($path);
         if ($root !== null) {
             throw new InvalidArgumentException(sprintf(
@@ -166,7 +190,7 @@ final class FolderPath
             ));
         }
         if (in_array($path, $this->shared, true)) {
-            throw new InvalidArgumentException(self::sharedRefusal($path));
+            throw new InvalidArgumentException($this->sharedRefusal($path, false));
         }
 
         return $path;
@@ -199,6 +223,81 @@ final class FolderPath
         return $real === '' ? '/' : $real;
     }
 
+    /**
+     * The most specific kept or system folder the real path $real is equal
+     * to or under, with why, named as it is found on $real: as written, as
+     * its realpath(), or as the part of $real that is the same folder on
+     * disk.
+     *
+     * @return ?array{string, string}
+     */
+    private function rootOnDisk(string $real): ?array
+    {
+        $found = null;
+        $take = static function (string $folder, string $why) use (&$found): void {
+            if ($found === null || strlen($folder) > strlen($found[0])) {
+                $found = [$folder, $why];
+            }
+        };
+        $byIdentity = [];
+        foreach ($this->roots as $root => $why) {
+            $root = (string) $root;
+            if (self::within($real, $root)) {
+                $take($root, $why);
+            }
+            if (!($this->exists)($root)) {
+                continue;
+            }
+            $resolved = ($this->realpath)($root);
+            if (is_string($resolved) && $resolved !== '' && $resolved[0] === '/' && self::within($real, rtrim($resolved, '/'))) {
+                $take(rtrim($resolved, '/'), $why);
+            }
+            $id = ($this->identity)($root);
+            if ($id !== null) {
+                $byIdentity[$id] ??= $why;
+            }
+        }
+        if ($byIdentity !== []) {
+            for ($part = $real; $part !== '/' && $part !== ''; $part = substr($part, 0, (int) strrpos($part, '/'))) {
+                $id = ($this->identity)($part);
+                if ($id !== null && isset($byIdentity[$id])) {
+                    $take($part, $byIdentity[$id]);
+                    break;
+                }
+            }
+        }
+
+        return $found;
+    }
+
+    /** Whether the real path $real is a shared folder, as written, as its realpath() or as the same folder on disk. */
+    private function sharedOnDisk(string $real): bool
+    {
+        $id = ($this->identity)($real);
+        foreach ($this->shared as $folder) {
+            if ($real === $folder) {
+                return true;
+            }
+            if (!($this->exists)($folder)) {
+                continue;
+            }
+            $resolved = ($this->realpath)($folder);
+            if (is_string($resolved) && rtrim($resolved, '/') === $real) {
+                return true;
+            }
+            if ($id !== null && ($this->identity)($folder) === $id) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function within(string $path, string $folder): bool
+    {
+        return $folder !== '' && ($path === $folder || str_starts_with($path, $folder . '/'));
+    }
+
     /** The most specific kept or system folder $path is equal to or under, by whole components. */
     private function rootOf(string $path): ?string
     {
@@ -213,8 +312,26 @@ final class FolderPath
         return $found;
     }
 
-    private static function sharedRefusal(string $path): string
+    /**
+     * The refusal of a shared folder, suggesting a folder of its own inside
+     * it that passes the rule ($onDisk: the whole rule, else the lexical
+     * part): {path}/relical as the sheet says, unless that is refused
+     * itself (/var/lib/relical is Relical's working folder), then
+     * {path}/relical-backups, then EXAMPLE.
+     */
+    private function sharedRefusal(string $path, bool $onDisk): string
     {
-        return sprintf('Choose a folder of its own inside %s, for example %s/relical', $path, $path);
+        $suggested = self::EXAMPLE;
+        foreach ([$path . '/relical', $path . '/relical-backups'] as $candidate) {
+            try {
+                $onDisk ? $this->check($candidate) : $this->typed($candidate);
+                $suggested = $candidate;
+                break;
+            } catch (InvalidArgumentException $e) {
+                continue;
+            }
+        }
+
+        return sprintf('Choose a folder of its own inside %s, for example %s', $path, $suggested);
     }
 }

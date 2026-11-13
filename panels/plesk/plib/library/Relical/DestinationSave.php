@@ -163,6 +163,8 @@ final class DestinationSave
 
     /**
      * Tests values that are not stored (the form as typed); stores nothing.
+     * Values of another type than the saved record `id` names (absent:
+     * sftp) are refused before its block is read, as in set().
      *
      * @param array{type?: string, id: ?string, connection?: array{host: string, port: int, user: string, path: string}, path?: string, fingerprint: string} $payload DestinationRecord::testPayload()
      * @return array{ok: bool, message: string}
@@ -171,6 +173,9 @@ final class DestinationSave
     {
         self::refuseFolderUntilBuilt($payload);
         $record = $payload['id'] !== null ? $this->store->require($payload['id']) : null;
+        if ($record !== null && $record['type'] !== ($payload['type'] ?? DestinationRecord::TYPE_SFTP)) {
+            throw new InvalidArgumentException(DestinationRecord::TYPE_FIXED);
+        }
         try {
             $line = $this->line($payload['connection'], $payload['fingerprint'], $record);
 
