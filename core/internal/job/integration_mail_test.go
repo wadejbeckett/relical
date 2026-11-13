@@ -4,7 +4,9 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -24,6 +26,15 @@ import (
 // their exact tag sets. Then, with a healthy email archive for
 // example.test, the 0.3.0 mail backup leaves that domain to its archive
 // while j1's mail backs up every mailbox of both mail domains.
+//
+// It also pins which parent restic takes. A job's mail takes its own
+// last mail snapshot. The 0.3.0 mail backup asks for a parent tagged
+// mail, and restic takes any snapshot carrying at least that tag, so
+// in a repository a job also writes to, its parent is the newest mail
+// snapshot there, a job's included. That stores nothing differently
+// (a parent only spares restic re-reading files whose metadata is
+// unchanged; prune keeps every blob a snapshot holds), but the 0.3.0
+// run's new and changed file counts are measured against that copy.
 func TestRealJobMailIsKeptApart(t *testing.T) {
 	bin := os.Getenv("RELICAL_RESTIC")
 	if bin == "" {
@@ -54,12 +65,15 @@ func TestRealJobMailIsKeptApart(t *testing.T) {
 	}
 	j1, j2 := e.Cfg.Jobs[0], e.Cfg.Jobs[1]
 
+	made := map[string][]string{}
 	backup := func(step string, j *config.Job) {
 		t.Helper()
 		e.Job = j
-		if r := e.BackupMail(ctx, sub); !r.OK || r.Snapshot == "" || r.Note != "" || r.Mailboxes != 2 {
+		r := e.BackupMail(ctx, sub)
+		if !r.OK || r.Snapshot == "" || r.Note != "" || r.Mailboxes != 2 {
 			t.Fatalf("%s: %+v", step, r)
 		}
+		made[step] = append(made[step], r.Snapshot)
 	}
 	for round := 1; round <= 3; round++ {
 		backup("0.3.0", nil)
@@ -136,6 +150,43 @@ func TestRealJobMailIsKeptApart(t *testing.T) {
 			t.Errorf("%s: %s is %v, want %v", step, kind, got, want)
 		}
 	}
+
+	// The parent of each snapshot, as restic recorded it.
+	parents := map[string]string{}
+	cmd := exec.Command(bin, "snapshots", "--json")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "RESTIC_REPOSITORY=" + run.Repository,
+		"RESTIC_PASSWORD_FILE=" + run.PasswordFile, "RESTIC_CACHE_DIR=" + run.CacheDir}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("restic snapshots: %v", err)
+	}
+	var raw []struct {
+		ID     string `json:"id"`
+		Parent string `json:"parent"`
+	}
+	if err := json.Unmarshal(out, &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range raw {
+		parents[s.ID] = s.Parent
+	}
+	for round := 0; round < 3; round++ {
+		// A job's parent is its own previous mail snapshot (none in the
+		// first round, though the 0.3.0 snapshot of that round exists).
+		// The 0.3.0 parent is the newest mail snapshot before it: j2's
+		// of the round before.
+		want := map[string]string{"0.3.0": "", "j1": "", "j2": ""}
+		if round > 0 {
+			want = map[string]string{"0.3.0": made["j2"][round-1], "j1": made["j1"][round-1], "j2": made["j2"][round-1]}
+		}
+		for kind, parent := range want {
+			id := made[kind][round]
+			if got, ok := parents[id]; !ok || got != parent {
+				t.Errorf("round %d: the %s snapshot %s has the parent %q, want %q", round+1, kind, id, got, parent)
+			}
+		}
+	}
+	t.Logf("made: 0.3.0 %v; j1 %v; j2 %v", made["0.3.0"], made["j1"], made["j2"])
 
 	before := ids("before")
 	for k := range kinds {

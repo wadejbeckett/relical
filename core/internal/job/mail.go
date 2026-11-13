@@ -186,8 +186,15 @@ func (e Env) BackupMail(ctx context.Context, sub inventory.Subscription) Result 
 	// The parent snapshot is the last mail snapshot of this host with the
 	// same tags, whatever its paths: restic's default grouping (host and
 	// paths) would read and hash all of the subscription's mail again
-	// whenever a mailbox is added or removed. The tags keep a job's parent
-	// its own last mail snapshot, never a 0.3.0 one or another job's.
+	// whenever a mailbox is added or removed. restic takes as parent any
+	// snapshot that carries at least these tags. So a job's parent is its
+	// own last mail snapshot, never a 0.3.0 one or another job's; but the
+	// 0.3.0 run asks only for mail, and in a repository a job also writes
+	// to its parent is the newest mail snapshot there, a job's included.
+	// That changes nothing stored (a parent only spares re-reading files
+	// whose metadata is unchanged, and prune keeps every blob a snapshot
+	// holds); the 0.3.0 run's new and changed counts are then measured
+	// against the job's copy. The 0.3.0 arguments stay as built.
 	sum, err := r.Backup(ctx, paths, e.tags(MailTag), excludes, "--group-by", "host,tags")
 	res = saved(res, sum, err)
 	if res.OK {
