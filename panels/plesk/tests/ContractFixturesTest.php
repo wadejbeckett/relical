@@ -796,4 +796,20 @@ final class ContractFixturesTest extends TestCase
         self::assertStringContainsString('`name`, `runs`, `leave_out_logs`', $section);
         self::assertStringContainsString('"' . BackupJobRules::NOTHING_TICKED . '"', self::section('### 4.6b Backup job records (0.4.0, slice 1)', '### 4.6c One configuration input (0.4.0, slice 1)'));
     }
+
+    /**
+     * "Job records: years in Keep and Run now only" (slice 3) names the
+     * years line, Run now only and J5 as the code has them.
+     */
+    public function testTheSlice3YearsAndRunNowSectionNamesWhatTheCodeDoes(): void
+    {
+        $section = self::section('### Job records: years in Keep and Run now only', '### The next runs and the result line on the form: jobs/next-runs');
+
+        self::assertStringContainsString('`' . implode('`, `', BackupJobRules::KEEP_KEYS) . '`, in that order', $section);
+        self::assertStringContainsString('"' . BackupJobRules::KEEP_ZERO . '"', $section);
+        self::assertStringContainsString('"' . BackupJobRules::KEEP_RANGE . '"', $section);
+        self::assertStringContainsString('"' . BackupJobRules::HOURLY_NOT_KEPT . '"', $section);
+        self::assertStringContainsString('from 0 to ' . BackupJobRules::KEEP_MAX . '.', $section);
+        self::assertStringContainsString('"' . BackupJobRules::KEEP_ZERO . '"', self::section('### 4.6b Backup job records (0.4.0, slice 1)', '### 4.6c One configuration input (0.4.0, slice 1)'));
+    }
 }

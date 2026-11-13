@@ -34,13 +34,19 @@ use InvalidArgumentException;
  * version builds (BUILT_SOURCES), so a part a later version builds joins
  * the job without a change of its record (rule 22).
  *
+ * A Keep's `yearly` (slice 3, one backup a year) is written only above 0,
+ * between `monthly` and `last`; a Keep without it reads `yearly` 0, in the
+ * record, the configuration entry and the add payload alike, so every
+ * record and entry of releases 1 to 3 stays byte for byte.
+ *
  * Besides the job's fields a record keeps `runs_since`, the time from
  * which its Runs count (set to the present on add, on Turn on and when a
  * save changes the Runs, so no run from before is ever due), and
  * `turned_off`, the time of the Turn off while the job is off. A record
  * slice 1 wrote has neither: it reads as `runs_since` and `turned_off`
  * null, gains `turned_off` at its next save and `runs_since` only when its
- * Runs are first set.
+ * Runs are first set. A job added without Runs, or moved to "Only when I
+ * press Run now", has no `runs_since` until its Runs are set.
  */
 final class BackupJobRules
 {
@@ -54,8 +60,14 @@ final class BackupJobRules
     public const NAME_EMPTY = 'Give the job a name.';
     public const NOTHING_TICKED = 'Tick at least one part.';
     public const NO_DESTINATION = 'Choose a destination.';
-    public const KEEP_ZERO = 'Keep at least one copy: set one count above 0.';
+    public const KEEP_ZERO = 'Keep at least one backup: set one line above 0.';
     public const KEEP_RANGE = 'Use a whole number from 0 to 999.';
+    /**
+     * J5 (SCREENS-3 section 10): a saved job that keeps rows without an
+     * hourly line, and did not run hourly, may not be moved to Hourly: its
+     * forget would then keep only the last backup of each day.
+     */
+    public const HOURLY_NOT_KEPT = 'Not saved: this job keeps no hourly backups, so running it every few hours would keep only the last backup of each day. Add a new hourly job instead.';
     /**
      * The core's own limit on a name (config.Job). "<" and ">" are refused
      * as in a destination's name, so the name is safe in the page title
@@ -71,12 +83,22 @@ final class BackupJobRules
     /** The data sources this version builds, in run order: Website files, Databases and Mail. */
     public const BUILT_SOURCES = ['files', 'db', 'mail'];
 
-    public const KEEP_KEYS = ['hourly', 'daily', 'weekly', 'monthly', 'last'];
+    public const KEEP_KEYS = ['hourly', 'daily', 'weekly', 'monthly', 'yearly', 'last'];
     /** The Keep table's defaults (decisions 040, 041). */
-    public const DEFAULT_KEEP = ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0];
+    public const DEFAULT_KEEP = ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => 0, 'last' => 0];
 
-    /** The Keep payload's keys: the five counts and Keep everything. */
-    public const KEEP_PAYLOAD_KEYS = ['hourly', 'daily', 'weekly', 'monthly', 'last', 'everything'];
+    /** The Keep payload's keys: the six counts and Keep everything. */
+    public const KEEP_PAYLOAD_KEYS = ['hourly', 'daily', 'weekly', 'monthly', 'yearly', 'last', 'everything'];
+
+    /**
+     * The keys a Keep written before `yearly` has (releases 1 to 3, and
+     * the built form until the years line is on it): such a Keep is read
+     * with `yearly` 0, and a Keep is written with `yearly` only above 0
+     * (keepFile()), so every record and configuration entry of releases 1
+     * to 3 stays byte for byte.
+     */
+    public const KEEP_KEYS_BEFORE_YEARLY = ['hourly', 'daily', 'weekly', 'monthly', 'last'];
+    private const KEEP_PAYLOAD_KEYS_BEFORE_YEARLY = ['hourly', 'daily', 'weekly', 'monthly', 'last', 'everything'];
 
     /**
      * Runs's keys in the core's order (config.Runs): which form, then the
@@ -159,9 +181,10 @@ final class BackupJobRules
      * to. A value no screen offers (a data source not built, a value of the
      * wrong type) is not a refusal under a field but a refused payload.
      *
-     * Runs is never refused under its field: the form offers only the
-     * values it takes, so a Runs the core would refuse is a refused payload
-     * (runs()). With Keep everything the five counts are not read.
+     * Runs is never refused under its field at Add a job: the form offers
+     * only the values it takes, so a Runs the core would refuse is a
+     * refused payload (runs()). With Keep everything the six counts are
+     * not read.
      *
      * @param array{name: mixed, whole_subscription: mixed, sources: mixed, leave_out_logs: mixed, destination: mixed, keep: mixed} $input
      * @param list<string> $destinations
@@ -198,13 +221,14 @@ final class BackupJobRules
     /**
      * The form's values, checked: name (trimmed), whole_subscription,
      * sources (in run order),
-     * leave_out_logs, destination, runs (runs()) and keep (five whole
-     * numbers and everything; with Keep everything the five counts are 0
-     * whatever was posted).
+     * leave_out_logs, destination, runs (runs(), or null for a job that
+     * runs only when Run now is pressed) and keep (six whole numbers and
+     * everything; with Keep everything the six counts are 0 whatever was
+     * posted; a keep without `yearly` reads it as 0).
      *
      * @param array<string, mixed> $input
      * @param list<string>         $destinations
-     * @return array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array{hourly: int, daily: int, weekly: int, monthly: int, last: int, everything: bool}}
+     * @return array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, destination: string, runs: ?array<string, int|string>, keep: array{hourly: int, daily: int, weekly: int, monthly: int, yearly: int, last: int, everything: bool}}
      * @throws BackupJobRefused when a field is refused
      * @throws InvalidArgumentException for a Runs no screen offers
      */
@@ -221,7 +245,7 @@ final class BackupJobRules
             'sources' => self::sources($input['sources']),
             'leave_out_logs' => (bool) $input['leave_out_logs'],
             'destination' => (string) $input['destination'],
-            'runs' => self::runs($input['runs'] ?? null),
+            'runs' => ($input['runs'] ?? null) === null ? null : self::runs($input['runs']),
             'keep' => self::keep($input['keep']),
         ];
     }
@@ -230,18 +254,21 @@ final class BackupJobRules
      * Add's payload: `{"name", "whole_subscription", "sources",
      * "leave_out_logs", "destination", "runs": {"every", "hours", "minute",
      * "at", "weekday", "month_day"}, "keep": {"hourly", "daily", "weekly",
-     * "monthly", "last", "everything"}}`, exactly these keys;
+     * "monthly", "yearly", "last", "everything"}}` (`yearly` optional);
      * `whole_subscription` is true or false. Runs must be one the form offers
-     * (runs()). The counts may be whole numbers or the digits the form
-     * posts; anything else in them is refused under Keep, not here, and
-     * with `everything` true they are not read.
+     * (runs()), or null for a job that runs only when Run now is pressed.
+     * `keep` may leave `yearly` out, which reads it as 0, and holds it
+     * between `monthly` and `last` where it is there. The counts may be
+     * whole numbers or the digits the form posts; anything else in them is
+     * refused under Keep, not here, and with `everything` true they are
+     * not read.
      *
-     * @return array{name: mixed, whole_subscription: bool, sources: mixed, leave_out_logs: mixed, destination: mixed, runs: array<string, int|string>, keep: mixed}
+     * @return array{name: mixed, whole_subscription: bool, sources: mixed, leave_out_logs: mixed, destination: mixed, runs: ?array<string, int|string>, keep: mixed}
      */
     public static function addPayload(string $json): array
     {
         $f = StrictJson::fields(StrictJson::object(self::payloadText($json), 'the job'), self::FIELDS, 'the job');
-        $f['keep'] = StrictJson::fields($f['keep'], self::KEEP_PAYLOAD_KEYS, 'keep');
+        $f['keep'] = self::keepFields($f['keep'], 'keep');
         self::bool($f['keep']['everything'], 'keep everything');
         if (!is_string($f['name']) || !is_string($f['destination'])) {
             throw new InvalidArgumentException('the job\'s name and destination must be strings');
@@ -249,9 +276,9 @@ final class BackupJobRules
         self::bool($f['whole_subscription'], 'whole_subscription');
         self::sources($f['sources']);
         self::bool($f['leave_out_logs'], 'leave_out_logs');
-        $f['runs'] = self::runs(self::runsObject($f['runs']));
+        $f['runs'] = $f['runs'] === null ? null : self::runs(self::runsObject($f['runs']));
 
-        /** @var array{name: mixed, whole_subscription: bool, sources: mixed, leave_out_logs: mixed, destination: mixed, runs: array<string, int|string>, keep: mixed} $f */
+        /** @var array{name: mixed, whole_subscription: bool, sources: mixed, leave_out_logs: mixed, destination: mixed, runs: ?array<string, int|string>, keep: mixed} $f */
         return $f;
     }
 
@@ -291,9 +318,10 @@ final class BackupJobRules
 
     /**
      * A new record from checked values (values()), on and counting its
-     * Runs from $now. Duplicate is an add like any other.
+     * Runs from $now. A job added without Runs (it runs only when Run now
+     * is pressed) has no `runs_since`. Duplicate is an add like any other.
      *
-     * @param array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array<string, int|bool>} $values
+     * @param array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, destination: string, runs: ?array<string, int|string>, keep: array<string, int|bool>} $values
      * @return array<string, mixed>
      */
     public static function create(string $id, array $values, string $actor, string $now): array
@@ -304,8 +332,9 @@ final class BackupJobRules
                 'id' => self::id($id),
                 'rev' => 1,
                 'name', 'whole_subscription', 'sources', 'leave_out_logs', 'destination' => $values[$key],
-                'runs' => self::runs($values['runs']),
-                'runs_since', 'created', 'changed' => $now,
+                'runs' => $values['runs'] === null ? null : self::runs($values['runs']),
+                'runs_since' => $values['runs'] === null ? null : $now,
+                'created', 'changed' => $now,
                 'keep' => self::keep($values['keep']),
                 'enabled' => true,
                 'turned_off' => null,
@@ -339,16 +368,20 @@ final class BackupJobRules
      * The record with a new name, Runs and Leave out log files, one
      * revision on: only what changeable() names. `runs_since` moves to
      * $now only when the Runs differ from the saved Runs, so a save that
-     * changes only the name keeps every due time. Runs null is taken only
-     * for a job saved without Runs (slice 1), which keeps it. For a job
-     * without Website files Leave out log files must be the saved value.
+     * changes only the name keeps every due time. Runs null is taken for
+     * any job: a saved job may be moved to "Only when I press Run now"
+     * (SCREENS-3 6e), and its `runs_since` stays as it was. A move to
+     * Hourly that would keep only the last backup of each day is refused
+     * (J5, hourlyWouldThin()). For a job without Website files Leave out
+     * log files must be the saved value.
      *
      * @param array<string, mixed>            $record
      * @param ?array<string, int|string>      $runs   setPayload()'s runs
      * @return array<string, mixed>
-     * @throws BackupJobRefused when the name is refused
-     * @throws InvalidArgumentException when Runs would be taken away or a
-     *                                  value changeable() does not name differs
+     * @throws BackupJobRefused when the name is refused, or the Runs move
+     *                           to Hourly against J5
+     * @throws InvalidArgumentException when a value changeable() does not
+     *                                  name differs
      */
     public static function changed(array $record, mixed $name, ?array $runs, bool $leaveOutLogs, string $actor, string $now): array
     {
@@ -359,8 +392,8 @@ final class BackupJobRules
         if (!in_array('leave_out_logs', self::changeable($record), true) && $leaveOutLogs !== $record['leave_out_logs']) {
             throw new InvalidArgumentException(sprintf('job %s backs up no Website files, so leave_out_logs must stay as saved', $record['id']));
         }
-        if ($runs === null && $record['runs'] !== null) {
-            throw new InvalidArgumentException(sprintf('job %s runs on its Runs; a save cannot take them away', $record['id']));
+        if (self::hourlyWouldThin($record, $runs)) {
+            throw new BackupJobRefused(['runs' => self::HOURLY_NOT_KEPT]);
         }
         $runs = $runs === null ? null : self::runs($runs);
 
@@ -368,7 +401,9 @@ final class BackupJobRules
             'rev' => $record['rev'] + 1,
             'name' => trim((string) $name),
             'runs' => $runs,
-            'runs_since' => $runs === $record['runs'] ? $record['runs_since'] : $now,
+            // Runs that do not change, and Runs taken away, keep the time
+            // the job's Runs count from; it is set again when Runs are given.
+            'runs_since' => $runs === null || $runs === $record['runs'] ? $record['runs_since'] : $now,
             'leave_out_logs' => $leaveOutLogs,
             'turned_off' => $record['turned_off'] ?? null,
             'changed' => $now,
@@ -403,9 +438,12 @@ final class BackupJobRules
     /**
      * The job's entry in the configuration's `jobs` (contract 0.4.0): the
      * record without its revision, `turned_off`, `whole_subscription` and
-     * times, checked again. `runs_since` is left out while it is not set
-     * (a job slice 1 saved), so such a job renders exactly as slice 1
-     * rendered it. A whole-subscription job's `sources` are BUILT_SOURCES.
+     * times, checked again, with `keep`'s `yearly` only above 0
+     * (keepFile()), so an entry of releases 1 to 3 is unchanged.
+     * `runs_since` is left out while it is not set (a job slice 1 saved,
+     * or one added to run only when Run now is pressed), so such a job
+     * renders exactly as slice 1 rendered it. A whole-subscription job's
+     * `sources` are BUILT_SOURCES.
      *
      * @param array<string, mixed> $record
      * @return array<string, mixed>
@@ -418,7 +456,7 @@ final class BackupJobRules
             if ($key === 'runs_since' && $record[$key] === null) {
                 continue;
             }
-            $out[$key] = $record[$key];
+            $out[$key] = $key === 'keep' ? self::keepFile($record[$key]) : $record[$key];
         }
         if ($record['whole_subscription']) {
             $out['sources'] = self::BUILT_SOURCES;
@@ -429,7 +467,8 @@ final class BackupJobRules
 
     /**
      * The record file's text: every key of the record, `runs_since` only
-     * once it is set, `whole_subscription` only when true.
+     * once it is set, `whole_subscription` only when true, and `keep`'s
+     * `yearly` only above 0 (keepFile()).
      *
      * @param array<string, mixed> $record
      */
@@ -443,7 +482,8 @@ final class BackupJobRules
             if ($key === 'whole_subscription' && ($record[$key] ?? false) !== true) {
                 continue;
             }
-            $file[$key] = array_key_exists($key, $record) ? $record[$key] : null;
+            $value = array_key_exists($key, $record) ? $record[$key] : null;
+            $file[$key] = $key === 'keep' && is_array($value) ? self::keepFile($value) : $value;
         }
 
         return json_encode($file, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n";
@@ -490,7 +530,7 @@ final class BackupJobRules
         }
         $covers = StrictJson::fields($f['covers'], ['kind', 'items'], 'covers');
         $f['covers'] = ['kind' => $covers['kind'], 'items' => $covers['items']];
-        $f['keep'] = StrictJson::fields($f['keep'], self::KEEP_PAYLOAD_KEYS, 'keep');
+        $f['keep'] = self::keepFields($f['keep'], 'the job record\'s keep');
         if ($f['runs'] !== null) {
             $f['runs'] = StrictJson::fields($f['runs'], self::RUNS_KEYS, 'runs');
         }
@@ -539,10 +579,15 @@ final class BackupJobRules
         self::bool($record['leave_out_logs'] ?? null, 'leave_out_logs');
         DestinationRecord::id(is_string($record['destination'] ?? null) ? $record['destination'] : '');
         $keep = $record['keep'] ?? null;
-        if (!is_array($keep) || array_keys($keep) !== self::KEEP_PAYLOAD_KEYS || !is_bool($keep['everything'])) {
-            throw new InvalidArgumentException(sprintf('the Keep of job %s must be the five counts and everything', $record['id']));
+        $keepKeys = is_array($keep) ? array_keys($keep) : null;
+        if (!is_array($keep) || ($keepKeys !== self::KEEP_PAYLOAD_KEYS && $keepKeys !== self::KEEP_PAYLOAD_KEYS_BEFORE_YEARLY) || !is_bool($keep['everything'])) {
+            throw new InvalidArgumentException(sprintf('the Keep of job %s must be the six counts and everything', $record['id']));
         }
         foreach (self::KEEP_KEYS as $key) {
+            if (!array_key_exists($key, $keep)) {
+                // A Keep written before `yearly`: it reads as yearly 0.
+                continue;
+            }
             if (!is_int($keep[$key])) {
                 throw new InvalidArgumentException(sprintf('keep %s of job %s must be a whole number', $key, $record['id']));
             }
@@ -551,7 +596,7 @@ final class BackupJobRules
             }
         }
         if (!$keep['everything'] && self::keepError(array_diff_key($keep, ['everything' => true])) !== null) {
-            throw new InvalidArgumentException(sprintf('the Keep table of job %s must be five whole numbers from 0 to 999, one above 0', $record['id']));
+            throw new InvalidArgumentException(sprintf('the Keep table of job %s must be six whole numbers from 0 to 999, one above 0', $record['id']));
         }
         $runs = $record['runs'] ?? null;
         if ($runs !== null && (!is_array($runs) || self::runs($runs) !== $runs)) {
@@ -615,22 +660,98 @@ final class BackupJobRules
         return StrictJson::bool($value, $where);
     }
 
-    /** The message under Keep, or null when the five counts are good. */
+    /** The message under Keep, or null when the six counts are good. */
     private static function keepError(mixed $keep): ?string
     {
-        if (!is_array($keep) || array_keys($keep) !== self::KEEP_KEYS) {
+        $counts = self::counts($keep);
+        if ($counts === null) {
             return self::KEEP_RANGE;
         }
-        $sum = 0;
+
+        return array_sum($counts) === 0 ? self::KEEP_ZERO : null;
+    }
+
+    /**
+     * The six counts of a Keep table, in KEEP_KEYS order: exactly the six
+     * keys, or the five a Keep written before `yearly` has, which reads
+     * with `yearly` 0. Null when a key or a count is not one the form
+     * gives.
+     *
+     * @return ?array<string, int>
+     */
+    private static function counts(mixed $keep): ?array
+    {
+        $keys = is_array($keep) ? array_keys($keep) : null;
+        if ($keys !== self::KEEP_KEYS && $keys !== self::KEEP_KEYS_BEFORE_YEARLY) {
+            return null;
+        }
+        $out = [];
         foreach (self::KEEP_KEYS as $key) {
-            $count = self::count($keep[$key]);
+            $count = array_key_exists($key, $keep) ? self::count($keep[$key]) : 0;
             if ($count === null) {
-                return self::KEEP_RANGE;
+                return null;
             }
-            $sum += $count;
+            $out[$key] = $count;
         }
 
-        return $sum === 0 ? self::KEEP_ZERO : null;
+        return $out;
+    }
+
+    /**
+     * A Keep as a record file and a configuration entry hold it: `yearly`
+     * only when it is above 0, in its place between `monthly` and `last`.
+     *
+     * @param array<string, mixed> $keep
+     * @return array<string, mixed>
+     */
+    private static function keepFile(array $keep): array
+    {
+        if (($keep['yearly'] ?? 0) === 0) {
+            unset($keep['yearly']);
+        }
+
+        return $keep;
+    }
+
+    /**
+     * A Keep object of a payload or a record file: exactly the six counts
+     * and `everything`, or the five of a Keep written before `yearly`,
+     * which reads with `yearly` 0. The keys come back in KEEP_PAYLOAD_KEYS
+     * order, so a Keep is stored with `yearly` between `monthly` and
+     * `last` wherever the object wrote it.
+     *
+     * @return array<string, mixed>
+     */
+    private static function keepFields(mixed $value, string $where): array
+    {
+        $yearly = $value instanceof \stdClass && array_key_exists('yearly', get_object_vars($value));
+        $f = StrictJson::fields($value, $yearly ? self::KEEP_PAYLOAD_KEYS : self::KEEP_PAYLOAD_KEYS_BEFORE_YEARLY, $where);
+        $out = [];
+        foreach (self::KEEP_PAYLOAD_KEYS as $key) {
+            $out[$key] = array_key_exists($key, $f) ? $f[$key] : 0;
+        }
+
+        return $out;
+    }
+
+    /**
+     * J5: whether this save would move a job to Hourly that keeps rows
+     * (not Keep everything) without an hourly line and did not run hourly
+     * (Runs null counts as not hourly). Its forget would then keep only
+     * the last backup of each day (SCREENS-3 7c, rule 17).
+     *
+     * @param array<string, mixed>       $record
+     * @param ?array<string, int|string> $runs
+     */
+    private static function hourlyWouldThin(array $record, ?array $runs): bool
+    {
+        $keep = is_array($record['keep'] ?? null) ? $record['keep'] : [];
+        if (($keep['everything'] ?? false) === true || ($keep['hourly'] ?? 0) !== 0) {
+            return false;
+        }
+        $saved = is_array($record['runs'] ?? null) ? ($record['runs']['every'] ?? null) : null;
+
+        return $saved !== 'hours' && $runs !== null && ($runs['every'] ?? null) === 'hours';
     }
 
     /** Whether a posted Keep is Keep everything. */
@@ -640,23 +761,25 @@ final class BackupJobRules
     }
 
     /**
-     * The Keep as stored: the five counts and everything. With Keep
+     * The Keep as stored: the six counts and everything, `yearly` 0 where
+     * the Keep has none. With Keep
      * everything the counts are 0 whatever was posted, so a record never
      * means both a Keep table and Keep everything.
      *
      * @param array<string, mixed> $keep checked by errors()
-     * @return array{hourly: int, daily: int, weekly: int, monthly: int, last: int, everything: bool}
+     * @return array{hourly: int, daily: int, weekly: int, monthly: int, yearly: int, last: int, everything: bool}
      */
     private static function keep(array $keep): array
     {
         $everything = self::everything($keep);
+        $counts = self::counts(array_diff_key($keep, ['everything' => true]));
         $out = [];
         foreach (self::KEEP_KEYS as $key) {
-            $out[$key] = $everything ? 0 : (int) self::count($keep[$key]);
+            $out[$key] = $everything ? 0 : (int) ($counts[$key] ?? 0);
         }
         $out['everything'] = $everything;
 
-        /** @var array{hourly: int, daily: int, weekly: int, monthly: int, last: int, everything: bool} $out */
+        /** @var array{hourly: int, daily: int, weekly: int, monthly: int, yearly: int, last: int, everything: bool} $out */
         return $out;
     }
 

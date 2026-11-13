@@ -179,7 +179,7 @@ final class JobsScriptTest extends TestCase
             'name' => 'Give the job a name.',
             'sources' => 'Tick at least one part.',
             'destination' => 'Choose a destination.',
-            'keep' => 'Keep at least one copy: set one count above 0.',
+            'keep' => 'Keep at least one backup: set one line above 0.',
         ], $out['errors']);
         self::assertSame(implode(' ', $out['errors']), $out['message']);
         self::assertSame([0, ['jobs' => []]], $this->jobs(['list']));
@@ -351,5 +351,41 @@ final class JobsScriptTest extends TestCase
         [$code, $out] = $this->jobs(['set', 'j1', 'admin', '{"rev":1,"name":"Mail","runs":null}']);
         self::assertSame(2, $code, 'a set without leave_out_logs is a refused payload');
         self::assertSame(3, $this->writes);
+    }
+
+    /**
+     * Slice 3: a job may be added to run only when Run now is pressed,
+     * a saved job may be moved to it, its Keep may hold a years line, and
+     * a move to Hourly that would keep only the last backup of each day is
+     * refused under Runs (J5), storing and writing nothing.
+     */
+    public function testAJobMayRunOnlyWhenRunNowIsPressedAndKeepYearsAndRefusesAnHourlyMove(): void
+    {
+        $years = ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 2, 'last' => 0, 'everything' => false];
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'Yearly', 'runs' => null, 'keep' => $years] + BackupJobStoreTest::FORM)]);
+        self::assertSame([0, true, null, null], [$code, $out['ok'], $out['record']['runs'], $out['record']['runs_since']]);
+        self::assertSame($years, $out['record']['keep']);
+        $entry = BackupJobRules::configEntry($out['record']);
+        self::assertNull($entry['runs']);
+        self::assertArrayNotHasKey('runs_since', $entry);
+        self::assertSame(2, $entry['keep']['yearly']);
+        self::assertSame(1, $this->writes);
+
+        // A saved job with Runs may be moved to Run now only.
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'Nightly'] + BackupJobStoreTest::FORM)]);
+        self::assertSame([0, 'j2'], [$code, $out['record']['id']]);
+        [$code, $out] = $this->jobs(['set', 'j2', 'admin', self::json(['rev' => 1, 'name' => 'Nightly', 'runs' => null, 'leave_out_logs' => true])]);
+        self::assertSame([0, true, null], [$code, $out['ok'], $out['record']['runs']]);
+        self::assertSame(self::NOW, $out['record']['runs_since'], 'the time its Runs counted from stays');
+        self::assertSame(3, $this->writes);
+
+        // J5: it keeps no hourly backups, so it is not made hourly.
+        $hourly = ['every' => 'hours', 'hours' => 2, 'minute' => 0, 'at' => '', 'weekday' => '', 'month_day' => ''];
+        [$code, $out] = $this->jobs(['set', 'j2', 'admin', self::json(['rev' => 2, 'name' => 'Nightly', 'runs' => $hourly, 'leave_out_logs' => true])]);
+        self::assertSame([0, false], [$code, $out['ok']]);
+        self::assertSame(['runs' => BackupJobRules::HOURLY_NOT_KEPT], $out['errors']);
+        self::assertSame('Not saved: this job keeps no hourly backups, so running it every few hours would keep only the last backup of each day. Add a new hourly job instead.', $out['errors']['runs']);
+        self::assertNull($this->store()->get('j2')['runs'], 'nothing stored');
+        self::assertSame(3, $this->writes, 'a refusal wrote no configuration');
     }
 }
