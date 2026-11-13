@@ -11,6 +11,8 @@
 # Each check prints one line:
 #   ok    the observed value is the pinned one
 #   NOTE  something this image cannot show, with the reason
+#   DIFF  Plesk differs from the v2 working model (section 6 only; a
+#         fact for slice 4, not a failure)
 #   FAIL  the observed value differs from the pinned one (exit 1)
 # The results are recorded in docs/contract/0.3.0-pinned-plesk.md,
 # section "Inventory reads and panel.log (task E4)".
@@ -71,18 +73,9 @@ say() { printf '\n== %s\n' "$*"; }
 die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 px() { docker exec "$P" bash -c "$1"; }
 
-N_OK=0 N_NOTE=0 N_FAIL=0
-# check <what> <observed> <pinned>
-check() {
-    if [ "$2" = "$3" ]; then
-        N_OK=$((N_OK + 1))
-        printf 'ok    %s: "%s"\n' "$1" "$2"
-    else
-        N_FAIL=$((N_FAIL + 1))
-        printf 'FAIL  %s: observed "%s", pinned "%s"\n' "$1" "$2" "$3"
-    fi
-}
-note() { N_NOTE=$((N_NOTE + 1)); printf 'NOTE  %s\n' "$1"; }
+# check, note, expect, switch_read and summary (proved by inventory-reads-test.sh).
+# shellcheck source=inventory-reads-lib.sh
+. "$ROOT/panels/plesk/tests/docker/inventory-reads-lib.sh"
 
 # reads <read> <arg>...: runs reads.php, prints its JSON answer and sets
 # ADDED to the number of lines it added to panel.log.
@@ -224,21 +217,13 @@ note "an add-on plan carrying a hook plan item: neither plesk bin service_plan_a
 # MODEL rules 8 to 11 of the v2 working model: a subscription is switched
 # on when its plan or any attached add-on plan grants the permission;
 # a subscription locked by its own value keeps that value until it is
-# synchronised. MODEL's expectation is printed as ok or NOTE (a
-# difference is a fact for slice 4, not a failure); the two reads must
-# agree with each other and with subscription_settings --info.
+# synchronised. MODEL's expectation is printed as ok or DIFF (a
+# difference is a fact for slice 4, not a failure, and is counted apart
+# from what the image cannot show); subscription_settings --info must
+# give true or false, and the two reads must agree with each other and
+# with it.
 PERM=ext_permission_relical_relical_backup
 WSPERM='<dataset><gen_info/><subscriptions/><plan-items/><permissions/></dataset>'
-# expect <what> <observed> <MODEL's value>
-expect() {
-    if [ "$2" = "$3" ]; then
-        N_OK=$((N_OK + 1))
-        printf 'ok    %s: "%s" as MODEL expects\n' "$1" "$2"
-    else
-        N_NOTE=$((N_NOTE + 1))
-        printf 'NOTE  %s: Plesk gives "%s", MODEL expects "%s" (a fact for slice 4)\n' "$1" "$2" "$3"
-    fi
-}
 # median_max <values>: "median slowest" of the values, in seconds.
 median_max() {
     printf '%s\n' "$@" | sort -g | awk '{v[NR] = $1} END {m = NR % 2 ? v[(NR + 1) / 2] : (v[NR / 2] + v[NR / 2 + 1]) / 2; printf "%.4f %.4f\n", m, v[NR]}'
@@ -263,6 +248,7 @@ readperm() {
     INFO_V=$(px "plesk bin subscription_settings --info example.test" | awk -v p="$PERM" '$1 == p {print $2}')
     printf 'case %s: webspace get %s (locked %s, synchronized %s, %s lines added), plesk db %s (%s added), psa from PHP %s (%s added), subscription_settings --info %s\n' \
         "$1" "${RPC_V:-(none)}" "$LOCKED" "$SYNCED" "$RPC_ADDED" "${PSA_V:-(no row)}" "$PSA_ADDED" "${PHP_V:-(no row)}" "$PHP_ADDED" "${INFO_V:-(none)}"
+    switch_read "  case $1: subscription_settings --info gives true or false" "$INFO_V"
     check "  case $1: the webspace get adds no line to panel.log" "$RPC_ADDED" 0
     check "  case $1: the psa query from PHP adds no line to panel.log" "$PHP_ADDED" 0
     check "  case $1: the webspace get, the psa query, the psa query from PHP and subscription_settings --info agree" "$RPC_V,$PSA_V,$PHP_V" "$INFO_V,$INFO_V,$INFO_V"
@@ -360,6 +346,5 @@ if [ -n "${OUT:-}" ]; then
     find "$WORK/xml" -name 'inventory-*.xml' -exec cp {} "$OUT/" \;
     echo "XML written to $OUT"
 fi
-printf '\n%d checks: %d ok, %d not observable, %d FAIL\n' $((N_OK + N_FAIL + N_NOTE)) "$N_OK" "$N_NOTE" "$N_FAIL"
-[ "$N_FAIL" = 0 ] || exit 1
+summary || exit 1
 echo PASS
