@@ -73,6 +73,8 @@ final class DestinationWriteTest
     private $random;
     /** @var callable(resource, string): (int|false) */
     private $write;
+    /** @var callable(string): (array<int|string, int>|false) */
+    private $lstat;
 
     /**
      * @param FolderPath                    $rule       the path rule of a folder on this server
@@ -82,8 +84,9 @@ final class DestinationWriteTest
      * @param string                        $sshKey     the extension's private key (Paths::SSH_KEY)
      * @param ?callable(int): string        $random     random_bytes()
      * @param ?callable(resource, string): (int|false) $write fwrite()
+     * @param ?callable(string): (array<int|string, int>|false) $lstat lstat(), of the test file once it is opened
      */
-    public function __construct(FolderPath $rule, string $scratchDir, callable $capture, callable $sftp, string $sshKey, ?callable $random = null, ?callable $write = null)
+    public function __construct(FolderPath $rule, string $scratchDir, callable $capture, callable $sftp, string $sshKey, ?callable $random = null, ?callable $write = null, ?callable $lstat = null)
     {
         $this->rule = $rule;
         $this->scratchDir = rtrim($scratchDir, '/');
@@ -92,6 +95,7 @@ final class DestinationWriteTest
         $this->sshKey = $sshKey;
         $this->random = $random ?? static fn (int $n): string => random_bytes($n);
         $this->write = $write ?? static fn ($handle, string $content): int|false => fwrite($handle, $content);
+        $this->lstat = $lstat ?? static fn (string $path): array|false => @lstat($path);
     }
 
     /** On a server: the server's folders, sftp and the extension's key; local copies beside the known_hosts files. */
@@ -187,7 +191,7 @@ final class DestinationWriteTest
             if (str_starts_with($last, 'rm ')) {
                 if (str_contains($reason, 'no such file') && count($errors) >= 2) {
                     // Nothing of the file is left: the put never made it.
-                    return self::failed(sprintf(self::WRITE_REFUSED, $d->path, $d->host, self::reason($errors[0]), $d->user));
+                    return self::failed(sprintf(self::WRITE_REFUSED, $d->path, $d->host, self::putReason($errors, 2), $d->user));
                 }
 
                 return self::failed(sprintf(self::NOT_REMOVED, $d->path, $d->host, $reason, $name));
@@ -207,10 +211,32 @@ final class DestinationWriteTest
         }
         if ($errors !== [] && $back !== null && strlen($back) < strlen($sent) && str_starts_with($sent, $back)) {
             // The put stopped part way (a full disk or quota); its part was removed.
-            return self::failed(sprintf(self::WRITE_REFUSED, $d->path, $d->host, self::reason($errors[0]), $d->user));
+            return self::failed(sprintf(self::WRITE_REFUSED, $d->path, $d->host, self::putReason($errors, 0), $d->user));
         }
 
         return self::failed(sprintf(self::DIFFERS, $d->path, $d->host));
+    }
+
+    /**
+     * Why the put failed, from the put's own error line: the first line of
+     * sftp's put errors ("dest open \"...\"" when the file could not be
+     * made, "Couldn't write to remote file" when it stopped part way). The
+     * first line on stderr may be the backup server's banner, so without
+     * such a line the reason is taken from the line before the $after
+     * error lines of the commands that followed the put (the get and the
+     * rm).
+     *
+     * @param list<string> $errors
+     */
+    private static function putReason(array $errors, int $after): string
+    {
+        foreach ($errors as $line) {
+            if (str_starts_with($line, 'dest open "') || str_starts_with($line, 'Couldn\'t write to remote file')) {
+                return self::reason($line);
+            }
+        }
+
+        return self::reason($errors[max(0, count($errors) - 1 - $after)] ?? '');
     }
 
     /**
@@ -389,7 +415,7 @@ final class DestinationWriteTest
         }
         clearstatcache(true, $file);
         $opened = fstat($handle);
-        $there = @lstat($file);
+        $there = ($this->lstat)($file);
         if ($opened === false || $there === false || ($there['mode'] & 0170000) !== 0100000
             || $opened['dev'] !== $there['dev'] || $opened['ino'] !== $there['ino']) {
             fclose($handle);

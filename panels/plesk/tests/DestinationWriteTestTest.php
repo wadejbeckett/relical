@@ -46,7 +46,7 @@ final class DestinationWriteTestTest extends TestCase
         return static fn (int $n): string => implode('', array_map('chr', range(1, $n)));
     }
 
-    private function tester(?callable $write = null): DestinationWriteTest
+    private function tester(?callable $write = null, ?callable $lstat = null): DestinationWriteTest
     {
         return new DestinationWriteTest(
             new FolderPath([$this->tmp . '/kept' => 'which holds the subscriptions\' websites'], [], []),
@@ -55,7 +55,8 @@ final class DestinationWriteTestTest extends TestCase
             static fn (): string => '/usr/bin/sftp',
             $this->f->dir . '/etc/ssh/id_ed25519',
             self::random(),
-            $write
+            $write,
+            $lstat
         );
     }
 
@@ -190,6 +191,28 @@ final class DestinationWriteTestTest extends TestCase
         self::assertSame(['ok' => false, 'message' => 'Relical could not write a test file in relical on backup.example.test: no space left on device. Let the user relical write to that folder, or choose another folder, then test again.'], $out);
     }
 
+    public function testAPutThatFailsPartWayAfterABannerGivesThePutsOwnReason(): void
+    {
+        $this->f->remoteDirs[] = '/home/relical/relical';
+        $this->f->sftpFails = ['banner' => 'Welcome to the backup server', 'partial' => 10, 'put' => 'Disk quota exceeded'];
+
+        $out = $this->tester()->sftp($this->destination());
+
+        self::assertSame([], $this->f->remoteFiles, 'the part written is removed');
+        self::assertSame(['ok' => false, 'message' => 'Relical could not write a test file in relical on backup.example.test: disk quota exceeded. Let the user relical write to that folder, or choose another folder, then test again.'], $out);
+    }
+
+    public function testADifferingReadBackAfterABannerIsNotCalledWriteRefused(): void
+    {
+        $this->f->remoteDirs[] = '/home/relical/relical';
+        $this->f->sftpFails = ['banner' => 'Welcome to the backup server', 'corrupt' => true];
+
+        $out = $this->tester()->sftp($this->destination());
+
+        self::assertSame([], $this->f->remoteFiles);
+        self::assertSame(['ok' => false, 'message' => 'The test file read back from relical on backup.example.test differs from the one written, so this destination cannot hold backups safely. Relical removed its test file.'], $out);
+    }
+
     public function testAPartWrittenThatCannotBeRemovedIsNotCalledWriteRefused(): void
     {
         $this->f->remoteDirs[] = '/home/relical/relical';
@@ -223,6 +246,14 @@ final class DestinationWriteTestTest extends TestCase
             ['put' => 'Permission denied'],
             'Relical could not write a test file in relical/host1 on backup.example.test: permission denied. Let the user relical write to that folder, or choose another folder, then test again.',
         ];
+        yield 'write refused, after a banner' => [
+            ['banner' => 'Welcome to the backup server', 'put' => 'Permission denied'],
+            'Relical could not write a test file in relical/host1 on backup.example.test: permission denied. Let the user relical write to that folder, or choose another folder, then test again.',
+        ];
+        yield 'write refused in other words, after a banner' => [
+            ['banner' => 'Welcome to the backup server', 'putLine' => 'open "%s": Read-only file system'],
+            'Relical could not write a test file in relical/host1 on backup.example.test: read-only file system. Let the user relical write to that folder, or choose another folder, then test again.',
+        ];
         yield 'not removed' => [
             ['rm' => 'Permission denied'],
             'Relical wrote and read back a test file in relical/host1 on backup.example.test, but could not remove it: permission denied. Remove the file ' . self::NAME . ' on the backup server, then test again.',
@@ -230,6 +261,14 @@ final class DestinationWriteTestTest extends TestCase
         yield 'no answer after the put started' => [
             ['timeout' => [2, 1]],
             'Relical wrote and read back a test file in relical/host1 on backup.example.test, but could not remove it: no answer within 20 seconds. Remove the file ' . self::NAME . ' on the backup server, then test again.',
+        ];
+        yield 'connection lost after the put started' => [
+            ['drop' => [2, 1]],
+            'Relical wrote and read back a test file in relical/host1 on backup.example.test, but could not remove it: connection closed. Remove the file ' . self::NAME . ' on the backup server, then test again.',
+        ];
+        yield 'connection lost after the put started, after a banner' => [
+            ['banner' => 'Welcome to the backup server', 'drop' => [2, 1]],
+            'Relical wrote and read back a test file in relical/host1 on backup.example.test, but could not remove it: connection closed. Remove the file ' . self::NAME . ' on the backup server, then test again.',
         ];
         yield 'other failure' => [
             ['connect' => [255, "ssh: connect to host backup.example.test port 22: Connection refused\nConnection closed.\n"]],
@@ -374,6 +413,48 @@ final class DestinationWriteTestTest extends TestCase
             ['ok' => false, 'message' => 'Relical could not create the folder ' . $this->tmp . '/plain/relical: not a directory. Check that the disk is mounted and writable, then test again.'],
             $this->tester()->folder($this->tmp . '/plain/relical')
         );
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function otherFiles(): iterable
+    {
+        yield 'another inode' => ['ino'];
+        yield 'another device' => ['dev'];
+        yield 'not a plain file' => ['mode'];
+    }
+
+    /**
+     * The file opened is not the one at the path (a rename or a link in
+     * between): it is left as it is, nothing is written and nothing unlinked.
+     *
+     * @dataProvider otherFiles
+     */
+    public function testAnOpenedFileThatIsNotThePathIsLeftAndNothingIsUnlinked(string $differs): void
+    {
+        $folder = $this->tmp . '/backups';
+        mkdir($folder, 0700);
+        $lstat = static function (string $path) use ($differs): array|false {
+            $stat = @lstat($path);
+            if ($stat === false) {
+                return false;
+            }
+            $stat[$differs] = $differs === 'mode' ? 0120777 : $stat[$differs] + 1;
+
+            return $stat;
+        };
+        $writes = 0;
+        $write = static function ($handle, string $content) use (&$writes): int|false {
+            $writes++;
+
+            return fwrite($handle, $content);
+        };
+
+        $out = $this->tester($write, $lstat)->folder($folder);
+
+        self::assertSame(['ok' => false, 'message' => 'A file named ' . self::NAME . ' is already in ' . $folder . '. Relical left it as it is and wrote nothing. Test again: the next test uses another name.'], $out);
+        self::assertSame(0, $writes, 'nothing written');
+        self::assertSame([self::NAME], array_values(array_diff(scandir($folder) ?: [], ['.', '..'])), 'nothing unlinked');
+        self::assertSame('', file_get_contents($folder . '/' . self::NAME));
     }
 
     public function testAFailedWriteLeavesNoTestFile(): void

@@ -213,7 +213,12 @@ final class DestinationFakes
      * before the time runs out], 'mkdir'|'put'|'get'|'rm' => the reason
      * the server gives, 'partial' => the bytes a put writes before it
      * fails with 'put''s reason, 'corrupt' => true (a get reads other
-     * bytes than the file holds).
+     * bytes than the file holds), 'banner' => a line the server's sshd
+     * writes to stderr before any command (an sshd Banner), 'drop' =>
+     * [session number from 1, commands echoed] (the connection is lost
+     * after the last of them is echoed and before it runs: exit 255,
+     * "Connection closed"), 'putLine' => the whole error line a put
+     * gives instead of "dest open", with %s for the path.
      *
      * @var array<string, mixed>
      */
@@ -239,8 +244,10 @@ final class DestinationFakes
             }
             [$timeoutSession, $runBeforeTimeout] = $this->sftpFails['timeout'] ?? [0, 0];
             $timesOut = $timeoutSession === count($this->sessions);
+            [$dropSession, $echoedBeforeDrop] = $this->sftpFails['drop'] ?? [0, 0];
+            $drops = $dropSession === count($this->sessions);
             $out = '';
-            $err = '';
+            $err = isset($this->sftpFails['banner']) ? $this->sftpFails['banner'] . "\r\n" : '';
             $cwd = $this->remoteHome;
             $ran = 0;
             foreach (explode("\n", $stdin) as $line) {
@@ -252,6 +259,9 @@ final class DestinationFakes
                 }
                 $ran++;
                 $out .= 'sftp> ' . $line . "\n";
+                if ($drops && $ran === $echoedBeforeDrop) {
+                    return ['code' => 255, 'stdout' => $out, 'stderr' => $err . "Connection closed\n", 'timed_out' => false];
+                }
                 $soft = $line[0] === '-';
                 preg_match_all('/"([^"]*)"/', $line, $m);
                 $args = $m[1];
@@ -332,6 +342,9 @@ final class DestinationFakes
                     $this->remoteFiles[$path] = substr((string) file_get_contents($args[0]), 0, (int) $this->sftpFails['partial']);
 
                     return sprintf('Couldn\'t write to remote file "%s": %s', $path, $this->sftpFails['put'] ?? 'Failure');
+                }
+                if (isset($this->sftpFails['putLine'])) {
+                    return sprintf((string) $this->sftpFails['putLine'], $path);
                 }
                 if (isset($this->sftpFails['put'])) {
                     return sprintf('dest open "%s": %s', $path, $this->sftpFails['put']);
