@@ -359,9 +359,10 @@ class IndexController extends pm_Controller_Action
     }
 
     /**
-     * Add destination. GET: the empty form. POST: Save runs the connection
-     * test as root and stores the destination only when it passes; a
-     * failed test keeps the form as typed and stores nothing.
+     * Add a destination (SCREENS-3.md section 4). GET: the empty form.
+     * POST: Save runs the connection test as root and stores the
+     * destination only when it passes; a failed test keeps the form as
+     * typed and stores nothing.
      */
     public function destinationAddAction()
     {
@@ -372,7 +373,7 @@ class IndexController extends pm_Controller_Action
                 return;
             }
         }
-        $this->view->pageTitle = 'Add destination';
+        $this->view->pageTitle = DestinationsView::ADD;
         $this->view->zone = DestinationsView::zoneLine(self::zone(), new DateTimeImmutable('now'));
         $this->view->form = $form;
         $this->view->checkUrl = pm_Context::getActionUrl('index', 'destination-check');
@@ -410,6 +411,7 @@ class IndexController extends pm_Controller_Action
         $this->view->pageTitle = (string) $record['name'];
         $this->view->zone = DestinationsView::zoneLine(self::zone(), new DateTimeImmutable('now'));
         $this->view->destinationId = $id;
+        $this->view->destinationType = (string) $record['type'];
         $this->view->facts = DestinationsView::facts($record, is_string($result['data']['host_key'] ?? null) ? $result['data']['host_key'] : null, self::zone());
         $this->view->form = $form;
         $this->view->checkUrl = pm_Context::getActionUrl('index', 'destination-check');
@@ -421,9 +423,11 @@ class IndexController extends pm_Controller_Action
     /**
      * The page script's buttons, POST only (Plesk's forgery token), each
      * answered as JSON: `op=scan` (Check host key: the host key the typed
-     * host offers now), `op=test` (Test connection of the values as typed,
-     * on Add destination; stores nothing) and `op=probe` (Test connection
-     * of a saved destination, `id`; kept as its last test).
+     * host offers now, and whether it is the trusted one), `op=test` (Test
+     * connection of the values of the chosen type as typed, on Add a
+     * destination; stores nothing) and `op=probe` (Test connection of a
+     * saved destination, `id`; kept as its last test). DestinationsView::check
+     * builds each request and its answer.
      */
     public function destinationCheckAction()
     {
@@ -432,38 +436,8 @@ class IndexController extends pm_Controller_Action
             $this->_helper->json(['ok' => false, 'message' => 'Use the buttons of the destination page.']);
             return;
         }
-        $post = $request->getPost();
-        $text = static fn (string $key): string => is_string($post[$key] ?? null) ? trim($post[$key]) : '';
-        $id = $text('id');
-        $op = $text('op');
-        try {
-            if ($id !== '') {
-                DestinationRecord::id($id);
-            }
-            if ($op === 'probe') {
-                if ($id === '') {
-                    throw new InvalidArgumentException('Test connection needs a saved destination');
-                }
-                // As the administrator acting, so the record's test is audited with the login (probe.php <id> runs as root).
-                $result = RootScripts::run('destinations.php', ['test-saved', $id, $this->actor()], self::SCRIPT_TIMEOUT);
-            } else {
-                // Check host key needs only the host and port (DestinationsView::checkPayload).
-                $result = RootScripts::run('destinations.php', [$op, DestinationsView::checkPayload($op, $post)], self::SCRIPT_TIMEOUT);
-            }
-        } catch (InvalidArgumentException $e) {
-            $this->_helper->json(['ok' => false, 'message' => ucfirst($e->getMessage()) . '.']);
-            return;
-        }
-        $data = $result['data'];
-        if ($result['code'] !== 0 || !is_array($data)) {
-            $this->_helper->json(['ok' => false, 'message' => DestinationsView::refusal(RootScripts::error($result))]);
-            return;
-        }
-        if ($op === 'scan') {
-            $this->_helper->json(['ok' => true, 'fingerprint' => (string) ($data['fingerprint'] ?? ''), 'pinned' => ($data['pinned'] ?? false) === true]);
-            return;
-        }
-        $this->_helper->json(['ok' => ($data['ok'] ?? false) === true, 'message' => (string) ($data['message'] ?? '')]);
+        // As the administrator acting, so a saved record's test is audited with the login (test-saved runs as root).
+        $this->_helper->json(DestinationsView::check($request->getPost(), $this->actor(), static fn (array $args): array => RootScripts::run('destinations.php', $args, self::SCRIPT_TIMEOUT)));
     }
 
     /** A destination's page. Public for DestinationsView::rows(). */
@@ -477,9 +451,20 @@ class IndexController extends pm_Controller_Action
     {
         $form = new pm_Form_Simple();
         foreach (DestinationsView::formFields($record) as $field) {
+            // Every refusal under a field is the record's or the page's
+            // (SCREENS-3 4a, 4e), never Zend's: a required field gets no
+            // NotEmpty (a folder's Save leaves Host empty) and the select no
+            // InArray (DestinationRecord refuses a type no screen offers).
             $options = ['label' => $field['label'], 'value' => $field['value'], 'required' => $field['required']];
+            if ($field['required']) {
+                $options['autoInsertNotEmptyValidator'] = false;
+            }
             if ($field['options'] !== []) {
                 $options['multiOptions'] = $field['options'];
+                $options['registerInArrayValidator'] = false;
+            }
+            if ($field['disabled'] !== []) {
+                $options['disable'] = $field['disabled'];
             }
             if ($field['description'] !== '') {
                 $options['description'] = $field['description'];
@@ -500,18 +485,21 @@ class IndexController extends pm_Controller_Action
 
     /**
      * Has root test and store the form's destination (destinations.php add
-     * or set). A refused value goes under its field; a failed test under
-     * Host, with the form kept as typed and nothing stored.
+     * or set), reading only the fields of its type (SCREENS-3 4a, 4f). A
+     * refused value goes under its field; a refusal of the save or a
+     * failed test under Host (SFTP) or Path (a folder) and at the top,
+     * with the form kept as typed and nothing stored.
      *
      * @param ?array<string, mixed> $record the saved record, null for a new one
      * @return bool whether it was stored
      */
     private function saveDestination(pm_Form_Simple $form, ?array $record): bool
     {
-        $input = DestinationsView::posted([$form, 'getValue']);
+        $input = DestinationsView::posted([$form, 'getValue'], $record === null ? null : (string) $record['type']);
+        $type = (string) ($input['type'] ?? DestinationRecord::TYPE_SFTP);
         $errors = DestinationRecord::errors($input);
         foreach ($errors as $field => $message) {
-            $form->getElement(DestinationsView::ELEMENTS[$field])->addError($message . '.');
+            $this->destinationError($form, DestinationsView::errorElement($field), $message . '.');
         }
         if ($errors !== []) {
             return false;
@@ -520,30 +508,36 @@ class IndexController extends pm_Controller_Action
         $fingerprint = trim((string) $form->getValue(DestinationsView::FINGERPRINT_ELEMENT));
         $rev = $record === null ? null : (int) $form->getValue(DestinationsView::REV_ELEMENT);
         try {
-            $payload = DestinationsView::savePayload($values, $fingerprint, $rev);
+            $payload = DestinationsView::savePayload($values, $fingerprint, $rev, $input['type'] ?? null);
             $args = $record === null ? ['add', $this->actor(), $payload] : ['set', (string) $record['id'], $this->actor(), $payload];
         } catch (Throwable $e) {
-            $form->getElement(DestinationsView::ELEMENTS['host'])->addError(ucfirst($e->getMessage()) . '.');
+            $this->destinationError($form, DestinationsView::testElement($type), ucfirst($e->getMessage()) . '.');
             return false;
         }
         $result = RootScripts::run('destinations.php', $args, self::SCRIPT_TIMEOUT);
         $data = $result['data'];
         if ($result['code'] !== 0 || !is_array($data)) {
             $message = DestinationsView::refusal(RootScripts::error($result));
-            $field = str_starts_with($message, 'Name ') ? 'name' : 'host';
-            $form->getElement(DestinationsView::ELEMENTS[$field])->addError($message . '.');
+            $this->destinationError($form, DestinationsView::refusalElement($type, $message), $message . '.');
             $this->_status->addMessage('error', $message . '.');
             return false;
         }
         if (($data['ok'] ?? false) !== true) {
             $message = DestinationsView::notSaved((string) ($data['message'] ?? ''));
-            $form->getElement(DestinationsView::ELEMENTS['host'])->addError($message);
+            $this->destinationError($form, DestinationsView::testElement($type), $message);
             $this->_status->addMessage('error', $message);
             return false;
         }
-        $this->_status->addMessage('info', DestinationsView::saved($values['name'], $record === null));
+        $this->_status->addMessage('info', DestinationsView::saved((string) $values['name'], $record === null));
 
         return true;
+    }
+
+    /** $message under the destination form's $element, or under Name when the page has no such field. */
+    private function destinationError(pm_Form_Simple $form, string $element, string $message): void
+    {
+        $field = $form->getElement($element) ?? $form->getElement(DestinationsView::ELEMENTS['name']);
+        $field->addError($message);
     }
 
     /**

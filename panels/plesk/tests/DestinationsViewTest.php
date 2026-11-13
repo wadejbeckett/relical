@@ -13,9 +13,9 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * The tab frame and the Destinations tab's pages rendered with what
- * IndexController hands them, in CONTENT's words (s-destinations,
- * s-destination-add, s-destination-storagebox), and the scan that keeps
- * every storage company's name out of them.
+ * IndexController hands them, in the words of SCREENS-3.md (section 3, the
+ * list; section 4, Add a destination; section 5, a saved destination's
+ * page), and the scan that keeps every storage company's name out of them.
  */
 final class DestinationsViewTest extends TestCase
 {
@@ -77,27 +77,6 @@ final class DestinationsViewTest extends TestCase
             + ['last_test' => $test];
     }
 
-    /** The form as pm_Form_Simple would draw its elements, enough for the page to name them. */
-    private static function form(?array $record): string
-    {
-        $html = '';
-        foreach (DestinationsView::formFields($record) as $field) {
-            $html .= sprintf('<div class="form-row"><label>%s%s</label>', $field['label'], $field['required'] ? ' *' : '');
-            if ($field['type'] === 'select') {
-                $html .= '<select name="' . $field['name'] . '">';
-                foreach ($field['options'] as $value => $label) {
-                    $html .= sprintf('<option value="%s"%s>%s</option>', $value, $value === $field['value'] ? ' selected' : '', $label);
-                }
-                $html .= '</select>';
-            } else {
-                $html .= sprintf('<input name="%s" value="%s">', $field['name'], htmlspecialchars($field['value']));
-            }
-            $html .= '</div>';
-        }
-
-        return PageMarkup::pleskForm($html);
-    }
-
     private static function zone(): DateTimeZone
     {
         return new DateTimeZone('Africa/Johannesburg');
@@ -136,10 +115,106 @@ final class DestinationsViewTest extends TestCase
         self::assertStringNotContainsString('renderTabs', (string) file_get_contents(self::VIEWS . 'settings.phtml'));
     }
 
-    public function testTheDestinationsTabListsTheRecords(): void
+    /** @return array<string, mixed> a folder on this server */
+    private static function folderRecord(string $id, ?array $test): array
+    {
+        return array_replace(
+            DestinationRecord::create($id, DestinationFakes::FOLDER, $test ?? ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Written.'], 'admin', DestinationFakes::NOW, DestinationRecord::TYPE_FOLDER),
+            ['last_test' => $test]
+        );
+    }
+
+    /**
+     * The form as pm_Form_Simple draws it (measured on the lab's Plesk,
+     * docs/build/v2: a row <element>-form-row, its name box with the
+     * label and Plesk's required mark, its value box with the field, the
+     * errors and the description; a select as Zend's FormSelect draws it,
+     * a disable list as disabled options).
+     */
+    private static function pleskForm(?array $record): string
+    {
+        $html = '';
+        foreach (DestinationsView::formFields($record) as $field) {
+            $html .= sprintf(
+                '<div id="%1$s-form-row" class="form-row"><div class="field-name"><label for="%1$s">%2$s&nbsp;%3$s</label></div><div class="field-value">',
+                $field['name'],
+                htmlspecialchars($field['label']),
+                $field['required'] ? '<span class="required">*</span>' : ''
+            );
+            if ($field['type'] === 'select') {
+                $html .= sprintf('<select name="%1$s" id="%1$s">', $field['name']);
+                foreach ($field['options'] as $value => $label) {
+                    $html .= sprintf(
+                        "\n    <option value=\"%s\"%s%s>%s</option>",
+                        $value,
+                        (string) $value === $field['value'] ? ' selected="selected"' : '',
+                        in_array((string) $value, $field['disabled'], true) ? ' disabled="disabled"' : '',
+                        htmlspecialchars($label)
+                    );
+                }
+                $html .= "\n</select>";
+            } else {
+                $html .= sprintf('<input type="text" name="%1$s" id="%1$s" value="%2$s" class="input-text">', $field['name'], htmlspecialchars($field['value']));
+            }
+            $html .= sprintf('<span id="%s-errors" class="field-errors" style="display:none;"></span>', $field['name']);
+            if ($field['description'] !== '') {
+                $html .= '<span class="hint">' . htmlspecialchars($field['description']) . '</span>';
+            }
+            $html .= '</div></div>';
+        }
+        $html .= '<input type="hidden" name="dest_fingerprint" value="" id="dest_fingerprint">';
+
+        return PageMarkup::pleskForm($html);
+    }
+
+    private static function addPage(): string
+    {
+        return self::render(self::VIEWS . 'destination-add.phtml', [
+            'zone' => 'Server time: SAST (UTC+2)', 'form' => self::pleskForm(null), 'checkUrl' => '/check',
+            'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
+        ]);
+    }
+
+    /** @param array<string, mixed> $record */
+    private static function savedPage(array $record, ?string $hostKey): string
+    {
+        return self::render(self::VIEWS . 'destination.phtml', [
+            'zone' => 'Server time: SAST (UTC+2)', 'destinationId' => (string) $record['id'], 'destinationType' => (string) $record['type'],
+            'facts' => DestinationsView::facts($record, $hostKey, self::zone()), 'form' => self::pleskForm($record),
+            'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
+        ]);
+    }
+
+    /** The text of $html without tags, with its white space made single spaces. */
+    private static function text(string $html): string
+    {
+        return trim((string) preg_replace('/\s+/u', ' ', html_entity_decode(strip_tags(str_replace('<', ' <', $html)), ENT_QUOTES | ENT_HTML5, 'UTF-8')));
+    }
+
+    /** The markup of the element with $id, up to its matching end tag. */
+    private static function element(string $html, string $id): string
+    {
+        $dom = new \DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $dom->loadHTML('<?xml encoding="UTF-8"><!DOCTYPE html><html><body>' . $html . '</body></html>');
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+        $node = (new \DOMXPath($dom))->query('//*[@id="' . $id . '"]');
+        self::assertNotFalse($node);
+        self::assertSame(1, $node->length, '#' . $id . ' once');
+
+        return (string) $dom->saveHTML($node->item(0));
+    }
+
+    /** SCREENS-3.md section 3. */
+    public function testTheDestinationsListHasTheColumnsOfSection3(): void
     {
         $records = [
             self::record('d2', 'Backup host', false, ['time' => '2026-11-11T07:00:00Z', 'ok' => false, 'message' => 'No answer.']),
+            self::folderRecord('d3', null),
             self::record('d1', 'Storage two', true, ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Connected.']),
         ];
         $html = self::render(self::VIEWS . 'destinations.phtml', [
@@ -152,60 +227,108 @@ final class DestinationsViewTest extends TestCase
 
         self::assertStringContainsString('<li class="active"><a href="/modules/relical/index.php/index/destinations">Destinations</a></li>', $html);
         self::assertStringContainsString('Server time: SAST (UTC+2)', $html);
-        self::assertMatchesRegularExpression('#<a class="relical-button relical-primary" href="/add">Add destination</a>#', $html);
-        self::assertMatchesRegularExpression('#<th>Name</th><th>Destination type</th><th>Owner</th><th>Last test</th></tr>#', $html);
-        foreach (['Restore only', 'Recovery file', 'Used by', 'Stored'] as $notBuilt) {
-            self::assertStringNotContainsString($notBuilt, $html, 'a column not built in this version is left off');
-        }
-        self::assertMatchesRegularExpression('#<a href="/destination\?id=d1">Storage two</a></td>\s*<td>SFTP server</td>\s*<td>Provider</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>#', $html);
-        self::assertMatchesRegularExpression('#<a href="/destination\?id=d2">Backup host</a></td>\s*<td>SFTP server</td>\s*<td>Provider</td>\s*<td><span class="relical-pill relical-pill-fail">Failed</span> 11 Nov 2026 09:00</td>#', $html);
-        self::assertStringContainsString('2 items total', $html);
+        self::assertStringContainsString('<a class="relical-button relical-primary" id="relical-add-destination" href="/add">Add a destination</a>', $html);
+        self::assertStringContainsString('<th>Name</th><th>Destination type</th><th>Where</th><th>Last test</th></tr>', $html);
+        self::assertStringNotContainsString('Owner', $html, 'no Owner column');
+        self::assertStringNotContainsString('Provider', $html);
+        self::assertMatchesRegularExpression('#<a href="/destination\?id=d1">Storage two</a></td>\s*<td>SFTP server</td>\s*<td>backup2@sftp2\.example\.test, port 23, folder relical</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>#', $html);
+        self::assertMatchesRegularExpression('#<a href="/destination\?id=d2">Backup host</a></td>\s*<td>SFTP server</td>\s*<td>relical@backup\.example\.test, port 22, folder relical</td>\s*<td><span class="relical-pill relical-pill-fail">Failed</span> 11 Nov 2026 09:00</td>#', $html);
+        self::assertMatchesRegularExpression('#<a href="/destination\?id=d3">Local disk</a></td>\s*<td>A folder on this server</td>\s*<td>/var/backups/relical</td>\s*<td>&ndash;</td>#', $html);
+        self::assertStringContainsString('3 items total', $html);
+        self::assertSame(['Name', 'Destination type', 'Where', 'Last test'], DestinationsView::COLUMNS);
 
         $empty = self::render(self::VIEWS . 'destinations.phtml', [
             'tabs' => Tabs::admin('destinations', [self::class, 'url']), 'zone' => '', 'addUrl' => '/add', 'error' => '', 'rows' => [],
         ]);
-        self::assertStringContainsString('No destinations yet.', $empty);
-        self::assertStringContainsString('0 items total', $empty);
+        self::assertStringContainsString('<p>No destinations yet. A destination is where backups are stored.</p>', $empty);
+        self::assertStringNotContainsString('<table', $empty);
+        self::assertStringNotContainsString('items total', $empty, 'no "items total" on an empty list');
+        self::assertStringContainsString('id="relical-add-destination"', $empty);
         self::assertSame('1 item total', DestinationsView::itemsTotal(1));
+
+        $error = self::render(self::VIEWS . 'destinations.phtml', [
+            'tabs' => Tabs::admin('destinations', [self::class, 'url']), 'zone' => '', 'addUrl' => '/add',
+            'error' => 'The destinations could not be read: exit 1', 'rows' => [],
+        ]);
+        self::assertStringContainsString('<p class="relical-error">The destinations could not be read: exit 1</p>', $error);
+        self::assertStringNotContainsString('No destinations yet', $error);
     }
 
-    public function testAddDestinationShowsTheFormInContentsWords(): void
+    /** SCREENS-3.md 4a, 4b: Add a destination as a browser gets it, before its script runs. */
+    public function testAddADestinationShowsTheRowsOf4a(): void
     {
-        $html = self::render(self::VIEWS . 'destination-add.phtml', [
-            'zone' => 'Server time: SAST (UTC+2)',
-            'form' => self::form(null),
-            'checkUrl' => '/check',
-            'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
-        ]);
+        $html = self::addPage();
 
         self::assertStringNotContainsString('class="tabs"', $html, 'an inner page has no tab bar');
-        foreach (['Name *', 'Host *', 'Port', 'User *', 'Path *'] as $label) {
-            self::assertStringContainsString('<label>' . $label . '</label>', $html);
-        }
-        self::assertStringContainsString('<input name="dest_port" value="22">', $html, 'Port starts at 22');
-        self::assertStringContainsString('<input name="dest_path" value="">', $html, 'Path starts empty');
+        self::assertStringContainsString('<label for="dest_name">Name&nbsp;<span class="required">*</span></label>', $html);
+        self::assertStringContainsString('<label for="dest_type">Destination type&nbsp;<span class="required">*</span></label>', $html);
+        self::assertStringContainsString('<label for="dest_path">Folder&nbsp;<span class="required">*</span></label>', $html);
+        self::assertStringContainsString('<label for="dest_folder_path">Path&nbsp;<span class="required">*</span></label>', $html);
+        self::assertStringContainsString('<label for="dest_port">Port&nbsp;</label>', $html);
+        self::assertStringContainsString('<span class="hint">For example: Offsite backup server</span>', $html);
+        self::assertStringContainsString('<span class="hint">Created if it does not exist. A folder name starts in the user&#039;s home folder; a name starting with / is a full path.</span>', $html);
+        self::assertStringContainsString('<span class="hint">An absolute path on this server, for example a disk or share you mounted. Created if it does not exist.</span>', $html);
+        self::assertStringContainsString('<input type="text" name="dest_port" id="dest_port" value="22" class="input-text">', $html, 'Port starts at 22');
+        self::assertStringContainsString(
+            '<select name="dest_type" id="dest_type">'
+            . "\n    <option value=\"sftp\" selected=\"selected\">SFTP server</option>"
+            . "\n    <option value=\"folder\">A folder on this server</option>"
+            . "\n    <option value=\"s3\" disabled=\"disabled\">S3-compatible storage (not yet available)</option>"
+            . "\n    <option value=\"other-cloud\" disabled=\"disabled\">Other cloud storage (not yet available)</option>"
+            . "\n    <option value=\"rest\" disabled=\"disabled\">restic REST server (not yet available)</option>"
+            . "\n    <option value=\"rclone\" disabled=\"disabled\">FTP and other services, through rclone (not yet available)</option>"
+            . "\n</select>",
+            $html
+        );
         self::assertNoPreset($html);
-        self::assertMatchesRegularExpression('#<span class="relical-label">Destination type</span><span>SFTP</span>#', $html);
-        self::assertMatchesRegularExpression('#<span class="relical-label">Authentication</span><span>This server&\#039;s key</span>#', $html);
-        self::assertMatchesRegularExpression('#<label class="relical-label" for="relical-public-key">This server&\#039;s public key</label>#', $html);
+        self::assertStringNotContainsString('id="relical-dest-type"', $html, 'the type is the select here');
+
+        // Row 7: Sign in with.
+        self::assertSame("Sign in with This server's key (recommended) Password (not yet available)", self::text(self::element($html, 'relical-dest-auth')));
+        self::assertMatchesRegularExpression('#<input type="radio" id="relical-dest-auth-key" checked>#', $html);
+        self::assertMatchesRegularExpression('#<label class="relical-choice relical-not-available"><input type="radio" id="relical-dest-auth-password" disabled> Password \(not yet available\)</label>#', $html);
+        // Row 8: This server's key, with Copy and the helper.
+        self::assertSame("This server's key Copy Add this line to the file .ssh/authorized_keys of this user on the backup server.", self::text(self::element($html, 'relical-dest-key')));
+        self::assertStringContainsString('<label class="relical-label" for="relical-public-key">This server&#039;s key</label>', $html);
         self::assertStringContainsString('value="' . self::PUBLIC_KEY . '"', $html);
         self::assertStringContainsString('<button type="button" class="relical-button" id="relical-copy">Copy</button>', $html);
-        self::assertStringContainsString('Add it to <span class="relical-code">authorized_keys</span> of the SFTP user', $html);
-        self::assertStringContainsString('>Check host key</button>', $html);
-        self::assertMatchesRegularExpression('#<span class="relical-label">Owner</span><span>Provider</span>#', $html);
-        self::assertStringContainsString('>Test connection</button>', $html);
-        self::assertStringContainsString('<span class="relical-hint">Save also runs the test</span>', $html);
-        foreach (['Restore only', 'Remove', 'A client'] as $notBuilt) {
-            self::assertStringNotContainsString($notBuilt, $html);
-        }
+        // Row 9: Test.
+        self::assertSame('Test Test connection Save runs the test again.', self::text(self::element($html, 'relical-dest-connection')));
+        self::assertStringContainsString('<button type="button" class="relical-button" id="relical-test">Test connection</button>', $html);
+        self::assertStringContainsString('<span class="relical-result" id="relical-test-result" role="status"></span>', $html);
+        // Rows 10 to 12: More options, its box with Belongs to and Use only to restore from.
+        self::assertSame('› More options: who it belongs to, use only to restore from', self::text(self::element($html, 'relical-dest-more')));
+        self::assertStringContainsString('<button type="button" class="relical-link" id="relical-dest-more" aria-expanded="false" aria-controls="relical-dest-more-box">', $html);
+        self::assertSame(
+            "Belongs to You, the server administrator A customer (not yet available) A customer's destination holds only that customer's subscriptions. "
+            . 'Use only to restore from Never write to this destination (not yet available) Used to read the backups of an old server. Jobs cannot choose it.',
+            self::text(self::element($html, 'relical-dest-more-box'))
+        );
+        self::assertMatchesRegularExpression('#<input type="radio" id="relical-dest-owner-you" checked> You, the server administrator</label>#', $html);
+        self::assertMatchesRegularExpression('#<input type="radio" id="relical-dest-owner-customer" disabled> A customer \(not yet available\)</label>#', $html);
+        self::assertMatchesRegularExpression('#<input type="checkbox" id="relical-dest-restore-only" disabled> Never write to this destination \(not yet available\)</label>#', $html);
+        self::assertStringNotContainsString('relical-dest-restore-only" checked', $html, 'unticked');
+        // Rows 7, 8, 11 and 12 post nothing: no control of the page's own rows has a name.
+        self::assertSame(0, preg_match('/\sname="/', self::element($html, 'relical-dest')), 'the page\'s own rows post nothing');
+        // The four greyed choices of the page say so, and none is checked.
+        self::assertSame(3, substr_count(self::element($html, 'relical-dest'), '(not yet available)'));
+        self::assertStringContainsString('<style type="text/css">' . "\n" . '.relical-not-available { color: #999; }', $html, 'the shared Not available yet style');
+
+        // Check host key and its result line, in the HTML as it arrives.
+        self::assertMatchesRegularExpression(
+            '#<div id="relical-dest-host-key">\s*<button type="button" class="relical-button" id="relical-check-host-key">Check host key</button>\s*'
+            . '<span class="relical-result" id="relical-host-key" role="status"></span>\s*</div>#',
+            $html
+        );
 
         $config = self::config($html);
         self::assertSame('add', $config['mode']);
         self::assertSame('', $config['id']);
+        self::assertSame('', $config['type']);
         self::assertSame('/check', $config['checkUrl']);
-        self::assertSame('Saving trusts this key', $config['words']['trusts']);
-        self::assertSame('Host key fingerprint:', $config['words']['fingerprint']);
-        self::assertSame(['name' => 'dest_name', 'host' => 'dest_host', 'port' => 'dest_port', 'user' => 'dest_user', 'path' => 'dest_path', 'fingerprint' => 'dest_fingerprint'], $config['names']);
+        self::assertSame(['name' => 'dest_name', 'type' => 'dest_type', 'host' => 'dest_host', 'port' => 'dest_port', 'user' => 'dest_user', 'path' => 'dest_path', 'folder_path' => 'dest_folder_path', 'fingerprint' => 'dest_fingerprint'], $config['names']);
+        self::assertSame(DestinationsView::typeRows(), $config['rows']);
+        self::assertSame(['button' => 'relical-dest-more', 'box' => 'relical-dest-more-box'], $config['more']);
         // The page script posts with the form's own forgery token.
         self::assertStringContainsString("document.querySelector('input[name=\"forgery_protection_token\"]')", $html);
 
@@ -215,76 +338,185 @@ final class DestinationsViewTest extends TestCase
         self::assertStringContainsString('The public key could not be read: /etc/relical/ssh/id_ed25519.pub is missing', $broken);
     }
 
-    public function testADestinationsPageShowsItsFactsAndTheSavedValues(): void
+    /** SCREENS-3.md 4c: the words of the host key line, which the page script writes. */
+    public function testTheHostKeyLineHasTheWordsOf4c(): void
+    {
+        $config = self::config(self::addPage());
+        self::assertSame('Host key: ED25519', $config['words']['hostKey']);
+        self::assertSame('Saving trusts this host key. If it changes later, backups stop until you check it again.', $config['words']['trusts']);
+        self::assertSame('This is the trusted host key.', $config['words']['matches']);
+        self::assertSame("This is not the trusted host key. Saving trusts this one instead. Save only if you know the backup server's key changed.", $config['words']['other']);
+        self::assertSame('Checking…', $config['words']['checking']);
+        self::assertSame('Testing…', $config['words']['testing']);
+        self::assertSame('The server did not answer.', $config['words']['noAnswer']);
+        self::assertSame('Port', $config['words']['port']);
+
+        $script = PageMarkup::script(self::addPage(), 'relical-dest');
+        // First line "Host key: ED25519 " then the fingerprint in the code style; the second line says what Save does with it.
+        self::assertStringContainsString("line.textContent = cfg.words.hostKey + ' '; var code = document.createElement('span'); code.className = 'relical-code'; code.textContent = answer.fingerprint; line.appendChild(code);", $script);
+        self::assertStringContainsString("note.className = 'relical-hint'; note.textContent = answer.trusted === 'same' ? cfg.words.matches : (answer.trusted === 'other' ? cfg.words.other : cfg.words.trusts); line.appendChild(note);", $script);
+        // No answer, a refused field (the answer's message) or no answer from the page: the pill Failed and the message.
+        self::assertStringContainsString('if (!answer.ok) { pill(line, false, answer.message || cfg.words.noAnswer); return; }', $script);
+        self::assertStringContainsString("then(done, function () { done({ ok: false, message: cfg.words.noAnswer }); });", $script);
+        // Typing in Host or Port clears the line and forgets the checked key.
+        self::assertStringContainsString("['host', 'port'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('input', forget); } });", $script);
+        self::assertStringNotContainsString('pinned', $script);
+    }
+
+    /** SCREENS-3.md 4a, 4b, 4d: what the page script does on Add a destination. */
+    public function testThePageScriptShowsTheRowsOfTheChosenTypeAndPostsPerType(): void
+    {
+        $script = PageMarkup::script(self::addPage(), 'relical-dest');
+        // The rows of the chosen type shown, the other's hidden; a change of type clears the test result and keeps Name.
+        self::assertStringContainsString("function showType(type) { Object.keys(cfg.rows).forEach(function (each) { cfg.rows[each].forEach(function (part) { var row = rowOf(part); if (row) { row.style.display = each === type ? '' : 'none'; } }); }); }", $script);
+        self::assertStringContainsString("var typeField = field('type'); var chosen = function () { return cfg.type !== '' ? cfg.type : (typeField ? typeField.value : 'sftp'); }; showType(chosen());", $script);
+        self::assertStringContainsString("if (typeField) { typeField.addEventListener('change', function () { showType(chosen()); clearResult(); }); }", $script);
+        self::assertStringNotContainsString("field('name')", $script, 'Name is never touched');
+        // Changing Destination type, Host, Port, User, Folder or Path clears the result.
+        self::assertStringContainsString("['host', 'port', 'user', 'path', 'folder_path'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('input', clearResult); } });", $script);
+        // The test posts per type (4d).
+        self::assertStringContainsString(
+            "var params = chosen() === 'folder' ? { op: 'test', type: 'folder', id: cfg.id, path: value('folder_path') } : { op: 'test', type: 'sftp', id: cfg.id, host: value('host'), port: value('port'), user: value('user'), path: value('path'), fingerprint: fp ? fp.value : '' };",
+            $script
+        );
+        // More options: closed at first, the arrow turned down while open.
+        self::assertStringContainsString("var more = document.getElementById(cfg.more.button); var moreBox = document.getElementById(cfg.more.box); if (more && moreBox) { moreBox.hidden = true; more.addEventListener('click', function () { moreBox.hidden = !moreBox.hidden; more.setAttribute('aria-expanded', moreBox.hidden ? 'false' : 'true'); }); }", $script);
+        self::assertStringContainsString('#relical-dest-more[aria-expanded="true"] .relical-more-arrow { display: inline-block; transform: rotate(90deg); }', self::addPage());
+        self::assertStringContainsString('#relical-dest-more-box[hidden] { display: none; }', self::addPage());
+    }
+
+    /**
+     * Host, Port and Check host key on one row (4a row 3; the owner, 12
+     * November 2026: "Host key button should be next to the hostname
+     * surely?"): the page script puts the word Port, Port's own row and
+     * the box of Check host key into the Host row's value, right after the
+     * Host field; Port's name box leaves the flow by its row id.
+     */
+    public function testHostPortAndCheckHostKeyStandOnOneRow(): void
+    {
+        $pages = ['add' => self::addPage(), 'edit' => self::savedPage(self::record('d1', 'Storage two', true, null), DestinationFakes::FINGERPRINT)];
+        foreach ($pages as $mode => $html) {
+            self::assertNotContains('#relical-dest-host-key', DestinationsView::formOrder($mode), $mode . ': no row of its own');
+            self::assertSame(['box' => 'relical-dest-host-key', 'field' => 'dest_host', 'port' => 'dest_port'], self::config($html)['hostKey'], $mode);
+            self::assertStringNotContainsString('<span class="relical-label">Host key</span>', $html, $mode);
+            $script = PageMarkup::script($html, 'relical-dest');
+            self::assertStringContainsString(
+                "var hostKey = document.getElementById(cfg.hostKey.box); var hostField = document.querySelector('[name=\"' + cfg.hostKey.field + '\"]'); "
+                . "var hostValue = hostField && hostField.closest ? hostField.closest('.field-value') : null; var portRow = rowOf(cfg.hostKey.port); "
+                . "if (hostValue && hostField.parentNode === hostValue) { var anchor = hostField; if (portRow) { var word = document.createElement('span'); word.id = 'relical-dest-port-word'; word.textContent = cfg.words.port; "
+                . 'hostValue.insertBefore(word, anchor.nextSibling); hostValue.insertBefore(portRow, word.nextSibling); anchor = portRow; } if (hostKey) { hostValue.insertBefore(hostKey, anchor.nextSibling); } }',
+                $script,
+                $mode
+            );
+            // Port's row inside the Host row, its name box out of the flow, by ids.
+            self::assertStringContainsString('#dest_host-form-row #dest_port-form-row { display: inline; margin: 0; padding: 0; border: 0; }', $html, $mode);
+            // Port's name hides only once Port stands in the Host row beside the word "Port"; without the script Port keeps its own row and its name (layout rule 12).
+            self::assertStringNotContainsString("\n#dest_port-form-row > .field-name", $html, $mode);
+            self::assertStringContainsString('#dest_host-form-row #dest_port-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }', $html, $mode);
+            self::assertStringContainsString('#dest_host-form-row #dest_port-form-row > .field-value { display: inline; margin: 0; padding: 0; width: auto; float: none; }', $html, $mode);
+            self::assertStringContainsString('#relical-dest-port-word { margin: 0 6px 0 12px; }', $html, $mode);
+            self::assertStringContainsString('#relical-dest-host-key { display: inline;', $html, $mode);
+            self::assertStringContainsString('#relical-host-key { display: block;', $html, $mode);
+        }
+    }
+
+    /** SCREENS-3.md section 5: a saved SFTP destination's page. */
+    public function testASavedSftpDestinationsPage(): void
     {
         $record = self::record('d1', 'Storage two', true, ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Connected.']);
-        $html = self::render(self::VIEWS . 'destination.phtml', [
-            'zone' => 'Server time: SAST (UTC+2)',
-            'destinationId' => 'd1',
-            'facts' => DestinationsView::facts($record, DestinationFakes::FINGERPRINT, self::zone()),
-            'form' => self::form($record),
-            'checkUrl' => '/check',
-            'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
-        ]);
+        $html = self::savedPage($record, DestinationFakes::FINGERPRINT);
 
         self::assertStringNotContainsString('class="tabs"', $html);
         self::assertMatchesRegularExpression('#<td>Last test</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>#', $html);
         self::assertMatchesRegularExpression('#<td>Host key</td>\s*<td>trusted, <span class="relical-code">' . preg_quote(DestinationFakes::FINGERPRINT, '#') . '</span></td>#', $html);
         self::assertStringContainsString('<button type="button" class="relical-button" id="relical-probe">Test connection</button>', $html);
-        self::assertStringContainsString('>Check host key</button>', $html);
-        self::assertStringContainsString('<input name="dest_name" value="Storage two">', $html);
-        self::assertStringContainsString('<input name="dest_host" value="sftp2.example.test">', $html);
-        self::assertStringContainsString('<input name="dest_port" value="23">', $html);
-        self::assertStringContainsString('<input name="dest_user" value="backup2">', $html);
+        self::assertStringContainsString('<span class="relical-button" aria-disabled="true" id="relical-dest-remove">Remove</span> <span class="relical-not-available">Not available yet</span>', $html);
+        self::assertSame('Destination type SFTP server', self::text(self::element($html, 'relical-dest-type')));
+        self::assertStringNotContainsString('name="dest_type"', $html, 'a saved type never changes');
+        self::assertStringNotContainsString('relical-dest-connection', $html, 'no Test row: Test connection is in the toolbar');
+        self::assertStringNotContainsString('Save runs the test again.', $html);
+        self::assertStringContainsString('value="Storage two"', $html);
+        self::assertStringContainsString('name="dest_host" id="dest_host" value="sftp2.example.test"', $html);
+        self::assertStringContainsString('name="dest_port" id="dest_port" value="23"', $html);
+        self::assertStringContainsString('name="dest_user" id="dest_user" value="backup2"', $html);
+        self::assertStringContainsString('name="dest_path" id="dest_path" value="relical"', $html);
+        self::assertStringNotContainsString('name="dest_folder_path"', $html);
+        self::assertStringContainsString('id="relical-dest-auth"', $html);
+        self::assertStringContainsString('id="relical-dest-key"', $html);
+        self::assertStringContainsString('id="relical-check-host-key"', $html);
+        self::assertStringContainsString('id="relical-dest-more-box"', $html);
         self::assertNoPreset($html);
-        self::assertStringContainsString('<input name="dest_path" value="relical">', $html);
-        self::assertMatchesRegularExpression('#<span class="relical-label">Destination type</span><span>SFTP</span>#', $html);
-        self::assertStringContainsString('Add it to <span class="relical-code">authorized_keys</span> of the SFTP user', $html);
-        self::assertStringNotContainsString('Save also runs the test', $html, 'Test connection is in the toolbar here');
-        foreach (['Stored', 'Used by', 'Held copies', 'Recovery file', 'Restore only', 'Remove'] as $notBuilt) {
-            self::assertStringNotContainsString($notBuilt, $html);
-        }
         $config = self::config($html);
         self::assertSame('edit', $config['mode']);
         self::assertSame('d1', $config['id']);
-        self::assertSame('matches the trusted key', $config['words']['matches']);
+        self::assertSame('sftp', $config['type']);
+        self::assertSame(DestinationsView::formOrder('edit', 'sftp'), $config['order']);
 
         $failed = DestinationsView::facts(['last_test' => ['time' => DestinationFakes::NOW, 'ok' => false, 'message' => 'No answer.']] + $record, null, self::zone());
         $html = self::render(self::VIEWS . 'destination.phtml', [
-            'zone' => '', 'destinationId' => 'd1', 'facts' => $failed, 'form' => '', 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
+            'zone' => '', 'destinationId' => 'd1', 'destinationType' => 'sftp', 'facts' => $failed, 'form' => '', 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
         ]);
         self::assertStringContainsString('<span class="relical-pill relical-pill-fail">Failed</span> 11 Nov 2026 11:00 &middot; No answer.', $html);
         self::assertStringContainsString('<td>not trusted yet</td>', $html);
     }
 
+    /** SCREENS-3.md section 5: a saved folder destination's page has Name and Path, and no host key. */
+    public function testASavedFolderDestinationsPage(): void
+    {
+        $html = self::savedPage(self::folderRecord('d2', ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Written.']), null);
+
+        self::assertSame('Destination type A folder on this server', self::text(self::element($html, 'relical-dest-type')));
+        self::assertStringContainsString('name="dest_folder_path" id="dest_folder_path" value="/var/backups/relical"', $html);
+        self::assertStringContainsString('<label for="dest_folder_path">Path&nbsp;<span class="required">*</span></label>', $html);
+        foreach (['name="dest_host"', 'name="dest_port"', 'name="dest_user"', 'name="dest_path"', 'id="relical-dest-auth"', 'id="relical-dest-key"', 'id="relical-dest-host-key"', 'id="relical-check-host-key"', '<td>Host key</td>', 'relical-dest-connection'] as $sftpOnly) {
+            self::assertStringNotContainsString($sftpOnly, $html, $sftpOnly);
+        }
+        self::assertStringContainsString('id="relical-probe"', $html);
+        self::assertStringContainsString('id="relical-dest-remove"', $html);
+        self::assertStringContainsString('id="relical-dest-more-box"', $html);
+        $config = self::config($html);
+        self::assertSame('folder', $config['type']);
+        self::assertSame(['dest_name', '#relical-dest-type', 'dest_folder_path', '#relical-dest-more', '#relical-dest-more-box'], $config['order']);
+    }
+
+    /** A record saved by releases 1 to 3, with preset, opens as an SFTP server with its values. */
+    public function testAnOlderRecordOpensAsAnSftpServer(): void
+    {
+        foreach (['release-1-preset-hetzner.json', 'release-2-preset-none.json', 'release-3.json'] as $file) {
+            $record = DestinationRecord::decode((string) file_get_contents(__DIR__ . '/fixtures/destination-records/' . $file), 'd1');
+            $html = self::savedPage($record, DestinationFakes::FINGERPRINT);
+            self::assertSame('Destination type SFTP server', self::text(self::element($html, 'relical-dest-type')), $file);
+            self::assertStringContainsString('name="dest_host" id="dest_host" value="' . $record['sftp']['host'] . '"', $html, $file);
+            self::assertStringContainsString('name="dest_path" id="dest_path" value="' . $record['sftp']['path'] . '"', $html, $file);
+            self::assertNoPreset($html);
+        }
+    }
+
     /**
      * The rows of the destination form that are no fields of Plesk's form
      * are placed by the page script, which must run once the form's markup
-     * exists: it stands after the form, and places them in CONTENT's order
-     * (s-destination-add; the destination page has no Connection row, its
-     * Test connection stands above the form).
+     * exists: it stands after the form and the rows, and places them in
+     * 4a's order.
      */
-    public function testTheDestinationPagesScriptStandsAfterTheFormAndPlacesTheRowsInContentsOrder(): void
+    public function testTheDestinationPagesScriptStandsAfterTheFormAndPlacesTheRowsIn4asOrder(): void
     {
-        $record = self::record('d1', 'Storage two', true, null);
         $pages = [
-            'add' => self::render(self::VIEWS . 'destination-add.phtml', [
-                'zone' => '', 'form' => self::form(null), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
-            ]),
-            'edit' => self::render(self::VIEWS . 'destination.phtml', [
-                'zone' => '', 'destinationId' => 'd1', 'facts' => DestinationsView::facts($record, null, self::zone()), 'form' => self::form($record),
-                'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
-            ]),
+            'add' => self::addPage(),
+            'edit' => self::savedPage(self::record('d1', 'Storage two', true, null), null),
+            'edit folder' => self::savedPage(self::folderRecord('d2', null), null),
         ];
-        $order = ['dest_name', '#relical-dest-type', 'dest_host', 'dest_port', 'dest_user', 'dest_path',
-            '#relical-dest-auth', '#relical-dest-key', '#relical-dest-owner'];
         foreach ($pages as $mode => $html) {
             self::assertSame([], PageMarkup::scriptsBeforeForm($html), $mode);
             self::assertSame([], PageMarkup::duplicateIds($html), $mode);
+            self::assertSame([], PageMarkup::orderedIdsAfterScript($html, 'relical-dest'), $mode);
             self::assertSame(1, substr_count($html, '<form'), $mode . ': one Plesk form');
+            preg_match_all('#<button\b[^>]*>(.*?)</button>#s', $html, $buttons);
+            foreach ($buttons[1] as $i => $inner) {
+                if (!str_contains($buttons[0][$i], 'btn-send')) {
+                    self::assertNotSame('', trim(strip_tags($inner)), $mode . ': no button without text');
+                }
+            }
             $config = self::config($html);
-            $expected = $mode === 'add' ? array_merge($order, ['#relical-dest-connection']) : $order;
-            self::assertSame($expected, $config['order'], $mode);
             foreach ($config['order'] as $part) {
                 if ($part[0] === '#') {
                     self::assertSame(1, substr_count($html, 'id="' . substr($part, 1) . '"'), $mode . ' ' . $part);
@@ -293,10 +525,11 @@ final class DestinationsViewTest extends TestCase
                 }
             }
         }
-        self::assertStringNotContainsString('relical-dest-connection', $pages['edit']);
-        // Test connection comes after the Host, Port and User it reads.
-        $add = $pages['add'];
-        self::assertLessThan(strpos($add, 'id="relical-dest-connection"'), strpos($add, 'id="relical-dest-owner"'));
+        self::assertSame(DestinationsView::formOrder('add'), self::config($pages['add'])['order']);
+        // Test connection comes after the Host, Port, User and Folder it reads.
+        $order = DestinationsView::formOrder('add');
+        self::assertGreaterThan(array_search('dest_folder_path', $order, true), array_search('#relical-dest-connection', $order, true));
+        self::assertGreaterThan(array_search('#relical-dest-connection', $order, true), array_search('#relical-dest-more', $order, true));
     }
 
     /**
@@ -306,83 +539,23 @@ final class DestinationsViewTest extends TestCase
      */
     public function testTheDestinationPagesScriptMovesTheRowsInItsOrder(): void
     {
-        $pages = [
-            'add' => self::render(self::VIEWS . 'destination-add.phtml', [
-                'zone' => '', 'form' => self::form(null), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
-            ]),
-            'edit' => self::render(self::VIEWS . 'destination.phtml', [
-                'zone' => '', 'destinationId' => 'd1', 'facts' => DestinationsView::facts(self::record('d1', 'Storage two', true, null), null, self::zone()),
-                'form' => self::form(self::record('d1', 'Storage two', true, null)), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
-            ]),
-        ];
-        foreach ($pages as $mode => $html) {
-            self::assertMatchesRegularExpression(
-                '/function after\(row, node\) \{ if \(row && node && row\.parentNode\) \{ row\.parentNode\.insertBefore\(node, row\.nextSibling\); \} \}/',
-                PageMarkup::script($html, 'relical-dest'),
-                $mode . ': after() puts a node after a row'
-            );
+        foreach (['add' => self::addPage(), 'edit' => self::savedPage(self::record('d1', 'Storage two', true, null), null)] as $mode => $html) {
+            $script = PageMarkup::script($html, 'relical-dest');
+            self::assertStringContainsString('function after(row, node) { if (row && node && row.parentNode) { row.parentNode.insertBefore(node, row.nextSibling); } }', $script, $mode);
             self::assertMatchesRegularExpression(
                 '/var previous = null; cfg\.order\.forEach\(function \(part\) \{ var node = .*? if \(!node\) \{ return; \} after\(previous, node\); previous = node; \}\);/',
-                PageMarkup::script($html, 'relical-dest'),
+                $script,
                 $mode . ': each row of the order list goes after the one before it'
             );
+            self::assertStringContainsString("function rowOf(part) { if (part.charAt(0) === '#') { return document.getElementById(part.slice(1)); } var input = document.querySelector('[name=\"' + part + '\"]'); return input && input.closest ? input.closest('.form-row') : null; }", $script, $mode);
         }
-    }
-
-    /**
-     * The owner, 12 November 2026: "Host key button should be next to the
-     * hostname surely?". Check host key and its result line are no row of
-     * their own: the page script puts their box into the Host row's
-     * field-value, right after the Host field (Plesk draws a row as
-     * .form-row > .field-name + .field-value > input), and they are styled
-     * by id, since Plesk's rules outrank a class rule of ours. The button
-     * and the result line are in the HTML as it arrives; the destination
-     * page's fact "Host key" stays as it was.
-     */
-    public function testCheckHostKeyStandsInTheHostRowAfterTheHostField(): void
-    {
-        $record = self::record('d1', 'Storage two', true, null);
-        $pages = [
-            'add' => self::render(self::VIEWS . 'destination-add.phtml', [
-                'zone' => '', 'form' => self::form(null), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
-            ]),
-            'edit' => self::render(self::VIEWS . 'destination.phtml', [
-                'zone' => '', 'destinationId' => 'd1', 'facts' => DestinationsView::facts($record, DestinationFakes::FINGERPRINT, self::zone()),
-                'form' => self::form($record), 'checkUrl' => '/check', 'publicKey' => ['key' => self::PUBLIC_KEY, 'error' => ''],
-            ]),
-        ];
-        foreach ($pages as $mode => $html) {
-            self::assertNotContains('#relical-dest-host-key', DestinationsView::formOrder($mode), $mode . ': no row of its own');
-            self::assertSame(['box' => 'relical-dest-host-key', 'field' => 'dest_host'], self::config($html)['hostKey'], $mode);
-            self::assertMatchesRegularExpression(
-                '#<div id="relical-dest-host-key">\s*<button type="button" class="relical-button" id="relical-check-host-key">Check host key</button>\s*'
-                . '<span class="relical-result" id="relical-host-key" role="status"></span>\s*</div>#',
-                $html,
-                $mode . ': the button and its result line, in the HTML as it arrives'
-            );
-            self::assertStringNotContainsString('<span class="relical-label">Host key</span>', $html, $mode . ': the row labelled Host key is gone');
-            self::assertMatchesRegularExpression(
-                "/var hostKey = document\\.getElementById\\(cfg\\.hostKey\\.box\\); var hostField = document\\.querySelector\\('\\[name=\"' \\+ cfg\\.hostKey\\.field \\+ '\"\\]'\\); "
-                . "var hostValue = hostField && hostField\\.closest \\? hostField\\.closest\\('\\.field-value'\\) : null; "
-                . 'if \\(hostKey && hostValue && hostField\\.parentNode === hostValue\\) \\{ hostValue\\.insertBefore\\(hostKey, hostField\\.nextSibling\\); \\}/',
-                PageMarkup::script($html, 'relical-dest'),
-                $mode . ': the script puts the box into the Host row, right after the field'
-            );
-            self::assertStringContainsString('#relical-dest-host-key { display: inline;', $html, $mode . ': the button beside the field, styled by id');
-            self::assertStringContainsString('#relical-host-key { display: block;', $html, $mode . ': the result line under them');
-            self::assertSame([], PageMarkup::duplicateIds($html), $mode);
-        }
-        self::assertMatchesRegularExpression('#<td>Host key</td>\s*<td>trusted, <span class="relical-code">' . preg_quote(DestinationFakes::FINGERPRINT, '#') . '</span></td>#', $pages['edit']);
     }
 
     public function testTheMessagesOfASave(): void
     {
         self::assertSame('Destination Storage two saved; test OK', DestinationsView::saved('Storage two', true));
         self::assertSame('Destination saved; test OK', DestinationsView::saved('Storage two', false));
-        self::assertSame(
-            "Not saved: the test failed. Permission denied (publickey). Add this server's public key to authorized_keys of the SFTP user, check the host key, and save again.",
-            DestinationsView::notSaved('Permission denied (publickey).')
-        );
+        self::assertSame('Not saved: the test failed. Permission denied (publickey).', DestinationsView::notSaved('Permission denied (publickey). '));
         self::assertSame('Name is already used by another destination', DestinationsView::refusal('refused: Name is already used by another destination'));
         self::assertSame(
             '{"rev":3,"name":"B' . '\\' . 'u00fcro","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}',
@@ -398,42 +571,25 @@ final class DestinationsViewTest extends TestCase
     }
 
     /**
-     * The page script's buttons (destination-check). Check host key sends
-     * only the host and port, as the page does before User and Path are
-     * typed; Test connection sends every connection field and the key.
-     * Found in the lab: Check host key answered "User is required." on an
-     * empty User, so a key could never be checked before it was typed.
+     * Check host key sends only the host and port, as the page does before
+     * User and Folder are typed. Found in the lab: Check host key answered
+     * "User is required." on an empty User, so a key could never be
+     * checked before it was typed.
      */
-    public function testTheButtonsPayloadsTakeWhatThePageSends(): void
+    public function testCheckHostKeySendsOnlyTheHostAndPort(): void
     {
-        $scan = DestinationsView::checkPayload('scan', ['op' => 'scan', 'id' => '', 'host' => ' sftp.example.test ', 'port' => '2222']);
-        self::assertSame('{"id":"","host":"sftp.example.test","port":2222}', $scan);
-        self::assertSame(['id' => null, 'host' => 'sftp.example.test', 'port' => 2222], DestinationRecord::scanPayload($scan), 'what the page sends is what the script reads');
-        self::assertSame(
-            '{"id":"d1","host":"sftp.example.test","port":22}',
-            DestinationsView::checkPayload('scan', ['id' => 'd1', 'host' => 'sftp.example.test', 'port' => '22', 'user' => '', 'path' => '']),
-            'an empty User or Path does not stop Check host key'
-        );
+        $sent = [];
+        $run = static function (array $args) use (&$sent): array {
+            $sent[] = $args[1];
 
-        $test = DestinationsView::checkPayload('test', ['id' => '', 'host' => 'sftp.example.test', 'port' => '2222', 'user' => 'u000000-sub1', 'path' => 'relical', 'fingerprint' => DestinationFakes::FINGERPRINT]);
-        self::assertSame(
-            ['type' => 'sftp', 'id' => null, 'connection' => ['host' => 'sftp.example.test', 'port' => 2222, 'user' => 'u000000-sub1', 'path' => 'relical'], 'fingerprint' => DestinationFakes::FINGERPRINT],
-            DestinationRecord::testPayload($test)
-        );
-
-        foreach ([
-            ['scan', ['host' => '', 'port' => '22'], 'Host is required'],
-            ['scan', ['host' => 'sftp.example.test', 'port' => '70000'], 'Port'],
-            ['test', ['host' => 'sftp.example.test', 'port' => '22', 'user' => '', 'path' => 'relical'], 'User is required'],
-            ['probe', ['host' => 'sftp.example.test'], 'Unknown request'],
-        ] as [$op, $post, $message]) {
-            try {
-                DestinationsView::checkPayload($op, $post);
-                self::fail("$op with " . json_encode($post) . ' was not refused');
-            } catch (\InvalidArgumentException $e) {
-                self::assertStringStartsWith($message, $e->getMessage());
-            }
-        }
+            return ['code' => 0, 'data' => ['ok' => true, 'fingerprint' => DestinationFakes::FINGERPRINT, 'trusted' => 'none'], 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+        };
+        DestinationsView::check(['op' => 'scan', 'id' => '', 'host' => ' sftp.example.test ', 'port' => '2222'], 'admin', $run);
+        DestinationsView::check(['op' => 'scan', 'id' => 'd1', 'host' => 'sftp.example.test', 'port' => '22', 'user' => '', 'path' => ''], 'admin', $run);
+        self::assertSame(['{"id":"","host":"sftp.example.test","port":2222}', '{"id":"d1","host":"sftp.example.test","port":22}'], $sent);
+        self::assertSame(['id' => null, 'host' => 'sftp.example.test', 'port' => 2222], DestinationRecord::scanPayload($sent[0]), 'what the page sends is what the script reads');
+        self::assertSame(['ok' => false, 'message' => 'User is required.'], DestinationsView::check(['op' => 'test', 'id' => '', 'host' => 'sftp.example.test', 'port' => '22', 'user' => '', 'path' => 'relical'], 'admin', $run));
+        self::assertStringStartsWith('Port', DestinationsView::check(['op' => 'scan', 'id' => '', 'host' => 'sftp.example.test', 'port' => '70000'], 'admin', $run)['message']);
     }
 
     /**
@@ -446,7 +602,7 @@ final class DestinationsViewTest extends TestCase
         $root = __DIR__ . '/../plib/';
         $files = [
             'library/Relical/DestinationRecord.php', 'library/Relical/DestinationStore.php', 'library/Relical/DestinationSave.php',
-            'library/Relical/DestinationUse.php',
+            'library/Relical/DestinationUse.php', 'library/Relical/FolderPath.php',
             'library/Relical/DestinationsView.php', 'library/Relical/KnownHosts.php', 'library/Relical/ConnectionTest.php',
             'library/Relical/Tabs.php', 'scripts/destinations.php',
             'views/scripts/index/destinations.phtml', 'views/scripts/index/destination-add.phtml', 'views/scripts/index/destination.phtml',
@@ -467,7 +623,7 @@ final class DestinationsViewTest extends TestCase
         foreach ($texts as $file => $text) {
             // The route id s-destination-storagebox names a screen of CONTENT, not a company.
             $text = str_replace('s-destination-storagebox', '', $text);
-            if (preg_match_all('/storage[\s_-]*box|hetzner|unnnnnn/i', $text, $m, PREG_OFFSET_CAPTURE) > 0) {
+            if (preg_match_all('/storage[\s_-]*box|hetzner|unnnnnn|backblaze|wasabi|amazon|google drive|dropbox|onedrive/i', $text, $m, PREG_OFFSET_CAPTURE) > 0) {
                 foreach ($m[0] as [$word, $offset]) {
                     $line = substr($text, (int) strrpos(substr($text, 0, $offset), "\n") + 1);
                     $found[] = $file . ': ' . trim(strtok($line, "\n"));
@@ -487,14 +643,17 @@ final class DestinationsViewTest extends TestCase
         // Every message the pages can show for a destination, and every refusal of its fields.
         $messages = array_merge(
             array_values(DestinationRecord::errors(['name' => '', 'host' => 'X', 'port' => 0, 'user' => '@', 'path' => '..'])),
+            array_values(DestinationRecord::errors(['type' => 'folder', 'name' => '', 'folder_path' => '/var/www/vhosts/x'])),
+            array_values(DestinationsView::typeOptions()),
             [DestinationsView::saved('x', true), DestinationsView::saved('x', false), DestinationsView::notSaved('x'), DestinationsView::EMPTY]
         );
         foreach ($messages as $message) {
             self::assertStringNotContainsStringIgnoringCase('storage box', $message);
+            self::assertStringNotContainsStringIgnoringCase('hetzner', $message);
         }
     }
 
-    /** Add destination and a destination's page as a browser gets them: no preset in any form. */
+    /** Add a destination and a destination's page as a browser gets them: no preset in any form. */
     private static function assertNoPreset(string $html): void
     {
         self::assertStringNotContainsString('Preset', $html, 'no Preset row');

@@ -425,7 +425,10 @@ final class DestinationUseTest extends TestCase
         }
 
         $controller = (string) file_get_contents(__DIR__ . '/../plib/controllers/IndexController.php');
-        self::assertStringContainsString("RootScripts::run('destinations.php', ['test-saved', \$id, \$this->actor()], self::SCRIPT_TIMEOUT)", $controller);
+        // The page's Test connection runs test-saved as the login acting (DestinationsView::check, tested in DestinationFormTest).
+        self::assertStringContainsString("DestinationsView::check(\$request->getPost(), \$this->actor(), static fn (array \$args): array => RootScripts::run('destinations.php', \$args, self::SCRIPT_TIMEOUT))", $controller);
+        $view = (string) file_get_contents(__DIR__ . '/../plib/library/Relical/DestinationsView.php');
+        self::assertStringContainsString("\$args = ['test-saved', \$id, \$actor];", $view);
         self::assertStringNotContainsString("RootScripts::run('probe.php', [\$id]", $controller);
         $script = (string) file_get_contents(__DIR__ . '/../plib/scripts/destinations.php');
         self::assertStringContainsString('ScriptIO::ok($save->testSaved($args[1], $args[2]));', $script);
