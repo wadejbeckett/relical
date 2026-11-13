@@ -1,0 +1,16 @@
+<?php
+/**
+ * The style of the shared "Not available yet" pattern (NotAvailable),
+ * included by every page that shows it: the grey note after a disabled
+ * button, a disabled button of our own markup (a span with
+ * aria-disabled="true", or a button with disabled) that looks greyed and
+ * takes no pointer, and the grey pill relical-pill-off ("Off", "Not done",
+ * "Not available yet"). A disabled option, radio, tick or field is greyed
+ * by the browser and Plesk; its label carries NotAvailable::SUFFIX.
+ */
+?>
+<style type="text/css">
+.relical-not-available { color: #999; }
+.relical-button[aria-disabled="true"], .relical-button[aria-disabled="true"]:hover, .relical-button:disabled, .relical-button:disabled:hover { background: #f4f4f4; border-color: #ddd; color: #aaa; cursor: default; pointer-events: none; }
+.relical-pill-off { background: #eee; color: #666; }
+</style>

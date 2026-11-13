@@ -6,4 +6,4 @@ Plesk shows the extension icon from this directory. It wants three PNG files:
 - `64x64.png`
 - `128x128.png`
 
-They are not drawn yet. Until they are, Plesk shows its generic extension icon.
+The three files are a stand-in until the owner picks the icon; his pick replaces these three files and `htdocs/images/backups.png` (the Backups button's icon) only.

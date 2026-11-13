@@ -1,0 +1,26 @@
+{
+    "key_notes": [
+        {
+            "key": "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
+            "added": "2026-11-06T05:30:12Z",
+            "how": "from-0.3.0"
+        },
+        {
+            "key": "age1g7apd8qgl6d74hu449egryzhlexa042ru6pk3agas24kvz24epjq8tk7kj",
+            "added": "2026-11-06T10:15:00Z",
+            "how": "created"
+        }
+    ],
+    "server_id": null,
+    "server_copy": {
+        "at": "01:30",
+        "destinations": [
+            "d1"
+        ]
+    },
+    "extra_folders": [],
+    "rev": 1,
+    "created": "2026-11-06T10:15:00Z",
+    "changed": "2026-11-06T10:15:00Z",
+    "changed_by": "admin"
+}

@@ -92,6 +92,16 @@ final class Paths
     public const JOB_LOCK_SUFFIX = '.lock';
     /** The extension's own state: the audit of settings changes and control calls. */
     public const PANEL_STATE_DIR = self::STATE_DIR . '/panel';
+    /** The recovery record (RecoveryRecord; written from slice 6). */
+    public const RECOVERY = self::ETC_DIR . '/recovery.json';
+    /** The server-wide settings record of the Settings tab (ServerSettingsRecord; written from slice 7). */
+    public const SERVER_SETTINGS = self::ETC_DIR . '/settings.json';
+    /** The held items (HeldItem), `<held id>.json` (written from slice 8). */
+    public const HELD_DIR = self::ETC_DIR . '/held';
+    /** The users' own schedules (OwnSchedule), `<subscription GUID>.json` (written from slice 13). */
+    public const OWN_DIR = self::ETC_DIR . '/own';
+    /** The run record (RunRecord), one line per finished run (written from slice 7). */
+    public const RUNS = self::STATE_DIR . '/runs.jsonl';
 
     public const DOVEADM_BIN = '/usr/bin/doveadm';
 
