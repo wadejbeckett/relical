@@ -349,6 +349,72 @@ final class ConfigWriterTest extends TestCase
         self::assertSame(20480, self::unsavedSettings()['limit_upload_kib']);
     }
 
+    /** The folder record of the contract fixture config-folder.json. */
+    public static function folderRecord(string $id = 'd1', string $path = '/var/backups/relical'): array
+    {
+        return DestinationRecord::create(
+            $id,
+            ['name' => 'Local disk ' . $id, 'path' => $path],
+            ['time' => self::NOW, 'ok' => true, 'message' => 'Written and read back.'],
+            'admin',
+            self::NOW,
+            DestinationRecord::TYPE_FOLDER
+        );
+    }
+
+    /**
+     * A folder on this server renders its repositories below its path,
+     * with no ssh options (the core refuses sftp_args on a repository that
+     * is not sftp:); one folder record and no 0.3.0 settings and no job
+     * render the contract fixture config-folder.json, which the core loads
+     * through config.Load.
+     */
+    public function testAFolderOnThisServerRendersTheFolderFixture(): void
+    {
+        $input = ConfigWriter::input(self::unsavedSettings(), [self::folderRecord()], []);
+        $config = ConfigWriter::render($input, 'host.example.test');
+
+        self::assertSame((string) file_get_contents(__DIR__ . '/fixtures/contract/config-folder.json'), ConfigWriter::toJson($config));
+        self::assertSame(['repository', 'archive_repository', 'env', 'prune', 'owner'], array_keys($config['destinations']['d1']));
+        self::assertSame('/var/backups/relical/{subscription}', $config['destinations']['d1']['repository']);
+        self::assertSame('/var/backups/relical/_archive/{archive}', $config['destinations']['d1']['archive_repository']);
+        self::assertEquals(new \stdClass(), $config['destinations']['d1']['env']);
+        self::assertSame(['local', 'provider'], [$config['destinations']['d1']['prune'], $config['destinations']['d1']['owner']]);
+        self::assertArrayNotHasKey('sftp_args', $config['destinations']['d1']);
+        self::assertSame('d1', $config['default_destination']);
+        self::assertArrayNotHasKey('jobs', $config);
+
+        // Beside an SFTP record and a job, each record keeps its own entry.
+        $both = ConfigWriter::render(ConfigWriter::input(self::unsavedSettings(), [self::folderRecord('d2'), self::destinationRecord()], [self::jobRecord('d2')]), 'host.example.test');
+        self::assertSame(['d1', 'd2'], array_keys($both['destinations']));
+        self::assertArrayHasKey('sftp_args', $both['destinations']['d1']);
+        self::assertEquals($config['destinations']['d1'], $both['destinations']['d2']);
+        self::assertSame('d2', $both['jobs'][0]['destination']);
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, string}> */
+    public static function badFolderRecords(): iterable
+    {
+        $folder = self::folderRecord();
+        yield 'neither block' => [array_diff_key($folder, ['folder' => 1]), 'not exactly one of sftp or folder values'];
+        yield 'both blocks' => [$folder + ['sftp' => self::destinationRecord()['sftp']], 'not exactly one of sftp or folder values'];
+        yield 'a path inside the websites' => [array_replace($folder, ['folder' => ['path' => '/var/www/vhosts/example.test']]), '/var/www/vhosts/example.test is inside /var/www/vhosts'];
+        yield 'a path inside a system folder' => [array_replace($folder, ['folder' => ['path' => '/etc/backups']]), '/etc/backups is inside /etc, which the system manages'];
+        yield 'a relative path' => [array_replace($folder, ['folder' => ['path' => 'relical']]), 'Use a full path that starts with /'];
+        yield 'no path' => [array_replace($folder, ['folder' => []]), 'Path is required'];
+    }
+
+    /**
+     * @dataProvider badFolderRecords
+     * @param array<string, mixed> $record
+     */
+    public function testAFolderRecordIsCheckedByTheLexicalPathRule(array $record, string $message): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($message);
+        ConfigWriter::render(ConfigWriter::input(self::unsavedSettings(), [$record], []), 'host.example.test');
+    }
+
     /**
      * Three jobs with Runs, one of them off and one keeping everything,
      * render the contract fixture config-jobs-runs.json, which the core

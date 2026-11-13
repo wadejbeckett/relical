@@ -255,8 +255,28 @@ final class ConfigWriter
     }
 
     /**
+     * One entry of a folder on this server: its repositories below the
+     * path, no ssh options (the core refuses sftp_args on a repository
+     * that is not sftp:), the provider as owner, pruned here.
+     *
+     * @return array<string, mixed>
+     */
+    private static function folderDestination(string $path): array
+    {
+        return [
+            'repository' => $path . '/{subscription}',
+            'archive_repository' => $path . self::ARCHIVE_SUFFIX,
+            'env' => new \stdClass(),
+            'prune' => 'local',
+            'owner' => 'provider',
+        ];
+    }
+
+    /**
      * The destination records' entries, by id in the order of their
-     * numbers, each checked by the rules of its form.
+     * numbers, each checked by the rules of its form: an SFTP record by
+     * its connection fields, a folder record by the lexical path rule
+     * (FolderPath; the part on disk ran when the record was stored).
      *
      * @param mixed $records
      * @return array<string, array<string, mixed>>
@@ -268,15 +288,21 @@ final class ConfigWriter
         }
         $out = [];
         foreach ($records as $record) {
-            if (!is_array($record) || !is_string($record['id'] ?? null) || !is_array($record['sftp'] ?? null)) {
-                throw new InvalidArgumentException('a destination record has no id or no sftp values');
+            $folder = is_array($record) && is_array($record['folder'] ?? null);
+            $sftp = is_array($record) && is_array($record['sftp'] ?? null);
+            if (!is_array($record) || !is_string($record['id'] ?? null) || $folder === $sftp) {
+                throw new InvalidArgumentException('a destination record has no id, or not exactly one of sftp or folder values');
             }
             $id = DestinationRecord::id($record['id']);
             if (isset($out[$id])) {
                 throw new InvalidArgumentException(sprintf('destination %s is listed twice', $id));
             }
-            $sftp = DestinationRecord::connection($record['sftp']);
-            $out[$id] = self::destination($sftp['user'], $sftp['host'], $sftp['path'], DestinationRecord::sftpArgs($record));
+            if ($folder) {
+                $out[$id] = self::folderDestination(FolderPath::lexical(is_string($record['folder']['path'] ?? null) ? $record['folder']['path'] : ''));
+                continue;
+            }
+            $connection = DestinationRecord::connection($record['sftp']);
+            $out[$id] = self::destination($connection['user'], $connection['host'], $connection['path'], DestinationRecord::sftpArgs($record));
         }
         uksort($out, static fn (string $a, string $b): int => (int) substr($a, 1) <=> (int) substr($b, 1));
 

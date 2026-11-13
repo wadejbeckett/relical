@@ -32,6 +32,11 @@ use Throwable;
  * them until release(), so destinations.php writes the configuration
  * before a run can start.
  *
+ * A folder on this server is not tested in this build yet, so its add,
+ * set and test are refused (FOLDER_NOT_YET) until its write test is built;
+ * a change whose type is not the saved record's is refused (a saved type
+ * never changes), and a folder record has no host key to pin.
+ *
  * Every save, pin and test of a saved destination is audited with the
  * login acting: a change refused here (a taken name, a stale revision, a
  * host key not checked, a destination a job uses) or whose test fails
@@ -45,6 +50,17 @@ final class DestinationSave
 
     /** The refusal of a save or test before the host key was checked. */
     public const CHECK_FIRST = 'Check the host key first: press Check host key, compare the fingerprint with the one the server shows, then save';
+
+    /** The answer of a host key check that got no answer in time (SCREENS-3 4c): host, port, seconds. */
+    public const NO_ANSWER = 'No answer from %s on port %d within %d seconds. Check the host name and the port, and that the backup server lets this server in, then press Check host key again.';
+
+    /** The refusal of a test or save of a folder on this server until its write test is built. */
+    public const FOLDER_NOT_YET = 'a folder on this server cannot be tested in this build yet';
+
+    /** The scan reply's `trusted`: no key trusted for the saved id at this host and port, the scanned one, or another. */
+    public const TRUSTED_NONE = 'none';
+    public const TRUSTED_SAME = 'same';
+    public const TRUSTED_OTHER = 'other';
 
     private DestinationStore $store;
     /** @var callable(Destination): string */
@@ -72,13 +88,18 @@ final class DestinationSave
         return new self($store, [self::class, 'keyscan'], [self::class, 'connectionTest'], DestinationUse::fromPlesk());
     }
 
-    /** ssh-keyscan's output for the destination (argv, no shell, killed after KEYSCAN_TIMEOUT). */
+    /**
+     * ssh-keyscan's output for the destination (argv, no shell, killed after
+     * KEYSCAN_TIMEOUT).
+     *
+     * @throws HostNoAnswer when the scan ran out of time
+     */
     public static function keyscan(Destination $destination): string
     {
         $keyscan = Installer::findTool(new LocalProbe(), Paths::SSH_KEYSCAN);
         $result = Process::capture($destination->keyscanArgv($keyscan, 10), self::KEYSCAN_TIMEOUT);
         if ($result['timed_out']) {
-            throw new RuntimeException(sprintf('%s did not answer within %d seconds', $destination->knownHostsName(), self::KEYSCAN_TIMEOUT));
+            throw HostNoAnswer::forScan($destination, self::KEYSCAN_TIMEOUT);
         }
 
         return $result['stdout'];
@@ -98,35 +119,57 @@ final class DestinationSave
     }
 
     /**
-     * The host key the host offers now, and whether the record named by
-     * `id` has exactly that key pinned.
+     * The host key the host offers now: whether the record named by `id`
+     * has exactly that key pinned (`pinned`, as hostkey.php says it), and
+     * `trusted` (SCREENS-3 4c): `same` when `id` names a saved SFTP record
+     * at the same host and port whose pinned line is the scanned one,
+     * `other` when such a record has another line pinned, `none` in every
+     * other case. A scan that gets no answer in time answers {ok: false,
+     * message} with 4c's sentence.
      *
      * @param array{id: ?string, host: string, port: int} $payload DestinationRecord::scanPayload()
-     * @return array{host: string, port: int, fingerprint: string, pinned: bool}
+     * @return array{ok: bool, host?: string, port?: int, fingerprint?: string, pinned?: bool, trusted?: string, message?: string}
      */
     public function scan(array $payload): array
     {
         $known = $payload['id'] !== null ? $this->store->knownHostsPath($payload['id']) : $this->scratchPath();
         $destination = Destination::fromRecord(['host' => $payload['host'], 'port' => $payload['port'], 'user' => 'relical', 'path' => 'relical'], $known);
-        $key = HostKey::fromKeyscan(($this->scan)($destination), $destination);
+        try {
+            $scanned = ($this->scan)($destination);
+        } catch (HostNoAnswer $e) {
+            return ['ok' => false, 'message' => sprintf(self::NO_ANSWER, $destination->host, $destination->port, self::KEYSCAN_TIMEOUT)];
+        }
+        $key = HostKey::fromKeyscan($scanned, $destination);
         $line = $key->knownHostsLine($destination);
+        $record = $payload['id'] !== null ? $this->store->get($payload['id']) : null;
+        $trusted = self::TRUSTED_NONE;
+        if ($record !== null && $record['type'] === DestinationRecord::TYPE_SFTP
+            && $record['sftp']['host'] === $destination->host && $record['sftp']['port'] === $destination->port) {
+            $pinned = $this->store->pinnedLine((string) $record['id']);
+            if ($pinned !== null) {
+                $trusted = $pinned === $line ? self::TRUSTED_SAME : self::TRUSTED_OTHER;
+            }
+        }
 
         return [
+            'ok' => true,
             'host' => $destination->host,
             'port' => $destination->port,
             'fingerprint' => $key->fingerprint(),
-            'pinned' => $payload['id'] !== null && $this->store->get($payload['id']) !== null && KnownHosts::pinned($destination, $line),
+            'pinned' => $record !== null && KnownHosts::pinned($destination, $line),
+            'trusted' => $trusted,
         ];
     }
 
     /**
      * Tests values that are not stored (the form as typed); stores nothing.
      *
-     * @param array{id: ?string, connection: array{host: string, port: int, user: string, path: string}, fingerprint: string} $payload DestinationRecord::testPayload()
+     * @param array{type?: string, id: ?string, connection?: array{host: string, port: int, user: string, path: string}, path?: string, fingerprint: string} $payload DestinationRecord::testPayload()
      * @return array{ok: bool, message: string}
      */
     public function test(array $payload): array
     {
+        self::refuseFolderUntilBuilt($payload);
         $record = $payload['id'] !== null ? $this->store->require($payload['id']) : null;
         try {
             $line = $this->line($payload['connection'], $payload['fingerprint'], $record);
@@ -140,11 +183,12 @@ final class DestinationSave
     /**
      * Adds a destination when its test passes.
      *
-     * @param array{rev: ?int, values: array{name: string, host: string, port: int, user: string, path: string}, fingerprint: string} $payload DestinationRecord::savePayload()
+     * @param array{type?: string, rev: ?int, values: array<string, string|int>, fingerprint: string} $payload DestinationRecord::savePayload()
      * @return array{ok: bool, message: string, record: ?array<string, mixed>}
      */
     public function add(string $actor, array $payload): array
     {
+        self::refuseFolderUntilBuilt($payload);
         Command::actor($actor);
         $values = $payload['values'];
         $tried = $this->tried('destination-add', $actor, null, function () use ($values, $payload): array {
@@ -163,14 +207,16 @@ final class DestinationSave
      * Changes a saved destination when its test passes, refusing before
      * anything connects a change built from an older revision, a change of
      * where a destination a job names points, and any change while a run of
-     * such a job holds its lock. When the change is stored, the job locks
+     * such a job holds its lock, and a change whose type (absent: sftp) is
+     * not the saved record's. When the change is stored, the job locks
      * stay held until release().
      *
-     * @param array{rev: ?int, values: array{name: string, host: string, port: int, user: string, path: string}, fingerprint: string} $payload DestinationRecord::savePayload()
+     * @param array{type?: string, rev: ?int, values: array<string, string|int>, fingerprint: string} $payload DestinationRecord::savePayload()
      * @return array{ok: bool, message: string, record: ?array<string, mixed>}
      */
     public function set(string $id, string $actor, array $payload): array
     {
+        self::refuseFolderUntilBuilt($payload);
         Command::actor($actor);
         $values = $payload['values'];
         try {
@@ -179,6 +225,9 @@ final class DestinationSave
                     throw new InvalidArgumentException('a change of a destination needs the revision it was built from');
                 }
                 $record = $this->store->current($id, $payload['rev']);
+                if ($record['type'] !== ($payload['type'] ?? DestinationRecord::TYPE_SFTP)) {
+                    throw new InvalidArgumentException(DestinationRecord::TYPE_FIXED);
+                }
                 $this->refuseTakenName($values['name'], $id);
                 $this->use->refuseMove($record, $values);
                 $this->use->hold($id);
@@ -213,6 +262,9 @@ final class DestinationSave
         try {
             $tried = $this->tried('destination-pin', $actor, $id, function () use ($id, $fingerprint, &$record): array {
                 $record = $this->store->require($id);
+                if ($record['type'] !== DestinationRecord::TYPE_SFTP) {
+                    throw new InvalidArgumentException(DestinationStore::NO_HOST_KEY);
+                }
                 if ($fingerprint === '') {
                     throw new InvalidArgumentException(self::CHECK_FIRST);
                 }
@@ -348,6 +400,19 @@ final class DestinationSave
         }
 
         return ['ok' => $result['ok'], 'message' => $result['message']];
+    }
+
+    /**
+     * Refuses a payload of a folder on this server, before anything else,
+     * until its write test is built.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private static function refuseFolderUntilBuilt(array $payload): void
+    {
+        if (($payload['type'] ?? DestinationRecord::TYPE_SFTP) === DestinationRecord::TYPE_FOLDER) {
+            throw new InvalidArgumentException(self::FOLDER_NOT_YET);
+        }
     }
 
     /**

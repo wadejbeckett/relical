@@ -9,6 +9,8 @@ use Noiz\Relical\DestinationCheck;
 use Noiz\Relical\DestinationSave;
 use Noiz\Relical\DestinationStore;
 use Noiz\Relical\DestinationUse;
+use Noiz\Relical\FolderPath;
+use Noiz\Relical\HostNoAnswer;
 use Noiz\Relical\PanelAudit;
 use Noiz\Relical\RootFile;
 use RuntimeException;
@@ -39,11 +41,28 @@ final class DestinationFakes
         'port' => 23, 'user' => 'backup2', 'path' => 'relical',
     ];
 
+    /** A folder on this server (DestinationRecord::values() of type folder). */
+    public const FOLDER = ['name' => 'Local disk', 'path' => '/var/backups/relical'];
+
     public string $dir;
     public bool $root = true;
 
     /** @var array<string, string> host => the base64 key it offers */
     public array $keys = [];
+
+    /** @var list<string> hosts whose key scan runs out of time (HostNoAnswer) */
+    public array $silent = [];
+
+    /**
+     * The filesystem the store's FolderPath sees: these paths are there,
+     * and each link of $links leads to its real path.
+     *
+     * @var list<string>
+     */
+    public array $existing = ['/', '/var', '/var/backups', '/srv'];
+
+    /** @var array<string, string> a link => the real path it leads to */
+    public array $links = [];
 
     /** @var array{ok: bool, message: string} what the connection test answers */
     public array $answer = ['ok' => true, 'message' => 'Connected.'];
@@ -77,7 +96,14 @@ final class DestinationFakes
                     throw new RuntimeException(sprintf('could not write %s', $path));
                 }
                 RootFile::write($path, $content, 0600);
-            }
+            },
+            new FolderPath(
+                FolderPath::KEPT,
+                FolderPath::SYSTEM,
+                FolderPath::SHARED,
+                fn (string $path): string => $this->links[$path] ?? $path,
+                fn (string $path): bool => in_array($path, $this->existing, true) || isset($this->links[$path])
+            )
         );
     }
 
@@ -125,6 +151,9 @@ final class DestinationFakes
     private function scanner(): callable
     {
         return function (Destination $destination): string {
+            if (in_array($destination->host, $this->silent, true)) {
+                throw HostNoAnswer::forScan($destination, DestinationSave::KEYSCAN_TIMEOUT);
+            }
             $key = $this->keys[$destination->host] ?? null;
 
             return $key === null ? '' : $destination->knownHostsName() . ' ssh-ed25519 ' . $key . "\n";
