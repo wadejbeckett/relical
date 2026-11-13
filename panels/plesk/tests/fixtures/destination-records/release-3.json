@@ -1,0 +1,21 @@
+{
+    "id": "d1",
+    "rev": 2,
+    "name": "Backup host",
+    "type": "sftp",
+    "sftp": {
+        "host": "backup.example.test",
+        "port": 22,
+        "user": "relical",
+        "path": "relical"
+    },
+    "owner": "provider",
+    "last_test": {
+        "time": "2026-11-11T09:05:00Z",
+        "ok": true,
+        "message": "Connected."
+    },
+    "created": "2026-11-11T09:00:00Z",
+    "changed": "2026-11-11T09:05:00Z",
+    "changed_by": "admin"
+}

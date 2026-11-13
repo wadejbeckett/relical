@@ -49,6 +49,7 @@ var coreFixtures = map[string]coreFixture{
 	"config.json":                      {decode: loadConfig},
 	"config-jobs.json":                 {decode: loadConfigWithJobs},
 	"config-jobs-runs.json":            {decode: loadConfigWithRuns},
+	"config-folder.json":               {decode: loadConfig},
 	"inventory.json":                   {decode: loadInventory},
 	"report.json":                      {decode: decodeInto[job.Report]},
 	"report-jobs.json":                 {decode: decodeInto[job.Report]},

@@ -11,8 +11,10 @@ use Throwable;
 /**
  * Reads and writes the destination records as root: one
  * DestinationRecord file per destination, `<dir>/<id>.json`, 0600 in a
- * 0700 directory, and its pinned host key in its own
- * `<ssh dir>/known_hosts.<id>`. Modelled on SettingsStore:
+ * 0700 directory, and for an SFTP server its pinned host key in its own
+ * `<ssh dir>/known_hosts.<id>` (a folder on this server has none, and its
+ * path passes the whole FolderPath rule, on disk, under the lock, just
+ * before the write). Modelled on SettingsStore:
  *
  * - every write runs only as root (the web process reads and writes these
  *   files only through the root script destinations.php);
@@ -47,6 +49,9 @@ final class DestinationStore
     /** The refusal of a name another destination has. */
     public const NAME_TAKEN = 'Name is already used by another destination';
 
+    /** The refusal of a host key for a folder on this server. */
+    public const NO_HOST_KEY = 'a folder on this server has no host key';
+
     private string $dir;
     private string $sshDir;
     private PanelAudit $audit;
@@ -57,14 +62,17 @@ final class DestinationStore
     private $isRoot;
     /** @var callable(string, string): void */
     private $writeRecord;
+    private FolderPath $folderPath;
 
     /**
      * @param ?callable(): string             $now         the time as the contract writes it
      * @param ?callable(): bool               $isRoot      whether this process runs as root
      * @param ?callable(string, string): void $writeRecord writes a record file (RootFile::write, 0600; replaced in tests to make it fail)
+     * @param ?FolderPath                     $folderPath  the path rule of a folder on this server (FolderPath::fromPlesk())
      */
-    public function __construct(string $dir, string $sshDir, PanelAudit $audit, ?callable $now = null, float $lockWait = self::LOCK_WAIT, ?callable $isRoot = null, ?callable $writeRecord = null)
+    public function __construct(string $dir, string $sshDir, PanelAudit $audit, ?callable $now = null, float $lockWait = self::LOCK_WAIT, ?callable $isRoot = null, ?callable $writeRecord = null, ?FolderPath $folderPath = null)
     {
+        $this->folderPath = $folderPath ?? FolderPath::fromPlesk();
         $this->dir = rtrim($dir, '/');
         $this->sshDir = rtrim($sshDir, '/');
         $this->audit = $audit;
@@ -173,10 +181,13 @@ final class DestinationStore
         return KnownHosts::read($this->knownHostsPath($id));
     }
 
-    /** The saved destination of a record, pinned in its own known_hosts file. */
+    /** The saved destination of an SFTP record, pinned in its own known_hosts file. */
     public function destination(string $id): Destination
     {
         $record = $this->require($id);
+        if ($record['type'] !== DestinationRecord::TYPE_SFTP) {
+            throw new InvalidArgumentException(sprintf('destination %s is a folder on this server, not an SFTP server', $id));
+        }
 
         return Destination::fromRecord($record['sftp'], $this->knownHostsPath($id));
     }
@@ -199,23 +210,25 @@ final class DestinationStore
     // ----- writes -----
 
     /**
-     * Stores a new record and its pinned host key, after its test passed.
+     * Stores a new record of $type, after its test passed: an SFTP record
+     * with its pinned host key, a folder record alone (its key line is "")
+     * once its path passed the rule on disk.
      *
-     * @param array{name: string, host: string, port: int, user: string, path: string} $values
+     * @param array<string, string|int> $values DestinationRecord::values() of $type
      * @param array{time: string, ok: bool, message: string} $test
      * @return array<string, mixed> the record as written
      */
-    public function add(string $actor, array $values, string $knownHostsLine, array $test): array
+    public function add(string $actor, array $values, string $knownHostsLine, array $test, string $type = DestinationRecord::TYPE_SFTP): array
     {
-        return $this->audited('destination-add', $actor, null, function (array &$line) use ($actor, $values, $knownHostsLine, $test): array {
-            $values = DestinationRecord::values($values);
+        return $this->audited('destination-add', $actor, null, function (array &$line) use ($actor, $values, $knownHostsLine, $test, $type): array {
+            $values = $this->checked($type, $values, $knownHostsLine);
             self::passed($test);
             $records = $this->all();
-            $this->nameFree($records, $values['name'], null);
+            $this->nameFree($records, (string) $values['name'], null);
             $id = $this->nextId($records);
             $line['destination'] = $id;
-            $record = DestinationRecord::create($id, $values, $test, Command::actor($actor), ($this->now)());
-            $this->writeWithKey($id, null, $knownHostsLine, $record);
+            $record = DestinationRecord::create($id, $values, $test, Command::actor($actor), ($this->now)(), $type);
+            $this->writeRecordOf($id, null, $knownHostsLine, $record);
             $line['after'] = self::audit($record, $knownHostsLine);
 
             return $record;
@@ -223,26 +236,31 @@ final class DestinationStore
     }
 
     /**
-     * Changes a record built from revision $rev, after its test passed. The
-     * record's own known_hosts file is rewritten only when the line
-     * changed; if the record then cannot be written, the line before is put
-     * back.
+     * Changes a record built from revision $rev with values of its own
+     * type, after its test passed; values of another type are refused (a
+     * saved type never changes). An SFTP record's own known_hosts file is
+     * rewritten only when the line changed; if the record then cannot be
+     * written, the line before is put back. A folder record's path passes
+     * the rule on disk first.
      *
-     * @param array{name: string, host: string, port: int, user: string, path: string} $values
+     * @param array<string, string|int> $values DestinationRecord::values() of $type
      * @param array{time: string, ok: bool, message: string} $test
      * @return array<string, mixed> the record as written
      */
-    public function set(string $id, string $actor, int $rev, array $values, string $knownHostsLine, array $test): array
+    public function set(string $id, string $actor, int $rev, array $values, string $knownHostsLine, array $test, string $type = DestinationRecord::TYPE_SFTP): array
     {
-        return $this->audited('destination-set', $actor, $id, function (array &$line) use ($id, $actor, $rev, $values, $knownHostsLine, $test): array {
-            $values = DestinationRecord::values($values);
-            self::passed($test);
+        return $this->audited('destination-set', $actor, $id, function (array &$line) use ($id, $actor, $rev, $values, $knownHostsLine, $test, $type): array {
             $record = $this->current($id, $rev);
-            $before = $this->pinnedLine($id);
+            if ($record['type'] !== $type) {
+                throw new InvalidArgumentException(DestinationRecord::TYPE_FIXED);
+            }
+            $values = $this->checked($type, $values, $knownHostsLine);
+            self::passed($test);
+            $before = $type === DestinationRecord::TYPE_SFTP ? $this->pinnedLine($id) : null;
             $line['before'] = self::audit($record, $before);
-            $this->nameFree($this->all(), $values['name'], $id);
+            $this->nameFree($this->all(), (string) $values['name'], $id);
             $new = DestinationRecord::changed($record, $values, $test, Command::actor($actor), ($this->now)());
-            $this->writeWithKey($id, $before, $knownHostsLine, $new);
+            $this->writeRecordOf($id, $before, $knownHostsLine, $new);
             $line['after'] = self::audit($new, $knownHostsLine);
 
             return $new;
@@ -263,6 +281,9 @@ final class DestinationStore
         return $this->audited('destination-pin', $actor, $id, function (array &$line) use ($id, $rev, $knownHostsLine, $test): array {
             self::passed($test);
             $record = $this->current($id, $rev);
+            if ($record['type'] !== DestinationRecord::TYPE_SFTP) {
+                throw new InvalidArgumentException(self::NO_HOST_KEY);
+            }
             $before = $this->pinnedLine($id);
             $line['before'] = self::audit($record, $before);
             $new = array_replace($record, ['last_test' => DestinationRecord::test($test['time'], $test['ok'], $test['message'])]);
@@ -315,6 +336,43 @@ final class DestinationStore
     }
 
     // ----- internals -----
+
+    /**
+     * The values of $type validated again; for a folder on this server,
+     * its path by the whole rule, on disk, and no host key line.
+     *
+     * @param array<string, mixed> $values
+     * @return array<string, string|int>
+     */
+    private function checked(string $type, array $values, string $knownHostsLine): array
+    {
+        StrictJson::oneOf($type, DestinationRecord::TYPES, 'type');
+        $values = DestinationRecord::valuesOfType($type, $values);
+        if ($type === DestinationRecord::TYPE_FOLDER) {
+            if ($knownHostsLine !== '') {
+                throw new InvalidArgumentException(self::NO_HOST_KEY);
+            }
+            $values['path'] = $this->folderPath->check((string) $values['path']);
+        }
+
+        return $values;
+    }
+
+    /**
+     * Writes a record: an SFTP record with its key file (writeWithKey()),
+     * a folder record alone.
+     *
+     * @param array<string, mixed> $record
+     */
+    private function writeRecordOf(string $id, ?string $before, string $knownHostsLine, array $record): void
+    {
+        if ($record['type'] === DestinationRecord::TYPE_SFTP) {
+            $this->writeWithKey($id, $before, $knownHostsLine, $record);
+
+            return;
+        }
+        $this->writeFile($this->path($id), DestinationRecord::encode($record));
+    }
 
     /**
      * Writes the record's key file (only when the line changed) and then the
@@ -384,18 +442,21 @@ final class DestinationStore
     }
 
     /**
-     * What the audit keeps of a record: everything but the test message,
-     * and the pinned key's fingerprint.
+     * What the audit keeps of a record: its revision, name and the block
+     * of its type, and the pinned key's fingerprint (null for a folder on
+     * this server).
      *
      * @param array<string, mixed> $record
      * @return array<string, mixed>
      */
     private static function audit(array $record, ?string $knownHostsLine): array
     {
+        $type = (string) $record['type'];
+
         return [
             'rev' => $record['rev'],
             'name' => $record['name'],
-            'sftp' => $record['sftp'],
+            $type => $record[$type],
             'host_key' => KnownHosts::fingerprint($knownHostsLine),
         ];
     }

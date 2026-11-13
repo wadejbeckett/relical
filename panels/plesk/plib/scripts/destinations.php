@@ -22,8 +22,14 @@ declare(strict_types=1);
  * `list` prints {"destinations": [record...], "public_key": {"key",
  * "error"}}; `get` prints {"record", "host_key": the pinned key's
  * fingerprint or null, "public_key"}. `scan` reads the host key the host
- * offers now: {"host", "port", "fingerprint", "pinned"}. `test` tests the
- * values as typed and stores nothing: {"ok", "message"}. `test-saved`
+ * offers now: {"ok": true, "host", "port", "fingerprint", "pinned",
+ * "trusted"}, where `trusted` is "same" when the payload's id names a
+ * saved SFTP record at that host and port with exactly that key pinned,
+ * "other" when it has another key pinned there, and "none" otherwise; or
+ * {"ok": false, "message"} when the host gave no key in time. A payload
+ * without "type" is an SFTP one; "type" "folder" names a folder on this
+ * server, whose add, set and test are refused (exit 2) in this build.
+ * `test` tests the values as typed and stores nothing: {"ok", "message"}. `test-saved`
  * tests the saved destination with its own known_hosts file and keeps the
  * outcome as its last test, audited with <login>: {"ok", "message"}.
  * `add` and `set`

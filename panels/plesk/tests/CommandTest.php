@@ -1573,6 +1573,64 @@ final class CommandTest extends TestCase
         Command::rootArgv($script, $args);
     }
 
+    /**
+     * destinations.php payloads with a type (slice 3): without one, read
+     * exactly as releases 1 to 3 sent them (allowedScripts); "sftp" adds
+     * only the type; "folder" takes exactly its own keys.
+     *
+     * @return iterable<string, array{list<string>}>
+     */
+    public static function typedDestinationPayloads(): iterable
+    {
+        yield 'test of an SFTP server' => [['test', '{"type":"sftp","id":"","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'add of an SFTP server' => [['add', 'admin', '{"type":"sftp","name":"Box","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"' . self::FINGERPRINT . '"}']];
+        yield 'set of an SFTP server' => [['set', 'd1', 'admin', '{"type":"sftp","rev":2,"name":"Box","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'test of a folder' => [['test', '{"type":"folder","id":"","path":"/var/backups/relical"}']];
+        yield 'test of a saved folder' => [['test', '{"type":"folder","id":"d2","path":"/var/backups/relical"}']];
+        yield 'add of a folder' => [['add', 'admin', '{"type":"folder","name":"Local disk","path":"/var/backups/relical"}']];
+        yield 'set of a folder' => [['set', 'd2', 'admin', '{"type":"folder","rev":1,"name":"Local disk","path":"/mnt/disk1/relical"}']];
+    }
+
+    /**
+     * @dataProvider typedDestinationPayloads
+     * @param list<string> $args
+     */
+    public function testDestinationPayloadsTakeTheirType(array $args): void
+    {
+        self::assertSame($args, Command::destinationsArgs($args));
+        self::assertSame(array_merge(Paths::rootCommand(), ['destinations.php'], $args), Command::rootArgv('destinations.php', $args));
+    }
+
+    /** @return iterable<string, array{list<string>, string}> */
+    public static function refusedDestinationTypes(): iterable
+    {
+        $type = 'Choose SFTP server or A folder on this server';
+        yield 'add of S3' => [['add', 'admin', '{"type":"s3","name":"B","path":"relical"}'], $type];
+        yield 'test of S3' => [['test', '{"type":"s3","id":"","path":"relical"}'], $type];
+        yield 'set of an empty type' => [['set', 'd1', 'admin', '{"type":"","rev":1,"name":"B","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}'], $type];
+        yield 'a type that is not text' => [['add', 'admin', '{"type":1,"name":"B","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}'], $type];
+        yield 'a folder with a host' => [['add', 'admin', '{"type":"folder","name":"B","path":"/var/backups/relical","host":"backup.example.test"}'], 'the destination has the unknown key "host"'];
+        yield 'a folder with a fingerprint' => [['add', 'admin', '{"type":"folder","name":"B","path":"/var/backups/relical","fingerprint":""}'], 'the destination has the unknown key "fingerprint"'];
+        yield 'a folder without its path' => [['add', 'admin', '{"type":"folder","name":"B"}'], 'the destination is missing "path"'];
+        yield 'a folder change without a rev' => [['set', 'd2', 'admin', '{"type":"folder","name":"B","path":"/var/backups/relical"}'], 'the destination is missing "rev"'];
+        yield 'a folder test with a user' => [['test', '{"type":"folder","id":"","path":"/var/backups/relical","user":"relical"}'], 'the test has the unknown key "user"'];
+        yield 'a folder inside the websites' => [['add', 'admin', '{"type":"folder","name":"B","path":"/var/www/vhosts/example.test"}'], '/var/www/vhosts/example.test is inside /var/www/vhosts'];
+        yield 'a relative folder path' => [['test', '{"type":"folder","id":"","path":"relical"}'], 'Use a full path that starts with /'];
+        yield 'an SFTP payload without its fingerprint' => [['add', 'admin', '{"type":"sftp","name":"B","host":"backup.example.test","port":22,"user":"relical","path":"relical"}'], 'the destination is missing "fingerprint"'];
+        yield 'an SFTP payload with a folder path' => [['add', 'admin', '{"type":"sftp","name":"B","path":"/var/backups/relical"}'], 'the destination is missing "host"'];
+    }
+
+    /**
+     * @dataProvider refusedDestinationTypes
+     * @param list<string> $args
+     */
+    public function testDestinationPayloadsOfAnotherTypeOrWithTheOtherTypesKeysAreRefused(array $args, string $message): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($message);
+        Command::destinationsArgs($args);
+    }
+
     public function testBackgroundRunIsFullyEscapedAndDetached(): void
     {
         self::assertSame(

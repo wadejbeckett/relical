@@ -123,7 +123,7 @@ final class DestinationStoreTest extends TestCase
         self::assertSame([$record], $store->all());
         self::assertSame($record, DestinationRecord::decode($bytes, 'd1'));
         $zone = new \DateTimeZone('UTC');
-        self::assertSame('SFTP', DestinationsView::rows($store->all(), static fn (string $id): string => '/' . $id, $zone)[0]['type']);
+        self::assertSame('SFTP server', DestinationsView::rows($store->all(), static fn (string $id): string => '/' . $id, $zone)[0]['type']);
         self::assertSame(
             ['dest_name' => 'Backup host', 'dest_host' => 'backup.example.test', 'dest_port' => '22', 'dest_user' => 'relical', 'dest_path' => 'relical'],
             array_column(DestinationsView::formFields($store->require('d1')), 'value', 'name'),
@@ -152,10 +152,10 @@ final class DestinationStoreTest extends TestCase
     {
         foreach (['none', 'hetzner'] as $preset) {
             $json = '{"rev":2,"name":"Backup host","preset":"' . $preset . '","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}';
-            self::assertSame(['rev' => 2, 'values' => DestinationFakes::VALUES, 'fingerprint' => ''], DestinationRecord::savePayload($json, true), $preset);
+            self::assertSame(['type' => 'sftp', 'rev' => 2, 'values' => DestinationFakes::VALUES, 'fingerprint' => ''], DestinationRecord::savePayload($json, true), $preset);
         }
         $json = '{"name":"Backup host","preset":"none","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}';
-        self::assertSame(['rev' => null, 'values' => DestinationFakes::VALUES, 'fingerprint' => ''], DestinationRecord::savePayload($json, false));
+        self::assertSame(['type' => 'sftp', 'rev' => null, 'values' => DestinationFakes::VALUES, 'fingerprint' => ''], DestinationRecord::savePayload($json, false));
         self::assertSame(['name', 'host', 'port', 'user', 'path'], DestinationRecord::FIELDS);
         self::assertStringNotContainsString('preset', DestinationsView::savePayload(DestinationFakes::VALUES, '', 2));
     }
@@ -443,10 +443,11 @@ final class DestinationStoreTest extends TestCase
         yield 'port too high' => ['port', 70000, 'Port must be between 1 and 65535'];
         yield 'no user' => ['user', '', 'User is required'];
         yield 'a user with @' => ['user', 'a@b', 'User must be lower-case letters'];
-        yield 'no path' => ['path', '', 'Path is required'];
-        yield 'a path with ..' => ['path', 'relical/../x', 'Path must not have an empty, "." or ".." part'];
-        yield 'a reserved path' => ['path', 'relical/_archive', 'Path must not have'];
-        yield 'a path with a space' => ['path', 'my backups', 'Path may hold only'];
+        yield 'no folder' => ['path', '', 'Folder is required: the folder on the backup server that holds the backups'];
+        yield 'only a slash as folder' => ['path', '/', 'Folder is required: the folder on the backup server that holds the backups'];
+        yield 'a folder with ..' => ['path', 'relical/../x', 'Folder must not have an empty, "." or ".." part, or a part named _archive or _escrow'];
+        yield 'a reserved folder' => ['path', 'relical/_archive', 'Folder must not have'];
+        yield 'a folder with a space' => ['path', 'my backups', 'Folder may hold only letters, digits, "_", ".", "/" and "-"'];
     }
 
     /** @dataProvider badFields */
@@ -505,13 +506,332 @@ final class DestinationStoreTest extends TestCase
     {
         $save = $this->f->save();
         self::assertSame(
-            ['host' => 'backup.example.test', 'port' => 22, 'fingerprint' => DestinationFakes::FINGERPRINT, 'pinned' => false],
+            ['ok' => true, 'host' => 'backup.example.test', 'port' => 22, 'fingerprint' => DestinationFakes::FINGERPRINT, 'pinned' => false, 'trusted' => 'none'],
             $save->scan(['id' => null, 'host' => 'backup.example.test', 'port' => 22])
         );
         $this->addFirst();
         self::assertTrue($save->scan(['id' => 'd1', 'host' => 'backup.example.test', 'port' => 22])['pinned']);
         self::assertFalse($save->scan(['id' => 'd1', 'host' => 'sftp2.example.test', 'port' => 22])['pinned']);
         self::assertSame(['etc/destinations/d1.json', 'etc/ssh/known_hosts.d1'], $this->f->files(), 'a check writes nothing');
+    }
+
+    /**
+     * The scan reply's trusted (SCREENS-3 4c): none on Add a destination,
+     * same for the saved id at an unchanged host and port whose pinned key
+     * is the scanned one, other when another key is pinned there, none
+     * after a host or port change, and none for an id with nothing saved.
+     */
+    public function testHostKeyCheckSaysWhetherTheScannedKeyIsTheTrustedOne(): void
+    {
+        $save = $this->f->save();
+        self::assertSame('none', $save->scan(['id' => null, 'host' => 'backup.example.test', 'port' => 22])['trusted'], 'Add a destination');
+        self::assertSame('none', $save->scan(['id' => 'd1', 'host' => 'backup.example.test', 'port' => 22])['trusted'], 'no record d1 yet');
+        $this->addFirst();
+
+        $same = $save->scan(['id' => 'd1', 'host' => 'backup.example.test', 'port' => 22]);
+        self::assertSame(['ok' => true, 'host' => 'backup.example.test', 'port' => 22, 'fingerprint' => DestinationFakes::FINGERPRINT, 'pinned' => true, 'trusted' => 'same'], $same);
+        self::assertSame('none', $save->scan(['id' => null, 'host' => 'backup.example.test', 'port' => 22])['trusted'], 'Add a destination never says trusted');
+        self::assertSame('none', $save->scan(['id' => 'd1', 'host' => 'sftp2.example.test', 'port' => 22])['trusted'], 'another host');
+        self::assertSame('none', $save->scan(['id' => 'd1', 'host' => 'backup.example.test', 'port' => 2222])['trusted'], 'another port');
+
+        $this->f->keys['backup.example.test'] = DestinationFakes::OTHER_KEY;
+        $other = $save->scan(['id' => 'd1', 'host' => 'backup.example.test', 'port' => 22]);
+        self::assertSame(['ok' => true, 'host' => 'backup.example.test', 'port' => 22, 'fingerprint' => DestinationFakes::OTHER_FINGERPRINT, 'pinned' => false, 'trusted' => 'other'], $other);
+        self::assertSame('backup.example.test ssh-ed25519 ' . DestinationFakes::KEY . "\n", $this->f->store()->pinnedLine('d1'), 'a check pins nothing');
+    }
+
+    public function testAHostKeyCheckThatGetsNoAnswerSaysSoInTheSheetsWords(): void
+    {
+        $this->f->silent = ['quiet.example.test'];
+
+        self::assertSame(
+            ['ok' => false, 'message' => 'No answer from quiet.example.test on port 2222 within 15 seconds. Check the host name and the port, and that the backup server lets this server in, then press Check host key again.'],
+            $this->f->save()->scan(['id' => null, 'host' => 'quiet.example.test', 'port' => 2222])
+        );
+        self::assertSame([], $this->f->files());
+    }
+
+    // ----- records of releases 1 to 3, and the folder on this server -----
+
+    private const RECORDS = __DIR__ . '/fixtures/destination-records';
+
+    /** @return iterable<string, array{string}> */
+    public static function earlierRecords(): iterable
+    {
+        yield 'release 1, preset hetzner' => ['release-1-preset-hetzner.json'];
+        yield 'release 2, preset none' => ['release-2-preset-none.json'];
+        yield 'release 3' => ['release-3.json'];
+    }
+
+    /**
+     * Every record releases 1 to 3 wrote reads as an SFTP server; the
+     * release 3 one encodes back byte for byte, the two with a preset read
+     * as the same record without it; and reading one rewrites nothing.
+     *
+     * @dataProvider earlierRecords
+     */
+    public function testTheRecordsOfReleasesOneToThreeRead(string $file): void
+    {
+        $bytes = (string) file_get_contents(self::RECORDS . '/' . $file);
+        $release3 = (string) file_get_contents(self::RECORDS . '/release-3.json');
+        $record = DestinationRecord::decode($bytes, 'd1');
+
+        self::assertSame(DestinationRecord::decode($release3, 'd1'), $record);
+        self::assertSame($release3, DestinationRecord::encode($record), 'it encodes as release 3 wrote it, without preset');
+        self::assertSame('sftp', $record['type']);
+        self::assertSame('SFTP server', DestinationRecord::typeLabel($record));
+        self::assertSame(['name' => 'Backup host', 'host' => 'backup.example.test', 'port' => 22, 'user' => 'relical', 'path' => 'relical'], DestinationRecord::valuesOf($record));
+
+        mkdir($this->f->dir . '/etc/destinations', 0700, true);
+        $path = $this->f->dir . '/etc/destinations/d1.json';
+        file_put_contents($path, $bytes);
+        $store = $this->f->store();
+        self::assertSame($record, $store->get('d1'));
+        self::assertSame([$record], $store->all());
+        self::assertSame('SFTP server', DestinationsView::rows($store->all(), static fn (string $id): string => '/' . $id, new \DateTimeZone('UTC'))[0]['type']);
+        clearstatcache();
+        self::assertSame($bytes, file_get_contents($path), 'reading it rewrites nothing');
+    }
+
+    private const FOLDER_RECORD = <<<'JSON'
+        {
+            "id": "d2",
+            "rev": 1,
+            "name": "Local disk",
+            "type": "folder",
+            "folder": {
+                "path": "/var/backups/relical"
+            },
+            "owner": "provider",
+            "last_test": {
+                "time": "2026-11-13T09:00:00Z",
+                "ok": true,
+                "message": "Relical wrote, read back and removed a test file in /var/backups/relical."
+            },
+            "created": "2026-11-13T09:00:00Z",
+            "changed": "2026-11-13T09:00:00Z",
+            "changed_by": "admin"
+        }
+
+        JSON;
+
+    public function testAFolderRecordReadsEncodesBackAndListsAsAFolderOnThisServer(): void
+    {
+        $record = DestinationRecord::decode(self::FOLDER_RECORD, 'd2');
+
+        self::assertSame(self::FOLDER_RECORD, DestinationRecord::encode($record));
+        self::assertSame(['id', 'rev', 'name', 'type', 'folder', 'owner', 'last_test', 'created', 'changed', 'changed_by'], array_keys($record));
+        self::assertSame('folder', $record['type']);
+        self::assertSame(['path' => '/var/backups/relical'], $record['folder']);
+        self::assertSame('A folder on this server', DestinationRecord::typeLabel($record));
+        self::assertSame(['name' => 'Local disk', 'path' => '/var/backups/relical'], DestinationRecord::valuesOf($record));
+
+        mkdir($this->f->dir . '/etc/destinations', 0700, true);
+        file_put_contents($this->f->dir . '/etc/destinations/d2.json', self::FOLDER_RECORD);
+        $rows = DestinationsView::rows($this->f->store()->all(), static fn (string $id): string => '/' . $id, new \DateTimeZone('UTC'));
+        self::assertSame('A folder on this server', $rows[0]['type']);
+    }
+
+    /** @return iterable<string, array{callable(array<string, mixed>): array<string, mixed>, string}> */
+    public static function wrongBlocks(): iterable
+    {
+        $sftp = ['host' => 'backup.example.test', 'port' => 22, 'user' => 'relical', 'path' => 'relical'];
+        $folder = ['path' => '/var/backups/relical'];
+        $swap = static function (array $record, array $blocks): array {
+            $out = [];
+            foreach ($record as $key => $value) {
+                if ($key === 'folder') {
+                    foreach ($blocks as $name => $block) {
+                        $out[$name] = $block;
+                    }
+                    continue;
+                }
+                $out[$key] = $value;
+            }
+
+            return $out;
+        };
+        yield 'type folder with an sftp block' => [static fn (array $r): array => $swap($r, ['sftp' => $sftp]), 'the destination record has the unknown key "sftp"'];
+        yield 'type folder with both blocks' => [static fn (array $r): array => $swap($r, ['folder' => $folder, 'sftp' => $sftp]), 'the destination record has the unknown key "sftp"'];
+        yield 'type folder with neither block' => [static fn (array $r): array => $swap($r, []), 'the destination record is missing "folder"'];
+        yield 'type sftp with a folder block' => [static fn (array $r): array => ['type' => 'sftp'] + $r, 'the destination record has the unknown key "folder"'];
+        yield 'type s3' => [static fn (array $r): array => ['type' => 's3'] + $r, 'type must be one of sftp, folder'];
+        yield 'no type' => [static fn (array $r): array => array_diff_key($r, ['type' => 1]), 'the destination record is missing "type"'];
+        yield 'a path inside the websites' => [static fn (array $r): array => ['folder' => ['path' => '/var/www/vhosts/x']] + $r, '/var/www/vhosts/x is inside /var/www/vhosts'];
+        yield 'a relative path' => [static fn (array $r): array => ['folder' => ['path' => 'relical']] + $r, 'Use a full path that starts with /'];
+        yield 'a path with an empty first part' => [static fn (array $r): array => ['folder' => ['path' => '//var/backups/relical']] + $r, 'Path must not have an empty, "." or ".." part'];
+        yield 'a path with a trailing slash' => [static fn (array $r): array => ['folder' => ['path' => '/var/backups/relical/']] + $r, 'folder.path must be written without spaces around it and without a trailing "/"'];
+        yield 'a folder block with a host' => [static fn (array $r): array => ['folder' => ['path' => '/var/backups/relical', 'host' => 'x']] + $r, 'folder has the unknown key "host"'];
+    }
+
+    /**
+     * @dataProvider wrongBlocks
+     * @param callable(array<string, mixed>): array<string, mixed> $change
+     */
+    public function testARecordWithoutExactlyTheBlockOfItsTypeFailsTheRead(callable $change, string $message): void
+    {
+        $record = $change(json_decode(self::FOLDER_RECORD, true, 16, JSON_THROW_ON_ERROR));
+
+        try {
+            DestinationRecord::decode(DestinationRecord::encode($record), 'd2');
+            self::fail('read a record with the wrong blocks');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringStartsWith($message, $e->getMessage());
+        }
+    }
+
+    /** @return array{time: string, ok: bool, message: string} */
+    private static function passedTest(): array
+    {
+        return ['time' => DestinationFakes::NOW, 'ok' => true, 'message' => 'Relical wrote, read back and removed a test file in /var/backups/relical.'];
+    }
+
+    public function testAFolderRecordIsStoredAloneWithoutAKnownHostsFile(): void
+    {
+        $record = $this->f->store()->add('admin', DestinationFakes::FOLDER, '', self::passedTest(), 'folder');
+
+        self::assertSame(['id', 'rev', 'name', 'type', 'folder', 'owner', 'last_test', 'created', 'changed', 'changed_by'], array_keys($record));
+        self::assertSame(['d1', 1, 'Local disk', 'folder', ['path' => '/var/backups/relical'], 'provider'], [$record['id'], $record['rev'], $record['name'], $record['type'], $record['folder'], $record['owner']]);
+        self::assertSame(['etc/destinations/d1.json'], $this->f->files(), 'no known_hosts file');
+        self::assertSame($record, $this->f->store()->get('d1'));
+        self::assertSame(0600, fileperms($this->f->dir . '/etc/destinations/d1.json') & 0777);
+        $audit = $this->f->auditLines()[0];
+        self::assertSame(['destination-add', 'd1', 'ok'], [$audit['kind'], $audit['destination'], $audit['result']]);
+        self::assertSame(['rev' => 1, 'name' => 'Local disk', 'folder' => ['path' => '/var/backups/relical'], 'host_key' => null], $audit['after']);
+
+        $changed = $this->f->store()->set('d1', 'admin', 1, ['name' => 'Second disk', 'path' => '/srv/relical/'], '', self::passedTest(), 'folder');
+        self::assertSame([2, 'Second disk', ['path' => '/srv/relical']], [$changed['rev'], $changed['name'], $changed['folder']]);
+        self::assertSame(['etc/destinations/d1.json'], $this->f->files());
+        $audit = $this->f->auditLines()[1];
+        self::assertSame(['rev' => 1, 'name' => 'Local disk', 'folder' => ['path' => '/var/backups/relical'], 'host_key' => null], $audit['before']);
+        self::assertSame(['rev' => 2, 'name' => 'Second disk', 'folder' => ['path' => '/srv/relical'], 'host_key' => null], $audit['after']);
+
+        // The 0.4.0 next id counts it, as any record.
+        $sftp = $this->f->save()->add('admin', self::payload(DestinationFakes::VALUES, DestinationFakes::FINGERPRINT));
+        self::assertSame('d2', $sftp['record']['id']);
+    }
+
+    /** A link into a kept folder cannot get round the rule: the store runs it on disk, under its lock. */
+    public function testTheStoreRefusesAFolderThatLeadsIntoAKeptFolder(): void
+    {
+        $this->f->links = ['/srv/backups' => '/var/www/vhosts/example.test'];
+        $message = '/srv/backups/relical leads to /var/www/vhosts/example.test/relical, which is inside /var/www/vhosts, which holds the subscriptions\' websites. Choose a folder outside it, for example /var/backups/relical';
+
+        try {
+            $this->f->store()->add('admin', ['name' => 'Link', 'path' => '/srv/backups/relical'], '', self::passedTest(), 'folder');
+            self::fail('stored a folder inside the websites through a link');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame($message, $e->getMessage());
+        }
+        self::assertSame([], $this->f->files());
+        self::assertSame(['destination-add', 'refused: ' . $message], [$this->f->auditLines()[0]['kind'], $this->f->auditLines()[0]['result']]);
+
+        // The same on a change of a saved folder record.
+        $this->f->store()->add('admin', DestinationFakes::FOLDER, '', self::passedTest(), 'folder');
+        $before = (string) file_get_contents($this->f->dir . '/etc/destinations/d1.json');
+        try {
+            $this->f->store()->set('d1', 'admin', 1, ['name' => 'Local disk', 'path' => '/srv/backups/relical'], '', self::passedTest(), 'folder');
+            self::fail('changed a folder to one inside the websites through a link');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame($message, $e->getMessage());
+        }
+        self::assertSame($before, file_get_contents($this->f->dir . '/etc/destinations/d1.json'));
+        self::assertSame('refused: ' . $message, array_slice($this->f->auditLines(), -1)[0]['result']);
+
+        // A path typed inside a kept folder is refused before the disk.
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('/var/www/vhosts/x is inside /var/www/vhosts, which holds the subscriptions\' websites');
+        $this->f->store()->add('admin', ['name' => 'Typed', 'path' => '/var/www/vhosts/x'], '', self::passedTest(), 'folder');
+    }
+
+    public function testAFolderRecordHasNoHostKeyAndNoSftpConnection(): void
+    {
+        $this->f->store()->add('admin', DestinationFakes::FOLDER, '', self::passedTest(), 'folder');
+        $before = $this->f->files();
+
+        try {
+            $this->f->store()->pin('d1', 'admin', 1, 'backup.example.test ssh-ed25519 ' . DestinationFakes::KEY . "\n", self::passedTest());
+            self::fail('pinned a host key for a folder');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('a folder on this server has no host key', $e->getMessage());
+        }
+        try {
+            $this->f->store()->destination('d1');
+            self::fail('gave a folder as an SFTP destination');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('destination d1 is a folder on this server, not an SFTP server', $e->getMessage());
+        }
+        try {
+            $this->f->store()->add('admin', ['name' => 'Other disk', 'path' => '/srv/relical'], 'backup.example.test ssh-ed25519 ' . DestinationFakes::KEY . "\n", self::passedTest(), 'folder');
+            self::fail('stored a host key with a folder');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('a folder on this server has no host key', $e->getMessage());
+        }
+        self::assertSame($before, $this->f->files());
+    }
+
+    /** A saved type never changes: the store refuses values of the other type under its lock. */
+    public function testTheStoreRefusesAChangeOfType(): void
+    {
+        $this->f->store()->add('admin', DestinationFakes::FOLDER, '', self::passedTest(), 'folder');
+        $this->addFirst();
+        $folder = (string) file_get_contents($this->f->dir . '/etc/destinations/d1.json');
+        $sftp = (string) file_get_contents($this->f->dir . '/etc/destinations/d2.json');
+
+        foreach ([
+            'SFTP values on a folder record' => fn () => $this->f->store()->set('d1', 'admin', 1, DestinationFakes::VALUES, 'backup.example.test ssh-ed25519 ' . DestinationFakes::KEY . "\n", self::passedTest()),
+            'folder values on an SFTP record' => fn () => $this->f->store()->set('d2', 'admin', 1, DestinationFakes::FOLDER, '', self::passedTest(), 'folder'),
+        ] as $what => $set) {
+            try {
+                $set();
+                self::fail($what . ' changed the type');
+            } catch (InvalidArgumentException $e) {
+                self::assertSame(DestinationRecord::TYPE_FIXED, $e->getMessage(), $what);
+            }
+        }
+        self::assertSame($folder, file_get_contents($this->f->dir . '/etc/destinations/d1.json'));
+        self::assertSame($sftp, file_get_contents($this->f->dir . '/etc/destinations/d2.json'));
+        self::assertSame(['etc/destinations/d1.json', 'etc/destinations/d2.json', 'etc/ssh/known_hosts.d2'], $this->f->files());
+    }
+
+    /**
+     * The form's input and the payloads with a type: none reads exactly as
+     * releases 1 to 3 sent it, sftp adds only the type, folder takes
+     * exactly its own keys, any other type is refused.
+     */
+    public function testTheInputAndPayloadsTakeTheirType(): void
+    {
+        self::assertSame([], DestinationRecord::errors(DestinationFakes::VALUES));
+        self::assertSame(['type' => 'Choose SFTP server or A folder on this server'], DestinationRecord::errors(['type' => 's3'] + DestinationFakes::VALUES));
+        self::assertSame([], DestinationRecord::errors(['type' => 'folder', 'name' => 'Local disk', 'folder_path' => '/var/backups/relical']));
+        self::assertSame(
+            ['name' => 'Name is required', 'folder_path' => '/var/www/vhosts/x is inside /var/www/vhosts, which holds the subscriptions\' websites. Choose a folder outside it, for example /var/backups/relical'],
+            DestinationRecord::errors(['type' => 'folder', 'name' => '', 'folder_path' => '/var/www/vhosts/x', 'host' => ''])
+        );
+        self::assertSame(['folder_path' => 'Path is required: the folder on this server that will hold the backups'], DestinationRecord::errors(['type' => 'folder', 'name' => 'Local disk']));
+        self::assertSame(['name' => 'Local disk', 'path' => '/var/backups/relical'], DestinationRecord::values(['type' => 'folder', 'name' => ' Local disk ', 'folder_path' => '/var/backups/relical/']));
+        self::assertSame(DestinationFakes::VALUES, DestinationRecord::values(['type' => 'sftp'] + DestinationFakes::VALUES));
+
+        self::assertSame(
+            ['type' => 'folder', 'rev' => null, 'values' => ['name' => 'Local disk', 'path' => '/var/backups/relical'], 'fingerprint' => ''],
+            DestinationRecord::savePayload('{"type":"folder","name":"Local disk","path":"/var/backups/relical"}', false)
+        );
+        self::assertSame(
+            ['type' => 'folder', 'rev' => 4, 'values' => ['name' => 'Local disk', 'path' => '/var/backups/relical'], 'fingerprint' => ''],
+            DestinationRecord::savePayload('{"type":"folder","rev":4,"name":"Local disk","path":"/var/backups/relical"}', true)
+        );
+        self::assertSame(
+            ['type' => 'sftp', 'rev' => null, 'values' => DestinationFakes::VALUES, 'fingerprint' => ''],
+            DestinationRecord::savePayload('{"type":"sftp","name":"Backup host","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}', false)
+        );
+        self::assertSame(
+            ['type' => 'folder', 'id' => 'd3', 'path' => '/var/backups/relical', 'fingerprint' => ''],
+            DestinationRecord::testPayload('{"type":"folder","id":"d3","path":"/var/backups/relical"}')
+        );
+        self::assertSame(
+            ['type' => 'sftp', 'id' => null, 'connection' => array_diff_key(DestinationFakes::VALUES, ['name' => 1]), 'fingerprint' => ''],
+            DestinationRecord::testPayload('{"type":"sftp","id":"","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}')
+        );
     }
 
     public function testAnUnreadableRecordIsNeverOverwritten(): void

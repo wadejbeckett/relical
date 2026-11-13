@@ -157,8 +157,8 @@ final class DestinationsViewTest extends TestCase
         foreach (['Restore only', 'Recovery file', 'Used by', 'Stored'] as $notBuilt) {
             self::assertStringNotContainsString($notBuilt, $html, 'a column not built in this version is left off');
         }
-        self::assertMatchesRegularExpression('#<a href="/destination\?id=d1">Storage two</a></td>\s*<td>SFTP</td>\s*<td>Provider</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>#', $html);
-        self::assertMatchesRegularExpression('#<a href="/destination\?id=d2">Backup host</a></td>\s*<td>SFTP</td>\s*<td>Provider</td>\s*<td><span class="relical-pill relical-pill-fail">Failed</span> 11 Nov 2026 09:00</td>#', $html);
+        self::assertMatchesRegularExpression('#<a href="/destination\?id=d1">Storage two</a></td>\s*<td>SFTP server</td>\s*<td>Provider</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>#', $html);
+        self::assertMatchesRegularExpression('#<a href="/destination\?id=d2">Backup host</a></td>\s*<td>SFTP server</td>\s*<td>Provider</td>\s*<td><span class="relical-pill relical-pill-fail">Failed</span> 11 Nov 2026 09:00</td>#', $html);
         self::assertStringContainsString('2 items total', $html);
 
         $empty = self::render(self::VIEWS . 'destinations.phtml', [
@@ -389,7 +389,7 @@ final class DestinationsViewTest extends TestCase
             DestinationsView::savePayload(['name' => 'Büro'] + DestinationFakes::VALUES, '', 3)
         );
         self::assertSame(
-            ['rev' => 3, 'values' => ['name' => 'Büro'] + DestinationFakes::VALUES, 'fingerprint' => ''],
+            ['type' => 'sftp', 'rev' => 3, 'values' => ['name' => 'Büro'] + DestinationFakes::VALUES, 'fingerprint' => ''],
             DestinationRecord::savePayload(DestinationsView::savePayload(['name' => 'Büro'] + DestinationFakes::VALUES, '', 3), true),
             'what the page sends is what the script reads'
         );
@@ -417,7 +417,7 @@ final class DestinationsViewTest extends TestCase
 
         $test = DestinationsView::checkPayload('test', ['id' => '', 'host' => 'sftp.example.test', 'port' => '2222', 'user' => 'u000000-sub1', 'path' => 'relical', 'fingerprint' => DestinationFakes::FINGERPRINT]);
         self::assertSame(
-            ['id' => null, 'connection' => ['host' => 'sftp.example.test', 'port' => 2222, 'user' => 'u000000-sub1', 'path' => 'relical'], 'fingerprint' => DestinationFakes::FINGERPRINT],
+            ['type' => 'sftp', 'id' => null, 'connection' => ['host' => 'sftp.example.test', 'port' => 2222, 'user' => 'u000000-sub1', 'path' => 'relical'], 'fingerprint' => DestinationFakes::FINGERPRINT],
             DestinationRecord::testPayload($test)
         );
 
