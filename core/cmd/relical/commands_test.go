@@ -316,8 +316,9 @@ func TestCommandSetsAreTheContractTable(t *testing.T) {
 	}
 }
 
-// commands, escrow-keygen and escrow-decrypt run on a computer with no
-// Relical configuration: they return before the config is loaded.
+// commands, escrow-keygen, escrow-decrypt and next-runs run on a
+// computer with no Relical configuration: they return before the config
+// is loaded.
 func TestCommandsWithoutConfig(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.json")
 	code, out := runCLI("-config", missing, "commands")
@@ -328,7 +329,8 @@ func TestCommandsWithoutConfig(t *testing.T) {
 	if len(doc.Commands) != len(commandFlags) {
 		t.Errorf("%d commands printed, %d known", len(doc.Commands), len(commandFlags))
 	}
-	for _, args := range [][]string{{"escrow-keygen"}, {"escrow-decrypt", "--identity", "id.txt", "--in", "b.tar.age", "--out", "x"}} {
+	for _, args := range [][]string{{"escrow-keygen"}, {"escrow-decrypt", "--identity", "id.txt", "--in", "b.tar.age", "--out", "x"},
+		{"next-runs", "--runs", `{"every": "hours", "hours": 6, "minute": 0, "at": "", "weekday": "", "month_day": ""}`}} {
 		code, out := runCLI(append([]string{"-config", missing}, args...)...)
 		if strings.Contains(out, "missing.json") || strings.Contains(out, "config") {
 			t.Errorf("%s loaded the config: %d %s", args[0], code, out)
@@ -385,6 +387,8 @@ func validInvocations() map[string][][]string {
 		"escrow-keygen":  {{}},
 		"escrow-decrypt": {{"--identity", "id.txt", "--in", "bundle.tar.age", "--out", "out"}},
 		"usage":          {{"--write"}, {}},
+		"next-runs": {{"--runs", `{"every": "daily", "hours": 0, "minute": 0, "at": "01:00", "weekday": "", "month_day": ""}`,
+			"--keep", `{"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0, "last": 0, "everything": false}`}},
 	}
 }
 
@@ -395,6 +399,8 @@ var badValues = map[string]string{
 	"as-at": "r20261106T030500Z", "since": "17908128", "before": "179349120000", "into": "bob",
 	"request": "20261106091200-4F2A9C1E0B3D5A7C9E1F2A4B", "actor": "-admin", "alarm": "al3f9c2e17b4d", "plan": "p7c2e91a0b3d4f5e",
 	"confirm": "-example.test", "confirm-account": "-cust1", "mailbox": "Alice", "identity": "", "in": "", "out": "",
+	"runs": `{"every": "yearly", "hours": 0, "minute": 0, "at": "01:00", "weekday": "", "month_day": ""}`,
+	"keep": `{"hourly": 0, "daily": 1000, "weekly": 0, "monthly": 0, "yearly": 0, "last": 0, "everything": false}`,
 }
 
 func runCLIErr(args ...string) (int, string, string) {
@@ -525,7 +531,7 @@ func TestEveryTableFlagIsDefined(t *testing.T) {
 			t.Errorf("--%s is not a boolean", f)
 		}
 	}
-	for _, f := range []string{"archive", "from", "folder-guid", "as-at", "since", "before", "into", "request", "actor", "alarm", "confirm", "confirm-account", "plan", "identity", "in", "out", "domain", "mailbox", "job"} {
+	for _, f := range []string{"archive", "from", "folder-guid", "as-at", "since", "before", "into", "request", "actor", "alarm", "confirm", "confirm-account", "plan", "identity", "in", "out", "domain", "mailbox", "job", "runs", "keep"} {
 		if isBoolFlag(fs, f) {
 			t.Errorf("--%s is a boolean", f)
 		}

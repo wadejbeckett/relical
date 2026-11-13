@@ -68,7 +68,8 @@ commands:
   escrow           [--dry-run]
   escrow-keygen
   escrow-decrypt   --identity F --in F --out DIR
-  usage            [--write]`
+  usage            [--write]
+  next-runs        --runs JSON [--keep JSON]`
 
 // commandFlags lists the flags each command accepts: the whole table of
 // the 0.3.0 contract (docs/contract/0.3.0.md, 4.3) and the flags 0.4.0
@@ -105,11 +106,12 @@ var commandFlags = map[string][]string{
 	"escrow-keygen":   {},
 	"escrow-decrypt":  {"identity", "in", "out"},
 	"usage":           {"write"},
+	"next-runs":       {"runs", "keep"},
 }
 
 // noConfig are the commands that return before /etc/relical/config.json
 // is loaded, so they run on a computer with no Relical configuration.
-var noConfig = map[string]bool{"version": true, "commands": true, "escrow-keygen": true, "escrow-decrypt": true}
+var noConfig = map[string]bool{"version": true, "commands": true, "escrow-keygen": true, "escrow-decrypt": true, "next-runs": true}
 
 // noInventory are the commands that read only stored facts: they never run
 // the panel's inventory command (and so never wait for it). report runs
@@ -119,6 +121,7 @@ var noInventory = map[string]bool{
 	"archive-status": true, "archive-list": true, "archive-points": true,
 	"archive-rebuild": true, "archive-repair": true, "archive-ack": true,
 	"escrow": true, "escrow-keygen": true, "escrow-decrypt": true, "usage": true,
+	"next-runs": true,
 }
 
 // options are the values of every flag; one FlagSet defines them all, so
@@ -129,6 +132,7 @@ type options struct {
 
 	archive, from, folderGUID, asAt, since, before, into, request, actor, alarm *string
 	plan, confirm, confirmAccount, identity, in, out                            *string
+	runs, keep                                                                  *string
 	due, dryRun, noRemove, held, ignoreQuota, liveNameOK, otherAccountOK, write *bool
 }
 
@@ -174,6 +178,8 @@ func newFlagSet(cmd string, stderr io.Writer) (*flag.FlagSet, options) {
 		liveNameOK:     fs.Bool("live-name-ok", false, "archive-purge: a live domain has the archive's last name"),
 		otherAccountOK: fs.Bool("other-account-ok", false, "the target belongs to another account"),
 		write:          fs.Bool("write", false, "usage: also write /var/lib/relical/usage.json"),
+		runs:           fs.String("runs", "", "next-runs: a job's runs, one JSON object"),
+		keep:           fs.String("keep", "", "next-runs: a job's keep, one JSON object"),
 	}
 	return fs, o
 }
@@ -266,6 +272,25 @@ func emitJSON(w io.Writer, v any, err error) int {
 	}
 	enc.Encode(v)
 	return 0
+}
+
+// decodeOne decodes s, which must be exactly one JSON object, strictly
+// into v: no key v does not have, and nothing after the object. JSON
+// null, which would leave v as it is, is refused with every other value
+// that is not an object.
+func decodeOne(s string, v any) error {
+	if t := strings.TrimLeft(s, " \t\r\n"); !strings.HasPrefix(t, "{") {
+		return errors.New("not one JSON object")
+	}
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("not one JSON object of its keys: %v", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("not one JSON object: something follows it")
+	}
+	return nil
 }
 
 // fakeEnvFromProcess passes FAKE_* variables to child processes when
@@ -368,6 +393,30 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		}
 		d, err := escrow.Decrypt(*o.identity, *o.in, *o.out)
 		return emit(stdout, d, err)
+	case "next-runs":
+		// Reads no file, writes nothing and runs no restic: not logged.
+		if !set["runs"] {
+			return usageError(stderr, "next-runs needs --runs")
+		}
+		var r config.Runs
+		if err := decodeOne(*o.runs, &r); err != nil {
+			return usageError(stderr, "next-runs --runs: "+err.Error())
+		}
+		if err := r.Check(); err != nil {
+			return usageError(stderr, "next-runs --runs: "+err.Error())
+		}
+		var keep *config.Keep
+		if set["keep"] {
+			var k config.Keep
+			if err := decodeOne(*o.keep, &k); err != nil {
+				return usageError(stderr, "next-runs --keep: "+err.Error())
+			}
+			if err := k.Check(); err != nil {
+				return usageError(stderr, "next-runs --keep: "+err.Error())
+			}
+			keep = &k
+		}
+		return emit(stdout, job.NextRunsOf(r, keep, dueLocation, clock.Arithmetic()()), nil)
 	case "backup", "forget", "check":
 		if *o.due {
 			// backup --due: the jobs whose time has come, and no other

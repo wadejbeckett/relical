@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -354,6 +355,16 @@ func jobSources(where string, sources []string) []error {
 	}
 	return errs
 }
+
+// Check is the config's rule for a job's Runs (the one Validate applies),
+// for a Runs that is not part of a configuration: nil, or every refusal,
+// each "runs: <reason>".
+func (r Runs) Check() error { return errors.Join(jobRuns("runs", r)...) }
+
+// Check is the config's rule for a job's Keep (the one Validate applies),
+// for a Keep that is not part of a configuration: nil, or every refusal,
+// each "keep: <reason>".
+func (k Keep) Check() error { return errors.Join(jobKeep("keep", k)...) }
 
 // jobRuns checks a job's Runs: a form, its own fields in range, and
 // every field the form does not use at its zero value.

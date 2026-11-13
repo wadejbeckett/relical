@@ -74,6 +74,7 @@ var coreFixtures = map[string]coreFixture{
 	"cli/archive-repair.json":          {decode: decodeInto[archive.RepairResult]},
 	"cli/escrow.json":                  {decode: decodeInto[[]job.Result]},
 	"cli/status-job.json":              {decode: decodeInto[job.State]},
+	"cli/next-runs.json":               {decode: decodeInto[job.NextRuns]},
 	"cli/commands.json":                {decode: commandsAreTheCores},
 }
 
