@@ -410,7 +410,9 @@ final class DestinationsViewTest extends TestCase
             );
             // Port's row inside the Host row, its name box out of the flow, by ids.
             self::assertStringContainsString('#dest_host-form-row #dest_port-form-row { display: inline; margin: 0; padding: 0; border: 0; }', $html, $mode);
-            self::assertStringContainsString('#dest_port-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }', $html, $mode);
+            // Port's name hides only once Port stands in the Host row beside the word "Port"; without the script Port keeps its own row and its name (layout rule 12).
+            self::assertStringNotContainsString("\n#dest_port-form-row > .field-name", $html, $mode);
+            self::assertStringContainsString('#dest_host-form-row #dest_port-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }', $html, $mode);
             self::assertStringContainsString('#dest_host-form-row #dest_port-form-row > .field-value { display: inline; margin: 0; padding: 0; width: auto; float: none; }', $html, $mode);
             self::assertStringContainsString('#relical-dest-port-word { margin: 0 6px 0 12px; }', $html, $mode);
             self::assertStringContainsString('#relical-dest-host-key { display: inline;', $html, $mode);

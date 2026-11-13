@@ -307,6 +307,9 @@ final class DestinationFormTest extends TestCase
         self::assertStringContainsString("\$this->view->pageTitle = DestinationsView::ADD;", $m[1]);
         self::assertSame('Add a destination', DestinationsView::ADD);
 
+        self::assertSame(1, preg_match('/public function destinationAction\(\)\s*\{(.*?)\n    \}/s', $source, $m));
+        self::assertStringContainsString("\$this->view->destinationType = (string) \$record['type'];", $m[1], 'a saved destination\'s page is drawn for its own type');
+
         self::assertSame(1, preg_match('/public function destinationCheckAction\(\)\s*\{(.*?)\n    \}/s', $source, $m));
         self::assertStringContainsString('DestinationsView::check($request->getPost(), $this->actor(), ', $m[1]);
 
