@@ -192,18 +192,23 @@ type MailboxCleanup struct {
 
 // Keep is a job's Keep (field 7): the Keep table, or Everything (Keep
 // everything (archive)), which never thins anything the job stored.
+// Yearly (one a year for the last N years) is new in 0.4.0 slice 3: a
+// keep saved by releases 1 to 3 has no key yearly and reads 0, and it is
+// left out of the JSON when 0, so such a job encodes to the keys it was
+// read from.
 type Keep struct {
 	Hourly     int  `json:"hourly"`
 	Daily      int  `json:"daily"`
 	Weekly     int  `json:"weekly"`
 	Monthly    int  `json:"monthly"`
+	Yearly     int  `json:"yearly,omitempty"`
 	Last       int  `json:"last"`
 	Everything bool `json:"everything"`
 }
 
 // Retention is the Keep table as the retention restic's forget applies.
 func (k Keep) Retention() Retention {
-	return Retention{Hourly: k.Hourly, Daily: k.Daily, Weekly: k.Weekly, Monthly: k.Monthly, Last: k.Last}
+	return Retention{Hourly: k.Hourly, Daily: k.Daily, Weekly: k.Weekly, Monthly: k.Monthly, Yearly: k.Yearly, Last: k.Last}
 }
 
 // MaxKeepCount bounds each count of a job's Keep table (the design's 0 to
@@ -434,7 +439,7 @@ func jobKeep(where string, k Keep) []error {
 	counts := []struct {
 		key string
 		v   int
-	}{{"hourly", k.Hourly}, {"daily", k.Daily}, {"weekly", k.Weekly}, {"monthly", k.Monthly}, {"last", k.Last}}
+	}{{"hourly", k.Hourly}, {"daily", k.Daily}, {"weekly", k.Weekly}, {"monthly", k.Monthly}, {"yearly", k.Yearly}, {"last", k.Last}}
 	var errs []error
 	if k.Everything {
 		for _, n := range counts {
@@ -449,7 +454,7 @@ func jobKeep(where string, k Keep) []error {
 			errs = append(errs, fmt.Errorf("%s: keep.%s %d must be a whole number from 0 to %d", where, n.key, n.v, MaxKeepCount))
 		}
 	}
-	if len(errs) == 0 && k.Hourly+k.Daily+k.Weekly+k.Monthly+k.Last == 0 {
+	if len(errs) == 0 && k.Hourly+k.Daily+k.Weekly+k.Monthly+k.Yearly+k.Last == 0 {
 		errs = append(errs, fmt.Errorf("%s: keep: keep at least one copy: set one count above 0", where))
 	}
 	return errs

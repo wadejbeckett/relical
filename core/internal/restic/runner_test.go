@@ -189,7 +189,7 @@ func TestForgetJobRefusesWithoutItsFilters(t *testing.T) {
 }
 
 func TestForgetArgsMatchTheRun(t *testing.T) {
-	for _, k := range []config.Retention{{Daily: 14, Weekly: 8, Monthly: 12}, {Daily: 1, Last: 3}, {Last: 10000}, {Hourly: 5, Daily: 1}} {
+	for _, k := range []config.Retention{{Daily: 14, Weekly: 8, Monthly: 12}, {Daily: 1, Last: 3}, {Last: 10000}, {Hourly: 5, Daily: 1}, {Yearly: 2}, {Daily: 14, Weekly: 8, Monthly: 12, Yearly: 3, Last: 2}} {
 		for _, prune := range []bool{true, false} {
 			r, _, log := fake(t)
 			if err := r.Forget(context.Background(), "tags", k, prune); err != nil {
@@ -216,6 +216,9 @@ func TestForgetArgsMatchTheRun(t *testing.T) {
 			}
 			if got := strings.Contains(strings.Join(args, " "), "--keep-hourly"); got != (k.Hourly > 0) {
 				t.Errorf("%q: --keep-hourly present %v with hourly %d", args, got, k.Hourly)
+			}
+			if got := strings.Contains(strings.Join(args, " "), "--keep-yearly"); got != (k.Yearly > 0) {
+				t.Errorf("%q: --keep-yearly present %v with yearly %d", args, got, k.Yearly)
 			}
 		}
 	}
@@ -423,5 +426,76 @@ func TestLockedExplains(t *testing.T) {
 	err := &ExitError{Command: "restore", Code: ExitLocked, Stderr: "Fatal: unable to create lock in backend: repository is already locked exclusively by PID 1"}
 	if !strings.Contains(err.Error(), "restic restore: the backup is being checked or pruned, try again in a few minutes (exit 11: Fatal: unable") {
 		t.Errorf("%s", err)
+	}
+}
+
+// The forget arguments of every retention releases 1 to 3 write, byte for
+// byte as those releases print them: the 0.3.0 default, a newest-N only
+// keep, a daily keep with newest N, a job with hours (the lab's j1), and
+// the extension's Inventory::KEEP_EVERYTHING with and without hours. The
+// years row must never change one of them.
+func TestForgetArgsOfEarlierReleasesAreUnchanged(t *testing.T) {
+	for _, c := range []struct {
+		keep      config.Retention
+		all, mine string
+	}{
+		{config.Retention{Daily: 14, Weekly: 8, Monthly: 12},
+			"forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --keep-tag relical-job --prune",
+			"forget --tag job:j1 --host h --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-tag archive --prune"},
+		{config.Retention{Last: 1},
+			"forget --group-by tags --keep-daily 0 --keep-weekly 0 --keep-monthly 0 --keep-last 1 --keep-tag archive --keep-tag relical-job --prune",
+			"forget --tag job:j1 --host h --group-by tags --keep-daily 0 --keep-weekly 0 --keep-monthly 0 --keep-last 1 --keep-tag archive --prune"},
+		{config.Retention{Daily: 1, Last: 3},
+			"forget --group-by tags --keep-daily 1 --keep-weekly 0 --keep-monthly 0 --keep-last 3 --keep-tag archive --keep-tag relical-job --prune",
+			"forget --tag job:j1 --host h --group-by tags --keep-daily 1 --keep-weekly 0 --keep-monthly 0 --keep-last 3 --keep-tag archive --prune"},
+		{config.Retention{Hourly: 24, Daily: 7},
+			"forget --group-by tags --keep-hourly 24 --keep-daily 7 --keep-weekly 0 --keep-monthly 0 --keep-tag archive --keep-tag relical-job --prune",
+			"forget --tag job:j1 --host h --group-by tags --keep-hourly 24 --keep-daily 7 --keep-weekly 0 --keep-monthly 0 --keep-tag archive --prune"},
+		{config.Retention{Daily: 10000, Weekly: 10000, Monthly: 10000, Last: 10000},
+			"forget --group-by tags --keep-daily 10000 --keep-weekly 10000 --keep-monthly 10000 --keep-last 10000 --keep-tag archive --keep-tag relical-job --prune",
+			"forget --tag job:j1 --host h --group-by tags --keep-daily 10000 --keep-weekly 10000 --keep-monthly 10000 --keep-last 10000 --keep-tag archive --prune"},
+		{config.Retention{Hourly: 10000, Daily: 10000, Weekly: 10000, Monthly: 10000, Last: 10000},
+			"forget --group-by tags --keep-hourly 10000 --keep-daily 10000 --keep-weekly 10000 --keep-monthly 10000 --keep-last 10000 --keep-tag archive --keep-tag relical-job --prune",
+			"forget --tag job:j1 --host h --group-by tags --keep-hourly 10000 --keep-daily 10000 --keep-weekly 10000 --keep-monthly 10000 --keep-last 10000 --keep-tag archive --prune"},
+	} {
+		if got := strings.Join(ForgetArgs("tags", c.keep, true), " "); got != c.all {
+			t.Errorf("ForgetArgs %+v:\n%s\nwant %s", c.keep, got, c.all)
+		}
+		args, err := ForgetJobArgs("tags", "job:j1", "h", c.keep, true)
+		if err != nil {
+			t.Fatalf("ForgetJobArgs %+v: %v", c.keep, err)
+		}
+		if got := strings.Join(args, " "); got != c.mine {
+			t.Errorf("ForgetJobArgs %+v:\n%s\nwant %s", c.keep, got, c.mine)
+		}
+	}
+}
+
+// The years row: --keep-yearly N after --keep-monthly and before
+// --keep-last, only when yearly is above 0.
+func TestForgetArgsKeepYearly(t *testing.T) {
+	args, err := ForgetJobArgs("tags", "job:j1", "h", config.Retention{Yearly: 2}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(args, " "), "forget --tag job:j1 --host h --group-by tags --keep-daily 0 --keep-weekly 0 --keep-monthly 0 --keep-yearly 2 --keep-tag archive --prune"; got != want {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+	keep := config.Retention{Daily: 14, Weekly: 8, Monthly: 12, Yearly: 3, Last: 2}
+	args, err = ForgetJobArgs("tags", "job:j1", "h", keep, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(args, " "), "forget --tag job:j1 --host h --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-yearly 3 --keep-last 2 --keep-tag archive --prune"; got != want {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+	if got, want := strings.Join(ForgetArgs("tags", keep, false), " "), "forget --group-by tags --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --keep-yearly 3 --keep-last 2 --keep-tag archive --keep-tag relical-job"; got != want {
+		t.Errorf("%s\nwant %s", got, want)
+	}
+	// A count out of range is refused before restic runs.
+	for _, y := range []int{-1, config.MaxRetentionLast + 1} {
+		if args, err := ForgetJobArgs("tags", "job:j1", "h", config.Retention{Daily: 1, Yearly: y}, true); err == nil {
+			t.Errorf("yearly %d: %q", y, args)
+		}
 	}
 }
