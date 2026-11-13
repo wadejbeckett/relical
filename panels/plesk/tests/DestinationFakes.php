@@ -222,7 +222,7 @@ final class DestinationFakes
     /**
      * Process::capture for sftp in batch mode against the fake server: it
      * echoes each command to stdout as sftp does ("sftp> ..."), writes
-     * OpenSSH 9's error lines to stderr, stops at the first failing
+     * OpenSSH 9's error lines to stderr, ending "\r\n" as sftp's do, stops at the first failing
      * command without a leading "-" (exit 1), and copies files between
      * this machine and the fake server for put and get.
      *
@@ -258,7 +258,8 @@ final class DestinationFakes
                 $command = strtok(ltrim($line, '-'), ' ');
                 $error = $this->sftpCommand((string) $command, $args, $cwd, $out);
                 if ($error !== null) {
-                    $err .= $error . "\n";
+                    // OpenSSH's error() ends a line with "\r\n".
+                    $err .= $error . "\r\n";
                     if (!$soft) {
                         return ['code' => 1, 'stdout' => $out, 'stderr' => $err, 'timed_out' => false];
                     }

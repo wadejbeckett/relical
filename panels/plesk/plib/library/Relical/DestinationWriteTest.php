@@ -267,6 +267,9 @@ final class DestinationWriteTest
         if (!is_int($result['code'] ?? null) || !is_string($result['stdout'] ?? null) || !is_string($result['stderr'] ?? null) || !is_bool($result['timed_out'] ?? null)) {
             throw new RuntimeException('sftp gave no answer');
         }
+        // sftp ends its error lines with "\r\n".
+        $result['stdout'] = str_replace("\r", '', $result['stdout']);
+        $result['stderr'] = str_replace("\r", '', $result['stderr']);
 
         return $result;
     }
