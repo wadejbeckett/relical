@@ -171,7 +171,6 @@ func TestJobRefusals(t *testing.T) {
 		{"sources left out", []map[string]any{jobWith(func(j map[string]any) { delete(j, "sources") })}, "job j1: sources: tick at least one data source"},
 		{"unknown source", []map[string]any{jobWith(func(j map[string]any) { j["sources"] = []any{"files", "photos"} })}, `job j1: sources: "photos" is not a data source`},
 		{"source twice", []map[string]any{jobWith(func(j map[string]any) { j["sources"] = []any{"files", "files"} })}, `job j1: sources: "files" is listed twice`},
-		{"mail", []map[string]any{jobWith(func(j map[string]any) { j["sources"] = []any{"mail"} })}, `job j1: sources: "mail" is not built in this version`},
 		{"panel-config", []map[string]any{jobWith(func(j map[string]any) { j["sources"] = []any{"files", "panel-config"} })}, `job j1: sources: "panel-config" is not built in this version`},
 		{"server-settings", []map[string]any{jobWith(func(j map[string]any) { j["sources"] = []any{"server-settings"} })}, `job j1: sources: "server-settings" is not built in this version`},
 		{"extra-folders", []map[string]any{jobWith(func(j map[string]any) { j["sources"] = []any{"extra-folders"} })}, `job j1: sources: "extra-folders" is not built in this version`},

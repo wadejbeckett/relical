@@ -99,9 +99,10 @@ func copiedRecently(lastSuccess *string, intervalHours int, now time.Time) bool 
 	return now.Sub(t) <= 2*time.Duration(intervalHours)*time.Hour
 }
 
-// backupMailboxes lists the mailboxes the mail unit backs up: those of
-// every mail domain the subscription's archives do not cover
-// (ArchivedByArchive), and the archived domains it left out.
+// backupMailboxes lists the mailboxes the 0.3.0 mail unit backs up:
+// those of every mail domain the subscription's archives do not cover
+// (ArchivedByArchive), and the archived domains it left out. A job's run
+// never calls it: a job's mail leaves no domain to its archive.
 func (e Env) backupMailboxes(sub inventory.Subscription) ([]locator.Mailbox, []string, error) {
 	archived := e.ArchivedByArchive(sub)
 	if len(archived) == 0 {
@@ -134,15 +135,30 @@ func archivedNote(left []string) string {
 const NoMailboxesNote = "no mailboxes"
 
 // BackupMail backs up the subscription's mail, across all its mail
-// domains, into one snapshot tagged mail in the subscription's repository.
+// domains, into one snapshot tagged mail (and, in a job's run, job:<id>
+// and relical-job) in the subscription's repository at the run's
+// destination. The 0.3.0 run leaves out the domains their email archive
+// stores (backupMailboxes); a job's run takes every mailbox of every mail
+// domain (Mailboxes), reads no archive summary or owner file, and so
+// never leaves a domain to its archive.
 func (e Env) BackupMail(ctx context.Context, sub inventory.Subscription) Result {
 	res := e.result(sub.Name, MailTag, "backup")
-	if !sub.Has(MailTag) {
+	if !e.has(sub, MailTag) {
 		res.OK = true
 		res.Note = "mail is not among the subscription's features; nothing to back up"
+		if e.Job != nil {
+			res.Note = "mail is not among the job's sources; nothing to back up"
+		}
 		return res
 	}
-	boxes, left, err := e.backupMailboxes(sub)
+	var boxes []locator.Mailbox
+	var left []string
+	var err error
+	if e.Job != nil {
+		boxes, err = e.Mailboxes(sub)
+	} else {
+		boxes, left, err = e.backupMailboxes(sub)
+	}
 	if err != nil {
 		return failed(res, err)
 	}
@@ -167,11 +183,12 @@ func (e Env) BackupMail(ctx context.Context, sub inventory.Subscription) Result 
 		p := GlobEscape(b.Path)
 		excludes = append(excludes, p+"/tmp/*", p+"/.*/tmp/*")
 	}
-	// The parent snapshot is the last mail snapshot of this host, whatever
-	// its paths: restic's default grouping (host and paths) would read and
-	// hash all of the subscription's mail again whenever a mailbox is
-	// added or removed.
-	sum, err := r.Backup(ctx, paths, []string{MailTag}, excludes, "--group-by", "host,tags")
+	// The parent snapshot is the last mail snapshot of this host with the
+	// same tags, whatever its paths: restic's default grouping (host and
+	// paths) would read and hash all of the subscription's mail again
+	// whenever a mailbox is added or removed. The tags keep a job's parent
+	// its own last mail snapshot, never a 0.3.0 one or another job's.
+	sum, err := r.Backup(ctx, paths, e.tags(MailTag), excludes, "--group-by", "host,tags")
 	res = saved(res, sum, err)
 	if res.OK {
 		res.Mailboxes = len(boxes)

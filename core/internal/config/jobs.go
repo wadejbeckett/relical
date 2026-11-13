@@ -18,8 +18,8 @@ import (
 //
 // Every field of the design is declared, so the strict decoding of the
 // config knows each key, but Validate accepts only the values this
-// version builds (validJobs): Website files and Databases, the whole
-// server, Incremental, a destination that prunes locally, a Keep table,
+// version builds (validJobs): Mail, Website files and Databases, the
+// whole server, Incremental, a destination that prunes locally, a Keep table,
 // Runs or none (a job run only when Run now is pressed), on or off, and
 // none of the later options.
 type Job struct {
@@ -94,8 +94,10 @@ const (
 // form.
 var JobSources = []string{SourceFiles, SourceDB, SourceMail, SourcePanelConfig, SourceServerSettings, SourceExtraFolders}
 
-// BuiltJobSources are the data sources this version backs up in a job.
-var BuiltJobSources = []string{SourceFiles, SourceDB}
+// BuiltJobSources are the data sources this version backs up in a job:
+// Website files, Databases and Mail, the parts taken for each covered
+// subscription. The order of a job's sources does not matter to its run.
+var BuiltJobSources = []string{SourceFiles, SourceDB, SourceMail}
 
 // Covers is which part of the server a job backs up. Kind is one of
 // Covers*; Items are the plan item (one), service plans, clients or

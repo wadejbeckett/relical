@@ -280,8 +280,115 @@ for f in 'INBOX.Träger' 'INBOX.Projekte.Übersicht'; do
   n=5
 done
 
+# A job with Mail (slice 3). j1 backs up example.test's mail into the
+# 0.3.0 repository /srv/repo/example.test, tagged mail, job:j1 and
+# relical-job, so the 0.3.0 forget and the job's forget meet in one
+# repository: each must thin only its own copies.
+cat > /etc/relical/config.json <<'EOC'
+{
+  "version": 2,
+  "server_id": "e2e.example.test",
+  "restic_bin": "/work/restic",
+  "state_dir": "/var/lib/relical",
+  "keys_dir": "/etc/relical/keys",
+  "mysqldump_bin": "/usr/bin/mysqldump",
+  "mailbox_pattern": "/var/qmail/mailnames/{domain}/{mailbox}/Maildir",
+  "mail_folder_prefix": "INBOX.",
+  "mysql": {"defaults_file": "/etc/relical/mysql.cnf"},
+  "default_destination": "local",
+  "destinations": {"local": {"repository": "/srv/repo/{subscription}", "prune": "local"}},
+  "subscriptions": [
+    {
+      "id": "1",
+      "name": "example.test",
+      "sys_user": "exampleuser",
+      "uid": 10001,
+      "gid": 10001,
+      "home": "/var/www/vhosts/example.test",
+      "features": ["mail", "files", "db"],
+      "mail_domains": ["example.test"],
+      "files": ["/var/www/vhosts/example.test"],
+      "databases": [{"type": "mysql", "name": "example_wp"}],
+      "jobs": [{"id": "j1", "retention": null}]
+    }
+  ],
+  "server": {
+    "features": ["panel-config"],
+    "config_command": ["/usr/local/bin/fake-pleskbackup", "-output-file", "{output}"],
+    "config_ext": "tar"
+  },
+  "jobs": [
+    {
+      "id": "j1",
+      "name": "Mail backup",
+      "sources": ["mail"],
+      "leave_out_logs": true,
+      "leave_out": [],
+      "extra_folders": [],
+      "mailbox_cleanup": null,
+      "covers": {"kind": "server", "items": []},
+      "except": [],
+      "backup_type": "incremental",
+      "destination": "local",
+      "runs": null,
+      "keep": {"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 1, "everything": false},
+      "warn_hours": 0,
+      "customers_may_restore": false,
+      "notify": "",
+      "enabled": true
+    }
+  ]
+}
+EOC
+chmod 600 /etc/relical/config.json
+JM="$M/cur/1100.M9.e2e:2,S"
+printf 'From: a@example.test\nSubject: jobmail\n\nbody\n' > "$JM"
+chown popuser:popuser "$JM"
+for i in 1 2; do
+  $R backup --job j1 --no-forget | tee /tmp/backup-job-$i.json
+  if grep -q '"ok": false' /tmp/backup-job-$i.json; then fail "backup --job j1 ($i)"; fi
+  [ "$(grep -c '"unit": "mail"' /tmp/backup-job-$i.json)" = 1 ] || fail "backup --job j1 ($i) has not one mail result"
+  grep -q '"job": "j1"' /tmp/backup-job-$i.json || fail "backup --job j1 ($i) has no result of the job"
+  if grep -q -E '"unit": "(files|db)"' /tmp/backup-job-$i.json; then fail "backup --job j1 ($i) backed up more than mail"; fi
+done
+ids() { sed -n 's/^ *"id": "\([0-9a-f]*\)",*$/\1/p' | LC_ALL=C sort; }
+job_ids() { $R snapshots --subscription example.test --unit mail --job j1 | ids; }
+old_ids() { $R snapshots --subscription example.test --unit mail | ids; }
+JOB_IDS=$(job_ids)
+[ "$(echo "$JOB_IDS" | grep -c .)" = 2 ] || fail "snapshots --unit mail --job j1 lists '$JOB_IDS', not two copies"
+OLD_IDS=$(old_ids)
+N=$(echo "$OLD_IDS" | grep -c . || true)
+[ "$N" -ge 1 ] || fail "no 0.3.0 mail copy"
+if echo "$OLD_IDS" | grep -q -x -F "$JOB_IDS"; then fail "a job copy is listed among the 0.3.0 copies"; fi
+RAW_IDS=$(/work/restic snapshots --json --tag mail,job:j1,relical-job | grep -o '"id":"[0-9a-f]\{64\}"' | sed 's/^"id":"\(.*\)"$/\1/' | LC_ALL=C sort)
+[ "$RAW_IDS" = "$JOB_IDS" ] || fail "restic's job:j1 mail copies '$RAW_IDS' differ from the core's '$JOB_IDS'"
+JOB_NEW=$(sed -n 's/^ *"snapshot": "\([0-9a-f]*\)",*$/\1/p' /tmp/backup-job-2.json)
+echo "$JOB_IDS" | grep -q -x "$JOB_NEW" || fail "the second job backup's snapshot '$JOB_NEW' is not listed"
+echo "JOB PHASE: job j1 mail copies 2; 0.3.0 mail copies $N"
+# Lose the message, then restore it from the job's newest copy.
+rm "$JM"
+$R restore --domain example.test --mailbox alice --job j1 | tee /tmp/restore-job.json
+TJ=$(restored_to /tmp/restore-job.json)
+if [ -z "$TJ" ] || [ "$TJ" = "$T1" ] || [ "$TJ" = "$T2" ]; then fail "the job's mail restore target is '$TJ' (earlier: '$T1', '$T2')"; fi
+grep -q "\"snapshot\": \"$JOB_NEW\"" /tmp/restore-job.json || fail "the job's mail restore did not take the job's newest copy"
+doveadm fetch -u alice@example.test hdr.subject mailbox "$TJ*" | tee /tmp/fetch-job.txt
+grep -q '^hdr.subject: jobmail$' /tmp/fetch-job.txt || fail "the job's mail restore lacks the jobmail message"
+echo "JOB PHASE: restored to $TJ"
+
 $R forget --all | tee /tmp/forget.json
 if grep -q '"ok": false' /tmp/forget.json; then fail "forget --all"; fi
+# The 0.3.0 forget thins no job copy.
+[ "$(job_ids)" = "$JOB_IDS" ] || fail "forget --all changed the job's mail copies: '$(job_ids)'"
+OLD_AFTER=$(old_ids)
+N_AFTER=$(echo "$OLD_AFTER" | grep -c . || true)
+[ "$N_AFTER" -ge 1 ] && [ "$N_AFTER" -le "$N" ] || fail "forget --all left $N_AFTER 0.3.0 mail copies (before: $N)"
+echo "JOB PHASE: after forget --all: job j1 mail copies 2; 0.3.0 mail copies $N_AFTER"
+# The job's forget thins only the job's copies, to its Keep (Last 1).
+$R forget --job j1 | tee /tmp/forget-job.json
+if grep -q '"ok": false' /tmp/forget-job.json; then fail "forget --job j1"; fi
+[ "$(job_ids)" = "$JOB_NEW" ] || fail "forget --job j1 left '$(job_ids)', not the newer copy '$JOB_NEW'"
+[ "$(old_ids)" = "$OLD_AFTER" ] || fail "forget --job j1 changed the 0.3.0 mail copies: '$(old_ids)'"
+echo "JOB PHASE: after forget --job j1: job j1 mail copies 1; 0.3.0 mail copies $N_AFTER"
 $R check --all --read-data-subset 100% | tee /tmp/check.json
 if grep -q '"ok": false' /tmp/check.json; then fail "check --all"; fi
 grep -q '"subscription": "_server"' /tmp/check.json || fail "check --all skipped _server"
