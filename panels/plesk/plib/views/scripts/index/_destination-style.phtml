@@ -7,10 +7,14 @@
  * name and a 16px gap, so the text starts where the fields above and below
  * it start.
  *
- * Check host key stands beside the Host field and its result line under
- * them, in the Host row (_destination-tools.phtml). Both are styled by id,
- * because Plesk's own rules outrank a class rule of ours (see
- * jobs/_style.phtml).
+ * Port and Check host key stand beside the Host field and the result line
+ * under them, in the Host row (_destination-tools.phtml; SCREENS-3 4a row
+ * 3): Port's own row is drawn inline there, and its name box, whose label
+ * the page writes as the word "Port" before the field, leaves the flow by
+ * the row's id (layout rule 6). Every rule that must win inside Plesk's
+ * form names its box by id, because Plesk's own rules outrank a class rule
+ * of ours (see jobs/_style.phtml). More options is a link-button whose
+ * arrow turns down while its box is open.
  */
 ?>
 <style type="text/css">
@@ -41,4 +45,15 @@
 #relical-dest-host-key { display: inline; margin: 0; padding: 0; }
 #relical-check-host-key { margin: 0 0 0 8px; vertical-align: baseline; }
 #relical-host-key { display: block; margin: 4px 0 0; }
+#dest_host-form-row #dest_port-form-row { display: inline; margin: 0; padding: 0; border: 0; }
+#dest_port-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#dest_host-form-row #dest_port-form-row > .field-value { display: inline; margin: 0; padding: 0; width: auto; float: none; }
+#dest_host-form-row #dest_port { width: 6em; }
+#relical-dest-port-word { margin: 0 6px 0 12px; }
+.relical-choice { display: block; margin: 0 0 4px; }
+.relical-choice input { margin: 0 6px 0 0; }
+#relical-dest-more { display: block; margin: 8px 0; padding: 0; border: 0; background: none; color: #1f8fbd; cursor: pointer; font: inherit; }
+#relical-dest-more .relical-more-arrow { display: inline-block; }
+#relical-dest-more[aria-expanded="true"] .relical-more-arrow { display: inline-block; transform: rotate(90deg); }
+#relical-dest-more-box[hidden] { display: none; }
 </style>
