@@ -272,7 +272,7 @@ func TestJobUnknownKeysAreRefused(t *testing.T) {
 	for _, change := range []func(j map[string]any){
 		func(j map[string]any) { j["type"] = "restore-points" },
 		func(j map[string]any) { j["covers"].(map[string]any)["plans"] = []any{} },
-		func(j map[string]any) { j["keep"].(map[string]any)["yearly"] = 1 },
+		func(j map[string]any) { j["keep"].(map[string]any)["quarterly"] = 1 },
 	} {
 		if _, err := loadJobs(t, jobWith(change)); err == nil || !strings.Contains(err.Error(), "unknown field") {
 			t.Errorf("err = %v", err)

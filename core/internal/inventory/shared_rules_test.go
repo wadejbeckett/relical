@@ -42,6 +42,12 @@ type sharedRules struct {
 		Accept      []string `json:"accept"`
 		Refuse      []string `json:"refuse"`
 	} `json:"archive_domain_names"`
+	// Keep is a job's keep: config's TestSharedKeepRules checks its cases.
+	Keep struct {
+		About  string            `json:"about"`
+		Accept []json.RawMessage `json:"accept"`
+		Refuse []json.RawMessage `json:"refuse"`
+	} `json:"keep"`
 }
 
 // aboutRule is an accept/refuse section with its explanation.
@@ -79,7 +85,7 @@ func readSharedRules(t *testing.T) sharedRules {
 	if err := dec.Decode(&r); err != nil {
 		t.Fatalf("shared rules fixture: %v", err)
 	}
-	if len(r.SubscriptionNames.Accept) == 0 || len(r.SysUsers.Accept) == 0 || len(r.Databases.Accept) == 0 || len(r.SftpHosts.Accept) == 0 || len(r.SftpHosts.Refuse) == 0 || len(r.SftpUsers.Accept) == 0 || len(r.SftpUsers.Refuse) == 0 || len(r.RepositoryPaths.Accept) == 0 || len(r.RepositoryPaths.Refuse) == 0 || len(r.EscrowRecipients.Accept) == 0 || len(r.EscrowRecipients.Refuse) == 0 || len(r.Homes.Accept) == 0 || len(r.Homes.FilesRoots) == 0 {
+	if len(r.SubscriptionNames.Accept) == 0 || len(r.SysUsers.Accept) == 0 || len(r.Databases.Accept) == 0 || len(r.SftpHosts.Accept) == 0 || len(r.SftpHosts.Refuse) == 0 || len(r.SftpUsers.Accept) == 0 || len(r.SftpUsers.Refuse) == 0 || len(r.RepositoryPaths.Accept) == 0 || len(r.RepositoryPaths.Refuse) == 0 || len(r.EscrowRecipients.Accept) == 0 || len(r.EscrowRecipients.Refuse) == 0 || len(r.Homes.Accept) == 0 || len(r.Homes.FilesRoots) == 0 || len(r.Keep.Accept) == 0 || len(r.Keep.Refuse) == 0 {
 		t.Fatal("shared rules fixture is missing a section")
 	}
 	return r
