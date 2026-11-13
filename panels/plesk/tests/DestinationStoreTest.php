@@ -212,7 +212,7 @@ final class DestinationStoreTest extends TestCase
         $out = $this->f->save()->add('admin', self::payload(DestinationFakes::VALUES, DestinationFakes::OTHER_FINGERPRINT));
 
         self::assertFalse($out['ok']);
-        self::assertStringContainsString('not the one confirmed', $out['message']);
+        self::assertSame('The backup server offered another host key than the one checked. Press Check host key and compare the new key with the one the backup server shows, then test again.', $out['message'], 'SCREENS-3 4d, host key changed');
         self::assertSame([], $this->f->tests, 'not even tested');
         self::assertSame([], $this->f->files());
     }
@@ -355,7 +355,7 @@ final class DestinationStoreTest extends TestCase
         self::assertSame(['d1', 'd1', 'd1'], array_column($lines, 'destination'));
         self::assertSame('refused: ' . DestinationSave::CHECK_FIRST, $lines[0]['result']);
         self::assertStringStartsWith('failed: ', $lines[1]['result']);
-        self::assertStringContainsString('not the one confirmed', $lines[1]['result']);
+        self::assertSame('failed: ' . 'The backup server offered another host key than the one checked. Press Check host key and compare the new key with the one the backup server shows, then test again.', $lines[1]['result']);
         self::assertSame('failed: No answer.', $lines[2]['result']);
         self::assertSame(1, $this->f->store()->get('d1')['rev'], 'nothing was changed');
     }
@@ -500,6 +500,46 @@ final class DestinationStoreTest extends TestCase
 
         self::assertSame(['ok' => true, 'message' => 'Connected.'], $out);
         self::assertSame([], $this->f->files());
+    }
+
+    /**
+     * Test connection without a checked key, and with nothing pinned for an
+     * unchanged host and port, is a failed test in 4d's words; Save keeps
+     * refusing with CHECK_FIRST (4e).
+     */
+    public function testATestWithoutACheckedKeyFailsWhileSaveIsRefused(): void
+    {
+        $connection = array_diff_key(DestinationFakes::VALUES, ['name' => 1]);
+
+        self::assertSame(
+            ['ok' => false, 'message' => 'The host key is not checked yet. Press Check host key, compare the key with the one the backup server shows, then test again.'],
+            $this->f->save()->test(['id' => null, 'connection' => $connection, 'fingerprint' => ''])
+        );
+        $this->addFirst();
+        self::assertSame(
+            'The host key is not checked yet. Press Check host key, compare the key with the one the backup server shows, then test again.',
+            $this->f->save()->test(['id' => 'd1', 'connection' => ['host' => 'sftp2.example.test'] + $connection, 'fingerprint' => ''])['message'],
+            'another host than the saved one'
+        );
+        self::assertCount(1, $this->f->tests, 'only the add was tested');
+        try {
+            $this->f->save()->add('admin', self::payload(['name' => 'Second'] + DestinationFakes::BOX, ''));
+            self::fail('saved without a checked host key');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame(DestinationSave::CHECK_FIRST, $e->getMessage());
+        }
+    }
+
+    /** A key scan that runs out of time before a test is 4d's "No answer" with the scan's limit. */
+    public function testATestWhoseKeyScanGetsNoAnswerSaysSo(): void
+    {
+        $this->f->silent = ['quiet.example.test'];
+
+        self::assertSame(
+            ['ok' => false, 'message' => 'No answer from quiet.example.test on port 2222 within 15 seconds. Check the host name and the port, and that the backup server lets this server in, then test again.'],
+            $this->f->save()->test(['id' => null, 'connection' => ['host' => 'quiet.example.test', 'port' => 2222, 'user' => 'relical', 'path' => 'relical'], 'fingerprint' => DestinationFakes::FINGERPRINT])
+        );
+        self::assertSame([], $this->f->tests);
     }
 
     public function testHostKeyCheckSaysWhetherTheRecordHasThatKeyPinned(): void

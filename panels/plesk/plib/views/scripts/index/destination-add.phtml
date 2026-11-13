@@ -1,17 +1,21 @@
 <?php
 /**
- * Add destination (CONTENT s-destination-add), SFTP only: Name, Destination
- * type (plain text), Host with Check host key beside it, Port, User, Path,
- * Authentication, This server's public key, Owner (plain text),
- * Connection, then Save and Cancel. Save runs the test; a failed test keeps the form as typed and
- * stores nothing. No tab bar (an inner page).
+ * Add a destination (SCREENS-3.md section 4): Name, Destination type (the
+ * two built types and four greyed), Host with Port and Check host key on
+ * one row, User and Folder for an SFTP server, Path for a folder on this
+ * server, Sign in with, This server's key, Test, More options (Belongs to,
+ * Use only to restore from), then Save and Cancel. Save runs the test; a
+ * failed test keeps the form as typed and stores nothing. No tab bar (an
+ * inner page).
  *
  * @var pm_View $this
  */
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $relicalMode = 'add';
+$relicalType = '';
 ?>
 <?php include __DIR__ . '/_destination-style.phtml'; ?>
+<?php include __DIR__ . '/_not-available-style.phtml'; ?>
 <div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
 <?php echo $this->form; ?>
 <?php include __DIR__ . '/_destination-tools.phtml'; ?>
