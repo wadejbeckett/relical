@@ -1,36 +1,73 @@
 <?php
 /**
- * The rows of Add job that are not fields of Plesk's form, included after
- * the form: Covers and Backup type, each with one built choice, as plain
- * text; the Runs row (_runs.phtml); the Keep row, with its two radios,
- * the Keep table with its helper and the G13 line, and the grey line of
- * Keep everything; and the place of Leave out log files under Website
- * files.
+ * The rows of Add a job that are not fields of Plesk's form (SCREENS-3
+ * 6a), included after the form: the boxes that stand under the Back up
+ * radios (the two helper lines of "The whole subscription"; the ticks and
+ * their helper under "Only these parts:"), the Subscriptions row with its
+ * radios, its greyed buttons and the Except line, the Backup type row as
+ * plain text, the Runs row (_runs.phtml), the Keep row, the line that
+ * stands in for the Destination select on a server with no destination,
+ * and More options (_more-options.phtml).
  *
  * The page script stands after the form and after every row it places
  * (the Runs row comes first, with its own script, which fills it with the
  * Runs fields), so their markup exists when it runs: a row its order list
- * names that stood after it would stay below the form, and the Runs
- * fields in it would no longer be posted. It sets the rows in CONTENT's
- * order (BackupJobsView::FORM_ORDER) inside the form, puts the Keep radios
- * and the five Keep counts of Plesk's form into the Keep row (they stay
- * Plesk's fields, so their names and refusals are as built) and shows the
- * Keep table only while it is chosen, adds the group line above the Back
- * up ticks, puts Leave out log files under Website files and shows it
- * only while Website files is ticked, and keeps the G13 line true to Runs
- * and the Keep table as they change. Every line is in the HTML
- * as it arrives: the G13 line for the form's values, and Keep everything's
- * line. Without the script these rows stand below the form and the page
- * still works.
+ * names that stood after it would stay below the form, and the fields in
+ * it would no longer be posted. It sets the rows in SCREENS-3 6a's order
+ * (BackupJobsView::FORM_ORDER) inside the form, puts the Keep radios and
+ * the five Keep counts of Plesk's form into the Keep row, the Back up
+ * ticks under "Only these parts:" and the Subscriptions radios into their
+ * row (they stay Plesk's fields, so their names and refusals are as
+ * built), greys the ticks unless "Only these parts:" is chosen, shows the
+ * Log files tick only while Website files is part of the job, opens and
+ * closes More options, keeps the G13 line true to Runs and the Keep table
+ * as they change, and adds "Save and run now" before Plesk's Save. Every
+ * line is in the HTML as it arrives. Without the script these rows stand
+ * below the form, the ticks are live, and the page still works (layout
+ * rule 12), without "Save and run now".
  *
  * @var pm_View $this
  */
 use Noiz\Relical\BackupJobsView;
+use Noiz\Relical\NotAvailable;
 
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$greyed = static fn (string $label): string => $e(NotAvailable::label($label));
+$coversBoxes = BackupJobsView::coversBoxes();
 ?>
 <?php include __DIR__ . '/_runs.phtml'; ?>
 <div id="relical-job" data-config="<?php echo $e(json_encode(BackupJobsView::formScript(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
+    <div class="relical-sub-option" id="relical-job-whole">
+        <?php foreach (BackupJobsView::WHOLE_HELP as $line): ?>
+        <span class="relical-hint"><?php echo $e($line); ?></span>
+        <?php endforeach; ?>
+    </div>
+    <div class="relical-sub-option" id="relical-job-parts">
+        <span class="relical-hint" id="relical-job-parts-help"><?php echo $e(BackupJobsView::PARTS_HELP); ?></span>
+    </div>
+    <div class="relical-dest-rows relical-job-plain" id="relical-job-subscriptions">
+        <div class="relical-row"><span class="relical-label"><?php echo $e(BackupJobsView::SUBSCRIPTIONS); ?> *</span><div>
+            <div id="relical-job-covers-choice"></div>
+            <div class="relical-sub-option" id="<?php echo $e($coversBoxes['server']); ?>">
+                <span class="relical-count" id="relical-job-count"><?php echo $e($this->subscriptions); ?></span>
+                <span class="relical-button" aria-disabled="true" id="relical-job-show-them"><?php echo $greyed(BackupJobsView::COVERS_BUTTONS['server']); ?></span>
+                <span class="relical-hint"><?php echo $e($this->subscriptionsHelp); ?></span>
+            </div>
+            <div class="relical-sub-option" id="<?php echo $e($coversBoxes['switched_on']); ?>">
+                <span class="relical-hint"><?php echo $e(BackupJobsView::COVERS_HELP['switched_on']); ?></span>
+            </div>
+            <?php foreach (['plans', 'clients', 'subscriptions'] as $choice): ?>
+            <div class="relical-sub-option" id="<?php echo $e($coversBoxes[$choice]); ?>">
+                <span class="relical-button" aria-disabled="true" id="relical-job-choose-<?php echo $e($choice); ?>"><?php echo $e(BackupJobsView::COVERS_BUTTONS[$choice]); ?></span>
+            </div>
+            <?php endforeach; ?>
+            <div id="relical-job-except">
+                <span class="relical-not-available"><?php echo $e(BackupJobsView::EXCEPT); ?></span>
+                <span class="relical-button" aria-disabled="true" id="relical-job-except-button"><?php echo $e(BackupJobsView::EXCEPT_BUTTON); ?></span><span class="relical-not-available"><?php echo $e(NotAvailable::SUFFIX); ?></span>
+                <span class="relical-hint"><?php echo $e(BackupJobsView::EXCEPT_HELP); ?></span>
+            </div>
+        </div></div>
+    </div>
     <?php foreach ($this->plainRows as $row): ?>
     <div class="relical-dest-rows relical-job-plain" id="<?php echo $e($row['id']); ?>">
         <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php if ($row['hint'] !== ''): ?><span class="relical-hint"><?php echo $e($row['hint']); ?></span><?php endif; ?></div></div>
@@ -42,7 +79,12 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
             <div class="relical-sub-option" id="relical-keep-everything"><span class="relical-hint"><?php echo $e(BackupJobsView::KEEP_EVERYTHING_LINE); ?></span></div>
         </div></div>
     </div>
-    <div class="relical-sub-option" id="relical-job-logs" hidden></div>
+    <?php if (!$this->hasDestination): ?>
+    <div class="relical-dest-rows relical-job-plain" id="relical-job-destination-none">
+        <div class="relical-row"><span class="relical-label">Destination *</span><div><span><?php echo $e(BackupJobsView::NO_DESTINATION_YET); ?></span> <a href="<?php echo $e($this->destinationAddUrl); ?>"><?php echo $e(BackupJobsView::EMPTY_LINK); ?></a></div></div>
+    </div>
+    <?php endif; ?>
+    <?php include __DIR__ . '/_more-options.phtml'; ?>
 </div>
 <script type="text/javascript">
 (function () {
@@ -54,18 +96,24 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
         var input = document.querySelector('[name="' + name + '"], [name="' + name + '[]"]');
         return input && input.closest ? input.closest('.form-row') : null;
     }
-    function holder(input) { return (input.closest && input.closest('label')) || input; }
     // Plesk draws a radio as .indent-box > input + .indent-box-content > label: a box at its end stands under the label.
     function under(node, radio) { var box = radio.closest ? radio.closest('.indent-box') : null; if (box) { box.appendChild(node); } }
+    function radio(name, value) { return document.querySelector('input[type="radio"][name="' + name + '"][value="' + value + '"]'); }
 
-    // The rows top to bottom, each after the one before it.
+    // The rows top to bottom, each after the one before it. With no
+    // destination the line that stands in for the select takes its place.
     var previous = null;
     cfg.order.forEach(function (part) {
         var node = part.charAt(0) === '#' ? document.getElementById(part.slice(1)) : rowOf(part);
+        if (!node && part === cfg.names.destination) { node = document.getElementById(cfg.destinationNone); }
         if (!node) { return; }
         if (previous && previous.parentNode) { previous.parentNode.insertBefore(node, previous.nextSibling); }
         previous = node;
     });
+    // More options: its box follows its button.
+    var more = document.getElementById(cfg.more.button);
+    var moreBox = document.getElementById(cfg.more.box);
+    if (more && moreBox && more.parentNode) { more.parentNode.insertBefore(moreBox, more.nextSibling); }
 
     // The Keep radios in the Keep row, the five Keep counts in one row under
     // Keep table, each with its name before it, and Keep everything's line under it.
@@ -75,8 +123,8 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
     var table = document.getElementById('relical-keep-table');
     var everything = document.getElementById('relical-keep-everything');
     var modeRow = rowOf(cfg.names.keep_mode);
-    var tableRadio = document.querySelector('input[type="radio"][name="' + cfg.names.keep_mode + '"][value="table"]');
-    var everythingRadio = document.querySelector('input[type="radio"][name="' + cfg.names.keep_mode + '"][value="everything"]');
+    var tableRadio = radio(cfg.names.keep_mode, 'table');
+    var everythingRadio = radio(cfg.names.keep_mode, 'everything');
     if (keep && keepRow && keepRow.parentNode !== box) {
         cfg.keep.forEach(function (name) { var row = rowOf(name); if (row) { keep.appendChild(row); } });
         if (choice && modeRow) { choice.appendChild(modeRow); }
@@ -88,30 +136,50 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
         if (everything) { everything.style.display = everythingRadio && everythingRadio.checked ? '' : 'none'; }
     }
 
-    // The group line above the ticks, and Leave out log files under Website files.
+    // Back up: the helper lines under "The whole subscription", the ticks
+    // with their helper under "Only these parts:", greyed until it is chosen.
+    var wholeRadio = radio(cfg.names.back_up, 'whole');
+    var partsRadio = radio(cfg.names.back_up, 'parts');
+    var wholeBox = document.getElementById(cfg.backUp.boxes.whole);
+    var partsBox = document.getElementById(cfg.backUp.boxes.parts);
+    var sourcesRow = rowOf(cfg.names.sources);
+    if (wholeBox && wholeRadio) { under(wholeBox, wholeRadio); }
+    if (partsBox && partsRadio) {
+        under(partsBox, partsRadio);
+        if (sourcesRow) { partsBox.insertBefore(sourcesRow, partsBox.firstChild); }
+    }
     var ticks = document.querySelectorAll('input[type="checkbox"][name="' + cfg.names.sources + '[]"]');
+    function showSources() {
+        var parts = partsRadio && partsRadio.checked;
+        Array.prototype.forEach.call(ticks, function (tick) {
+            if (cfg.backUp.built.indexOf(tick.value) < 0) { return; }
+            tick.disabled = !parts;
+        });
+    }
+
+    // Subscriptions: the radios in their row, each greyed choice's button
+    // and helper under it.
+    var coversRow = rowOf(cfg.names.covers);
+    var coversChoice = document.getElementById(cfg.covers.box);
+    if (coversRow && coversChoice) { coversChoice.appendChild(coversRow); }
+    Object.keys(cfg.covers.boxes).forEach(function (value) {
+        var node = document.getElementById(cfg.covers.boxes[value]);
+        var input = radio(cfg.names.covers, value);
+        if (node && input) { under(node, input); }
+    });
+
+    // The Log files tick in More options, shown only while Website files is
+    // part of the job: always with the whole subscription, else while its
+    // tick is ticked.
     var files = document.querySelector('input[type="checkbox"][name="' + cfg.names.sources + '[]"][value="files"]');
-    if (ticks.length > 0) {
-        var first = holder(ticks[0]);
-        var group = document.createElement('span');
-        group.className = 'relical-hint relical-group';
-        group.textContent = cfg.group;
-        first.parentNode.insertBefore(group, first);
-    }
-    var logs = document.getElementById('relical-job-logs');
+    var logs = document.getElementById(cfg.more.logs);
     var logsRow = rowOf(cfg.names.leave_out_logs);
-    if (files && logs && logsRow) {
-        var anchor = holder(files);
-        if (anchor.nextSibling && anchor.nextSibling.nodeName === 'BR') { anchor = anchor.nextSibling; }
-        anchor.parentNode.insertBefore(logs, anchor.nextSibling);
-        logs.appendChild(logsRow);
-    }
+    if (logs && logsRow) { logs.appendChild(logsRow); }
     function showLogs() {
-        if (!files) { return; }
-        if (logs && logs.contains(logsRow)) { logs.hidden = !files.checked; } else if (logsRow) { logsRow.style.display = files.checked ? '' : 'none'; }
+        if (!logsRow) { return; }
+        var on = (wholeRadio && wholeRadio.checked) || (files && files.checked);
+        logsRow.style.display = on ? '' : 'none';
     }
-    if (files) { files.addEventListener('change', showLogs); }
-    showLogs();
 
     // The G13 line, true to Runs and the Keep table as they change (BackupJobsView::g13Line).
     var g13 = document.getElementById('relical-g13');
@@ -135,7 +203,29 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
     cfg.keep.forEach(function (name) { var input = document.querySelector('[name="' + name + '"]'); if (input) { input.addEventListener('input', showG13); } });
     ['runs_every', 'runs_hours'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('change', showG13); } });
     [tableRadio, everythingRadio].forEach(function (radio) { if (radio) { radio.addEventListener('change', function () { showKeep(); showG13(); }); } });
+    [wholeRadio, partsRadio].forEach(function (input) { if (input) { input.addEventListener('change', function () { showSources(); showLogs(); }); } });
+    if (files) { files.addEventListener('change', showLogs); }
+
+    // More options, closed when the page opens; its arrow turns down while open.
+    if (more && moreBox) { moreBox.hidden = true; more.addEventListener('click', function () { moreBox.hidden = !moreBox.hidden; more.setAttribute('aria-expanded', moreBox.hidden ? 'false' : 'true'); }); }
+
+    // Save and run now: a button of our own before Plesk's Save, which
+    // sets the hidden field and sends the one Plesk form.
+    var runNow = field('run_now');
+    var send = document.getElementById('btn-send');
+    if (runNow && send && send.parentNode) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'relical-button relical-primary';
+        button.id = cfg.saveRun.id;
+        button.textContent = cfg.saveRun.label;
+        button.addEventListener('click', function () { runNow.value = '1'; send.click(); });
+        send.parentNode.insertBefore(button, send);
+    }
+
     showKeep();
+    showSources();
+    showLogs();
     showG13();
 })();
 </script>

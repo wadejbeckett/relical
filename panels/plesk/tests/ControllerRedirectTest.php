@@ -93,7 +93,8 @@ final class ControllerRedirectTest extends TestCase
         self::assertSame(['add', 'edit', 'run', 'runAll'], $posts);
         self::assertSame(1, preg_match('/public function runAction\(\)\s*\{(.*?)\n    \}/s', $source, $run));
         self::assertMatchesRegularExpression("/if \(!\\\$request->isPost\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(\\\$this->jobUrl\(\\\$id\), \['prependBase' => false\]\);\s*return;/", $run[1]);
-        self::assertSame(1, substr_count($source, 'RootScripts::startBackupJob('), 'Run now is the only start');
+        // Run now, and Save and run now once the job is stored (SCREENS-3 6j): no other start.
+        self::assertSame(2, substr_count($source, 'RootScripts::startBackupJob('), 'Run now and Save and run now');
         // The job page's Run now is a plain form of its own (one Plesk form
         // on a page): after the decision it is sent back to the job's page
         // with an HTTP redirect; Plesk's way of posting gets the JSON one.
@@ -112,6 +113,45 @@ final class ControllerRedirectTest extends TestCase
         );
         self::assertStringNotContainsString('isValid', preg_replace('/BackupJobsView::runNow\(.*?\);/s', '', $run[1]) ?? '', 'no second check of the form decides the start');
         self::assertStringNotContainsString('BackupJobsView::busy(', $run[1], 'the decision is runNow()\'s alone');
+    }
+
+    /**
+     * Add a job (SCREENS-3 6a, 6b, 6j): the job names are read before the
+     * form is built, so a blank form opens on the first free "Daily
+     * backup"; a stored job is started only through
+     * BackupJobsView::runNow(), and only when the hidden field of Save and
+     * run now was posted; then the answer leads to the job's own page,
+     * else to the Jobs list.
+     */
+    public function testAddAJobReadsTheNamesFirstAndStartsOnlyThroughRunNow(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
+        self::assertSame(1, preg_match('/public function addAction\(\)\s*\{(.*?)\n    \}/s', $source, $m));
+        $body = $m[1];
+
+        self::assertLessThan(
+            strpos($body, 'BackupJobsView::addFields('),
+            strpos($body, '$jobs = $this->records();'),
+            'the names are read before the form is built'
+        );
+        self::assertStringContainsString("BackupJobsView::addFields(\$destinations, \$from, array_values(\$this->jobNames()))", $body);
+        self::assertStringContainsString("\$this->stored(\$form, \$outcome, \$form->getValue(BackupJobsView::ELEMENTS['run_now']) === '1')", $body);
+        self::assertMatchesRegularExpression(
+            "/if \(\\\$id !== ''\) \{\s*\\\$this->_helper->json\(\['redirect' => \\\$this->jobUrl\(\\\$id\)\]\);\s*return;\s*\}\s*\\\$this->_helper->json\(\['redirect' => pm_Context::getActionUrl\('jobs', 'index'\)\]\);/",
+            $body,
+            'to the job\'s page after Save and run now, else to the Jobs list'
+        );
+        self::assertStringNotContainsString('startBackupJob', $body, 'the start is not the action\'s own');
+
+        // The start is BackupJobsView::runNow()'s, with the job just stored.
+        self::assertSame(1, preg_match('/private function stored\(pm_Form_Simple \$form, array \$outcome, bool \$runNow\): bool\s*\{(.*?)\n    \}/s', $source, $s));
+        self::assertMatchesRegularExpression(
+            '/if \(\$runNow && \$id !== \'\'\) \{\s*\$run = BackupJobsView::runNow\(\s*true,\s*\$id,\s*\$outcome\[\'name\'\],\s*fn \(\): array => \$this->locks\(\),\s*static fn \(\): \?string => RootScripts::startBackupJob\(\$id\)\s*\);/',
+            $s[1]
+        );
+        self::assertStringContainsString('$this->waitForStart($id);', $s[1], 'the job\'s page shows Running');
+        self::assertStringContainsString("\$said = BackupJobsView::added(\$outcome['name'], \$run);", $s[1], 'J1, J2 or J3');
+        self::assertStringNotContainsString('addMessage(\'info\'', $s[1], 'the message and its level are the view\'s');
     }
 
     /**

@@ -1,23 +1,25 @@
 <?php
 /**
- * The page of one job (CONTENT "The page of one job"): the facts (Status
- * with its pill, last run or the time it was turned off, reason and the
- * Log; Newest good backup; Next run), the toolbar Run now · Turn off (Turn
- * on while the job is off) · Duplicate, and the form of Add job with this
- * job's values. The job's form is the page's one Plesk form: Plesk gives
- * every such form the same element ids, so Run now and Turn off (Turn on)
- * are forms of their own markup, each posting the job and Plesk's forgery
- * token (Turn off and Turn on also the revision the page was built from),
- * and Duplicate is a link to Add job filled from this job. In this
- * version the name and Runs can change: Back up, Covers, Backup type,
- * Destination and Keep are text, so no change thins or moves the copies
- * already stored. Check now, Delete, "What it covers" and "When you save"
- * are not built and left off. While the job runs, the page reloads
+ * The page of one job (SCREENS-3 section 7): the facts (Status with its
+ * pill, last run or the time it was turned off, reason and the Log;
+ * Newest good backup; Next run), the toolbar Run now · Turn off (Turn on
+ * while the job is off) · Duplicate · Delete (not available yet), and the
+ * form of Add a job with this job's values. The job's form is the page's
+ * one Plesk form: Plesk gives every such form the same element ids, so
+ * Run now and Turn off (Turn on) are forms of their own markup, each
+ * posting the job and Plesk's forgery token (Turn off and Turn on also
+ * the revision the page was built from), and Duplicate is a link to Add a
+ * job filled from this job. In this version the name, Runs and Leave out
+ * log files can change (BackupJobRules::changeable()): Back up,
+ * Subscriptions, Backup type, Keep and Destination are text, each its own
+ * row, so no change leaves earlier backups outside the job's Keep, and
+ * the grey line under Name says so. While the job runs, the page reloads
  * itself. No tab bar (an inner page).
  *
  * @var pm_View $this
  */
 use Noiz\Relical\BackupJobsView;
+use Noiz\Relical\NotAvailable;
 
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $facts = $this->facts;
@@ -61,28 +63,36 @@ $keep = $this->savedKeep;
     <?php endif; ?>
 </form>
 <a class="relical-button" id="relical-duplicate" href="<?php echo $e($this->duplicateUrl); ?>"><?php echo $e(BackupJobsView::DUPLICATE); ?></a>
+<?php echo NotAvailable::button(BackupJobsView::DELETE, 'relical-job-delete'); ?>
 </div>
 
 <?php echo $form; ?>
-<div class="relical-dest-rows relical-job-plain" id="relical-job-saved" data-config="<?php echo $e(json_encode(['order' => BackupJobsView::JOB_ORDER], JSON_UNESCAPED_SLASHES)); ?>">
+<div id="relical-job" data-config="<?php echo $e(json_encode(BackupJobsView::jobScript(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
+    <p class="relical-muted" id="relical-job-fixed"><?php echo $e(BackupJobsView::FIXED_LINE); ?></p>
     <?php foreach ($this->savedRows as $row): ?>
-    <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php if ($row['hint'] !== ''): ?><span class="relical-hint"><?php echo $e($row['hint']); ?></span><?php endif; ?></div></div>
+    <div class="relical-dest-rows relical-job-plain" id="<?php echo $e($row['id']); ?>">
+        <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php foreach ($row['lines'] as $line): ?><span class="relical-hint"><?php echo $e($line); ?></span><?php endforeach; ?></div></div>
+    </div>
     <?php endforeach; ?>
-</div>
-<?php include __DIR__ . '/_runs.phtml'; ?>
-<div class="relical-dest-rows relical-job-plain" id="relical-job-saved-keep">
-    <div class="relical-row"><span class="relical-label"><?php echo $e($keep['label']); ?></span><div><span><?php echo $e($keep['value']); ?></span><?php if ($keep['hint'] !== ''): ?><span class="relical-hint"><?php echo $e($keep['hint']); ?></span><?php endif; ?></div></div>
+    <?php include __DIR__ . '/_runs.phtml'; ?>
+    <div class="relical-dest-rows relical-job-plain" id="relical-job-saved-keep">
+        <div class="relical-row"><span class="relical-label"><?php echo $e($keep['label']); ?></span><div><span><?php echo $e($keep['value']); ?></span><?php if ($keep['hint'] !== ''): ?><span class="relical-hint"><?php echo $e($keep['hint']); ?></span><?php endif; ?></div></div>
+    </div>
+    <?php include __DIR__ . '/_more-options.phtml'; ?>
 </div>
 <script type="text/javascript">
 (function () {
-    // After Name: the saved values, the Runs row and the saved Keep, inside the form, as in CONTENT.
-    var box = document.getElementById('relical-job-saved');
+    var box = document.getElementById('relical-job');
     if (!box) { return; }
     var cfg = JSON.parse(box.getAttribute('data-config'));
     function rowOf(name) {
         var input = document.querySelector('[name="' + name + '"]');
         return input && input.closest ? input.closest('.form-row') : null;
     }
+
+    // Name with the line that says what cannot change yet, the saved rows,
+    // the Runs row, the saved Keep, the Destination and More options,
+    // inside the form, in SCREENS-3 section 6's order.
     var previous = null;
     cfg.order.forEach(function (part) {
         var node = part.charAt(0) === '#' ? document.getElementById(part.slice(1)) : rowOf(part);
@@ -90,6 +100,16 @@ $keep = $this->savedKeep;
         if (previous && previous.parentNode) { previous.parentNode.insertBefore(node, previous.nextSibling); }
         previous = node;
     });
+
+    // More options: its box follows its button, holds the live Log files
+    // tick, and is closed when the page opens.
+    var more = document.getElementById(cfg.more.button);
+    var moreBox = document.getElementById(cfg.more.box);
+    if (more && moreBox && more.parentNode) { more.parentNode.insertBefore(moreBox, more.nextSibling); }
+    var logs = document.getElementById(cfg.more.logs);
+    var logsRow = rowOf(cfg.names.leave_out_logs);
+    if (logs && logsRow) { logs.appendChild(logsRow); }
+    if (more && moreBox) { moreBox.hidden = true; more.addEventListener('click', function () { moreBox.hidden = !moreBox.hidden; more.setAttribute('aria-expanded', moreBox.hidden ? 'false' : 'true'); }); }
 
     // The toolbar's forms post Plesk's forgery token. The page took it
     // from the job's form; where that form did not carry it, it comes

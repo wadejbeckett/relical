@@ -1,18 +1,19 @@
 <?php
 /**
- * Add job (CONTENT s-job-add), as built in this version: Name, Back up
- * (Website files with Leave out log files, Databases), Covers (the whole
- * server, with the count), Backup type, Destination, Runs (one row) and
- * Keep (Keep table in one row, or Keep everything), then Save and Cancel.
- * The rows that are no fields of Plesk's form follow the form, and its
- * script sets them in place (_form-tools.phtml, _runs.phtml). After
- * Duplicate the grey line under the title says which job filled the form.
- * Start from, Mail, Plesk configuration, the Server sources, Except, Warn,
- * Customers may restore and Mail failures to are not built and left off.
- * No tab bar (an inner page).
+ * Add a job (SCREENS-3 section 6): the grey lead line, then Name, Back up
+ * (the whole subscription, or only the ticked parts), Subscriptions, Run
+ * this job, Backup type, Keep, Destination, More options, and the buttons
+ * Save and run now · Save · Cancel. The rows that are no fields of
+ * Plesk's form follow the form, and its script sets them in place
+ * (_form-tools.phtml, _runs.phtml, _more-options.phtml). After Duplicate
+ * the grey line under the title says which job filled the form, in the
+ * lead line's place. Every part this version does not build is shown
+ * greyed and says so (NotAvailable). No tab bar (an inner page).
  *
  * @var pm_View $this
  */
+use Noiz\Relical\BackupJobsView;
+
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 ?>
 <?php include __DIR__ . '/_style.phtml'; ?>
@@ -22,6 +23,8 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <?php endif; ?>
 <?php if ($this->filledFrom !== ''): ?>
 <p class="relical-muted" id="relical-filled-from"><?php echo $e($this->filledFrom); ?></p>
+<?php else: ?>
+<p class="relical-muted" id="relical-job-lead"><?php echo $e(BackupJobsView::LEAD); ?></p>
 <?php endif; ?>
 <?php echo $this->form; ?>
 <?php include __DIR__ . '/_form-tools.phtml'; ?>

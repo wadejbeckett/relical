@@ -19,23 +19,30 @@ use Throwable;
  * tests with exactly what JobsController hands them, and every payload
  * the forms make can be checked with a recording jobs.php.
  *
- * This version builds any number of jobs: Name, Back up (Website files
- * with Leave out log files, Databases), Destination, Runs (every N hours,
- * daily, weekly or monthly) and Keep (the Keep table or Keep everything)
- * are fields; Covers (the whole server) and the backup type (Incremental)
- * each have one built choice and are plain text. A field not built is
- * left off. On a saved job's page the name and Runs can change; its
- * Destination, ticks and Keep are text. A job can be turned off and on,
- * and Duplicate opens Add job filled from it.
+ * This version builds any number of jobs (SCREENS-3 sections 6 and 7):
+ * Name, Back up (the whole subscription, or only the ticked parts),
+ * Subscriptions (the whole server; the other choices greyed),
+ * Destination, Runs and Keep are fields; the backup type (Incremental) is
+ * plain text. A part this version does not build is shown greyed and says
+ * so (NotAvailable), never left off, and a post that names a value a
+ * greyed control would give refuses the whole save. On a saved job's page
+ * the name, Runs and Leave out log files can change
+ * (BackupJobRules::changeable()); Back up, Subscriptions, Keep and
+ * Destination are text. A job can be turned off and on, Duplicate opens
+ * Add a job filled from it, and Save and run now stores the job and
+ * starts it at once.
  */
 final class BackupJobsView
 {
     /** The form's element names. */
     public const ELEMENTS = [
         'name' => 'job_name',
+        'back_up' => 'job_back_up',
         'sources' => 'job_sources',
+        'covers' => 'job_covers',
         'leave_out_logs' => 'job_leave_out_logs',
         'destination' => 'job_destination',
+        'run_now' => 'job_run_now',
         'runs_every' => 'job_runs_every',
         'runs_hours' => 'job_runs_hours',
         'runs_minute' => 'job_runs_minute',
@@ -70,11 +77,11 @@ final class BackupJobsView
     /** Run now's, Turn off's and Turn on's field: the job they act on. */
     public const RUN_ELEMENT = 'job_id';
 
-    /** The list's columns (CONTENT s-jobs). */
-    public const COLUMNS = ['Name', 'Backs up', 'Covers', 'Destination', 'Runs', 'Keep', 'Last run', 'Status'];
+    /** The list's columns (CONTENT s-jobs; SCREENS-3 row 25, the Subscriptions column). */
+    public const COLUMNS = ['Name', 'Backs up', 'Subscriptions', 'Destination', 'Runs', 'Keep', 'Last run', 'Status'];
 
     // CONTENT's words.
-    public const ADD_JOB = 'Add job';
+    public const ADD_JOB = 'Add a job';
     public const RUN_NOW = 'Run now';
     public const TURN_OFF = 'Turn off';
     public const TURN_ON = 'Turn on';
@@ -83,16 +90,88 @@ final class BackupJobsView
     public const REFRESH_SECONDS = 5;
     public const EMPTY = 'No jobs yet. Add a destination first, then add a job.';
     public const EMPTY_LINK = 'Add a destination';
-    public const NAME_PLACEHOLDER = 'For example: Nightly sites';
-    public const SOURCE_GROUP = 'For each covered subscription:';
-    public const SOURCE_LABELS = ['files' => 'Website files', 'db' => 'Databases'];
-    public const LEAVE_OUT_LOGS = 'Leave out log files';
+    /** The grey line above Add a job's rows (SCREENS-3 6a row 0). */
+    public const LEAD = 'The usual settings are already chosen. Check the destination, then save.';
+    /** The name a blank Add a job opens with; a taken name gets the lowest free number from 2 (6b). */
+    public const DEFAULT_NAME = 'Daily backup';
+
+    // ----- Back up (SCREENS-3 6c) -----
+    public const BACK_UP = 'Back up';
+    /** The two radios of Back up: the whole subscription, or only the ticked parts. */
+    public const BACK_UP_MODES = ['whole' => 'The whole subscription', 'parts' => 'Only these parts:'];
+    /** The two helper lines under "The whole subscription" (rule 22). */
+    public const WHOLE_HELP = [
+        'Website files, databases, mail and Plesk configuration of each subscription.',
+        'Plesk configuration is not available yet; until it is, the job backs up the other three.',
+    ];
+    /** The four parts, in the order of the ticks; Plesk configuration is not built yet. */
+    public const SOURCE_LABELS = ['panel-config' => 'Plesk configuration', 'mail' => 'Mail', 'files' => 'Website files', 'db' => 'Databases'];
+    /** The parts a blank Add a job opens with ticked. */
+    public const DEFAULT_SOURCES = ['mail', 'files', 'db'];
+    public const PARTS_HELP = 'Plesk configuration is the subscription\'s settings in Plesk: hosting, PHP, mail accounts, DNS, SSL/TLS certificates and database users.';
     public const DATABASES_HELP = 'MySQL and MariaDB databases on this server; PostgreSQL and remote databases are skipped and listed on Overview';
+    /** A Back up no screen offers: the whole save is refused, never made smaller. */
+    public const BACK_UP_BAD = 'Back up must be the whole subscription or only these parts';
+
+    // ----- Subscriptions (SCREENS-3 6d) -----
+    public const SUBSCRIPTIONS = 'Subscriptions';
     public const COVERS = 'The whole server';
-    public const COVERS_SHORT = 'Whole server';
-    /** The Backup type line, word for word (decision 045; GENERIC-JOB section 4). */
-    public const BACKUP_TYPE = 'Incremental. The first run copies everything; each later run stores only what changed. Every copy restores on its own, as a full copy would.';
+    /** The Subscriptions radios; only `server` is built in this version. */
+    public const COVERS_MODES = [
+        'server' => 'The whole server',
+        'switched_on' => 'Subscriptions that have Relical switched on',
+        'plans' => 'Subscriptions on these service plans',
+        'clients' => 'Subscriptions of these customers or resellers',
+        'subscriptions' => 'Only these subscriptions',
+    ];
+    public const COVERS_BUILT = 'server';
+    /** The helper under a Subscriptions radio, where it has one. */
+    public const COVERS_HELP = [
+        'server' => 'Every subscription. New ones are included as they are created.',
+        'switched_on' => 'Switched on by their service plan or an add-on plan, for example from your billing system.',
+    ];
+    /** The disabled button beside a Subscriptions radio (markup of ours, never posted). */
+    public const COVERS_BUTTONS = [
+        'server' => 'Show them',
+        'plans' => 'Choose service plans',
+        'clients' => 'Choose',
+        'subscriptions' => 'Choose subscriptions',
+    ];
+    /** The second sentence of the server helper when Plesk cannot count the subscriptions. */
+    public const COUNT_UNKNOWN = 'The number of subscriptions could not be read now; the job still takes every subscription.';
+    public const EXCEPT = 'Except';
+    public const EXCEPT_BUTTON = 'Choose subscriptions';
+    public const EXCEPT_HELP = 'Left out of this job although the choice above includes them.';
+    /** A Subscriptions choice no screen offers: the whole save is refused. */
+    public const COVERS_BAD = 'Subscriptions must be the whole server';
+
+    // ----- Backup type, Destination, More options -----
+    /** The Backup type row: read only (decision 045; MODEL 3.2; SCREENS-3 6f). */
+    public const BACKUP_TYPE = 'Incremental';
+    public const BACKUP_TYPE_HELP = 'Each run stores only what changed; every backup restores on its own.';
     public const CHOOSE_DESTINATION = 'Choose a destination';
+    public const NO_DESTINATION_YET = 'You have no destination yet.';
+    public const MORE_OPTIONS = 'More options: leave out log files and folders, warnings, what customers may restore';
+    /** The Leave out row of More options: the live tick, then the parts that are not built (6i). */
+    public const LEAVE_OUT = 'Leave out';
+    public const LEAVE_OUT_LOGS = 'Log files';
+    public const LEAVE_OUT_FILES = 'Files and folders';
+    public const LEAVE_OUT_FILES_HELP = 'One pattern per line, from the subscription\'s home folder. * matches inside a folder, ** across folders. Example: httpdocs/cache/**';
+    public const WARN = 'Warn me';
+    public const WARN_BEFORE = 'when the newest good backup is older than';
+    public const WARN_AFTER = 'hours';
+    public const WARN_HOURS = '48';
+    public const WARN_HELP = 'Twice the time between runs, until you type a number.';
+    public const NOTIFY = 'Mail warnings to';
+    public const NOTIFY_HELP = 'Empty: the address on Settings is used.';
+    public const CUSTOMERS = 'Customers';
+    public const CUSTOMERS_TICK = 'Customers may restore from this job\'s backups';
+    public const CUSTOMERS_HELP = 'Each customer sees only their own subscriptions\' backups.';
+    /** The primary button of Add a job (6j) and the Delete of a saved job (7a). */
+    public const SAVE_RUN = 'Save and run now';
+    public const DELETE = 'Delete';
+    /** The grey line under Name on a saved job's page (SCREENS-3 7b). */
+    public const FIXED_LINE = 'Back up, Subscriptions, Keep and Destination cannot be changed yet: a change there would leave earlier backups outside this job\'s Keep, and the list that keeps them safe is not built yet. To change them, use Duplicate, change the new job, then turn this one off. This job\'s backups stay restorable.';
 
     /** The Runs select (CONTENT s-job-add item 8), in its order. */
     public const RUNS_OPTIONS = ['hours' => 'Every N hours', 'daily' => 'Daily', 'weekly' => 'Weekly', 'monthly' => 'Monthly'];
@@ -181,8 +260,9 @@ final class BackupJobsView
      * @param callable(string): string     $url          the page of a job id
      * @return list<array{name: string, url: string, backs_up: string, covers: string, destination: string, runs: string, keep: string, last_run: array{word: string, class: string, time: string, reason: string}, status: array{word: string, class: string, next: string}}>
      */
-    public static function rows(array $records, array $destinations, array $results, array $locks, callable $url, DateTimeZone $zone): array
+    public static function rows(array $records, array $destinations, array $results, array $locks, callable $url, DateTimeZone $zone, ?int $subscriptions = null): array
     {
+        $covers = $subscriptions === null || $subscriptions < 0 ? self::COVERS : sprintf('%s (%d)', self::COVERS, $subscriptions);
         usort($records, static fn (array $a, array $b): int => strnatcasecmp((string) $a['name'], (string) $b['name']) ?: strcmp((string) $a['id'], (string) $b['id']));
         $rows = [];
         foreach ($records as $record) {
@@ -191,7 +271,7 @@ final class BackupJobsView
                 'name' => (string) $record['name'],
                 'url' => $url($id),
                 'backs_up' => self::backsUp($record),
-                'covers' => self::COVERS_SHORT,
+                'covers' => $covers,
                 'destination' => self::destinationName($record, $destinations),
                 'runs' => self::runsText($record['runs'] ?? null),
                 'keep' => self::keepColumn($record['keep']),
@@ -390,25 +470,62 @@ final class BackupJobsView
     }
 
     /**
-     * The saved job as text before Runs (its Destination and ticks cannot
-     * change in this version), in the form's order after Name.
+     * The saved job as text (SCREENS-3 7b): Back up, Subscriptions, Backup
+     * type and Destination, each its own row with its own id, because Run
+     * this job and Keep stand between them (section 6's order). Leave out
+     * log files is no row here: it is the live tick of More options.
      *
      * @param array<string, mixed>  $record
      * @param array<string, string> $destinations destination id => name
-     * @return list<array{label: string, value: string, hint: string}>
+     * @return list<array{id: string, label: string, value: string, lines: list<string>}>
      */
     public static function savedRows(array $record, array $destinations, ?int $subscriptions): array
     {
-        $rows = [['label' => 'Back up', 'value' => self::backsUp($record), 'hint' => '']];
-        if (in_array('files', (array) $record['sources'], true)) {
-            $rows[] = ['label' => self::LEAVE_OUT_LOGS, 'value' => $record['leave_out_logs'] === true ? 'On' : 'Off', 'hint' => ''];
+        $whole = ($record['whole_subscription'] ?? false) === true;
+        $count = self::subscriptionCount($subscriptions);
+
+        return [
+            [
+                'id' => 'relical-job-saved',
+                'label' => self::BACK_UP,
+                'value' => self::backUpText($record),
+                'lines' => $whole ? self::WHOLE_HELP : [],
+            ],
+            [
+                'id' => 'relical-job-saved-subscriptions',
+                'label' => self::SUBSCRIPTIONS,
+                'value' => self::COVERS,
+                'lines' => $count === '' ? [] : [$count],
+            ],
+            [
+                'id' => 'relical-job-type',
+                'label' => 'Backup type',
+                'value' => self::BACKUP_TYPE,
+                'lines' => [self::BACKUP_TYPE_HELP],
+            ],
+            [
+                'id' => 'relical-job-saved-destination',
+                'label' => 'Destination',
+                'value' => self::destinationName($record, $destinations),
+                'lines' => [],
+            ],
+        ];
+    }
+
+    /**
+     * What a saved job backs up, in words (SCREENS-3 7b): "The whole
+     * subscription", or "Only these parts:" with its parts in the order
+     * and words of the ticks (6c).
+     *
+     * @param array<string, mixed> $record
+     */
+    public static function backUpText(array $record): string
+    {
+        if (($record['whole_subscription'] ?? false) === true) {
+            return self::BACK_UP_MODES['whole'];
         }
 
-        return array_merge($rows, [
-            ['label' => 'Covers', 'value' => self::COVERS, 'hint' => self::subscriptionCount($subscriptions)],
-            ['label' => 'Backup type', 'value' => self::BACKUP_TYPE, 'hint' => ''],
-            ['label' => 'Destination', 'value' => self::destinationName($record, $destinations), 'hint' => ''],
-        ]);
+        return trim(self::BACK_UP_MODES['parts'] . ' ' . self::backsUp($record));
     }
 
     /**
@@ -448,26 +565,37 @@ final class BackupJobsView
      *
      * @param array<string, string>  $destinations destination id => name
      * @param ?array<string, mixed>  $from         the job Duplicate copies
-     * @return list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, string>}>
+     * @return list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, mixed>}>
      */
-    public static function addFields(array $destinations, ?array $from = null): array
+    public static function addFields(array $destinations, ?array $from = null, array $names = []): array
     {
         $destination = count($destinations) === 1 ? (string) array_key_first($destinations) : '';
         $everything = false;
         $keep = BackupJobRules::DEFAULT_KEEP;
+        $whole = true;
+        $sources = self::DEFAULT_SOURCES;
         if ($from !== null) {
             $destination = (string) $from['destination'];
             $everything = ($from['keep']['everything'] ?? false) === true;
             if (!$everything) {
                 $keep = array_intersect_key($from['keep'], BackupJobRules::DEFAULT_KEEP);
             }
+            $whole = ($from['whole_subscription'] ?? false) === true;
+            // A whole-subscription job's ticks are greyed, so they open as a blank job's.
+            $sources = $whole ? self::DEFAULT_SOURCES : array_values((array) $from['sources']);
         }
         $fields = [
-            self::field(self::ELEMENTS['name'], 'text', 'Name', $from === null ? '' : self::duplicateName((string) $from['name']), true, [], '', ['placeholder' => self::NAME_PLACEHOLDER]),
-            self::field(self::ELEMENTS['sources'], 'multiCheckbox', 'Back up', $from === null ? [] : array_values((array) $from['sources']), true, self::SOURCE_LABELS, self::DATABASES_HELP),
+            self::field(self::ELEMENTS['name'], 'text', 'Name', $from === null ? self::defaultName($names) : self::duplicateName((string) $from['name']), true),
+            self::field(self::ELEMENTS['back_up'], 'radio', self::BACK_UP, $whole ? 'whole' : 'parts', true, self::BACK_UP_MODES),
+            // The ticks stand under "Only these parts:"; the row's own name is hidden (layout rule 6).
+            self::field(self::ELEMENTS['sources'], 'multiCheckbox', '', $sources, false, self::sourceOptions(), self::DATABASES_HELP, ['disable' => self::notBuiltSources()]),
+            self::field(self::ELEMENTS['covers'], 'radio', '', self::COVERS_BUILT, false, self::coversOptions(), '', ['disable' => self::notBuiltCovers()]),
             self::field(self::ELEMENTS['leave_out_logs'], 'checkbox', self::LEAVE_OUT_LOGS, $from === null || $from['leave_out_logs'] === true ? '1' : '0', false),
-            self::field(self::ELEMENTS['destination'], 'select', 'Destination', $destination, true, ['' => self::CHOOSE_DESTINATION] + $destinations),
+            self::field(self::ELEMENTS['run_now'], 'hidden', '', '', false),
         ];
+        if ($destinations !== []) {
+            $fields[] = self::field(self::ELEMENTS['destination'], 'select', 'Destination', $destination, true, ['' => self::CHOOSE_DESTINATION] + $destinations);
+        }
         // A job slice 1 saved without Runs is copied with the blank job's Runs: Add job offers no Run now only.
         $fields = array_merge($fields, self::runsFields($from === null ? BackupJobRules::DEFAULT_RUNS : ($from['runs'] ?? BackupJobRules::DEFAULT_RUNS), false));
         $fields[] = self::field(self::ELEMENTS['keep_mode'], 'radio', 'Keep', $everything ? 'everything' : 'table', true, self::KEEP_MODES);
@@ -486,12 +614,19 @@ final class BackupJobsView
      * you press Run now", chosen.
      *
      * @param array<string, mixed> $record
-     * @return list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, string>}>
+     * @return list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, mixed>}>
      */
     public static function jobFields(array $record): array
     {
+        $fields = [self::field(self::ELEMENTS['name'], 'text', 'Name', (string) $record['name'], true)];
+        // Leave out log files is a field only where the job may change it
+        // (BackupJobRules::changeable(): a job that backs up Website files).
+        if (in_array('leave_out_logs', BackupJobRules::changeable($record), true)) {
+            $fields[] = self::field(self::ELEMENTS['leave_out_logs'], 'checkbox', self::LEAVE_OUT_LOGS, $record['leave_out_logs'] === true ? '1' : '0', false);
+        }
+
         return array_merge(
-            [self::field(self::ELEMENTS['name'], 'text', 'Name', (string) $record['name'], true)],
+            $fields,
             self::runsFields($record['runs'] ?? null, true),
             [self::field(self::REV_ELEMENT, 'hidden', '', (string) $record['rev'], false)]
         );
@@ -504,7 +639,7 @@ final class BackupJobsView
      * form shows it filled.
      *
      * @param ?array<string, mixed> $runs
-     * @return list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, string>}>
+     * @return list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, mixed>}>
      */
     public static function runsFields(?array $runs, bool $none): array
     {
@@ -539,16 +674,88 @@ final class BackupJobsView
     }
 
     /**
-     * Add job's plain rows: the fields with one built choice, shown as
-     * text, each under its id in FORM_ORDER.
+     * The name a blank Add a job opens with (SCREENS-3 6b): "Daily backup",
+     * or "Daily backup N" with the lowest free N from 2 when that name is
+     * taken. Names are compared as they are saved, trimmed, ignoring case.
+     *
+     * @param list<string> $names the names of the jobs there are
+     */
+    public static function defaultName(array $names): string
+    {
+        $taken = [];
+        foreach ($names as $name) {
+            $taken[mb_strtolower(trim($name), 'UTF-8')] = true;
+        }
+        if (!isset($taken[mb_strtolower(self::DEFAULT_NAME, 'UTF-8')])) {
+            return self::DEFAULT_NAME;
+        }
+        for ($n = 2; $n < 1000; $n++) {
+            $name = self::DEFAULT_NAME . ' ' . $n;
+            if (!isset($taken[mb_strtolower($name, 'UTF-8')])) {
+                return $name;
+            }
+        }
+
+        return self::DEFAULT_NAME;
+    }
+
+    /** The four ticks of Back up, a part that is not built greyed (6c; shared pattern). */
+    public static function sourceOptions(): array
+    {
+        $options = [];
+        foreach (self::SOURCE_LABELS as $source => $label) {
+            $options[$source] = in_array($source, BackupJobRules::BUILT_SOURCES, true) ? $label : NotAvailable::label($label);
+        }
+
+        return $options;
+    }
+
+    /** The five Subscriptions radios, the four that are not built greyed (6d). */
+    public static function coversOptions(): array
+    {
+        $options = [];
+        foreach (self::COVERS_MODES as $value => $label) {
+            $options[$value] = $value === self::COVERS_BUILT ? $label : NotAvailable::label($label);
+        }
+
+        return $options;
+    }
+
+    /** The ticks that cannot be chosen: a part this version does not build. */
+    public static function notBuiltSources(): array
+    {
+        return array_values(array_diff(array_keys(self::SOURCE_LABELS), BackupJobRules::BUILT_SOURCES));
+    }
+
+    /** The Subscriptions radios that cannot be chosen in this version. */
+    public static function notBuiltCovers(): array
+    {
+        return array_values(array_diff(array_keys(self::COVERS_MODES), [self::COVERS_BUILT]));
+    }
+
+    /**
+     * The helper under "The whole server" (6d): what the choice means, and,
+     * when Plesk cannot count the subscriptions, that the job still takes
+     * every one of them.
+     */
+    public static function subscriptionsHelp(?int $count): string
+    {
+        $help = self::COVERS_HELP['server'];
+
+        return self::subscriptionCount($count) === '' ? $help . ' ' . self::COUNT_UNKNOWN : $help;
+    }
+
+    /**
+     * Add a job's plain rows: the fields with one built choice, shown as
+     * text, each under its id in FORM_ORDER. Subscriptions is no plain row:
+     * it is the radios of 6d.
      *
      * @return list<array{id: string, label: string, value: string, hint: string}>
      */
-    public static function plainRows(?int $subscriptions): array
+    public static function plainRows(): array
     {
         return [
-            ['id' => 'relical-job-covers', 'label' => 'Covers', 'value' => self::COVERS, 'hint' => self::subscriptionCount($subscriptions)],
-            ['id' => 'relical-job-type', 'label' => 'Backup type', 'value' => self::BACKUP_TYPE, 'hint' => ''],
+            ['id' => 'relical-job-type', 'label' => 'Backup type', 'value' => self::BACKUP_TYPE, 'hint' => self::BACKUP_TYPE_HELP],
         ];
     }
 
@@ -562,23 +769,31 @@ final class BackupJobsView
      */
     public const FORM_ORDER = [
         self::ELEMENTS['name'],
-        self::ELEMENTS['sources'],
-        '#relical-job-covers',
-        '#relical-job-type',
-        self::ELEMENTS['destination'],
+        self::ELEMENTS['back_up'],
+        '#relical-job-subscriptions',
         '#relical-job-runs',
+        '#relical-job-type',
         '#relical-job-keep',
+        self::ELEMENTS['destination'],
+        '#relical-job-more',
     ];
 
     /**
-     * The page of one job's rows top to bottom after Name: the saved job
-     * as text, the Runs row, the saved Keep.
+     * The page of one job's rows top to bottom (SCREENS-3 7b, section 6's
+     * order): Name with the line that says what cannot change yet, the
+     * saved job as text, the Runs row, the saved Keep, the Destination and
+     * More options.
      */
     public const JOB_ORDER = [
         self::ELEMENTS['name'],
+        '#relical-job-fixed',
         '#relical-job-saved',
+        '#relical-job-saved-subscriptions',
         '#relical-job-runs',
+        '#relical-job-type',
         '#relical-job-saved-keep',
+        '#relical-job-saved-destination',
+        '#relical-job-more',
     ];
 
     /**
@@ -603,15 +818,35 @@ final class BackupJobsView
      * table holds; with the Keep table they are sent as typed, for
      * BackupJobRules to check.
      *
+     * Back up (SCREENS-3 6c): "The whole subscription" sends
+     * `whole_subscription` true and every part this version builds; "Only
+     * these parts:" sends the ticks as posted. A post that names neither
+     * reads as parts when a tick is posted, else as whole. Subscriptions
+     * (6d): only the whole server is built. A value no screen offers, in
+     * Back up, in Subscriptions or among the ticks, refuses the whole save
+     * (shared pattern): nothing is dropped to make a smaller job.
+     *
      * @param callable(string): mixed      $value the form's value of an element name
      * @param array<string, int|string>    $runs
-     * @return array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array<string, int|string|bool>}
+     * @return array{name: string, whole_subscription: bool, sources: list<mixed>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array<string, int|string|bool>}
+     * @throws InvalidArgumentException for a Back up or a Subscriptions no screen offers
      */
     public static function posted(callable $value, array $runs, bool $everything): array
     {
         $text = static fn (string $element): string => is_string($v = $value($element)) ? $v : '';
         $sources = $value(self::ELEMENTS['sources']);
-        $sources = is_array($sources) ? array_values(array_filter($sources, static fn ($s): bool => is_string($s) && isset(self::SOURCE_LABELS[$s]))) : [];
+        $sources = is_array($sources) ? array_values($sources) : [];
+        $backUp = $text(self::ELEMENTS['back_up']);
+        if ($backUp === '') {
+            $backUp = $sources === [] ? 'whole' : 'parts';
+        }
+        if (!isset(self::BACK_UP_MODES[$backUp])) {
+            throw new InvalidArgumentException(self::BACK_UP_BAD);
+        }
+        $covers = $text(self::ELEMENTS['covers']);
+        if ($covers !== '' && $covers !== self::COVERS_BUILT) {
+            throw new InvalidArgumentException(self::COVERS_BAD);
+        }
         $keep = [];
         foreach (self::KEEP_ELEMENTS as $tier => $element) {
             $keep[$tier] = $everything ? 0 : trim($text($element));
@@ -619,8 +854,8 @@ final class BackupJobsView
 
         return [
             'name' => $text(self::ELEMENTS['name']),
-            'whole_subscription' => false,
-            'sources' => array_values(array_intersect(array_keys(self::SOURCE_LABELS), $sources)),
+            'whole_subscription' => $backUp === 'whole',
+            'sources' => $backUp === 'whole' ? BackupJobRules::BUILT_SOURCES : $sources,
             'leave_out_logs' => in_array($text(self::ELEMENTS['leave_out_logs']), ['1', 'on', 'true'], true),
             'destination' => $text(self::ELEMENTS['destination']),
             'runs' => $runs,
@@ -714,24 +949,26 @@ final class BackupJobsView
      * @param callable(string): mixed $value        the form's value of an element name
      * @param list<string>            $destinations the ids of the destination records
      * @param callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $jobsPhp runs jobs.php as root with these arguments
-     * @return array{stored: bool, errors: array<string, string>, level: string, message: string}
+     * @return array{stored: bool, errors: array<string, string>, level: string, message: string, id: string, name: string}
      */
     public static function saveNew(callable $value, array $destinations, string $actor, callable $jobsPhp): array
     {
         $errors = [];
         $runs = self::formRuns($value, false, $errors);
         $everything = self::keepChoice($value, $errors);
-        // A refused Runs or Keep choice stops the save below; the defaults
-        // only let the other fields' refusals be shown with it.
-        $posted = self::posted($value, $runs ?? BackupJobRules::DEFAULT_RUNS, $everything ?? false);
         try {
+            // A refused Runs or Keep choice stops the save below; the
+            // defaults only let the other fields' refusals be shown with it.
+            // A Back up, a Subscriptions or a part no screen offers refuses
+            // the whole save here, as a bad payload does.
+            $posted = self::posted($value, $runs ?? BackupJobRules::DEFAULT_RUNS, $everything ?? false);
             $errors = self::errorElements(BackupJobRules::errors($posted, $destinations), $posted['keep']) + $errors;
             $payload = self::addPayload($posted);
         } catch (Throwable $e) {
             return self::refused(ucfirst($e->getMessage()) . '.');
         }
         if ($errors !== [] || $runs === null || $everything === null) {
-            return ['stored' => false, 'errors' => $errors, 'level' => '', 'message' => ''];
+            return ['stored' => false, 'errors' => $errors, 'level' => '', 'message' => '', 'id' => '', 'name' => ''];
         }
 
         return self::answer($jobsPhp(['add', $actor, $payload]), $posted['keep']);
@@ -744,7 +981,7 @@ final class BackupJobsView
      * @param callable(string): mixed $value
      * @param array<string, mixed>    $record the job as the page was built
      * @param callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $jobsPhp
-     * @return array{stored: bool, errors: array<string, string>, level: string, message: string}
+     * @return array{stored: bool, errors: array<string, string>, level: string, message: string, id: string, name: string}
      */
     public static function saveJob(callable $value, array $record, string $actor, callable $jobsPhp): array
     {
@@ -752,16 +989,35 @@ final class BackupJobsView
         $none = $record['runs'] === null;
         $runs = self::formRuns($value, $none, $errors);
         if ($errors !== []) {
-            return ['stored' => false, 'errors' => $errors, 'level' => '', 'message' => ''];
+            return ['stored' => false, 'errors' => $errors, 'level' => '', 'message' => '', 'id' => '', 'name' => ''];
         }
         $rev = $value(self::REV_ELEMENT);
         try {
-            $payload = self::setPayload(is_string($rev) && ctype_digit($rev) ? (int) $rev : 0, is_string($name = $value(self::ELEMENTS['name'])) ? $name : '', $runs, (bool) $record['leave_out_logs']);
+            $payload = self::setPayload(is_string($rev) && ctype_digit($rev) ? (int) $rev : 0, is_string($name = $value(self::ELEMENTS['name'])) ? $name : '', $runs, self::postedLeaveOutLogs($value, $record));
         } catch (Throwable $e) {
             return self::refused(ucfirst($e->getMessage()) . '.');
         }
 
         return self::answer($jobsPhp(['set', (string) $record['id'], $actor, $payload]), []);
+    }
+
+    /**
+     * Leave out log files as a saved job's page sends it (SCREENS-3 7b):
+     * the tick while the job may change it, the saved value where the page
+     * has no tick (a job without Website files) or where the post carries
+     * no such field at all.
+     *
+     * @param callable(string): mixed $value
+     * @param array<string, mixed>    $record
+     */
+    public static function postedLeaveOutLogs(callable $value, array $record): bool
+    {
+        $posted = $value(self::ELEMENTS['leave_out_logs']);
+        if ($posted === null || !in_array('leave_out_logs', BackupJobRules::changeable($record), true)) {
+            return (bool) $record['leave_out_logs'];
+        }
+
+        return in_array(is_string($posted) ? $posted : '', ['1', 'on', 'true'], true);
     }
 
     /**
@@ -861,9 +1117,11 @@ final class BackupJobsView
     }
 
     /**
-     * What Add job's page script needs: the element names, the order of
+     * What Add a job's page script needs: the element names, the order of
      * the rows, the Keep counts in the order of the Keep row, the G13
-     * lines and the group line above the Back up ticks.
+     * lines, the boxes that belong under a radio of Back up and of
+     * Subscriptions, the parts this version builds (the ticks it may
+     * un-grey), More options with the Leave out row, and Save and run now.
      */
     public static function formScript(): array
     {
@@ -872,8 +1130,44 @@ final class BackupJobsView
             'order' => self::FORM_ORDER,
             'keep' => array_values(self::KEEP_ELEMENTS),
             'g13' => ['hours_zero' => self::G13_HOURLY_ZERO, 'lines' => self::G13, 'finer' => self::G13_FINER],
-            'group' => self::SOURCE_GROUP,
+            'backUp' => ['boxes' => ['whole' => 'relical-job-whole', 'parts' => 'relical-job-parts'], 'built' => BackupJobRules::BUILT_SOURCES],
+            'covers' => ['box' => 'relical-job-covers-choice', 'boxes' => self::coversBoxes()],
+            'more' => self::moreScript(),
+            'destinationNone' => 'relical-job-destination-none',
+            'saveRun' => ['id' => 'relical-save-run', 'label' => self::SAVE_RUN],
         ];
+    }
+
+    /**
+     * What a saved job's page script needs: the element names, the order of
+     * its rows and More options with the Leave out row.
+     */
+    public static function jobScript(): array
+    {
+        return [
+            // Only what this page's script looks up: Keep and the ticks are
+            // no fields of a saved job.
+            'names' => ['name' => self::ELEMENTS['name'], 'leave_out_logs' => self::ELEMENTS['leave_out_logs']],
+            'order' => self::JOB_ORDER,
+            'more' => self::moreScript(),
+        ];
+    }
+
+    /** The box of our own markup that stands under each Subscriptions radio. */
+    public static function coversBoxes(): array
+    {
+        $boxes = [];
+        foreach (array_keys(self::COVERS_MODES) as $value) {
+            $boxes[$value] = 'relical-job-covers-' . str_replace('_', '-', $value);
+        }
+
+        return $boxes;
+    }
+
+    /** More options: the link-button, its box and the Leave out row inside it. */
+    private static function moreScript(): array
+    {
+        return ['button' => 'relical-job-more', 'box' => 'relical-job-more-box', 'logs' => 'relical-job-logs'];
     }
 
     /** What the Runs row's script needs: the select, the fields in the row's order and which each choice shows. */
@@ -917,10 +1211,30 @@ final class BackupJobsView
         return sprintf('%s could not be turned %s: %s.', $name, $on ? 'on' : 'off', rtrim($why, '.'));
     }
 
-    /** After Run now. */
+    /** After Run now (SCREENS-3 section 10, J4). */
     public static function started(string $name): string
     {
-        return sprintf('%s started. Follow it on the Log.', $name);
+        return sprintf('%s started. This page shows when it has finished.', $name);
+    }
+
+    /**
+     * What a job added on Add a job says and at what level (SCREENS-3
+     * section 10): J1 after Save ($run null), J2 after Save and run now
+     * when the run started, J3 when it did not.
+     *
+     * @param ?array{level: string, message: string, started: bool} $run runNow()'s decision, null after plain Save
+     * @return array{level: string, message: string}
+     */
+    public static function added(string $name, ?array $run): array
+    {
+        if ($run === null) {
+            return ['level' => 'info', 'message' => self::saved($name)];
+        }
+
+        return [
+            'level' => $run['started'] ? 'info' : 'error',
+            'message' => self::saved($name) . '. ' . $run['message'],
+        ];
     }
 
     public static function alreadyRunning(string $name): string
@@ -1056,8 +1370,8 @@ final class BackupJobsView
 
     /**
      * @param array<string, string> $options
-     * @param array<string, string> $attributes
-     * @return array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, string>}
+     * @param array<string, mixed> $attributes
+     * @return array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, mixed>}
      */
     private static function field(string $name, string $type, string $label, mixed $value, bool $required, array $options = [], string $description = '', array $attributes = []): array
     {
@@ -1090,9 +1404,12 @@ final class BackupJobsView
      * under its fields, or refused or failed as a whole (under Name, and as
      * a message).
      *
+     * The stored record's id and name come back with it, so Add a job can
+     * start the job it has just stored and go to its page (6j).
+     *
      * @param array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $result
      * @param array<string, mixed> $keep the posted Keep counts
-     * @return array{stored: bool, errors: array<string, string>, level: string, message: string}
+     * @return array{stored: bool, errors: array<string, string>, level: string, message: string, id: string, name: string}
      */
     private static function answer(array $result, array $keep): array
     {
@@ -1110,16 +1427,26 @@ final class BackupJobsView
                 'errors' => $errors !== [] ? self::errorElements($errors, $keep) : [self::ELEMENTS['name'] => (string) ($data['message'] ?? 'Not saved.')],
                 'level' => '',
                 'message' => '',
+                'id' => '',
+                'name' => '',
             ];
         }
+        $name = (string) ($data['record']['name'] ?? '');
 
-        return ['stored' => true, 'errors' => [], 'level' => 'info', 'message' => self::saved((string) ($data['record']['name'] ?? ''))];
+        return [
+            'stored' => true,
+            'errors' => [],
+            'level' => 'info',
+            'message' => self::saved($name),
+            'id' => (string) ($data['record']['id'] ?? ''),
+            'name' => $name,
+        ];
     }
 
-    /** @return array{stored: bool, errors: array<string, string>, level: string, message: string} */
+    /** @return array{stored: bool, errors: array<string, string>, level: string, message: string, id: string, name: string} */
     private static function refused(string $message): array
     {
-        return ['stored' => false, 'errors' => [self::ELEMENTS['name'] => $message], 'level' => 'error', 'message' => $message];
+        return ['stored' => false, 'errors' => [self::ELEMENTS['name'] => $message], 'level' => 'error', 'message' => $message, 'id' => '', 'name' => ''];
     }
 
     /**

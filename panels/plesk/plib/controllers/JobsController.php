@@ -72,35 +72,52 @@ class JobsController extends pm_Controller_Action
         }
         $results = $this->results();
         $this->view->resultsMessage = $results['message'];
-        $this->view->rows = BackupJobsView::rows($jobs, $this->destinationNames(), $results, $this->locks(), [$this, 'jobUrl'], self::zone());
+        $this->view->rows = BackupJobsView::rows($jobs, $this->destinationNames(), $results, $this->locks(), [$this, 'jobUrl'], self::zone(), self::subscriptionCount());
     }
 
     /**
-     * Add job. GET: the blank job's form, or with `?from=j1` (Duplicate)
+     * Add a job. GET: the blank job's form, or with `?from=j1` (Duplicate)
      * the form filled from that job. POST: jobs.php stores the job and
      * writes the configuration; a refused field keeps the form as typed
-     * with its message under the field, and nothing is stored.
+     * with its message under the field, and nothing is stored. The job
+     * names are read before the form is built, because a blank form opens
+     * on the first free "Daily backup" (SCREENS-3 6b). With Save and run
+     * now the stored job is started as Run now starts one
+     * (BackupJobsView::runNow) and the answer goes to its page (6j, J2 and
+     * J3); plain Save goes to the Jobs list with J1.
      */
     public function addAction()
     {
         $fromId = (string) $this->getRequest()->getParam('from', '');
         $from = $fromId === '' ? null : $this->record($this->jobIdParam($fromId));
         $destinations = $this->destinationNames();
-        $form = $this->form(BackupJobsView::addFields($destinations, $from));
+        $jobs = $this->records();
+        $form = $this->form(BackupJobsView::addFields($destinations, $from, array_values($this->jobNames())));
         if ($this->getRequest()->isPost()) {
-            if ($form->isValid($this->getRequest()->getPost()) && $this->saved($form, BackupJobsView::saveNew([$form, 'getValue'], array_keys($destinations), $this->actor(), $this->jobsPhp()))) {
+            $outcome = $form->isValid($this->getRequest()->getPost())
+                ? BackupJobsView::saveNew([$form, 'getValue'], array_keys($destinations), $this->actor(), $this->jobsPhp())
+                : null;
+            if ($outcome !== null && $this->stored($form, $outcome, $form->getValue(BackupJobsView::ELEMENTS['run_now']) === '1')) {
+                $id = $outcome['id'];
+                if ($id !== '') {
+                    $this->_helper->json(['redirect' => $this->jobUrl($id)]);
+                    return;
+                }
                 $this->_helper->json(['redirect' => pm_Context::getActionUrl('jobs', 'index')]);
                 return;
             }
         }
-        $jobs = $this->records();
         $this->view->pageTitle = BackupJobsView::ADD_JOB;
         $this->view->zone = self::zoneLine();
         $this->view->error = is_string($jobs) ? $jobs : '';
         $this->view->filledFrom = $from === null ? '' : BackupJobsView::filledFrom((string) $from['name']);
-        $this->view->plainRows = BackupJobsView::plainRows(self::subscriptionCount());
+        $this->view->plainRows = BackupJobsView::plainRows();
+        $this->view->subscriptions = BackupJobsView::subscriptionCount(self::subscriptionCount());
+        $this->view->subscriptionsHelp = BackupJobsView::subscriptionsHelp(self::subscriptionCount());
         $this->view->g13 = BackupJobsView::g13Of([$form, 'getValue']);
         $this->view->form = $form;
+        $this->view->destinationAddUrl = pm_Context::getActionUrl('index', 'destination-add');
+        $this->view->hasDestination = $destinations !== [];
         $this->view->backUrl = pm_Context::getActionUrl('jobs', 'index');
     }
 
@@ -131,6 +148,8 @@ class JobsController extends pm_Controller_Action
         $this->view->resultsMessage = $results['message'];
         $this->view->savedRows = BackupJobsView::savedRows($record, $destinations, self::subscriptionCount());
         $this->view->savedKeep = BackupJobsView::savedKeep($record);
+        // Leave out log files is a tick only where the job may change it (7b).
+        $this->view->hasLogsTick = in_array('leave_out_logs', BackupJobRules::changeable($record), true);
         $this->view->form = $form;
         // Run now and Turn off (Turn on) are markup of the page (one Plesk form on a page): they post here.
         $this->view->runUrl = pm_Context::getActionUrl('jobs', 'run');
@@ -287,7 +306,7 @@ class JobsController extends pm_Controller_Action
      * validator, and a choice no InArray validator (BackupJobsView keeps
      * only the values the form offers and refuses the rest).
      *
-     * @param list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, string>}> $fields
+     * @param list<array{name: string, type: string, label: string, value: mixed, required: bool, options: array<string, string>, description: string, attributes: array<string, mixed>}> $fields
      */
     private function form(array $fields): pm_Form_Simple
     {
@@ -303,6 +322,9 @@ class JobsController extends pm_Controller_Action
             }
             if ($field['options'] !== []) {
                 $options['multiOptions'] = $field['options'];
+                // A choice this version does not build is shown, disabled
+                // (Zend's `disable` takes the values): never left out, and
+                // never posted (SCREENS-3, "Not available yet").
                 // Nothing ticked posts no value, and a post may name a
                 // choice the form does not offer: Zend's InArray would
                 // refuse either in its own words.
@@ -367,7 +389,53 @@ class JobsController extends pm_Controller_Action
     }
 
     /**
-     * Shows a save's answer (BackupJobsView::saveNew() or saveJob()): each
+     * Shows Add a job's answer (BackupJobsView::saveNew()): each refusal
+     * under its field (or at the top where the form has no such field, as
+     * with Destination on a server with none), and, once the job is
+     * stored, J1 after Save, or the job started as Run now starts it with
+     * J2 or J3 after Save and run now (SCREENS-3 6j).
+     *
+     * @param array{stored: bool, errors: array<string, string>, level: string, message: string, id: string, name: string} $outcome
+     * @return bool whether it was stored
+     */
+    private function stored(pm_Form_Simple $form, array $outcome, bool $runNow): bool
+    {
+        foreach ($outcome['errors'] as $element => $message) {
+            $field = $form->getElement($element);
+            if ($field === null) {
+                $this->_status->addMessage('error', $message);
+                continue;
+            }
+            $field->addError($message);
+        }
+        if (!$outcome['stored']) {
+            if ($outcome['level'] !== '') {
+                $this->_status->addMessage($outcome['level'], $outcome['message']);
+            }
+            return false;
+        }
+        $id = $outcome['id'];
+        $run = null;
+        if ($runNow && $id !== '') {
+            $run = BackupJobsView::runNow(
+                true,
+                $id,
+                $outcome['name'],
+                fn (): array => $this->locks(),
+                static fn (): ?string => RootScripts::startBackupJob($id)
+            );
+            if ($run['started']) {
+                $this->waitForStart($id);
+            }
+        }
+        $said = BackupJobsView::added($outcome['name'], $run);
+        $this->_status->addMessage($said['level'], $said['message']);
+
+        return true;
+    }
+
+    /**
+     * Shows a saved job's save (BackupJobsView::saveJob()): each
      * refusal under its field, the message at the top.
      *
      * @param array{stored: bool, errors: array<string, string>, level: string, message: string} $outcome
