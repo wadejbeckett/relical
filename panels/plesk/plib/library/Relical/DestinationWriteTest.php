@@ -218,24 +218,18 @@ final class DestinationWriteTest
     }
 
     /**
-     * Why the put failed, from the put's own error line: the first line of
-     * sftp's put errors ("dest open \"...\"" when the file could not be
-     * made, "Couldn't write to remote file" when it stopped part way). The
-     * first line on stderr may be the backup server's banner, so without
-     * such a line the reason is taken from the line before the $after
-     * error lines of the commands that followed the put (the get and the
-     * rm).
+     * Why the put failed, from the put's own error line. The first line on
+     * stderr may be the backup server's banner, and the put's words differ
+     * between sftp versions ("dest open", "write remote", "Couldn't write
+     * to remote file"), so the line is found by its place: the last line
+     * before the $after error lines of the commands that ran after the put
+     * (the get and the rm when nothing was written, none when the session
+     * ended cleanly).
      *
      * @param list<string> $errors
      */
     private static function putReason(array $errors, int $after): string
     {
-        foreach ($errors as $line) {
-            if (str_starts_with($line, 'dest open "') || str_starts_with($line, 'Couldn\'t write to remote file')) {
-                return self::reason($line);
-            }
-        }
-
         return self::reason($errors[max(0, count($errors) - 1 - $after)] ?? '');
     }
 

@@ -341,7 +341,7 @@ final class DestinationFakes
                 if (isset($this->sftpFails['partial'])) {
                     $this->remoteFiles[$path] = substr((string) file_get_contents($args[0]), 0, (int) $this->sftpFails['partial']);
 
-                    return sprintf('Couldn\'t write to remote file "%s": %s', $path, $this->sftpFails['put'] ?? 'Failure');
+                    return sprintf('write remote "%s": %s', $path, $this->sftpFails['put'] ?? 'Failure');
                 }
                 if (isset($this->sftpFails['putLine'])) {
                     return sprintf((string) $this->sftpFails['putLine'], $path);
