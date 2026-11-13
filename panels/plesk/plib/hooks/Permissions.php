@@ -41,6 +41,12 @@ class Modules_Relical_Permissions extends pm_Hook_Permissions
                 'name' => 'Email archive settings',
                 'description' => 'Change the email archive settings your provider allows: how often mail is archived, whether old mail is removed from the mailboxes, and switching archiving off for a domain.',
             ],
+            'relical_backup' => [
+                'default' => false,
+                'place' => self::PLACE_MAIN,
+                'name' => 'Backup with Relical',
+                'description' => 'Back up this subscription with the Relical jobs that take subscriptions with Relical switched on.',
+            ],
         ];
     }
 }
