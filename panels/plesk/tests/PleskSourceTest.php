@@ -1451,6 +1451,34 @@ final class PleskSourceTest extends TestCase
         self::assertSame(0, self::source(self::mixed())->webspaces('all', [])[0]['status'], 'an empty list of facts is no fact');
     }
 
+    /**
+     * Task S4-E3b, checks (3) and (6): inventory.php asks PleskSource for
+     * InventoryJobs::facts() of its job records. With none, with a server
+     * job, or with a job of "only these subscriptions" (the GUID is
+     * always read) that is no fact, so the requests are exactly those of
+     * the pin above, in both scopes; a switched-on job adds the switch.
+     */
+    public function testTheFactsOfServerJobsOrNoJobKeepTheRequestsOfThe030Inventory(): void
+    {
+        $pinned = json_decode((string) file_get_contents(__DIR__ . '/fixtures/plesk-source-no-facts.json'), true, 512, JSON_THROW_ON_ERROR);
+        $only = array_replace(ConfigWriterTest::jobRecord(), ['id' => 'j2', 'covers' => ['kind' => 'subscriptions', 'items' => ['6f1c2d3e-0000-4000-8000-000000000001']]]);
+        foreach ([[], [ConfigWriterTest::jobRecord()], [ConfigWriterTest::jobRecord(), $only]] as $jobs) {
+            self::assertSame([], \Noiz\Relical\InventoryJobs::facts($jobs));
+            foreach (['all', 'plan-items'] as $scope) {
+                $plesk = self::mixed();
+                $webspaces = self::source($plesk)->webspaces($scope, \Noiz\Relical\InventoryJobs::facts($jobs));
+                self::assertSame($pinned[$scope]['requests'], $plesk->requests, $scope);
+                self::assertSame($pinned[$scope]['webspaces'], json_decode(json_encode($webspaces, JSON_THROW_ON_ERROR), true), $scope);
+            }
+        }
+
+        $switched = array_replace(ConfigWriterTest::jobRecord(), ['id' => 'j2', 'covers' => ['kind' => 'switched_on', 'items' => []]]);
+        $plesk = self::mixed();
+        $webspaces = self::source($plesk)->webspaces('all', \Noiz\Relical\InventoryJobs::facts([$switched]));
+        self::assertNotSame($pinned['all']['requests'], $plesk->requests);
+        self::assertArrayHasKey('switch', $webspaces[0]);
+    }
+
     /** @return array<string, array{0: string, 1: string}> */
     public static function noFactsStandInProvider(): array
     {

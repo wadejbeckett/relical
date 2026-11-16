@@ -1,0 +1,48 @@
+{
+    "id": "j5",
+    "rev": 1,
+    "name": "Only these",
+    "sources": [
+        "files",
+        "db"
+    ],
+    "leave_out_logs": true,
+    "leave_out": [],
+    "extra_folders": [],
+    "mailbox_cleanup": null,
+    "covers": {
+        "kind": "subscriptions",
+        "items": [
+            "6f1c2d3e-0000-4000-8000-000000000001",
+            "6f1c2d3e-0000-4000-8000-000000000002"
+        ]
+    },
+    "except": [],
+    "backup_type": "incremental",
+    "destination": "d1",
+    "runs": {
+        "every": "hours",
+        "hours": 1,
+        "minute": 0,
+        "at": "",
+        "weekday": "",
+        "month_day": ""
+    },
+    "runs_since": "2026-11-12T08:00:00Z",
+    "keep": {
+        "hourly": 24,
+        "daily": 7,
+        "weekly": 0,
+        "monthly": 0,
+        "last": 0,
+        "everything": false
+    },
+    "warn_hours": 0,
+    "customers_may_restore": false,
+    "notify": "",
+    "enabled": true,
+    "turned_off": null,
+    "created": "2026-11-12T08:00:00Z",
+    "changed": "2026-11-12T08:00:00Z",
+    "changed_by": "admin"
+}

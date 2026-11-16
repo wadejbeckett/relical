@@ -1,0 +1,918 @@
+{
+    "all with settings": {
+        "version": 2,
+        "subscriptions": [
+            {
+                "id": "17",
+                "name": "example.test",
+                "renamed_from": "",
+                "sys_user": "exampleuser",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/example.test",
+                "features": [
+                    "mail",
+                    "files",
+                    "db"
+                ],
+                "mail_domains": [
+                    "example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_09952be4"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "18",
+                "name": "cust1.example.test",
+                "renamed_from": "",
+                "sys_user": "cust1",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/cust1.example.test",
+                "features": [
+                    "mail",
+                    "files",
+                    "db"
+                ],
+                "mail_domains": [
+                    "cust1.example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/cust1.example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_2c3ddc6b"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "19",
+                "name": "mail.example.test",
+                "renamed_from": "",
+                "sys_user": "",
+                "uid": 0,
+                "gid": 0,
+                "home": "",
+                "features": [
+                    "mail"
+                ],
+                "mail_domains": [
+                    "mail.example.test"
+                ],
+                "files": [],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "20",
+                "name": "broken.example.test",
+                "renamed_from": "",
+                "sys_user": "",
+                "uid": 0,
+                "gid": 0,
+                "home": "",
+                "features": [
+                    "mail",
+                    "db"
+                ],
+                "mail_domains": [
+                    "broken.example.test"
+                ],
+                "files": [],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_dadcee3f"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "21",
+                "name": "noguid.example.test",
+                "renamed_from": "",
+                "sys_user": "exampleuser",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/noguid.example.test",
+                "features": [
+                    "mail",
+                    "files",
+                    "db"
+                ],
+                "mail_domains": [
+                    "noguid.example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/noguid.example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_4a4257e0"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            }
+        ],
+        "server": {
+            "features": [
+                "panel-config"
+            ],
+            "config_command": [
+                "/usr/sbin/plesk",
+                "bin",
+                "pleskbackup",
+                "--server",
+                "-exclude-mail",
+                "-exclude-files",
+                "-exclude-databases",
+                "-exclude-logs",
+                "-include-server-settings",
+                "-output-file",
+                "{output}"
+            ],
+            "subscription_config_command": [
+                "/usr/sbin/plesk",
+                "bin",
+                "pleskbackup",
+                "--domains-name",
+                "{subscription}",
+                "-exclude-mail",
+                "-exclude-files",
+                "-exclude-databases",
+                "-exclude-logs",
+                "-output-file",
+                "stdout"
+            ],
+            "config_ext": "tar"
+        },
+        "skipped": [
+            {
+                "name": "broken.example.test",
+                "reason": "website files: not backed up: the home directory \"/srv/elsewhere/broken.example.test\" is not /var/www/vhosts/broken.example.test",
+                "invalid": true
+            },
+            {
+                "name": "Upper.Example.test",
+                "reason": "the subscription name is not a lower-case (punycode) domain name"
+            }
+        ]
+    },
+    "all without settings": {
+        "version": 2,
+        "subscriptions": [
+            {
+                "id": "17",
+                "name": "example.test",
+                "renamed_from": "",
+                "sys_user": "exampleuser",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/example.test",
+                "features": [],
+                "mail_domains": [
+                    "example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_09952be4"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "18",
+                "name": "cust1.example.test",
+                "renamed_from": "",
+                "sys_user": "cust1",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/cust1.example.test",
+                "features": [],
+                "mail_domains": [
+                    "cust1.example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/cust1.example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_2c3ddc6b"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "19",
+                "name": "mail.example.test",
+                "renamed_from": "",
+                "sys_user": "",
+                "uid": 0,
+                "gid": 0,
+                "home": "",
+                "features": [],
+                "mail_domains": [
+                    "mail.example.test"
+                ],
+                "files": [],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "20",
+                "name": "broken.example.test",
+                "renamed_from": "",
+                "sys_user": "",
+                "uid": 0,
+                "gid": 0,
+                "home": "",
+                "features": [],
+                "mail_domains": [
+                    "broken.example.test"
+                ],
+                "files": [],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_dadcee3f"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "21",
+                "name": "noguid.example.test",
+                "renamed_from": "",
+                "sys_user": "exampleuser",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/noguid.example.test",
+                "features": [],
+                "mail_domains": [
+                    "noguid.example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/noguid.example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_4a4257e0"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            }
+        ],
+        "server": {
+            "features": [],
+            "config_command": [
+                "/usr/sbin/plesk",
+                "bin",
+                "pleskbackup",
+                "--server",
+                "-exclude-mail",
+                "-exclude-files",
+                "-exclude-databases",
+                "-exclude-logs",
+                "-include-server-settings",
+                "-output-file",
+                "{output}"
+            ],
+            "subscription_config_command": [
+                "/usr/sbin/plesk",
+                "bin",
+                "pleskbackup",
+                "--domains-name",
+                "{subscription}",
+                "-exclude-mail",
+                "-exclude-files",
+                "-exclude-databases",
+                "-exclude-logs",
+                "-output-file",
+                "stdout"
+            ],
+            "config_ext": "tar"
+        },
+        "skipped": [
+            {
+                "name": "broken.example.test",
+                "reason": "website files: not backed up: the home directory \"/srv/elsewhere/broken.example.test\" is not /var/www/vhosts/broken.example.test",
+                "invalid": true,
+                "jobs_only": true
+            },
+            {
+                "name": "Upper.Example.test",
+                "reason": "the subscription name is not a lower-case (punycode) domain name"
+            }
+        ]
+    },
+    "plan-items with settings": {
+        "version": 2,
+        "subscriptions": [
+            {
+                "id": "17",
+                "name": "example.test",
+                "renamed_from": "",
+                "sys_user": "exampleuser",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/example.test",
+                "features": [
+                    "files",
+                    "db"
+                ],
+                "mail_domains": [
+                    "example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_09952be4"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "18",
+                "name": "cust1.example.test",
+                "renamed_from": "",
+                "sys_user": "cust1",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/cust1.example.test",
+                "features": [],
+                "mail_domains": [
+                    "cust1.example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/cust1.example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_2c3ddc6b"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "19",
+                "name": "mail.example.test",
+                "renamed_from": "",
+                "sys_user": "",
+                "uid": 0,
+                "gid": 0,
+                "home": "",
+                "features": [],
+                "mail_domains": [
+                    "mail.example.test"
+                ],
+                "files": [],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "20",
+                "name": "broken.example.test",
+                "renamed_from": "",
+                "sys_user": "",
+                "uid": 0,
+                "gid": 0,
+                "home": "",
+                "features": [
+                    "db"
+                ],
+                "mail_domains": [
+                    "broken.example.test"
+                ],
+                "files": [],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_dadcee3f"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "21",
+                "name": "noguid.example.test",
+                "renamed_from": "",
+                "sys_user": "exampleuser",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/noguid.example.test",
+                "features": [],
+                "mail_domains": [
+                    "noguid.example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/noguid.example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_4a4257e0"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            }
+        ],
+        "server": {
+            "features": [
+                "panel-config"
+            ],
+            "config_command": [
+                "/usr/sbin/plesk",
+                "bin",
+                "pleskbackup",
+                "--server",
+                "-exclude-mail",
+                "-exclude-files",
+                "-exclude-databases",
+                "-exclude-logs",
+                "-include-server-settings",
+                "-output-file",
+                "{output}"
+            ],
+            "subscription_config_command": [
+                "/usr/sbin/plesk",
+                "bin",
+                "pleskbackup",
+                "--domains-name",
+                "{subscription}",
+                "-exclude-mail",
+                "-exclude-files",
+                "-exclude-databases",
+                "-exclude-logs",
+                "-output-file",
+                "stdout"
+            ],
+            "config_ext": "tar"
+        },
+        "skipped": [
+            {
+                "name": "broken.example.test",
+                "reason": "website files: not backed up: the home directory \"/srv/elsewhere/broken.example.test\" is not /var/www/vhosts/broken.example.test",
+                "invalid": true
+            },
+            {
+                "name": "Upper.Example.test",
+                "reason": "the subscription name is not a lower-case (punycode) domain name"
+            }
+        ]
+    },
+    "plan-items without settings": {
+        "version": 2,
+        "subscriptions": [
+            {
+                "id": "17",
+                "name": "example.test",
+                "renamed_from": "",
+                "sys_user": "exampleuser",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/example.test",
+                "features": [],
+                "mail_domains": [
+                    "example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_09952be4"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "18",
+                "name": "cust1.example.test",
+                "renamed_from": "",
+                "sys_user": "cust1",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/cust1.example.test",
+                "features": [],
+                "mail_domains": [
+                    "cust1.example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/cust1.example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_2c3ddc6b"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "19",
+                "name": "mail.example.test",
+                "renamed_from": "",
+                "sys_user": "",
+                "uid": 0,
+                "gid": 0,
+                "home": "",
+                "features": [],
+                "mail_domains": [
+                    "mail.example.test"
+                ],
+                "files": [],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "20",
+                "name": "broken.example.test",
+                "renamed_from": "",
+                "sys_user": "",
+                "uid": 0,
+                "gid": 0,
+                "home": "",
+                "features": [],
+                "mail_domains": [
+                    "broken.example.test"
+                ],
+                "files": [],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_dadcee3f"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            },
+            {
+                "id": "21",
+                "name": "noguid.example.test",
+                "renamed_from": "",
+                "sys_user": "exampleuser",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/noguid.example.test",
+                "features": [],
+                "mail_domains": [
+                    "noguid.example.test"
+                ],
+                "files": [
+                    "/var/www/vhosts/noguid.example.test"
+                ],
+                "file_excludes": [
+                    "logs/**",
+                    "statistics/logs/**",
+                    "tmp/**",
+                    ".cagefs/**",
+                    "restored-*"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "db_4a4257e0"
+                    }
+                ],
+                "destination": "",
+                "retention": null,
+                "jobs": [
+                    {
+                        "id": "j1",
+                        "retention": null
+                    }
+                ]
+            }
+        ],
+        "server": {
+            "features": [],
+            "config_command": [
+                "/usr/sbin/plesk",
+                "bin",
+                "pleskbackup",
+                "--server",
+                "-exclude-mail",
+                "-exclude-files",
+                "-exclude-databases",
+                "-exclude-logs",
+                "-include-server-settings",
+                "-output-file",
+                "{output}"
+            ],
+            "subscription_config_command": [
+                "/usr/sbin/plesk",
+                "bin",
+                "pleskbackup",
+                "--domains-name",
+                "{subscription}",
+                "-exclude-mail",
+                "-exclude-files",
+                "-exclude-databases",
+                "-exclude-logs",
+                "-output-file",
+                "stdout"
+            ],
+            "config_ext": "tar"
+        },
+        "skipped": [
+            {
+                "name": "broken.example.test",
+                "reason": "website files: not backed up: the home directory \"/srv/elsewhere/broken.example.test\" is not /var/www/vhosts/broken.example.test",
+                "invalid": true,
+                "jobs_only": true
+            },
+            {
+                "name": "Upper.Example.test",
+                "reason": "the subscription name is not a lower-case (punycode) domain name"
+            }
+        ]
+    }
+}

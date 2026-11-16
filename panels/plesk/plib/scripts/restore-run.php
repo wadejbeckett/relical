@@ -45,7 +45,9 @@ declare(strict_types=1);
  * restore from a job, contract 0.4.0 "Reading a job") is checked as root
  * the same way, for `--check` too: it must be an administrator's
  * (customers restore without the copies of a job in this version), and
- * the job must cover S as the job records say now (Inventory::jobsOf,
+ * the job must be one whose copies of S may be read now: one that takes S,
+ * or one S left whose copies of it remain (Inventory::jobsOf, from the
+ * job records, job-members.json and jobs-copied.json;
  * RestoreRequest::rootJobCheck), so a crafted request naming another job
  * is refused before anything runs. A restore without a job reads no job
  * record.
@@ -62,6 +64,8 @@ use Noiz\Relical\ArchiveRequest;
 use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\Command;
 use Noiz\Relical\Inventory;
+use Noiz\Relical\InventoryJobs;
+use Noiz\Relical\Paths;
 use Noiz\Relical\PleskDomains;
 use Noiz\Relical\Process;
 use Noiz\Relical\RestoreRecord;
@@ -114,7 +118,7 @@ if ($cliArgs[0] === 'archive-restore') {
         RestoreRequest::rootJobCheck(
             $cliArgs,
             $admin,
-            static fn (string $name): array => array_column(Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), $name), 'id')
+            static fn (string $name): array => array_column(Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), $name, InventoryJobs::readMembersForReads(Paths::JOB_MEMBERS), InventoryJobs::readCopiesForReads(Paths::JOB_COPIES)), 'id')
         );
     } catch (InvalidArgumentException $e) {
         ScriptIO::fail('refused: ' . $e->getMessage(), 2);

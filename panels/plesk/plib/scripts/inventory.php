@@ -16,6 +16,17 @@ declare(strict_types=1);
  * "invalid": true, so the core fails the run for that subscription only
  * (a failed result and report row, exit 1) and backs up the others.
  *
+ * Backup jobs (contract 0.4.0, "Which subscriptions a job takes: the
+ * inventory and the restore pages"): the job records are read first, so
+ * PleskSource reads only the facts their choices need
+ * (InventoryJobs::facts(): none for server jobs, so a server with server
+ * jobs only, or with none, reads Plesk exactly as 0.3.0). With a job
+ * record, InventoryJobs::lists() then works out each job's list under the
+ * lock of job-members.json (the hour rule) and reads the core's
+ * jobs-copied.json, from which Inventory::build gives each subscription
+ * its `jobs` and `left_jobs`; with none, nothing of this is read, locked,
+ * written or made.
+ *
  * It times itself (design 8.1 step 5): past Inventory::MAX_SECONDS it
  * fails as a whole, so the core reports a clear error instead of killing
  * it at its 60 s limit, and past Inventory::SLOW_SECONDS it says how long
@@ -31,6 +42,7 @@ use Noiz\Relical\Coverage;
 use Noiz\Relical\DestinationStore;
 use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\Inventory;
+use Noiz\Relical\InventoryJobs;
 use Noiz\Relical\Paths;
 use Noiz\Relical\PleskSource;
 use Noiz\Relical\RootFile;
@@ -74,8 +86,22 @@ try {
         throw new RuntimeException(sprintf('the scope setting "%s" is not valid', $scope));
     }
 
+    // The backup jobs. Records that cannot be read give no job this run
+    // and a failure line, so the 0.3.0 backups still run and nothing is
+    // backed up or thinned under a job that could not be read.
+    $jobs = [];
+    $jobsError = null;
+    try {
+        $jobs = BackupJobStore::fromPlesk()->all();
+    } catch (Throwable $e) {
+        $jobsError = $e->getMessage();
+    }
+    // Only the facts the jobs' choices need: none without jobs, or with
+    // server jobs only, so the reads are 0.3.0's.
+    $facts = InventoryJobs::facts($jobs);
+
     $source = new PleskSource();
-    $webspaces = $source->webspaces($scope);
+    $webspaces = $source->webspaces($scope, $facts);
 
     // The rename hints are a convenience: a missing, unreadable or corrupt
     // hints file means no hints this run, never a failed inventory.
@@ -105,16 +131,11 @@ try {
     } catch (Throwable $e) {
         $recordsError = $e->getMessage();
     }
-    // The backup jobs. Records that cannot be read give no job this run
-    // and a failure line, so the 0.3.0 backups still run and nothing is
-    // backed up or thinned under a job that could not be read.
-    $jobs = [];
-    $jobsError = null;
-    try {
-        $jobs = BackupJobStore::fromPlesk()->all();
-    } catch (Throwable $e) {
-        $jobsError = $e->getMessage();
-    }
+    // Each job's list of subscriptions (rule 4: one leaves only after two
+    // inventories at least an hour apart miss it), kept under the lock of
+    // job-members.json, and the core's jobs-copied.json for the leavers.
+    // With no job record nothing is read, locked, written or made.
+    $jobLists = InventoryJobs::lists($jobs, $webspaces, $source->notes(), new DateTimeImmutable('now', new DateTimeZone('UTC')));
     // The destination records only decide, with the jobs and the 0.3.0
     // settings, whether the 0.3.0 scope still applies
     // (ConfigWriter::usesSettingsScope): without settings and without any
@@ -135,7 +156,8 @@ try {
         $records['files'],
         $records['unreadable'],
         $recordsError
-    ), $jobs, ConfigWriter::usesSettingsScope($settings->configInput(), $destinationsError === null ? $destinations : null, $jobsError === null ? $jobs : null));
+    ), $jobs, ConfigWriter::usesSettingsScope($settings->configInput(), $destinationsError === null ? $destinations : null, $jobsError === null ? $jobs : null), $jobLists['lists'], $jobLists['copies']);
+    $inventory['skipped'] = array_merge($inventory['skipped'], $jobLists['skipped'], InventoryJobs::unreadFacts($inventory, $webspaces, $facts));
     if ($jobsError !== null) {
         $inventory['skipped'][] = Inventory::failure('', 'backup jobs: the job records cannot be read: ' . $jobsError);
     }

@@ -19,8 +19,14 @@ use InvalidArgumentException;
  * subscription, or only these parts: Website files with Leave out log
  * files, Databases, Mail), Destination, Runs (every 1, 2, 3, 4, 6, 8 or
  * 12 hours at a minute, daily, weekly or monthly at a time), Keep (the
- * Keep table or Keep everything) and On or off; Covers is the whole
- * server and the backup type Incremental, each the only choice built.
+ * Keep table or Keep everything) and On or off; the backup type is
+ * Incremental, the only choice built. A record may hold every choice of
+ * Subscriptions but `plan_item` (the whole server, switched on, service
+ * plans, customers or resellers, only these subscriptions) and an Except
+ * (coversChecked(); slice 4); a new record covers the whole server with
+ * no Except until Add a job saves the other choices (S4-E5). A record of
+ * releases 1 to 4 covers the whole server with no Except and reads and
+ * writes back byte for byte: the keys and their order do not change.
  * Any number of jobs may be saved. What a saved job may change is
  * changeable(): its name, Runs, Leave out log files (with Website files)
  * and On or off; its Back up, Destination and Keep stay as saved until a
@@ -141,13 +147,24 @@ final class BackupJobRules
         'leave_out' => [],
         'extra_folders' => [],
         'mailbox_cleanup' => null,
-        'covers' => ['kind' => 'server', 'items' => []],
-        'except' => [],
         'backup_type' => 'incremental',
         'warn_hours' => 0,
         'customers_may_restore' => false,
         'notify' => '',
     ];
+
+    /**
+     * The choices of Subscriptions a record may hold (rules 1 and 2 of the
+     * working model; contract 0.4.0, "Subscriptions and Except in the
+     * configuration"), each with whether it lists items: the whole server
+     * and the subscriptions that have Relical switched on list none, the
+     * other three at least one GUID. `plan_item` is the core's kind for a
+     * later version and is refused as not built.
+     */
+    public const COVERS_KINDS = ['server' => false, 'switched_on' => false, 'plans' => true, 'clients' => true, 'subscriptions' => true];
+
+    /** What a new record covers until Add a job saves the other choices (S4-E5): the whole server, no Except. */
+    private const NEW_COVERS = ['kind' => 'server', 'items' => []];
 
     /**
      * A record's keys, in the order a file is written. `turned_off` and
@@ -339,6 +356,8 @@ final class BackupJobRules
                 'enabled' => true,
                 'turned_off' => null,
                 'changed_by' => $actor,
+                'covers' => self::NEW_COVERS,
+                'except' => [],
                 default => self::NOT_BUILT[$key],
             };
         }
@@ -616,6 +635,7 @@ final class BackupJobRules
         if ($enabled !== ($off === null)) {
             throw new InvalidArgumentException(sprintf('job %s must have turned_off exactly while it is off', $record['id']));
         }
+        self::coversChecked($record);
         foreach (self::NOT_BUILT as $key => $value) {
             if (!array_key_exists($key, $record) || $record[$key] !== $value) {
                 throw new InvalidArgumentException(sprintf('%s of job %s is not built in this version', $key, $record['id']));
@@ -623,6 +643,64 @@ final class BackupJobRules
         }
 
         return $record;
+    }
+
+    /**
+     * A record's Subscriptions and Except: `covers` exactly {kind, items}
+     * of a kind in COVERS_KINDS, its items distinct lower-case GUIDs
+     * (CoreRules::GUID), none for the whole server and for switched on,
+     * at least one for the other kinds; `except` distinct GUIDs, none
+     * with "only these subscriptions".
+     *
+     * @param array<string, mixed> $record
+     * @throws InvalidArgumentException naming what is wrong
+     */
+    private static function coversChecked(array $record): void
+    {
+        $id = $record['id'];
+        $covers = $record['covers'] ?? null;
+        if (!is_array($covers) || array_keys($covers) !== ['kind', 'items'] || !is_string($covers['kind'])) {
+            throw new InvalidArgumentException(sprintf('the covers of job %s must be a kind and its items', $id));
+        }
+        $kind = $covers['kind'];
+        if ($kind === 'plan_item') {
+            throw new InvalidArgumentException(sprintf('covers %s of job %s is not built in this version', $kind, $id));
+        }
+        if (!array_key_exists($kind, self::COVERS_KINDS)) {
+            throw new InvalidArgumentException(sprintf('the covers of job %s must be server, switched_on, plans, clients or subscriptions', $id));
+        }
+        $items = self::guidList($covers['items'], sprintf('the covers items of job %s', $id));
+        if (self::COVERS_KINDS[$kind] && $items === []) {
+            throw new InvalidArgumentException(sprintf('the covers %s of job %s must list at least one', $kind, $id));
+        }
+        if (!self::COVERS_KINDS[$kind] && $items !== []) {
+            throw new InvalidArgumentException(sprintf('the covers %s of job %s lists nothing', $kind, $id));
+        }
+        $except = self::guidList($record['except'] ?? null, sprintf('the except of job %s', $id));
+        if ($kind === 'subscriptions' && $except !== []) {
+            throw new InvalidArgumentException(sprintf('job %s takes only the subscriptions it lists, so its except must be empty', $id));
+        }
+    }
+
+    /**
+     * @return list<string>
+     * @throws InvalidArgumentException unless $value is a list of distinct lower-case GUIDs
+     */
+    private static function guidList(mixed $value, string $what): array
+    {
+        if (!is_array($value) || !array_is_list($value)) {
+            throw new InvalidArgumentException(sprintf('%s must be a list', $what));
+        }
+        foreach ($value as $i => $guid) {
+            if (!is_string($guid) || !CoreRules::validGuid($guid)) {
+                throw new InvalidArgumentException(sprintf('%s must be GUIDs in lower case (^[0-9a-f][0-9a-f-]{7,63}$)', $what));
+            }
+            if (in_array($guid, array_slice($value, 0, $i), true)) {
+                throw new InvalidArgumentException(sprintf('%s list %s twice', $what, $guid));
+            }
+        }
+
+        return $value;
     }
 
     private static function nameError(mixed $value): ?string

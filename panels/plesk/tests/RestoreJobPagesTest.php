@@ -169,7 +169,7 @@ final class RestoreJobPagesTest extends TestCase
         $record = strpos($run, '$store = RestoreStore::fromPlesk();');
         self::assertTrue(is_int($root) && is_int($check) && is_int($answer) && is_int($record));
         self::assertTrue($root < $check && $check < $answer && $answer < $record, 'as root, before the check answer and before the record');
-        self::assertStringContainsString("static fn (string \$name): array => array_column(Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), \$name), 'id')", $run);
+        self::assertStringContainsString("static fn (string \$name): array => array_column(Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), \$name, InventoryJobs::readMembersForReads(Paths::JOB_MEMBERS), InventoryJobs::readCopiesForReads(Paths::JOB_COPIES)), 'id')", $run);
         self::assertMatchesRegularExpression("/RestoreRequest::rootJobCheck\\(\\s*\\\$cliArgs,\\s*\\\$admin,/", $run);
         self::assertMatchesRegularExpression("/catch \\(InvalidArgumentException \\\$e\\) \\{\\s*ScriptIO::fail\\('refused: ' \\. \\\$e->getMessage\\(\\), 2\\);\\s*\\} catch \\(Throwable \\\$e\\) \\{\\s*ScriptIO::fail\\('restore-run: the job records cannot be read: '/", $run);
     }
@@ -202,11 +202,11 @@ final class RestoreJobPagesTest extends TestCase
         self::assertFalse(BackupJobRules::configEntry($records[2])['enabled']);
 
         // As restore-read.php jobs lists them, and restore-run.php checks them, as root.
-        $listed = Inventory::jobsOf($records, 'example.test');
+        $listed = Inventory::jobsOf($records, 'example.test', \Noiz\Relical\JobMembers::none(), []);
         self::assertSame(['j1', 'j2', 'j3'], array_column($listed, 'id'));
         $jobs = RestoreRequest::jobs(['jobs' => $listed]);
         self::assertSame(['j1' => 'Hourly sites', 'j2' => 'Site archive', 'j3' => 'Weekly databases'], RestoreRequest::jobChoices($jobs, false));
-        $covering = static fn (string $name): array => array_column(Inventory::jobsOf($records, $name), 'id');
+        $covering = static fn (string $name): array => array_column(Inventory::jobsOf($records, $name, \Noiz\Relical\JobMembers::none(), []), 'id');
         foreach (['j1', 'j2', 'j3'] as $id) {
             RestoreRequest::readJobCheck('example.test', $id, $covering);
             RestoreRequest::rootJobCheck(['restore', '--subscription', 'example.test', '--unit', 'db', '--database', 'example_wp', '--snapshot', 'abcdef12', '--job', $id], true, $covering);
@@ -253,6 +253,39 @@ final class RestoreJobPagesTest extends TestCase
         ]], 'all', [\Noiz\Relical\Paths::FILES_ROOT], null, $records, false)['subscriptions'][0]['jobs'], 'id'));
     }
 
+    /**
+     * Check (5) of S4-E3b: a job a subscription left stays restorable for
+     * an administrator while jobs-copied.json names its copies (rule 5),
+     * marked left; a job of another choice whose list does not hold the
+     * subscription and holds none of its copies is refused, as root too;
+     * a customer still restores without any job.
+     */
+    public function testAJobTheSubscriptionLeftStaysRestorableForAnAdministrator(): void
+    {
+        $left = array_replace(self::job('j2', 'Switched on'), ['covers' => ['kind' => 'switched_on', 'items' => []]]);
+        $never = array_replace(self::job('j3', 'Plan sites'), ['covers' => ['kind' => 'plans', 'items' => ['7d1e0000-0000-4000-8000-000000000001']]]);
+        $records = [$never, $left];
+        $members = ['version' => 1, 'jobs' => ['j2' => ['members' => []], 'j3' => ['members' => []]]];
+        $copies = ['j2' => ['example.test' => '2026-11-16T09:00:00Z']];
+
+        $listed = Inventory::jobsOf($records, 'example.test', $members, $copies);
+        self::assertSame([['id' => 'j2', 'name' => 'Switched on', 'sources' => ['files', 'db'], 'left' => true]], $listed);
+        $jobs = RestoreRequest::jobs(['jobs' => $listed]);
+        self::assertSame('j2', RestoreRequest::job($jobs, 'j2', true, false));
+        $covering = static fn (string $name): array => array_column(Inventory::jobsOf($records, $name, $members, $copies), 'id');
+        RestoreRequest::readJobCheck('example.test', 'j2', $covering);
+        RestoreRequest::rootJobCheck(['restore', '--subscription', 'example.test', '--unit', 'db', '--database', 'example_wp', '--snapshot', 'abcdef12', '--job', 'j2'], true, $covering);
+        foreach ([['j3', true], ['j2', false]] as [$id, $admin]) {
+            try {
+                RestoreRequest::rootJobCheck(['restore', '--subscription', 'example.test', '--unit', 'db', '--database', 'example_wp', '--snapshot', 'abcdef12', '--job', $id], $admin, $covering);
+                self::fail($id . ' was allowed');
+            } catch (\InvalidArgumentException $e) {
+                self::assertSame($admin ? 'job j3 does not back up example.test' : RestoreRequest::CUSTOMER_JOB, $e->getMessage());
+            }
+        }
+        self::assertSame('', RestoreRequest::job($jobs, 'j2', false, false), 'a customer reads no job');
+    }
+
     public function testRestoreReadListsTheJobsFromTheRecordsAndChecksAJobsRead(): void
     {
         $read = self::source(self::SCRIPTS . 'restore-read.php');
@@ -262,7 +295,7 @@ final class RestoreJobPagesTest extends TestCase
         $cache = strpos($read, '$cached = $store->cached(');
         self::assertTrue(is_int($root) && is_int($jobs) && is_int($check) && is_int($cache));
         self::assertTrue($root < $jobs && $jobs < $check && $check < $cache, 'the job is checked before a cached answer is given');
-        self::assertStringContainsString('Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), $name)', $read);
+        self::assertStringContainsString('Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), $name, InventoryJobs::readMembersForReads(Paths::JOB_MEMBERS), InventoryJobs::readCopiesForReads(Paths::JOB_COPIES))', $read);
         // With whether the configuration in force has the 0.3.0 destination
         // (a reinstall without settings keeps the old one): RestoreFlow::backups().
         self::assertStringContainsString("ScriptIO::ok(['jobs' => \$jobs, 'nightly' => Overview::configuredDestination(Paths::CONFIG) !== '']);", $read);

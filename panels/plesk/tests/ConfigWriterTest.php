@@ -265,6 +265,25 @@ final class ConfigWriterTest extends TestCase
     }
 
     /**
+     * S4-E3b: a job record of another choice, and one with Except, renders
+     * into config.json beside the fixture's job with its covers and except
+     * as the record holds them, and the fixture's job is unchanged.
+     */
+    public function testAJobOfEveryChoiceRendersItsCoversAndExceptAsTheRecordHoldsThem(): void
+    {
+        $fixture = json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/config-jobs.json'), true, 32, JSON_THROW_ON_ERROR);
+        foreach (['switched-on', 'plans', 'clients', 'subscriptions', 'except'] as $kind) {
+            $file = (string) file_get_contents(__DIR__ . '/fixtures/job-record-' . $kind . '.json');
+            $raw = json_decode($file, true, 32, JSON_THROW_ON_ERROR);
+            $record = BackupJobRules::decode($file, $raw['id']);
+            $config = ConfigWriter::render(ConfigWriter::input(self::unsavedSettings(), [self::destinationRecord()], [self::jobRecord(), $record]), 'host.example.test');
+
+            self::assertSame($fixture['jobs'][0], $config['jobs'][0], $kind);
+            self::assertSame([$raw['covers'], $raw['except']], [$config['jobs'][1]['covers'], $config['jobs'][1]['except']], $kind);
+        }
+    }
+
+    /**
      * The three jobs of the contract fixture config-jobs-runs.json, as the
      * Add job form and Turn off save them on 1 November 2026: Hourly sites
      * (every hour at minute 15, Keep 24 hourly and 7 daily), Weekly sites

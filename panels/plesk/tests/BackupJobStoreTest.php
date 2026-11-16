@@ -1018,6 +1018,115 @@ final class BackupJobStoreTest extends TestCase
         self::assertSame($entry, BackupJobRules::configEntry($record));
     }
 
+    // ----- Subscriptions and Except (slice 4) -----
+
+    /** @return iterable<string, array{string, string, array{kind: string, items: list<string>}, list<string>}> */
+    public static function choiceRecords(): iterable
+    {
+        $g = static fn (int $n): string => sprintf('6f1c2d3e-0000-4000-8000-%012d', $n);
+        yield 'switched on' => [__DIR__ . '/fixtures/job-record-switched-on.json', 'j2', ['kind' => 'switched_on', 'items' => []], []];
+        yield 'service plans' => [__DIR__ . '/fixtures/job-record-plans.json', 'j3', ['kind' => 'plans', 'items' => ['7d1e0000-0000-4000-8000-000000000001', '7d1e0000-0000-4000-8000-000000000002']], []];
+        yield 'customers or resellers' => [__DIR__ . '/fixtures/job-record-clients.json', 'j4', ['kind' => 'clients', 'items' => ['c9280000-0000-4000-8000-000000000001']], []];
+        yield 'only these subscriptions' => [__DIR__ . '/fixtures/job-record-subscriptions.json', 'j5', ['kind' => 'subscriptions', 'items' => [$g(1), $g(2)]], []];
+        yield 'with Except' => [__DIR__ . '/fixtures/job-record-except.json', 'j6', ['kind' => 'switched_on', 'items' => []], [$g(3), $g(4)]];
+    }
+
+    /**
+     * A record of every choice of Subscriptions, and one with Except,
+     * reads and writes back byte for byte and renders its configuration
+     * entry with covers and except as the record holds them, the keys in
+     * the core's order.
+     *
+     * @dataProvider choiceRecords
+     * @param array{kind: string, items: list<string>} $covers
+     * @param list<string> $except
+     */
+    public function testARecordOfEveryChoiceAndExceptRoundTripsAndRendersAsItIs(string $path, string $id, array $covers, array $except): void
+    {
+        $file = (string) file_get_contents($path);
+        $record = BackupJobRules::decode($file, $id);
+
+        self::assertSame($covers, $record['covers']);
+        self::assertSame($except, $record['except']);
+        self::assertSame($file, BackupJobRules::encode($record));
+        $raw = json_decode($file, true, 32, JSON_THROW_ON_ERROR);
+        $entry = BackupJobRules::configEntry($record);
+        self::assertSame(array_diff_key($raw, array_flip(['rev', 'turned_off', 'created', 'changed', 'changed_by'])), $entry);
+        self::assertSame(BackupJobRules::CONFIG_KEYS, array_keys($entry));
+        // The rest is the release 3 record it was made from.
+        $hourly = json_decode((string) file_get_contents(self::RELEASE_3_HOURLY), true, 32, JSON_THROW_ON_ERROR);
+        self::assertSame(array_diff_key($hourly, array_flip(['id', 'name', 'covers', 'except'])), array_diff_key($raw, array_flip(['id', 'name', 'covers', 'except'])));
+    }
+
+    public function testANewJobStillCoversTheWholeServerWithNoExcept(): void
+    {
+        $record = $this->store()->add('admin', BackupJobRules::addPayload(self::payload(self::FORM)), ['d1']);
+
+        self::assertSame(['kind' => 'server', 'items' => []], $record['covers']);
+        self::assertSame([], $record['except']);
+    }
+
+    /** @return iterable<string, array{0: mixed, 1: mixed, 2: string, 3?: ?string}> */
+    public static function choicesRefused(): iterable
+    {
+        $a = '6f1c2d3e-0000-4000-8000-000000000001';
+        $b = '6f1c2d3e-0000-4000-8000-000000000002';
+        yield 'a plan item' => [['kind' => 'plan_item', 'items' => []], [], 'covers plan_item of job j1 is not built in this version'];
+        yield 'a plan item with an item' => [['kind' => 'plan_item', 'items' => ['relical-web']], [], 'covers plan_item of job j1 is not built in this version'];
+        yield 'an unknown kind' => [['kind' => 'domains', 'items' => []], [], 'the covers of job j1 must be server, switched_on, plans, clients or subscriptions'];
+        yield 'no kind' => [['items' => []], [], 'the covers of job j1 must be a kind and its items', 'covers is missing "kind"'];
+        yield 'a key more' => [['kind' => 'server', 'items' => [], 'all' => true], [], 'the covers of job j1 must be a kind and its items', 'covers has the unknown key "all"'];
+        yield 'the keys in another order' => [['items' => [], 'kind' => 'server'], [], 'the covers of job j1 must be a kind and its items', null];
+        yield 'a kind that is not text' => [['kind' => 1, 'items' => []], [], 'the covers of job j1 must be a kind and its items'];
+        yield 'the whole server with an item' => [['kind' => 'server', 'items' => [$a]], [], 'the covers server of job j1 lists nothing'];
+        yield 'switched on with an item' => [['kind' => 'switched_on', 'items' => [$a]], [], 'the covers switched_on of job j1 lists nothing'];
+        yield 'service plans without one' => [['kind' => 'plans', 'items' => []], [], 'the covers plans of job j1 must list at least one'];
+        yield 'customers without one' => [['kind' => 'clients', 'items' => []], [], 'the covers clients of job j1 must list at least one'];
+        yield 'subscriptions without one' => [['kind' => 'subscriptions', 'items' => []], [], 'the covers subscriptions of job j1 must list at least one'];
+        yield 'an item that is a name' => [['kind' => 'plans', 'items' => ['Business']], [], 'the covers items of job j1 must be GUIDs in lower case (^[0-9a-f][0-9a-f-]{7,63}$)'];
+        yield 'an item in upper case' => [['kind' => 'plans', 'items' => [strtoupper($a)]], [], 'the covers items of job j1 must be GUIDs in lower case'];
+        yield 'an item that is not text' => [['kind' => 'plans', 'items' => [7]], [], 'the covers items of job j1 must be GUIDs in lower case'];
+        yield 'an item twice' => [['kind' => 'clients', 'items' => [$a, $b, $a]], [], 'the covers items of job j1 list ' . $a . ' twice'];
+        yield 'items not a list' => [['kind' => 'plans', 'items' => ['x' => $a]], [], 'the covers items of job j1 must be a list'];
+        yield 'items not given as a list' => [['kind' => 'server', 'items' => null], [], 'the covers items of job j1 must be a list'];
+        yield 'an except that is not a GUID' => [['kind' => 'server', 'items' => []], ['example.test'], 'the except of job j1 must be GUIDs in lower case'];
+        yield 'an except twice' => [['kind' => 'switched_on', 'items' => []], [$a, $a], 'the except of job j1 list ' . $a . ' twice'];
+        yield 'an except not a list' => [['kind' => 'server', 'items' => []], null, 'the except of job j1 must be a list'];
+        yield 'only these with an except' => [['kind' => 'subscriptions', 'items' => [$a]], [$b], 'job j1 takes only the subscriptions it lists, so its except must be empty'];
+    }
+
+    /**
+     * Check (4): covers.items are distinct lower-case GUIDs, none for the
+     * whole server and switched on, at least one for the other three;
+     * except distinct GUIDs and none with "only these subscriptions";
+     * plan_item stays refused as not built. In a record file and in a
+     * record handed to configEntry() alike; a record file whose covers
+     * keys are missing, more or in another order is read by its strict
+     * reader, which names the key, or puts the two keys in their order
+     * ($fileMessage null), as it did before.
+     *
+     * @dataProvider choicesRefused
+     */
+    public function testAChoiceOrExceptNotByTheRulesIsRefused(mixed $covers, mixed $except, string $message, ?string $fileMessage = ''): void
+    {
+        $created = BackupJobRules::create('j1', BackupJobRules::values(self::FORM, ['d1']), 'admin', self::NOW);
+        $record = array_replace($created, ['covers' => $covers, 'except' => $except]);
+        try {
+            BackupJobRules::configEntry($record);
+            self::fail('configEntry took it');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString($message, $e->getMessage());
+        }
+        if ($fileMessage === null) {
+            self::assertSame(['kind' => 'server', 'items' => []], BackupJobRules::decode(BackupJobRules::encode($record), 'j1')['covers']);
+
+            return;
+        }
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($fileMessage === '' ? $message : $fileMessage);
+        BackupJobRules::decode(BackupJobRules::encode($record), 'j1');
+    }
+
     public function testAWholeSubscriptionJobKeepsItsKeyAndRendersEveryBuiltPart(): void
     {
         $form = ['name' => 'Whole subscription', 'whole_subscription' => true, 'sources' => ['files', 'db', 'mail']] + self::FORM;

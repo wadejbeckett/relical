@@ -90,13 +90,28 @@ final class Inventory
 
     /**
      * Backup jobs (contract 0.4.0, "Jobs per subscription in the
-     * inventory"): each subscription a job covers lists it in `jobs`, as
-     * `{"id", "retention": null}` (the job's own Keep table; withSettings()
-     * puts KEEP_EVERYTHING there while the subscription's settings cannot
-     * be read). This version's jobs cover the whole server, so every
-     * subscription that passes the checks below is listed with every job,
-     * also one the 0.3.0 scope leaves out or one without hosting. Without
-     * jobs no subscription has `jobs`, and the inventory is 0.3.0's.
+     * inventory" and "Which subscriptions a job takes: the inventory and
+     * the restore pages"): each subscription a job takes lists it in
+     * `jobs`, as `{"id", "retention": null}` by id (the job's own Keep
+     * table; withSettings() puts KEEP_EVERYTHING there while the
+     * subscription's settings cannot be read). A job that covers the whole
+     * server takes every subscription that passes the checks below; any
+     * other job takes the subscriptions whose webspace GUID its list in
+     * $lists holds (InventoryJobs::lists(): JobMembers' lists, with the
+     * hour rule). A subscription a job takes is listed even when the
+     * 0.3.0 scope leaves it out or it has no hosting; one no job takes and
+     * outside the 0.3.0 scope is not listed, as without jobs. Its files
+     * failure line is wanted by its own jobs only when one of them ticks
+     * Website files.
+     *
+     * A subscription whose copies a job holds ($copies, the core's
+     * jobs-copied.json, by name) although that job no longer takes it is
+     * listed with `left_jobs` naming those jobs, so the copies stay
+     * readable (rule 5): beside its other keys when it is listed anyway,
+     * else with its full entry, `features` [] and `jobs` []. A job it left
+     * is never in its `jobs`, so the job neither backs it up nor thins its
+     * copies. Without jobs no subscription has `jobs` or `left_jobs`, and
+     * the inventory is 0.3.0's.
      *
      * When the 0.3.0 scope does not apply ($withSettings false: no 0.3.0
      * settings, and a destination or job record exists; see
@@ -110,11 +125,13 @@ final class Inventory
      * @param ?ArchiveSettings           $archive      null: the 0.2.x inventory, without email archiving
      * @param list<array<string, mixed>> $jobs         BackupJobStore::all()
      * @param bool                       $withSettings whether the 0.3.0 scope applies (ConfigWriter::usesSettingsScope())
+     * @param array<string, list<string>> $lists       job id => the webspace GUIDs its list holds (JobMembers::lists()); a server job needs none
+     * @param array<string, array<string, string>> $copies job id => subscription name => time (jobs-copied.json)
      * @return array<string, mixed> version, subscriptions, server, skipped and, with $archive, domains_off
      */
-    public static function build(array $webspaces, string $scope, array $filesRoots = [Paths::FILES_ROOT], ?ArchiveSettings $archive = null, array $jobs = [], bool $withSettings = true): array
+    public static function build(array $webspaces, string $scope, array $filesRoots = [Paths::FILES_ROOT], ?ArchiveSettings $archive = null, array $jobs = [], bool $withSettings = true, array $lists = [], array $copies = []): array
     {
-        $covering = self::jobsCovering($jobs);
+        $entries = self::jobEntries($jobs);
         $subscriptions = [];
         $skipped = [];
         $names = [];
@@ -172,7 +189,8 @@ final class Inventory
             $anyOn = $state !== null && self::needsArchivePass($state);
 
             $features = $withSettings ? Coverage::features($scope, self::stringList($webspace['plan_items'] ?? [])) : [];
-            if ($features === [] && !$anyOn && $covering['jobs'] === []) {
+            $covering = self::jobsCovering($entries, $lists, $copies, $webspace);
+            if ($features === [] && !$anyOn && $covering['jobs'] === [] && $covering['left'] === []) {
                 // Not covered and nothing archived: nothing to back up,
                 // nothing to report.
                 continue;
@@ -197,9 +215,9 @@ final class Inventory
             if ($webProblem !== null) {
                 $noted = false;
                 // The files are wanted by the 0.3.0 scope, or by a job
-                // that covers this subscription and ticks Website files
-                // ($covering: every job of this version covers the whole
-                // server). A subscription only a Databases job covers gets
+                // that takes this subscription and ticks Website files
+                // ($covering: its own jobs). A job it left wants nothing.
+                // A subscription only a Databases job takes gets
                 // no files failure, so the 0.3.0 run never reports one for
                 // a subscription it does not back up.
                 $wants030 = in_array(Coverage::FEATURE_FILES, $features, true);
@@ -223,7 +241,7 @@ final class Inventory
                 if ($rawDatabases === []) {
                     $features = array_values(array_diff($features, [Coverage::FEATURE_DB]));
                 }
-                if ($features === [] && !$anyOn && $covering['jobs'] === []) {
+                if ($features === [] && !$anyOn && $covering['jobs'] === [] && $covering['left'] === []) {
                     if (!$noted) {
                         // Every domain's state is known here (nothing is
                         // on), so the line names none of them.
@@ -297,6 +315,9 @@ final class Inventory
             if ($jobs !== []) {
                 $subscriptions[count($subscriptions) - 1]['jobs'] = $covering['jobs'];
             }
+            if ($covering['left'] !== []) {
+                $subscriptions[count($subscriptions) - 1]['left_jobs'] = $covering['left'];
+            }
         }
 
         // Mail domains, once every subscription's name is known. The core
@@ -363,7 +384,7 @@ final class Inventory
             }
             // An archive-only subscription none of whose domains could be
             // archived after all has nothing to do; its lines stay.
-            $subscriptions = array_values(array_filter($subscriptions, static fn (array $s): bool => $s['features'] !== [] || $s['archive'] !== null || ($s['jobs'] ?? []) !== []));
+            $subscriptions = array_values(array_filter($subscriptions, static fn (array $s): bool => $s['features'] !== [] || $s['archive'] !== null || ($s['jobs'] ?? []) !== [] || ($s['left_jobs'] ?? []) !== []));
         }
 
         $inventory = [
@@ -974,62 +995,133 @@ final class Inventory
     }
 
     /**
-     * The jobs whose copies of one subscription may be restored: every job
-     * that covers it, on or off (a job that is off makes no new copies,
-     * and what it stored stays restorable), with each job's name and data
-     * sources, by id: what the administrator's restore pages may read
-     * (restore-read.php `jobs`) and what restore-run.php checks as root
-     * before a restore that names a job. The inventory's `jobs` lists
-     * (jobsCovering()) name the same jobs. Every job of this version
-     * covers the whole server, so the subscription only has to be one.
+     * The jobs whose copies of one subscription may be restored, by id:
+     * every job that covers the whole server with no Except, every job whose list holds
+     * the subscription now (by the name the list keeps), and every job
+     * whose copies of it jobs-copied.json names although its list no
+     * longer holds it, marked `left` (rule 5: the backups of a job a
+     * subscription left stay restorable). On or off alike: a job that is
+     * off makes no new copies, and what it stored stays restorable. Each
+     * with its name and data sources: what the administrator's restore
+     * pages may read (restore-read.php `jobs`) and what restore-run.php
+     * checks as root before a restore that names a job. The inventory
+     * lists the same jobs in the subscription's `jobs` and `left_jobs`.
+     *
+     * $members null (the lists file cannot be read): a job is listed when
+     * it covers the whole server with no Except or holds copies of the subscription,
+     * none marked left. $copies null (the copies file cannot be read):
+     * only the jobs that take it now.
      *
      * @param list<array<string, mixed>> $jobs BackupJobStore::all()
-     * @return list<array{id: string, name: string, sources: list<string>}> by id, as in the inventory
+     * @param ?array<string, mixed>      $members JobMembers::read(), or null when it cannot be read
+     * @param ?array<string, array<string, string>> $copies InventoryJobs::readCopies(), or null when it cannot be read
+     * @return list<array{id: string, name: string, sources: list<string>, left: bool}> by id, as in the inventory
      * @throws InvalidArgumentException when $subscription is not a subscription name
      */
-    public static function jobsOf(array $jobs, string $subscription): array
+    public static function jobsOf(array $jobs, string $subscription, ?array $members, ?array $copies): array
     {
         Command::domain($subscription);
         $out = [];
-        foreach ($jobs as $job) {
-            $entry = BackupJobRules::configEntry($job);
-            if ($entry['covers']['kind'] === 'server') {
-                $out[$entry['id']] = ['id' => $entry['id'], 'name' => $entry['name'], 'sources' => $entry['sources']];
+        foreach (self::jobEntries($jobs) as $id => $entry) {
+            $copied = isset($copies[$id][$subscription]);
+            if (self::wholeServer($entry)) {
+                $left = false;
+            } elseif ($members === null) {
+                if (!$copied) {
+                    continue;
+                }
+                $left = false;
+            } else {
+                $listed = false;
+                foreach ($members['jobs'][$id]['members'] ?? [] as $member) {
+                    if ($member['name'] === $subscription) {
+                        $listed = true;
+                        break;
+                    }
+                }
+                if (!$listed && !$copied) {
+                    continue;
+                }
+                $left = !$listed;
             }
+            $out[$id] = ['id' => $id, 'name' => $entry['name'], 'sources' => $entry['sources'], 'left' => $left];
         }
-        uksort($out, static fn (string $a, string $b): int => strnatcmp($a, $b));
 
         return array_values($out);
     }
 
     /**
-     * What the jobs give each subscription they cover: its `jobs` entries
-     * and the data sources they tick together. Every job of this version
-     * covers the whole server (BackupJobRules), so it is the same for every
-     * subscription. A job that is off is listed too: Run now runs it once,
-     * and the core backs up only the subscriptions whose `jobs` name it
-     * (the report's rows of a job come from the same lists). What keeps
-     * an off job from running by itself is the core's due rule (`enabled`
-     * in the configuration) and Run all jobs now, never the inventory.
+     * Whether a job's entry takes every subscription: the whole server, no Except.
+     *
+     * @param array<string, mixed> $entry
+     */
+    private static function wholeServer(array $entry): bool
+    {
+        return $entry['covers']['kind'] === 'server' && $entry['except'] === [];
+    }
+
+    /**
+     * Each job record's configuration entry, by id in natural order.
      *
      * @param list<array<string, mixed>> $jobs BackupJobStore::all()
-     * @return array{jobs: list<array{id: string, retention: null}>, sources: list<string>}
+     * @return array<string, array<string, mixed>>
      */
-    private static function jobsCovering(array $jobs): array
+    private static function jobEntries(array $jobs): array
     {
         $entries = [];
-        $sources = [];
         foreach ($jobs as $job) {
             $entry = BackupJobRules::configEntry($job);
-            if ($entry['covers']['kind'] !== 'server') {
-                continue;
-            }
-            $entries[$entry['id']] = ['id' => $entry['id'], 'retention' => null];
-            $sources = array_merge($sources, $entry['sources']);
+            $entries[$entry['id']] = $entry;
         }
         uksort($entries, static fn (string $a, string $b): int => strnatcmp($a, $b));
 
-        return ['jobs' => array_values($entries), 'sources' => array_values(array_unique($sources))];
+        return $entries;
+    }
+
+    /**
+     * What the jobs give one subscription: the `jobs` entries of the jobs
+     * that take it (a job that covers the whole server with no Except, or
+     * one whose list holds its webspace GUID; a whole-server job with
+     * Except also takes a webspace without a usable GUID), the data sources they tick together, and
+     * the ids of the jobs it left whose copies of it jobs-copied.json
+     * names (`left_jobs`). A job that is off is listed too: Run now runs
+     * it once, and the core backs up only the subscriptions whose `jobs`
+     * name it (the report's rows of a job come from the same lists). What
+     * keeps an off job from running by itself is the core's due rule
+     * (`enabled` in the configuration) and Run all jobs now, never the
+     * inventory.
+     *
+     * @param array<string, array<string, mixed>>  $entries jobEntries()
+     * @param array<string, list<string>>          $lists   job id => webspace GUIDs
+     * @param array<string, array<string, string>> $copies  jobs-copied.json
+     * @param array<string, mixed>                 $webspace
+     * @return array{jobs: list<array{id: string, retention: null}>, sources: list<string>, left: list<string>}
+     */
+    private static function jobsCovering(array $entries, array $lists, array $copies, array $webspace): array
+    {
+        $guid = strtolower(trim((string) ($webspace['guid'] ?? '')));
+        $usable = CoreRules::validGuid($guid);
+        $name = (string) ($webspace['name'] ?? '');
+        $jobs = [];
+        $sources = [];
+        $left = [];
+        foreach ($entries as $id => $entry) {
+            // A whole-server job without Except takes every subscription,
+            // whatever its list holds; with Except, every one but those
+            // its list no longer holds (a webspace without a usable GUID
+            // cannot be excepted).
+            $takes = self::wholeServer($entry)
+                || ($entry['covers']['kind'] === 'server' && !$usable)
+                || ($usable && in_array($guid, array_map('strtolower', $lists[$id] ?? []), true));
+            if ($takes) {
+                $jobs[] = ['id' => $id, 'retention' => null];
+                $sources = array_merge($sources, $entry['sources']);
+            } elseif (isset($copies[$id][$name])) {
+                $left[] = $id;
+            }
+        }
+
+        return ['jobs' => $jobs, 'sources' => array_values(array_unique($sources)), 'left' => $left];
     }
 
     /**

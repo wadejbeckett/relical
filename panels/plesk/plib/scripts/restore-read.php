@@ -10,14 +10,17 @@ declare(strict_types=1);
  *     plesk bin extension --exec relical restore-read.php ls <subscription> <snapshot> [<path>] [--job <id>]
  *     plesk bin extension --exec relical restore-read.php jobs <subscription>
  *
- * `jobs` lists the backup jobs that cover the subscription, on or off,
- * from the job records (Inventory::jobsOf), as
- * {"jobs": [{"id", "name", "sources"}], "nightly": bool}; the
+ * `jobs` lists the backup jobs whose copies of the subscription may be
+ * read, on or off, from the job records, the jobs' lists
+ * (job-members.json) and the core's jobs-copied.json (Inventory::jobsOf:
+ * the jobs that take it now, and the jobs it left whose copies of it
+ * remain, marked `left`), as
+ * {"jobs": [{"id", "name", "sources", "left"}], "nightly": bool}; the
  * administrator's restore pages take a job only from this list. "nightly"
  * says whether config.json, as in force, has the 0.3.0 destination
  * (Overview::configuredDestination), so the pages know whether the nightly
  * backup exists without the 0.3.0 settings. A read that names a job is refused
- * unless that job covers the subscription as the records say now.
+ * unless that job is in this list now.
  *
  * Each read of the Storage Box opens an SFTP session as root, and a page
  * reloaded in a loop must not use up the Storage Box's connections. So the
@@ -35,6 +38,7 @@ declare(strict_types=1);
 use Noiz\Relical\BackupJobStore;
 use Noiz\Relical\Command;
 use Noiz\Relical\Inventory;
+use Noiz\Relical\InventoryJobs;
 use Noiz\Relical\Overview;
 use Noiz\Relical\Paths;
 use Noiz\Relical\Process;
@@ -70,8 +74,8 @@ ScriptIO::requireRoot('restore-read.php');
 
 [$kind, $subscription] = [$read[0], $read[1]];
 
-/** @return list<array{id: string, name: string, sources: list<string>}> the jobs that cover $name now */
-$jobsOf = static fn (string $name): array => Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), $name);
+/** @return list<array{id: string, name: string, sources: list<string>, left: bool}> the jobs whose copies of $name may be read now */
+$jobsOf = static fn (string $name): array => Inventory::jobsOf(BackupJobStore::fromPlesk()->all(), $name, InventoryJobs::readMembersForReads(Paths::JOB_MEMBERS), InventoryJobs::readCopiesForReads(Paths::JOB_COPIES));
 
 if ($kind === 'jobs') {
     try {
