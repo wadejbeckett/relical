@@ -892,9 +892,10 @@ func runLockedJob(ctx context.Context, cmd string, env job.Env, j *config.Job, n
 	if lg != nil {
 		env.Note = lg.Note
 	}
-	// Invalid inventory entries were left out: the job covers the whole
-	// server, so they fail its run, as they fail backup --all; they are
-	// logged but not recorded.
+	// Invalid inventory entries were left out of the inventory, so they
+	// carry no jobs list and the core cannot tell whether this job would
+	// take them, whatever its kind of covers: failing its run is the safe
+	// side, as they fail backup --all. They are logged but not recorded.
 	invalid := env.InvalidResults(cmd)
 	for _, r := range invalid {
 		if lg != nil {
@@ -930,7 +931,8 @@ func runLockedJob(ctx context.Context, cmd string, env job.Env, j *config.Job, n
 			lg.Note(fmt.Sprintf("job %s covers no subscription in the inventory; nothing was forgotten", j.ID))
 		}
 	}
-	return append(invalid, results...), nil
+	// Never nil: a job that covers no subscription prints [], not null.
+	return append(append([]job.Result{}, invalid...), results...), nil
 }
 
 // logError writes err to the run log, when there is one, and returns it.

@@ -213,7 +213,7 @@ func TestJobRefusals(t *testing.T) {
 		})}, `job j1: covers.kind "plan_item" is not built in this version`},
 		{"covers these subscriptions", []map[string]any{jobWith(func(j map[string]any) {
 			j["covers"] = map[string]any{"kind": "subscriptions", "items": []any{"17"}}
-		})}, `job j1: covers.kind "subscriptions" is not built in this version`},
+		})}, `job j1: covers.items[0] "17" is not a GUID (^[0-9a-f][0-9a-f-]{7,63}$)`},
 		{"covers unknown", []map[string]any{jobWith(func(j map[string]any) {
 			j["covers"] = map[string]any{"kind": "everything", "items": []any{}}
 		})}, `job j1: covers.kind "everything" is not a kind of covers`},
@@ -221,7 +221,7 @@ func TestJobRefusals(t *testing.T) {
 		{"whole server with items", []map[string]any{jobWith(func(j map[string]any) {
 			j["covers"] = map[string]any{"kind": "server", "items": []any{"17"}}
 		})}, "job j1: covers.items must be empty when the job covers the whole server"},
-		{"except", []map[string]any{jobWith(func(j map[string]any) { j["except"] = []any{"17"} })}, "job j1: except is not built in this version"},
+		{"except", []map[string]any{jobWith(func(j map[string]any) { j["except"] = []any{"17"} })}, `job j1: except[0] "17" is not a GUID (^[0-9a-f][0-9a-f-]{7,63}$)`},
 		{"backup type full", []map[string]any{jobWith(func(j map[string]any) { j["backup_type"] = "full" })}, `job j1: backup_type "full" is not built in this version (only "incremental")`},
 		{"warn hours", []map[string]any{jobWith(func(j map[string]any) { j["warn_hours"] = 48 })}, "job j1: warn_hours is not built in this version"},
 		{"customers may restore", []map[string]any{jobWith(func(j map[string]any) { j["customers_may_restore"] = true })}, "job j1: customers_may_restore is not built in this version"},

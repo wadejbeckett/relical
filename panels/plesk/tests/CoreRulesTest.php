@@ -110,10 +110,16 @@ final class CoreRulesTest extends TestCase
 
         self::assertSame(1, preg_match('/dbNameRE\s*=\s*regexp\.MustCompile\(`([^`]*)`\)/', $source, $m));
         self::assertSame('/' . $m[1] . '/D', CoreRules::DB_NAME);
-        foreach (['guidRE' => CoreRules::GUID, 'panelIDRE' => CoreRules::PANEL_ID, 'loginRE' => CoreRules::LOGIN] as $name => $mirror) {
+        foreach (['panelIDRE' => CoreRules::PANEL_ID, 'loginRE' => CoreRules::LOGIN] as $name => $mirror) {
             self::assertSame(1, preg_match('/' . $name . '\s*=\s*regexp\.MustCompile\(`([^`]*)`\)/', $source, $m), $name);
             self::assertSame('/' . $m[1] . '/D', $mirror, $name);
         }
+        // The GUID rule is the config's (config.GUIDPattern), which the
+        // inventory's ValidGUID and a job's covers and except share.
+        $jobs = (string) file_get_contents(dirname(__DIR__, 3) . '/core/internal/config/jobs.go');
+        self::assertSame(1, preg_match('/GUIDPattern\s*=\s*`([^`]*)`/', $jobs, $m), 'GUIDPattern');
+        self::assertSame('/' . $m[1] . '/D', CoreRules::GUID, 'GUIDPattern');
+        self::assertStringContainsString('return config.ValidGUID(g)', $source);
         self::assertSame(1, preg_match('/OwnerTypes\s*=\s*\[\]string\{([^}]*)\}/', $source, $m), 'OwnerTypes');
         preg_match_all('/"([^"]*)"/', $m[1], $words);
         self::assertSame($words[1], CoreRules::OWNER_TYPES);

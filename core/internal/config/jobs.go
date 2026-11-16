@@ -19,10 +19,10 @@ import (
 //
 // Every field of the design is declared, so the strict decoding of the
 // config knows each key, but Validate accepts only the values this
-// version builds (validJobs): Mail, Website files and Databases, the
-// whole server, Incremental, a destination that prunes locally, a Keep table,
-// Runs or none (a job run only when Run now is pressed), on or off, and
-// none of the later options.
+// version builds (validJobs): Mail, Website files and Databases, Covers of
+// every kind but plan_item with an Except list (jobCovers), Incremental, a
+// destination that prunes locally, a Keep table, Runs or none (a job run
+// only when Run now is pressed), on or off, and none of the later options.
 type Job struct {
 	// ID is the job's stable id, ^j[a-z0-9-]{1,31}$ (ValidJobID). It
 	// names the job in the inventory, on the command line and in the
@@ -46,8 +46,9 @@ type Job struct {
 	MailboxCleanup *MailboxCleanup `json:"mailbox_cleanup"`
 	// Covers is which part of the server the job backs up (field 3).
 	Covers Covers `json:"covers"`
-	// Except are the ids of subscriptions left out although Covers takes
-	// them (field 3a).
+	// Except are the GUIDs of subscriptions left out although Covers takes
+	// them (field 3a); empty when Covers.Kind is CoversSubscriptions. Like
+	// Covers it is only validated: the core never resolves it.
 	Except []string `json:"except"`
 	// BackupType is how each run stores data (field 4): only
 	// BackupIncremental; left out, it is BackupIncremental.
@@ -101,8 +102,15 @@ var JobSources = []string{SourceFiles, SourceDB, SourceMail, SourcePanelConfig, 
 var BuiltJobSources = []string{SourceFiles, SourceDB, SourceMail}
 
 // Covers is which part of the server a job backs up. Kind is one of
-// Covers*; Items are the plan item (one), service plans, clients or
-// subscriptions it names, and empty for CoversServer.
+// Covers*. Items are GUIDs: of service plans for CoversPlans, of
+// customers or resellers for CoversClients, of subscriptions for
+// CoversSubscriptions; there are none for CoversServer and
+// CoversSwitchedOn. CoversPlanItem is declared but refused.
+//
+// The core never resolves a kind, its items or a job's Except: a run
+// backs up, and a forget thins, exactly the subscriptions whose inventory
+// entry names the job (inventory.Inventory.CoveredBy). The extension
+// works out which subscriptions those are.
 type Covers struct {
 	Kind  string   `json:"kind"`
 	Items []string `json:"items"`
@@ -111,13 +119,23 @@ type Covers struct {
 // The kinds of Covers (field 3).
 const (
 	CoversServer        = "server"
+	CoversSwitchedOn    = "switched_on"
 	CoversPlanItem      = "plan_item"
 	CoversPlans         = "plans"
 	CoversClients       = "clients"
 	CoversSubscriptions = "subscriptions"
 )
 
-var coversKinds = []string{CoversServer, CoversPlanItem, CoversPlans, CoversClients, CoversSubscriptions}
+var coversKinds = []string{CoversServer, CoversSwitchedOn, CoversPlanItem, CoversPlans, CoversClients, CoversSubscriptions}
+
+// GUIDPattern is the rule of a panel GUID as the inventory gives it
+// (lower case); the extension's CoreRules::GUID is the same rule.
+const GUIDPattern = `^[0-9a-f][0-9a-f-]{7,63}$`
+
+var guidRE = regexp.MustCompile(GUIDPattern)
+
+// ValidGUID reports whether g is a panel GUID (GUIDPattern).
+func ValidGUID(g string) bool { return guidRE.MatchString(g) }
 
 // BackupIncremental is the one backup type (field 4).
 const BackupIncremental = "incremental"
@@ -292,17 +310,7 @@ func (c *Config) validJobs() []error {
 		if j.MailboxCleanup != nil {
 			add("mailbox_cleanup " + notBuilt)
 		}
-		switch {
-		case !contains(coversKinds, j.Covers.Kind):
-			add("covers.kind %q is not a kind of covers (%s)", j.Covers.Kind, strings.Join(coversKinds, ", "))
-		case j.Covers.Kind != CoversServer:
-			add("covers.kind %q %s (only %q, the whole server)", j.Covers.Kind, notBuilt, CoversServer)
-		case len(j.Covers.Items) > 0:
-			add("covers.items must be empty when the job covers the whole server")
-		}
-		if len(j.Except) > 0 {
-			add("except " + notBuilt)
-		}
+		errs = append(errs, jobCovers(where, j.Covers, j.Except)...)
 		if j.BackupType != BackupIncremental {
 			add("backup_type %q %s (only %q)", j.BackupType, notBuilt, BackupIncremental)
 		}
@@ -354,6 +362,63 @@ func jobSources(where string, sources []string) []error {
 			errs = append(errs, fmt.Errorf("%s: sources: %q %s", where, s, notBuilt))
 		}
 		seen[s] = true
+	}
+	return errs
+}
+
+// coversItemsNamed is what the items of each kind that names items must
+// name at least one of.
+var coversItemsNamed = map[string]string{
+	CoversPlans:         "service plan",
+	CoversClients:       "customer or reseller",
+	CoversSubscriptions: "subscription",
+}
+
+// jobCovers checks a job's Covers and Except: a kind of covers, not
+// plan_item; no items for server and switched_on, at least one for
+// plans, clients and subscriptions, each a GUID listed once; every
+// Except entry a GUID listed once, and no Except when the kind is
+// subscriptions. Items are not checked against the inventory, which is
+// loaded after the config. Every fault is reported.
+func jobCovers(where string, covers Covers, except []string) []error {
+	var errs []error
+	add := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf(where+": "+format, args...))
+	}
+	switch k := covers.Kind; {
+	case !contains(coversKinds, k):
+		add("covers.kind %q is not a kind of covers (%s)", k, strings.Join(coversKinds, ", "))
+	case k == CoversPlanItem:
+		add("covers.kind %q %s", k, notBuilt)
+	case k == CoversServer && len(covers.Items) > 0:
+		add("covers.items must be empty when the job covers the whole server")
+	case k == CoversSwitchedOn && len(covers.Items) > 0:
+		add("covers.items must be empty when the job covers the subscriptions that have Relical switched on")
+	case coversItemsNamed[k] != "" && len(covers.Items) == 0:
+		add("covers.items must name at least one %s when covers.kind is %q", coversItemsNamed[k], k)
+	case coversItemsNamed[k] != "":
+		errs = append(errs, guidList(where, "covers.items", covers.Items)...)
+	}
+	errs = append(errs, guidList(where, "except", except)...)
+	if covers.Kind == CoversSubscriptions && len(except) > 0 {
+		add("except must be empty when covers.kind is %q (only these subscriptions)", CoversSubscriptions)
+	}
+	return errs
+}
+
+// guidList refuses each entry of list (named field) that is not a GUID
+// or is listed twice.
+func guidList(where, field string, list []string) []error {
+	var errs []error
+	seen := map[string]bool{}
+	for i, g := range list {
+		switch {
+		case !ValidGUID(g):
+			errs = append(errs, fmt.Errorf("%s: %s[%d] %q is not a GUID (%s)", where, field, i, g, GUIDPattern))
+		case seen[g]:
+			errs = append(errs, fmt.Errorf("%s: %s[%d] %q is listed twice", where, field, i, g))
+		}
+		seen[g] = true
 	}
 	return errs
 }

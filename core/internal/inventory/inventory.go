@@ -653,7 +653,6 @@ var (
 
 var (
 	sysUserRE  = regexp.MustCompile(`^[a-z_][a-z0-9_.-]{0,31}$`) // Plesk allows john.smith
-	guidRE     = regexp.MustCompile(`^[0-9a-f][0-9a-f-]{7,63}$`)
 	panelIDRE  = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
 	loginRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+-]{0,99}$`)
 	dbNameRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_$-]{0,63}$`) // never a leading - (mysqldump would read an option)
@@ -1263,8 +1262,9 @@ func dedupe(v []string) []string {
 func ValidDatabaseName(name string) bool { return dbNameRE.MatchString(name) && !reservedDB(name) }
 
 // ValidGUID reports whether g is a panel GUID as the inventory gives it
-// (lower case).
-func ValidGUID(g string) bool { return guidRE.MatchString(g) }
+// (lower case): the config's rule (config.ValidGUID), which a job's
+// covers and except follow too.
+func ValidGUID(g string) bool { return config.ValidGUID(g) }
 
 // ValidPanelID reports whether id is a panel object id (an account or a
 // domain): 1-10 digits without a leading 0.
