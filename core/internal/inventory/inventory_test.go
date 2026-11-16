@@ -704,3 +704,129 @@ func TestSysUserWithADot(t *testing.T) {
 		}
 	}
 }
+
+// leftJobsEncoded is how a loaded subscription without left_jobs encodes:
+// exactly as before the key existed, so nothing that prints or compares
+// the inventory changes.
+const leftJobsEncoded = `{"version":2,"subscriptions":[{"id":"17","name":"example.test","renamed_from":"","sys_user":"exampleuser","uid":10001,"gid":1004,"home":"/var/www/vhosts/example.test","features":["mail","files","db"],"mail_domains":["example.test","shop.example.test"],"files":["/var/www/vhosts/example.test"],"file_excludes":["logs/**","statistics/logs/**","tmp/**",".cagefs/**","restored-*"],"databases":[{"type":"mysql","name":"example_wp"}],"destination":"","retention":null,"panel_status":"","owner":null,"archive":null,"jobs":[{"id":"j1","retention":null}]}],"server":null,"renamed":[],"skipped":[],"domains_off":null}`
+
+// left_jobs, the jobs whose copies a subscription holds but which no
+// longer take it, is optional: absent it decodes as before and encodes
+// byte for byte as before; a list of job ids loads in order; with it the
+// key is printed.
+func TestSubscriptionLeftJobs(t *testing.T) {
+	inv, err := load(context.Background(), cfgWith(list(sub(map[string]any{"jobs": []map[string]any{{"id": "j1", "retention": nil}}}))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := inv.Subscriptions[0]; s.LeftJobs != nil {
+		t.Errorf("absent left_jobs: %q", s.LeftJobs)
+	}
+	if b, _ := json.Marshal(inv); string(b) != leftJobsEncoded {
+		t.Errorf("encodes as\n%s\nwant\n%s", b, leftJobsEncoded)
+	}
+
+	inv, err = load(context.Background(), cfgWith(list(
+		sub(map[string]any{"features": []string{}, "mail_domains": []string{}, "databases": []map[string]string{}, "left_jobs": []string{"j1", "j-two"}}),
+		sub(map[string]any{"id": "18", "name": "other.example.test", "mail_domains": []string{"other.example.test"}, "databases": []map[string]string{},
+			"jobs": []map[string]any{{"id": "j1", "retention": nil}}, "left_jobs": []string{"j2"}}),
+		sub(map[string]any{"id": "19", "name": "third.example.test", "mail_domains": []string{"third.example.test"}, "databases": []map[string]string{}, "left_jobs": []string{}}),
+	)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaver, ok := inv.Find("example.test")
+	if !ok || strings.Join(leaver.LeftJobs, " ") != "j1 j-two" || leaver.Jobs != nil {
+		t.Errorf("%+v", leaver)
+	}
+	if other, _ := inv.Find("other.example.test"); strings.Join(other.LeftJobs, " ") != "j2" || len(other.Jobs) != 1 {
+		t.Errorf("%+v", other)
+	}
+	if third, _ := inv.Find("third.example.test"); len(third.LeftJobs) != 0 {
+		t.Errorf("%+v", third)
+	}
+	b, _ := json.Marshal(leaver)
+	if !strings.Contains(string(b), `"jobs":null,"left_jobs":["j1","j-two"]}`) {
+		t.Errorf("encodes as %s", b)
+	}
+	// A job a subscription left covers it no more: no job reads it.
+	if _, ok := leaver.Job("j1"); ok {
+		t.Error("Job(j1) found for a job the subscription left")
+	}
+	if got := inv.CoveredBy("j1"); len(got) != 1 || got[0].Name != "other.example.test" {
+		t.Errorf("j1 covers %+v", got)
+	}
+	if got := inv.CoveredBy("j2"); len(got) != 0 {
+		t.Errorf("j2 covers %+v", got)
+	}
+}
+
+// An id that is not a job id, one listed twice or one also in jobs marks
+// the entry invalid, as a fault in jobs does: it is left out with the
+// reason.
+func TestSubscriptionLeftJobsRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		over map[string]any
+		want string
+	}{
+		"bad id":       {map[string]any{"left_jobs": []string{"x1"}}, `left_jobs[0]: "x1" must match ^j[a-z0-9-]{1,31}$`},
+		"empty id":     {map[string]any{"left_jobs": []string{"j1", ""}}, `left_jobs[1]: "" must match`},
+		"listed twice": {map[string]any{"left_jobs": []string{"j1", "j2", "j1"}}, `left_jobs[2]: "j1" is listed twice`},
+		"also in jobs": {map[string]any{"jobs": []map[string]any{{"id": "j2", "retention": nil}}, "left_jobs": []string{"j1", "j2"}},
+			`left_jobs[1]: "j2" is also in jobs`},
+	} {
+		inv, err := load(context.Background(), cfgWith(list(sub(tc.over))))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
+		if len(inv.Subscriptions) != 0 {
+			t.Errorf("%s: the entry stayed: %+v", name, inv.Subscriptions)
+		}
+	}
+	// Not a list of strings: the inventory's strict decoding fails.
+	for _, v := range []any{"j1", []any{1}, []map[string]any{{"id": "j1"}}} {
+		if _, err := load(context.Background(), cfgWith(list(sub(map[string]any{"left_jobs": v})))); err == nil {
+			t.Errorf("%v: loaded", v)
+		}
+	}
+}
+
+// A subscription listed only for reads (no 0.3.0 feature, no archive, no
+// job, left_jobs) is job-only, so the 0.3.0 runs leave it out with its
+// skipped lines; with a 0.3.0 feature or an archive it stays, as today.
+func TestWithout030JobOnlyLeavesOutAReadOnlyListing(t *testing.T) {
+	left := []string{"j1"}
+	inv := Inventory{
+		Subscriptions: []Subscription{
+			{Name: "a.example.test", LeftJobs: left},
+			{Name: "b.example.test", Features: []string{"mail"}, LeftJobs: left},
+			{Name: "c.example.test", Archive: &Archive{}, LeftJobs: left},
+			{Name: "d.example.test", Features: []string{}, Jobs: []SubscriptionJob{}, LeftJobs: left},
+			{Name: "e.example.test"},
+		},
+		Skipped: []Skip{
+			{Name: "a.example.test", Reason: "website files: not backed up: x", Invalid: true},
+			{Name: "e.example.test", Reason: "y", Invalid: true},
+		},
+	}
+	for _, s := range inv.Subscriptions {
+		want := s.Name == "a.example.test" || s.Name == "d.example.test"
+		if s.JobOnly() != want {
+			t.Errorf("%s: JobOnly = %v", s.Name, !want)
+		}
+	}
+	var names []string
+	for _, s := range inv.Without030JobOnly().Subscriptions {
+		names = append(names, s.Name)
+	}
+	if strings.Join(names, " ") != "b.example.test c.example.test e.example.test" {
+		t.Errorf("kept %q", names)
+	}
+	var got []string
+	for _, s := range inv.Without030JobOnly().Skipped {
+		got = append(got, s.Name)
+	}
+	if strings.Join(got, " ") != "e.example.test" {
+		t.Errorf("skipped lines kept %q", got)
+	}
+}

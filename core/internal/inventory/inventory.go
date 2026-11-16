@@ -63,6 +63,14 @@ type Subscription struct {
 	// own retention for it (new in 0.4.0; absent or empty: no job covers
 	// it). An id the config does not list covers nothing.
 	Jobs []SubscriptionJob `json:"jobs"`
+	// LeftJobs are the ids of the config's jobs whose copies the
+	// subscription still holds but which no longer cover it (new in
+	// slice 4; absent or empty: none). They only keep the subscription
+	// listed, so that snapshots, ls and restore with --job can read
+	// those copies: no backup or forget reads them (Job, CoveredBy and
+	// JobOnly see to that). An id the config does not list means
+	// nothing.
+	LeftJobs []string `json:"left_jobs,omitempty"`
 }
 
 // SubscriptionJob is one job that covers a subscription. Retention, when
@@ -575,11 +583,12 @@ func (inv Inventory) CoveredBy(id string) []Subscription {
 }
 
 // JobOnly is whether s is listed only for its jobs: it has no 0.3.0
-// feature and no archive, and a job covers it. 0.3.0 never listed such a
-// subscription (it was outside the scope), so the 0.3.0 runs leave it
-// out (Without030JobOnly).
+// feature and no archive, and a job covers it or it holds the copies of
+// a job it left (LeftJobs: listed for reads only). 0.3.0 never listed
+// such a subscription (it was outside the scope), so the 0.3.0 runs
+// leave it out (Without030JobOnly).
 func (s Subscription) JobOnly() bool {
-	return len(s.Features) == 0 && s.Archive == nil && len(s.Jobs) > 0
+	return len(s.Features) == 0 && s.Archive == nil && (len(s.Jobs) > 0 || len(s.LeftJobs) > 0)
 }
 
 // Without030JobOnly returns the inventory the 0.3.0 runs (backup, forget
@@ -603,10 +612,10 @@ func (inv Inventory) Without030JobOnly() Inventory {
 
 // jobOnlySkipsDropped returns inv.Skipped without the lines that are the
 // jobs' to report: those whose name is a subscription listed only for its
-// jobs (a job's Website files that cannot be backed up, a database a job
-// cannot dump), and those marked JobsOnly about a listed subscription
-// that carries jobs (a subscription 0.3.0 covers for databases only,
-// whose website files a job ticks). 0.3.0 never listed either. A line
+// jobs or only for reads (a job's Website files that cannot be backed up,
+// a database a job cannot dump), and those marked JobsOnly about a listed
+// subscription that carries jobs (a subscription 0.3.0 covers for
+// databases only, whose website files a job ticks). 0.3.0 never listed either. A line
 // with an empty name, about a subscription that is not listed, or marked
 // JobsOnly about one without jobs, stays as in 0.3.0.
 func (inv Inventory) jobOnlySkipsDropped() []Skip {
@@ -619,7 +628,7 @@ func (inv Inventory) jobOnlySkipsDropped() []Skip {
 			withJobs[s.Name] = true
 		}
 	}
-	if len(withJobs) == 0 {
+	if len(jobOnly) == 0 && len(withJobs) == 0 {
 		return inv.Skipped
 	}
 	var out []Skip
@@ -1045,6 +1054,18 @@ func validateSubscription(cfg *config.Config, s *Subscription, requireID bool) [
 				add(fmt.Sprintf("jobs[%d].retention", i), err)
 			}
 		}
+	}
+	left := map[string]bool{}
+	for i, id := range s.LeftJobs {
+		switch {
+		case !config.ValidJobID(id):
+			add(fmt.Sprintf("left_jobs[%d]", i), fmt.Errorf("%q must match ^j[a-z0-9-]{1,31}$", id))
+		case left[id]:
+			add(fmt.Sprintf("left_jobs[%d]", i), fmt.Errorf("%q is listed twice", id))
+		case jobs[id]:
+			add(fmt.Sprintf("left_jobs[%d]", i), fmt.Errorf("%q is also in jobs", id))
+		}
+		left[id] = true
 	}
 	return errs
 }
