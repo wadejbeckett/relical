@@ -351,10 +351,11 @@ final class BackupJobsViewTest extends TestCase
 
         self::assertSame(['Name', 'Backs up', 'Subscriptions', 'Destination', 'Runs', 'Keeps', 'Last run', 'Next run'], BackupJobsView::COLUMNS);
         self::assertStringContainsString('<li class="active"><a href="/modules/relical/index.php/jobs/index">Jobs</a></li>', $html);
-        self::assertStringContainsString('<th>Name</th><th>Backs up</th><th>Subscriptions</th><th>Destination</th><th>Runs</th><th>Keeps</th><th>Last run</th><th>Next run</th>', $html);
+        self::assertStringContainsString('<th>Name</th><th>Backs up</th><th>Subscriptions</th><th>Destination</th><th>Runs</th><th>Keeps</th><th class="relical-list-when">Last run</th><th class="relical-list-when">Next run</th>', $html);
+        // SCREENS-4 V5 and V6: Last run in the list form; a name, a pill with its time and each Keep part whole.
         self::assertMatchesRegularExpression(
-            '#<td><a href="/jobs/edit\?id=j1">Website backup</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server</td>\s*<td>Backup server</td>\s*<td>Daily at 01:00</td>\s*<td>14 days · 8 weeks · 12 months</td>\s*'
-            . '<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 04:00</td>\s*<td>–</td>#u',
+            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Website backup</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server</td>\s*<td class="relical-nowrap">Backup server</td>\s*<td>Daily at 01:00</td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*'
+            . '<td class="relical-list-when"><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> today 04:00</span></td>\s*<td class="relical-list-when relical-nowrap">–</td>#u',
             $html
         );
         self::assertStringContainsString('1 item total', $html);
@@ -397,16 +398,16 @@ final class BackupJobsViewTest extends TestCase
 
         $html = self::index($rows);
         self::assertMatchesRegularExpression(
-            '#<td><a href="/jobs/edit\?id=j3">Daily backup</a></td>\s*<td>The whole subscription<br><span class="relical-muted">Plesk configuration is not available yet\.</span></td>\s*<td>The whole server \(1\)</td>\s*<td>Lab SFTP server</td>\s*'
-            . '<td>Daily at 01:00</td>\s*<td>14 days · 8 weeks · 12 months</td>\s*<td>&ndash;</td>\s*<td>Thu 12 Nov 01:00</td>#u',
+            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j3">Daily backup</a></td>\s*<td>The whole subscription<br><span class="relical-muted">Plesk configuration is not available yet\.</span></td>\s*<td>The whole server \(1\)</td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
+            . '<td>Daily at 01:00</td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap">Thu 12 Nov 01:00</td>#u',
             $html
         );
         self::assertMatchesRegularExpression(
-            '#<td><a href="/jobs/edit\?id=j1">Hourly sites</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server \(1\)</td>\s*<td>Lab SFTP server</td>\s*'
-            . '<td>Hourly, every hour at minute 0</td>\s*<td>24 hours · 7 days</td>\s*<td>&ndash;</td>\s*<td>Thu 12 Nov 12:15</td>#u',
+            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Hourly sites</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server \(1\)</td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
+            . '<td>Hourly, every hour at minute 0</td>\s*<td><span class="relical-nowrap">24 hours</span> · <span class="relical-nowrap">7 days</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap">Thu 12 Nov 12:15</td>#u',
             $html
         );
-        self::assertMatchesRegularExpression('#>Site archive</a></td>.*?<td>Every backup</td>\s*<td>&ndash;</td>\s*<td>–</td>#su', $html);
+        self::assertMatchesRegularExpression('#>Site archive</a></td>.*?<td><span class="relical-nowrap">Every backup</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap">–</td>#su', $html);
         self::assertStringContainsString('3 items total', $html);
         self::assertSame([], PageMarkup::duplicateIds($html));
     }
@@ -447,7 +448,7 @@ final class BackupJobsViewTest extends TestCase
         $off = BackupJobRules::switched($hourly, false, 'admin', self::NOW);
         self::assertSame(['word' => 'Off', 'class' => 'relical-pill-off', 'text' => ''], $cell($off, self::now()));
         $html = self::index(BackupJobsView::rows([$off], self::DESTINATIONS, $results, self::locks(), [self::class, 'jobUrl'], self::zone(), null, self::now()));
-        self::assertMatchesRegularExpression('#<td>24 hours · 7 days</td>\s*<td>&ndash;</td>\s*<td><span class="relical-pill relical-pill-off">Off</span></td>#u', $html);
+        self::assertMatchesRegularExpression('#<td><span class="relical-nowrap">24 hours</span> · <span class="relical-nowrap">7 days</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap"><span class="relical-pill relical-pill-off">Off</span></td>#u', $html);
         self::assertSame('—', BackupJobsView::facts($off, $results, self::locks(), self::zone())['next_run']);
     }
 
@@ -654,17 +655,17 @@ final class BackupJobsViewTest extends TestCase
     public function testLastRunBeforeTheFirstRunAfterAFailureAndWithAWarning(): void
     {
         $report = static fn (array $job): array => BackupJobsView::results(0, (string) json_encode(['jobs' => [['job' => 'j1', 'name' => 'Website backup', 'subscriptions' => 1] + $job]]), false);
-        $row = static fn (array $results): array => BackupJobsView::rows([self::job()], self::DESTINATIONS, $results, self::locks(), [self::class, 'jobUrl'], self::zone())[0]['last_run'];
+        $row = static fn (array $results): array => BackupJobsView::rows([self::job()], self::DESTINATIONS, $results, self::locks(), [self::class, 'jobUrl'], self::zone(), null, self::now())[0]['last_run'];
 
         self::assertSame(['word' => '', 'class' => '', 'time' => '', 'reason' => ''], $row($report(['ok' => false, 'failed' => 0, 'last_run' => null, 'last_success' => null, 'rows' => [], 'warning' => 'never run'])));
         self::assertSame(
-            ['word' => 'Failed', 'class' => 'relical-pill-fail', 'time' => '11 Nov 2026 04:00', 'reason' => 'example.test db:example_wp: mysqldump: access denied'],
+            ['word' => 'Failed', 'class' => 'relical-pill-fail', 'time' => 'today 04:00', 'reason' => 'example.test db:example_wp: mysqldump: access denied'],
             $row($report(['ok' => false, 'failed' => 1, 'last_run' => '2026-11-11T02:00:04Z', 'last_success' => null, 'warning' => 'no good backup yet', 'rows' => [
                 ['subscription' => 'example.test', 'unit' => 'db:example_wp', 'ok' => false, 'time' => '2026-11-11T02:00:04Z', 'error' => 'mysqldump: access denied'],
             ]]))
         );
         self::assertSame(
-            ['word' => 'Warning', 'class' => 'relical-pill-warn', 'time' => '11 Nov 2026 04:00', 'reason' => 'the newest good backup (2026-11-08T02:00:04Z) is older than 48 hours'],
+            ['word' => 'Warning', 'class' => 'relical-pill-warn', 'time' => 'today 04:00', 'reason' => 'the newest good backup (2026-11-08T02:00:04Z) is older than 48 hours'],
             $row($report(['ok' => true, 'failed' => 0, 'last_run' => '2026-11-11T02:00:04Z', 'last_success' => '2026-11-08T02:00:04Z', 'rows' => [], 'warning' => 'the newest good backup (2026-11-08T02:00:04Z) is older than 48 hours']))
         );
 
@@ -1026,7 +1027,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame(['rev' => 3, 'name' => 'Bäckerei', 'runs' => BackupJobRules::DEFAULT_RUNS, 'leave_out_logs' => true], BackupJobRules::setPayload(BackupJobsView::setPayload(3, 'Bäckerei', BackupJobRules::DEFAULT_RUNS, true)));
         self::assertSame(['rev' => 3, 'name' => 'Bäckerei', 'runs' => null, 'leave_out_logs' => false], BackupJobRules::setPayload(BackupJobsView::setPayload(3, 'Bäckerei', null, false)), 'a job slice 1 saved keeps no Runs');
         self::assertMatchesRegularExpression('/^[\x20-\x7e]+$/D', BackupJobsView::setPayload(3, 'Bäckerei', null, true), 'printable ASCII, as mod_wrapper carries it');
-        self::assertSame('Job Nightly sites saved', BackupJobsView::saved('Nightly sites'));
+        self::assertSame('Job Nightly sites saved.', BackupJobsView::saved('Nightly sites'));
     }
 
     /** Each form of Runs as Add job posts it, and what jobs.php add receives. */
@@ -1088,7 +1089,7 @@ final class BackupJobsViewTest extends TestCase
         $calls = [];
         $outcome = BackupJobsView::saveNew(self::post($fields, $base + ['job_keep_mode' => 'everything']), ['d1'], 'admin', self::jobsPhp($calls));
         self::assertTrue($outcome['stored']);
-        self::assertSame('Job Site archive saved', $outcome['message']);
+        self::assertSame('Job Site archive saved.', $outcome['message']);
         self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 0, 'last' => 0, 'everything' => true], self::sentPayload($calls[0])['keep']);
         $stored = BackupJobRules::values(self::sentPayload($calls[0]), ['d1'])['keep'];
         self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 0, 'last' => 0, 'everything' => true], $stored, 'stored as Keep everything');
@@ -1778,7 +1779,7 @@ final class BackupJobsViewTest extends TestCase
 
         $calls = [];
         $outcome = BackupJobsView::saveJob(self::post($fields, ['job_name' => 'Shops hourly', 'job_runs_every' => 'hours', 'job_runs_hours' => '3', 'job_runs_minute' => '5']), $hourly, 'admin', self::jobsPhp($calls, ['ok' => true, 'message' => '', 'record' => ['name' => 'Shops hourly']]));
-        self::assertSame(['stored' => true, 'errors' => [], 'level' => 'info', 'message' => 'Job Shops hourly saved', 'id' => '', 'name' => 'Shops hourly'], $outcome);
+        self::assertSame(['stored' => true, 'errors' => [], 'level' => 'info', 'message' => 'Job Shops hourly saved.', 'id' => '', 'name' => 'Shops hourly'], $outcome);
         self::assertSame('set', $calls[0][0]);
         self::assertSame(['j1', 'admin'], [$calls[0][1], $calls[0][2]]);
         self::assertSame(['rev' => 2, 'name' => 'Shops hourly', 'runs' => ['every' => 'hours', 'hours' => 3, 'minute' => 5, 'at' => '', 'weekday' => '', 'month_day' => ''], 'leave_out_logs' => $hourly['leave_out_logs']], BackupJobRules::setPayload($calls[0][3]), 'the saved Leave out log files, while the page has no tick for it');
@@ -1932,7 +1933,7 @@ final class BackupJobsViewTest extends TestCase
      */
     public function testSaveAndRunNowSaysJ1J2OrJ3(): void
     {
-        self::assertSame(['level' => 'info', 'message' => 'Job Daily backup saved'], BackupJobsView::added('Daily backup', null), 'J1');
+        self::assertSame(['level' => 'info', 'message' => 'Job Daily backup saved.'], BackupJobsView::added('Daily backup', null), 'J1');
         self::assertSame(
             ['level' => 'info', 'message' => 'Job Daily backup saved. Daily backup started. This page shows when it has finished.'],
             BackupJobsView::added('Daily backup', ['level' => 'info', 'message' => BackupJobsView::started('Daily backup'), 'started' => true]),
@@ -1998,7 +1999,7 @@ final class BackupJobsViewTest extends TestCase
         // Plain Save: nothing starts, to the Jobs list with J1.
         $starts = [];
         $after = BackupJobsView::afterAdd($outcome, false, static fn (): array => self::locks(), $starter($starts, null));
-        self::assertSame(['started' => false, 'level' => 'info', 'message' => 'Job Daily backup saved'], $after);
+        self::assertSame(['started' => false, 'level' => 'info', 'message' => 'Job Daily backup saved.'], $after);
         self::assertSame([], $starts);
         self::assertFalse(BackupJobsView::addedGoesToJob(false, $outcome), 'Save goes to the Jobs list');
 
@@ -2036,7 +2037,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertTrue($outcome['stored']);
         self::assertSame('j7', $outcome['id']);
         self::assertSame('Daily backup', $outcome['name']);
-        self::assertSame('Job Daily backup saved', $outcome['message']);
+        self::assertSame('Job Daily backup saved.', $outcome['message']);
     }
 
     /**

@@ -222,7 +222,7 @@ final class DestinationsViewTest extends TestCase
             'zone' => DestinationsView::zoneLine(self::zone(), new DateTimeImmutable(DestinationFakes::NOW)),
             'addUrl' => '/add',
             'error' => '',
-            'rows' => DestinationsView::rows($records, static fn (string $id): string => '/destination?id=' . $id, self::zone()),
+            'rows' => DestinationsView::rows($records, static fn (string $id): string => '/destination?id=' . $id, self::zone(), new DateTimeImmutable(DestinationFakes::NOW)),
         ]);
 
         self::assertStringContainsString('<li class="active"><a href="/modules/relical/index.php/index/destinations">Destinations</a></li>', $html);
@@ -231,9 +231,10 @@ final class DestinationsViewTest extends TestCase
         self::assertStringContainsString('<th>Name</th><th>Destination type</th><th>Where</th><th>Last test</th></tr>', $html);
         self::assertStringNotContainsString('Owner', $html, 'no Owner column');
         self::assertStringNotContainsString('Provider', $html);
-        self::assertMatchesRegularExpression('#<a href="/destination\?id=d1">Storage two</a></td>\s*<td>SFTP server</td>\s*<td>backup2@sftp2\.example\.test, port 23, folder relical</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>#', $html);
-        self::assertMatchesRegularExpression('#<a href="/destination\?id=d2">Backup host</a></td>\s*<td>SFTP server</td>\s*<td>relical@backup\.example\.test, port 22, folder relical</td>\s*<td><span class="relical-pill relical-pill-fail">Failed</span> 11 Nov 2026 09:00</td>#', $html);
-        self::assertMatchesRegularExpression('#<a href="/destination\?id=d3">Local disk</a></td>\s*<td>A folder on this server</td>\s*<td>/var/backups/relical</td>\s*<td>&ndash;</td>#', $html);
+        // SCREENS-4 V5 and V6: Last test in the list form, the name and the pill with its time whole.
+        self::assertMatchesRegularExpression('#<td class="relical-nowrap"><a href="/destination\?id=d1">Storage two</a></td>\s*<td>SFTP server</td>\s*<td>backup2@sftp2\.example\.test, port 23, folder relical</td>\s*<td><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> today 11:00</span></td>#', $html);
+        self::assertMatchesRegularExpression('#<td class="relical-nowrap"><a href="/destination\?id=d2">Backup host</a></td>\s*<td>SFTP server</td>\s*<td>relical@backup\.example\.test, port 22, folder relical</td>\s*<td><span class="relical-nowrap"><span class="relical-pill relical-pill-fail">Failed</span> today 09:00</span></td>#', $html);
+        self::assertMatchesRegularExpression('#<td class="relical-nowrap"><a href="/destination\?id=d3">Local disk</a></td>\s*<td>A folder on this server</td>\s*<td>/var/backups/relical</td>\s*<td>&ndash;</td>#', $html);
         self::assertStringContainsString('3 items total', $html);
         self::assertSame(['Name', 'Destination type', 'Where', 'Last test'], DestinationsView::COLUMNS);
 
@@ -618,8 +619,8 @@ final class DestinationsViewTest extends TestCase
 
     public function testTheMessagesOfASave(): void
     {
-        self::assertSame('Destination Storage two saved; test OK', DestinationsView::saved('Storage two', true));
-        self::assertSame('Destination saved; test OK', DestinationsView::saved('Storage two', false));
+        self::assertSame('Destination Storage two saved; test OK.', DestinationsView::saved('Storage two', true));
+        self::assertSame('Destination saved; test OK.', DestinationsView::saved('Storage two', false));
         self::assertSame('Not saved: the test failed. Permission denied (publickey).', DestinationsView::notSaved('Permission denied (publickey). '));
         self::assertSame('Name is already used by another destination', DestinationsView::refusal('refused: Name is already used by another destination'));
         self::assertSame(

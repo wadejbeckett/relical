@@ -28,7 +28,12 @@
  * and colour, and is at most 500 px wide (V4, V4a). On a saved
  * destination's page the toolbar is a wrapping line and the result of
  * Test connection takes the line under it, at the button's x. No colour
- * value of ours is added for any of these. Port's name box, whose label the page writes as
+ * value of ours is added for any of these. A list (Jobs, Destinations,
+ * Overview's Subscriptions) stands in a box of its own, .relical-list,
+ * takes the page's width and scrolls sideways inside that box when it is
+ * wider than the page, which never does; its parts that must not break
+ * (a name, a pill, a date with its time, a number with its unit) carry
+ * relical-nowrap (V6, V6b). Port's name box, whose label the page writes as
  * the word "Port" before the field, leaves the flow by the row's id
  * (layout rule 6). Every rule that must win inside Plesk's
  * form names its box by id, because Plesk's own rules outrank a class rule
@@ -45,6 +50,9 @@
 .relical-table { border-collapse: collapse; margin: 6px 0 12px; }
 .relical-table th { padding: 4px 18px 6px 0; text-align: left; font-size: 0.85em; color: #777; font-weight: 600; border-bottom: 1px solid #ddd; }
 .relical-table td { padding: 8px 18px 8px 0; border-bottom: 1px solid #ececec; vertical-align: top; }
+.relical-list { overflow-x: auto; margin: 6px 0 12px; }
+.relical-list > .relical-table { width: 100%; margin: 0; }
+.relical-list .relical-nowrap, .relical-list .relical-pill { white-space: nowrap; }
 .relical-facts td:first-child { color: #777; padding-right: 24px; }
 .relical-pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.85em; font-weight: 600; }
 .relical-pill-ok { background: #e3f4e3; color: #2f7d2f; }

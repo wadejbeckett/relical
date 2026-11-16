@@ -103,4 +103,12 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 #relical-job-more-box[hidden] { display: none; }
 #relical-job-leave-out { display: block; width: 100%; max-width: 420px; margin: 4px 0 0; }
 #relical-job-fixed { margin: 6px 0 14px; }
+/* The Jobs list (SCREENS-4 V6a): Last run and Next run keep one width
+   through a reload, as wide as their widest cell, the pill of a warned
+   or a running job with "Fri 31 Dec 2027 23:59". Worked out in Open Sans, Plesk's
+   font: the time about 9.95em (ten digits at 0.572em, F r i D e c 2.92em,
+   four spaces 1.04em, the colon 0.27em), the pill about 4.8em (its word
+   at 0.85em bold, 3.55em, and 8 px of padding on each side), a space
+   0.26em: about 15em; 15.5em leaves room. Not measured in a browser. */
+#relical-jobs-table .relical-list-when { width: 15.5em; }
 </style>

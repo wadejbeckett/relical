@@ -57,6 +57,8 @@ final class Overview
     public const NOT_BACKED_UP = 'Not backed up';
     public const LAST_RUN = 'last run';
     public const NO_RUN_YET = 'no run yet';
+    /** After a job's name, or a count of jobs, for a job that is off (SCREENS-4 8a). */
+    public const OFF = 'off';
 
     /** The Jobs column names the jobs up to this many, else counts them ("3 jobs"). */
     private const JOBS_NAMED = 2;
@@ -73,7 +75,11 @@ final class Overview
      * is; Add a job is disabled while no destination exists. `link` names
      * the page the button opens (destination-add, job-add) or is empty for
      * a disabled button that leads nowhere; the controller gives the
-     * addresses. `done` is the grey line under a done step's text.
+     * addresses. `done` is the grey line under a done step's text; step 2's
+     * says which jobs are off (SCREENS-4 8a): "{name}, off" for one job
+     * that is off, "{n} jobs, {k} off" when some of several are. Step 3's
+     * disabled button carries no note: its pill says "Not available yet"
+     * (SCREENS-4 V11).
      *
      * @param list<array<string, mixed>> $destinations destinations.php list
      * @param list<array<string, mixed>> $jobs jobs.php list
@@ -92,9 +98,9 @@ final class Overview
         }
         $jobsDone = '';
         if (count($jobs) === 1) {
-            $jobsDone = (string) ($jobs[array_key_first($jobs)]['name'] ?? '');
+            $jobsDone = self::jobName($jobs[array_key_first($jobs)]);
         } elseif ($haveJob) {
-            $jobsDone = sprintf('%d jobs', count($jobs));
+            $jobsDone = self::jobCount(count($jobs), count(array_filter($jobs, [self::class, 'isOff'])));
         }
 
         return [
@@ -129,13 +135,38 @@ final class Overview
                 'button_id' => 'relical-step-recovery-button',
                 'link' => '',
                 'state' => 'disabled',
-                'note' => NotAvailable::NOTE,
+                'note' => '',
                 'pill' => NotAvailable::NOTE,
                 'pill_class' => 'relical-pill-off',
                 'done' => '',
                 'done_id' => '',
             ],
         ];
+    }
+
+    /** Whether a job record is off (its `enabled` is false; a record without it is on). */
+    public static function isOff(array $record): bool
+    {
+        return ($record['enabled'] ?? true) === false;
+    }
+
+    /**
+     * A job as Overview names it: its name, followed by ", off" while it is
+     * off (SCREENS-4 8a).
+     *
+     * @param array<string, mixed> $record
+     */
+    private static function jobName(array $record): string
+    {
+        $name = (string) ($record['name'] ?? '');
+
+        return self::isOff($record) ? $name . ', ' . self::OFF : $name;
+    }
+
+    /** "{n} jobs", and ", {k} off" when $off of them are off (SCREENS-4 8a). */
+    private static function jobCount(int $count, int $off): string
+    {
+        return sprintf('%d jobs', $count) . ($off > 0 ? sprintf(', %d %s', $off, self::OFF) : '');
     }
 
     /**
@@ -203,8 +234,10 @@ final class Overview
 
     /**
      * The Jobs tile: "n OK · n failed" over the jobs that exist, the notes
-     * "n warning(s)" and "n running", and the newest run of any job
-     * ("today 14:15", with the full time for the hover). A job whose own
+     * "n warning(s)", "n running" and "n off" (SCREENS-4 8a: an off job
+     * still counts by its last run), and the newest run of any job in the
+     * list form ("today 14:15", "Fri 13 Nov 14:15", SCREENS-4 V5), with
+     * the fact form for the hover. A job whose own
      * lock is held ($running: it runs, or waits for a free place under
      * Jobs at once) counts as running and not by its last result; else it
      * counts as failed when its last run has a failed row, as warned when
@@ -228,8 +261,12 @@ final class Overview
         $failed = 0;
         $warned = 0;
         $busy = 0;
+        $off = 0;
         $last = null;
         foreach ($records as $record) {
+            if (self::isOff($record)) {
+                $off++;
+            }
             $result = $results['jobs'][(string) $record['id']] ?? null;
             $isRunning = in_array((string) $record['id'], $running, true);
             if ($isRunning) {
@@ -258,6 +295,9 @@ final class Overview
         if ($busy > 0) {
             $notes[] = sprintf('%d running', $busy);
         }
+        if ($off > 0) {
+            $notes[] = sprintf('%d %s', $off, self::OFF);
+        }
         $tile = [
             'line' => sprintf('%d OK · %d failed', $ok, $failed),
             'notes' => $notes,
@@ -268,9 +308,7 @@ final class Overview
         if ($last !== null) {
             $local = $last->setTimezone($zone);
             $tile['last_run_full'] = $local->format('j M Y H:i');
-            $tile['last_run'] = $local->format('Y-m-d') === $now->setTimezone($zone)->format('Y-m-d')
-                ? 'today ' . $local->format('H:i')
-                : $tile['last_run_full'];
+            $tile['last_run'] = BackupJobsView::listTime($local, $now);
         }
 
         return $tile;
@@ -287,7 +325,9 @@ final class Overview
      * run shows as Failed; covered by no job, or no run yet, it is "Not
      * backed up". When the report or its job results cannot be read
      * (readable()) it is left empty (the page says why). Jobs names the covering jobs, sorted, or counts them
-     * when there are more than two.
+     * when there are more than two; a job that is off is named "{name},
+     * off" and counted as "{n} jobs, {k} off" (SCREENS-4 8a). Last
+     * backup's time is in the list form against $now (SCREENS-4 V5).
      *
      * @param list<array{id: int, name: string}> $subscriptions the subscriptions (Plesk's webspaces)
      * @param list<array<string, mixed>> $records jobs.php list
@@ -295,19 +335,20 @@ final class Overview
      * @param callable(int): string $restoreUrl the restore pages of a subscription id
      * @return list<array{name: string, last_backup: array{word: string, class: string, time: string}, jobs: string, restore_url: string}>
      */
-    public static function subscriptionRows(array $subscriptions, array $records, array $results, callable $restoreUrl, \DateTimeZone $zone): array
+    public static function subscriptionRows(array $subscriptions, array $records, array $results, callable $restoreUrl, \DateTimeZone $zone, ?\DateTimeImmutable $now = null): array
     {
+        $now ??= new \DateTimeImmutable('now');
         $results = self::readable($results);
         usort($subscriptions, static fn (array $a, array $b): int => strnatcasecmp($a['name'], $b['name']) ?: $a['id'] <=> $b['id']);
         $rows = [];
         foreach ($subscriptions as $subscription) {
             $covering = array_values(array_filter($records, static fn (array $record): bool => self::covers($record, $subscription['name'])));
-            $names = array_map(static fn (array $record): string => (string) $record['name'], $covering);
-            usort($names, 'strnatcasecmp');
+            usort($covering, static fn (array $a, array $b): int => strnatcasecmp((string) $a['name'], (string) $b['name']));
+            $names = array_map([self::class, 'jobName'], $covering);
             $rows[] = [
                 'name' => $subscription['name'],
-                'last_backup' => self::lastBackup($subscription['name'], $covering, $results, $zone),
-                'jobs' => count($names) > self::JOBS_NAMED ? sprintf('%d jobs', count($names)) : implode(', ', $names),
+                'last_backup' => self::lastBackup($subscription['name'], $covering, $results, $zone, $now),
+                'jobs' => count($names) > self::JOBS_NAMED ? self::jobCount(count($names), count(array_filter($covering, [self::class, 'isOff']))) : implode(', ', $names),
                 'restore_url' => $restoreUrl($subscription['id']),
             ];
         }
@@ -331,7 +372,7 @@ final class Overview
      * @param list<array<string, mixed>> $covering the jobs that cover $subscription
      * @return array{word: string, class: string, time: string}
      */
-    private static function lastBackup(string $subscription, array $covering, array $results, \DateTimeZone $zone): array
+    private static function lastBackup(string $subscription, array $covering, array $results, \DateTimeZone $zone, \DateTimeImmutable $now): array
     {
         if ($covering !== [] && !$results['available']) {
             return ['word' => '', 'class' => '', 'time' => ''];
@@ -362,10 +403,10 @@ final class Overview
             }
         }
         if ($good !== null) {
-            return BackupJobsView::pill('OK') + ['time' => $good->setTimezone($zone)->format('j M Y H:i')];
+            return BackupJobsView::pill('OK') + ['time' => BackupJobsView::listTime($good->setTimezone($zone), $now)];
         }
         if ($newest !== null) {
-            return BackupJobsView::pill('Failed') + ['time' => $newest->setTimezone($zone)->format('j M Y H:i')];
+            return BackupJobsView::pill('Failed') + ['time' => BackupJobsView::listTime($newest->setTimezone($zone), $now)];
         }
 
         return BackupJobsView::pill(self::NOT_BACKED_UP) + ['time' => ''];

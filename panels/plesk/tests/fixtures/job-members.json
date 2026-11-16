@@ -1,0 +1,22 @@
+{
+    "version": 1,
+    "jobs": {
+        "j1": {
+            "members": {
+                "6f1c2d3e-0000-4000-8000-000000000001": {
+                    "name": "example.test",
+                    "locked": false,
+                    "missed": null
+                },
+                "6f1c2d3e-0000-4000-8000-000000000002": {
+                    "name": "shop.example.test",
+                    "locked": true,
+                    "missed": "2026-11-16T10:00:00Z"
+                }
+            }
+        },
+        "j2": {
+            "members": {}
+        }
+    }
+}

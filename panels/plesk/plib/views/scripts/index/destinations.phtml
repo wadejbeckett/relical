@@ -2,7 +2,10 @@
 /**
  * The Destinations tab (SCREENS-3.md section 3): Add a destination and the
  * list of destination records, by name: Name, Destination type, Where and
- * Last test. Used by and Space used come in a later slice.
+ * Last test. Used by and Space used come in a later slice. The list stands
+ * in its own box, which scrolls sideways when the list is wider than the
+ * page; a name and a pill with its time never break inside, and Last test
+ * is in the list form (SCREENS-4 V5, V6, V6b).
  *
  * @var pm_View $this
  */
@@ -23,21 +26,23 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <?php elseif ($this->rows === []): ?>
 <p><?php echo $e(DestinationsView::EMPTY); ?></p>
 <?php else: ?>
-<table class="relical-table">
+<div class="relical-list">
+<table id="relical-destinations-table" class="relical-table">
     <thead>
         <tr><?php foreach (DestinationsView::COLUMNS as $column): ?><th><?php echo $e($column); ?></th><?php endforeach; ?></tr>
     </thead>
     <tbody>
         <?php foreach ($this->rows as $row): ?>
         <tr>
-            <td><a href="<?php echo $e($row['url']); ?>"><?php echo $e($row['name']); ?></a></td>
+            <td class="relical-nowrap"><a href="<?php echo $e($row['url']); ?>"><?php echo $e($row['name']); ?></a></td>
             <td><?php echo $e($row['type']); ?></td>
             <td><?php echo $e($row['where']); ?></td>
-            <td><?php if ($row['test'] === null): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $row['test']['word'] === 'OK' ? 'relical-pill-ok' : 'relical-pill-fail'; ?>"><?php echo $e($row['test']['word']); ?></span> <?php echo $e($row['test']['time']); ?><?php endif; ?></td>
+            <td><?php if ($row['test'] === null): ?>&ndash;<?php else: ?><span class="relical-nowrap"><span class="relical-pill <?php echo $row['test']['word'] === 'OK' ? 'relical-pill-ok' : 'relical-pill-fail'; ?>"><?php echo $e($row['test']['word']); ?></span> <?php echo $e($row['test']['time']); ?></span><?php endif; ?></td>
         </tr>
         <?php endforeach; ?>
     </tbody>
 </table>
+</div>
 <?php endif; ?>
 <?php if ($this->error === '' && $this->rows !== []): ?>
 <p class="relical-muted"><?php echo $e(DestinationsView::itemsTotal(count($this->rows))); ?></p>

@@ -564,7 +564,7 @@ add_destination() {
     out=$(postForm admin "$M/index/destination-add" "$WORK/dest-add.html" "dest_name=$name" "${type[@]}" "${preset[@]}" "dest_host=$host" dest_port=2222 \
         dest_user=u000000-sub1 "dest_path=$folder" "dest_fingerprint=$fp")
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/index\\/destinations"' <<<"$out" || fail "Save on Add a destination did not store $host:$folder: $(head -c 600 <<<"$out")"
-    [ "${DEST_OLD:-0}" = 1 ] || msg_page admin "$M/index/destinations" "$WORK/dests.html" "Destination $name saved; test OK" "'saved' on the Destinations tab after Save on Add a destination"
+    [ "${DEST_OLD:-0}" = 1 ] || msg_page admin "$M/index/destinations" "$WORK/dests.html" "Destination $name saved; test OK." "'saved' on the Destinations tab after Save on Add a destination"
     DEST_ID=$(dest_record "$name")
     [ "$(px "stat -c %a:%U /etc/relical/destinations/$DEST_ID.json /etc/relical/ssh/known_hosts.$DEST_ID" | sort -u)" = 600:root ] || fail "the record or its known_hosts file is not 0600 root"
     px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e --arg h "$host" --arg f "$folder" '.type == "sftp" and .sftp.host == $h and .sftp.port == 2222 and .sftp.user == "u000000-sub1" and .sftp.path == $f' >/dev/null \
@@ -1251,7 +1251,7 @@ add_job() {
     fi
     out=$(postForm admin "$M/jobs/add" "$WORK/job-add-s2.html" "${f[@]}")
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add a job '$name' did not save: $(head -c 600 <<<"$out")"
-    [ "$old" = 1 ] || msg_page admin "$M/jobs/index" "$WORK/jobs-after-add.html" "Job $name saved" "J1 on the Jobs tab after Save on Add a job"
+    [ "$old" = 1 ] || msg_page admin "$M/jobs/index" "$WORK/jobs-after-add.html" "Job $name saved." "J1 on the Jobs tab after Save on Add a job"
     JOB_ID=$(job_id "$name")
 }
 
@@ -1594,8 +1594,8 @@ slice_2() {
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-s2-0.html")" = 200 ] || fail "the Jobs list"
     fix_check jobslist "$WORK/jobs-s2-0.html"
     n=$(list_time "$SLOT")
-    [ "$(grep -c "<td>$n</td>" "$WORK/jobs-s2-0.html")" = 2 ] || fail "the Jobs list does not show both new jobs with the next run '$n'"
-    grep -q '<td>Every backup</td>' "$WORK/jobs-s2-0.html" || fail "the Jobs list does not show Keeps 'Every backup' for Site archive"
+    [ "$(grep -c "<td class=\"relical-list-when relical-nowrap\">$n</td>" "$WORK/jobs-s2-0.html")" = 2 ] || fail "the Jobs list does not show both new jobs with the next run '$n'"
+    grep -q '<td><span class="relical-nowrap">Every backup</span></td>' "$WORK/jobs-s2-0.html" || fail "the Jobs list does not show Keeps 'Every backup' for Site archive"
     delay_h=$(due_started "$jh" "$SLOT" "$mark")
     delay_a=$(due_started "$ja" "$SLOT" "$mark")
     t=$(px "date -u -d @$((SLOT - 1)) +%Y-%m-%dT%H:%M:%SZ")
@@ -1750,6 +1750,8 @@ slice_2() {
     # each of the four counts as OK or as a warning.
     tile=$(perl -0ne 'print "$1|$2" if /relical-tile-value">(\d+ OK · \d+ failed)<.*?relical-tile-note">(.*?)<\/div>/s' "$WORK/overview-s2-1.html" | sed 's/<[^>]*>//g; s/[[:space:]]\+/ /g')
     [[ $tile =~ ^([0-9]+)\ OK\ ·\ 0\ failed\|(([0-9]+)\ warnings?)? ]] && [ $((BASH_REMATCH[1] + ${BASH_REMATCH[3]:-0})) = 4 ] || fail "Overview's Jobs tile does not count the four jobs that ran, Big sites (off) among them, none failed: '$tile'"
+    # SCREENS-4 8a: the notes name the job that is off, after the warnings and running notes.
+    [[ $tile =~ \|([0-9]+\ warnings?\ ·\ )?([0-9]+\ running\ ·\ )?1\ off\ ·\ last\ run\  ]] || fail "Overview's Jobs tile does not note '1 off' for Big sites after its other notes: '$tile'"
     screen_require jobs/index jobs/add jobs/edit index/index restore/index restore/files
     ok "Duplicate opens Add job filled as 'Copy of Hourly sites'; the Jobs list shows the four jobs, Big sites Off; Overview's Jobs tile counts the four jobs that ran, Big sites (off) among them, none failed ('$tile')"
 }
@@ -2275,7 +2277,7 @@ EOS
     fix_check jobslist "$WORK/jobs-hold-3.html"
     out=$(list_row "$WORK/jobs-hold-3.html" 'Daily backup')
     want="Daily backup | The whole subscription / Plesk configuration is not available yet. | The whole server (1) | Lab SFTP | Daily at 01:00 | 14 days · 8 weeks · 12 months | OK "
-    [[ $out == "$want"* ]] && [[ ${out#"$want"} =~ ^[0-9]{1,2}\ [A-Z][a-z]{2}\ [0-9]{4}\ [0-9]{2}:[0-9]{2}\ \|\ (.*)$ ]] && [ "${BASH_REMATCH[1]}" = "$(list_time "$(next_daily 01:00 1)")" ] \
+    [[ $out == "$want"* ]] && [[ ${out#"$want"} =~ ^(today\ [0-9]{2}:[0-9]{2}|[A-Z][a-z]{2}\ [0-9]{1,2}\ [A-Z][a-z]{2}(\ [0-9]{4})?\ [0-9]{2}:[0-9]{2})\ \|\ (.*)$ ]] && [ "${BASH_REMATCH[3]}" = "$(list_time "$(next_daily 01:00 1)")" ] \
         || fail "the Jobs list's row of Daily backup reads '$out', not '$want<time> | $(list_time "$(next_daily 01:00 1)")'"
     [ "$(get admin "$M/restore/index?dom_id=$DOM&job=$jd" "$WORK/restore-hold-3.html")" = 200 ] || fail "the restore points of Daily backup"
     grep -q '<h3 class="relical-section">Mail</h3>' "$WORK/restore-hold-3.html" && grep -q '>Restore mail</a>' "$WORK/restore-hold-3.html" \
@@ -2309,7 +2311,7 @@ EOS
 }
 
 slice_3() {
-    local n f t page out before after decoy fp d dl jl jd jm jy jh ja jb host ly lh want snap0 pA pB dA dB mA id rf counts0 counts1 T sum ok_msg slots kept saved cfg0 tile st
+    local n f t page out before after decoy fp d dl jl jd jm jy jh ja jb host ly lh want snap0 pA pB dA dB mA id rf counts0 counts1 T sum ok_msg slots kept saved cfg0 tile st k
     login admin admin
     jh=$(job_id 'Hourly sites')
     ja=$(job_id 'Site archive')
@@ -2319,7 +2321,9 @@ slice_3() {
     n=$(px 'cat /etc/relical/config.json' | jq '.jobs | length')
     [ "$(get admin "$M" "$WORK/s3-overview.html")" = 200 ] || fail "Overview"
     fix_check tabs "$WORK/s3-overview.html"
-    fix_check steps "$WORK/s3-overview.html" "both|Lab SFTP, test OK {time}|$n jobs"
+    k=$(px 'cat /etc/relical/config.json' | jq '[.jobs[] | select(.enabled == false)] | length')
+    # SCREENS-4 8a: step 2's line counts the jobs that are off.
+    if [ "$k" = 0 ]; then fix_check steps "$WORK/s3-overview.html" "both|Lab SFTP, test OK {time}|$n jobs"; else fix_check steps "$WORK/s3-overview.html" "both|Lab SFTP, test OK {time}|$n jobs, $k off"; fi
     # SCREENS-3 1c: the set-up block, the Jobs tile, Run all jobs now, the
     # Subscriptions table and the 0.3.0 link, in that order.
     perl -0ne 'my ($c) = m{<template\s+id="gen-id-[^"]*"\s*>(.*?)</template>}s; my @at = map { index($c, $_) } (q{<div id="relical-setup">}, q{class="relical-tile-value"}, q{id="relical-run-all"}, q{<th>Subscription</th>}, q{<a href="/modules/relical/index.php/index/settings">0.3.0 settings, status and email archiving</a>}); exit((grep { $_ < 0 } @at) || join(",", @at) ne join(",", sort { $a <=> $b } @at) ? 1 : 0)' "$WORK/s3-overview.html" \
@@ -2329,7 +2333,7 @@ slice_3() {
         fix_check tabs "$WORK/s3-$page.html"
         fix_check notyet "$WORK/s3-$page.html"
     done
-    ok "Overview with Lab SFTP and $n jobs: the six tabs; 'Set up backups in three steps' with Destinations Done ('Lab SFTP, test OK <time>'), Jobs Done ('$n jobs'), Recovery Not available yet and the recover line; then the Jobs tile, Run all jobs now, the Subscriptions table and the 0.3.0 link (SCREENS-3 1c); Recovery, Settings and Log each only 'Not available yet in this version.'"
+    ok "Overview with Lab SFTP and $n jobs: the six tabs; 'Set up backups in three steps' with Destinations Done ('Lab SFTP, test OK <time>'), Jobs Done ('$n jobs', with ', $k off' when $k of them are off), Recovery Not available yet and the recover line; then the Jobs tile, Run all jobs now, the Subscriptions table and the 0.3.0 link (SCREENS-3 1c); Recovery, Settings and Log each only 'Not available yet in this version.'"
 
     say "slice 3.2 Add a destination and the Destinations list"
     [ "$(get admin "$M/index/destination-add" "$WORK/s3-dest-add.html")" = 200 ] || fail "Add a destination"
@@ -2337,7 +2341,7 @@ slice_3() {
     [ "$(get admin "$M/index/destinations" "$WORK/s3-dests.html")" = 200 ] || fail "the Destinations tab"
     fix_check destlist "$WORK/s3-dests.html"
     out=$(list_row "$WORK/s3-dests.html" 'Lab SFTP')
-    [[ $out =~ ^Lab\ SFTP\ \|\ SFTP\ server\ \|\ u000000-sub1@sftp\.example\.test,\ port\ 2222,\ folder\ relical\ \|\ OK\ [0-9]{1,2}\ [A-Z][a-z]{2}\ [0-9]{4}\ [0-9]{2}:[0-9]{2}$ ]] \
+    [[ $out =~ ^Lab\ SFTP\ \|\ SFTP\ server\ \|\ u000000-sub1@sftp\.example\.test,\ port\ 2222,\ folder\ relical\ \|\ OK\ (today\ [0-9]{2}:[0-9]{2}|[A-Z][a-z]{2}\ [0-9]{1,2}\ [A-Z][a-z]{2}(\ [0-9]{4})?\ [0-9]{2}:[0-9]{2})$ ]] \
         || fail "the Destinations list's row of Lab SFTP reads '$out'"
     # The fix pass: the Host row's rules on both pages, Check host key of
     # a port without an SSH server, and a refused Save that leaves no
@@ -2624,7 +2628,7 @@ EOS
     fix_check jobslist "$WORK/s3-jobs.html"
     out=$(list_row "$WORK/s3-jobs.html" 'Daily backup')
     want="Daily backup | The whole subscription / Plesk configuration is not available yet. | The whole server (1) | Lab SFTP | Weekly on Sunday at 01:00 | 14 days · 8 weeks · 12 months | OK "
-    [[ $out == "$want"* ]] && [[ ${out#"$want"} =~ ^[0-9]{1,2}\ [A-Z][a-z]{2}\ [0-9]{4}\ [0-9]{2}:[0-9]{2}\ \|\ (.*)$ ]] && [ "${BASH_REMATCH[1]}" = "$(list_time "$(next_weekday sunday 01:00)")" ] \
+    [[ $out == "$want"* ]] && [[ ${out#"$want"} =~ ^(today\ [0-9]{2}:[0-9]{2}|[A-Z][a-z]{2}\ [0-9]{1,2}\ [A-Z][a-z]{2}(\ [0-9]{4})?\ [0-9]{2}:[0-9]{2})\ \|\ (.*)$ ]] && [ "${BASH_REMATCH[3]}" = "$(list_time "$(next_weekday sunday 01:00)")" ] \
         || fail "the Jobs list's row of Daily backup reads '$out', not '$want<time> | $(list_time "$(next_weekday sunday 01:00)")'"
     [[ $(list_row "$WORK/s3-jobs.html" 'Big sites') =~ \|\ Off$ ]] && grep -q 'relical-pill-off">Off</span></td>' "$WORK/s3-jobs.html" || fail "the Jobs list does not show Big sites Off in Next run: '$(list_row "$WORK/s3-jobs.html" 'Big sites')'"
     [ "$(list_row "$WORK/s3-jobs.html" 'Mail only' | cut -d'|' -f2)" = ' Mail only ' ] || fail "the Jobs list's Backs up of Mail only: '$(list_row "$WORK/s3-jobs.html" 'Mail only')'"
