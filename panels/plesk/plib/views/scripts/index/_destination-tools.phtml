@@ -13,9 +13,11 @@
  * and a greyed control is never posted (SCREENS-3 Shared patterns).
  *
  * The page script sets the rows in 4a's order
- * (DestinationsView::formOrder()), puts the word Port, Port's row and Check
- * host key with its result line into the Host row, right after the Host
- * field (DestinationsView::hostKey(); the owner, 12 November 2026), shows
+ * (DestinationsView::formOrder()), puts Host's error line, the word Port,
+ * Port's row and Check host key with its result line into the Host row,
+ * right after the Host field (DestinationsView::hostKey(); the owner, 12
+ * November 2026), clears Host's and Port's field errors when either is
+ * typed in or Check host key is pressed, shows
  * the rows of the chosen type and hides the other's
  * (DestinationsView::typeRows()), opens and closes More options, copies the
  * key, and asks index/destination-check (POST, with the form's forgery
@@ -166,13 +168,19 @@ $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
         previous = node;
     });
 
-    // Host, then the word Port with Port's row, then Check host key and its result line, in the Host row.
+    // Host, its error line, then the word Port with Port's row, then Check host key and its result line, in the Host row.
+    // Plesk writes a field's error into the first .field-errors of the .field-value that holds the field, so Host's own comes first.
     var hostKey = document.getElementById(cfg.hostKey.box);
     var hostField = document.querySelector('[name="' + cfg.hostKey.field + '"]');
     var hostValue = hostField && hostField.closest ? hostField.closest('.field-value') : null;
     var portRow = rowOf(cfg.hostKey.port);
+    var hostErrors = document.getElementById(cfg.hostKey.field + '-errors');
     if (hostValue && hostField.parentNode === hostValue) {
         var anchor = hostField;
+        if (hostErrors && hostErrors.parentNode === hostValue) {
+            hostValue.insertBefore(hostErrors, anchor.nextSibling);
+            anchor = hostErrors;
+        }
         if (portRow) {
             var word = document.createElement('span');
             word.id = 'relical-dest-port-word';
@@ -210,12 +218,24 @@ $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
         });
     }
 
+    // The field errors of Host and Port: the spans emptied and hidden, the rows no longer marked.
+    function clearErrors() {
+        [cfg.hostKey.field, cfg.hostKey.port].forEach(function (name) {
+            var span = document.getElementById(name + '-errors');
+            if (span) { span.textContent = ''; span.style.display = 'none'; }
+            var row = document.getElementById(name + '-form-row');
+            if (row && row.classList) { row.classList.remove('error'); }
+        });
+    }
+
     var line = document.getElementById('relical-host-key');
     var check = document.getElementById('relical-check-host-key');
     if (line && check) {
-        var forget = function () { var fp = field('fingerprint'); if (fp) { fp.value = ''; } text(line, ''); };
+        // Typing in Host or Port forgets the checked key and clears the line and the two rows' errors; so does Check host key.
+        var forget = function () { var fp = field('fingerprint'); if (fp) { fp.value = ''; } text(line, ''); clearErrors(); };
         ['host', 'port'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('input', forget); } });
         check.addEventListener('click', function () {
+            clearErrors();
             text(line, cfg.words.checking);
             post({ op: 'scan', id: cfg.id, host: value('host'), port: value('port') }, function (answer) {
                 if (!answer.ok) { pill(line, false, answer.message || cfg.words.noAnswer); return; }

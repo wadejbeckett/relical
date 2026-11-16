@@ -222,8 +222,19 @@ final class DestinationStoreTest extends TestCase
         $out = $this->f->save()->add('admin', self::payload(['host' => 'silent.example.test'] + DestinationFakes::VALUES, DestinationFakes::FINGERPRINT));
 
         self::assertFalse($out['ok']);
-        self::assertStringContainsString('did not offer an ed25519 host key', $out['message']);
+        self::assertSame('silent.example.test gave no ED25519 host key on port 22. Check the host name and the port, and that the backup server lets this server in, then test again.', $out['message'], 'SCREENS-3 4c\'s sentence, ending as 4d\'s');
+        self::assertSame([], $this->f->tests, 'not even tested');
         self::assertSame([], $this->f->files());
+    }
+
+    /** Test connection of a host that gives no key says so as Save does. */
+    public function testATestOfAHostThatOffersNoKeySaysSo(): void
+    {
+        self::assertSame(
+            ['ok' => false, 'message' => 'sftp.example.test gave no ED25519 host key on port 2223. Check the host name and the port, and that the backup server lets this server in, then test again.'],
+            $this->f->save()->test(['id' => null, 'connection' => ['host' => 'sftp.example.test', 'port' => 2223, 'user' => 'relical', 'path' => 'relical'], 'fingerprint' => DestinationFakes::FINGERPRINT])
+        );
+        self::assertSame([], $this->f->tests);
     }
 
     public function testSavingANewDestinationNeedsACheckedHostKey(): void
@@ -589,6 +600,29 @@ final class DestinationStoreTest extends TestCase
             $this->f->save()->scan(['id' => null, 'host' => 'quiet.example.test', 'port' => 2222])
         );
         self::assertSame([], $this->f->files());
+    }
+
+    /**
+     * SCREENS-3 4c, "No key given" (a closed port, an unknown host name):
+     * the host and the port as typed, and what to do, never the bracketed
+     * known_hosts name.
+     */
+    public function testAHostKeyCheckOfAHostThatGivesNoKeySaysSoInTheSheetsWords(): void
+    {
+        self::assertSame(
+            ['ok' => false, 'message' => 'sftp.example.test gave no ED25519 host key on port 2223. Check the host name and the port, and that the backup server lets this server in, then press Check host key again.'],
+            $this->f->save()->scan(['id' => null, 'host' => 'sftp.example.test', 'port' => 2223])
+        );
+        self::assertSame([], $this->f->files());
+    }
+
+    /** Another refusal of the scan (a key for another host) is not reworded. */
+    public function testAHostKeyCheckAnsweredForAnotherHostIsStillRefused(): void
+    {
+        $this->f->scanOutput = '[other.example.test]:2223 ssh-ed25519 ' . DestinationFakes::KEY . "\n";
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('ssh-keyscan answered for [other.example.test]:2223, not [sftp.example.test]:2223');
+        $this->f->save()->scan(['id' => null, 'host' => 'sftp.example.test', 'port' => 2223]);
     }
 
     // ----- records of releases 1 to 3, and the folder on this server -----

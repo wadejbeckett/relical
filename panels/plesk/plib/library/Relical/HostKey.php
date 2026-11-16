@@ -18,6 +18,8 @@ final class HostKey
 {
     public const TYPE = 'ssh-ed25519';
     public const FINGERPRINT = '/^SHA256:[A-Za-z0-9+\/]{43}$/D';
+    /** The code of fromKeyscan()'s refusal when the scan holds no ed25519 key at all (a closed port, an unknown host). */
+    public const NO_KEY = 1;
 
     /** @param string $blob the decoded key (wire format) */
     private function __construct(private string $blob)
@@ -41,7 +43,7 @@ final class HostKey
      * ignored; the output must hold exactly one ed25519 key, for exactly
      * the scanned host.
      *
-     * @throws InvalidArgumentException naming what was wrong
+     * @throws InvalidArgumentException naming what was wrong; with the code NO_KEY when the output holds no ed25519 key
      */
     public static function fromKeyscan(string $output, Destination $destination): self
     {
@@ -61,7 +63,7 @@ final class HostKey
             $keys[] = self::fromBase64($fields[2]);
         }
         if ($keys === []) {
-            throw new InvalidArgumentException(sprintf('%s did not offer an ed25519 host key', $destination->knownHostsName()));
+            throw new InvalidArgumentException(sprintf('%s did not offer an ed25519 host key', $destination->knownHostsName()), self::NO_KEY);
         }
         if (count($keys) > 1) {
             throw new InvalidArgumentException(sprintf('%s offered more than one ed25519 host key', $destination->knownHostsName()));
