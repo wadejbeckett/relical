@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Noiz\Relical\Tests;
 
+use Noiz\Relical\BackupJobRules;
 use Noiz\Relical\ConfigWriter;
 use Noiz\Relical\CoreRules;
 use PHPUnit\Framework\TestCase;
@@ -226,5 +227,56 @@ final class CoreRulesTest extends TestCase
     public function testRenderedSftpArgsAreAcceptedByTheCore(): void
     {
         self::assertContains(ConfigWriter::sftpArgs(23), self::fixture()['sftp_args']['accept']);
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, bool}> */
+    public static function keepCases(): iterable
+    {
+        $keep = self::fixture()['keep'];
+        self::assertNotEmpty($keep['accept']);
+        self::assertNotEmpty($keep['refuse']);
+        foreach (['accept' => true, 'refuse' => false] as $key => $want) {
+            foreach ($keep[$key] as $case) {
+                yield sprintf('keep %s %s', $key, json_encode($case)) => [$case, $want];
+            }
+        }
+    }
+
+    /**
+     * A job's Keep: the extension's rules take and refuse exactly what the
+     * core's jobKeep does (the core reads the same section of the fixture).
+     * A record file is the strict reading of the two: a Keep the core
+     * refuses must not reach a record.
+     *
+     * @dataProvider keepCases
+     * @param array<string, mixed> $keep
+     */
+    public function testSharedKeepCases(array $keep, bool $want): void
+    {
+        $record = BackupJobRules::create(
+            'j1',
+            BackupJobRules::values(BackupJobStoreTest::FORM, ['d1']),
+            'admin',
+            '2026-11-13T09:00:00Z'
+        );
+        // The record file as the extension writes it: `yearly` only above
+        // 0 (a record that writes `yearly` 0 fails the read).
+        $record['keep'] = ($keep['yearly'] ?? null) === 0 ? array_diff_key($keep, ['yearly' => 0]) : $keep;
+        $file = json_encode(array_diff_key($record, ['whole_subscription' => true]), JSON_THROW_ON_ERROR);
+        $read = true;
+        try {
+            BackupJobRules::decode($file, 'j1');
+        } catch (\InvalidArgumentException $e) {
+            $read = false;
+        }
+        self::assertSame($want, $read, 'the record file');
+
+        if (($keep['everything'] ?? false) === true) {
+            // Keep everything stores every count as 0, so a count above 0
+            // beside it is refused in the record, not at Save.
+            return;
+        }
+        $errors = BackupJobRules::errors(['keep' => $keep] + BackupJobStoreTest::FORM, ['d1']);
+        self::assertSame($want, !array_key_exists('keep', $errors), 'refused at Save');
     }
 }

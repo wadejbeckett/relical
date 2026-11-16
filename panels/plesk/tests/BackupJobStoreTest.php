@@ -130,7 +130,7 @@ final class BackupJobStoreTest extends TestCase
             'destination' => 'd1',
             'runs' => ['every' => 'daily', 'hours' => 0, 'minute' => 0, 'at' => '01:00', 'weekday' => '', 'month_day' => ''],
             'runs_since' => self::NOW,
-            'keep' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => false],
+            'keep' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => 0, 'last' => 0, 'everything' => false],
             'warn_hours' => 0,
             'customers_may_restore' => false,
             'notify' => '',
@@ -159,7 +159,7 @@ final class BackupJobStoreTest extends TestCase
         $record = $this->store()->add('admin', BackupJobRules::addPayload(self::payload($form)), ['d1']);
 
         self::assertSame(['files', 'db'], $record['sources']);
-        self::assertSame(['hourly' => 0, 'daily' => 7, 'weekly' => 0, 'monthly' => 0, 'last' => 3, 'everything' => false], $record['keep']);
+        self::assertSame(['hourly' => 0, 'daily' => 7, 'weekly' => 0, 'monthly' => 0, 'yearly' => 0, 'last' => 3, 'everything' => false], $record['keep']);
     }
 
     /** @return iterable<string, array{array<string, mixed>, string, string}> */
@@ -176,7 +176,7 @@ final class BackupJobStoreTest extends TestCase
         yield 'no destination' => [['destination' => ''], 'destination', 'Choose a destination.'];
         yield 'a destination that is not there' => [['destination' => 'd7'], 'destination', 'Choose a destination.'];
         yield 'the 0.3.0 destination' => [['destination' => 'storagebox'], 'destination', 'Choose a destination.'];
-        yield 'every count 0' => [['keep' => $zero], 'keep', 'Keep at least one copy: set one count above 0.'];
+        yield 'every count 0' => [['keep' => $zero], 'keep', 'Keep at least one backup: set one line above 0.'];
         yield 'a count above 999' => [['keep' => ['daily' => 1000] + $zero], 'keep', 'Use a whole number from 0 to 999.'];
         yield 'a count below 0' => [['keep' => ['daily' => -1, 'weekly' => 3] + $zero], 'keep', 'Use a whole number from 0 to 999.'];
         yield 'a count that is not a number' => [['keep' => ['daily' => 'x'] + $zero], 'keep', 'Use a whole number from 0 to 999.'];
@@ -211,7 +211,7 @@ final class BackupJobStoreTest extends TestCase
             'name' => 'Give the job a name.',
             'sources' => 'Tick at least one part.',
             'destination' => 'Choose a destination.',
-            'keep' => 'Keep at least one copy: set one count above 0.',
+            'keep' => 'Keep at least one backup: set one line above 0.',
         ], BackupJobRules::errors($blank, []));
     }
 
@@ -368,7 +368,6 @@ final class BackupJobStoreTest extends TestCase
         yield 'weekly with a month day' => [['month_day' => '3'] + $weekly];
         yield 'a key missing' => [array_diff_key($daily, ['weekday' => true])];
         yield 'an unknown key' => [$daily + ['timezone' => 'UTC']];
-        yield 'no runs' => [null];
         yield 'runs as text' => ['daily at 01:00'];
         yield 'runs as a list' => [array_values($daily)];
     }
@@ -387,18 +386,19 @@ final class BackupJobStoreTest extends TestCase
         } catch (InvalidArgumentException $e) {
             self::assertNotInstanceOf(BackupJobRefused::class, $e);
         }
-        if (is_array($runs) || $runs === null) {
+        if (is_array($runs)) {
             $this->expectException(InvalidArgumentException::class);
-            BackupJobRules::setPayload(self::payload(['rev' => 1, 'name' => 'N', 'runs' => $runs ?? 'none', 'leave_out_logs' => true]));
+            BackupJobRules::setPayload(self::payload(['rev' => 1, 'name' => 'N', 'runs' => $runs, 'leave_out_logs' => true]));
         }
     }
 
     /**
-     * Keep everything stores the five counts as 0 whatever was posted, and
-     * reaches the configuration so: a Keep everything job rendered with a
-     * Keep table would be thinned by its forget.
+     * Keep everything stores the six counts as 0 whatever was posted, and
+     * reaches the configuration so (its years line, 0, is not written): a
+     * Keep everything job rendered with a Keep table would be thinned by
+     * its forget.
      */
-    public function testKeepEverythingStoresTheFiveCountsAs0WhateverWasPosted(): void
+    public function testKeepEverythingStoresTheSixCountsAs0WhateverWasPosted(): void
     {
         $store = $this->store();
         foreach ([
@@ -409,11 +409,12 @@ final class BackupJobStoreTest extends TestCase
             $form = ['name' => 'Archive ' . $n, 'keep' => $counts + ['everything' => true]] + self::FORM;
             self::assertSame([], BackupJobRules::errors(BackupJobRules::addPayload(self::payload($form)), ['d1']), 'nothing is refused under Keep');
             $record = $store->add('admin', BackupJobRules::addPayload(self::payload($form)), ['d1']);
-            $everything = ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => true];
+            $everything = ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 0, 'last' => 0, 'everything' => true];
+            $entry = array_diff_key($everything, ['yearly' => 0]);
             self::assertSame($everything, $record['keep']);
             self::assertSame($everything, $store->get($record['id'])['keep']);
-            self::assertSame($everything, BackupJobRules::configEntry($store->get($record['id']))['keep']);
-            self::assertSame($everything, $this->auditLines()[$n]['after']['keep']);
+            self::assertSame($entry, BackupJobRules::configEntry($store->get($record['id']))['keep'], 'a years line of 0 is not written');
+            self::assertSame($entry, $this->auditLines()[$n]['after']['keep']);
         }
     }
 
@@ -488,43 +489,44 @@ final class BackupJobStoreTest extends TestCase
         $others = array_flip(['rev', 'name', 'changed', 'changed_by']);
         self::assertSame(array_diff_key($first, $others), array_diff_key($renamed, $others));
 
-        $hourly = ['every' => 'hours', 'hours' => 2, 'minute' => 15, 'at' => '', 'weekday' => '', 'month_day' => ''];
+        // Hourly would be J5 for this job (it keeps no hourly backups).
+        $weekly = ['every' => 'weekly', 'hours' => 0, 'minute' => 0, 'at' => '02:00', 'weekday' => 'sunday', 'month_day' => ''];
         $this->now = '2026-11-13T08:00:00Z';
-        $rescheduled = $store->set('j1', 'admin', 2, 'Nightly sites', $hourly, true);
-        self::assertSame([3, $hourly, '2026-11-13T08:00:00Z'], [$rescheduled['rev'], $rescheduled['runs'], $rescheduled['runs_since']]);
+        $rescheduled = $store->set('j1', 'admin', 2, 'Nightly sites', $weekly, true);
+        self::assertSame([3, $weekly, '2026-11-13T08:00:00Z'], [$rescheduled['rev'], $rescheduled['runs'], $rescheduled['runs_since']]);
         $others = array_flip(['rev', 'runs', 'runs_since', 'changed', 'changed_by']);
         self::assertSame(array_diff_key($renamed, $others), array_diff_key($rescheduled, $others));
 
         try {
-            $store->set('j1', 'admin', 1, 'Older page', $hourly, true);
+            $store->set('j1', 'admin', 1, 'Older page', $weekly, true);
             self::fail('a stale change was stored');
         } catch (InvalidArgumentException $e) {
             self::assertSame(BackupJobStore::STALE, $e->getMessage());
         }
         try {
-            $store->set('j1', 'admin', 3, ' ', $hourly, true);
+            $store->set('j1', 'admin', 3, ' ', $weekly, true);
             self::fail('an empty name was stored');
         } catch (BackupJobRefused $e) {
             self::assertSame(['name' => 'Give the job a name.'], $e->errors);
         }
         foreach (['<b>Nightly</b>', 'Sites > nightly'] as $name) {
             try {
-                $store->set('j1', 'admin', 3, $name, $hourly, true);
+                $store->set('j1', 'admin', 3, $name, $weekly, true);
                 self::fail('a name with "<" or ">" was stored');
             } catch (BackupJobRefused $e) {
                 self::assertSame(['name' => BackupJobRules::NAME_BAD], $e->errors);
             }
         }
-        try {
-            $store->set('j1', 'admin', 3, 'Nightly sites', null, true);
-            self::fail('a job lost its Runs');
-        } catch (InvalidArgumentException $e) {
-            self::assertNotInstanceOf(BackupJobRefused::class, $e);
-            self::assertSame('job j1 runs on its Runs; a save cannot take them away', $e->getMessage());
-        }
-        self::assertSame($rescheduled, $store->get('j1'));
+        // A saved job may be moved to "Only when I press Run now"
+        // (SCREENS-3 6e, open point 4); its runs_since stays as it was.
+        $this->now = '2026-11-14T09:30:00Z';
+        $byHand = $store->set('j1', 'admin', 3, 'Nightly sites', null, true);
+        self::assertSame([4, null, '2026-11-13T08:00:00Z'], [$byHand['rev'], $byHand['runs'], $byHand['runs_since']]);
+        self::assertSame($byHand, $store->get('j1'));
+        self::assertSame($byHand, BackupJobRules::decode(BackupJobRules::encode($byHand), 'j1'), 'the record reads back with its runs_since');
+        self::assertSame([null, '2026-11-13T08:00:00Z'], [BackupJobRules::configEntry($byHand)['runs'], BackupJobRules::configEntry($byHand)['runs_since']]);
         self::assertSame(['job-add', 'job-set', 'job-set', 'job-set', 'job-set', 'job-set', 'job-set', 'job-set'], array_column($this->auditLines(), 'kind'));
-        self::assertSame(['ok', 'ok', 'ok', 'refused: ' . BackupJobStore::STALE, 'refused: Give the job a name.', 'refused: ' . BackupJobRules::NAME_BAD, 'refused: ' . BackupJobRules::NAME_BAD, 'refused: job j1 runs on its Runs; a save cannot take them away'], array_column($this->auditLines(), 'result'));
+        self::assertSame(['ok', 'ok', 'ok', 'refused: ' . BackupJobStore::STALE, 'refused: Give the job a name.', 'refused: ' . BackupJobRules::NAME_BAD, 'refused: ' . BackupJobRules::NAME_BAD, 'ok'], array_column($this->auditLines(), 'result'));
     }
 
     public function testTurnOffAndTurnOnChangeOnlyOnOrOffWithTheirRevision(): void
@@ -715,6 +717,8 @@ final class BackupJobStoreTest extends TestCase
         // A record of a job that is not the whole subscription has no
         // whole_subscription key (encode()); an override may add one.
         $created = array_diff_key(BackupJobRules::create('j1', $values, 'admin', self::NOW), ['whole_subscription' => true]);
+        // Nor a `yearly` of 0 in its Keep (keepFile()).
+        $created['keep'] = array_diff_key($created['keep'], ['yearly' => 0]);
         $record = array_diff_key(array_replace($created, $override), array_flip($drop));
         self::assertSame(BackupJobRules::create('j1', $values, 'admin', self::NOW), BackupJobRules::decode(json_encode($created, JSON_THROW_ON_ERROR), 'j1'));
 
@@ -1083,5 +1087,210 @@ final class BackupJobStoreTest extends TestCase
             self::assertStringContainsString('leave_out_logs', $e->getMessage());
         }
         self::assertSame($kept, $store->get('j2'));
+    }
+
+    // ----- slice 3: one backup a year, Run now only and J5 -----
+
+    /**
+     * A Keep's years line reaches the record and the configuration entry,
+     * between the months line and the newest line, and is written only
+     * above 0, so every record and entry of releases 1 to 3 is unchanged.
+     */
+    public function testTheYearsLineIsWrittenOnlyAboveZeroAndBetweenMonthlyAndLast(): void
+    {
+        $keep = ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => 2, 'last' => 0, 'everything' => false];
+        $record = $this->store()->add('admin', BackupJobRules::addPayload(self::payload(['keep' => $keep] + self::FORM)), ['d1']);
+
+        self::assertSame($keep, $record['keep']);
+        $file = (string) file_get_contents($this->dir . '/etc/jobs/j1.json');
+        self::assertStringContainsString("\"monthly\": 12,\n        \"yearly\": 2,\n        \"last\": 0", $file);
+        self::assertSame($record, BackupJobRules::decode($file, 'j1'));
+        self::assertSame(['hourly', 'daily', 'weekly', 'monthly', 'yearly', 'last', 'everything'], array_keys(BackupJobRules::configEntry($record)['keep']));
+        self::assertSame(2, BackupJobRules::configEntry($record)['keep']['yearly']);
+
+        // Without a years line nothing is written, in the record or the entry.
+        $plain = $this->store()->add('admin', BackupJobRules::addPayload(self::payload(['name' => 'Plain'] + self::FORM)), ['d1']);
+        self::assertSame(0, $plain['keep']['yearly']);
+        self::assertStringNotContainsString('yearly', (string) file_get_contents($this->dir . '/etc/jobs/j2.json'));
+        self::assertSame(['hourly', 'daily', 'weekly', 'monthly', 'last', 'everything'], array_keys(BackupJobRules::configEntry($plain)['keep']));
+        self::assertSame($plain, BackupJobRules::decode(BackupJobRules::encode($plain), 'j2'));
+    }
+
+    /**
+     * A record file is read as strictly as it is written: its years line
+     * stands between `monthly` and `last`, the Keep's keys in their order,
+     * and only above 0 (the extension never writes `yearly` 0), so every
+     * record that reads writes back byte for byte.
+     */
+    public function testARecordReadsAYearsLineOnlyInItsPlaceAndOnlyAboveZero(): void
+    {
+        $record = $this->store()->add('admin', BackupJobRules::addPayload(self::payload(self::FORM)), ['d1']);
+        $file = json_decode(BackupJobRules::encode(['keep' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => 2, 'last' => 0, 'everything' => false]] + $record), true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame(['hourly', 'daily', 'weekly', 'monthly', 'yearly', 'last', 'everything'], array_keys($file['keep']));
+        self::assertSame(2, BackupJobRules::decode(json_encode($file, JSON_THROW_ON_ERROR), 'j1')['keep']['yearly'], 'in its place it reads');
+
+        $bad = [
+            'yearly after last' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'yearly' => 3, 'everything' => false],
+            'yearly first' => ['yearly' => 3, 'hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => false],
+            'yearly 0 written' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => 0, 'last' => 0, 'everything' => false],
+            'counts out of order' => ['daily' => 14, 'hourly' => 0, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => false],
+        ];
+        foreach ($bad as $case => $keep) {
+            try {
+                BackupJobRules::decode(json_encode(['keep' => $keep] + $file, JSON_THROW_ON_ERROR), 'j1');
+                self::fail('a record with ' . $case . ' was read');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('keep', $e->getMessage(), $case);
+            }
+        }
+    }
+
+    /**
+     * An add payload may leave `yearly` out, but where it is there it
+     * stands between `monthly` and `last` (contract, "Job records: years
+     * in Keep and Run now only"); a payload that sends `yearly` 0 in its
+     * place is taken, as the built form's payload is.
+     */
+    public function testAnAddPayloadTakesAYearsLineOnlyBetweenMonthlyAndLast(): void
+    {
+        $inPlace = ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => 0, 'last' => 0, 'everything' => false];
+        self::assertSame($inPlace, BackupJobRules::addPayload(self::payload(['keep' => $inPlace] + self::FORM))['keep']);
+
+        $bad = [
+            'yearly after last' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'yearly' => 2, 'everything' => false],
+            'yearly first' => ['yearly' => 2, 'hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => false],
+            'yearly before monthly' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'yearly' => 2, 'monthly' => 12, 'last' => 0, 'everything' => false],
+            'yearly after everything' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => false, 'yearly' => 2],
+        ];
+        foreach ($bad as $case => $keep) {
+            try {
+                BackupJobRules::addPayload(self::payload(['keep' => $keep] + self::FORM));
+                self::fail('an add payload with ' . $case . ' was taken');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('yearly', $e->getMessage(), $case);
+            }
+        }
+    }
+
+    /**
+     * An add payload without `yearly` reads it as 0 (the built form sends
+     * none until the years line is on it); a Keep of years only is saved;
+     * a years line that is not a whole number from 0 to 999 is refused
+     * under Keep.
+     */
+    public function testAnAddPayloadWithoutAYearsLineReadsItAsZeroAndYearsOnlyIsSaved(): void
+    {
+        $without = BackupJobRules::addPayload(self::payload(self::FORM));
+        self::assertSame(['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => 0, 'last' => 0, 'everything' => false], $without['keep']);
+
+        $years = ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 2, 'last' => 0, 'everything' => false];
+        $record = $this->store()->add('admin', BackupJobRules::addPayload(self::payload(['keep' => $years] + self::FORM)), ['d1']);
+        self::assertSame($years, $record['keep']);
+        self::assertSame([], BackupJobRules::errors(['keep' => $years] + self::FORM, ['d1']));
+
+        $line = static fn (mixed $yearly): array => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => $yearly, 'last' => 0, 'everything' => false];
+        foreach ([0, 1, 999, '0', '999'] as $count) {
+            self::assertSame([], BackupJobRules::errors(['keep' => $line($count)] + self::FORM, ['d1']), (string) $count);
+        }
+        foreach ([1000, -1, '1000', 1.5, 'x', null] as $bad) {
+            self::assertSame(['keep' => BackupJobRules::KEEP_RANGE], BackupJobRules::errors(['keep' => $line($bad)] + self::FORM, ['d1']), json_encode($bad));
+        }
+        try {
+            $this->store()->add('admin', BackupJobRules::addPayload(self::payload(['keep' => $line(1000)] + self::FORM)), ['d1']);
+            self::fail('a years line above 999 was stored');
+        } catch (BackupJobRefused $e) {
+            self::assertSame(['keep' => BackupJobRules::KEEP_RANGE], $e->errors);
+        }
+    }
+
+    /** Every line 0 is refused under Keep, word for word (SCREENS-3 row 53). */
+    public function testEveryLineZeroIsRefusedWithTheWordsOfTheScreens(): void
+    {
+        self::assertSame('Keep at least one backup: set one line above 0.', BackupJobRules::KEEP_ZERO);
+        $zero = ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 0, 'last' => 0, 'everything' => false];
+
+        self::assertSame(['keep' => BackupJobRules::KEEP_ZERO], BackupJobRules::errors(['keep' => $zero] + self::FORM, ['d1']));
+        try {
+            $this->store()->add('admin', BackupJobRules::addPayload(self::payload(['keep' => $zero] + self::FORM)), ['d1']);
+            self::fail('a job that keeps nothing was stored');
+        } catch (BackupJobRefused $e) {
+            self::assertSame(['keep' => 'Keep at least one backup: set one line above 0.'], $e->errors);
+        }
+        self::assertSame([], $this->files());
+    }
+
+    /**
+     * Add a job may store a job that runs only when Run now is pressed:
+     * the record has no Runs and no `runs_since`, and its configuration
+     * entry has `runs` null and no `runs_since`.
+     */
+    public function testAJobMayBeAddedToRunOnlyWhenRunNowIsPressed(): void
+    {
+        $record = $this->store()->add('admin', BackupJobRules::addPayload(self::payload(['runs' => null] + self::FORM)), ['d1']);
+
+        self::assertSame([null, null, true, null], [$record['runs'], $record['runs_since'], $record['enabled'], $record['turned_off']]);
+        $file = (string) file_get_contents($this->dir . '/etc/jobs/j1.json');
+        self::assertArrayNotHasKey('runs_since', json_decode($file, true, 32, JSON_THROW_ON_ERROR));
+        self::assertSame($record, BackupJobRules::decode($file, 'j1'));
+        self::assertSame($record, $this->store()->get('j1'));
+        $entry = BackupJobRules::configEntry($record);
+        self::assertNull($entry['runs']);
+        self::assertArrayNotHasKey('runs_since', $entry);
+
+        // Its next save may give it Runs, which then count from that save.
+        $this->now = self::LATER;
+        $scheduled = $this->store()->set('j1', 'admin', 1, 'Website backup', BackupJobRules::DEFAULT_RUNS, true);
+        self::assertSame([BackupJobRules::DEFAULT_RUNS, self::LATER], [$scheduled['runs'], $scheduled['runs_since']]);
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, ?array<string, int|string>, bool}> */
+    public static function hourlySaves(): iterable
+    {
+        $hourly = ['every' => 'hours', 'hours' => 2, 'minute' => 15, 'at' => '', 'weekday' => '', 'month_day' => ''];
+        $everything = ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 0, 'last' => 0, 'everything' => true];
+        $table = ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => 0, 'last' => 0, 'everything' => false];
+        $kept = ['hourly' => 24, 'daily' => 7, 'weekly' => 0, 'monthly' => 0, 'yearly' => 0, 'last' => 0, 'everything' => false];
+
+        yield 'daily to hourly, no hourly line' => [['keep' => $table], $hourly, false];
+        yield 'weekly to hourly, no hourly line' => [['keep' => $table, 'runs' => ['every' => 'weekly', 'hours' => 0, 'minute' => 0, 'at' => '02:00', 'weekday' => 'sunday', 'month_day' => '']], $hourly, false];
+        yield 'run now only to hourly, no hourly line' => [['keep' => $table, 'runs' => null], $hourly, false];
+        yield 'keeping every backup' => [['keep' => $everything], $hourly, true];
+        yield 'already hourly with an hours count of 0' => [['keep' => $table, 'runs' => ['every' => 'hours', 'hours' => 12, 'minute' => 0, 'at' => '', 'weekday' => '', 'month_day' => '']], $hourly, true];
+        yield 'an hourly line of its own' => [['keep' => $kept], $hourly, true];
+        yield 'daily to weekly' => [['keep' => $table], ['every' => 'weekly', 'hours' => 0, 'minute' => 0, 'at' => '02:00', 'weekday' => 'sunday', 'month_day' => ''], true];
+        yield 'daily to run now only' => [['keep' => $table], null, true];
+    }
+
+    /**
+     * J5 (SCREENS-3 7c): a saved job that keeps rows without an hourly
+     * line, and did not run hourly, is not moved to Hourly; nothing is
+     * stored, and the refusal stands under Runs, word for word.
+     *
+     * @dataProvider hourlySaves
+     * @param array<string, mixed>       $form the Add job form's values
+     * @param ?array<string, int|string> $runs the Runs the save sends
+     */
+    public function testAMoveToHourlyIsRefusedOnlyWhereItWouldKeepTheLastBackupOfEachDay(array $form, ?array $runs, bool $stored): void
+    {
+        $store = $this->store();
+        $saved = $store->add('admin', BackupJobRules::addPayload(self::payload($form + self::FORM)), ['d1']);
+        $this->now = self::LATER;
+
+        if (!$stored) {
+            try {
+                $store->set('j1', 'admin', 1, 'Website backup', $runs, true);
+                self::fail('a job that keeps no hourly backups was made hourly');
+            } catch (BackupJobRefused $e) {
+                self::assertSame(['runs' => 'Not saved: this job keeps no hourly backups, so running it every few hours would keep only the last backup of each day. Add a new hourly job instead.'], $e->errors);
+            }
+            self::assertSame($saved, $store->get('j1'), 'nothing stored');
+            self::assertSame('refused: ' . BackupJobRules::HOURLY_NOT_KEPT, $this->auditLines()[1]['result']);
+            self::assertNull($this->auditLines()[1]['after']);
+
+            return;
+        }
+        $new = $store->set('j1', 'admin', 1, 'Website backup', $runs, true);
+        self::assertSame([2, $runs], [$new['rev'], $new['runs']]);
+        self::assertSame($new, $store->get('j1'));
     }
 }
