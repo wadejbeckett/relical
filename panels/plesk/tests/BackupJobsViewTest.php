@@ -1699,7 +1699,8 @@ final class BackupJobsViewTest extends TestCase
             self::assertLessThan(strpos($html, 'id="plesk-form"'), strpos($html, 'id="relical-duplicate"'), 'the toolbar, then the form');
             self::assertSame([], PageMarkup::scriptsBeforeForm($html));
             $at = (int) strpos($html, '</form>', (int) strpos($html, 'id="plesk-form"'));
-            foreach (['id="relical-job-fixed"', 'id="relical-job-saved"', 'id="relical-job-saved-subscriptions"', 'id="relical-job-runs"', 'id="relical-job-saved-keep"', 'id="relical-job-more"'] as $part) {
+            // In the markup the Runs row follows the saved Keep, so its script stands after the result line; the order list puts it first.
+            foreach (['id="relical-job-fixed"', 'id="relical-job-saved"', 'id="relical-job-saved-subscriptions"', 'id="relical-job-saved-keep"', 'id="relical-job-runs"', 'id="relical-job-more"'] as $part) {
                 self::assertGreaterThan($at, $at = (int) strpos($html, $part), $part . ' follows');
             }
         }
@@ -2322,8 +2323,12 @@ final class BackupJobsViewTest extends TestCase
             self::assertSame([], PageMarkup::idsLookedUpBeforeTheyStand($html), $page);
         }
 
-        // The Runs script asks for each line when it shows an answer.
+        // The Runs script stands after the result line, and asks for each
+        // line when it shows an answer.
         foreach (['Add a job' => $pages['Add a job'], 'a saved job' => $pages['a saved job']] as $page => $html) {
+            $result = strpos($html, 'id="relical-keep-result"');
+            self::assertIsInt($result, $page);
+            self::assertGreaterThan($result, strpos($html, '<script', (int) strpos($html, 'id="relical-runs"')), $page . ': the Runs script follows the result line');
             $script = PageMarkup::script($html, 'relical-runs');
             self::assertStringContainsString("function show(answer) { var next = document.getElementById(cfg.lines.next); var never = document.getElementById(cfg.lines.never); var result = document.getElementById(cfg.lines.result); if (next) { next.textContent = answer.next_runs; next.hidden = answer.never === true; } if (never) { never.hidden = answer.never !== true; } if (result) { result.textContent = answer.result; }", $script, $page);
             self::assertStringContainsString('function showRuns() { var choice = every ? every.value : \'\'; var shown = cfg.shows[choice] || []; var next = document.getElementById(cfg.lines.next); var never = document.getElementById(cfg.lines.never);', $script, $page);

@@ -167,18 +167,27 @@ final class PageMarkup
     }
 
     /**
-     * The page script that follows the element with $id, without its
-     * comment lines and with its runs of white space made one space, so a
-     * test can pin what the script does with the lists of its data-config.
+     * The page script of the element with $id: the first script after it
+     * that reads it (getElementById('$id')), else the first script after
+     * it; without its comment lines and with its runs of white space made
+     * one space, so a test can pin what the script does with the lists of
+     * its data-config.
      */
     public static function script(string $html, string $id): string
     {
         $at = strpos($html, 'id="' . $id . '"');
-        if ($at === false || preg_match('#<script[^>]*>(.*?)</script>#s', $html, $m, 0, $at) !== 1) {
+        if ($at === false || preg_match_all('#<script[^>]*>(.*?)</script>#s', $html, $m, PREG_PATTERN_ORDER, $at) < 1) {
             return '';
         }
+        $body = $m[1][0];
+        foreach ($m[1] as $candidate) {
+            if (str_contains($candidate, "getElementById('" . $id . "')")) {
+                $body = $candidate;
+                break;
+            }
+        }
 
-        $code = (string) preg_replace('#^\s*//.*$#m', '', $m[1]);
+        $code = (string) preg_replace('#^\s*//.*$#m', '', $body);
 
         return (string) preg_replace('/\s+/', ' ', $code);
     }

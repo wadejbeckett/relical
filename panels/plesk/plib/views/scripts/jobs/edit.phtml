@@ -81,10 +81,10 @@ $keep = $this->savedKeep;
         <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php foreach ($row['lines'] as $line): ?><span class="relical-hint"><?php echo $e($line); ?></span><?php endforeach; ?></div></div>
     </div>
     <?php endforeach; ?>
-    <?php include __DIR__ . '/_runs.phtml'; ?>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-saved-keep">
         <div class="relical-row"><span class="relical-label"><?php echo $e($keep['label']); ?></span><div><?php foreach ($keep['lines'] as $line): ?><span class="relical-saved-line"><?php echo $e($line); ?></span><?php endforeach; ?><span class="relical-hint" id="relical-keep-result" aria-live="polite"><?php echo $e($this->forecast['result']); ?></span></div></div>
     </div>
+    <?php include __DIR__ . '/_runs.phtml'; ?>
     <span class="relical-hint" id="<?php echo $e($this->jobScript['j5Hint']); ?>" hidden><?php echo $e($this->jobScript['j5']['message']); ?></span>
     <?php include __DIR__ . '/_more-options.phtml'; ?>
 </div>

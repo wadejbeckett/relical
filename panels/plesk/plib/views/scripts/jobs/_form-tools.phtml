@@ -12,8 +12,9 @@
  * with no destination, and More options (_more-options.phtml).
  *
  * The page script stands after the form and after every row it places
- * (the Runs row comes first, with its own script, which fills it with the
- * Runs fields), so their markup exists when it runs: a row its order list
+ * (the Runs row, after the Keep row and its result line, with its own
+ * script, which fills it with the Runs fields and stands after every line
+ * it writes), so their markup exists when it runs: a row its order list
  * names that stood after it would stay below the form, and the fields in
  * it would no longer be posted. It sets the rows in SCREENS-3 6a's order
  * (BackupJobsView::FORM_ORDER) inside the form, puts the Keep radios and
@@ -46,7 +47,6 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
 $coversBoxes = BackupJobsView::coversBoxes();
 ?>
-<?php include __DIR__ . '/_runs.phtml'; ?>
 <div id="relical-job" data-config="<?php echo $e(json_encode(BackupJobsView::formScript(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
     <div class="relical-sub-option" id="relical-job-whole">
         <?php foreach (BackupJobsView::WHOLE_HELP as $line): ?>
@@ -90,6 +90,7 @@ $coversBoxes = BackupJobsView::coversBoxes();
             <span class="relical-hint" id="relical-keep-result" aria-live="polite"><?php echo $e($this->forecast['result']); ?></span>
         </div></div>
     </div>
+    <?php include __DIR__ . '/_runs.phtml'; ?>
     <?php if (!$this->hasDestination): ?>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-destination-none">
         <div class="relical-row"><span class="relical-label">Destination *</span><div><span><?php echo $e(BackupJobsView::NO_DESTINATION_YET); ?></span> <a href="<?php echo $e($this->destinationAddUrl); ?>"><?php echo $e(BackupJobsView::EMPTY_LINK); ?></a></div></div>

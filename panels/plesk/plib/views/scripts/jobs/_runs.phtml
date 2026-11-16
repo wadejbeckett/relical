@@ -13,17 +13,18 @@
  * page opens with ($this->forecast, one call of the core's next-runs), so
  * they show without the script.
  *
- * The script, which stands after the form, puts the fields in this row in
- * their order and shows only those of the chosen choice: at [01] : [00];
- * every [6] hours at minute [00]; on [Sunday] at [01] : [00]; on day [1]
- * at [01] : [00]. After every change of a Run this job field or a Keep
+ * The script, which stands after the form and after the result line
+ * (both pages include this file after their Keep row), puts the fields
+ * in this row in their order and shows only those of the chosen choice:
+ * at [01] : [00]; every [6] hours at minute [00]; on [Sunday] at [01] :
+ * [00]; on day [1] at [01] : [00]. After every change of a Run this job field or a Keep
  * box it asks jobs/next-runs again (POST, with Plesk's forgery token and
  * a `seq` it raises each time), uses only the answer to its latest
  * request, shows "Next runs: working them out…" while it waits and the
  * failure lines when the answer cannot be had. Times and counts are the
  * core's: the page never works them out and never reads the browser's
- * zone. It looks the three lines up each time it uses them, since the
- * result line is drawn after it. Without the script the fields stand as
+ * zone. It looks the three lines up each time it uses them, so it does
+ * not depend on where the page includes it. Without the script the fields stand as
  * rows of the form, the lines show the values the page opened with, and
  * the page still works (layout rule 12).
  *
@@ -76,10 +77,10 @@ $forecast = $this->forecast;
         var meta = document.querySelector('meta[name="forgery_protection_token"]');
         return input ? input.value : (meta ? meta.getAttribute('content') : '');
     }
-    // The lines are looked up each time an answer is shown: the result
-    // line (#relical-keep-result) is drawn after this script on Add a job
-    // and on a saved job's page, so a lookup made as the script runs
-    // finds nothing (browser-check.md, slice 3, finding 4).
+    // The lines are looked up each time an answer is shown, not as the
+    // script runs: when the result line (#relical-keep-result) was drawn
+    // after this script, a lookup made then found nothing and Add a job's
+    // result line never changed (browser-check.md, slice 3, finding 4).
     function show(answer) {
         var next = document.getElementById(cfg.lines.next);
         var never = document.getElementById(cfg.lines.never);
