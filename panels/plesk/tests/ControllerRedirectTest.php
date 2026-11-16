@@ -137,6 +137,11 @@ final class ControllerRedirectTest extends TestCase
         // The names come from the one list read above, not from a second call to jobs.php.
         self::assertStringContainsString("BackupJobsView::addFields(\$destinations, \$from, BackupJobsView::namesOf(\$jobs))", $body);
         self::assertStringNotContainsString('jobNames()', $body);
+        // The count of subscriptions is read once, so the line and its
+        // helper cannot disagree and Plesk lists the domains once.
+        self::assertSame(1, substr_count($body, 'self::subscriptionCount()'), 'one count per page');
+        self::assertStringContainsString('BackupJobsView::subscriptionCount($count)', $body);
+        self::assertStringContainsString('BackupJobsView::subscriptionsHelp($count)', $body);
         self::assertStringContainsString("\$runNow = \$form->getValue(BackupJobsView::ELEMENTS['run_now']) === '1';", $body);
         self::assertStringContainsString("\$this->stored(\$form, \$outcome, \$runNow)", $body);
         // Plain Save goes to the Jobs list (J1); only Save and run now goes

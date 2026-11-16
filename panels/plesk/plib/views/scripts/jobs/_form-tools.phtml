@@ -213,13 +213,28 @@ $coversBoxes = BackupJobsView::coversBoxes();
     // sets the hidden field and sends the one Plesk form. Every press of
     // Plesk's Save itself clears the field first (a listener that runs
     // before Plesk's own), so a plain Save after a refused Save and run
-    // now never starts the job.
+    // now never starts the job. A send that is no press of Save (Enter
+    // in a box, a submit event without that press) clears it too, so the
+    // field is '1' only for the send its own button made.
     var runNow = field('run_now');
     var send = document.getElementById('btn-send');
     if (runNow && send && send.parentNode) {
         var viaSaveRun = false;
+        var pressed = false;
         runNow.value = '';
-        document.addEventListener('click', function (event) { if (send.contains(event.target)) { runNow.value = viaSaveRun ? '1' : ''; viaSaveRun = false; } }, true);
+        document.addEventListener('click', function (event) {
+            if (send.contains(event.target)) {
+                runNow.value = viaSaveRun ? '1' : '';
+                viaSaveRun = false;
+                pressed = true;
+                window.setTimeout(function () { pressed = false; }, 0);
+            }
+        }, true);
+        var form = send.form || runNow.form;
+        if (form) {
+            form.addEventListener('keydown', function (event) { if (event.key === 'Enter' && !viaSaveRun) { runNow.value = ''; } }, true);
+            form.addEventListener('submit', function () { if (!pressed) { runNow.value = ''; } }, true);
+        }
         var button = document.createElement('button');
         button.type = 'button';
         button.className = 'relical-button relical-primary';

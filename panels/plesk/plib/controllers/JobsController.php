@@ -38,6 +38,9 @@ class JobsController extends pm_Controller_Action
     private const START_POLLS = 6;
     private const START_POLL_MICROSECONDS = 500000;
 
+    /** The count of subscriptions this request read (false: not read yet; null: Plesk could not say). */
+    private static int|null|false $subscriptionCount = false;
+
     public function init()
     {
         parent::init();
@@ -112,8 +115,10 @@ class JobsController extends pm_Controller_Action
         $this->view->error = is_string($jobs) ? $jobs : '';
         $this->view->filledFrom = $from === null ? '' : BackupJobsView::filledFrom((string) $from['name']);
         $this->view->plainRows = BackupJobsView::plainRows();
-        $this->view->subscriptions = BackupJobsView::subscriptionCount(self::subscriptionCount());
-        $this->view->subscriptionsHelp = BackupJobsView::subscriptionsHelp(self::subscriptionCount());
+        // One count for the line and its helper: they never disagree.
+        $count = self::subscriptionCount();
+        $this->view->subscriptions = BackupJobsView::subscriptionCount($count);
+        $this->view->subscriptionsHelp = BackupJobsView::subscriptionsHelp($count);
         $this->view->g13 = BackupJobsView::g13Of([$form, 'getValue']);
         $this->view->form = $form;
         $this->view->destinationAddUrl = pm_Context::getActionUrl('index', 'destination-add');
@@ -558,14 +563,20 @@ class JobsController extends pm_Controller_Action
     /**
      * The subscriptions on this server (The whole server's count): the
      * main domains of every subscription, or null when Plesk cannot say.
+     * Plesk is asked once per request: listing the domains builds an
+     * object for each subscription.
      */
     private static function subscriptionCount(): ?int
     {
-        try {
-            return count(pm_Domain::getAllDomains(true));
-        } catch (Throwable $e) {
-            return null;
+        if (self::$subscriptionCount === false) {
+            try {
+                self::$subscriptionCount = count(pm_Domain::getAllDomains(true));
+            } catch (Throwable $e) {
+                self::$subscriptionCount = null;
+            }
         }
+
+        return self::$subscriptionCount;
     }
 
     private function jobIdParam(string $id): string

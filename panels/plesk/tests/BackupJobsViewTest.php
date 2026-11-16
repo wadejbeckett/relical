@@ -1633,6 +1633,12 @@ final class BackupJobsViewTest extends TestCase
             // A value that is no word at all is refused, not read as missing.
             [['job_back_up' => ['whole']], 'Back up must be the whole subscription or only these parts.'],
             [['job_covers' => ['server']], 'Subscriptions must be the whole server.'],
+            // Ticks posted as one plain value, not a list, are refused, not
+            // read as no ticks (which would make the whole subscription).
+            [['job_back_up' => null, 'job_sources' => 'panel-config'], 'Sources must be a list.'],
+            [['job_back_up' => 'whole', 'job_sources' => 'panel-config'], 'Sources must be a list.'],
+            [['job_back_up' => 'parts', 'job_sources' => 'panel-config'], 'Sources must be a list.'],
+            [['job_back_up' => 'parts', 'job_sources' => 'files'], 'Sources must be a list.'],
         ] as [$changes, $message]) {
             $calls = [];
             $outcome = BackupJobsView::saveNew(self::post($fields, $base + $changes), ['d1'], 'admin', self::jobsPhp($calls));
@@ -1811,7 +1817,18 @@ final class BackupJobsViewTest extends TestCase
         // Plesk's Save sets it, before Plesk's own listener (capture on the
         // document), so a plain Save after a refused Save and run now starts nothing.
         self::assertStringContainsString(
-            "var viaSaveRun = false; runNow.value = ''; document.addEventListener('click', function (event) { if (send.contains(event.target)) { runNow.value = viaSaveRun ? '1' : ''; viaSaveRun = false; } }, true);",
+            "var viaSaveRun = false; var pressed = false; runNow.value = ''; document.addEventListener('click', function (event) { if (send.contains(event.target)) { runNow.value = viaSaveRun ? '1' : ''; viaSaveRun = false; pressed = true;",
+            $script
+        );
+        // A send that is no press of Save (Enter in a box, a submit event
+        // without that press) clears the field: after a refused Save and run
+        // now the page is not reloaded, and such a send starts nothing.
+        self::assertStringContainsString(
+            "form.addEventListener('keydown', function (event) { if (event.key === 'Enter' && !viaSaveRun) { runNow.value = ''; } }, true);",
+            $script
+        );
+        self::assertStringContainsString(
+            "form.addEventListener('submit', function () { if (!pressed) { runNow.value = ''; } }, true);",
             $script
         );
         self::assertStringNotContainsString('id="relical-save-run"', $html, 'no button in the markup: the script makes it');

@@ -144,6 +144,8 @@ final class BackupJobsView
     public const EXCEPT_HELP = 'Left out of this job although the choice above includes them.';
     /** A Subscriptions choice no screen offers: the whole save is refused. */
     public const COVERS_BAD = 'Subscriptions must be the whole server';
+    /** A post whose ticks are not a list (no screen sends one). */
+    public const SOURCES_BAD = 'Sources must be a list';
 
     // ----- Backup type, Destination, More options -----
     /** The Backup type row: read only (decision 045; MODEL 3.2; SCREENS-3 6f). */
@@ -829,13 +831,20 @@ final class BackupJobsView
      * @param callable(string): mixed      $value the form's value of an element name
      * @param array<string, int|string>    $runs
      * @return array{name: string, whole_subscription: bool, sources: list<mixed>, leave_out_logs: bool, destination: string, runs: array<string, int|string>, keep: array<string, int|string|bool>}
-     * @throws InvalidArgumentException for a Back up or a Subscriptions no screen offers
+     * @throws InvalidArgumentException for a Back up, a Subscriptions or ticks no screen offers
      */
     public static function posted(callable $value, array $runs, bool $everything): array
     {
         $text = static fn (string $element): string => is_string($v = $value($element)) ? $v : '';
         $sources = $value(self::ELEMENTS['sources']);
-        $sources = is_array($sources) ? array_values($sources) : [];
+        if ($sources === null || $sources === '') {
+            $sources = [];
+        } elseif (!is_array($sources)) {
+            // Ticks posted as one plain value are refused, never read as
+            // no ticks (which would turn into the whole subscription).
+            throw new InvalidArgumentException(self::SOURCES_BAD);
+        }
+        $sources = array_values($sources);
         $backUp = $value(self::ELEMENTS['back_up']);
         if ($backUp === null || $backUp === '') {
             $backUp = $sources === [] ? 'whole' : 'parts';
