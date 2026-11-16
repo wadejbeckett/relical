@@ -2559,4 +2559,20 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('$this->view->refreshSeconds = BackupJobsView::listRefreshSeconds($this->view->rows);', $m[1]);
         self::assertLessThan(strpos($m[1], 'listRefreshSeconds('), strpos($m[1], 'BackupJobsView::rows('));
     }
+
+    // S4-V1a
+
+    // S4-V1b
+
+    // S4-V1c
+
+    // S4-C5
+
+    // S4-E4a
+
+    // S4-E4b
+
+    // S4-E5a
+
+    // S4-E5b
 }
