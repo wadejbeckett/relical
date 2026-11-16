@@ -111,6 +111,60 @@ final class RestoreRequestTest extends TestCase
         );
     }
 
+    /**
+     * Mail from a job (SCREENS-3 9): an administrator's restore of the
+     * job's mail ends in `--job <id>` and passes restore-run.php's check
+     * as root; without a job ("No job (the nightly backup)") it is the
+     * 0.3.0 restore with no --job; a customer's restore that names a job
+     * is still refused as root.
+     */
+    public function testAMailRestoreFromAJobEndsInItsJob(): void
+    {
+        $input = ['mailbox' => 'info@example.test', 'snapshot' => self::MAIL_NEW, 'folder' => 'INBOX'];
+        $args = RestoreRequest::mail('example.test', $input, self::mailboxes(), self::points(), 'j1');
+        self::assertSame(
+            ['restore', '--subscription', 'example.test', '--unit', 'mail', '--domain', 'example.test', '--mailbox', 'info', '--snapshot', self::MAIL_NEW, '--folder', 'INBOX', '--job', 'j1'],
+            $args
+        );
+        self::assertSame(['--job', 'j1'], array_slice($args, -2));
+        $covering = static fn (string $subscription): array => $subscription === 'example.test' ? ['j1'] : [];
+        RestoreRequest::rootJobCheck($args, true, $covering);
+
+        $nightly = RestoreRequest::mail('example.test', $input, self::mailboxes(), self::points(), '');
+        self::assertSame(RestoreRequest::mail('example.test', $input, self::mailboxes(), self::points()), $nightly);
+        self::assertNotContains('--job', $nightly);
+        RestoreRequest::rootJobCheck($nightly, false, static fn (): array => throw new \LogicException('no job, no records read'));
+
+        try {
+            RestoreRequest::rootJobCheck($args, false, $covering);
+            self::fail('a customer restored the mail of a job');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('a customer restores without the copies of a job in this version', $e->getMessage());
+        }
+        try {
+            RestoreRequest::mail('example.test', $input, self::mailboxes(), self::points(), '--all');
+            self::fail('a bad job id was accepted');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('job id', $e->getMessage());
+        }
+    }
+
+    /** A job without Mail sends the mail page back to the restore points with the reason. */
+    public function testAJobWithoutMailIsRefusedOnTheMailPage(): void
+    {
+        $jobs = RestoreRequest::jobs(['jobs' => [
+            ['id' => 'j1', 'name' => 'Website backup', 'sources' => ['files', 'db']],
+            ['id' => 'j2', 'name' => 'Daily backup', 'sources' => ['files', 'db', 'mail']],
+        ]]);
+        RestoreRequest::jobUnit($jobs, 'j2', 'mail');
+        RestoreRequest::jobUnit($jobs, '', 'mail');
+        self::assertSame(['mail', 'files', 'db'], RestoreRequest::jobFeatures($jobs, 'j2', ['mail', 'files', 'db']));
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('The job Website backup does not back up mail.');
+        RestoreRequest::jobUnit($jobs, 'j1', 'mail');
+    }
+
     /** @return iterable<string, array{array<string, mixed>}> */
     public static function refusedMail(): iterable
     {
@@ -465,8 +519,8 @@ final class RestoreRequestTest extends TestCase
         self::assertSame(['example.test'], $asked);
 
         $refusals = [
-            [array_merge($files, ['--job', 'j2']), true, 'job j2 does not cover example.test'],
-            [['restore', '--subscription', 'other.example.test', '--unit', 'db', '--database', 'x', '--job', 'j1'], true, 'job j1 does not cover other.example.test'],
+            [array_merge($files, ['--job', 'j2']), true, 'job j2 does not back up example.test'],
+            [['restore', '--subscription', 'other.example.test', '--unit', 'db', '--database', 'x', '--job', 'j1'], true, 'job j1 does not back up other.example.test'],
             [array_merge($files, ['--job', 'j1']), false, RestoreRequest::CUSTOMER_JOB],
         ];
         foreach ($refusals as [$args, $admin, $message]) {
@@ -486,7 +540,7 @@ final class RestoreRequestTest extends TestCase
         RestoreRequest::readJobCheck('other.example.test', '', static fn (): array => throw new \LogicException('no job, no records read'));
 
         $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage('job j1 does not cover other.example.test');
+        $this->expectExceptionMessage('job j1 does not back up other.example.test');
         RestoreRequest::readJobCheck('other.example.test', 'j1', $covering);
     }
 }

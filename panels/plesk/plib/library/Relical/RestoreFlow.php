@@ -82,9 +82,10 @@ final class RestoreFlow
      * whether the configuration in force has the 0.3.0 destination
      * (RestoreRequest::nightlyInForce()).
      *
-     * An administrator's job list is read for the restore points, files
-     * and database pages, and for the mail page only without the 0.3.0
-     * settings. A customer, who restores no job copies in this version,
+     * An administrator's job list is read for every reading page (the
+     * restore points, mail, files and database pages), with or without
+     * the 0.3.0 settings, so mail is restored from a job too (SCREENS-3
+     * 9). A customer, who restores no job copies in this version,
      * reads it only without the 0.3.0 settings, for "nightly" alone: no job
      * and no job error reaches the customer's page. When the nightly backup
      * does not exist, a customer, and an administrator whose list names no
@@ -105,7 +106,7 @@ final class RestoreFlow
         $jobs = [];
         $error = '';
         $nightly = $settings;
-        if ($reads && (!$settings || ($admin && $action !== 'mail'))) {
+        if ($reads && (!$settings || $admin)) {
             $result = $run('restore-read.php', RestoreRequest::jobsRead((string) $access->subscription()), $timeout);
             try {
                 $listed = RestoreRequest::jobs($result['data']);

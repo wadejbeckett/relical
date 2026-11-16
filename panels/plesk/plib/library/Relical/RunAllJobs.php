@@ -31,6 +31,16 @@ final class RunAllJobs
      */
     public const JOBS_AT_ONCE = 2;
 
+    /**
+     * The control's hidden field that says which page it stands on
+     * (SCREENS-3 8a): `jobs` from the Jobs list, `overview` from Overview.
+     * The action goes back to the Jobs list for `jobs` and to Overview for
+     * anything else; it never takes an address from the post.
+     */
+    public const RETURN_FIELD = 'return';
+    public const RETURN_JOBS = 'jobs';
+    public const RETURN_OVERVIEW = 'overview';
+
     /** When no job is on, nothing is started. */
     public const NONE_ON = 'No job is on.';
 
@@ -40,6 +50,16 @@ final class RunAllJobs
      * each answering at once.
      */
     public const TIMEOUT = 120.0;
+
+    /**
+     * Where the action goes back to after Run all jobs now: RETURN_JOBS
+     * only for exactly `jobs`, RETURN_OVERVIEW for any other value or
+     * none. The page is one of these two words, never an address.
+     */
+    public static function returnTo(mixed $value): string
+    {
+        return $value === self::RETURN_JOBS ? self::RETURN_JOBS : self::RETURN_OVERVIEW;
+    }
 
     /**
      * Starts, through $start, every job of $records that is on and whose

@@ -85,8 +85,8 @@ final class BackupJobsView
     /** Run now's, Turn off's and Turn on's field: the job they act on. */
     public const RUN_ELEMENT = 'job_id';
 
-    /** The list's columns (CONTENT s-jobs; SCREENS-3 row 25, the Subscriptions column). */
-    public const COLUMNS = ['Name', 'Backs up', 'Subscriptions', 'Destination', 'Runs', 'Keep', 'Last run', 'Status'];
+    /** The list's columns (SCREENS-3 8c). */
+    public const COLUMNS = ['Name', 'Backs up', 'Subscriptions', 'Destination', 'Runs', 'Keeps', 'Last run', 'Next run'];
 
     // CONTENT's words.
     public const ADD_JOB = 'Add a job';
@@ -96,8 +96,21 @@ final class BackupJobsView
     public const DUPLICATE = 'Duplicate';
     /** Seconds between reloads of a job's page while its own run holds its lock. */
     public const REFRESH_SECONDS = 5;
-    public const EMPTY = 'No jobs yet. Add a destination first, then add a job.';
+    /** The empty Jobs list (SCREENS-3 8b). */
+    public const EMPTY = 'No jobs yet. A job says what is backed up, which subscriptions, when, and how long backups are kept.';
+    /** After EMPTY on a server with no destination; EMPTY_LINK in it is a link to Add a destination. */
+    public const EMPTY_NO_DESTINATION = 'Add a destination first.';
     public const EMPTY_LINK = 'Add a destination';
+    /** The id of Add a job on the Jobs list's toolbar (SCREENS-3 8a). */
+    public const ADD_JOB_ID = 'relical-add-job';
+    /** The grey words after a disabled Add a job on a server with no destination (8a). */
+    public const ADD_FIRST = 'Add a destination first';
+    /** Run all jobs now's hidden field `return` on the Jobs list (RunAllJobs::RETURN_JOBS). */
+    public const RUN_ALL_RETURN = RunAllJobs::RETURN_JOBS;
+    /** The grey second line of a whole-subscription job's Backs up cell while Plesk configuration is not built (8c; rule 22). */
+    public const WHOLE_NOT_BUILT = 'Plesk configuration is not available yet.';
+    /** The Next run cell of a job with no next run to show (8c). */
+    public const NO_NEXT_RUN = '–';
     /** The grey line above Add a job's rows (SCREENS-3 6a row 0). */
     public const LEAD = 'The usual settings are already chosen. Check the destination, then save.';
     /** The name a blank Add a job opens with; a taken name gets the lowest free number from 2 (6b). */
@@ -253,8 +266,8 @@ final class BackupJobsView
     public const KEEP_MODES = ['table' => 'Keep these, and remove older backups:', 'everything' => 'Keep every backup'];
     /** The result line of Keep every backup (BS 156). */
     public const KEEP_EVERYTHING_LINE = 'Nothing is ever removed. Every backup stays, so anything deleted later can still be restored. Space used grows with every run.';
-    /** The Keep column of a job that keeps everything (U11). */
-    public const KEEP_EVERYTHING_SHORT = 'Everything';
+    /** The Keeps cell of a job that keeps every backup (SCREENS-3 8c). */
+    public const KEEP_EVERYTHING_SHORT = 'Every backup';
     /** A post that chose neither Keep radio: refused, never saved as a Keep table. */
     public const KEEP_MODE_NONE = 'Choose one: Keep these, and remove older backups, or Keep every backup.';
 
@@ -288,10 +301,12 @@ final class BackupJobsView
      * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results results()
      * @param array{known: bool, running: bool, jobs: list<string>, message: string} $locks locks()
      * @param callable(string): string     $url          the page of a job id
-     * @return list<array{name: string, url: string, backs_up: string, covers: string, destination: string, runs: string, keep: string, last_run: array{word: string, class: string, time: string, reason: string}, status: array{word: string, class: string, next: string}}>
+     * @param ?DateTimeImmutable           $now          the server's clock, for "today" and "this year" in Next run (now when null)
+     * @return list<array{name: string, url: string, backs_up: array{text: string, line: string}, covers: string, destination: string, runs: string, keep: string, last_run: array{word: string, class: string, time: string, reason: string}, next_run: array{word: string, class: string, text: string}}>
      */
-    public static function rows(array $records, array $destinations, array $results, array $locks, callable $url, DateTimeZone $zone, ?int $subscriptions = null): array
+    public static function rows(array $records, array $destinations, array $results, array $locks, callable $url, DateTimeZone $zone, ?int $subscriptions = null, ?DateTimeImmutable $now = null): array
     {
+        $now ??= new DateTimeImmutable('now');
         $covers = $subscriptions === null || $subscriptions < 0 ? self::COVERS : sprintf('%s (%d)', self::COVERS, $subscriptions);
         usort($records, static fn (array $a, array $b): int => strnatcasecmp((string) $a['name'], (string) $b['name']) ?: strcmp((string) $a['id'], (string) $b['id']));
         $rows = [];
@@ -300,20 +315,68 @@ final class BackupJobsView
             $rows[] = [
                 'name' => (string) $record['name'],
                 'url' => $url($id),
-                'backs_up' => self::backsUp($record),
+                'backs_up' => self::backsUpCell($record),
                 'covers' => $covers,
                 'destination' => self::destinationName($record, $destinations),
                 'runs' => self::runsText($record['runs'] ?? null),
                 'keep' => self::keepColumn($record['keep']),
                 'last_run' => self::lastRun($id, $results, $locks, $zone),
-                'status' => self::onOff($record, $results),
+                'next_run' => self::nextRunCell($record, $results, $now),
             ];
         }
 
         return $rows;
     }
 
-    /** "Website files, Databases": the ticked data sources in the form's order and names. */
+    /**
+     * The Backs up cell (SCREENS-3 8c): "The whole subscription" for a
+     * whole-subscription job, with the grey line WHOLE_NOT_BUILT while
+     * Plesk configuration is not among the parts this version builds;
+     * else its parts (partsText()).
+     *
+     * @param array<string, mixed> $record
+     * @return array{text: string, line: string}
+     */
+    public static function backsUpCell(array $record): array
+    {
+        if (($record['whole_subscription'] ?? false) === true) {
+            return [
+                'text' => self::BACK_UP_MODES['whole'],
+                'line' => in_array('panel-config', BackupJobRules::BUILT_SOURCES, true) ? '' : self::WHOLE_NOT_BUILT,
+            ];
+        }
+
+        return ['text' => self::partsText((array) ($record['sources'] ?? [])), 'line' => ''];
+    }
+
+    /**
+     * Parts in 6c's order as the list writes them (8c): one "Mail only";
+     * two "Website files and databases"; three "Mail, website files and
+     * databases". The first with a capital, the others small, "Plesk
+     * configuration" always with a capital P. "" for none.
+     *
+     * @param list<mixed> $sources
+     */
+    public static function partsText(array $sources): string
+    {
+        $names = [];
+        foreach (self::SOURCE_LABELS as $source => $label) {
+            if (in_array($source, $sources, true)) {
+                $names[] = $names === [] || $source === 'panel-config' ? $label : strtolower($label);
+            }
+        }
+        $last = array_pop($names);
+        if ($last === null) {
+            return '';
+        }
+        if ($names === []) {
+            return $last . ' only';
+        }
+
+        return implode(', ', $names) . ' and ' . $last;
+    }
+
+    /** "Website files, Databases": the ticked data sources in the form's order and names (the saved job's page, 7b). */
     public static function backsUp(array $record): string
     {
         $names = [];
@@ -327,10 +390,11 @@ final class BackupJobsView
     }
 
     /**
-     * Runs in words, one line (CONTENT section 1): "Daily at 01:00",
-     * "Every 2 hours at minute 15", "Weekly on Sunday at 03:00", "Monthly
-     * on day 1 at 01:00"; "When you press Run now" for a job slice 1 saved
-     * without Runs.
+     * The Runs cell, one line (SCREENS-3 8c): "Daily at 01:00", "Hourly,
+     * every hour at minute 0", "Hourly, every 6 hours at minute 15",
+     * "Weekly on Sunday at 03:00", "Monthly on day 1 at 01:00", "Monthly on
+     * the last day at 01:00"; "Only when I press Run now" for a job without
+     * Runs (null).
      *
      * @param ?array<string, mixed> $runs
      */
@@ -343,8 +407,8 @@ final class BackupJobsView
 
         return match ($runs['every'] ?? '') {
             'hours' => (int) $runs['hours'] === 1
-                ? sprintf('Every hour at minute %d', (int) $runs['minute'])
-                : sprintf('Every %d hours at minute %d', (int) $runs['hours'], (int) $runs['minute']),
+                ? sprintf('Hourly, every hour at minute %d', (int) $runs['minute'])
+                : sprintf('Hourly, every %d hours at minute %d', (int) $runs['hours'], (int) $runs['minute']),
             'weekly' => sprintf('Weekly on %s at %s', self::WEEKDAY_LABELS[(string) $runs['weekday']] ?? (string) $runs['weekday'], $at),
             'monthly' => $runs['month_day'] === BackupJobRules::RUNS_LAST_DAY
                 ? sprintf('Monthly on the last day at %s', $at)
@@ -377,8 +441,8 @@ final class BackupJobsView
     }
 
     /**
-     * The Keep column of a record: "Everything" for a job that keeps
-     * everything (U11), else the tiers that are set.
+     * The Keeps cell of a record (SCREENS-3 8c): "Every backup" for a job
+     * that keeps every backup, else the rows above 0 (keepShort()).
      *
      * @param array<string, mixed> $keep
      */
@@ -1954,8 +2018,35 @@ final class BackupJobsView
     }
 
     /**
-     * Status On with the next run (the report's `next_run_local`, "" when
-     * there is none: Run now only, or the report cannot say), or Off.
+     * The Next run cell of the Jobs list (SCREENS-3 8c): the pill Off for
+     * a job that is off; else the report's `next_run_local` in the list's
+     * time form (listTime(), in the wall time the core wrote it, "today"
+     * and "this year" against $now), or "–" when the job runs only by Run
+     * now or the report cannot say.
+     *
+     * @param array<string, mixed> $record
+     * @return array{word: string, class: string, text: string}
+     */
+    private static function nextRunCell(array $record, array $results, DateTimeImmutable $now): array
+    {
+        if (($record['enabled'] ?? true) === false) {
+            return self::pill(self::STATUS_OFF) + ['text' => ''];
+        }
+        $none = ['word' => '', 'class' => '', 'text' => self::NO_NEXT_RUN];
+        $result = $results['jobs'][(string) $record['id']] ?? null;
+        $local = is_array($result) ? ($result['next_run_local'] ?? null) : null;
+        if (($record['runs'] ?? null) === null || self::nextRun($local) === '') {
+            return $none;
+        }
+
+        return ['word' => '', 'class' => '', 'text' => self::listTime(new DateTimeImmutable((string) $local), $now)];
+    }
+
+    /**
+     * The job page's Next run fact (SCREENS-3 7a, built): Status On with
+     * the next run (the report's `next_run_local` as nextRun() writes it,
+     * "" when there is none: Run now only, or the report cannot say), or
+     * Off.
      *
      * @param array<string, mixed> $record
      * @return array{word: string, class: string, next: string}

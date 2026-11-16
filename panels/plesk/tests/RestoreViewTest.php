@@ -178,7 +178,7 @@ final class RestoreViewTest extends TestCase
         self::assertStringContainsString('<option value="j1" selected>Website &lt;backup&gt;</option>', $html);
         self::assertStringContainsString('<option value="">' . \Noiz\Relical\RestoreRequest::NO_JOB_LABEL . '</option>', $html);
         self::assertStringContainsString('<button type="submit" class="relical-button">Show</button>', $html);
-        self::assertStringContainsString('These are the copies of the job <strong>Website &lt;backup&gt;</strong>.', $html);
+        self::assertStringContainsString('These are the backups of the job <strong>Website &lt;backup&gt;</strong>.', $html);
         self::assertStringNotContainsString('every night', $html, 'a job runs when Run now is pressed');
         self::assertStringNotContainsString('<h3 class="relical-section">Mail</h3>', $html);
         self::assertStringContainsString('<h3 class="relical-section">Website files</h3>', $html);
@@ -239,7 +239,7 @@ final class RestoreViewTest extends TestCase
             self::assertSame(['Hourly sites', 'Site archive', 'Weekly databases'], array_column($m, 3));
             self::assertSame([$job], array_values(array_column(array_filter($m, static fn (array $o): bool => $o[2] !== ''), 1)), 'the chosen one is selected');
             self::assertStringNotContainsString('<option value="">', $html, 'no nightly backup without the 0.3.0 settings');
-            self::assertStringContainsString('These are the copies of the job <strong>' . $jobs[$job]['name'] . '</strong>.', $html);
+            self::assertStringContainsString('These are the backups of the job <strong>' . $jobs[$job]['name'] . '</strong>.', $html);
             self::assertStringContainsString('<button type="submit" class="relical-button">Show</button>', $html);
             self::assertSame($job !== 'j3', str_contains($html, '<h3 class="relical-section">Website files</h3>'), $job);
             self::assertSame([], PageMarkup::duplicateIds($html), $job);
@@ -267,8 +267,8 @@ final class RestoreViewTest extends TestCase
         foreach (['<select', '<form', 'Show</button>', \Noiz\Relical\RestoreRequest::NO_JOB_LABEL] as $absent) {
             self::assertStringNotContainsString($absent, $html, $absent);
         }
-        self::assertStringContainsString('These are the copies of the job <strong>Website &lt;backup&gt;</strong>.', $html);
-        self::assertLessThan(strpos($html, 'These are the copies'), strpos($html, '<p>Job: '));
+        self::assertStringContainsString('These are the backups of the job <strong>Website &lt;backup&gt;</strong>.', $html);
+        self::assertLessThan(strpos($html, 'These are the backups'), strpos($html, '<p>Job: '));
     }
 
     public function testAJobListThatCannotBeReadIsSaidAndThe030PageStays(): void
@@ -291,6 +291,102 @@ final class RestoreViewTest extends TestCase
             $golden = (string) file_get_contents(self::GOLDEN . $name . '.html');
             self::assertSame($golden, str_replace("<p>Job: <strong>Website &lt;backup&gt;</strong></p>\n", '', $html), $name . ': nothing else changes');
         }
+    }
+
+    /**
+     * SCREENS-3 9: with a job chosen the restore points page says whose
+     * backups it shows and where mail, website files and databases go; a
+     * job that backs up mail has the Mail section with the built words.
+     */
+    public function testTheJobParagraphAndTheMailSectionOfAJob(): void
+    {
+        $case = self::cases()['index'];
+        $jobs = ['j1' => ['name' => 'Daily backup', 'sources' => ['files', 'db', 'mail']]];
+        $html = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob('j1', true, $jobs), ['features' => ['mail', 'files', 'db']]));
+
+        $text = self::words($html);
+        self::assertStringContainsString(
+            "These are the backups of the job Daily backup. A restore puts a copy of the backed-up data beside the live data: mail goes into a new folder in the mailbox, website files and databases into a new folder in the subscription's home directory. Nothing live is overwritten or changed, so you can compare the copy and take what you need from it.",
+            $text
+        );
+        self::assertStringContainsString('These are the backups of the job <strong>Daily backup</strong>.', $html);
+        self::assertStringNotContainsString('copies of the job', $html);
+        self::assertStringNotContainsString('every night', $html);
+        self::assertStringContainsString('<h3 class="relical-section">Mail</h3>', $html);
+        self::assertStringContainsString('1 restore point,', $html);
+        self::assertStringContainsString('the latest from 2026-10-28 01:00.', $html);
+        self::assertStringContainsString('<a class="relical-button" href="/modules/relical/index.php/restore/mail?dom_id=17">Restore mail</a>', $html);
+        self::assertSame([], PageMarkup::duplicateIds($html));
+    }
+
+    /** @return array<string, mixed> the mail page as the controller sets it */
+    private static function mailVars(): array
+    {
+        return [
+            'backUrl' => '/modules/relical/index.php/restore/index?dom_id=17',
+            'error' => '',
+            'empty' => false,
+            'form' => '<form id="restore-mail"></form>',
+        ];
+    }
+
+    /**
+     * SCREENS-3 9: with a job chosen the mail page opens with the line
+     * #relical-mail-job, then the built text, form and back link; with the
+     * copies without a job (and for a customer) it is the built page.
+     * A job list that cannot be read is said as on the restore points
+     * page, and the page goes on with the nightly backup's copies.
+     */
+    public function testTheMailPageNamesTheJobAndOtherwiseStaysAsBuilt(): void
+    {
+        $built = self::render(self::VIEWS, 'mail', self::mailVars());
+        self::assertSame($built, self::render(self::VIEWS, 'mail', self::mailVars() + self::noJob()), 'no job: as built');
+        self::assertSame($built, self::render(self::VIEWS, 'mail', array_merge(self::mailVars(), self::withJob(''))), 'No job (the nightly backup): as built');
+        self::assertStringNotContainsString('relical-mail-job', $built);
+        self::assertStringContainsString('<code>Restored 2026-10-28 1a2b3c4d</code>', $built);
+
+        $jobs = ['j1' => ['name' => 'Daily <backup>', 'sources' => ['files', 'db', 'mail']]];
+        $html = self::render(self::VIEWS, 'mail', array_merge(self::mailVars(), self::withJob('j1', true, $jobs)));
+        $line = '<p id="relical-mail-job">These are the backups of the job <strong>Daily &lt;backup&gt;</strong>.</p>' . "\n";
+        self::assertStringContainsString($line, $html);
+        self::assertSame($built, str_replace($line, '', $html), 'only the job line is added');
+        self::assertLessThan(strpos($html, 'The messages from the restore point'), strpos($html, 'relical-mail-job'), 'the first line');
+        self::assertStringContainsString('These are the backups of the job Daily <backup>.', self::words($html));
+
+        $error = self::render(self::VIEWS, 'mail', array_merge(self::mailVars(), self::noJob(), ['jobsError' => 'the job records cannot be read: busy']));
+        $errorLine = '<p class="relical-error">The backup jobs could not be read: the job records cannot be read: busy</p>' . "\n";
+        self::assertStringContainsString($errorLine, $error);
+        self::assertSame($built, str_replace($errorLine, '', $error));
+    }
+
+    /**
+     * SCREENS-3 terms: "cover" is an internal word; no restore page an
+     * administrator sees with a job says it (open point 12), as on the
+     * Jobs pages (BackupJobsViewTest).
+     */
+    public function testNoRestorePageOfAJobSaysTheWordCover(): void
+    {
+        $jobs = ['j1' => ['name' => 'Daily backup', 'sources' => ['files', 'db', 'mail']]];
+        $pages = [];
+        foreach (['index', 'index-empty', 'index-error', 'files', 'files-error', 'database', 'database-empty'] as $name) {
+            $case = self::cases()[$name];
+            $pages[$name] = self::render(self::VIEWS, $case['view'], array_merge($case['vars'], self::withJob('j1', true, $jobs)));
+        }
+        $pages['mail'] = self::render(self::VIEWS, 'mail', array_merge(self::mailVars(), self::withJob('j1', true, $jobs)));
+        $pages['mail-error'] = self::render(self::VIEWS, 'mail', array_merge(self::mailVars(), self::noJob(), ['jobsError' => 'busy']));
+        $pages['nothing'] = self::render(self::VIEWS, 'nothing', ['subscription' => 'example.test', 'isAdmin' => true, 'jobsUrl' => '/modules/relical/index.php/jobs/index']);
+        foreach ($pages as $page => $html) {
+            self::assertDoesNotMatchRegularExpression('/\bcover(s|ed|ing)?\b/i', self::words($html), $page);
+        }
+        self::assertSame(1, preg_match('/\bcover(s|ed|ing)?\b/i', 'job j1 does not cover example.test'));
+    }
+
+    /** What a page shows as words, one space between them: its markup without tags, scripts and styles. */
+    private static function words(string $html): string
+    {
+        $text = (string) preg_replace('#<(script|style)\b[^>]*>.*?</\1>#s', ' ', $html);
+
+        return trim((string) preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($text), ENT_QUOTES, 'UTF-8')));
     }
 
     /**

@@ -209,6 +209,21 @@ final class RunAllJobsTest extends TestCase
         self::assertSame('Run all jobs now failed: job-run: the job records cannot be read. The Jobs tab shows which jobs are running.', $decision['message']);
     }
 
+    /**
+     * Where Run all jobs now goes back (SCREENS-3 8a): the Jobs list only
+     * for `return` = jobs, posted by its toolbar; Overview for its own
+     * `overview`, for none (a post made before the field existed) and for
+     * anything else, an address included: the post never names a page.
+     */
+    public function testItGoesBackToTheJobsListOnlyForReturnJobs(): void
+    {
+        self::assertSame('return', RunAllJobs::RETURN_FIELD);
+        self::assertSame(RunAllJobs::RETURN_JOBS, RunAllJobs::returnTo('jobs'));
+        foreach (['overview', null, '', 'Jobs', 'jobs ', ['jobs'], 1, '/modules/relical/index.php/jobs/index', 'https://example.test/'] as $value) {
+            self::assertSame(RunAllJobs::RETURN_OVERVIEW, RunAllJobs::returnTo($value), (string) json_encode($value));
+        }
+    }
+
     // ----- the script -----
 
     public function testJobRunTakesAllInPlaceOfAJobId(): void

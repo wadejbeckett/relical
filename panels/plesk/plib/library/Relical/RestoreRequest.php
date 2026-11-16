@@ -23,8 +23,8 @@ use RuntimeException;
  *
  * An administrator may restore from a backup job (contract 0.4.0, "Reading
  * a job"): the job comes only from the list restore-read.php returns for
- * the subscription (jobs(), job()), and its reads and restores end in
- * `--job <id>`. Without a job, and for every customer, the arguments are
+ * the subscription (jobs(), job()), and its reads and restores (mail,
+ * website files and databases) end in `--job <id>`. Without a job, and for every customer, the arguments are
  * the 0.3.0 ones; restore-run.php checks the job again as root
  * (rootJobCheck()).
  */
@@ -282,7 +282,7 @@ final class RestoreRequest
         }
         Command::backupJobId($job);
         if (!in_array($job, $covering(Command::domain($subscription)), true)) {
-            throw new InvalidArgumentException(sprintf('job %s does not cover %s', $job, $subscription));
+            throw new InvalidArgumentException(sprintf('job %s does not back up %s', $job, $subscription));
         }
     }
 
@@ -433,9 +433,10 @@ final class RestoreRequest
      * @param array<string, mixed> $input  mailbox (an address), snapshot, folder (optional)
      * @param array<string, array{domain: string, mailbox: string}> $mailboxes from mailboxes()
      * @param array{mail: list<array<string, string>>} $points from restorePoints()
-     * @return list<string> the arguments after cli.php
+     * @param string $job an administrator's chosen job (SCREENS-3 9), '' for the copies without a job
+     * @return list<string> the arguments after cli.php, ending in `--job <id>` for a job
      */
-    public static function mail(string $subscription, array $input, array $mailboxes, array $points): array
+    public static function mail(string $subscription, array $input, array $mailboxes, array $points, string $job = ''): array
     {
         $address = self::field($input, 'mailbox');
         if (!isset($mailboxes[$address])) {
@@ -457,7 +458,7 @@ final class RestoreRequest
             }
         }
 
-        return Command::customerRestore($args);
+        return Command::customerRestore(array_merge($args, self::jobArgs($job)));
     }
 
     /**

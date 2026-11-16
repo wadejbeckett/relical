@@ -32,11 +32,12 @@ $points = $this->points;
 <?php endif; ?>
 <?php if (($this->jobName ?? '') !== ''): ?>
 <p>
-    These are the copies of the job <strong><?php echo $e($this->jobName); ?></strong>.
+    These are the backups of the job <strong><?php echo $e($this->jobName); ?></strong>.
     A restore puts a copy of the backed-up data beside the live data:
-    website files and databases go into a new folder in the subscription's
-    home directory. Nothing live is overwritten or changed, so you can
-    compare the copy and take what you need from it.
+    mail goes into a new folder in the mailbox, website files and databases
+    into a new folder in the subscription's home directory. Nothing live is
+    overwritten or changed, so you can compare the copy and take what you
+    need from it.
 </p>
 <?php else: ?>
 <p>

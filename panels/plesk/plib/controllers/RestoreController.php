@@ -35,9 +35,9 @@ use Noiz\Relical\Status;
  * reads that record (`restore-result.php`) and reloads itself with a meta
  * refresh until the restore has finished. No JavaScript of its own.
  *
- * An administrator also restores website files and databases from a
- * backup job (contract 0.4.0, "Reading a job"): the restore points page
- * offers the jobs that cover the subscription, read as root
+ * An administrator also restores mail, website files and databases from
+ * a backup job (contract 0.4.0, "Reading a job"; SCREENS-3 9): the
+ * restore points page offers the jobs that cover the subscription, read as root
  * (`restore-read.php jobs`), and the job is taken only from that list
  * (RestoreRequest::job), never as the request names it; every read and
  * restore of the page then names it, and restore-run.php checks it again
@@ -126,13 +126,21 @@ class RestoreController extends pm_Controller_Action
         }
     }
 
-    /** GET: the mail restore form. POST: starts the restore. */
+    /**
+     * GET: the mail restore form. POST: starts the restore. An
+     * administrator's page reads the chosen job's mail restore points and
+     * restores with its `--job` (a job without Mail goes back to the
+     * restore points with the reason); the mailboxes are the live ones.
+     */
     public function mailAction()
     {
         if (!$this->gate('mail')) {
             return;
         }
         if (!$this->backups('mail')) {
+            return;
+        }
+        if (!$this->chooseJob('mail')) {
             return;
         }
         $this->view->pageTitle = 'Restore mail: ' . $this->access->subscription();
@@ -166,7 +174,7 @@ class RestoreController extends pm_Controller_Action
 
         if ($this->getRequest()->isPost() && $form->isValid($this->getRequest()->getPost())) {
             try {
-                $args = RestoreRequest::mail($this->subscription(), $form->getValues(), $mailboxes['mailboxes'], $points['points']);
+                $args = RestoreRequest::mail($this->subscription(), $form->getValues(), $mailboxes['mailboxes'], $points['points'], $this->job);
             } catch (InvalidArgumentException $e) {
                 $form->getElement(str_contains($e->getMessage(), 'folder') ? 'folder' : 'snapshot')->addError($e->getMessage());
                 $args = null;
@@ -398,7 +406,7 @@ class RestoreController extends pm_Controller_Action
     }
 
     /**
-     * Chooses the job whose copies the page reads (index, files and
+     * Chooses the job whose copies the page reads (index, mail, files and
      * database): only from the list restore-read.php returns, and only
      * for an administrator; a customer, and a subscription no job covers,
      * get '' and the 0.3.0 page. The copies without a job ('') are a

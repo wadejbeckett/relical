@@ -15,7 +15,7 @@ use Noiz\Relical\Tabs;
  * The Jobs tab (CONTENT s-jobs), Add job (s-job-add, also filled by
  * Duplicate), the page of one job with Run now, Turn off and Turn on
  * (CONTENT "The page of one job"), and Run all jobs now from Overview's
- * toolbar (CONTENT s-overview item 3).
+ * toolbar (CONTENT s-overview item 3) and from the Jobs list's (SCREENS-3 8a).
  *
  * Administrators only. Like IndexController, it never runs relical,
  * restic or ssh itself: the job records are read and written by root
@@ -57,17 +57,28 @@ class JobsController extends pm_Controller_Action
         $this->view->pageTitle = 'Relical for Plesk';
     }
 
-    /** The Jobs tab: Add job and the list of jobs, or the line of a server with none. */
+    /**
+     * The Jobs tab (SCREENS-3 section 8): the toolbar, and the list of jobs
+     * or the empty list. The destinations are read first: with none, Add a
+     * job is disabled with its reason and the empty list says to add one.
+     * Run all jobs now posts to jobs/run-all with Plesk's forgery token,
+     * read from a form rendered only for it (runAllForm()), and
+     * `return` = jobs, so runAllAction comes back here.
+     */
     public function indexAction()
     {
         $this->view->tabs = Tabs::admin('jobs', static fn (string $controller, string $action): string => pm_Context::getActionUrl($controller, $action));
         $this->view->zone = self::zoneLine();
         $this->view->addUrl = pm_Context::getActionUrl('jobs', 'add');
         $this->view->destinationAddUrl = pm_Context::getActionUrl('index', 'destination-add');
+        $this->view->runAllUrl = pm_Context::getActionUrl('jobs', 'run-all');
+        $this->view->tokenForm = '';
         $this->view->rows = [];
         $this->view->error = '';
         $this->view->resultsMessage = '';
 
+        $destinations = $this->destinationNames();
+        $this->view->hasDestination = $destinations !== [];
         $jobs = $this->records();
         if (is_string($jobs)) {
             $this->view->error = $jobs;
@@ -76,9 +87,10 @@ class JobsController extends pm_Controller_Action
         if ($jobs === []) {
             return;
         }
+        $this->view->tokenForm = $this->runAllForm();
         $results = $this->results();
         $this->view->resultsMessage = $results['message'];
-        $this->view->rows = BackupJobsView::rows($jobs, $this->destinationNames(), $results, $this->locks(), [$this, 'jobUrl'], self::zone(), self::subscriptionCount());
+        $this->view->rows = BackupJobsView::rows($jobs, $destinations, $results, $this->locks(), [$this, 'jobUrl'], self::zone(), self::subscriptionCount(), new DateTimeImmutable('now'));
     }
 
     /**
@@ -265,18 +277,23 @@ class JobsController extends pm_Controller_Action
      * RunAllJobs::decide() decides. With Plesk's form token valid,
      * job-run.php all, as root, reads the job records and their locks
      * itself and starts every job that is on and not running, each as Run
-     * now starts one; nothing of the request names a job. Then back to
-     * Overview with the message naming the jobs: an HTTP redirect for the
-     * toolbar's plain form, the JSON redirect for a post made as Plesk's
-     * forms make it. A GET only goes to Overview.
+     * now starts one; nothing of the request names a job. Then back with
+     * the message naming the jobs: an HTTP redirect for the toolbar's
+     * plain form, the JSON redirect for a post made as Plesk's forms make
+     * it. Back is the Jobs list for `return` = jobs (its toolbar) and
+     * Overview for any other value or none (RunAllJobs::returnTo()); the
+     * request's `return` is only compared, never used as an address. A
+     * GET only goes back and runs nothing.
      */
     public function runAllAction()
     {
         $request = $this->getRequest();
-        $overview = pm_Context::getActionUrl('index', 'index');
+        $back = RunAllJobs::returnTo($request->getParam(RunAllJobs::RETURN_FIELD)) === RunAllJobs::RETURN_JOBS
+            ? pm_Context::getActionUrl('jobs', 'index')
+            : pm_Context::getActionUrl('index', 'index');
         if (!$request->isPost()) {
             $this->_helper->viewRenderer->setNoRender(true);
-            $this->_redirect($overview, ['prependBase' => false]);
+            $this->_redirect($back, ['prependBase' => false]);
             return;
         }
         $decision = RunAllJobs::decide(
@@ -289,10 +306,10 @@ class JobsController extends pm_Controller_Action
         }
         if (!$request->isXmlHttpRequest()) {
             $this->_helper->viewRenderer->setNoRender(true);
-            $this->_redirect($overview, ['prependBase' => false]);
+            $this->_redirect($back, ['prependBase' => false]);
             return;
         }
-        $this->_helper->json(['redirect' => pm_Context::getActionUrl('index', 'index')]);
+        $this->_helper->json(['redirect' => $back]);
     }
 
     /** Turn off (POST only): see switchJob(). */
@@ -467,10 +484,11 @@ class JobsController extends pm_Controller_Action
     }
 
     /**
-     * The form of Run all jobs now as Plesk checks it (its forgery token);
-     * Overview draws its own markup for it (IndexController::runAllForm()
-     * renders the same form only for the token), so this form is only
-     * validated, never drawn.
+     * The form of Run all jobs now as Plesk checks it (its forgery token).
+     * Overview and the Jobs list draw their own markup for it
+     * (IndexController::runAllForm() renders the same form, and the Jobs
+     * list this one, only for the token), so this form is validated and
+     * never echoed.
      */
     private function runAllForm(): pm_Form_Simple
     {

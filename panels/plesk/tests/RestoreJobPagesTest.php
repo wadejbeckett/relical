@@ -62,21 +62,28 @@ final class RestoreJobPagesTest extends TestCase
         self::assertStringContainsString("RestoreRequest::jobs(\$result['data'])", $flow);
     }
 
-    public function testThePagesThatReadAJobChooseItRightAfterTheGateAndTheMailPageNever(): void
+    /**
+     * Every reading page chooses its job right after the gate and the
+     * read of the job list: the restore points, mail (SCREENS-3 9),
+     * files and database pages; the status page never.
+     */
+    public function testThePagesThatReadAJobChooseItRightAfterTheGate(): void
     {
-        foreach (['index' => "''", 'files' => "'files'", 'database' => "'db'"] as $action => $unit) {
+        foreach (['index' => "''", 'mail' => "'mail'", 'files' => "'files'", 'database' => "'db'"] as $action => $unit) {
             self::assertMatchesRegularExpression(
                 '/public function ' . $action . 'Action\(\)\s*\{\s*if \(!\$this->gate\(\'' . $action . '\'\)\) \{\s*return;\s*\}\s*if \(!\$this->backups\(\'' . $action . '\'\)\) \{\s*return;\s*\}\s*if \(!\$this->chooseJob\(' . preg_quote($unit, '/') . '\)\) \{\s*return;\s*\}/',
                 self::source(self::CONTROLLER),
                 $action
             );
         }
-        foreach (['public function mailAction()', 'public function statusAction()'] as $signature) {
-            $body = self::method($signature);
-            self::assertStringNotContainsString('chooseJob', $body, $signature);
-            self::assertStringNotContainsString('$this->job', $body, $signature);
-        }
-        self::assertStringContainsString("RestoreRequest::mail(\$this->subscription(), \$form->getValues(), \$mailboxes['mailboxes'], \$points['points'])", self::source(self::CONTROLLER));
+        $status = self::method('public function statusAction()');
+        self::assertStringNotContainsString('chooseJob', $status);
+        self::assertStringNotContainsString('$this->job', $status);
+        // The mail restore names the chosen job; the mailboxes are the live ones, read without a job.
+        $mail = self::method('public function mailAction()');
+        self::assertStringContainsString("RestoreRequest::mail(\$this->subscription(), \$form->getValues(), \$mailboxes['mailboxes'], \$points['points'], \$this->job)", $mail);
+        self::assertLessThan(strpos($mail, '$points = $this->restorePoints();'), strpos($mail, "\$this->chooseJob('mail')"), 'the job is chosen before its points are read');
+        self::assertStringContainsString("RootScripts::run('restore-read.php', ['mailboxes', \$this->subscription()], self::SCRIPT_TIMEOUT)", self::source(self::CONTROLLER));
     }
 
     public function testEveryReadAndRestoreOfTheChosenJobNamesIt(): void
@@ -181,7 +188,7 @@ final class RestoreJobPagesTest extends TestCase
             RestoreRequest::readJobCheck('example.test', 'j9', $covering);
             self::fail('j9 was read');
         } catch (\InvalidArgumentException $e) {
-            self::assertSame('job j9 does not cover example.test', $e->getMessage());
+            self::assertSame('job j9 does not back up example.test', $e->getMessage());
         }
         // A customer reads no job, whatever the request names.
         self::assertSame('', RestoreRequest::job($jobs, 'j2', false, false));

@@ -1,15 +1,20 @@
 <?php
 /**
- * The Jobs tab (CONTENT s-jobs): Add job and the list of jobs, sorted by
- * name, or the line of a server with no job. No lead line, no Type, no
- * actions column; Covers, with one built option, is the same text in
- * every row. Runs is one line; Keep the tiers that are set or
- * "Everything"; Status the pill On with the next run under it, or Off.
+ * The Jobs tab (SCREENS-3 section 8): the toolbar (Add a job, or with no
+ * destination Add a job disabled with its reason; Run all jobs now once a
+ * job exists), then the list of jobs sorted by name, or the empty list.
+ * Run all jobs now is a form of our own markup posting Plesk's forgery
+ * token (read from a pm_Form_Simple rendered only for it, never echoed)
+ * and `return` = jobs, so the action comes back here; the page echoes no
+ * Plesk form. Backs up may have a grey second line; Next run is the next
+ * run's time, "–", or the pill Off.
  *
  * @var pm_View $this
  */
 use Noiz\Relical\BackupJobsView;
 use Noiz\Relical\DestinationsView;
+use Noiz\Relical\NotAvailable;
+use Noiz\Relical\RunAllJobs;
 
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $emptyLink = BackupJobsView::EMPTY_LINK;
@@ -19,17 +24,40 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
 <div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
 
 <div class="relical-toolbar">
-    <a class="relical-button relical-primary" href="<?php echo $e($this->addUrl); ?>"><?php echo $e(BackupJobsView::ADD_JOB); ?></a>
+<?php if ($this->hasDestination): ?>
+    <a class="relical-button relical-primary" id="<?php echo $e(BackupJobsView::ADD_JOB_ID); ?>" href="<?php echo $e($this->addUrl); ?>"><?php echo $e(BackupJobsView::ADD_JOB); ?></a>
+<?php else: ?>
+    <?php echo NotAvailable::button(BackupJobsView::ADD_JOB, BackupJobsView::ADD_JOB_ID, BackupJobsView::ADD_FIRST); ?>
+<?php endif; ?>
+<?php if ($this->rows !== []): ?>
+<form method="post" action="<?php echo $e($this->runAllUrl); ?>" id="relical-run-all-form" class="relical-run-now">
+    <input type="hidden" name="forgery_protection_token" value="<?php echo $e(BackupJobsView::formToken((string) $this->tokenForm)); ?>">
+    <input type="hidden" name="<?php echo $e(RunAllJobs::RETURN_FIELD); ?>" value="<?php echo $e(BackupJobsView::RUN_ALL_RETURN); ?>">
+    <button type="submit" class="relical-button" id="relical-run-all"><?php echo $e(RunAllJobs::RUN_ALL); ?></button>
+</form>
+<?php endif; ?>
 </div>
+<?php if ($this->rows !== []): ?>
+<script type="text/javascript">
+(function () {
+    // Plesk's forgery token, from the page where the form gave none.
+    var meta = document.querySelector('meta[name="forgery_protection_token"]');
+    var tokens = document.querySelectorAll('#relical-run-all-form input[name="forgery_protection_token"]');
+    Array.prototype.forEach.call(tokens, function (token) {
+        if (token.value === '' && meta) { token.value = meta.getAttribute('content'); }
+    });
+})();
+</script>
+<?php endif; ?>
 
 <?php if ($this->error !== ''): ?>
 <p class="relical-error"><?php echo $e($this->error); ?></p>
 <?php elseif ($this->rows === []): ?>
-<p><?php
-    // "Add a destination" is a link to Add destination.
-    $at = strpos(BackupJobsView::EMPTY, $emptyLink);
-    echo $e(substr(BackupJobsView::EMPTY, 0, (int) $at)), '<a href="', $e($this->destinationAddUrl), '">', $e($emptyLink), '</a>', $e(substr(BackupJobsView::EMPTY, (int) $at + strlen($emptyLink)));
-?></p>
+<p><?php echo $e(BackupJobsView::EMPTY); ?><?php if (!$this->hasDestination): ?><?php
+    // "Add a destination" is a link to Add a destination.
+    $at = (int) strpos(BackupJobsView::EMPTY_NO_DESTINATION, $emptyLink);
+    echo ' ', $e(substr(BackupJobsView::EMPTY_NO_DESTINATION, 0, $at)), '<a href="', $e($this->destinationAddUrl), '">', $e($emptyLink), '</a>', $e(substr(BackupJobsView::EMPTY_NO_DESTINATION, $at + strlen($emptyLink)));
+?><?php endif; ?></p>
 <?php else: ?>
 <?php if ($this->resultsMessage !== ''): ?><p class="relical-muted"><?php echo $e($this->resultsMessage); ?></p><?php endif; ?>
 <table class="relical-table">
@@ -40,13 +68,13 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
         <?php foreach ($this->rows as $row): ?>
         <tr>
             <td><a href="<?php echo $e($row['url']); ?>"><?php echo $e($row['name']); ?></a></td>
-            <td><?php echo $e($row['backs_up']); ?></td>
+            <td><?php echo $e($row['backs_up']['text']); ?><?php if ($row['backs_up']['line'] !== ''): ?><br><span class="relical-muted"><?php echo $e($row['backs_up']['line']); ?></span><?php endif; ?></td>
             <td><?php echo $e($row['covers']); ?></td>
             <td><?php echo $e($row['destination']); ?></td>
             <td><?php echo $e($row['runs']); ?></td>
             <td><?php echo $e($row['keep']); ?></td>
             <td><?php $last = $row['last_run']; ?><?php if ($last['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?><?php endif; ?><?php if ($last['reason'] !== ''): ?><br><span class="relical-muted"><?php echo $e($last['reason']); ?></span><?php endif; ?></td>
-            <td><span class="relical-pill <?php echo $e($row['status']['class']); ?>"><?php echo $e($row['status']['word']); ?></span><?php if ($row['status']['next'] !== ''): ?><br><span class="relical-muted">next <?php echo $e($row['status']['next']); ?></span><?php endif; ?></td>
+            <td><?php $next = $row['next_run']; ?><?php if ($next['word'] !== ''): ?><span class="relical-pill <?php echo $e($next['class']); ?>"><?php echo $e($next['word']); ?></span><?php else: ?><?php echo $e($next['text']); ?><?php endif; ?></td>
         </tr>
         <?php endforeach; ?>
     </tbody>

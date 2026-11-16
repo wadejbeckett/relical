@@ -303,17 +303,51 @@ final class RestoreFlowTest extends TestCase
         }
     }
 
-    /** A job list that cannot be read goes on as built: the page says "The backup jobs could not be read: ...". */
+    /**
+     * A job list that cannot be read goes on as built: the page says "The
+     * backup jobs could not be read: ...". The mail page does as the files
+     * page does (SCREENS-3 9), with the 0.3.0 settings saved and without;
+     * the nightly backup's copies are never hidden.
+     */
     public function testAnUnreadableJobListGoesOnAsBuilt(): void
     {
-        foreach (['index', 'files', 'database'] as $action) {
+        foreach ([false, true] as $settings) {
+            foreach (['index', 'mail', 'files', 'database'] as $action) {
+                $calls = [];
+                $out = RestoreFlow::backups(self::access(true, false, []), $action, $settings, self::recorder($calls, null), 60.0);
+                self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => 'the job records cannot be read: busy'], $out, $action);
+                self::assertSame([['restore-read.php', ['jobs', 'example.test']]], $calls, $action);
+            }
+            // A customer's mail page shows no job error and, with the settings, reads nothing.
             $calls = [];
-            $out = RestoreFlow::backups(self::access(true, false, []), $action, false, self::recorder($calls, null), 60.0);
-            self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => 'the job records cannot be read: busy'], $out, $action);
+            $customer = RestoreFlow::backups(self::access(false, true, ['relical-mail', 'relical-web']), 'mail', $settings, self::recorder($calls, null), 60.0);
+            self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => ''], $customer);
+            self::assertSame($settings ? [] : [['restore-read.php', ['jobs', 'example.test']]], $calls);
         }
     }
 
-    /** With the nightly backup everything is as built: a customer reads no job, the mail page of an administrator neither. */
+    /**
+     * An administrator's mail page reads the job list as the other reading
+     * pages do (SCREENS-3 9: mail from a job), with the 0.3.0 settings
+     * saved and without; a customer's reads stay as built.
+     */
+    public function testAnAdministratorsMailPageReadsTheJobList(): void
+    {
+        $mail = [['id' => 'j1', 'name' => 'Daily backup', 'sources' => ['files', 'db', 'mail']]];
+        foreach ([true, false] as $settings) {
+            $calls = [];
+            $out = RestoreFlow::backups(self::access(true, false, []), 'mail', $settings, self::recorder($calls, $mail), 60.0);
+            self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => ['j1' => ['name' => 'Daily backup', 'sources' => ['files', 'db', 'mail']]], 'error' => ''], $out, $settings ? 'settings' : 'no settings');
+            self::assertSame([['restore-read.php', ['jobs', 'example.test']]], $calls);
+            self::assertSame([], self::readsOfBackups($calls));
+        }
+        $calls = [];
+        $customer = RestoreFlow::backups(self::access(false, true, ['relical-mail', 'relical-web']), 'mail', true, self::recorder($calls, $mail), 60.0);
+        self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => ''], $customer);
+        self::assertSame([], $calls, 'a customer with the 0.3.0 settings reads no job list');
+    }
+
+    /** With the nightly backup everything is as built: a customer reads no job; an administrator's reading pages read the job list. */
     public function testWithTheNightlyBackupEverythingIsAsBuilt(): void
     {
         foreach (['index', 'mail', 'files', 'database', 'status'] as $action) {
@@ -322,7 +356,7 @@ final class RestoreFlowTest extends TestCase
             self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => [], 'error' => ''], $customer, 'customer ' . $action);
             self::assertSame([], $calls, 'customer ' . $action);
         }
-        foreach (['index' => true, 'files' => true, 'database' => true, 'mail' => false, 'status' => false] as $action => $reads) {
+        foreach (['index' => true, 'files' => true, 'database' => true, 'mail' => true, 'status' => false] as $action => $reads) {
             $calls = [];
             $admin = RestoreFlow::backups(self::access(true, false, []), $action, true, self::recorder($calls, []), 60.0);
             self::assertSame(RestoreFlow::PROCEED, $admin['decision'], $action);

@@ -1,8 +1,21 @@
 <?php
-/** @var pm_View $this */
+/**
+ * The mail restore form. With an administrator's job chosen (SCREENS-3 9)
+ * it opens with the line #relical-mail-job; a job list that cannot be read
+ * is said as on the restore points page. Without a job, and for a
+ * customer, the page is the 0.3.0 page.
+ *
+ * @var pm_View $this
+ */
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 echo $this->render('restore/_style.phtml');
 ?>
+<?php if (($this->jobsError ?? '') !== ''): ?>
+<p class="relical-error">The backup jobs could not be read: <?php echo $e($this->jobsError); ?></p>
+<?php endif; ?>
+<?php if (($this->jobName ?? '') !== ''): ?>
+<p id="relical-mail-job">These are the backups of the job <strong><?php echo $e($this->jobName); ?></strong>.</p>
+<?php endif; ?>
 <p>
     The messages from the restore point go into a new folder in the mailbox,
     named after the restore point (for example
