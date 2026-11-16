@@ -874,6 +874,52 @@ final class InventoryJobsTest extends TestCase
         self::assertArrayNotHasKey('invalid', $out['skipped'][0]);
     }
 
+    /**
+     * The restore pages' readers: a readable lists file and a readable
+     * copies file come back exactly as JobMembers::read() and readCopies()
+     * give them, so jobsOf marks a job left; a lists file that cannot be
+     * read is null (none marked left), never an empty list, and a copies
+     * file that cannot be read is null too.
+     */
+    public function testTheRestoreReadersGiveTheFilesAsTheyAreAndNullWhenBroken(): void
+    {
+        $this->dir = sys_get_temp_dir() . '/relical-inventory-jobs-' . bin2hex(random_bytes(6));
+        mkdir($this->dir, 0700);
+        $membersPath = $this->dir . '/job-members.json';
+        $copiesPath = $this->dir . '/jobs-copied.json';
+        $state = ['version' => 1, 'jobs' => [
+            'j2' => ['members' => [self::G17 => ['name' => 'example.test', 'locked' => false, 'missed' => null]]],
+            'j3' => ['members' => []],
+        ]];
+        file_put_contents($membersPath, JobMembers::encode($state));
+        file_put_contents($copiesPath, '{"j2": {"example.test": "2026-11-16T09:00:00Z"}, "j3": {"example.test": "2026-11-15T09:00:00Z"}}');
+
+        $members = InventoryJobs::readMembersForReads($membersPath);
+        $copies = InventoryJobs::readCopiesForReads($copiesPath);
+        self::assertSame(JobMembers::read($membersPath), $members);
+        self::assertSame(self::G17, array_keys($members['jobs']['j2']['members'])[0]);
+        self::assertSame([], $members['jobs']['j3']['members']);
+        self::assertSame(InventoryJobs::readCopies($copiesPath), $copies);
+        self::assertSame(['j2' => ['example.test' => '2026-11-16T09:00:00Z'], 'j3' => ['example.test' => '2026-11-15T09:00:00Z']], $copies);
+
+        $jobs = [self::choiceJob('j2', 'switched_on'), self::choiceJob('j3', 'subscriptions', [self::G19])];
+        $row = static fn (string $id, bool $left): array => ['id' => $id, 'name' => 'Job ' . $id, 'sources' => ['files', 'db'], 'left' => $left];
+        self::assertSame([$row('j2', false), $row('j3', true)], Inventory::jobsOf($jobs, 'example.test', $members, $copies), 'j3 left example.test and holds copies of it');
+
+        // A member with no copies yet is still offered from the job that takes it.
+        self::assertSame([$row('j2', false)], Inventory::jobsOf($jobs, 'example.test', $members, []));
+
+        file_put_contents($membersPath, '{"version": 2}');
+        self::assertNull(InventoryJobs::readMembersForReads($membersPath), 'a broken lists file is null, not an empty list');
+        self::assertSame([$row('j2', false), $row('j3', false)], Inventory::jobsOf($jobs, 'example.test', InventoryJobs::readMembersForReads($membersPath), $copies));
+
+        file_put_contents($copiesPath, 'not JSON');
+        self::assertNull(InventoryJobs::readCopiesForReads($copiesPath));
+
+        self::assertSame(JobMembers::none(), InventoryJobs::readMembersForReads($this->dir . '/missing.json'));
+        self::assertSame([], InventoryJobs::readCopiesForReads($this->dir . '/missing-copies.json'));
+    }
+
     /** @return iterable<string, array{string}> */
     public static function brokenCopies(): iterable
     {
