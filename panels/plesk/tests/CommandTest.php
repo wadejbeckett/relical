@@ -17,6 +17,10 @@ final class CommandTest extends TestCase
 {
     private const PREFIX = ['/usr/local/lib/relical/relical', '-config', '/etc/relical/config.json'];
 
+    /** A job's runs and keep as next-runs takes them (contract 0.4.0, slice 3). */
+    private const NR_RUNS = '{"every": "daily", "hours": 0, "minute": 0, "at": "01:00", "weekday": "", "month_day": ""}';
+    private const NR_KEEP = '{"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0, "last": 0, "everything": false}';
+
     /** The resolved root command, quoted as the detached command quotes it. */
     private static function utility(): string
     {
@@ -337,6 +341,11 @@ final class CommandTest extends TestCase
         yield 'status' => [['status'], ['status']];
         yield 'report' => [['report'], ['report']];
         yield 'inventory' => [['inventory'], ['inventory']];
+        yield 'next runs and what a year keeps' => [
+            ['next-runs', '--keep', self::NR_KEEP, '--runs', self::NR_RUNS],
+            ['next-runs', '--runs', self::NR_RUNS, '--keep', self::NR_KEEP],
+        ];
+        yield 'next runs alone' => [['next-runs', '--runs', self::NR_RUNS], ['next-runs', '--runs', self::NR_RUNS]];
         yield 'flags in a canonical order' => [
             ['restore', '--database', 'example_wp', '--unit', 'db', '--subscription', 'example.test'],
             ['restore', '--subscription', 'example.test', '--unit', 'db', '--database', 'example_wp'],
@@ -436,6 +445,17 @@ final class CommandTest extends TestCase
         yield 'job on restore, a panel task' => [['restore', '--subscription', 'example.test', '--unit', 'files', '--job', 'j20261106T030500Z-3fa8c2']];
         yield 'job on status, an option' => [['status', '--job', '-j1']];
         yield 'job on status twice' => [['status', '--job', 'j1', '--job', 'j2']];
+        yield 'next runs without runs' => [['next-runs']];
+        yield 'next runs with keep only' => [['next-runs', '--keep', self::NR_KEEP]];
+        yield 'next runs with runs twice' => [['next-runs', '--runs', self::NR_RUNS, '--runs', self::NR_RUNS]];
+        yield 'next runs with keep twice' => [['next-runs', '--runs', self::NR_RUNS, '--keep', self::NR_KEEP, '--keep', self::NR_KEEP]];
+        yield 'next runs with runs not an object' => [['next-runs', '--runs', '["daily"]']];
+        yield 'next runs with runs without a value' => [['next-runs', '--runs']];
+        yield 'next runs with another flag' => [['next-runs', '--runs', self::NR_RUNS, '--job', 'j1']];
+        yield 'next runs with all' => [['next-runs', '--runs', self::NR_RUNS, '--all']];
+        yield 'next runs with a bad keep' => [['next-runs', '--runs', self::NR_RUNS, '--keep', '{"daily": 7}']];
+        yield 'runs on another command' => [['report', '--runs', self::NR_RUNS]];
+        yield 'keep on another command' => [['backup', '--all', '--keep', self::NR_KEEP]];
     }
 
     /**
@@ -544,6 +564,47 @@ final class CommandTest extends TestCase
         yield ['subset', '0%', false];
         yield ['subset', '101%', false];
         yield ['subset', '5', false];
+        // next-runs --runs: a job's runs, one object of the six keys
+        yield ['runsJson', self::NR_RUNS, true];
+        yield ['runsJson', '{"every":"hours","hours":6,"minute":0,"at":"","weekday":"","month_day":""}', true];
+        yield ['runsJson', '{"every": "weekly", "hours": 0, "minute": 0, "at": "01:00", "weekday": "sunday", "month_day": ""}', true];
+        yield ['runsJson', '{"every": "monthly", "hours": 0, "minute": 0, "at": "01:00", "weekday": "", "month_day": "last"}', true];
+        yield ['runsJson', '', false];
+        yield ['runsJson', 'daily', false];
+        yield ['runsJson', 'null', false];
+        yield ['runsJson', '[]', false];
+        yield ['runsJson', ' ' . self::NR_RUNS, false];
+        yield ['runsJson', self::NR_RUNS . self::NR_RUNS, false];
+        yield ['runsJson', '{"every": "daily", "hours": 0, "minute": 0, "at": "01:00", "weekday": ""}', false];
+        yield ['runsJson', '{"every": "daily", "hours": 0, "minute": 0, "at": "01:00", "weekday": "", "month_day": "", "zone": "UTC"}', false];
+        yield ['runsJson', '{"every": "yearly", "hours": 0, "minute": 0, "at": "01:00", "weekday": "", "month_day": ""}', false];
+        yield ['runsJson', '{"every": "hours", "hours": 5, "minute": 0, "at": "", "weekday": "", "month_day": ""}', false];
+        yield ['runsJson', '{"every": "hours", "hours": "6", "minute": 0, "at": "", "weekday": "", "month_day": ""}', false];
+        yield ['runsJson', '{"every": "daily", "hours": 0, "minute": 0, "at": "01:00", "weekday": "monday", "month_day": ""}', false];
+        yield ['runsJson', '{"every": "daily", "hours": 0, "minute": 0, "at": "24:00", "weekday": "", "month_day": ""}', false];
+        yield ['runsJson', '{"every": "monthly", "hours": 0, "minute": 0, "at": "01:00", "weekday": "", "month_day": "29"}', false];
+        yield ['runsJson', substr(self::NR_RUNS, 0, -1) . str_repeat(' ', 513 - strlen(self::NR_RUNS)) . '}', false];
+        yield ['runsJson', substr(self::NR_RUNS, 0, -1) . str_repeat(' ', 512 - strlen(self::NR_RUNS)) . '}', true];
+        yield ['runsJson', '{"every": "daily", "hours": 0, "minute": 0, "at": "01:00", "weekday": "", "month_day": "", "x": "\u00e9"}', false];
+        yield ['runsJson', "{\"every\": \"daily\",\n\"hours\": 0, \"minute\": 0, \"at\": \"01:00\", \"weekday\": \"\", \"month_day\": \"\"}", false];
+        yield ['runsJson', '{"every": "daily", "hours": 0, "minute": 0, "at": "01:00", "weekday": "", "month_day": "' . "\xc3\xa9" . '"}', false];
+        // next-runs --keep: a job's keep, years included
+        yield ['keepJson', self::NR_KEEP, true];
+        yield ['keepJson', '{"hourly":24,"daily":7,"weekly":0,"monthly":0,"yearly":3,"last":0,"everything":false}', true];
+        yield ['keepJson', '{"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "yearly": 0, "last": 0, "everything": true}', true];
+        yield ['keepJson', '{"hourly": 0, "daily": 999, "weekly": 0, "monthly": 0, "yearly": 0, "last": 0, "everything": false}', true];
+        yield ['keepJson', '{"hourly": 0, "daily": 1000, "weekly": 0, "monthly": 0, "yearly": 0, "last": 0, "everything": false}', false];
+        yield ['keepJson', '{"hourly": 0, "daily": -1, "weekly": 0, "monthly": 0, "yearly": 0, "last": 0, "everything": false}', false];
+        yield ['keepJson', '{"hourly": 0, "daily": 1.5, "weekly": 0, "monthly": 0, "yearly": 0, "last": 0, "everything": false}', false];
+        yield ['keepJson', '{"hourly": 0, "daily": "7", "weekly": 0, "monthly": 0, "yearly": 0, "last": 0, "everything": false}', false];
+        yield ['keepJson', '{"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "last": 0, "everything": false}', false];
+        yield ['keepJson', '{"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0, "last": 0, "everything": false, "decades": 1}', false];
+        yield ['keepJson', '{"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0, "last": 0, "everything": 0}', false];
+        yield ['keepJson', '{"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0, "last": 0, "everything": "false"}', false];
+        yield ['keepJson', 'null', false];
+        yield ['keepJson', '[]', false];
+        yield ['keepJson', substr(self::NR_KEEP, 0, -1) . str_repeat(' ', 513 - strlen(self::NR_KEEP)) . '}', false];
+        yield ['keepJson', '{"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0, "last": 0, "everything": false}' . "\t", false];
     }
 
     // ----- the 0.3.0 commands -----

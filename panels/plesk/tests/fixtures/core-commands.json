@@ -210,6 +210,13 @@
       ],
       "bool": []
     },
+    "next-runs": {
+      "flags": [
+        "keep",
+        "runs"
+      ],
+      "bool": []
+    },
     "report": {
       "flags": [],
       "bool": []

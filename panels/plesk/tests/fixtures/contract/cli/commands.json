@@ -21,6 +21,7 @@
   "inventory": {"flags": [], "bool": []},
   "ls": {"flags": ["job", "path", "snapshot", "subscription"], "bool": []},
   "mailboxes": {"flags": ["subscription"], "bool": []},
+  "next-runs": {"flags": ["keep", "runs"], "bool": []},
   "report": {"flags": [], "bool": []},
   "restore": {"flags": ["database", "domain", "folder", "job", "mailbox", "path", "snapshot", "subscription", "unit"], "bool": []},
   "snapshots": {"flags": ["job", "subscription", "unit"], "bool": []},

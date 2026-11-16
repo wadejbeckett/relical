@@ -16,7 +16,9 @@ use InvalidArgumentException;
  *     /usr/local/lib/relical/relical -config /etc/relical/config.json <command> <flags>
  *
  * Flags are written `--name value`; boolean flags (BOOL_FLAGS, such as
- * `--all` or `--dry-run`) take no value. The commands and their flags are
+ * `--all` or `--dry-run`) take no value; next-runs' `--runs` and `--keep`
+ * take one JSON object each, checked key by key before it is passed on
+ * unchanged. The commands and their flags are
  * the core's own table (`relical commands`, the fixture
  * tests/fixtures/core-commands.json), less the two key commands the panel
  * never runs (NOT_FROM_PANEL); CommandTest compares them.
@@ -137,6 +139,7 @@ final class Command
         'archive-purge' => ['archive', 'dry-run', 'confirm', 'actor', 'live-name-ok', 'due'],
         'escrow' => ['dry-run'],
         'usage' => ['write'],
+        'next-runs' => ['runs', 'keep'],
     ];
 
     /**
@@ -161,9 +164,10 @@ final class Command
 
     /**
      * The validator of each value flag of the archive, escrow and usage
-     * commands (design 4.3) and of `--job` (contract 0.4.0); the
-     * core checks the same patterns. Every pattern is ASCII, and none lets
-     * a value start with "-".
+     * commands (design 4.3), of `--job` (contract 0.4.0) and of next-runs'
+     * `--runs` and `--keep` (contract 0.4.0, slice 3, a job's runs and keep
+     * as one JSON object); the core checks the same patterns and rules.
+     * Every value is ASCII, and none can start with "-".
      */
     private const VALIDATORS = [
         'archive' => 'archiveId',
@@ -182,6 +186,8 @@ final class Command
         'confirm-account' => 'confirmAccount',
         'mailbox' => 'mailbox',
         'job' => 'backupJobId',
+        'runs' => 'runsJson',
+        'keep' => 'keepJson',
     ];
 
     private const ARCHIVE_ID = '/^a[0-9a-f]{16}$/D';
@@ -195,6 +201,12 @@ final class Command
     private const ACCOUNT = '/^[A-Za-z0-9][A-Za-z0-9._@+-]{0,99}$/D';
     /** A long task of the panel (archive-job.php), see taskId(). */
     private const TASK_ID = '/^j[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$/D';
+    /** The longest --runs or --keep value next-runs takes, in bytes. */
+    private const JSON_FLAG_MAX = 512;
+    /** The keys of next-runs' --keep: a job's keep, years included (contract 0.4.0, slice 3). */
+    private const KEEP_KEYS = ['hourly', 'daily', 'weekly', 'monthly', 'yearly', 'last', 'everything'];
+    /** The highest count of a Keep row, as the core's config.MaxKeepCount. */
+    private const KEEP_MAX_COUNT = 999;
     /** A backup job's id (the config's jobs[].id, `backup --job`), as the core's config.ValidJobID. */
     private const BACKUP_JOB_ID = '/^j[a-z0-9-]{1,31}$/D';
 
@@ -313,6 +325,16 @@ final class Command
             case 'status':
                 $out = self::jobFlag($flags);
                 self::only($flags, ['job']);
+                break;
+
+            case 'next-runs':
+                // The next runs of a Runs not saved yet, and what a year
+                // of them keeps: read-only, no file, no restic.
+                $out = array_merge(
+                    self::emit('runs', self::required($flags, 'runs', [self::class, self::VALIDATORS['runs']])),
+                    self::emit('keep', self::optional($flags, 'keep', [self::class, self::VALIDATORS['keep']]))
+                );
+                self::only($flags, ['runs', 'keep']);
                 break;
 
             case 'report':
@@ -1123,6 +1145,68 @@ final class Command
     public static function backupJobId(string $value): string
     {
         return self::match(self::BACKUP_JOB_ID, $value, 'backup job id must be "j" and 1 to 31 of a-z, 0-9 and "-"');
+    }
+
+    /**
+     * next-runs' --runs: a job's runs as one JSON object, at most
+     * JSON_FLAG_MAX bytes of printable ASCII, with exactly the six keys of
+     * a Runs and the values the job form offers (BackupJobRules::runs).
+     * Returns the value unchanged.
+     */
+    public static function runsJson(string $value): string
+    {
+        $runs = self::jsonFlag('runs', $value);
+        try {
+            BackupJobRules::runs(get_object_vars($runs));
+        } catch (InvalidArgumentException $e) {
+            throw new InvalidArgumentException('--runs: ' . $e->getMessage());
+        }
+
+        return $value;
+    }
+
+    /**
+     * next-runs' --keep: a job's keep as one JSON object, at most
+     * JSON_FLAG_MAX bytes of printable ASCII, with exactly the keys
+     * KEEP_KEYS, each count a whole number 0 to KEEP_MAX_COUNT and
+     * everything a boolean. Returns the value unchanged.
+     */
+    public static function keepJson(string $value): string
+    {
+        $keep = get_object_vars(self::jsonFlag('keep', $value));
+        $keys = array_map('strval', array_keys($keep));
+        sort($keys);
+        $want = self::KEEP_KEYS;
+        sort($want);
+        if ($keys !== $want) {
+            throw new InvalidArgumentException('--keep must have exactly the keys ' . implode(', ', self::KEEP_KEYS));
+        }
+        foreach ($keep as $key => $count) {
+            if ($key === 'everything') {
+                if (!is_bool($count)) {
+                    throw new InvalidArgumentException('--keep everything must be true or false');
+                }
+                continue;
+            }
+            if (!is_int($count) || $count < 0 || $count > self::KEEP_MAX_COUNT) {
+                throw new InvalidArgumentException(sprintf('--keep %s must be a whole number from 0 to %d', $key, self::KEEP_MAX_COUNT));
+            }
+        }
+
+        return $value;
+    }
+
+    /** One JSON object of a next-runs flag, within the text bounds both flags share. */
+    private static function jsonFlag(string $name, string $value): \stdClass
+    {
+        if (strlen($value) > self::JSON_FLAG_MAX) {
+            throw new InvalidArgumentException(sprintf('--%s is longer than %d bytes', $name, self::JSON_FLAG_MAX));
+        }
+        if (preg_match('/^\{[\x20-\x7e]*$/D', $value) !== 1) {
+            throw new InvalidArgumentException(sprintf('--%s must be one JSON object of printable ASCII', $name));
+        }
+
+        return StrictJson::object($value, '--' . $name);
     }
 
     public static function subscription(string $value): string
