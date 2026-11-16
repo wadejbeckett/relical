@@ -190,6 +190,34 @@ final class RestoreRequest
     }
 
     /**
+     * The job a restore's status page carries on to its reload, Reload now
+     * and Back to the backups: for an administrator the one its URL names
+     * ('' for the copies without a job), so Back opens the restore points
+     * the restore was started from; null when the URL names none, and
+     * always for a customer, whose links stay as in 0.3.0. The status page
+     * reads no job list: the job only has to be of a job's form here, and
+     * the restore points page that Back opens checks it against the list
+     * (job()).
+     *
+     * @param mixed $requested the request's `job` (null when it has none)
+     * @throws InvalidArgumentException (CHOOSE_JOB) for a job that is not of a job's form
+     */
+    public static function statusJob($requested, bool $admin): ?string
+    {
+        if (!$admin || $requested === null) {
+            return null;
+        }
+        if ($requested === '') {
+            return '';
+        }
+        try {
+            return Command::backupJobId(is_string($requested) ? $requested : '');
+        } catch (InvalidArgumentException $e) {
+            throw new InvalidArgumentException(self::CHOOSE_JOB);
+        }
+    }
+
+    /**
      * The choices of the restore points page, value => label: the jobs in
      * their order, then "No job (the nightly backup)" where it is offered,
      * which is where the 0.3.0 settings are saved (the nightly backup

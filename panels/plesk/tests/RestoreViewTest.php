@@ -415,4 +415,31 @@ final class RestoreViewTest extends TestCase
         $escaped = self::render(self::VIEWS, 'nothing', ['subscription' => 'a<b>.test', 'isAdmin' => false, 'jobsUrl' => '']);
         self::assertStringContainsString('a&lt;b&gt;.test', $escaped);
     }
+
+    /**
+     * The status page's reload, Reload now and Back to the backups are the
+     * URLs the controller builds, with the job a restore was started from
+     * (RestoreJobPagesTest::testAStatusPageKeepsTheJobItWasStartedFrom),
+     * escaped; once the restore has finished only Back is left.
+     */
+    public function testTheStatusPageLinksCarryTheURLsItIsGiven(): void
+    {
+        $id = '20261116120000-0123456789abcdef01234567';
+        $status = '/modules/relical/index.php/restore/status?dom_id=17&id=' . $id . '&job=j2';
+        $back = '/modules/relical/index.php/restore/index?dom_id=17&job=j2';
+        $vars = ['id' => $id, 'refreshUrl' => $status, 'refreshSeconds' => 5, 'backUrl' => $back, 'readError' => ''];
+        $running = \Noiz\Relical\RestoreRecord::view(['subscription' => 'example.test', 'unit' => 'mail', 'state' => 'running', 'request' => []], 'example.test', null, 0, true);
+        $html = self::render(self::VIEWS, 'status', ['restore' => $running] + $vars);
+        $amp = static fn (string $url): string => str_replace('&', '&amp;', $url);
+        self::assertStringContainsString('<meta http-equiv="refresh" content="5;url=' . $amp($status) . '">', $html);
+        self::assertStringContainsString('<a class="relical-button" href="' . $amp($status) . '">Reload now</a>', $html);
+        self::assertStringContainsString('<a href="' . $amp($back) . '">Back to the backups</a>', $html);
+
+        $done = \Noiz\Relical\RestoreRecord::view(['subscription' => 'example.test', 'unit' => 'files', 'state' => 'done', 'request' => [], 'result' => ['restored_to' => 'restored-20261116-01234567']], 'example.test', null, 0, true);
+        $html = self::render(self::VIEWS, 'status', ['restore' => $done] + $vars);
+        self::assertStringContainsString('The restore has finished.', $html);
+        self::assertStringNotContainsString('http-equiv="refresh"', $html);
+        self::assertStringNotContainsString('Reload now', $html);
+        self::assertStringContainsString('<a href="' . $amp($back) . '">Back to the backups</a>', $html);
+    }
 }

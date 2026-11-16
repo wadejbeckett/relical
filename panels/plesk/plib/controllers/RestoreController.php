@@ -72,6 +72,14 @@ class RestoreController extends pm_Controller_Action
     private string $job = '';
 
     /**
+     * The job a status page carries on to its links, as its URL named it
+     * (RestoreRequest::statusJob(): an administrator's, of a job's form;
+     * '' for the copies without a job); null when there is none. It
+     * reads nothing: the restore points page that Back opens checks it.
+     */
+    private ?string $statusJob = null;
+
+    /**
      * RestoreFlow::backups() of this action: its decision, and the job list
      * read for it (an administrator's), which the page then uses. init()
      * sets its starting value: a default here would read RestoreFlow
@@ -323,12 +331,25 @@ class RestoreController extends pm_Controller_Action
         $this->view->form = $form;
     }
 
-    /** GET `?id=ID`: how a restore is getting on; reloads itself until it has finished. */
+    /**
+     * GET `?id=ID`: how a restore is getting on; reloads itself until it
+     * has finished. A restore started from a job keeps it (`&job=`, as
+     * start() sends it here) in the reload, Reload now and Back to the
+     * backups, so Back opens that job's restore points.
+     */
     public function statusAction()
     {
         if (!$this->gate('status')) {
             return;
         }
+        try {
+            $this->statusJob = RestoreRequest::statusJob($this->getRequest()->getParam('job'), $this->access->isAdmin());
+        } catch (InvalidArgumentException $e) {
+            $this->_status->addMessage('error', $e->getMessage());
+            $this->redirectTo($this->url('index'));
+            return;
+        }
+        $this->view->backUrl = $this->url('index');
         $this->view->pageTitle = 'Restore: ' . $this->access->subscription();
         $id = (string) $this->getRequest()->getParam('id');
         $record = null;
@@ -558,7 +579,8 @@ class RestoreController extends pm_Controller_Action
     /**
      * A URL of this controller for the viewer's domain; once a job list is
      * there, with the chosen job ('' for the copies without a job), so
-     * every link and form of the page keeps reading the same copies.
+     * every link and form of the page keeps reading the same copies; on a
+     * status page, with the job its URL named.
      *
      * @param array<string, string> $query
      */
@@ -567,6 +589,8 @@ class RestoreController extends pm_Controller_Action
         $query = ['dom_id' => $this->domainId] + $query;
         if ($this->jobs !== []) {
             $query['job'] = $this->job;
+        } elseif ($this->statusJob !== null) {
+            $query['job'] = $this->statusJob;
         }
 
         return pm_Context::getActionUrl('restore', $action) . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
