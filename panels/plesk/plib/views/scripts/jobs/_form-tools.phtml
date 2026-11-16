@@ -39,6 +39,12 @@
  * Keep row is shown and posted as typed, the ticks are live, and the page
  * still works (layout rule 12), without "Save and run now".
  *
+ * SCREENS-4 C15: the count of The whole server and "Show them" (greyed
+ * until S4-E4 makes it live) stand on that radio's line, after its words,
+ * grey as a hint, separated by " · "; the radio's helper stays under it.
+ * After the script, _refusals.phtml takes a field's refusal away when the
+ * field changes, the Keep radios and boxes as one (V7, V8).
+ *
  * @var pm_View $this
  */
 use Noiz\Relical\BackupJobsView;
@@ -61,8 +67,7 @@ $coversBoxes = BackupJobsView::coversBoxes();
         <div class="relical-row"><span class="relical-label relical-label-live"><?php echo $e(BackupJobsView::SUBSCRIPTIONS); ?> *</span><div>
             <div id="relical-job-covers-choice"></div>
             <div class="relical-sub-option" id="<?php echo $e($coversBoxes['server']); ?>">
-                <span class="relical-count" id="relical-job-count"><?php echo $e($this->subscriptions); ?></span>
-                <span class="relical-button" aria-disabled="true" id="relical-job-show-them"><?php echo $greyed(BackupJobsView::COVERS_BUTTONS['server']); ?></span>
+                <span class="relical-count-line hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count"><?php echo $e($this->subscriptions); ?></span><?php echo (string) $this->subscriptions !== '' ? ' · ' : ''; ?><span class="relical-not-available" aria-disabled="true" id="relical-job-show-them"><?php echo $greyed(BackupJobsView::COVERS_BUTTONS['server']); ?></span></span>
                 <span class="relical-hint hint"><?php echo $e($this->subscriptionsHelp); ?></span>
             </div>
             <div class="relical-sub-option" id="<?php echo $e($coversBoxes['switched_on']); ?>">
@@ -232,7 +237,8 @@ $coversBoxes = BackupJobsView::coversBoxes();
     }
 
     // Subscriptions: the radios in their row, each greyed choice's button
-    // and helper under it.
+    // and helper under it; the count of The whole server and Show them on
+    // that radio's line, after its words (SCREENS-4 C15).
     var coversRow = rowOf(cfg.names.covers);
     var coversChoice = document.getElementById(cfg.covers.box);
     if (coversRow && coversChoice) { coversChoice.appendChild(coversRow); }
@@ -241,6 +247,11 @@ $coversBoxes = BackupJobsView::coversBoxes();
         var input = radio(cfg.names.covers, value);
         if (node && input) { under(node, input); }
     });
+    var countLine = document.getElementById(cfg.covers.countLine);
+    var serverRadio = radio(cfg.names.covers, 'server');
+    var serverLabel = serverRadio && serverRadio.closest ? serverRadio.closest('.indent-box') : null;
+    serverLabel = serverLabel ? serverLabel.querySelector('label') : null;
+    if (countLine && serverLabel && serverLabel.parentNode) { serverLabel.parentNode.insertBefore(countLine, serverLabel.nextSibling); }
 
     // The Log files tick in More options, shown only while Website files is
     // part of the job: always with the whole subscription, else while its
@@ -327,3 +338,8 @@ $coversBoxes = BackupJobsView::coversBoxes();
     showLogs();
 })();
 </script>
+<?php
+// A field's refusal goes when the field changes; Keep's fields are refused as one (SCREENS-4 V7, V8).
+$relicalTogether = [BackupJobsView::keepFields()];
+include __DIR__ . '/../index/_refusals.phtml';
+?>

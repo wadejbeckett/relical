@@ -49,6 +49,14 @@
  * inline display: none, which outranks these rules. Save and run now
  * takes Plesk's own primary classes from the script, with a gap before
  * Save.
+ *
+ * SCREENS-4 (the visual pass of 16 November 2026): in the Runs row each
+ * phrase ("at [01] : [00]", "every [6] hours at minute [00]", "on
+ * [Sunday]", "on day [1]") is a group the script makes, which does not
+ * break, so the row breaks only between phrases; a field error inside a
+ * phrase still takes a line of its own under it (V9). The count of The
+ * whole server and its Show them stand on the radio's line and stay
+ * together (C15). The Log files tick has no indent of its own (C16).
  */
 include __DIR__ . '/../index/_destination-style.phtml';
 include __DIR__ . '/../index/_not-available-style.phtml';
@@ -68,12 +76,17 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 #relical-keep-fields .form-row > .field-value { display: contents; }
 #relical-keep-fields .form-row .field-errors { order: 9; flex: 0 0 100%; }
 #relical-runs-fields .form-row, #relical-runs-fields .form-row > .field-value { display: contents; }
-#relical-runs-fields .field-errors { order: 9; flex: 0 0 100%; }
+/* SCREENS-4 V9: the words and selects of one phrase stand in a group the script makes, which never breaks; the row breaks only between groups. */
+#relical-runs-fields > .relical-phrase { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; max-width: 100%; white-space: nowrap; }
+#relical-runs-fields > .relical-phrase[hidden] { display: none; }
+#relical-runs-fields .field-errors { order: 9; flex: 0 0 100%; white-space: normal; }
 #relical-keep-fields .form-row > *, #relical-job-logs .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
 #relical-runs-fields .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
 #relical-keep-fields input[type="text"], #relical-runs-fields input[type="text"] { width: 4em; }
 #relical-job-logs[hidden] { display: none; }
-#relical-keep-table, #relical-job-logs { margin: 2px 0 6px 24px; }
+#relical-keep-table { margin: 2px 0 6px 24px; }
+/* SCREENS-4 C16: the Log files tick stands at the field column, with no indent of its own. */
+#relical-job-logs { margin: 2px 0 6px; }
 #relical-keep-units[hidden], #relical-next-runs[hidden], #relical-never-runs[hidden], #relical-runs-j5[hidden] { display: none; }
 #relical-never-runs { display: block; margin-top: 4px; }
 #relical-keep-result { margin-top: 6px; }
@@ -92,7 +105,8 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 /* Back up and Subscriptions: the boxes under a radio, and the rows whose own label is the row's. */
 #relical-job-whole, #relical-job-parts, #relical-job-covers-server, #relical-job-covers-switched-on, #relical-job-covers-plans, #relical-job-covers-clients, #relical-job-covers-subscriptions { margin: 2px 0 6px 24px; }
 #relical-job-except { margin: 6px 0 0; }
-#relical-job-count { margin-right: 8px; }
+/* SCREENS-4 C15: the count of The whole server and Show them stand on the radio's line, as a hint, and stay together. */
+#relical-job-count-line { display: inline; margin: 0 0 0 8px; white-space: nowrap; }
 #job_sources-form-row, #job_covers-form-row { margin: 0; padding: 0; border: 0; }
 #job_sources-form-row > .field-name, #job_covers-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 #job_sources-form-row > .field-value, #job_covers-form-row > .field-value { margin: 0; padding: 0; width: auto; float: none; }

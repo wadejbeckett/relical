@@ -157,7 +157,10 @@ class JobsController extends pm_Controller_Action
         $count = self::subscriptionCount();
         $this->view->subscriptions = BackupJobsView::subscriptionCount($count);
         $this->view->subscriptionsHelp = BackupJobsView::subscriptionsHelp($count);
-        $this->runsLines(BackupJobsView::forecast([$form, 'getValue'], null, self::nextRunsCli(), new DateTimeImmutable('now')), '');
+        $forecast = BackupJobsView::forecast([$form, 'getValue'], null, self::nextRunsCli(), new DateTimeImmutable('now'));
+        // After a refused save the line under Keep does not repeat a Keep field's refusal (SCREENS-4 V7).
+        $forecast = BackupJobsView::keepSaidOnce($forecast, static fn (string $element): bool => $form->getElement($element) !== null && $form->getElement($element)->hasErrors());
+        $this->runsLines($forecast, '');
         $this->view->form = $form;
         $this->view->destinationAddUrl = pm_Context::getActionUrl('index', 'destination-add');
         $this->view->hasDestination = $destinations !== [];
@@ -197,7 +200,8 @@ class JobsController extends pm_Controller_Action
         $this->view->savedRows = BackupJobsView::savedRows($record, $destinations, self::subscriptionCount());
         $this->view->savedKeep = BackupJobsView::savedKeep($record);
         $this->view->jobScript = BackupJobsView::jobScript($record);
-        $this->runsLines(BackupJobsView::forecast([$form, 'getValue'], (array) $record['keep'], self::nextRunsCli(), new DateTimeImmutable('now')), $id);
+        // A job that is off says its next runs are those once it is turned on (SCREENS-4 C17).
+        $this->runsLines(BackupJobsView::forecast([$form, 'getValue'], (array) $record['keep'], self::nextRunsCli(), new DateTimeImmutable('now'), $record['enabled'] !== true), $id);
         // Leave out log files is a tick only where the job may change it (7b).
         $this->view->hasLogsTick = in_array('leave_out_logs', BackupJobRules::changeable($record), true);
         $this->view->form = $form;

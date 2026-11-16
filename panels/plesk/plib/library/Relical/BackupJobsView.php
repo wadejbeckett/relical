@@ -74,6 +74,18 @@ final class BackupJobsView
      */
     public const RUNS_ELEMENTS = ['job_runs_every', 'job_runs_hours', 'job_runs_minute', 'job_runs_weekday', 'job_runs_month_day', 'job_runs_at_hour', 'job_runs_at_minute'];
     /** Which of the row's fields each choice of the select shows. */
+    /**
+     * The phrases of the row (SCREENS-4 V9), each kept on one line: the
+     * select; "every [6] hours at minute [00]"; "on [Sunday]"; "on day
+     * [1]"; "at [01] : [00]". The row breaks only between them.
+     */
+    public const RUNS_GROUPS = [
+        ['job_runs_every'],
+        ['job_runs_hours', 'job_runs_minute'],
+        ['job_runs_weekday'],
+        ['job_runs_month_day'],
+        ['job_runs_at_hour', 'job_runs_at_minute'],
+    ];
     public const RUNS_SHOWS = [
         'daily' => ['job_runs_at_hour', 'job_runs_at_minute'],
         'hours' => ['job_runs_hours', 'job_runs_minute'],
@@ -229,6 +241,8 @@ final class BackupJobsView
     /** The lines under the row. */
     public const RUNS_ZONE = 'Time zone: %s, the server\'s.';
     public const NEXT_RUNS = 'Next runs: %s.';
+    /** The Next runs line of a job that is off (SCREENS-4 C17); its fact Next run stays "—". */
+    public const NEXT_RUNS_OFF = 'Next runs once it is turned on: %s.';
     public const NEXT_RUNS_WAITING = 'Next runs: working them out…';
     public const NEXT_RUNS_FAILED = 'Next runs could not be worked out: %s. The job still runs at the times chosen above.';
     public const NEVER_RUNS = 'This job never runs by itself.';
@@ -1368,7 +1382,8 @@ final class BackupJobsView
             // Keep every backup greys the six sentences with the shared grey.
             'greyed' => NotAvailable::NOTE_CLASS,
             'backUp' => ['boxes' => ['whole' => 'relical-job-whole', 'parts' => 'relical-job-parts'], 'built' => BackupJobRules::BUILT_SOURCES],
-            'covers' => ['box' => 'relical-job-covers-choice', 'boxes' => self::coversBoxes()],
+            // The count of The whole server and its Show them stand on the radio's line (SCREENS-4 C15).
+            'covers' => ['box' => 'relical-job-covers-choice', 'boxes' => self::coversBoxes(), 'countLine' => 'relical-job-count-line'],
             'more' => self::moreScript(),
             'destinationNone' => 'relical-job-destination-none',
             'saveRun' => ['id' => 'relical-save-run', 'label' => self::SAVE_RUN],
@@ -1444,8 +1459,13 @@ final class BackupJobsView
             'shows' => self::RUNS_SHOWS,
             'url' => $url,
             'jobId' => $jobId,
+            // The words and selects of one phrase stay together (SCREENS-4 V9).
+            'groups' => self::RUNS_GROUPS,
             'send' => array_merge(self::RUNS_ELEMENTS, [self::ELEMENTS['keep_mode']], array_values(self::KEEP_ELEMENTS)),
             'lines' => ['next' => 'relical-next-runs', 'never' => 'relical-never-runs', 'result' => 'relical-keep-result'],
+            // The line under Keep is empty while a Keep field carries a field error (SCREENS-4 V7).
+            'keep' => self::keepFields(),
+            'keepRow' => 'relical-job-keep',
             'waiting' => self::NEXT_RUNS_WAITING,
             'failed' => self::NEXT_RUNS_FAILED,
             'resultFailed' => self::RESULT_FAILED,
@@ -1587,14 +1607,16 @@ final class BackupJobsView
      * the first slot after now, on Add a job and on a saved job's page
      * alike. $savedKeep is the saved job's Keep on its page (its Keep is
      * no field there), null on Add a job. With "Only when I press Run
-     * now" nothing is asked.
+     * now" nothing is asked. While the job is off ($off, a saved job whose
+     * record is not enabled) the Next runs line says they are its runs
+     * once it is turned on (SCREENS-4 C17).
      *
      * @param callable(string): mixed $value the form's value of an element name
      * @param ?array<string, mixed>   $savedKeep
      * @param callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $cli runs cli.php as root
      * @return array{ok: bool, slots: list<string>, kept: ?int, oldest_hours: ?int, next_runs: string, never: bool, result: string, message: string}
      */
-    public static function forecast(callable $value, ?array $savedKeep, callable $cli, DateTimeImmutable $now): array
+    public static function forecast(callable $value, ?array $savedKeep, callable $cli, DateTimeImmutable $now, bool $off = false): array
     {
         $errors = [];
         $runs = self::formRuns($value, $errors);
@@ -1621,7 +1643,7 @@ final class BackupJobsView
             'slots' => $slots,
             'kept' => $answer['kept'],
             'oldest_hours' => $answer['oldest_hours'],
-            'next_runs' => sprintf(self::NEXT_RUNS, implode(' · ', $slots)),
+            'next_runs' => sprintf($off ? self::NEXT_RUNS_OFF : self::NEXT_RUNS, implode(' · ', $slots)),
             'result' => self::resultLine($keep, $runs, $answer['kept'], $answer['oldest_hours']),
         ]);
     }
@@ -1631,7 +1653,8 @@ final class BackupJobsView
      * as JSON. Nothing is read or run unless Plesk's form, with its
      * forgery token, is valid ($formValid). With `job_id` (a saved job's
      * page) the saved Keep is read through jobs.php get ($record, null when
-     * the job cannot be read). `seq` comes back as posted, so the page
+     * the job cannot be read), and the record says whether the job is off
+     * (forecast()'s $off). `seq` comes back as posted, so the page
      * uses only the answer to its latest request.
      *
      * @param callable(string): mixed            $value  the posted value of a field
@@ -1648,6 +1671,7 @@ final class BackupJobsView
             $forecast = self::forecastFailed($out, self::NEXT_RUNS_REFUSED, null, null);
         } else {
             $savedKeep = null;
+            $off = false;
             $id = $value(self::RUN_ELEMENT);
             $reason = '';
             if (is_string($id) && $id !== '') {
@@ -1658,11 +1682,12 @@ final class BackupJobsView
                 }
                 if (is_array($saved) && is_array($saved['keep'] ?? null)) {
                     $savedKeep = $saved['keep'];
+                    $off = ($saved['enabled'] ?? true) === false;
                 } else {
                     $reason = 'the job could not be read';
                 }
             }
-            $forecast = $reason !== '' ? self::forecastFailed($out, $reason, null, null) : self::forecast($value, $savedKeep, $cli, $now);
+            $forecast = $reason !== '' ? self::forecastFailed($out, $reason, null, null) : self::forecast($value, $savedKeep, $cli, $now, $off);
         }
         if (!$forecast['ok']) {
             return ['ok' => false, 'seq' => $seq, 'message' => $forecast['message'], 'next_runs' => $forecast['next_runs'], 'never' => $forecast['never'], 'result' => $forecast['result']];
@@ -1686,6 +1711,35 @@ final class BackupJobsView
         $result = $keep === null ? self::RESULT_FAILED : self::resultLine($keep, $runs, null, null);
 
         return array_merge($out, ['ok' => false, 'message' => $reason, 'next_runs' => sprintf(self::NEXT_RUNS_FAILED, $reason), 'result' => $result]);
+    }
+
+    /** The Keep fields of Add a job: the two radios and the six boxes. */
+    public static function keepFields(): array
+    {
+        return array_merge([self::ELEMENTS['keep_mode']], array_values(self::KEEP_ELEMENTS));
+    }
+
+    /**
+     * A refusal is said once (SCREENS-4 V7): Add a job drawn after a
+     * refused save has an empty line under Keep while a Keep field carries
+     * a field error ($refused), since that error says what the line would.
+     * After the next change of a Keep field the error goes and the page's
+     * script writes the line again.
+     *
+     * @param array<string, mixed>   $forecast forecast()'s lines
+     * @param callable(string): bool $refused  whether the form's element of that name carries a field error
+     * @return array<string, mixed>
+     */
+    public static function keepSaidOnce(array $forecast, callable $refused): array
+    {
+        foreach (self::keepFields() as $element) {
+            if ($refused($element)) {
+                $forecast['result'] = '';
+                break;
+            }
+        }
+
+        return $forecast;
     }
 
     /**

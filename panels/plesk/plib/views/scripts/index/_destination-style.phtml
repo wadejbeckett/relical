@@ -33,7 +33,9 @@
  * takes the page's width and scrolls sideways inside that box when it is
  * wider than the page, which never does; its parts that must not break
  * (a name, a pill, a date with its time, a number with its unit) carry
- * relical-nowrap (V6, V6b). Port's name box, whose label the page writes as
+ * relical-nowrap (V6, V6b). The facts above a form (a saved destination's
+ * page, a job's page) put their values where the form's fields start:
+ * their first column is the 216-px label column (V12). Port's name box, whose label the page writes as
  * the word "Port" before the field, leaves the flow by the row's id
  * (layout rule 6). Every rule that must win inside Plesk's
  * form names its box by id, because Plesk's own rules outrank a class rule
@@ -53,7 +55,7 @@
 .relical-list { overflow-x: auto; margin: 6px 0 12px; }
 .relical-list > .relical-table { width: 100%; margin: 0; }
 .relical-list .relical-nowrap, .relical-list .relical-pill { white-space: nowrap; }
-.relical-facts td:first-child { color: #777; padding-right: 24px; }
+.relical-facts td:first-child { color: #777; width: 216px; box-sizing: border-box; padding-right: 16px; }
 .relical-pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.85em; font-weight: 600; }
 .relical-pill-ok { background: #e3f4e3; color: #2f7d2f; }
 .relical-pill-fail { background: #fbe4e4; color: #b22; }

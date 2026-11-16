@@ -1,0 +1,50 @@
+<?php
+/**
+ * A refusal goes when its field changes (SCREENS-4 V8), on every form of
+ * the extension: Add a destination, a saved destination, Add a job and a
+ * job's page. Included once a page, after the page's one Plesk form and
+ * after the rows its script moves into it, by _destination-tools.phtml,
+ * jobs/_form-tools.phtml and jobs/edit.phtml.
+ *
+ * As soon as a field is typed in, ticked or chosen, the error lines of
+ * its own form row (Plesk's .field-errors) are emptied and hidden and the
+ * row loses its red mark (class error). A row that stands inside another
+ * row (the Keep boxes under the Keep radios, Port in the Host row) keeps
+ * its own errors when the outer field changes. A refusal of the whole
+ * save stands under Name (JobsController::refusal), so it goes when Name
+ * changes. $relicalTogether lists the fields refused as one: a change of
+ * any of them takes the refusals of all of them away (Keep's radios and
+ * six boxes, whose refusal "Keep at least one backup" stands under the
+ * years box; SCREENS-4 V7). Without the script the errors stay until the
+ * next save, as built.
+ *
+ * @var pm_View $this
+ * @var list<list<string>> $relicalTogether
+ */
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$relicalRefusals = ['together' => isset($relicalTogether) ? array_values($relicalTogether) : []];
+?>
+<div id="relical-refusals" data-config="<?php echo $e(json_encode($relicalRefusals, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>" hidden></div>
+<script type="text/javascript">
+(function () {
+    var box = document.getElementById('relical-refusals');
+    if (!box) { return; }
+    var cfg = JSON.parse(box.getAttribute('data-config'));
+    function rowOf(field) { return field && field.closest ? field.closest('.form-row') : null; }
+    // The row's own error lines emptied and hidden, its red mark taken off.
+    function clearRefusal(row) { if (!row) { return; } Array.prototype.forEach.call(row.querySelectorAll('.field-errors'), function (span) { if (span.closest('.form-row') !== row) { return; } span.innerHTML = ''; span.style.display = 'none'; }); row.classList.remove('error'); }
+    // One helper for every field: the event's own field, and the fields refused with it.
+    function changed(event) {
+        var field = event.target;
+        if (!field || !field.name) { return; }
+        var name = field.name.replace(/\[\]$/, '');
+        clearRefusal(rowOf(field));
+        cfg.together.forEach(function (names) {
+            if (names.indexOf(name) < 0) { return; }
+            names.forEach(function (other) { clearRefusal(rowOf(document.querySelector('[name="' + other + '"], [name="' + other + '[]"]'))); });
+        });
+    }
+    document.addEventListener('input', changed, true);
+    document.addEventListener('change', changed, true);
+})();
+</script>

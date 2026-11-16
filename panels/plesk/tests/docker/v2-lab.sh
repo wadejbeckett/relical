@@ -1026,11 +1026,12 @@ slice_1() {
     grep -q "href=\"/modules/relical/index.php/restore/index?dom_id=$DOM\"" "$WORK/overview-1.html" || fail "Overview's Subscriptions table has no Restore link for example.test"
     # The address that showed the plain Backups page before the job now
     # shows the job's restore points, as before the fix pass. j1 is the
-    # only choice (no 0.3.0 settings, so no "No job"), so the Job choice is
-    # plain text, not a select.
+    # only choice (no 0.3.0 settings, so no "No job"), so there is no
+    # select and no "Job:" line: the paragraph names the job (SCREENS-4
+    # C18).
     [ "$(get admin "$M/restore/index?dom_id=$DOM" "$WORK/restore-job.html")" = 200 ] || fail "the Backups page of example.test with the job"
-    grep -qF '<p>Job: <strong>Website backup</strong></p>' "$WORK/restore-job.html" && ! grep -q 'id="relical-job"' "$WORK/restore-job.html" \
-        && grep -qF 'These are the backups of the job <strong>Website backup</strong>' "$WORK/restore-job.html" \
+    ! grep -qF '<p>Job: ' "$WORK/restore-job.html" && ! grep -q 'id="relical-job"' "$WORK/restore-job.html" \
+        && [ "$(grep -cF 'These are the backups of the job <strong>Website backup</strong>.' "$WORK/restore-job.html")" = 1 ] \
         && grep -q "snapshot=$(jq -r '.[] | select(.tags | index("files")) | .id' "$WORK/job-snaps-3.json")" "$WORK/restore-job.html" \
         || fail "restore/index?dom_id=$DOM with the job does not show the job's restore points"
     ! grep -qF 'No job backs up' "$WORK/restore-job.html" || fail "restore/index?dom_id=$DOM with the job still says no job backs it up"
@@ -1042,7 +1043,7 @@ slice_1() {
     jt "$WORK/cache-clear-1.json" '.removed >= 1' || fail "cache-clear.php example.test after the Backups page: $(cat "$WORK/cache-clear-1.json")"
     # Every form page has been opened by now: each must have been checked.
     screen_require "${!SCREEN_BOX[@]}"
-    ok "three Run nows each backed up files and example_wp tagged job:j1 and relical-job and thinned the job to its newest copy of each (Keep newest 1); the repository holds just those two; Jobs list, job page and Overview ('1 OK · 0 failed', Restore link, steps 1 and 2 Done) show the run as OK; restore/index?dom_id=$DOM, plain before the job, now shows j1 as its one Job (plain text), 'These are the backups of the job Website backup' and its files copy"
+    ok "three Run nows each backed up files and example_wp tagged job:j1 and relical-job and thinned the job to its newest copy of each (Keep newest 1); the repository holds just those two; Jobs list, job page and Overview ('1 OK · 0 failed', Restore link, steps 1 and 2 Done) show the run as OK; restore/index?dom_id=$DOM, plain before the job, now shows j1 as its one Job (no select, no 'Job:' line), 'These are the backups of the job Website backup.' once and its files copy"
 
     say "slice 1.5 the night's backup --all on this server, started by hand"
     px 'systemctl cat relical-backup.service' | grep -q '^ExecStart=/usr/local/lib/relical/relical .*backup --all' || fail "relical-backup.service does not run backup --all"

@@ -22,9 +22,10 @@
  * (DestinationsView::typeRows()), opens and closes More options, copies the
  * key, and asks index/destination-check (POST, with the form's forgery
  * token) for the host key and the test; a checked fingerprint goes into
- * the form's hidden field, so Save trusts that key. Without it the rows
- * stand below the form, all shown, and the page works apart from those
- * buttons.
+ * the form's hidden field, so Save trusts that key. Every other field's
+ * refusal goes when that field changes (_refusals.phtml, SCREENS-4 V8).
+ * Without it the rows stand below the form, all shown, and the page works
+ * apart from those buttons.
  *
  * @var pm_View $this
  * @var string $relicalMode
@@ -288,3 +289,8 @@ $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
     }
 })();
 </script>
+<?php
+// A field's refusal goes when the field changes (SCREENS-4 V8).
+$relicalTogether = [];
+include __DIR__ . '/_refusals.phtml';
+?>

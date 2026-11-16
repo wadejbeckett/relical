@@ -4,7 +4,7 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 echo $this->render('restore/_style.phtml');
 ?>
 <?php if (($this->jobName ?? '') !== ''): ?>
-<p>Job: <strong><?php echo $e($this->jobName); ?></strong></p>
+<p id="relical-files-job">These are the backups of the job <strong><?php echo $e($this->jobName); ?></strong>.</p>
 <?php endif; ?>
 <?php if ($this->error !== ''): ?>
 <p class="relical-error"><?php echo $e($this->error); ?></p>
