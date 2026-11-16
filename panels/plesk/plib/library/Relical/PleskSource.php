@@ -921,7 +921,8 @@ final class PleskSource
      *    the reseller whose GUID equals the webspace's
      *    `gen_info/vendor-guid`, none when no reseller's does (a customer
      *    of the administrator: vendor-guid is the administrator's GUID,
-     *    tests/docker/inventory-reads.sh section 7). That a reseller's
+     *    tests/docker/inventory-reads.sh section 7) and the list gave
+     *    every reseller's GUID; unknown when it gave one without. That a reseller's
      *    customer's subscription carries its reseller's GUID there is
      *    inferred from a reseller's own subscription (fixtures
      *    reseller-webspace-get-response.xml and reseller-get-response.xml):
@@ -939,9 +940,12 @@ final class PleskSource
         [$resellers, $resellersFailed] = $this->resellers();
         $resellerById = array_column($resellers, null, 'id');
         $resellerByGuid = [];
+        $withoutGuid = null;
         foreach ($resellers as $reseller) {
-            if ($reseller['guid'] !== '') {
+            if (CoreRules::validGuid($reseller['guid'])) {
                 $resellerByGuid[$reseller['guid']] = $reseller;
+            } else {
+                $withoutGuid ??= $reseller;
             }
         }
         $customerIds = [];
@@ -983,6 +987,11 @@ final class PleskSource
                     $reseller = $resellerByGuid[$i['vendor_guid']];
                 } elseif ($resellersFailed !== null) {
                     $why[] = 'the resellers could not be read: ' . $resellersFailed;
+                } elseif ($withoutGuid !== null) {
+                    // The vendor-guid names no reseller Plesk gave a GUID
+                    // for: it may be the one it gave without, so the
+                    // reseller is unknown rather than none.
+                    $why[] = sprintf('Plesk gave the reseller %s without its guid, so the reseller is unknown', $withoutGuid['login'] !== '' ? $withoutGuid['login'] : $withoutGuid['id']);
                 }
             }
             $out[$id] = ['owner_guid' => $guid, 'reseller' => $reseller, 'owner_facts_error' => implode('; ', $why)];
@@ -1080,8 +1089,10 @@ final class PleskSource
             }
             $clients[$reseller['guid']] = ['guid' => $reseller['guid'], 'id' => $reseller['id'], 'login' => $reseller['login'], 'type' => 'reseller', 'reseller' => null, 'words' => sprintf('%s (reseller)', $reseller['login'])];
         }
-        $resellerById = array_column($resellers, null, 'id');
-        $resellerByLogin = array_column($resellers, null, 'login');
+        // A reseller is found by a value Plesk gave: an empty id or login
+        // would match a customer whose answer names none.
+        $resellerById = array_column(array_filter($resellers, static fn (array $r): bool => $r['id'] !== ''), null, 'id');
+        $resellerByLogin = array_column(array_filter($resellers, static fn (array $r): bool => $r['login'] !== ''), null, 'login');
         $resellerByGuid = array_column($resellers, null, 'guid');
         foreach ($this->listAll('<customer><get><filter/><dataset><gen_info/></dataset></get></customer>', '//customer/get/result', 'customers') as $result) {
             $gen = $result->data->gen_info;

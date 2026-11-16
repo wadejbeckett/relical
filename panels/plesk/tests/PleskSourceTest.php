@@ -1000,6 +1000,8 @@ final class PleskSourceTest extends TestCase
         self::assertSame([], $source->notes());
     }
 
+    private const G_SOLO = 'd1d1d1d1-0000-4000-8000-0000000000d1';
+    private const G_R9_SOLO = 'd9d9d9d9-0000-4000-8000-0000000000d9';
     private const G_R9_PLAN = 'a9a9a9a9-0000-4000-8000-0000000000a9';
     private const G_R9_ADDON = 'a9a9a9a9-0000-4000-8000-0000000009ad';
     private const G_R10_PLAN = 'b0b0b0b0-0000-4000-8000-0000000000b0';
@@ -1419,12 +1421,20 @@ final class PleskSourceTest extends TestCase
      * of the trunk this task started from (55f1737; pinned in
      * fixtures/plesk-source-no-facts.json before the change), in both
      * scopes. This keeps a server without jobs on 0.3.0's reads.
+     *
+     * The second stand-in adds a customised subscription alone on its
+     * own plan (pinned in fixtures/plesk-source-no-facts-locked.json from
+     * the trunk 55f1737): in scope plan-items 0.3.0 never reads the plan
+     * of a customised subscription, so a change that reads every plan
+     * GUID with no fact asked changes its requests.
+     *
+     * @dataProvider noFactsStandInProvider
      */
-    public function testWithNoFactAskedTheReadsAndTheInventoryAreThoseOfTheTrunk(): void
+    public function testWithNoFactAskedTheReadsAndTheInventoryAreThoseOfTheTrunk(string $stand, string $fixture): void
     {
         $out = [];
         foreach (['all', 'plan-items'] as $scope) {
-            $plesk = self::mixed();
+            $plesk = self::$stand();
             $source = self::source($plesk);
             $webspaces = $source->webspaces($scope);
             $inventory = Inventory::withNotes(Inventory::build($webspaces, $scope, [Paths::FILES_ROOT], self::archive()), $source->notes(), $source->domainNames());
@@ -1432,10 +1442,32 @@ final class PleskSourceTest extends TestCase
         }
 
         self::assertSame(
-            (string) file_get_contents(__DIR__ . '/fixtures/plesk-source-no-facts.json'),
+            (string) file_get_contents(__DIR__ . '/fixtures/' . $fixture),
             json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n"
         );
         self::assertSame(0, self::source(self::mixed())->webspaces('all', [])[0]['status'], 'an empty list of facts is no fact');
+    }
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function noFactsStandInProvider(): array
+    {
+        return [
+            'the small server' => ['mixed', 'plesk-source-no-facts.json'],
+            'a customised subscription alone on its plan' => ['mixedWithALockedPlan', 'plesk-source-no-facts-locked.json'],
+        ];
+    }
+
+    /**
+     * mixed() and the customised (locked) subscription 5
+     * locked.example.test, alone on the administrator's service plan
+     * G_SOLO, with mail as its own plan item and web on the plan.
+     */
+    private static function mixedWithALockedPlan(): PleskStandIn
+    {
+        $plesk = self::mixed()->add(5, ['name' => 'locked.example.test', 'plans' => [self::G_SOLO], 'locked' => true, 'items' => [self::ITEM_MAIL]]);
+        $plesk->plans[self::G_SOLO] = [self::ITEM_WEB];
+
+        return $plesk;
     }
 
     public function testAFactPleskSourceCannotReadIsRefused(): void
@@ -1583,6 +1615,7 @@ final class PleskSourceTest extends TestCase
             'no permissions element' => ['no permissions', 'the answer has no permissions'],
             'a value neither true nor false' => ['maybe', 'the answer gives the permission ext_permission_relical_relical_backup the value "maybe"'],
             'an empty value' => ['', 'the answer gives the permission ext_permission_relical_relical_backup the value ""'],
+            'the permission given twice with different values' => [[true, false], 'the answer gives the permission ext_permission_relical_relical_backup more than one value'],
         ];
     }
 
@@ -1709,6 +1742,73 @@ final class PleskSourceTest extends TestCase
     }
 
     /**
+     * Check (3), a customised (locked) subscription alone on its service
+     * plan: the administrator's plan G_SOLO for subscription 2, reseller
+     * 9's plan G_R9_SOLO for subscription 3, which no subscription that
+     * follows its plans shares. With FACT_PLANS both are read and give
+     * the main plan in both scopes; without it no request names them, so
+     * the reads stay 0.3.0's.
+     *
+     * @dataProvider scopeProvider
+     */
+    public function testALockedSubscriptionAloneOnItsPlanStillGetsItsMainPlan(string $scope): void
+    {
+        $make = static function (): PleskStandIn {
+            $plesk = (new PleskStandIn())
+                ->add(1, [])
+                ->add(2, ['plans' => [self::G_SOLO], 'locked' => true])
+                ->add(3, ['plans' => [self::G_R9_SOLO], 'locked' => true, 'owner' => ['id' => '6'], 'vendor' => PleskStandIn::resellerGuid(9)]);
+            $plesk->plans[self::G_SOLO] = [];
+            $plesk->resellers = [9 => ['login' => 'res1', 'plans' => [self::G_R9_SOLO => []]]];
+            $plesk->planNames = [PleskStandIn::PLAN => 'Default Domain', self::G_SOLO => 'Solo', self::G_R9_SOLO => 'Reseller solo'];
+
+            return $plesk;
+        };
+        $plesk = $make();
+        $source = self::source($plesk);
+
+        $webspaces = array_column($source->webspaces($scope, [PleskSource::FACT_PLANS]), null, 'id');
+
+        self::assertSame([1, 2, 3], array_keys($webspaces));
+        self::assertSame([['guid' => self::G_SOLO, 'name' => 'Solo', 'reseller' => null], ''], [$webspaces[2]['main_plan'], $webspaces[2]['main_plan_error']], "a locked subscription alone on the administrator's plan");
+        self::assertSame([['guid' => self::G_R9_SOLO, 'name' => 'Reseller solo', 'reseller' => ['id' => '9', 'login' => 'res1', 'guid' => PleskStandIn::resellerGuid(9)]], ''], [$webspaces[3]['main_plan'], $webspaces[3]['main_plan_error']], "a locked subscription alone on a reseller's plan");
+        self::assertSame([], $source->notes());
+        $planReads = array_values(array_filter($plesk->requests, static fn (string $r): bool => str_starts_with($r, '<service-plan>')));
+        self::assertNotSame([], array_filter($planReads, static fn (string $r): bool => str_contains($r, '<guid>' . self::G_SOLO . '</guid>')));
+        self::assertNotSame([], array_filter($planReads, static fn (string $r): bool => str_contains($r, '<guid>' . self::G_R9_SOLO . '</guid>') && str_contains($r, '<owner-id>9</owner-id>')));
+
+        foreach ([[], [PleskSource::FACT_SWITCH, PleskSource::FACT_OWNERS]] as $facts) {
+            $plain = $make();
+            self::source($plain)->webspaces($scope, $facts);
+            foreach ($plain->requests as $request) {
+                self::assertStringNotContainsString(self::G_SOLO, $request, 'facts: ' . implode(', ', $facts));
+                self::assertStringNotContainsString(self::G_R9_SOLO, $request, 'facts: ' . implode(', ', $facts));
+            }
+        }
+    }
+
+    /**
+     * Check (3): a subscription for which Plesk gives two GUIDs that both
+     * answer as service plans has no main plan, with the reason; it is
+     * kept, and the other subscription on one of them keeps its plan.
+     *
+     * @dataProvider scopeProvider
+     */
+    public function testTwoServicePlansGiveNoMainPlan(string $scope): void
+    {
+        $plesk = (new PleskStandIn())->add(1, ['plans' => [PleskStandIn::PLAN, self::G_SOLO]])->add(2, []);
+        $plesk->plans[self::G_SOLO] = [];
+        $plesk->planNames = [PleskStandIn::PLAN => 'Default Domain', self::G_SOLO => 'Solo'];
+        $source = self::source($plesk);
+
+        $webspaces = array_column($source->webspaces($scope, [PleskSource::FACT_PLANS]), null, 'id');
+
+        self::assertSame([1, 2], array_keys($webspaces));
+        self::assertSame([null, 'Plesk gave 2 service plans for the subscription (' . PleskStandIn::PLAN . ', ' . self::G_SOLO . ')'], [$webspaces[1]['main_plan'], $webspaces[1]['main_plan_error']]);
+        self::assertSame('Default Domain', $webspaces[2]['main_plan']['name']);
+    }
+
+    /**
      * Check (4): the customers' GUIDs from one <customer><get> per 200
      * distinct customer ids (not per subscription), a reseller's own
      * subscription's owner GUID and reseller from the reseller list, the
@@ -1800,6 +1900,10 @@ final class PleskSourceTest extends TestCase
             'the owner is unknown' => [static function (PleskStandIn $p): void {
                 $p->webspaces[1]['owner'] = ['id' => '77'];
             }, 1, null, null, 'the owner is unknown: the account with id 77: no such account'],
+            'a reseller without its guid, a customer whose vendor-guid names no reseller' => [static function (PleskStandIn $p): void {
+                $p->resellers[10] = ['login' => 'res2', 'guid' => ''];
+                $p->webspaces[1]['vendor'] = PleskStandIn::resellerGuid(10);
+            }, 1, 'c5c5c5c5-0000-4000-8000-000000000005', null, 'Plesk gave the reseller res2 without its guid, so the reseller is unknown'],
             'the reseller is read' => [static function (PleskStandIn $p): void {
             }, 2, PleskStandIn::resellerGuid(9), $res, ''],
         ];
@@ -1965,6 +2069,22 @@ final class PleskSourceTest extends TestCase
 
         self::assertSame(['Default Domain'], array_column($choices['plans'], 'words'));
         self::assertSame([], $choices['clients']);
+    }
+
+    /**
+     * A reseller Plesk gave without its login is no match for a customer
+     * whose gen_info has no owner-login: that customer, whose vendor-guid
+     * is the administrator's, belongs to no reseller.
+     */
+    public function testChoicesMatchNoResellerByAnEmptyLogin(): void
+    {
+        $plesk = new PleskStandIn();
+        $plesk->resellers = [10 => ['login' => '']];
+        $plesk->customers = [5 => ['login' => 'cust1', 'guid' => 'c5c5c5c5-0000-4000-8000-000000000005', 'reseller' => null, 'no_owner_login' => true]];
+
+        $clients = array_column(self::source($plesk)->choices()['clients'], null, 'guid');
+
+        self::assertSame([null, 'cust1'], [$clients['c5c5c5c5-0000-4000-8000-000000000005']['reseller'], $clients['c5c5c5c5-0000-4000-8000-000000000005']['words']]);
     }
 
     /** A list read that fails fails the whole call: a picker that misses items is not offered. */

@@ -40,7 +40,8 @@ use SimpleXMLElement;
  *   value of the permission Backup with Relical a webspace read with
  *   `<permissions/>` gives: true or false, 'missing' for an answer
  *   without that permission, 'no permissions' for one without the
- *   element, or any other text given as the value; default false),
+ *   element, any other text given as the value, or a list of values,
+ *   the permission given once with each; default false),
  *   vendor (the webspace's `gen_info/vendor-guid`; null for none;
  *   default the administrator's GUID, as Plesk gives it for a
  *   subscription of the administrator or of its customer, task S4-E1).
@@ -108,9 +109,10 @@ final class PleskStandIn
     /**
      * The customers the customer reads list, by client id: login, guid
      * and the reseller that owns it (an id of $resellers; null for the
-     * administrator's customer).
+     * administrator's customer). With no_owner_login true the answer's
+     * gen_info has no `owner-login`.
      *
-     * @var array<int, array{login: string, guid: string, reseller: ?int}>
+     * @var array<int, array{login: string, guid: string, reseller: ?int, no_owner_login?: bool}>
      */
     public array $customers = [
         5 => ['login' => 'cust1', 'guid' => 'c5c5c5c5-0000-4000-8000-000000000005', 'reseller' => null],
@@ -427,7 +429,7 @@ final class PleskStandIn
                 // filter-id and id, also with an empty filter, then guid,
                 // owner-login and vendor-guid in gen_info.
                 $reseller = $c['reseller'] === null ? null : $this->resellers[$c['reseller']];
-                $owner = '<owner-login>' . ($reseller === null ? 'admin' : $reseller['login']) . '</owner-login>'
+                $owner = (empty($c['no_owner_login']) ? '<owner-login>' . ($reseller === null ? 'admin' : $reseller['login']) . '</owner-login>' : '')
                     . '<vendor-guid>' . ($reseller === null ? self::ADMIN_GUID : ($reseller['guid'] ?? self::resellerGuid($c['reseller']))) . '</vendor-guid>';
                 $results .= '<result><status>ok</status><filter-id>' . $id . '</filter-id><id>' . $id . '</id><data><gen_info><cr_date>2026-11-16</cr_date><cname/><pname>' . $c['login'] . '</pname><login>' . $c['login'] . '</login><status>0</status>'
                     . ($answer === 'no guid' ? '' : '<guid>' . $c['guid'] . '</guid>') . $owner . '<external-id/><description/><password>(removed)</password><password_type>crypt</password_type></gen_info></data></result>';
@@ -527,7 +529,9 @@ final class PleskStandIn
         $out = '<permission><name>manage_dns</name><value>true</value></permission><permission><name>create_domains</name><value>true</value></permission>'
             . '<permission><name>ext_permission_relical_relical_restore</name><value>true</value></permission>';
         if ($switch !== 'missing') {
-            $out .= '<permission><name>' . self::SWITCH . '</name><value>' . (is_bool($switch) ? ($switch ? 'true' : 'false') : htmlspecialchars((string) $switch)) . '</value></permission>';
+            foreach (is_array($switch) ? $switch : [$switch] as $value) {
+                $out .= '<permission><name>' . self::SWITCH . '</name><value>' . (is_bool($value) ? ($value ? 'true' : 'false') : htmlspecialchars((string) $value)) . '</value></permission>';
+            }
         }
 
         return '<permissions>' . $out . '</permissions>';
