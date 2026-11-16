@@ -371,7 +371,9 @@ screen_nocover() {
 #             that order (SCREENS-3 1a)
 #   steps     Overview's set-up block #relical-setup (SCREENS-3 1b): the
 #             heading, the three step rows with their names, texts,
-#             buttons and pills, and the recover line #relical-recover-lost.
+#             buttons and pills (step 3's disabled button without a grey
+#             note, its pill saying "Not available yet": SCREENS-4 V11),
+#             and the recover line #relical-recover-lost.
 #             <arg> is the state: "none" (no destination, no job),
 #             "dest|<line>" (a destination, no job) or "both|<line>|<line>"
 #             (a destination and a job), each <line> the grey line under a
@@ -468,7 +470,7 @@ if ($check eq "tabs") {
         ["relical-step-jobs", 2, "Jobs", "What is backed up and when. A new job opens with the usual settings: every subscription, every night, and one backup a month for the last 12 months.",
             $none ? ["off", "Add a job", "relical-step-add-job", "Add a destination first"] : ["link", "Add a job", "relical-step-add-job", "$M/jobs/add", $state eq "dest"], $state eq "both" ? $line[1] : undef],
         ["relical-step-recovery", 3, "Recovery", "A key you keep off this server, so that a lost server can be rebuilt on a new one.",
-            ["off", "Set up recovery", "relical-step-recovery-button", "Not available yet"], undef],
+            ["off", "Set up recovery", "relical-step-recovery-button", ""], undef],
     );
     for my $w (@want) {
         my ($id, $n, $name, $txt, $button, $done) = @$w;
@@ -494,8 +496,15 @@ if ($check eq "tabs") {
             print "step $id: $button->[1] is also shown disabled\n" if $s =~ /aria-disabled/;
         } else {
             print "step $id: $button->[1] is a link, not disabled\n" if $s =~ /<a\b/;
-            print "step $id has no disabled $button->[1] (#$button->[2]) with the grey \"$button->[3]\" after it\n"
-                unless $s =~ m{<span class="relical-button" aria-disabled="true" id="\Q$button->[2]\E">\Q$button->[1]\E</span> <span class="relical-not-available">\Q$button->[3]\E</span>};
+            if ($button->[3] eq "") {
+                # SCREENS-4 V11: the pill says "Not available yet"; the button carries no second note.
+                print "step $id has no disabled $button->[1] (#$button->[2]) alone in its cell\n"
+                    unless $s =~ m{<div class="relical-step-action"><span class="relical-button" aria-disabled="true" id="\Q$button->[2]\E">\Q$button->[1]\E</span></div>};
+                print "step $id: $button->[1] has a grey note after it\n" if $s =~ /relical-not-available/;
+            } else {
+                print "step $id has no disabled $button->[1] (#$button->[2]) with the grey \"$button->[3]\" after it\n"
+                    unless $s =~ m{<span class="relical-button" aria-disabled="true" id="\Q$button->[2]\E">\Q$button->[1]\E</span> <span class="relical-not-available">\Q$button->[3]\E</span>};
+            }
         }
         my ($pc, $pw) = $s =~ m{<span class="relical-pill ([^"]*)">(.*?)</span>}s;
         my ($wc, $ww) = $id eq "relical-step-recovery" ? ("relical-pill-off", "Not available yet") : defined $done ? ("relical-pill-ok", "Done") : ("relical-pill-off", "Not done");

@@ -89,7 +89,8 @@ final class OverviewPageTest extends TestCase
 
         self::assertSame('1 OK · 1 failed', $tile['line']);
         self::assertSame(['1 warning'], $tile['notes']);
-        self::assertSame('10 Nov 2026 22:15', $tile['last_run']);
+        // SCREENS-4 V5: the list form; the hover keeps the fact form.
+        self::assertSame('Tue 10 Nov 22:15', $tile['last_run']);
         self::assertSame('10 Nov 2026 22:15', $tile['last_run_full']);
     }
 
@@ -162,7 +163,7 @@ final class OverviewPageTest extends TestCase
         self::assertSame('11 Nov 2026 01:30', $tile['last_run_full']);
 
         $tile = Overview::jobsTile([self::job()], $results, self::utc(), self::now());
-        self::assertSame('10 Nov 2026 23:30', $tile['last_run']);
+        self::assertSame('Tue 10 Nov 23:30', $tile['last_run']);
     }
 
     // ----- the Subscriptions table -----
@@ -174,13 +175,14 @@ final class OverviewPageTest extends TestCase
             [self::job()],
             self::fixtureResults(),
             [self::class, 'restoreUrl'],
-            self::utc()
+            self::utc(),
+            self::now()
         );
 
         self::assertSame([
             [
                 'name' => 'example.test',
-                'last_backup' => ['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => '11 Nov 2026 02:00'],
+                'last_backup' => ['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => 'today 02:00'],
                 'jobs' => 'Website backup',
                 'restore_url' => '/modules/relical/index.php/restore/index?dom_id=3',
             ],
@@ -216,13 +218,14 @@ final class OverviewPageTest extends TestCase
             [self::job('j2', 'Second'), self::job('j1', 'First')],
             $results,
             [self::class, 'restoreUrl'],
-            self::utc()
+            self::utc(),
+            self::now()
         );
 
-        self::assertSame(['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => '10 Nov 2026 01:00'], $out[0]['last_backup']);
+        self::assertSame(['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => 'Tue 10 Nov 01:00'], $out[0]['last_backup']);
         self::assertSame('First, Second', $out[0]['jobs'], 'the names, sorted');
         // No good run: the newest run, failed.
-        self::assertSame(['word' => 'Failed', 'class' => 'relical-pill-fail', 'time' => '11 Nov 2026 03:01'], $out[1]['last_backup']);
+        self::assertSame(['word' => 'Failed', 'class' => 'relical-pill-fail', 'time' => 'today 03:01'], $out[1]['last_backup']);
     }
 
     /** @return array<string, mixed> a report row of example.test */
@@ -236,11 +239,11 @@ final class OverviewPageTest extends TestCase
         // Two whole-server jobs both ran example.test cleanly: j1 yesterday, j2 today.
         $j1 = ['job' => 'j1', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-10T01:00:00Z', 'last_success' => '2026-11-10T01:00:00Z', 'warning' => '', 'rows' => [self::row('files', true, '2026-11-10T01:00:00Z')]];
         $j2 = ['job' => 'j2', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-11T01:00:00Z', 'last_success' => '2026-11-11T01:00:00Z', 'warning' => '', 'rows' => [self::row('files', true, '2026-11-11T01:00:00Z')]];
-        $want = ['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => '11 Nov 2026 01:00'];
+        $want = ['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => 'today 01:00'];
 
         foreach ([[$j1, $j2], [$j2, $j1]] as $entries) {
             foreach ([[self::job('j1', 'A'), self::job('j2', 'B')], [self::job('j2', 'B'), self::job('j1', 'A')]] as $records) {
-                $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], $records, self::results($entries), [self::class, 'restoreUrl'], self::utc());
+                $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], $records, self::results($entries), [self::class, 'restoreUrl'], self::utc(), self::now());
                 self::assertSame($want, $out[0]['last_backup'], sprintf('report order %s, record order %s', $entries[0]['job'], $records[0]['id']));
             }
         }
@@ -258,8 +261,8 @@ final class OverviewPageTest extends TestCase
         $earlier['rows'] = [self::row('db:example_wp', true, '2026-11-11T01:30:00Z'), self::row('files', true, '2026-11-11T01:05:00Z')];
 
         foreach ([$later, $earlier] as $entry) {
-            $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [self::job()], self::results([$entry]), [self::class, 'restoreUrl'], self::utc());
-            self::assertSame(['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => '11 Nov 2026 01:30'], $out[0]['last_backup']);
+            $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [self::job()], self::results([$entry]), [self::class, 'restoreUrl'], self::utc(), self::now());
+            self::assertSame(['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => 'today 01:30'], $out[0]['last_backup']);
         }
     }
 
@@ -282,7 +285,7 @@ final class OverviewPageTest extends TestCase
         self::assertSame('', $tile['line']);
         self::assertSame($message, $tile['message']);
 
-        $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], $records, self::unreadableResults(), [self::class, 'restoreUrl'], self::utc());
+        $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], $records, self::unreadableResults(), [self::class, 'restoreUrl'], self::utc(), self::now());
         self::assertSame(['word' => '', 'class' => '', 'time' => ''], $out[0]['last_backup'], 'unknown, not "Not backed up"');
         self::assertSame('A, B', $out[0]['jobs']);
     }
@@ -299,7 +302,7 @@ final class OverviewPageTest extends TestCase
 
     public function testMoreThanTwoJobsAreCounted(): void
     {
-        $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [self::job('j1', 'A'), self::job('j2', 'B'), self::job('j3', 'C')], self::results([]), [self::class, 'restoreUrl'], self::utc());
+        $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [self::job('j1', 'A'), self::job('j2', 'B'), self::job('j3', 'C')], self::results([]), [self::class, 'restoreUrl'], self::utc(), self::now());
 
         self::assertSame('3 jobs', $out[0]['jobs']);
     }
@@ -309,7 +312,7 @@ final class OverviewPageTest extends TestCase
         $other = self::job();
         $other['covers'] = ['kind' => 'plans', 'items' => ['Business']];
 
-        $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [$other], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc());
+        $out = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [$other], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc(), self::now());
 
         self::assertSame(['word' => 'Not backed up', 'class' => 'relical-pill-off', 'time' => ''], $out[0]['last_backup']);
         self::assertSame('', $out[0]['jobs']);
@@ -317,7 +320,7 @@ final class OverviewPageTest extends TestCase
 
     public function testWithoutAReportTheLastBackupIsUnknown(): void
     {
-        $out = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [self::job()], BackupJobsView::results(1, 'not json', false), [self::class, 'restoreUrl'], self::utc());
+        $out = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [self::job()], BackupJobsView::results(1, 'not json', false), [self::class, 'restoreUrl'], self::utc(), self::now());
 
         self::assertSame(['word' => '', 'class' => '', 'time' => ''], $out[0]['last_backup']);
         self::assertSame('Website backup', $out[0]['jobs']);
@@ -381,7 +384,7 @@ final class OverviewPageTest extends TestCase
             'jobsUrl' => '/modules/relical/index.php/jobs/index',
             'settingsUrl' => '/modules/relical/index.php/index/settings',
             'tile' => Overview::jobsTile([self::job()], self::fixtureResults(), self::utc(), self::now()),
-            'rows' => Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [self::job()], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc()),
+            'rows' => Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [self::job()], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc(), self::now()),
             'subscriptionsError' => '',
             'resultsMessage' => '',
             'runAllUrl' => '/modules/relical/index.php/jobs/run-all',
@@ -430,7 +433,8 @@ final class OverviewPageTest extends TestCase
         self::assertSame(['relical-step-add-destination', 'relical-step-add-job', 'relical-step-recovery-button'], array_column($steps, 'button_id'));
         self::assertSame(['destination-add', '', ''], array_column($steps, 'link'), 'a disabled button leads nowhere');
         self::assertSame(['primary', 'disabled', 'disabled'], array_column($steps, 'state'));
-        self::assertSame(['', 'Add a destination first', 'Not available yet'], array_column($steps, 'note'));
+        // Step 3's pill says "Not available yet"; its button has no second note (SCREENS-4 V11).
+        self::assertSame(['', 'Add a destination first', ''], array_column($steps, 'note'));
         self::assertSame(['Not done', 'Not done', 'Not available yet'], array_column($steps, 'pill'));
         self::assertSame(['relical-pill-off', 'relical-pill-off', 'relical-pill-off'], array_column($steps, 'pill_class'));
         self::assertSame(['', '', ''], array_column($steps, 'done'));
@@ -442,7 +446,7 @@ final class OverviewPageTest extends TestCase
         $steps = Overview::setupSteps([self::destination()], [self::job()], self::utc());
 
         self::assertSame(['plain', 'plain', 'disabled'], array_column($steps, 'state'));
-        self::assertSame(['', '', 'Not available yet'], array_column($steps, 'note'));
+        self::assertSame(['', '', ''], array_column($steps, 'note'));
         self::assertSame(['Done', 'Done', 'Not available yet'], array_column($steps, 'pill'));
         self::assertSame(['relical-pill-ok', 'relical-pill-ok', 'relical-pill-off'], array_column($steps, 'pill_class'));
         self::assertSame(['Backup host, test OK 11 Nov 2026 09:00', 'Website backup', ''], array_column($steps, 'done'));
@@ -500,7 +504,8 @@ final class OverviewPageTest extends TestCase
         self::assertStringContainsString('<span class="relical-step-number">3</span>', $three);
         self::assertStringContainsString('<div class="relical-step-name">Recovery</div>', $three);
         self::assertStringContainsString('<div class="relical-step-text">A key you keep off this server, so that a lost server can be rebuilt on a new one.</div>', $three);
-        self::assertStringContainsString('<span class="relical-button" aria-disabled="true" id="relical-step-recovery-button">Set up recovery</span> <span class="relical-not-available">Not available yet</span>', $three);
+        self::assertStringContainsString('<div class="relical-step-action"><span class="relical-button" aria-disabled="true" id="relical-step-recovery-button">Set up recovery</span></div>', $three);
+        self::assertStringNotContainsString('relical-not-available', $three, 'the pill says it once');
         self::assertStringContainsString('<span class="relical-pill relical-pill-off">Not available yet</span>', $three);
 
         self::assertMatchesRegularExpression('#<hr class="relical-rule">\s*<p id="relical-recover-lost">Is this a new server that replaces a lost one\? <span class="relical-button" aria-disabled="true" id="relical-recover-lost-button">Recover a lost server</span> <span class="relical-not-available">Not available yet</span></p>\s*</div>#', $html);
@@ -647,7 +652,8 @@ final class OverviewPageTest extends TestCase
         self::assertMatchesRegularExpression('#<div class="relical-tile">\s*<div class="relical-tile-title"><a href="/modules/relical/index.php/jobs/index">Jobs</a></div>\s*<div class="relical-tile-value">1 OK · 0 failed</div>\s*<div class="relical-tile-note">last run <span title="11 Nov 2026 02:00">today 02:00</span></div>#', $html);
         self::assertStringContainsString('Subscriptions</h3>', $html);
         self::assertMatchesRegularExpression('#<tr><th>Subscription</th><th>Last backup</th><th>Jobs</th><th></th></tr>#', $html);
-        self::assertMatchesRegularExpression('#<td>example.test</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 02:00</td>\s*<td>Website backup</td>\s*<td><a href="/modules/relical/index.php/restore/index\?dom_id=3">Restore</a></td>#', $html);
+        self::assertMatchesRegularExpression('#<div class="relical-list">\s*<table id="relical-subscriptions-table" class="relical-table">#', $html);
+        self::assertMatchesRegularExpression('#<td class="relical-nowrap">example.test</td>\s*<td><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> today 02:00</span></td>\s*<td class="relical-nowrap">Website backup</td>\s*<td><a href="/modules/relical/index.php/restore/index\?dom_id=3">Restore</a></td>#', $html);
         self::assertStringContainsString('1 item total', $html);
         self::assertStringContainsString('<a href="/modules/relical/index.php/index/settings">' . Overview::SETTINGS_LINK . '</a>', $html);
     }
@@ -688,7 +694,7 @@ final class OverviewPageTest extends TestCase
         self::assertStringContainsString("document.querySelectorAll('#relical-run-all-form input[name=\"forgery_protection_token\"]')", $script);
     }
 
-    /** With two jobs: the tile counts each, the Subscriptions row names both, the toolbar is there. */
+    /** With two jobs, one off: the tile counts each and notes the off one, the Subscriptions row names both, the off one with ", off" (SCREENS-4 8a); the toolbar is there. */
     public function testNormalWithTwoJobs(): void
     {
         $records = [self::job('j1', 'Hourly sites'), BackupJobRules::switched(self::job('j2', 'Site archive'), false, 'admin', self::NOW)];
@@ -698,12 +704,12 @@ final class OverviewPageTest extends TestCase
         ]);
         $html = self::render(self::vars([
             'tile' => Overview::jobsTile($records, $results, self::utc(), self::now(), ['j1']),
-            'rows' => Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], $records, $results, [self::class, 'restoreUrl'], self::utc()),
+            'rows' => Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], $records, $results, [self::class, 'restoreUrl'], self::utc(), self::now()),
         ]));
 
         self::assertStringContainsString('<div class="relical-tile-value">0 OK · 1 failed</div>', $html);
-        self::assertStringContainsString('<div class="relical-tile-note">1 running · last run <span title="11 Nov 2026 11:00">today 11:00</span></div>', $html);
-        self::assertMatchesRegularExpression('#<td>example.test</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>\s*<td>Hourly sites, Site archive</td>#', $html, 'the off job still covers the subscription');
+        self::assertStringContainsString('<div class="relical-tile-note">1 running · 1 off · last run <span title="11 Nov 2026 11:00">today 11:00</span></div>', $html);
+        self::assertMatchesRegularExpression('#<td class="relical-nowrap">example.test</td>\s*<td><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> today 11:00</span></td>\s*<td class="relical-nowrap">Hourly sites, Site archive, off</td>#', $html, 'the off job still covers the subscription, named as off');
         self::assertStringContainsString('id="relical-run-all"', $html);
         self::assertSame([], PageMarkup::duplicateIds($html));
     }
@@ -714,7 +720,7 @@ final class OverviewPageTest extends TestCase
             ['job' => 'j1', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-01T01:00:00Z', 'last_success' => '2026-11-01T01:00:00Z', 'warning' => 'older', 'rows' => []],
         ]);
         $html = self::render(self::vars(['tile' => Overview::jobsTile([self::job()], $results, self::utc(), self::now())]));
-        self::assertStringContainsString('<div class="relical-tile-note">1 warning · last run <span title="1 Nov 2026 01:00">1 Nov 2026 01:00</span></div>', $html);
+        self::assertStringContainsString('<div class="relical-tile-note">1 warning · last run <span title="1 Nov 2026 01:00">Sun 1 Nov 01:00</span></div>', $html);
 
         $html = self::render(self::vars(['tile' => Overview::jobsTile([self::job()], self::results([]), self::utc(), self::now())]));
         self::assertStringContainsString('<div class="relical-tile-note">no run yet</div>', $html);
@@ -750,7 +756,7 @@ final class OverviewPageTest extends TestCase
     {
         // A job name holds no "<" or ">" (BackupJobRules); the page escapes it all the same.
         $job = array_replace(self::job('j1', 'Sites & more'), ['name' => 'Sites & <b>more</b>']);
-        $rows = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [$job], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc());
+        $rows = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [$job], self::fixtureResults(), [self::class, 'restoreUrl'], self::utc(), self::now());
         $html = self::render(self::vars(['rows' => $rows]));
 
         self::assertStringContainsString('Sites &amp; &lt;b&gt;more&lt;/b&gt;', $html);

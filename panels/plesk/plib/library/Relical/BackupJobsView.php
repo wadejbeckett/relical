@@ -132,7 +132,7 @@ final class BackupJobsView
     public const PARTS_HELP = 'Plesk configuration is the subscription\'s settings in Plesk: hosting, PHP, mail accounts, DNS, SSL/TLS certificates and database users.';
     public const DATABASES_HELP = 'MySQL and MariaDB databases on this server; PostgreSQL and remote databases are skipped and listed on Overview';
     /** A Back up no screen offers: the whole save is refused, never made smaller. */
-    public const BACK_UP_BAD = 'Back up must be the whole subscription or only these parts';
+    public const BACK_UP_BAD = 'Back up must be the whole subscription or only these parts.';
 
     // ----- Subscriptions (SCREENS-3 6d) -----
     public const SUBSCRIPTIONS = 'Subscriptions';
@@ -301,7 +301,7 @@ final class BackupJobsView
      * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results results()
      * @param array{known: bool, running: bool, jobs: list<string>, message: string} $locks locks()
      * @param callable(string): string     $url          the page of a job id
-     * @param ?DateTimeImmutable           $now          the server's clock, for "today" and "this year" in Next run (now when null)
+     * @param ?DateTimeImmutable           $now          the server's clock, for "today" and "this year" in Last run and Next run (now when null)
      * @return list<array{name: string, url: string, backs_up: array{text: string, line: string}, covers: string, destination: string, runs: string, keep: string, last_run: array{word: string, class: string, time: string, reason: string}, next_run: array{word: string, class: string, text: string}, running: bool}> `running`: the job's own run holds its lock
      */
     public static function rows(array $records, array $destinations, array $results, array $locks, callable $url, DateTimeZone $zone, ?int $subscriptions = null, ?DateTimeImmutable $now = null): array
@@ -320,7 +320,7 @@ final class BackupJobsView
                 'destination' => self::destinationName($record, $destinations),
                 'runs' => self::runsText($record['runs'] ?? null),
                 'keep' => self::keepColumn($record['keep']),
-                'last_run' => self::lastRun($id, $results, $locks, $zone),
+                'last_run' => self::lastRun($id, $results, $locks, $zone, $now),
                 'next_run' => self::nextRunCell($record, $results, $now),
                 'running' => self::busy($id, $locks) !== null,
             ];
@@ -1185,7 +1185,8 @@ final class BackupJobsView
             $errors = self::errorElements(BackupJobRules::errors($posted, $destinations), $posted['keep']) + $errors;
             $payload = self::addPayload($posted);
         } catch (Throwable $e) {
-            return self::refused(ucfirst($e->getMessage()) . '.');
+            // One full stop, whether the refusal ends with one (BACK_UP_BAD) or not.
+            return self::refused(rtrim(ucfirst($e->getMessage()), '.') . '.');
         }
         if ($errors !== [] || $everything === null) {
             return ['stored' => false, 'errors' => $errors, 'level' => '', 'message' => '', 'id' => '', 'name' => ''];
@@ -1482,6 +1483,20 @@ final class BackupJobsView
         }
 
         return $t->format($t->format('Y') === $now->format('Y') ? 'D j M H:i' : 'D j M Y H:i');
+    }
+
+    /**
+     * A recorded time (UTC, as the records and the report write it) in
+     * the list form (listTime()) in the server's zone $zone: the time of
+     * a list cell or a tile (SCREENS-4 V5). "" when it cannot be read.
+     */
+    public static function listTimeOf(string $utc, DateTimeZone $zone, DateTimeImmutable $now): string
+    {
+        try {
+            return self::listTime((new DateTimeImmutable($utc))->setTimezone($zone), $now);
+        } catch (Throwable $e) {
+            return '';
+        }
     }
 
     /** {runs} of the result line (6g): "daily runs", "hourly runs", "runs every 6 hours", "weekly runs", "monthly runs". */
@@ -1786,10 +1801,10 @@ final class BackupJobsView
 
     // ----- messages -----
 
-    /** After Save, on Add job and on the job page. */
+    /** After Save, on Add job and on the job page (SCREENS-4 section 9, J1). */
     public static function saved(string $name): string
     {
-        return sprintf('Job %s saved', $name);
+        return sprintf('Job %s saved.', $name);
     }
 
     /** Under Add job's title after Duplicate (CONTENT C15, without its Start from sentence). */
@@ -1889,7 +1904,8 @@ final class BackupJobsView
 
         return [
             'level' => $run['started'] ? 'info' : 'error',
-            'message' => self::saved($name) . '. ' . $run['message'],
+            // J2 and J3 begin with J1, whose full stop ends its sentence.
+            'message' => self::saved($name) . ' ' . $run['message'],
         ];
     }
 
@@ -2160,11 +2176,13 @@ final class BackupJobsView
     /**
      * The Last run of job $id: Running while its own lock is held (busy()),
      * else the report's result: OK, Warning or Failed with its time and
-     * reason, or no pill before the first run.
+     * reason, or no pill before the first run. The time is in the list
+     * form against $now for the Jobs list (SCREENS-4 V5), in the fact form
+     * on a job's page ($now null).
      *
      * @return array{word: string, class: string, time: string, reason: string}
      */
-    private static function lastRun(string $id, array $results, array $locks, DateTimeZone $zone): array
+    private static function lastRun(string $id, array $results, array $locks, DateTimeZone $zone, ?DateTimeImmutable $now = null): array
     {
         if (self::busy($id, $locks) !== null) {
             return self::pill('Running') + ['time' => '', 'reason' => ''];
@@ -2173,7 +2191,7 @@ final class BackupJobsView
         if (!$results['available'] || !is_array($result) || $result['last_run'] === null) {
             return ['word' => '', 'class' => '', 'time' => '', 'reason' => $results['available'] ? '' : $results['message']];
         }
-        $time = DestinationsView::time($result['last_run'], $zone);
+        $time = $now === null ? DestinationsView::time($result['last_run'], $zone) : self::listTimeOf($result['last_run'], $zone, $now);
         if (!$result['ok']) {
             return self::pill('Failed') + ['time' => $time, 'reason' => self::failure($result)];
         }
