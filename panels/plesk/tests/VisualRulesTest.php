@@ -489,6 +489,14 @@ final class VisualRulesTest extends TestCase
         self::assertSame(['Failed', 'Fri 13 Nov 14:40'], [$failedRow['word'], $failedRow['time']]);
     }
 
+    public function testTheJobsListWithoutAClockStillGivesLastRunInTheListForm(): void
+    {
+        // rows() takes the current time when no clock is given, so a
+        // caller that leaves $now out never gets the fact form in a list.
+        $row = BackupJobsView::rows([self::job(['files', 'db'])], [], self::report([self::ranAt('2020-11-13T12:40:00Z')]), self::call(BackupJobsViewTest::class, 'locks'), [BackupJobsViewTest::class, 'jobUrl'], self::zone())[0]['last_run'];
+        self::assertSame(['OK', 'Fri 13 Nov 2020 14:40'], [$row['word'], $row['time']]);
+    }
+
     // ----- S4-V1b: (5) and (6) lists that keep their parts together -----
 
     /** @return array<string, string> the three lists, each with a row, as their pages draw them */
