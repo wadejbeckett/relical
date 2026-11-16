@@ -902,7 +902,7 @@ final class InstallerTest extends TestCase
         $regression = '0.3.0';
 
         self::assertSame(1, preg_match('#<version>([^<]*)</version>\s*<release>([^<]*)</release>#', (string) file_get_contents($root . '/panels/plesk/meta.xml'), $m));
-        self::assertSame([$want, '3'], [$m[1], $m[2]], 'meta.xml');
+        self::assertSame([$want, '4'], [$m[1], $m[2]], 'meta.xml');
         self::assertSame(1, preg_match('/^VERSION \?= (\S+)$/m', (string) file_get_contents($root . '/Makefile'), $m));
         self::assertSame($want, $m[1], 'Makefile');
         self::assertSame(1, preg_match('/^var version = "([^"]+)"$/m', (string) file_get_contents($root . '/core/cmd/relical/main.go'), $m));
