@@ -1428,6 +1428,9 @@ final class PleskSourceTest extends TestCase
      * of a customised subscription, so a change that reads every plan
      * GUID with no fact asked changes its requests.
      *
+     * Task S4-C1a then added server.subscription_config_command to every
+     * inventory; both fixtures gained that key and nothing else.
+     *
      * @dataProvider noFactsStandInProvider
      */
     public function testWithNoFactAskedTheReadsAndTheInventoryAreThoseOfTheTrunk(string $stand, string $fixture): void

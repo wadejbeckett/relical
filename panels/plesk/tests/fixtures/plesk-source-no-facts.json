@@ -342,6 +342,19 @@
                     "-output-file",
                     "{output}"
                 ],
+                "subscription_config_command": [
+                    "/usr/sbin/plesk",
+                    "bin",
+                    "pleskbackup",
+                    "--domains-name",
+                    "{subscription}",
+                    "-exclude-mail",
+                    "-exclude-files",
+                    "-exclude-databases",
+                    "-exclude-logs",
+                    "-output-file",
+                    "stdout"
+                ],
                 "config_ext": "tar"
             },
             "skipped": [],
@@ -753,6 +766,19 @@
                     "-include-server-settings",
                     "-output-file",
                     "{output}"
+                ],
+                "subscription_config_command": [
+                    "/usr/sbin/plesk",
+                    "bin",
+                    "pleskbackup",
+                    "--domains-name",
+                    "{subscription}",
+                    "-exclude-mail",
+                    "-exclude-files",
+                    "-exclude-databases",
+                    "-exclude-logs",
+                    "-output-file",
+                    "stdout"
                 ],
                 "config_ext": "tar"
             },
