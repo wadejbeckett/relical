@@ -343,10 +343,17 @@ final class VisualRulesTest extends TestCase
         self::assertMatchesRegularExpression('#<button [^>]*id="relical-test"[^>]*>Test connection</button>\s*<span [^>]*id="relical-test-result"[^>]*></span>\s*<span class="relical-hint hint">#', $add);
         $rules = self::rules('index/_destination-style.phtml');
         // The host key box is a column: the button, then its result at the button's x.
-        self::assertSame('display: inline-flex; flex-direction: column; align-items: flex-start; margin: 0 0 0 8px;', $rules['#relical-dest-host-key'] ?? null);
+        // It takes what is left of Host's line (flex basis 0), so a long result
+        // wraps inside it and never widens the box: Check host key keeps its
+        // place beside Port when the result appears (V9), at any window width.
+        self::assertSame('display: inline-flex; flex-direction: column; align-items: flex-start; flex: 1 1 0; margin: 0 0 0 8px;', $rules['#relical-dest-host-key'] ?? null);
+        self::assertSame('margin: 0; vertical-align: baseline; white-space: nowrap;', $rules['#relical-check-host-key'] ?? null);
+        self::assertSame('overflow-wrap: anywhere;', $rules['#relical-host-key'] ?? null);
         self::assertSame('display: flex; flex-wrap: wrap; align-items: baseline;', $rules['#dest_host-form-row > .field-value'] ?? null);
         foreach (array_keys($rules) as $selector) {
-            self::assertStringNotContainsString('#relical-host-key', $selector, 'the host key line is no longer a line of the Host row');
+            if ($selector !== '#relical-host-key') {
+                self::assertStringNotContainsString('#relical-host-key', $selector, 'the host key line is no longer a line of the Host row');
+            }
         }
 
         // A saved destination: the result right after Test connection, before Remove, on the line under the toolbar.

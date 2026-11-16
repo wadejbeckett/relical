@@ -2098,12 +2098,16 @@ msg_page() {
 # ::before and ::after (Plesk's clearing block) off, and the two error
 # lines under it, in that order. Since S4-V1a (SCREENS-4 V4a) the line
 # stands on one baseline and the host key box is a column, so the host
-# key line stands under Check host key, at the button's x.
+# key line stands under Check host key, at the button's x; the column
+# takes what is left of Host's line and its result wraps inside it, so
+# the result never widens the box and moves the button.
 HOST_ROW_RULES=(
     '#dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: baseline; }'
     '#dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }'
     '#dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }'
-    '#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; margin: 0 0 0 8px; }'
+    '#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; flex: 1 1 0; margin: 0 0 0 8px; }'
+    '#relical-check-host-key { margin: 0; vertical-align: baseline; white-space: nowrap; }'
+    '#relical-host-key { overflow-wrap: anywhere; }'
     '#dest_host-errors, #dest_port-errors { flex: 0 0 100%; }'
     '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; }'
 )

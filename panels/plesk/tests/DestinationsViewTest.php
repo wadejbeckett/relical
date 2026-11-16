@@ -409,7 +409,9 @@ final class DestinationsViewTest extends TestCase
             '#dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }',
             '#dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }',
             // SCREENS-4 V4a: Check host key and its result line are one column, the result under the button at its x.
-            '#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; margin: 0 0 0 8px; }',
+            '#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; flex: 1 1 0; margin: 0 0 0 8px; }',
+            // A long result wraps inside the column and never widens it: the button keeps its place (S4-V1a review).
+            '#relical-host-key { overflow-wrap: anywhere; }',
             '#dest_host-errors, #dest_port-errors { flex: 0 0 100%; }',
             '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; }',
             '#dest_host-form-row.error #dest_port-form-row:not(.error) #dest_port { border-color: #b5b5b5; background-color: #fff; }',
@@ -417,7 +419,7 @@ final class DestinationsViewTest extends TestCase
             '#dest_host-form-row #dest_port-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }',
             '#dest_host-form-row #dest_port { width: 6em; }',
             '#relical-dest-port-word { margin: 0 6px 0 12px; }',
-            '#relical-check-host-key { margin: 0; vertical-align: baseline; }',
+            '#relical-check-host-key { margin: 0; vertical-align: baseline; white-space: nowrap; }',
         ];
         foreach ($pages as $mode => $html) {
             self::assertNotContains('#relical-dest-host-key', DestinationsView::formOrder($mode), $mode . ': no row of its own');

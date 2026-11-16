@@ -64,8 +64,9 @@
 #dest_host-form-row > .field-value > #dest_host { margin-bottom: 0; }
 #dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }
 #dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }
-#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; margin: 0 0 0 8px; }
-#relical-check-host-key { margin: 0; vertical-align: baseline; }
+#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; flex: 1 1 0; margin: 0 0 0 8px; }
+#relical-check-host-key { margin: 0; vertical-align: baseline; white-space: nowrap; }
+#relical-host-key { overflow-wrap: anywhere; }
 #dest_host-errors, #dest_port-errors { flex: 0 0 100%; }
 #dest_host-errors { order: 5; } #dest_port-errors { order: 6; }
 #relical-dest-toolbar { display: flex; flex-wrap: wrap; align-items: baseline; }
