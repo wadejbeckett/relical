@@ -37,6 +37,11 @@ Relical for Plesk becomes a general backup suite: any number of jobs, each with 
 - Keep has a years row, and a line under it says what the rows keep: how many backups a year of runs keeps and how old the oldest is. The newest backup always stays. "Keep every backup" keeps everything the job makes. A daily job that keeps no hourly backups cannot be switched to hourly; add a new hourly job instead.
 - A job that backs up mail keeps its own mail backups: the 0.3.0 nightly backup and other jobs never thin them. Restore from a job now includes mail: on the restore page, a job that backs up mail has a Mail section, and Restore mail puts the messages into a new folder of the mailbox and leaves the others as they were.
 - The Jobs list shows what each job backs up, its subscriptions, destination, runs, what it keeps, its last run and its next run. Run all jobs now is on the Jobs tab as well as on Overview.
+- While a job runs, the Jobs list reloads itself every 5 seconds, so it turns from Running to the job's result without a click; when no job runs it stays still.
+- A save that is refused shows its message under the field it is about and nowhere else; it no longer shows up again as an error at the top of the next page.
+- On Add a destination and a destination's page, Host, Port and Check host key stand on one line, and an error about the host or the port is shown under that field. Check host key of a host that gives no key says so in a sentence and says what to check before pressing it again.
+- On Add a job, the line under Keep changes as soon as Keep or Run this job changes. Save and run now is the one main button, also after a refused save, and it waits with Save while the form is being sent.
+- A restore started from a job keeps that job on its status page: the page's reload, Reload now and Back to the backups lead back to that job's backups.
 
 ## 0.3.0 (unreleased)
 

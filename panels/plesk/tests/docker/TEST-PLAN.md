@@ -2302,6 +2302,145 @@ PASS in 131 s (17 screens, 10 checked on their HTML, no line in
 Nothing wrong in the code: the pages and the core answered as the
 contract says.
 
+## v2 slice 3: the fix pass (tasks S3-F1 to S3-F5, 16 November 2026)
+
+After the lab run above, release 4 was clicked through in a browser
+(Chromium, 1440 px wide, on a lab of its own). The browser found faults
+no curl check could see, because they depend on Plesk's style sheet,
+on Plesk's form script and on the order in which a page's scripts run:
+the Host row broken in two, a refused save that left an error box for
+the next page, a Host error shown on Port, a result line under Keep
+that never changed, the buttons of Add a job, the J5 refusal said twice,
+a Keep error that pushed its unit word away, empty ticks under The
+whole subscription, a Jobs list that did not reload itself while a job
+ran, a restore's status page that lost its job, and a sentence with no
+full stop for a host that gives no key. S3-F1, S3-F2, S3-F3 and S3-F5
+fixed them in the extension; the corrected package keeps the number
+0.4.0 release 4, because the first one was never installed outside
+the labs of this build:
+
+    relical-0.4.0-S3-F4-85cdd8c.zip   (built from 85cdd8c; the first
+                                       package relical-0.4.0-S3-L2-bbc896c.zip
+                                       is superseded)
+
+### The checks added
+
+`slice_3` now checks over HTTP what HTTP can show of each fault:
+
+- 3.2: Add a destination and the page of d1 hold the Host row's rules
+  (a wrapping flex line; Port's row and its box `display: contents`;
+  the Port row's `::before` and `::after` off; the two error lines and
+  the host key line under it, in that order).
+- 3.2: Check host key of port 2223, where no SSH server answers, says
+  "sftp.example.test gave no ED25519 host key on port 2223. Check the
+  host name and the port, and that the backup server lets this server
+  in, then press Check host key again."
+- 3.2: Save with the name Lab SFTP, which is taken, is refused under
+  Name with no redirect, stores nothing, and the Destinations tab opened
+  next shows no error box. The status messages are read from the page's
+  data (`"data":{"status":[...]}`), where Plesk writes them, not from
+  elements.
+- 3.5: on Add a job, the script that fills the result line stands after
+  `#relical-keep-result`.
+- 3.6: while Daily backup's first run holds its lock, the Jobs list
+  carries its reload (`<meta http-equiv="refresh"
+  content="5;url=/modules/relical/index.php/jobs/index">`) and shows the
+  job Running. The SFTP container is paused for that one reading, so the
+  run cannot end between the two readings of the lock around it.
+- 3.8 and 3.8.1: a mail, a files and a database restore started from
+  Daily backup each lead to the status page with `&job=`, and the
+  page's reload, Reload now (while it runs) and Back to the backups
+  carry the job; Back's page names Daily backup.
+- 3.10: the page opened after the J5 refusal shows no error box; a Save
+  from a page opened before the job's last save is refused under Name
+  ("This job was changed since the page was opened; ..."), changes
+  nothing, and the Jobs tab opened next shows no error box.
+- 3.11: with no job running, the Jobs list does not reload itself.
+
+Each was run once on a lab made from the superseded package (`SLICE=0
+HOLD=1`, then the same posts and pages; removed after), and each failed
+there: the Host row's rules missing on both pages; Check host key of
+port 2223 answered "[sftp.example.test]:2223 did not offer an ed25519
+host key"; the Destinations tab after the refused save showed the error
+"Name is already used by another destination."; the result line's
+script stood before its line (offsets 33202 and 44843 in the page's
+content); no reload on the Jobs list while the run held its lock; each
+status page's reload and Reload now without the job, and Back to
+restore/index without it; the Jobs tab after the stale save showed
+"This job was changed since the page was opened; ..." as an error. The
+page after the J5 refusal showed no error box on that package either:
+that refusal was never queued (as S3-F2 measured), which is why the
+stale save is checked beside it.
+
+### A message read after a redirect
+
+In one of S3-F2's three lab runs, J2 was not on the job's page right
+after Save and run now. The likely cause is Plesk's own: it can answer
+the form post before it writes the session that holds the queued
+message, so a GET sent at once can miss it and the next page shows it.
+Where the lab reads such a message after a redirect (`msg_page`: J1 and
+J2, a destination's "saved", Turn off and Turn on, Started on Overview
+and on the Jobs tab) it reads the page a second time before it fails,
+and counts how often the first reading missed. No other check was
+loosened. In these runs the first reading missed it 0 times: 13
+messages read in the fresh part, 4 in the regression part, 0 in the
+upgrade part (its forms are an earlier release's), 2 in the owner's lab.
+
+### The runs
+
+The three parts as S3-L2b ran them, with the scripts at `85cdd8c`:
+
+- [x] fresh: PASS in 2091 s (176 screens and forms opened, 103 checked
+      on their HTML, 33 lines in `panel.log`, none an ERR line).
+- [x] regression (NEXT_ZIP a throwaway release 5 made from a scratch
+      copy of `85cdd8c` with every stamp raised, deleted after): PASS
+      in 1795 s (42 screens, 26 checked, no line in `panel.log`).
+- [x] upgrade (FIRST_ZIP release 1, PREV_ZIP release 3): PASS in
+      1046 s, of which 874 s waiting for a quiet part of the hour
+      (31 screens, 18 checked, no line).
+- [x] `run.sh` under the flock with OLD_ZIP 0.2.2: PASS in 673 s (109
+      screens, 83 lines in `panel.log`, no ERR but a message the page
+      showed or an expected refusal).
+
+The regression and upgrade parts were started beside the fresh part
+first and each stopped at its first step, "Plesk did not answer on
+8880 within 15 minutes": a fault of the workstation, not of the
+package. Five Plesk containers of other labs were running beside the
+fresh part's, the swap was full, and the upgrade part's third Plesk
+container, which did come up, logged "Failed to create inotify watch
+... Too many open files" at its start. The upgrade part failed so once
+more beside the fresh part, then passed on its third start (with KEEP=1
+to look inside the container; it was removed after); the regression
+part passed on its second start, alone.
+
+### What the fix pass could not show without a browser
+
+Which rule wins inside Plesk's form, where a box stands and what a
+person sees: the Host row on one line and each error under its own
+field; no error box after a corrected save; the result line following
+Keep and Run this job; the Keep and Run this job rows with an error;
+J5 said once; the three buttons of Add a job before and after a refused
+save and while the form is sent; the ticks under The whole
+subscription; the Jobs list turning from Running to its result by
+itself; Back to the backups after a restore from a second job. These
+are left to the browser pass on a lab of its own made from the new
+package, with the 27 steps of the hand-over check list.
+
+### The owner's lab
+
+relical-v2-demo-3, made by S3-L2c from the superseded package and never
+given to the owner, was taken down and made again from the new package
+with `SLICE=3 HOLD=1 NAME=relical-v2-demo-3`: PASS in 346 s (18
+screens, 11 checked on their HTML, no line in `panel.log`). It holds
+what S3-L2c's lab held: the destination Lab SFTP, the job Daily backup
+saved with Save and run now and its first run OK, alice's messages in
+INBOX and Lab Folder, nothing else. Plesk records 0.4.0 release 4, the
+installed binaries match `SHA256SUMS`, and both ways in (a fresh `plesk
+login admin` link and a POST of the administrator's name and password
+to `login_up.php`) ended 200 on Overview with the set-up block, Daily
+backup and "1 OK · 0 failed", each followed by `/logout.php`. The SFTP
+server has a new host key, which the hold note gives.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
