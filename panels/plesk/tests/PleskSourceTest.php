@@ -1859,7 +1859,10 @@ final class PleskSourceTest extends TestCase
      * a call, not how it grows with 200 ids in it (S3-L1), so the lab's
      * single-subscription times are a floor; S4-E4's count reads only
      * the webspace gets, the plans and the customers (17 requests:
-     * 3.0 + 12 x 1.479 = 20.8 s at the slowest).
+     * 3.0 + 12 x 1.479 = 20.8 s at the slowest). The lab's own times of
+     * the new reads (inventory-reads.sh section 7, slowest of ten) are
+     * far below 1.479 s: a customer get 0.069 s, the reseller list
+     * 0.071 s, the service plans with an empty filter 0.301 s.
      */
     public function testAThousandSubscriptionsWithEveryFactAreReadInAFewRequests(): void
     {

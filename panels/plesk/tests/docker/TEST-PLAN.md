@@ -2441,6 +2441,38 @@ to `login_up.php`) ended 200 on Overview with the set-up block, Daily
 backup and "1 OK · 0 failed", each followed by `/logout.php`. The SFTP
 server has a new host key, which the hold note gives.
 
+## v2 slice 4: plans, owners and the switch read in bulk (task S4-E1, 16 November 2026)
+
+Lab: `NAME=relical-v2-4-e1 ZIP=<the package built from 168eead>
+OUT=<scratch> inventory-reads.sh` on `plesk/plesk:latest` (Plesk
+Obsidian 18.0.81.4). PASS, 97 checks: 94 ok, 3 not observable, 0 differ
+from the model, 0 FAIL; the container and network removed. What it
+observed is in `docs/contract/0.3.0-pinned-plesk.md`, "The facts read
+only when asked (task S4-E1)" (R10 to R15).
+
+- Section 6 (from S3-L1, now with the package of this branch): the
+  seven cases of the switch, read through the webspace get of scope
+  plan-items and of scope all, agree with `subscription_settings --info`
+  and with the psa query in every case; case 4b is locked, synchronized
+  true.
+- Section 7: the customer read by id carries the customer's guid;
+  example.test's vendor-guid is the administrator's GUID and no reseller
+  has it; the plan lists name each plan and its owner; the empty-filter
+  reads list every service plan and every customer. Every new read adds
+  0 lines to `panel.log`; the times are in the contract section.
+- `inventory-reads-test.sh` proves the counting helpers without Docker.
+
+### What the lab cannot show
+
+- A reseller's customer, and so its subscription's vendor-guid and its
+  own owner fields (the trial licence allows one client account).
+- More than one subscription, or a get with 200 ids in it: the
+  1,000-subscription request counts are pinned on the stand-in.
+
+- [x] `inventory-reads.sh` with `NAME` and the package of this branch:
+      PASS.
+- [x] `inventory-reads-test.sh`: PASS.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls
