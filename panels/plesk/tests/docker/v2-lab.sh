@@ -2021,6 +2021,101 @@ test_said() {
         || fail "Test connection answered $(cat "$1"), not ok $want with '$3'"
 }
 
+# slice_3_hold: the owner's lab of slice 3 (SCREENS-3, "Check list for
+# the hand-over"). Over HTTP as a person would, and nothing more:
+# alice@example.test gets a few messages in INBOX and in one folder
+# (through Dovecot), so that a mail restore shows something; the
+# destination Lab SFTP (folder relical); and one job, Daily backup, with
+# every value Add a job opens with (the whole subscription, the whole
+# server, Daily at 01:00, Keep 14 days, 8 weeks, 12 months, 0 years,
+# Leave out log files), saved with Save and run now and finished OK. Then
+# it reads what he will see: Overview's steps Done, Done, Not available
+# yet with the Jobs tile; the Jobs list's row of Daily backup with its
+# last run and next run; the job's restore page with its Mail section.
+# Test connection of the folders relical2 and relical3 (not saved) is OK
+# and leaves each empty, for his own second destination. The jobs timer
+# runs as the package installs it, with no drop-in.
+slice_3_hold() {
+    local jd t out want n f slots=() fp
+    login admin admin
+    docker exec -i "$P" bash -s <<'EOS' || fail "could not give alice more messages and a folder through Dovecot"
+set -eu
+doveadm mailbox create -u alice@example.test -- 'INBOX.Lab Folder'
+while IFS='|' read -r f n; do
+    for i in $(seq "$n"); do
+        printf 'From: bob@example.test\r\nTo: alice@example.test\r\nSubject: %s %s\r\n\r\nA message for the slice 3 lab.\r\n' "$f" "$i" | doveadm save -u alice@example.test -m "$f"
+    done
+done <<'LIST'
+INBOX|2
+INBOX.Lab Folder|3
+LIST
+EOS
+    add_destination "$SFTP" sftp.example.test 'Lab SFTP'
+    [ "$DEST_ID" = d1 ] || fail "the first destination is $DEST_ID, not d1"
+
+    [ "$(get admin "$M/jobs/add" "$WORK/hold-job-add.html")" = 200 ] || fail "Add a job"
+    for n in 1 2 3; do slots+=("$(list_time "$(next_daily 01:00 "$n")")"); done
+    out=$(NAME='Daily backup' DESTINATIONS=d1 NEXT_RUNS="Next runs: ${slots[0]} · ${slots[1]} · ${slots[2]}." perl -e "$JOB_ADD_PL" "$WORK/hold-job-add.html")
+    [ -z "$out" ] || fail "Add a job does not open with the usual settings: $(tr '\n' ';' <<<"$out")"
+    [ "$(form_value "$WORK/hold-job-add.html" job_leave_out_logs)" = 1 ] || fail "Add a job does not open with Leave out Log files ticked"
+    runs_post daily 01:00
+    t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    out=$(postForm admin "$M/jobs/add" "$WORK/hold-job-add.html" 'job_name=Daily backup' job_back_up=whole job_covers=server job_leave_out_logs=1 job_destination=d1 "${RUNS_POST[@]}" \
+        job_keep_mode=table job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_yearly=0 job_keep_last=0 job_run_now=1)
+    jd=$(job_id 'Daily backup')
+    [ "$jd" = j1 ] || fail "the first job is $jd, not j1"
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$jd"'"' <<<"$out" || fail "Save and run now of Daily backup did not lead to its page: $(head -c 600 <<<"$out")"
+    [ "$(get admin "$M/jobs/edit?id=$jd" "$WORK/hold-jd.html")" = 200 ] || fail "the page of $jd"
+    grep -qF 'Job Daily backup saved. Daily backup started. This page shows when it has finished.' "$WORK/hold-jd.html" || fail "the page of $jd after Save and run now does not say J2"
+    job_wait "$jd" "$t" "$RUN_BUDGET" files db:example_wp mail
+    cfg_job "$jd" | jq -e '.sources == ["files", "db", "mail"] and (has("whole_subscription") | not) and .runs.every == "daily" and .runs.at == "01:00" and .enabled == true
+        and .keep == {"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "last": 0, "everything": false}' >/dev/null \
+        || fail "config.json's entry of Daily backup: $(cfg_job "$jd")"
+    px "cat /etc/relical/jobs/$jd.json" | jq -e '.whole_subscription == true and .sources == ["files", "db", "mail"]' >/dev/null || fail "the record of Daily backup: $(px "cat /etc/relical/jobs/$jd.json")"
+    [ "$(px 'ls /etc/relical/jobs /etc/relical/destinations' | grep -c '\.json$')" = 2 ] || fail "the lab holds other records than d1 and j1: $(px 'ls -l /etc/relical/jobs /etc/relical/destinations')"
+
+    [ "$(get admin "$M" "$WORK/overview-hold-3.html")" = 200 ] || fail "Overview"
+    fix_check tabs "$WORK/overview-hold-3.html"
+    fix_check steps "$WORK/overview-hold-3.html" "both|Lab SFTP, test OK {time}|Daily backup"
+    grep -qF '1 OK · 0 failed' "$WORK/overview-hold-3.html" && grep -q 'id="relical-run-all"' "$WORK/overview-hold-3.html" \
+        || fail "Overview does not show the Jobs tile '1 OK · 0 failed' with Run all jobs now"
+    [ "$(get admin "$M/jobs/index" "$WORK/jobs-hold-3.html")" = 200 ] || fail "the Jobs tab"
+    fix_check jobslist "$WORK/jobs-hold-3.html"
+    out=$(list_row "$WORK/jobs-hold-3.html" 'Daily backup')
+    want="Daily backup | The whole subscription / Plesk configuration is not available yet. | The whole server (1) | Lab SFTP | Daily at 01:00 | 14 days · 8 weeks · 12 months | OK "
+    [[ $out == "$want"* ]] && [[ ${out#"$want"} =~ ^[0-9]{1,2}\ [A-Z][a-z]{2}\ [0-9]{4}\ [0-9]{2}:[0-9]{2}\ \|\ (.*)$ ]] && [ "${BASH_REMATCH[1]}" = "$(list_time "$(next_daily 01:00 1)")" ] \
+        || fail "the Jobs list's row of Daily backup reads '$out', not '$want<time> | $(list_time "$(next_daily 01:00 1)")'"
+    [ "$(get admin "$M/restore/index?dom_id=$DOM&job=$jd" "$WORK/restore-hold-3.html")" = 200 ] || fail "the restore points of Daily backup"
+    grep -q '<h3 class="relical-section">Mail</h3>' "$WORK/restore-hold-3.html" && grep -q '>Restore mail</a>' "$WORK/restore-hold-3.html" \
+        || fail "the restore points of Daily backup have no Mail section with Restore mail"
+
+    fp=$(host_fp "$SFTP")
+    [ "$(get admin "$M/index/destination-add" "$WORK/hold-dest-add.html")" = 200 ] || fail "Add a destination"
+    for f in relical2 relical3; do
+        [ -z "$(docker exec "$SFTP" find "/home/u000000-sub1/$f" -mindepth 1)" ] || fail "$f is not empty before its test"
+        postForm admin "$M/index/destination-check" "$WORK/hold-dest-add.html" op=test type=sftp id= host=sftp.example.test port=2222 user=u000000-sub1 "path=$f" "fingerprint=$fp" > "$WORK/hold-test-$f.json"
+        test_said "$WORK/hold-test-$f.json" ok "Relical wrote, read back and removed a test file in $f on sftp.example.test."
+        [ -z "$(docker exec "$SFTP" find "/home/u000000-sub1/$f" -mindepth 1)" ] || fail "the test left something in $f: $(docker exec "$SFTP" find "/home/u000000-sub1/$f" -mindepth 1)"
+    done
+    [ "$(px 'ls /etc/relical/destinations' | grep -c '\.json$')" = 1 ] || fail "a test saved a destination: $(px 'ls -l /etc/relical/destinations')"
+    jobs_timer_installed "the owner's lab"
+
+    HOLD_NOTE=$(printf '%s\n' \
+        "Set up: the destination Lab SFTP (SFTP server sftp.example.test, port 2222, user u000000-sub1, folder relical) and one job, Daily backup," \
+        "with every value Add a job opens with (the whole subscription, the whole server, Daily at 01:00, Keep 14 days, 8 weeks, 12 months," \
+        "0 years, Leave out log files), saved with Save and run now; its first run finished OK. alice@example.test has messages in INBOX" \
+        "and in the folder Lab Folder. Server time is UTC. Daily backup runs by itself every night at 01:00; the server checks for due jobs" \
+        "every 15 minutes, so a job starts up to 15 minutes after its time." \
+        "For a second SFTP destination: Host sftp.example.test, Port 2222, User u000000-sub1, Folder relical2 or relical3 (relical holds" \
+        "Lab SFTP); this server's key is already in that user's authorized_keys. The host key Check host key must show: $fp" \
+        "For a folder destination: Path /var/backups/relical-lab; /var/www/vhosts/x shows the refusal." \
+        "Passwords: admin's is ADMIN_PASS in panels/plesk/tests/docker/lab-lib.sh; alice@example.test's is the one lab_data gives her there." \
+        "Webmail (Roundcube) for alice@example.test answers only at the name webmail.example.test, which the workstation does not" \
+        "resolve, so it does not open from the browser here; after a mail restore, its status page names the new folder of the mailbox" \
+        "and counts the messages restored.")
+    ok "Lab SFTP saved as d1 and Daily backup ($jd) saved with Add a job's own values by Save and run now over HTTP, its first run OK (mail, files, example_wp); its record keeps whole_subscription, config.json does not; Overview: Done, Done, Not available yet ('Lab SFTP, test OK <time>', 'Daily backup') with '1 OK · 0 failed'; the Jobs list '$out'; the restore page of Daily backup has its Mail section; Test connection of relical2 and relical3 OK, each left empty, nothing saved; the jobs timer as installed, no drop-in"
+}
+
 slice_3() {
     local n f t page out before after decoy fp d dl jl jd jm jy jh ja jb host ly lh want snap0 pA pB dA dB mA id rf counts0 counts1 T sum ok_msg slots kept saved cfg0 tile
     login admin admin
