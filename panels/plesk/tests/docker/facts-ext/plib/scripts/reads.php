@@ -18,7 +18,13 @@ declare(strict_types=1);
  *   client-login <login>     pm_Client::getByLogin(login)
  *   rpc <name> <file>        pm_ApiRpc::getService()->call(<file>); the
  *                            request and the response are kept as
- *                            <dir of file>/<name>-{request,response}.xml
+ *                            <dir of file>/<name>-{request,response}.xml,
+ *                            and the answer names the call's own seconds
+ *   psa-permission <name>    the effective value of the permission <name>
+ *                            for every subscription, in one query of the
+ *                            psa database through pm_Bootstrap's adapter;
+ *                            the answer names the rows and the query's own
+ *                            seconds
  */
 
 pm_Context::init('relicalfacts');
@@ -60,11 +66,26 @@ switch ($read) {
     case 'rpc':
         [$name, $file] = $args;
         $request = (string) file_get_contents($file);
+        $t = hrtime(true);
         $response = pm_ApiRpc::getService()->call($request);
+        $seconds = (hrtime(true) - $t) / 1e9;
         $dir = dirname($file);
         file_put_contents($dir . '/' . $name . '-request.xml', '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<packet>' . trim($request) . '</packet>' . "\n");
         file_put_contents($dir . '/' . $name . '-response.xml', $response->asXML());
-        $out = ['written' => $name];
+        $out = ['written' => $name, 'seconds' => sprintf('%.4f', $seconds)];
+        break;
+    case 'psa-permission':
+        $sql = 'SELECT d.name, s.id AS subscription_id, p.value FROM domains d'
+            . " JOIN Subscriptions s ON s.object_type='domain' AND s.object_id=d.id"
+            . " JOIN SubscriptionProperties sp ON sp.subscription_id=s.id AND sp.name='permissionsId'"
+            . ' JOIN Permissions p ON p.id=sp.value AND p.permission=?';
+        $t = hrtime(true);
+        $rows = pm_Bootstrap::getDbAdapter()->fetchAll($sql, [(string) $args[0]]);
+        $seconds = (hrtime(true) - $t) / 1e9;
+        $out = [
+            'rows' => array_map(static fn (array $r): array => array_map('strval', $r), $rows),
+            'seconds' => sprintf('%.4f', $seconds),
+        ];
         break;
     default:
         fwrite(STDERR, "unknown read $read\n");

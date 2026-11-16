@@ -8,6 +8,7 @@ use Exception;
 use Noiz\Relical\ArchiveSettings;
 use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\Inventory;
+use Noiz\Relical\Paths;
 use Noiz\Relical\PleskSource;
 use Noiz\Relical\Settings;
 use PHPUnit\Framework\TestCase;
@@ -1410,6 +1411,605 @@ final class PleskSourceTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Plesk could not report any webspace (2 tried); the first: w1.example.test left out of the backup: Plesk could not report it (Plesk API-RPC error: down)');
         self::source($plesk)->webspaces('all');
+    }
+
+    /**
+     * Task S4-E1, check (1): with no fact asked, the requests, every
+     * webspace array and the inventory built from them are exactly those
+     * of the trunk this task started from (55f1737; pinned in
+     * fixtures/plesk-source-no-facts.json before the change), in both
+     * scopes. This keeps a server without jobs on 0.3.0's reads.
+     */
+    public function testWithNoFactAskedTheReadsAndTheInventoryAreThoseOfTheTrunk(): void
+    {
+        $out = [];
+        foreach (['all', 'plan-items'] as $scope) {
+            $plesk = self::mixed();
+            $source = self::source($plesk);
+            $webspaces = $source->webspaces($scope);
+            $inventory = Inventory::withNotes(Inventory::build($webspaces, $scope, [Paths::FILES_ROOT], self::archive()), $source->notes(), $source->domainNames());
+            $out[$scope] = ['requests' => $plesk->requests, 'lookups' => $plesk->lookups, 'webspaces' => $webspaces, 'inventory' => $inventory];
+        }
+
+        self::assertSame(
+            (string) file_get_contents(__DIR__ . '/fixtures/plesk-source-no-facts.json'),
+            json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n"
+        );
+        self::assertSame(0, self::source(self::mixed())->webspaces('all', [])[0]['status'], 'an empty list of facts is no fact');
+    }
+
+    public function testAFactPleskSourceCannotReadIsRefused(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('PleskSource cannot read the fact "jobs"');
+        self::source(self::mixed())->webspaces('all', ['jobs']);
+    }
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function switchDatasetProvider(): array
+    {
+        return [
+            'scope all' => ['all', '<dataset><gen_info/><subscriptions/><permissions/></dataset>'],
+            'scope plan-items' => ['plan-items', '<dataset><gen_info/><subscriptions/><plan-items/><permissions/></dataset>'],
+        ];
+    }
+
+    /**
+     * Check (2): the switch is read in the webspace get the inventory
+     * makes anyway, one per 200 ids, with <permissions/> after the other
+     * datasets in the order S3-L1 sent them; no other request is added.
+     *
+     * @dataProvider switchDatasetProvider
+     */
+    public function testTheSwitchIsReadInTheBulkWebspaceGet(string $scope, string $dataset): void
+    {
+        $plesk = new PleskStandIn();
+        for ($id = 1; $id <= 450; $id++) {
+            $plesk->add($id, ['switch' => $id % 3 === 0, 'children' => [[1000 + $id, 'sub.w' . $id . '.example.test', sprintf('%08x-2222-4000-8000-%012x', $id, $id), 0]]]);
+        }
+        $without = clone $plesk;
+
+        $webspaces = self::source($plesk)->webspaces($scope, [PleskSource::FACT_SWITCH]);
+        self::source($without)->webspaces($scope);
+
+        $gets = array_values(array_filter($plesk->requests, static fn (string $r): bool => str_starts_with($r, '<webspace><get>')));
+        self::assertCount(3, $gets, 'one webspace get per 200 ids');
+        foreach ($gets as $get) {
+            self::assertStringEndsWith('</filter>' . $dataset . '</get></webspace>', $get);
+        }
+        self::assertSame(count($without->requests), count($plesk->requests), 'no request added');
+        self::assertSame(str_replace('<permissions/>', '', $plesk->requests), $without->requests);
+        self::assertSame([false, false, true], array_column(array_slice($webspaces, 0, 3), 'switch'));
+        self::assertSame(['', '', ''], array_column(array_slice($webspaces, 0, 3), 'switch_error'));
+        self::assertSame(150, count(array_filter(array_column($webspaces, 'switch'))));
+    }
+
+    /**
+     * Check (2): S3-L1's seven cases (docs/build/v2/S3-L1.json part_b),
+     * each answered as the lab recorded it: the value Plesk gives is the
+     * switch, and locked comes from `locked` alone (Plesk keeps
+     * synchronized true while a permission is customised, S3-L1 open
+     * point 3).
+     *
+     * @return array<string, array{0: bool, 1: bool, 2: bool}>
+     */
+    public static function s3l1CaseProvider(): array
+    {
+        return [
+            '0, as installed' => [false, false, true],
+            '1, plan off, add-on Backup attached' => [true, false, true],
+            '2, plan on, no add-on' => [true, false, true],
+            '3, plan off, add-on removed' => [false, false, true],
+            '4a, plan off, add-on attached' => [true, false, true],
+            '4b, own value false, then plan on: locked' => [false, true, true],
+            '4c, unlocked and synchronised' => [true, false, true],
+            'not synchronised alone is not locked' => [true, false, false],
+        ];
+    }
+
+    /** @dataProvider s3l1CaseProvider */
+    public function testTheSwitchAndTheLockOfS3l1sCases(bool $switch, bool $locked, bool $synchronized): void
+    {
+        foreach (['all', 'plan-items'] as $scope) {
+            $plesk = (new PleskStandIn())->add(1, ['switch' => $switch, 'locked' => $locked, 'synchronized' => $synchronized]);
+            $source = self::source($plesk);
+
+            $w = $source->webspaces($scope, [PleskSource::FACT_SWITCH])[0];
+
+            self::assertSame($switch, $w['switch'], $scope);
+            self::assertSame('', $w['switch_error'], $scope);
+            self::assertSame($locked, $w['locked'], $scope);
+            self::assertSame([], $source->notes(), $scope);
+        }
+    }
+
+    /**
+     * The webspace gets the lab recorded with <permissions/> (task S4-E1,
+     * inventory-reads.sh section 6): case 1 (switched on by the add-on
+     * plan Backup, scope plan-items), case 4b (the subscription's own
+     * value false: locked, synchronized still true) and case 0 in the
+     * dataset of scope all. The stand-in answers in the same shape.
+     */
+    public function testTheRecordedPermissionsAnswersAreRead(): void
+    {
+        $dir = __DIR__ . '/fixtures/contract/api/plesk-xml/';
+        $cases = [
+            ['inventory-webspace-get-permissions', 'plan-items', true, false],
+            ['inventory-webspace-get-permissions-locked', 'plan-items', false, true],
+            ['inventory-webspace-get-permissions-all', 'all', false, false],
+        ];
+        foreach ($cases as [$name, $scope, $switch, $locked]) {
+            $recorded = new SimpleXMLElement((string) file_get_contents($dir . $name . '-response.xml'));
+            $id = (int) $recorded->xpath('//webspace/get/result/id')[0];
+            $guids = array_map('strval', $recorded->xpath('//subscription/plan/plan-guid'));
+            $plesk = (new PleskStandIn())->add($id, ['name' => 'example.test', 'owner' => ['id' => '2']]);
+            $plesk->accounts['id:2'] = ['id' => '2', 'login' => 'cust1', 'type' => 'customer'];
+            // The recorded subscription's first plan is its service plan
+            // (Default Domain) and the second the add-on plan Backup.
+            $plesk->plans = [$guids[0] => []];
+            $plesk->addons = array_fill_keys(array_slice($guids, 1), []);
+            $sent = [];
+            $rpc = static function (string $request) use ($plesk, $recorded, &$sent): SimpleXMLElement {
+                if (str_starts_with($request, '<webspace><get>') && !str_contains($request, '<stat/>')) {
+                    $sent[] = $request;
+
+                    return $recorded;
+                }
+
+                return $plesk->rpc($request);
+            };
+            $source = new PleskSource(static fn (): array => $plesk->domains(), $rpc, static fn () => false, static fn (string $by, string $v): object => $plesk->client($by, $v));
+
+            $w = $source->webspaces($scope, [PleskSource::FACT_SWITCH])[0];
+
+            self::assertSame([$switch, '', $locked], [$w['switch'], $w['switch_error'], $w['locked']], $name);
+            $request = (string) file_get_contents($dir . $name . '-request.xml');
+            self::assertStringContainsString(substr($sent[0], strpos($sent[0], '</filter>')), $request, $name . ': the request PleskSource sends is the one recorded');
+            $standIn = (new PleskStandIn())->add(1, [])->rpc(str_replace('<id>' . $id . '</id>', '<id>1</id>', $sent[0]));
+            self::assertSame(
+                array_map(static fn (SimpleXMLElement $e): string => $e->getName(), $recorded->xpath('//webspace/get/result/data/*')),
+                array_map(static fn (SimpleXMLElement $e): string => $e->getName(), $standIn->xpath('//webspace/get/result/data/*')),
+                $name . ': the stand-in gives the datasets in the recorded order'
+            );
+            self::assertSame(['name', 'value'], array_map(static fn (SimpleXMLElement $e): string => $e->getName(), $recorded->xpath('//permissions/permission[1]/*')));
+        }
+    }
+
+    /** @return array<string, array{0: mixed, 1: string}> */
+    public static function unreadSwitchProvider(): array
+    {
+        return [
+            'no such permission' => ['missing', 'the answer has no permission ext_permission_relical_relical_backup'],
+            'no permissions element' => ['no permissions', 'the answer has no permissions'],
+            'a value neither true nor false' => ['maybe', 'the answer gives the permission ext_permission_relical_relical_backup the value "maybe"'],
+            'an empty value' => ['', 'the answer gives the permission ext_permission_relical_relical_backup the value ""'],
+        ];
+    }
+
+    /**
+     * Check (2): an ok result without the permission, or with a value
+     * that is neither true nor false, gives switch null with its reason;
+     * the subscription is still listed and no note is written (S4-E3
+     * decides what an unread fact means for a job).
+     *
+     * @dataProvider unreadSwitchProvider
+     */
+    public function testASwitchPleskGaveNoValueForIsNullWithItsReason(mixed $answer, string $why): void
+    {
+        $plesk = (new PleskStandIn())->add(1, ['switch' => $answer])->add(2, ['switch' => true]);
+        $source = self::source($plesk);
+
+        $webspaces = $source->webspaces('all', [PleskSource::FACT_SWITCH]);
+
+        self::assertSame([1, 2], array_column($webspaces, 'id'));
+        self::assertSame([null, $why, false], [$webspaces[0]['switch'], $webspaces[0]['switch_error'], $webspaces[0]['locked']]);
+        self::assertSame([true, ''], [$webspaces[1]['switch'], $webspaces[1]['switch_error']]);
+        self::assertSame([], $source->notes());
+    }
+
+    /**
+     * A server with an administrator's plan and add-on plan, and the
+     * reseller 9 (res1) with its own service plan: subscription 1 on the
+     * plan with the add-on plan, 2 the same but customised (locked), 3 on
+     * the reseller's plan (owned by the reseller's customer 6), 4 on the
+     * add-on plan alone.
+     */
+    private static function planned(): PleskStandIn
+    {
+        $plesk = (new PleskStandIn())
+            ->add(1, ['plans' => [PleskStandIn::PLAN, PleskStandIn::ADDON]])
+            ->add(2, ['plans' => [PleskStandIn::ADDON, PleskStandIn::PLAN], 'locked' => true])
+            ->add(3, ['plans' => [self::G_R9_PLAN], 'owner' => ['id' => '6'], 'vendor' => PleskStandIn::resellerGuid(9)])
+            ->add(4, ['plans' => [PleskStandIn::ADDON]]);
+        $plesk->resellers = [9 => ['login' => 'res1', 'plans' => [self::G_R9_PLAN => []]]];
+        $plesk->planNames = [PleskStandIn::PLAN => 'Default Domain', PleskStandIn::ADDON => 'Backup', self::G_R9_PLAN => 'Basic'];
+
+        return $plesk;
+    }
+
+    /**
+     * Check (3): in both scopes the main plan is the GUID the service-plan
+     * list answers ok, never the add-on plan; a customised subscription
+     * still gets it; a reseller's plan is read with <owner-id> and carries
+     * the reseller; a subscription on an add-on plan alone follows no
+     * service plan (main_plan null, no error).
+     *
+     * @dataProvider scopeProvider
+     */
+    public function testTheMainPlanIsTheOneTheServicePlanListAnswers(string $scope): void
+    {
+        $plesk = self::planned();
+        $source = self::source($plesk);
+
+        $webspaces = array_column($source->webspaces($scope, [PleskSource::FACT_PLANS]), null, 'id');
+
+        $default = ['guid' => PleskStandIn::PLAN, 'name' => 'Default Domain', 'reseller' => null];
+        self::assertSame([PleskStandIn::PLAN, PleskStandIn::ADDON], $webspaces[1]['plan_guids']);
+        self::assertSame($default, $webspaces[1]['main_plan']);
+        self::assertSame('', $webspaces[1]['main_plan_error']);
+        self::assertSame($default, $webspaces[2]['main_plan'], 'a customised subscription still has its main plan');
+        self::assertSame(['guid' => self::G_R9_PLAN, 'name' => 'Basic', 'reseller' => ['id' => '9', 'login' => 'res1', 'guid' => PleskStandIn::resellerGuid(9)]], $webspaces[3]['main_plan']);
+        self::assertSame([null, ''], [$webspaces[4]['main_plan'], $webspaces[4]['main_plan_error']], 'an add-on plan is never the main plan');
+        self::assertSame([], $source->notes());
+        self::assertSame(1, $plesk->count('reseller'), 'the reseller list is read once');
+        self::assertSame(['9', '9'], self::planOwners($plesk));
+        $adminRead = '<filter><guid>' . PleskStandIn::PLAN . '</guid><guid>' . PleskStandIn::ADDON . '</guid><guid>' . self::G_R9_PLAN . '</guid></filter>';
+        self::assertContains('<service-plan><get>' . $adminRead . '</get></service-plan>', $plesk->requests, 'every GUID of every subscription, the customised one included');
+        if ($scope === 'plan-items') {
+            self::assertSame([[], [], [], []], array_column($webspaces, 'plan_items'));
+        } else {
+            self::assertArrayNotHasKey('switch', $webspaces[1]);
+            self::assertArrayNotHasKey('owner_guid', $webspaces[1]);
+        }
+    }
+
+    /**
+     * Check (3): a plan neither list can read gives main_plan null with
+     * its reason; in scope all the subscription is never left out. In
+     * scope plan-items the leave-out rule is unchanged: it looks only at
+     * subscriptions that follow their plans, so the customised one stays.
+     */
+    public function testAPlanNoListCanReadGivesNoMainPlanAndInScopeAllLeavesNothingOut(): void
+    {
+        foreach (['all', 'plan-items'] as $scope) {
+            $plesk = self::planned();
+            $plesk->planAnswers = ['service-plan ' . PleskStandIn::PLAN => ['1000', 'Internal error'], 'service-plan-addon ' . PleskStandIn::PLAN => ['1013', 'There is no such a service plan']];
+            $source = self::source($plesk);
+
+            $webspaces = array_column($source->webspaces($scope, [PleskSource::FACT_PLANS]), null, 'id');
+
+            $why = 'the plan ' . PleskStandIn::PLAN . ': Internal error';
+            if ($scope === 'all') {
+                self::assertSame([1, 2, 3, 4], array_keys($webspaces));
+                self::assertSame([null, $why], [$webspaces[1]['main_plan'], $webspaces[1]['main_plan_error']]);
+                self::assertSame([], $source->notes());
+            } else {
+                self::assertSame([2, 3, 4], array_keys($webspaces), 'the leave-out of the plan items is unchanged');
+                self::assertSame('left out of the backup: Plesk could not report its plan items (' . $why . ')', $source->notes()[0]['reason']);
+            }
+            self::assertSame([null, $why], [$webspaces[2]['main_plan'], $webspaces[2]['main_plan_error']], $scope . ': the customised subscription keeps no main plan, with the reason');
+            self::assertSame('Basic', $webspaces[3]['main_plan']['name']);
+        }
+    }
+
+    /**
+     * A reseller's plan the reseller reads cannot reach (the reseller list
+     * fails): no main plan, the reason given, the subscription kept.
+     */
+    public function testAResellersPlanThatCannotBeReadGivesItsReason(): void
+    {
+        $plesk = self::planned();
+        $plesk->fail = static fn (string $r): ?string => str_starts_with($r, '<reseller>') ? 'busy' : null;
+        $source = self::source($plesk);
+
+        $w = array_column($source->webspaces('all', [PleskSource::FACT_PLANS]), null, 'id')[3];
+
+        self::assertNull($w['main_plan']);
+        self::assertSame('the plan ' . self::G_R9_PLAN . ': the resellers could not be read: Plesk API-RPC error: busy', $w['main_plan_error']);
+    }
+
+    /**
+     * Check (4): the customers' GUIDs from one <customer><get> per 200
+     * distinct customer ids (not per subscription), a reseller's own
+     * subscription's owner GUID and reseller from the reseller list, the
+     * administrator's subscription with neither.
+     */
+    public function testTheOwnersGuidsAreReadInBulk(): void
+    {
+        $plesk = new PleskStandIn();
+        $plesk->resellers = [9 => ['login' => 'res1']];
+        for ($id = 1; $id <= 450; $id++) {
+            $customer = 100 + intdiv($id - 1, 2);
+            $plesk->customers[$customer] = ['login' => 'c' . $customer, 'guid' => sprintf('c0c0c0c0-0000-4000-8000-%012d', $customer), 'reseller' => null];
+            $plesk->accounts['id:' . $customer] = ['id' => (string) $customer, 'login' => 'c' . $customer, 'type' => 'customer'];
+            $plesk->add($id, ['owner' => ['id' => (string) $customer]]);
+        }
+        $plesk->add(451, ['owner' => ['id' => '9'], 'vendor' => PleskStandIn::resellerGuid(9)]);
+        $plesk->add(452, ['owner' => ['login' => 'admin']]);
+
+        $webspaces = array_column(self::source($plesk)->webspaces('all', [PleskSource::FACT_OWNERS]), null, 'id');
+
+        self::assertSame(2, $plesk->count('customer'), '225 distinct customers: two reads of up to 200');
+        self::assertSame(1, $plesk->count('reseller'));
+        self::assertSame(['c0c0c0c0-0000-4000-8000-000000000100', null, ''], [$webspaces[1]['owner_guid'], $webspaces[1]['reseller'], $webspaces[1]['owner_facts_error']]);
+        self::assertSame($webspaces[1]['owner_guid'], $webspaces[2]['owner_guid'], 'two subscriptions of one customer');
+        self::assertSame('c0c0c0c0-0000-4000-8000-000000000324', $webspaces[450]['owner_guid']);
+        $res1 = ['id' => '9', 'login' => 'res1', 'guid' => PleskStandIn::resellerGuid(9)];
+        self::assertSame([PleskStandIn::resellerGuid(9), $res1, ''], [$webspaces[451]['owner_guid'], $webspaces[451]['reseller'], $webspaces[451]['owner_facts_error']]);
+        self::assertSame([null, null, ''], [$webspaces[452]['owner_guid'], $webspaces[452]['reseller'], $webspaces[452]['owner_facts_error']], "the administrator's subscription");
+        self::assertSame(227, count(array_unique($plesk->lookups)), 'one pm_Client lookup per distinct owner');
+        self::assertCount(227, $plesk->lookups);
+        $customerReads = array_values(array_filter($plesk->requests, static fn (string $r): bool => str_starts_with($r, '<customer>')));
+        self::assertStringStartsWith('<customer><get><filter><id>100</id><id>101</id>', $customerReads[0]);
+        self::assertStringEndsWith('</filter><dataset><gen_info/></dataset></get></customer>', $customerReads[0]);
+    }
+
+    /**
+     * Check (4), inferred, not shown by the lab (the image's trial
+     * licence allows one client account): a customer's subscription
+     * whose vendor-guid is a reseller's GUID belongs to that reseller, as
+     * a reseller's own subscription's vendor-guid is the reseller's GUID
+     * (fixtures reseller-webspace-get-response.xml, reseller-get-response.xml).
+     * A customer of the administrator (vendor-guid the administrator's
+     * GUID, inventory-reads.sh section 7) has no reseller.
+     */
+    public function testInferredACustomerSubscriptionWhoseVendorIsAResellerBelongsToThatReseller(): void
+    {
+        $plesk = (new PleskStandIn())
+            ->add(1, ['owner' => ['id' => '6'], 'vendor' => PleskStandIn::resellerGuid(9)])
+            ->add(2, ['owner' => ['id' => '5']]);
+        $plesk->resellers = [9 => ['login' => 'res1'], 10 => ['login' => 'res2']];
+
+        $webspaces = array_column(self::source($plesk)->webspaces('all', [PleskSource::FACT_OWNERS]), null, 'id');
+
+        self::assertSame(['c6c6c6c6-0000-4000-8000-000000000006', ['id' => '9', 'login' => 'res1', 'guid' => PleskStandIn::resellerGuid(9)], ''], [$webspaces[1]['owner_guid'], $webspaces[1]['reseller'], $webspaces[1]['owner_facts_error']]);
+        self::assertSame(['c5c5c5c5-0000-4000-8000-000000000005', null, ''], [$webspaces[2]['owner_guid'], $webspaces[2]['reseller'], $webspaces[2]['owner_facts_error']]);
+        self::assertSame(['customer' => 1, 'reseller' => 1], ['customer' => $plesk->count('customer'), 'reseller' => $plesk->count('reseller')]);
+    }
+
+    /** @return array<string, array{0: callable(PleskStandIn): void, 1: int, 2: ?string, 3: ?array<string, string>, 4: string}> */
+    public static function failedOwnerReadProvider(): array
+    {
+        $res = ['id' => '9', 'login' => 'res1', 'guid' => PleskStandIn::resellerGuid(9)];
+
+        return [
+            'the customer read fails' => [static function (PleskStandIn $p): void {
+                $p->fail = static fn (string $r): ?string => str_starts_with($r, '<customer>') ? 'busy' : null;
+            }, 1, null, null, 'the customer with id 5: Plesk API-RPC error: busy'],
+            'the customer read answers an error' => [static function (PleskStandIn $p): void {
+                $p->customerAnswers[5] = ['1000', 'Internal error'];
+            }, 1, null, null, 'the customer with id 5: Internal error'],
+            'the customer is missing from the answer' => [static function (PleskStandIn $p): void {
+                $p->customerAnswers[5] = 'missing';
+            }, 1, null, null, 'the customer with id 5: it is missing from the answer'],
+            'the customer has no guid' => [static function (PleskStandIn $p): void {
+                $p->customerAnswers[5] = 'no guid';
+            }, 1, null, null, 'the customer with id 5: Plesk gave the customer without its guid'],
+            'the reseller list fails, a customer' => [static function (PleskStandIn $p): void {
+                $p->fail = static fn (string $r): ?string => str_starts_with($r, '<reseller>') ? 'busy' : null;
+            }, 1, 'c5c5c5c5-0000-4000-8000-000000000005', null, 'the resellers could not be read: Plesk API-RPC error: busy'],
+            'the reseller list fails, a reseller' => [static function (PleskStandIn $p): void {
+                $p->fail = static fn (string $r): ?string => str_starts_with($r, '<reseller>') ? 'busy' : null;
+            }, 2, null, null, 'the resellers could not be read: Plesk API-RPC error: busy'],
+            'the reseller list does not name the owner' => [static function (PleskStandIn $p): void {
+                $p->resellers = [];
+            }, 2, null, null, 'the reseller list does not name the reseller with id 9'],
+            'no vendor-guid' => [static function (PleskStandIn $p): void {
+                $p->webspaces[1]['vendor'] = null;
+            }, 1, 'c5c5c5c5-0000-4000-8000-000000000005', null, 'the answer has no vendor-guid, so its reseller is unknown'],
+            'the owner is unknown' => [static function (PleskStandIn $p): void {
+                $p->webspaces[1]['owner'] = ['id' => '77'];
+            }, 1, null, null, 'the owner is unknown: the account with id 77: no such account'],
+            'the reseller is read' => [static function (PleskStandIn $p): void {
+            }, 2, PleskStandIn::resellerGuid(9), $res, ''],
+        ];
+    }
+
+    /**
+     * Check (4): a read that fails gives its reason in owner_facts_error,
+     * leaves the fact null and keeps the subscription, and adds no note.
+     *
+     * @dataProvider failedOwnerReadProvider
+     * @param ?array<string, string> $reseller
+     */
+    public function testAnOwnerFactThatCannotBeReadGivesItsReason(callable $break, int $id, ?string $guid, ?array $reseller, string $why): void
+    {
+        $plesk = (new PleskStandIn())->add(1, ['owner' => ['id' => '5']])->add(2, ['owner' => ['id' => '9'], 'vendor' => PleskStandIn::resellerGuid(9)]);
+        $plesk->resellers = [9 => ['login' => 'res1']];
+        $break($plesk);
+        $source = self::source($plesk);
+
+        $webspaces = array_column($source->webspaces('all', [PleskSource::FACT_OWNERS]), null, 'id');
+
+        self::assertSame([1, 2], array_keys($webspaces));
+        self::assertSame([$guid, $reseller, $why], [$webspaces[$id]['owner_guid'], $webspaces[$id]['reseller'], $webspaces[$id]['owner_facts_error']]);
+        self::assertSame([], $source->notes());
+    }
+
+    /**
+     * Check (5), 1,000 subscriptions with every fact asked: each owned by
+     * its own customer (1,000 distinct customers), the first 900 on one of
+     * the administrator's three plans, every third of them with its
+     * add-on plan too, and the last 100 on one of two resellers' plans
+     * (customers of those resellers). Each subscription has one
+     * subdomain, so the statistics read is not needed.
+     *
+     * The requests, whatever the number of subscriptions, are a few per
+     * 200: webspace 5 (the gets, <permissions/> in them), site 10 (5 by
+     * parent-id, 5 for the main domains), service-plan 3 and
+     * service-plan-addon 3 (one by GUID as the administrator, then one per
+     * reseller with <owner-id>, since the resellers' plans answer 1013 to
+     * the administrator), reseller 1, customer 5, mail 10 (2,000 domains),
+     * database 5, db_server 1: 43 in all, none per subscription. Without
+     * the facts the same server takes 31 (the customer and reseller reads
+     * and four plan reads are the facts' own; scope all reads no plan
+     * otherwise). The pm_Client lookups are one per distinct owner, here
+     * 1,000, as for 0.3.0's inventory (they read the panel's own objects,
+     * not API-RPC).
+     *
+     * The time, worked out (a stand-in cannot time Plesk): S3-L1 measured
+     * one subscription's webspace get with <permissions/> at 0.607 s at
+     * the slowest of ten, and the inventory's webspace get at 1.479 s at
+     * the slowest (median 0.575 s). Five gets at 0.607 s and the other 38
+     * requests at 1.479 s give 3.0 + 56.2 = 59.2 s, above
+     * Inventory::MAX_SECONDS (50 s); at the median, 43 x 0.575 s = 24.7 s.
+     * The 31 requests the inventory already makes without the facts give
+     * 45.8 s at the slowest; the facts add 12 requests, 17.7 s at the
+     * slowest and 6.9 s at the median. One subscription shows the cost of
+     * a call, not how it grows with 200 ids in it (S3-L1), so the lab's
+     * single-subscription times are a floor; S4-E4's count reads only
+     * the webspace gets, the plans and the customers (17 requests:
+     * 3.0 + 12 x 1.479 = 20.8 s at the slowest).
+     */
+    public function testAThousandSubscriptionsWithEveryFactAreReadInAFewRequests(): void
+    {
+        $plans = ['e1e1e1e1-0000-4000-8000-000000000001', 'e1e1e1e1-0000-4000-8000-000000000002', 'e1e1e1e1-0000-4000-8000-000000000003'];
+        $r1 = 'f1f1f1f1-0000-4000-8000-000000000001';
+        $r2 = 'f2f2f2f2-0000-4000-8000-000000000002';
+        $plesk = new PleskStandIn();
+        $plesk->plans = array_fill_keys($plans, []);
+        $plesk->resellers = [7 => ['login' => 'res1', 'plans' => [$r1 => []]], 8 => ['login' => 'res2', 'plans' => [$r2 => []]]];
+        for ($id = 1; $id <= 1000; $id++) {
+            $customer = 10000 + $id;
+            $reseller = $id > 900 ? ($id % 2 === 0 ? 7 : 8) : null;
+            $plesk->customers[$customer] = ['login' => 'c' . $id, 'guid' => sprintf('c0c0c0c0-0000-4000-8000-%012d', $customer), 'reseller' => $reseller];
+            $plesk->accounts['id:' . $customer] = ['id' => (string) $customer, 'login' => 'c' . $id, 'type' => 'customer'];
+            $plesk->add($id, [
+                'owner' => ['id' => (string) $customer],
+                'plans' => $reseller === null ? ($id % 3 === 0 ? [$plans[$id % 3], PleskStandIn::ADDON] : [$plans[$id % 3]]) : [$reseller === 7 ? $r1 : $r2],
+                'vendor' => $reseller === null ? PleskStandIn::ADMIN_GUID : PleskStandIn::resellerGuid($reseller),
+                'switch' => $id % 2 === 0,
+                'children' => [[100000 + $id, 'sub.w' . $id . '.example.test', sprintf('%08x-3333-4000-8000-%012x', $id, $id), 0]],
+            ]);
+        }
+
+        $source = self::source($plesk);
+        $webspaces = $source->webspaces('all', [PleskSource::FACT_SWITCH, PleskSource::FACT_PLANS, PleskSource::FACT_OWNERS]);
+
+        self::assertCount(1000, $webspaces);
+        self::assertSame([], $source->notes());
+        $counts = [];
+        foreach (['webspace', 'site', 'service-plan', 'service-plan-addon', 'reseller', 'customer', 'mail', 'database', 'db_server'] as $operator) {
+            $counts[$operator] = $plesk->count($operator);
+        }
+        self::assertSame(['webspace' => 5, 'site' => 10, 'service-plan' => 3, 'service-plan-addon' => 3, 'reseller' => 1, 'customer' => 5, 'mail' => 10, 'database' => 5, 'db_server' => 1], $counts);
+        self::assertCount(43, $plesk->requests, 'nothing else is asked');
+        self::assertCount(1000, $plesk->lookups, 'one pm_Client lookup per distinct owner');
+        self::assertSame(0, $plesk->planItemCalls);
+        $w = array_column($webspaces, null, 'id');
+        self::assertSame([false, $plans[0], [$plans[0], PleskStandIn::ADDON], null], [$w[3]['switch'], $w[3]['main_plan']['guid'], $w[3]['plan_guids'], $w[3]['reseller']]);
+        self::assertSame([true, $plans[1], 'c0c0c0c0-0000-4000-8000-000000010004'], [$w[4]['switch'], $w[4]['main_plan']['guid'], $w[4]['owner_guid']]);
+        self::assertSame(['res1', $r1], [$w[902]['reseller']['login'], $w[902]['main_plan']['guid']]);
+        self::assertSame('res1', $w[902]['main_plan']['reseller']['login']);
+        self::assertSame('c0c0c0c0-0000-4000-8000-000000010902', $w[902]['owner_guid']);
+        foreach ($w as $one) {
+            self::assertSame(['', '', ''], [$one['switch_error'], $one['main_plan_error'], $one['owner_facts_error']], (string) $one['id']);
+        }
+
+        $without = clone $plesk;
+        $without->requests = [];
+        self::source($without)->webspaces('all');
+        self::assertCount(31, $without->requests, 'the same server without the facts');
+    }
+
+    /**
+     * Check (6): one call lists every service plan (the administrator's,
+     * then each reseller's with its <owner-id>), never an add-on plan;
+     * every reseller; every customer, with the words of SCREENS-4 3c. A
+     * reseller's customer (gen_info owner-id) is Plesk's documented
+     * answer, pinned on the stand-in: the lab cannot create one.
+     */
+    public function testChoicesListEveryPlanCustomerAndReseller(): void
+    {
+        $plesk = new PleskStandIn();
+        $plesk->plans = [PleskStandIn::PLAN => [], self::G5 => []];
+        $plesk->planNames = [PleskStandIn::PLAN => 'Default Domain', self::G5 => 'Unlimited', self::G_R9_PLAN => 'Basic', PleskStandIn::ADDON => 'Backup', self::G_R9_ADDON => 'Extra'];
+        $plesk->resellers = [9 => ['login' => 'Webco', 'plans' => [self::G_R9_PLAN => []], 'addons' => [self::G_R9_ADDON => []]], 10 => ['login' => 'res2']];
+        $plesk->customers[7] = ['login' => 'alice', 'guid' => 'c7c7c7c7-0000-4000-8000-000000000007', 'reseller' => 9];
+
+        $choices = self::source($plesk)->choices();
+
+        $webco = ['id' => '9', 'login' => 'Webco', 'guid' => PleskStandIn::resellerGuid(9)];
+        self::assertSame([
+            ['guid' => self::G_R9_PLAN, 'name' => 'Basic', 'reseller' => $webco, 'words' => 'Basic (reseller Webco)'],
+            ['guid' => PleskStandIn::PLAN, 'name' => 'Default Domain', 'reseller' => null, 'words' => 'Default Domain'],
+            ['guid' => self::G5, 'name' => 'Unlimited', 'reseller' => null, 'words' => 'Unlimited'],
+        ], $choices['plans']);
+        self::assertSame([
+            ['guid' => 'c7c7c7c7-0000-4000-8000-000000000007', 'id' => '7', 'login' => 'alice', 'type' => 'customer', 'reseller' => $webco, 'words' => 'alice (customer of reseller Webco)'],
+            ['guid' => 'c5c5c5c5-0000-4000-8000-000000000005', 'id' => '5', 'login' => 'cust1', 'type' => 'customer', 'reseller' => null, 'words' => 'cust1'],
+            ['guid' => 'c6c6c6c6-0000-4000-8000-000000000006', 'id' => '6', 'login' => 'cust2', 'type' => 'customer', 'reseller' => null, 'words' => 'cust2'],
+            ['guid' => PleskStandIn::resellerGuid(10), 'id' => '10', 'login' => 'res2', 'type' => 'reseller', 'reseller' => null, 'words' => 'res2 (reseller)'],
+            ['guid' => PleskStandIn::resellerGuid(9), 'id' => '9', 'login' => 'Webco', 'type' => 'reseller', 'reseller' => null, 'words' => 'Webco (reseller)'],
+        ], $choices['clients']);
+        self::assertSame([
+            self::RESELLER_LIST,
+            '<service-plan><get><filter/></get></service-plan>',
+            '<service-plan><get><filter/><owner-id>9</owner-id></get></service-plan>',
+            '<service-plan><get><filter/><owner-id>10</owner-id></get></service-plan>',
+            '<customer><get><filter/><dataset><gen_info/></dataset></get></customer>',
+        ], $plesk->requests);
+    }
+
+    /** A server without resellers or customers: the administrator's plans alone. */
+    public function testChoicesOfAServerWithoutCustomers(): void
+    {
+        $plesk = new PleskStandIn();
+        $plesk->customers = [];
+        $plesk->planNames = [PleskStandIn::PLAN => 'Default Domain'];
+
+        $choices = self::source($plesk)->choices();
+
+        self::assertSame(['Default Domain'], array_column($choices['plans'], 'words'));
+        self::assertSame([], $choices['clients']);
+    }
+
+    /** A list read that fails fails the whole call: a picker that misses items is not offered. */
+    public function testChoicesFailWhenAListCannotBeRead(): void
+    {
+        foreach (['<reseller>' => 'Plesk could not list the resellers: Plesk API-RPC error: busy', '<customer>' => 'Plesk API-RPC error: busy', '<service-plan>' => 'Plesk API-RPC error: busy'] as $start => $message) {
+            $plesk = new PleskStandIn();
+            $plesk->fail = static fn (string $r): ?string => str_starts_with($r, $start) ? 'busy' : null;
+            try {
+                self::source($plesk)->choices();
+                self::fail($start . ' failed and choices() answered');
+            } catch (RuntimeException $e) {
+                self::assertSame($message, $e->getMessage());
+            }
+        }
+    }
+
+    /**
+     * The empty-filter answers the lab recorded (inventory-reads.sh
+     * section 7): every service plan of the administrator and the only
+     * customer, read by choices().
+     */
+    public function testTheRecordedChoicesAnswersAreRead(): void
+    {
+        $dir = __DIR__ . '/fixtures/contract/api/plesk-xml/';
+        $answers = [
+            '<service-plan><get><filter/></get></service-plan>' => 'inventory-service-plan-get-all',
+            '<customer><get><filter/><dataset><gen_info/></dataset></get></customer>' => 'inventory-customer-get-all',
+            self::RESELLER_LIST => 'inventory-reseller-get',
+        ];
+        $rpc = static function (string $request) use ($answers, $dir): SimpleXMLElement {
+            self::assertArrayHasKey($request, $answers);
+            self::assertStringContainsString($request, (string) file_get_contents($dir . $answers[$request] . '-request.xml'));
+
+            return new SimpleXMLElement((string) file_get_contents($dir . $answers[$request] . '-response.xml'));
+        };
+        $source = new PleskSource(static fn (): array => [], $rpc, static fn () => false, static fn (string $by, string $v): object => throw new RuntimeException('no lookup'));
+
+        $choices = $source->choices();
+
+        $recorded = new SimpleXMLElement((string) file_get_contents($dir . 'inventory-service-plan-get-all-response.xml'));
+        $names = array_map('strval', $recorded->xpath('//result/name'));
+        sort($names);
+        self::assertSame($names, array_column($choices['plans'], 'words'));
+        self::assertContains('Default Domain', array_column($choices['plans'], 'words'));
+        self::assertSame(['cust1'], array_column($choices['clients'], 'words'));
+        $customer = new SimpleXMLElement((string) file_get_contents($dir . 'inventory-customer-get-all-response.xml'));
+        self::assertSame((string) $customer->xpath('//gen_info/guid')[0], $choices['clients'][0]['guid']);
     }
 
     public function testAServerWithoutWebspacesStillGivesAnEmptyInventory(): void

@@ -37,6 +37,17 @@ namespace Noiz\Relical;
  *             ['id' => 17, 'name' => 'example.test', 'guid' => '6f1c2d3e-...',
  *              'status' => 0, 'main' => true, 'mail' => true],  // site gen_info/status (null: unknown); mail service on (null: unknown)
  *         ],
+ *         // Only when PleskSource::webspaces() was asked for the fact (task S4-E1);
+ *         // build() reads none of these, so they never reach the inventory JSON:
+ *         'switch' => true,                  // FACT_SWITCH: Backup with Relical, Plesk's effective value; null when unread
+ *         'switch_error' => '',              //   why it is unread
+ *         'locked' => false,                 //   subscriptions/subscription/locked
+ *         'plan_guids' => ['7d1e...', '8c30...'],  // FACT_PLANS: every plan GUID, main and add-on, as Plesk gave them
+ *         'main_plan' => ['guid' => '7d1e...', 'name' => 'Default Domain', 'reseller' => null],  // null: none or unread
+ *         'main_plan_error' => '',           //   why it is unread ('' with main_plan null: no service plan)
+ *         'owner_guid' => 'c92832c0-...',    // FACT_OWNERS: the customer's or reseller's GUID; null for the administrator or unread
+ *         'reseller' => ['id' => '9', 'login' => 'res1', 'guid' => '370f...'],  // the reseller it belongs to; null for none or unread
+ *         'owner_facts_error' => '',         //   why one of the two is unread
  *     ]
  *
  * `local` says whether the database lives on this server's own database

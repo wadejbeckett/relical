@@ -31,31 +31,76 @@ use SimpleXMLElement;
  * Plesk names an item `urn:ext:<extension id>:plan-item-sdk:<key>`; only
  * Relical's own prefix counts, so another extension's item with the same
  * key is never read as Relical's.
+ *
+ * It also keeps, per plan GUID, which list answered it (a service plan or
+ * an add-on plan: Plesk marks neither in a subscription's plan GUIDs,
+ * F08, so the list that knows a GUID is what tells a subscription's main
+ * plan from its add-on plans), the plan's name and its owner as the
+ * answer gives it (`owner-login` admin for the administrator's plans,
+ * `owner-id` for a reseller's, F60), with the reseller the plan was read
+ * for (plan()).
  */
 final class PlanIndex
 {
     public const PREFIX = 'urn:ext:relical:plan-item-sdk:';
 
+    /** The list of service plans (a subscription's main plan). */
+    public const SERVICE_PLAN = 'service-plan';
+    /** The list of add-on plans. */
+    public const ADDON_PLAN = 'service-plan-addon';
+
     /** @var array<string, list<string>> plan GUID => item keys */
     private array $plans = [];
 
+    /** @var array<string, array{guid: string, lists: list<string>, name: string, owner_login: string, owner_id: string, reseller: ?array{id: string, login: string, guid: string}}> */
+    private array $facts = [];
+
     /**
      * Adds one plan: a `result` of a `<service-plan><get>` or
-     * `<service-plan-addon><get>` answer. Any other result adds nothing:
-     * a GUID one list does not know (1013) is a plan of the other list,
-     * and the caller makes sure each GUID was answered ok by one of them.
+     * `<service-plan-addon><get>` answer, with the list it came from and,
+     * for a read with a reseller's `<owner-id>`, that reseller. Any other
+     * result adds nothing: a GUID one list does not know (1013) is a plan
+     * of the other list, and the caller makes sure each GUID was answered
+     * ok by one of them.
      *
+     * @param self::SERVICE_PLAN|self::ADDON_PLAN $list
+     * @param ?array{id: string, login: string, guid: string} $reseller the reseller the read was made for; null for the administrator's read
      * @return ?string the GUID the result added, null when it added none
      */
-    public function add(SimpleXMLElement $result): ?string
+    public function add(SimpleXMLElement $result, string $list = self::SERVICE_PLAN, ?array $reseller = null): ?string
     {
         $guid = strtolower(trim((string) $result->guid));
         if ((string) $result->status !== 'ok' || $guid === '') {
             return null;
         }
         $this->plans[$guid] = self::keys($result->{'plan-items'});
+        $lists = $this->facts[$guid]['lists'] ?? [];
+        if (!in_array($list, $lists, true)) {
+            $lists[] = $list;
+        }
+        $this->facts[$guid] = [
+            'guid' => $guid,
+            'lists' => $lists,
+            'name' => trim((string) $result->name),
+            'owner_login' => trim((string) $result->{'owner-login'}),
+            'owner_id' => trim((string) $result->{'owner-id'}),
+            'reseller' => $reseller,
+        ];
 
         return $guid;
+    }
+
+    /**
+     * What the plan lists said of one plan: the lists that answered its
+     * GUID ok (one, unless Plesk ever gave the same GUID in both), its
+     * name, its owner as given, and the reseller it was read for. Null
+     * when no list answered it ok.
+     *
+     * @return ?array{guid: string, lists: list<string>, name: string, owner_login: string, owner_id: string, reseller: ?array{id: string, login: string, guid: string}}
+     */
+    public function plan(string $guid): ?array
+    {
+        return $this->facts[strtolower(trim($guid))] ?? null;
     }
 
     /**
