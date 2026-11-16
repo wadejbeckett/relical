@@ -197,3 +197,34 @@ func TestRunsLeaveOutASubscriptionListedForReads(t *testing.T) {
 		})
 	}
 }
+
+// The 0.3.0 backup, forget and check with --subscription example.test
+// refuse a subscription listed only for reads, as they refuse one that is
+// not listed: exit 1, no restic call on its repositories, and nothing
+// recorded for it. Without this, forget --subscription would thin the
+// leaver's 0.3.0 copies with the 0.3.0 retention.
+func TestThe030RunsBySubscriptionRefuseAListingForReads(t *testing.T) {
+	for _, cmd := range []string{"backup", "forget", "check"} {
+		t.Run(cmd, func(t *testing.T) {
+			cfg, state, _ := leaverConfig(t)
+			resetFakeLog()
+			code, out := runCLI("-config", cfg, cmd, "--subscription", "example.test")
+			if code != 1 || !strings.Contains(out, "subscription example.test is not in the inventory") {
+				t.Fatalf("%d %s", code, out)
+			}
+			for _, r := range leaverRepos {
+				if strings.Contains(fakeEnvLog(), r) {
+					t.Errorf("restic ran on %s%s", r, fakeLog())
+				}
+			}
+			if l := fakeLog(); l != "" {
+				t.Errorf("restic was called:\n%s", l)
+			}
+			if st, err := job.ReadState(state); err == nil {
+				if _, ok := st["example.test"]; ok {
+					t.Errorf("recorded in state.json: %+v", st["example.test"])
+				}
+			}
+		})
+	}
+}
