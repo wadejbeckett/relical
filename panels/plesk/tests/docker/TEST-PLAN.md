@@ -2009,6 +2009,299 @@ next save keeping `preset`).
       ways in (a `plesk login` link and the login page with the
       administrator's password) landing on Overview.
 
+## v2 slice 3: lab facts for slice 4 (task S3-L1, 13 November 2026)
+
+Two facts slice 4 builds on, measured on one subscription in worker
+labs on the official `plesk/plesk:latest` image (Plesk Obsidian
+18.0.81.4). Nothing was timed on a real server. The scripts are on the
+throwaway branch `v2-task/S3-L1` (never merged): `config-facts.sh` and
+a version of `inventory-reads.sh` that takes `NAME` and `ZIP`.
+
+### Lab fact 5: one subscription's Plesk configuration through restic, and put back
+
+Lab: `KEEP=1 SLICE=0 PARTS=fresh v2-lab.sh` with the release 3 package
+(PASS), then `config-facts.sh` against it. The bundled restic 0.19.1
+wrote to a local repository whose key file is also
+`PLESK_BACKUP_PASSWORD` (rule 25).
+
+- Ten calls of `restic backup --tag panel-config --stdin-filename
+  example.test-config.tar --stdin-from-command -- plesk bin pleskbackup
+  --domains-name example.test -exclude-mail -exclude-files
+  -exclude-databases -exclude-logs -output-file stdout`: every one exit 0,
+  one snapshot each, about 14.2 KB stored per call, nothing on stderr;
+  median 63.1 s, slowest 65.1 s.
+- Ten calls of the same `pleskbackup` alone into `/dev/null`: median
+  61.5 s, slowest 85.4 s (the first). restic adds about 1.5 s.
+- Where the minute goes: Plesk's own backup log shows the dump done in
+  about 2 s; `pleskbackup` hands the work to its task daemon and asks
+  for the task's status 2 s in and then once a minute
+  (`/var/log/plesk/PMM/pmmcli.log`), so a call never ends in under
+  about 61 s. `pleskbackup --help` offers no asynchronous mode.
+- The dump: a GNU tar of 62,483 bytes with 12 entries
+  (`backup_info_<stamp>.xml`, `backup_pd_`, `backup_conf_`,
+  `backup_privatekey_` `.tzst` parts, `dump-header`, `dump-index`,
+  `archive-index`, `.discovered/`); `pleskrestore --info` reads it as
+  type Domain, example.test.
+- One whole-server configuration dump as 0.3.0 runs it
+  (`pleskbackup --server ... -include-server-settings`): 63.1 s,
+  955,126 bytes. This is route B's cost per run on a server with one
+  subscription; it pays the same one-minute poll.
+- Put back: `PLESK_BACKUP_PASSWORD=<key> plesk bin pleskrestore
+  --restore <file> -level domains -filter list:example.test
+  -configuration-only` with the file where it was (dumped by
+  `restic dump`): accepted at the first try, exit 0, 66.6 s, no output.
+  - The A record `relicaltest` came back to 192.0.2.10 and 192.0.2.20
+    was gone.
+  - alice's password came back: the old one authenticates again, the new
+    one fails (`doveadm auth test`).
+  - memory_limit: the subscription's PHP settings
+    (`plesk bin subscription --show-php-settings`) read 256M again, but
+    the site's own settings (`plesk bin site --show-php-settings`) and its
+    `php.ini` read 128M, Plesk's default, neither 256M nor 512M. So it
+    came back only in part.
+  - alice's INBOX (1 message), example_wp (1 row) and
+    `httpdocs/relical-test.txt` (sha256) were unchanged.
+- Route: B. Route A needs every call within 30 s and every call took
+  more than 61 s; at the slowest, 1,000 subscriptions one call each
+  would take about 65,100 s (18.1 hours) of a 20-hour job limit.
+
+### Lab fact 6: the switch Backup with Relical, read in bulk
+
+Lab: `inventory-reads.sh` with `NAME=relical-v2-3-proto-b` and a
+throwaway package that adds the permission `relical_backup` (default
+false), which Plesk names `ext_permission_relical_relical_backup`.
+PASS, 59 checks: 57 ok, 2 not observable (as before), 0 FAIL (the run
+was at commit c9aa0f6; review then made each case fail when
+`subscription_settings --info` gives neither true nor false, and count a
+difference from MODEL under its own label, proved by
+`inventory-reads-test.sh`; the lab was not rerun).
+
+- Set on a plan with `plesk bin service_plan -u 'Default Domain'
+  -ext_permission_relical_relical_backup false|true`, on the add-on plan
+  `Backup` with `plesk bin service_plan_addon -u Backup
+  -ext_permission_relical_relical_backup true`; the add-on plan attached
+  and removed with `<webspace><add-subscription>` and
+  `<webspace><remove-subscription>` with its plan GUID (both `ok`).
+- Read two ways: the inventory's `<webspace><get>` with
+  `<permissions/>` added to its dataset, through `pm_ApiRpc`; and one
+  psa query (`domains`, `Subscriptions`, `SubscriptionProperties`
+  `permissionsId`, `Permissions`), with `plesk db -Ne` and from PHP
+  through `pm_Bootstrap::getDbAdapter()`. Both agreed with each other and
+  with `plesk bin subscription_settings --info` in every case, and none
+  added a line to `panel.log`.
+- As installed: false. (1) plan off, add-on attached: true. (2) plan on,
+  no add-on: true. (3) plan off, add-on removed: false. (4) plan off and
+  add-on attached: true; the subscription's own value set false with
+  `subscription_settings --update` locks it (locked true); the plan then
+  set on: still false; after `--unlock-subscription` and
+  `--sync-subscription`: true, locked false. All as MODEL rules 8 and 10
+  expect. `synchronized` read true in every case, the locked one too.
+- Timings, ten runs each, inside PHP: the webspace get as the inventory
+  sends it, median 0.575 s, slowest 1.479 s; with `<permissions/>`,
+  median 0.538 s, slowest 0.607 s (no cost that stands out from the
+  noise); the psa query from PHP, median 0.0006 s; with `plesk db -Ne`,
+  0.020 s wall.
+- 1,000 subscriptions: five webspace gets of 200 ids, 5 x 0.607 s =
+  about 3.0 s worked out, of which the switch adds at most about 0.16 s;
+  the psa query is one query. One subscription shows the cost of a call,
+  not how it grows with 200 ids in it.
+- Route: the batched webspace get with `<permissions/>`. Both reads pass
+  (well within 50 s, no `panel.log` line), and every Plesk read of the
+  inventory already goes through `PleskSource` and API-RPC.
+
+### What the lab cannot show
+
+- 1,000 subscriptions, or a webspace get with 200 ids in it (the trial
+  licence allows one subscription).
+- A real WHMCS attaching and removing the add-on plan.
+- A reseller's plan or add-on plan carrying the switch.
+- Whether a real server's `pleskbackup` keeps the same one-minute status
+  poll under load.
+
+- [x] `config-facts.sh` against a held `v2-lab.sh` lab: every timing and
+      value printed; the lab removed with `v2-lab-down.sh`.
+- [x] `inventory-reads.sh` with `NAME` and `ZIP`: PASS; the container
+      and the throwaway package removed.
+
+## v2 slice 3: the lab run (tasks S3-L2a to S3-L2c, 16 November 2026)
+
+`v2-lab.sh SLICE=3` proves slice 3 on the real panel with the package
+`relical-0.4.0-S3-L2-bbc896c.zip` (0.4.0 release 4, built by
+`build-panel.sh` from `bbc896c`; the later lab commits change only
+`panels/plesk/tests/docker`, which the package does not ship). The work
+was split in three: S3-L2a stamped release 4 and taught the lab the
+slice 3 screens and posts, S3-L2b added the slice 3 checks and the
+upgrade part, and S3-L2c the owner's lab. Every run used the image
+`plesk/plesk@sha256:9af0b58c...` (Plesk Obsidian 18.0.81), whose
+containers run in UTC.
+
+S3-L2a changed the lab's helpers to post what the slice 3 pages post
+(the time as an hour and a minute select, `job_back_up`, `job_covers`,
+`job_keep_yearly`, `dest_type`), and added checks in `lab-lib.sh`
+(`FIX_PL`, with fixtures in `lab-lib-test.sh` section 8): `tabs` (the
+six tabs), `steps` (Overview's set-up block in each state, and neither
+"Relical is installed" nor "Add a destination, then a job." on any page
+the fresh part keeps), `notyet` (Recovery, Settings and Log), `destform`,
+`destlist`, `jobslist`, and `nocover` (no administrator page of v2
+shows the word cover, covers, covered or covering, read from what the
+page shows, not from ids or scripts). With them, `SLICE=2 PARTS=fresh`
+passed on release 4 (1513 s), and `run.sh` passed under the flock with
+OLD_ZIP 0.2.2.
+
+S3-L2b added `slice_3` (thirteen steps), `regression_3` and the upgrade
+part, which takes one server through every release:
+
+    SLICE=3 NAME=relical-v2-3-l2 PARTS=fresh ZIP=<package> v2-lab.sh
+    SLICE=3 NAME=relical-v2-3-l2 PARTS=regression ZIP=<package> BASE_ZIP=<0.3.0> NEXT_ZIP=<throwaway release 5> v2-lab.sh
+    SLICE=3 NAME=relical-v2-3-l2 PARTS=upgrade ZIP=<package> FIRST_ZIP=<release 1> PREV_ZIP=<release 3> v2-lab.sh
+
+The throwaway release 5 was made from a scratch copy of `bbc896c` with
+every stamp raised, used once and deleted.
+
+### What the lab proved
+
+Fresh part (slices 1 and 2, then slice 3 on the same server):
+
+- [x] 3.1 Overview with Lab SFTP and four jobs: the six tabs; "Set up
+      backups in three steps" with Destinations Done ("Lab SFTP, test OK
+      <time>"), Jobs Done ("4 jobs"), Recovery Not available yet and the
+      recover line; then the Jobs tile, Run all jobs now, the
+      Subscriptions table and the 0.3.0 link, in that order. Recovery,
+      Settings and Log each show only "Not available yet in this
+      version."
+- [x] 3.2 Add a destination as the screens sheet draws it (six
+      destination types, four greyed; Port and Check host key on the Host
+      row; Sign in with; More options), and the Destinations list with
+      Name, Destination type, Where and Last test.
+- [x] 3.3 Test connection removes only its own file: ten tests of the
+      saved destination and ten of the typed values each answered "Relical
+      wrote, read back and removed a test file in relical on
+      sftp.example.test."; the folder (1034 files and folders, the
+      repository and a decoy named like a test file among them) was the
+      same before and after, file for file (type, mode, owner, size,
+      SHA-256), and the decoy unchanged. A test of `relical2` left it
+      empty.
+- [x] 3.4 A folder on this server: `/var/www/vhosts/x`, and a link under
+      `/var/backups` that leads into `/var/www/vhosts`, refused with the
+      sheet's lines; `/var/backups/relical-lab` created and tested OK,
+      saved as a folder destination; a job backed up to it by Run now and
+      a file restored from it matches the site's.
+- [x] 3.5 Add a job opens with the usual settings (the whole
+      subscription, the whole server with "1 subscription", Daily at
+      01:00 with the next three runs, Keep 14 days, 8 weeks, 12 months,
+      0 years); `jobs/next-runs` gives the same three times and 30 backups
+      kept, and no times with "Only when I press Run now".
+- [x] 3.6 Save and run now of Daily backup: its page says J2, the run
+      backs up mail, website files and `example_wp`; the job's record
+      keeps `whole_subscription` with the sources files, db and mail, and
+      `config.json`'s entry has the sources and no `whole_subscription`.
+      Add a job then opens as "Daily backup 2".
+- [x] 3.7 Job mail survives other forgets: after three 0.3.0 backups,
+      two more of Daily backup (three copies each of mail, website files
+      and `example_wp`) and one of a job Mail only, `forget --all` kept
+      every job copy and thinned the 15 0.3.0 copies to 6; `forget --job`
+      of Daily backup removed no 0.3.0 copy and none of Mail only's.
+- [x] 3.8 restore/index with Daily backup has the Mail section and the
+      sheet's paragraph; restore/mail offers the job's mail copies, not
+      0.3.0's; alice@example.test restored into "INBOX.Restored
+      2026-11-16 a085bdf6" on Plesk's Dovecot 2.4.5: all 10 messages,
+      each folder under its name with its count, her other folders
+      unchanged.
+- [x] 3.9 A years row changes no older job's forget: the job Yearly
+      (Keep 1 year) runs restic `forget ... --keep-daily 0 --keep-weekly 0
+      --keep-monthly 0 --keep-yearly 1 --keep-tag archive --prune`, and
+      Hourly sites keeps its release 3 line with no `--keep-yearly`
+      (read with `pgrep -af` while the SFTP container was paused).
+- [x] 3.10 The saved job's page shows Back up, Subscriptions, Keep and
+      Destination as text; Save with Runs Hourly on a daily job is
+      refused with J5 and changes nothing; Weekly on Sunday is saved.
+- [x] 3.11 The Jobs list's columns and rows as the sheet's 8c, and Run
+      all jobs now from the Jobs tab leads back to it.
+- [x] 3.12 The package carries the stand-in icons.
+- [x] 3.13 No v2 administrator page shows the word cover.
+
+Fresh PASS in 2051 s: 150 screens and forms opened, 82 checked on their
+HTML, 64 administrator pages read for the word cover, 33 lines added to
+`panel.log`, none an ERR line.
+
+Regression part (0.3.0, then release 4, then the throwaway release 5):
+the 0.3.0 connection probe still only lists and leaves the 0.3.0
+repositories as they were; Test connection of the 0.3.0 folder's
+values leaves it as it was; a whole-subscription job's mail copy stands
+in the 0.3.0 repository and the 0.3.0 night keeps every job copy; with
+the 0.3.0 settings saved, the job's mail restore page offers its own
+copy and none of 0.3.0's. PASS in 1325 s (38 screens, 22 checked, no
+line in `panel.log`).
+
+Upgrade part (release 1, then release 3, then release 4 on one
+server): the four record files the earlier releases wrote (a
+destination with `preset`, a job without Runs, Hourly sites and Site
+archive) are byte for byte as before by `cmp`; `config.json`'s job
+entries, each job's snapshot ids and the restic forget lines of two
+jobs are the same; the pages read the old records; the release 1
+destination lists, tests, backs up and loses `preset` at its next save;
+one elapse of the jobs timer starts nothing for the job without Runs.
+PASS twice (230 s and 202 s; 31 screens, 18 checked, no line).
+
+Each check S3-L2b added was run against release 3 on a lab of its own:
+all 15 that must fail there failed for the reason they name, and each of
+the 12 guards that nothing changed failed with one planted change.
+
+### The owner's lab
+
+    SLICE=3 HOLD=1 NAME=relical-v2-demo-3 ZIP=<package> v2-lab.sh
+
+`slice_3_hold`, over HTTP as a person would: alice@example.test gets
+two more messages in INBOX and three in a new folder Lab Folder; the
+destination Lab SFTP (SFTP server sftp.example.test, port 2222, user
+u000000-sub1, folder relical); one job, Daily backup, with every value
+Add a job opens with (checked on the page first), saved with Save and
+run now; its first run finished OK. Nothing else is saved.
+
+- [x] Overview: Done, Done, Not available yet ("Lab SFTP, test OK
+      <time>", "Daily backup"), the tile "1 OK · 0 failed" with Run all
+      jobs now.
+- [x] The Jobs list: "Daily backup | The whole subscription / Plesk
+      configuration is not available yet. | The whole server (1) | Lab
+      SFTP | Daily at 01:00 | 14 days · 8 weeks · 12 months | OK <time> |
+      <tomorrow> 01:00".
+- [x] The restore page of example.test with Daily backup has its Mail
+      section with Restore mail.
+- [x] Test connection (not saved) of the folders relical2 and relical3:
+      each OK and left empty.
+- [x] The job's record keeps `whole_subscription`, `config.json` does not;
+      the jobs timer as the package installs it, no drop-in.
+- [x] Both ways in, with curl: a fresh `plesk login admin` link with
+      `success_redirect_url=/modules/relical/index.php`, and a POST of the
+      administrator's name and password to `login_up.php`; each ended 200
+      at `/modules/relical/index.php` on Overview with the set-up block and
+      the tile, and `/logout.php` after it.
+- [x] Webmail: Plesk's Roundcube answers only at the name
+      webmail.example.test (the address alone gives Plesk's default page
+      or 404); with that name pointed at the lab (`curl --resolve`)
+      alice@example.test logs in. The workstation does not resolve the
+      name, so the check the owner can see after a mail restore is its
+      status page, which names the new folder and counts the messages.
+
+PASS in 131 s (17 screens, 10 checked on their HTML, no line in
+`panel.log`). The same hold ran first on a worker's lab of its own
+(PASS in 144 s), which was removed.
+
+### What the lab could not show
+
+- More than one subscription (the trial licence allows one).
+- The four other Subscriptions choices and Except: not built in this
+  slice, shown as not yet available.
+- Plesk configuration in a job: not built in this slice.
+- Job mail of a domain whose mail the 0.3.0 email archive holds: proved
+  by the core's test of S3-C1 only.
+- A real WHMCS.
+
+### Found by the lab
+
+Nothing wrong in the code: the pages and the core answered as the
+contract says.
+
 ## Docker Plesk run, 29 October 2026 (final)
 
 `run.sh`, unmodified, passed on `main` at `4f00a6c` ("Command refuses ls

@@ -26,6 +26,18 @@ Relical for Plesk becomes a general backup suite: any number of jobs, each with 
 - Overview's Run all jobs now starts every job that is on and not already running; its Jobs tile counts every job that has run, also one that is off. The restore page of a subscription lists every job that covers it, also one that is off, and each job shows only its own copies.
 - The scheduled check for due jobs is installed only on a server that has a job; a server without jobs keeps exactly the 0.3.0 timers.
 
+### Relical for Plesk: a destination first, then a job that backs up the whole subscription
+
+- The extension opens on six tabs: Overview, Destinations, Jobs, Recovery, Settings and Log. Recovery, Settings and Log say "Not available yet in this version."; the 0.3.0 settings and log pages keep working at their own addresses, linked from Overview.
+- Overview starts with "Set up backups in three steps": Destinations, Jobs and Recovery, each with its button and whether it is done. Recovery and "Recover a lost server" are shown as not available yet.
+- Add a destination starts with a list of destination types. An SFTP server and a folder on this server can be chosen; the other types are listed as not yet available. For an SFTP server, Port and Check host key stand on the Host row, and the options that are not built yet sit under More options. A folder on this server must lie outside the folder that holds the subscriptions' websites, also through a link.
+- Test connection writes a test file of its own at the destination, reads it back and removes it, and says so; it creates a folder that is not there yet. It never touches a file it did not write. The Destinations list shows each destination's type, where it is and its last test.
+- A new job opens with the usual settings: the whole subscription (mail, website files and databases), every subscription on the server, daily at 01:00, and Keep 14 days, 8 weeks, 12 months and 0 years, with log files left out. Pick the destination and save. "Only these parts:" backs up a choice of mail, website files and databases. Plesk configuration and the other ways to choose subscriptions are shown as not yet available.
+- Run this job: daily, hourly, weekly, monthly or "Only when I press Run now", with the time as hour and minute and the server's time zone. Under it, Next runs shows the next three times. Save and run now saves the job and starts its first run.
+- Keep has a years row, and a line under it says what the rows keep: how many backups a year of runs keeps and how old the oldest is. The newest backup always stays. "Keep every backup" keeps everything the job makes. A daily job that keeps no hourly backups cannot be switched to hourly; add a new hourly job instead.
+- A job that backs up mail keeps its own mail backups: the 0.3.0 nightly backup and other jobs never thin them. Restore from a job now includes mail: on the restore page, a job that backs up mail has a Mail section, and Restore mail puts the messages into a new folder of the mailbox and leaves the others as they were.
+- The Jobs list shows what each job backs up, its subscriptions, destination, runs, what it keeps, its last run and its next run. Run all jobs now is on the Jobs tab as well as on Overview.
+
 ## 0.3.0 (unreleased)
 
 Email archiving: every message of an archived mail domain is kept in an archive of its own, read back before it counts, and can be restored into a new folder. Where chosen, old mail is removed from the mailboxes once it is proved to be in the archive. The products are now named Relical (the core), Relical for Plesk (the extension) and Relical for WHMCS (the billing module, in `billing/whmcs/` with its own changelog).
