@@ -239,6 +239,12 @@ func TestServerValidation(t *testing.T) {
 		"only inside":      {strings.Replace(good, `"{subscription}"`, `"--domains-name={subscription}"`, 1), "{subscription} exactly once"},
 		"output":           {strings.Replace(good, `"stdout"`, `"{output}"`, 1), "{output}"},
 		"output in longer": {strings.Replace(good, `"stdout"`, `"/tmp/{output}.tar"`, 1), "{output}"},
+		// A value of the wrong JSON type is cleared the same way: it must
+		// not fail the strict decode of the server block.
+		"a string":          {`"x"`, "has the wrong type (a JSON string where a list of strings is expected)"},
+		"a list of numbers": {`[1]`, "has the wrong type (a JSON number where a list of strings is expected)"},
+		"an object":         {`{}`, "has the wrong type (a JSON object where a list of strings is expected)"},
+		"a boolean":         {`true`, "has the wrong type (a JSON bool where a list of strings is expected)"},
 	} {
 		cfg.Server = json.RawMessage(withSub(c.list))
 		inv, err := load(context.Background(), cfg)

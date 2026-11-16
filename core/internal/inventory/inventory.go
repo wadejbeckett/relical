@@ -774,9 +774,30 @@ func decodeServer(raw json.RawMessage) (*Server, error) {
 	if !isSet(raw) {
 		return nil, nil
 	}
+	// subscription_config_command is read on its own: only jobs use it,
+	// so a value of the wrong JSON type must not fail the strict decode
+	// of the server block (and with it the 0.3.0 run). The outer field
+	// shadows the embedded one of the same JSON name.
+	type plain Server
 	var s Server
-	if err := decodeStrict(raw, &s); err != nil {
+	w := struct {
+		*plain
+		SubscriptionConfigCommand json.RawMessage `json:"subscription_config_command"`
+	}{plain: (*plain)(&s)}
+	if err := decodeStrict(raw, &w); err != nil {
 		return nil, fmt.Errorf("server: %w", err)
+	}
+	if isSet(w.SubscriptionConfigCommand) {
+		err := json.Unmarshal(w.SubscriptionConfigCommand, &s.SubscriptionConfigCommand)
+		var te *json.UnmarshalTypeError
+		switch {
+		case errors.As(err, &te):
+			// validate leaves a nil command with this reason as it is.
+			s.SubscriptionConfigCommand = nil
+			s.SubscriptionConfigError = fmt.Sprintf("subscription_config_command has the wrong type (a JSON %s where a list of strings is expected)", te.Value)
+		case err != nil:
+			return nil, fmt.Errorf("server: subscription_config_command: %w", err)
+		}
 	}
 	return &s, nil
 }
