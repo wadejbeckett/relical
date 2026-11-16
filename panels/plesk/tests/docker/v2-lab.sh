@@ -564,6 +564,7 @@ add_destination() {
     out=$(postForm admin "$M/index/destination-add" "$WORK/dest-add.html" "dest_name=$name" "${type[@]}" "${preset[@]}" "dest_host=$host" dest_port=2222 \
         dest_user=u000000-sub1 "dest_path=$folder" "dest_fingerprint=$fp")
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/index\\/destinations"' <<<"$out" || fail "Save on Add a destination did not store $host:$folder: $(head -c 600 <<<"$out")"
+    [ "${DEST_OLD:-0}" = 1 ] || msg_page admin "$M/index/destinations" "$WORK/dests.html" "Destination $name saved; test OK" "'saved' on the Destinations tab after Save on Add a destination"
     DEST_ID=$(dest_record "$name")
     [ "$(px "stat -c %a:%U /etc/relical/destinations/$DEST_ID.json /etc/relical/ssh/known_hosts.$DEST_ID" | sort -u)" = 600:root ] || fail "the record or its known_hosts file is not 0600 root"
     px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e --arg h "$host" --arg f "$folder" '.type == "sftp" and .sftp.host == $h and .sftp.port == 2222 and .sftp.user == "u000000-sub1" and .sftp.path == $f' >/dev/null \
@@ -1250,6 +1251,7 @@ add_job() {
     fi
     out=$(postForm admin "$M/jobs/add" "$WORK/job-add-s2.html" "${f[@]}")
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add a job '$name' did not save: $(head -c 600 <<<"$out")"
+    [ "$old" = 1 ] || msg_page admin "$M/jobs/index" "$WORK/jobs-after-add.html" "Job $name saved" "J1 on the Jobs tab after Save on Add a job"
     JOB_ID=$(job_id "$name")
 }
 
@@ -1279,9 +1281,8 @@ switch_job() {
     [[ $rev =~ ^[0-9]+$ ]] || fail "Turn $2 of $1 carries no revision"
     out=$(postForm admin "$M/jobs/turn-$2" "$page" "job_id=$1" "job_rev=$rev")
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$1"'"' <<<"$out" || fail "Turn $2 of $1: $(head -c 600 <<<"$out")"
-    [ "$(get admin "$M/jobs/edit?id=$1" "$page")" = 200 ] || fail "the page of $1 after Turn $2"
     if [ "$2" = off ]; then msg="$name is off: it makes no new backups. What it stored stays restorable; nothing is deleted."; else msg="$name is on"; fi
-    grep -qF "$msg" "$page" || fail "the page of $1 after Turn $2 does not say '$msg'"
+    msg_page admin "$M/jobs/edit?id=$1" "$page" "$msg" "Turn $2 on the page of $1"
     grep -q "id=\"relical-turn-$([ "$2" = off ] && echo on || echo off)\"" "$page" || fail "the page of $1 after Turn $2 does not offer the other"
     [ "$(cfg_job "$1" | jq -r .enabled)" = "$([ "$2" = off ] && echo false || echo true)" ] || fail "config.json after Turn $2 of $1: $(cfg_job "$1")"
 }
@@ -1657,7 +1658,7 @@ slice_2() {
     grep -q 'id="relical-run-all-form"' "$WORK/overview-s2.html" || fail "Overview has no Run all jobs now"
     out=$(postForm admin "$M/jobs/run-all" "$WORK/overview-s2.html")
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/index\\/index"' <<<"$out" || fail "Run all jobs now: $(head -c 600 <<<"$out")"
-    [ "$(get admin "$M" "$WORK/overview-s2-run.html")" = 200 ] || fail "Overview after Run all jobs now"
+    msg_page admin "$M" "$WORK/overview-s2-run.html" 'Started: Hourly sites, Site archive, Website backup.' "Started on Overview after Run all jobs now"
     grep -qF 'Started: Hourly sites, Site archive, Website backup.' "$WORK/overview-s2-run.html" && grep -qF 'Backup jobs beyond 2 at once wait for a free place.' "$WORK/overview-s2-run.html" \
         || fail "Overview after Run all jobs now does not name the three jobs that are on: $(grep -o 'Started[^"<]*' "$WORK/overview-s2-run.html" | head -n 3)"
     ! grep -qF 'Big sites' "$WORK/overview-s2-run.html" || fail "Run all jobs now names Big sites, which is off"
@@ -2021,6 +2022,192 @@ test_said() {
         || fail "Test connection answered $(cat "$1"), not ok $want with '$3'"
 }
 
+# ---------------------------------------------------------------------------
+# The slice 3 fix pass (tasks S3-F1 to S3-F4; browser-check.md, "Screens of
+# slice 3"): what a browser found that the checks above could not see,
+# checked over HTTP as far as HTTP shows it. Each check failed on the first
+# release 4 package (relical-0.4.0-S3-L2-bbc896c.zip; TEST-PLAN.md, "v2
+# slice 3: the fix pass").
+
+# The status messages of a page: perl -e "$STATUS_PL" <file> prints each
+# box Plesk shows at the top of the page as "<level><TAB><text>". Plesk
+# writes them into the page's data as JSON ("data":{"status":[...]}), not
+# as elements (S3-F1); a page without that data exits 2.
+# shellcheck disable=SC2016
+STATUS_PL='
+use strict;
+use warnings;
+use JSON::PP;
+binmode(STDOUT, ":encoding(UTF-8)");
+my ($file) = @ARGV;
+open(my $fh, "<", $file) or die "cannot read $file\n";
+my $html = do { local $/; <$fh> };
+my $key = q|"data":{"status":|;
+my $at = index($html, $key);
+exit 2 if $at < 0;
+my ($list) = JSON::PP->new->utf8->decode_prefix(substr($html, $at + length($key)));
+exit 2 unless ref($list) eq "ARRAY";
+for my $m (@$list) { my $t = $m->{content} // ""; $t =~ s/\s+/ /g; printf "%s\t%s\n", $m->{status} // "", $t; }
+'
+# page_status <page>: STATUS_PL's reading; fails when the page has no
+# status data.
+page_status() {
+    local out
+    out=$(perl -e "$STATUS_PL" "$1") || fail "$(basename "$1") carries no status messages in Plesk's page data"
+    printf '%s' "$out"
+}
+
+# no_error_box <page> <what> <words>...: the page shows no error box at the
+# top and no status message with any of the words (browser-check.md,
+# slice 3, finding 2: a refusal answered to the form must not wait in the
+# session for the next page).
+no_error_box() {
+    local f=$1 what=$2 s w
+    shift 2
+    s=$(page_status "$f")
+    ! grep -q $'^error\t' <<<"$s" || fail "$what shows an error box: $(tr '\n' ';' <<<"$s")"
+    for w in "$@"; do
+        ! grep -qF -- "$w" <<<"$s" || fail "$what shows a status message with '$w': $(tr '\n' ';' <<<"$s")"
+    done
+}
+
+# msg_page <cookie> <path> <page file> <message> <what>: the page a
+# redirect led to shows the status message the action queued for it.
+# Plesk can answer the form post before the session that holds the
+# queued message is written, so a GET sent at once can miss it and the
+# page after show it (S3-F2's lab, once in three runs). When the first GET
+# misses it, the page is read a second time before the check fails. Each
+# reading is kept in $WORK/msg-after-redirect.tsv ("<what><TAB>first" or
+# "<what><TAB>second"); the summary counts them.
+msg_page() {
+    local c=$1 path=$2 f=$3 msg=$4 what=$5
+    [ "$(get "$c" "$path" "$f")" = 200 ] || fail "$what: GET $path"
+    if page_status "$f" | cut -f2 | grep -qF -- "$msg"; then
+        printf '%s\tfirst\n' "$what" >> "$WORK/msg-after-redirect.tsv"
+        return 0
+    fi
+    printf 'note: %s: the first GET of %s after the redirect did not show "%s" (%s); reading it again\n' "$what" "$path" "$msg" "$(page_status "$f" | tr '\n' ';')"
+    [ "$(get "$c" "$path" "$f")" = 200 ] || fail "$what: GET $path"
+    page_status "$f" | cut -f2 | grep -qF -- "$msg" || fail "$what: neither the first nor a second GET of $path shows '$msg': $(page_status "$f" | tr '\n' ';')"
+    printf '%s\tsecond\n' "$what" >> "$WORK/msg-after-redirect.tsv"
+}
+
+# HOST_ROW_RULES: the Host row of Add a destination and of a destination's
+# page as S3-F1 draws it (browser-check.md, slice 3, findings 1 and 3):
+# a wrapping flex line with Port and Check host key in it, the Port row's
+# ::before and ::after (Plesk's clearing block) off, and the two error
+# lines and the host key line under it, in that order.
+HOST_ROW_RULES=(
+    '#dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: center; }'
+    '#dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }'
+    '#dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }'
+    '#relical-dest-host-key { display: contents; }'
+    '#dest_host-errors, #dest_port-errors, #relical-host-key { flex: 0 0 100%; }'
+    '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; } #relical-host-key { order: 7; }'
+)
+# host_row_rules <page>: the page's own content holds every rule of
+# HOST_ROW_RULES (fix pass check 7).
+host_row_rules() {
+    local missing
+    missing=$(RULES=$(printf '%s\n' "${HOST_ROW_RULES[@]}") perl -0ne 'my ($c) = m{<template\s+id="gen-id-[^"]*"\s*>(.*?)</template>}s; $c //= ""; for my $r (split /\n/, $ENV{RULES}) { print "$r | " if index($c, $r) < 0; }' "$1")
+    [ -z "$missing" ] || fail "$(basename "$1") lacks the Host row rules: $missing"
+}
+
+# dest_taken <Add a destination page> <fingerprint>: Save with the name of
+# Lab SFTP, which is taken, is refused under Name with no redirect and
+# stores nothing, and the Destinations page opened next shows no error
+# box (fix pass check 1).
+dest_taken() {
+    local n0 out
+    n0=$(px 'ls /etc/relical/destinations' | grep -c '\.json$')
+    out=$(postForm admin "$M/index/destination-add" "$1" 'dest_name=Lab SFTP' dest_type=sftp dest_host=sftp.example.test dest_port=2222 dest_user=u000000-sub1 dest_path=relical2 "dest_fingerprint=$2")
+    jq -e '.formMessages.dest_name == ["Name is already used by another destination."] and (.redirect // null) == null' <<<"$out" >/dev/null \
+        || fail "Save on Add a destination with the taken name Lab SFTP was not refused under Name alone: $(head -c 600 <<<"$out")"
+    [ "$(px 'ls /etc/relical/destinations' | grep -c '\.json$')" = "$n0" ] || fail "the refused Save stored a destination: $(px 'ls -l /etc/relical/destinations')"
+    [ "$(get admin "$M/index/destinations" "$WORK/s3-dests-taken.html")" = 200 ] || fail "the Destinations tab after the refused Save"
+    no_error_box "$WORK/s3-dests-taken.html" "the Destinations tab opened after the refused Save" 'already used'
+}
+
+# scan_closed <Add a destination page>: Check host key of a port where no
+# SSH server answers (2223) says SCREENS-3 4c's sentence for a host that
+# gives no key (fix pass check 2; finding 11).
+scan_closed() {
+    local want='sftp.example.test gave no ED25519 host key on port 2223. Check the host name and the port, and that the backup server lets this server in, then press Check host key again.'
+    post admin "$M/index/destination-check" "$1" "op=scan&id=&host=sftp.example.test&port=2223" > "$WORK/s3-scan-2223.json"
+    jq -e --arg m "$want" '.ok == false and .message == $m' "$WORK/s3-scan-2223.json" >/dev/null \
+        || fail "Check host key of port 2223 answered $(cat "$WORK/s3-scan-2223.json"), not ok false with '$want'"
+}
+
+# result_script_after <Add a job page>: the script that fills the result
+# line under Keep (the one that looks up cfg.lines.result) stands after
+# the line #relical-keep-result in the page (fix pass check 6; finding 4).
+result_script_after() {
+    perl -0ne 'my ($c) = m{<template\s+id="gen-id-[^"]*"\s*>(.*?)</template>}s; exit 2 unless defined $c; my $r = index($c, q{id="relical-keep-result"}); my $s = -1; while ($c =~ m{<script\b[^>]*>(.*?)</script\s*>}gs) { if (index($1, q{getElementById(cfg.lines.result)}) >= 0) { $s = $-[0]; last; } } print "$r $s"; exit(($r >= 0 && $s > $r) ? 0 : 1)' "$1" > "$WORK/s3-result-script.txt" \
+        || fail "on $(basename "$1") the script that fills the result line does not stand after #relical-keep-result (offsets in the content: the line, the script: $(cat "$WORK/s3-result-script.txt"))"
+}
+
+# LIST_REFRESH: the Jobs list's own reload while a job runs (SCREENS-3
+# section 8; finding 9).
+LIST_REFRESH='<meta http-equiv="refresh" content="5;url=/modules/relical/index.php/jobs/index">'
+job_held() { px "! flock -n /var/lib/relical/locks/job-$1.lock true"; }
+# list_refresh_running <job>: while the job's run holds its lock, the
+# Jobs list reloads itself (fix pass check 3, first half). The SFTP
+# container is paused for the reading, so that the run cannot end
+# between the two readings of the lock around it.
+list_refresh_running() {
+    local i
+    for i in $(seq 1 40); do job_held "$1" && break; sleep 0.5; done
+    job_held "$1" || fail "the run of $1 does not hold its lock, so the Jobs list's reload cannot be read"
+    docker pause "$SFTP" >/dev/null
+    if [ "$(get admin "$M/jobs/index" "$WORK/s3-jobs-running.html")" != 200 ]; then docker unpause "$SFTP" >/dev/null; fail "the Jobs tab while $1 runs"; fi
+    if ! job_held "$1"; then docker unpause "$SFTP" >/dev/null; fail "the run of $1 ended while the Jobs list was read"; fi
+    docker unpause "$SFTP" >/dev/null
+    grep -qF "$LIST_REFRESH" "$WORK/s3-jobs-running.html" || fail "the Jobs list does not reload itself while $1 holds its lock: $(grep -o '<meta http-equiv="refresh"[^>]*>' "$WORK/s3-jobs-running.html" || echo 'no refresh')"
+    grep -q 'relical-pill-info">Running' "$WORK/s3-jobs-running.html" || fail "the Jobs list does not show a job Running while $1 holds its lock"
+}
+# list_refresh_idle: when no job runs, the Jobs list does not reload
+# itself (fix pass check 3, second half). A job the timer starts during
+# the reading makes it read again.
+list_refresh_idle() {
+    local a
+    for a in 1 2 3; do
+        jobs_idle "$RUN_BUDGET"
+        [ "$(get admin "$M/jobs/index" "$WORK/s3-jobs-idle.html")" = 200 ] || fail "the Jobs tab"
+        if px 'for l in /var/lib/relical/locks/job-*.lock; do [ -e "$l" ] || continue; flock -n "$l" true || exit 1; done'; then
+            ! grep -q 'http-equiv="refresh"' "$WORK/s3-jobs-idle.html" || fail "the Jobs list reloads itself with no job running: $(grep -o '<meta http-equiv="refresh"[^>]*>' "$WORK/s3-jobs-idle.html")"
+            return 0
+        fi
+        printf 'note: a job started while the Jobs list was read; again\n'
+    done
+    fail "a job ran each of three times the idle Jobs list was read"
+}
+
+# restore_status_job <post answer> <job> <job name> <what>: a restore
+# started from the job's restore pages keeps the job (fix pass check 5;
+# finding 10): the redirect, and on the status page the reload, Reload
+# now (both while it runs) and Back to the backups carry it, and Back's
+# page names the job. Prints "running" or "finished", the state the
+# status page was first read in.
+restore_status_job() {
+    local r f=$WORK/s3-status-$4.html refresh reload back state=finished
+    r=$(jq -r '.redirect // empty' "$1")
+    [[ $r == "$M/restore/status?dom_id=$DOM&id="*"&job=$2" ]] || fail "$4: the restore form led to '$r', not the status page with job=$2"
+    [ "$(get admin "$r" "$f")" = 200 ] || fail "$4: GET $r"
+    refresh=$(grep -o '<meta http-equiv="refresh" content="[^"]*"' "$f" | sed 's/.*;url=//; s/"$//; s/&amp;/\&/g') || refresh=
+    reload=$(grep -o 'href="[^"]*">Reload now<' "$f" | sed 's/^href="//; s/">.*//; s/&amp;/\&/g') || reload=
+    back=$(grep -o 'href="[^"]*">Back to the backups<' "$f" | sed 's/^href="//; s/">.*//; s/&amp;/\&/g') || back=
+    if grep -qF 'The restore is running.' "$f"; then
+        state=running
+        [ "$refresh" = "$r" ] && [ "$reload" = "$r" ] || fail "$4: the status page while it runs reloads to '$refresh' and Reload now opens '$reload', not '$r'"
+    else
+        grep -qF '<strong>The restore has finished.</strong>' "$f" || fail "$4: the status page says neither that the restore runs nor that it has finished: $(page text "$f" | head -c 600)"
+    fi
+    [ "$back" = "$M/restore/index?dom_id=$DOM&job=$2" ] || fail "$4: Back to the backups opens '$back', not the backups of $2"
+    [ "$(get admin "$back" "$WORK/s3-back-$4.html")" = 200 ] || fail "$4: GET $back"
+    page text "$WORK/s3-back-$4.html" | grep -qF "These are the backups of the job $3." || fail "$4: Back to the backups does not name the job $3: $(page text "$WORK/s3-back-$4.html" | grep -o 'These are the backups of the job [^.]*\.' || echo 'no job line')"
+    printf '%s' "$state"
+}
+
 # slice_3_hold: the owner's lab of slice 3 (SCREENS-3, "Check list for
 # the hand-over"). Over HTTP as a person would, and nothing more:
 # alice@example.test gets a few messages in INBOX and in one folder
@@ -2065,8 +2252,7 @@ EOS
     jd=$(job_id 'Daily backup')
     [ "$jd" = j1 ] || fail "the first job is $jd, not j1"
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$jd"'"' <<<"$out" || fail "Save and run now of Daily backup did not lead to its page: $(head -c 600 <<<"$out")"
-    [ "$(get admin "$M/jobs/edit?id=$jd" "$WORK/hold-jd.html")" = 200 ] || fail "the page of $jd"
-    grep -qF 'Job Daily backup saved. Daily backup started. This page shows when it has finished.' "$WORK/hold-jd.html" || fail "the page of $jd after Save and run now does not say J2"
+    msg_page admin "$M/jobs/edit?id=$jd" "$WORK/hold-jd.html" 'Job Daily backup saved. Daily backup started. This page shows when it has finished.' "J2 on the page of $jd after Save and run now"
     job_wait "$jd" "$t" "$RUN_BUDGET" files db:example_wp mail
     cfg_job "$jd" | jq -e '.sources == ["files", "db", "mail"] and (has("whole_subscription") | not) and .runs.every == "daily" and .runs.at == "01:00" and .enabled == true
         and .keep == {"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "last": 0, "everything": false}' >/dev/null \
@@ -2117,7 +2303,7 @@ EOS
 }
 
 slice_3() {
-    local n f t page out before after decoy fp d dl jl jd jm jy jh ja jb host ly lh want snap0 pA pB dA dB mA id rf counts0 counts1 T sum ok_msg slots kept saved cfg0 tile
+    local n f t page out before after decoy fp d dl jl jd jm jy jh ja jb host ly lh want snap0 pA pB dA dB mA id rf counts0 counts1 T sum ok_msg slots kept saved cfg0 tile st
     login admin admin
     jh=$(job_id 'Hourly sites')
     ja=$(job_id 'Site archive')
@@ -2147,7 +2333,15 @@ slice_3() {
     out=$(list_row "$WORK/s3-dests.html" 'Lab SFTP')
     [[ $out =~ ^Lab\ SFTP\ \|\ SFTP\ server\ \|\ u000000-sub1@sftp\.example\.test,\ port\ 2222,\ folder\ relical\ \|\ OK\ [0-9]{1,2}\ [A-Z][a-z]{2}\ [0-9]{4}\ [0-9]{2}:[0-9]{2}$ ]] \
         || fail "the Destinations list's row of Lab SFTP reads '$out'"
-    ok "Add a destination as SCREENS-3 4a and 4b draw it (the six Destination types, four greyed; Port and Check host key in the Host row; Sign in with; More options); the Destinations list has Name, Destination type, Where, Last test and the row '$out'"
+    # The fix pass: the Host row's rules on both pages, Check host key of
+    # a port without an SSH server, and a refused Save that leaves no
+    # error for the next page.
+    host_row_rules "$WORK/s3-dest-add.html"
+    [ "$(get admin "$M/index/destination?id=d1" "$WORK/s3-d1-row.html")" = 200 ] || fail "the page of d1"
+    host_row_rules "$WORK/s3-d1-row.html"
+    scan_closed "$WORK/s3-dest-add.html"
+    dest_taken "$WORK/s3-dest-add.html" "$(host_fp "$SFTP")"
+    ok "Add a destination as SCREENS-3 4a and 4b draw it (the six Destination types, four greyed; Port and Check host key in the Host row; Sign in with; More options); the Destinations list has Name, Destination type, Where, Last test and the row '$out'; Add a destination and the page of d1 hold the Host row's rules (a flex line, Port's row with no ::before or ::after, the error lines and the host key line under it); Check host key of port 2223 says 'sftp.example.test gave no ED25519 host key on port 2223. ... then press Check host key again.'; Save with the taken name Lab SFTP was refused under Name, stored nothing, and the Destinations tab after it shows no error box"
 
     say "slice 3.3 Test connection leaves the folder as it was"
     # A decoy named as a test file, with content of its own, beside
@@ -2230,7 +2424,8 @@ slice_3() {
     postForm admin "$M/jobs/next-runs" "$WORK/s3-job-add.html" "${RUNS_POST[@]}" job_keep_mode=table job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_yearly=0 job_keep_last=0 seq=8 > "$WORK/s3-next-runs-none.json"
     jq -e '.ok == true and .seq == 8 and .slots == [] and .never == true and .next_runs == ""' "$WORK/s3-next-runs-none.json" >/dev/null \
         || fail "jobs/next-runs with Only when I press Run now: $(cat "$WORK/s3-next-runs-none.json")"
-    ok "Add a job opens as SCREENS-3 6b to 6i: Name 'Daily backup', The whole subscription (Plesk configuration greyed, Mail, Website files, Databases ticked), The whole server with '1 subscription' (the other four and Except greyed), Daily at 01 : 00 with 'Next runs: ${slots[0]} · ${slots[1]} · ${slots[2]}.', Backup type Incremental, Keep these 0, 14, 8, 12, 0 years, 0, 'Choose a destination' first; jobs/next-runs of those values: ok, those three slots, $kept backups kept; with Only when I press Run now: no slots, never"
+    result_script_after "$WORK/s3-job-add.html"
+    ok "the script that fills the result line stands after #relical-keep-result (offsets $(cat "$WORK/s3-result-script.txt")); Add a job opens as SCREENS-3 6b to 6i: Name 'Daily backup', The whole subscription (Plesk configuration greyed, Mail, Website files, Databases ticked), The whole server with '1 subscription' (the other four and Except greyed), Daily at 01 : 00 with 'Next runs: ${slots[0]} · ${slots[1]} · ${slots[2]}.', Backup type Incremental, Keep these 0, 14, 8, 12, 0 years, 0, 'Choose a destination' first; jobs/next-runs of those values: ok, those three slots, $kept backups kept; with Only when I press Run now: no slots, never"
 
     say "slice 3.6 Save and run now: Daily backup, the whole subscription"
     # alice gets more messages and folders before the job's first run
@@ -2255,8 +2450,8 @@ EOS
         job_keep_mode=table job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_yearly=0 job_keep_last=0 job_run_now=1)
     jd=$(job_id 'Daily backup')
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$jd"'"' <<<"$out" || fail "Save and run now of Daily backup did not lead to its page: $(head -c 600 <<<"$out")"
-    [ "$(get admin "$M/jobs/edit?id=$jd" "$WORK/s3-jd.html")" = 200 ] || fail "the page of $jd"
-    grep -qF 'Job Daily backup saved. Daily backup started. This page shows when it has finished.' "$WORK/s3-jd.html" || fail "the page of $jd after Save and run now does not say J2"
+    msg_page admin "$M/jobs/edit?id=$jd" "$WORK/s3-jd.html" 'Job Daily backup saved. Daily backup started. This page shows when it has finished.' "J2 on the page of $jd after Save and run now"
+    list_refresh_running "$jd"
     job_wait "$jd" "$t" "$RUN_BUDGET" files db:example_wp mail
     cfg_job "$jd" | jq -e '.sources == ["files", "db", "mail"] and (has("whole_subscription") | not) and .runs.every == "daily" and .runs.at == "01:00"
         and .keep == {"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "last": 0, "everything": false}' >/dev/null \
@@ -2264,7 +2459,7 @@ EOS
     px "cat /etc/relical/jobs/$jd.json" | jq -e '.whole_subscription == true and .sources == ["files", "db", "mail"]' >/dev/null || fail "the record of Daily backup: $(px "cat /etc/relical/jobs/$jd.json")"
     [ "$(get admin "$M/jobs/add" "$WORK/s3-job-add-2.html")" = 200 ] || fail "Add a job"
     [ "$(form_value "$WORK/s3-job-add-2.html" job_name)" = 'Daily backup 2' ] || fail "Add a job with Daily backup saved opens with the Name '$(form_value "$WORK/s3-job-add-2.html" job_name)', not 'Daily backup 2'"
-    ok "Daily backup ($jd) saved by Save and run now: its page with 'Job Daily backup saved. Daily backup started. This page shows when it has finished.'; the run backed up mail, files and example_wp; its record keeps whole_subscription true with sources files, db, mail, and config.json's entry lists files, db, mail with no whole_subscription key; Add a job now opens as 'Daily backup 2'"
+    ok "Daily backup ($jd) saved by Save and run now: its page with 'Job Daily backup saved. Daily backup started. This page shows when it has finished.'; while its run held its lock the Jobs list reloaded itself every 5 seconds and showed it Running; the run backed up mail, files and example_wp; its record keeps whole_subscription true with sources files, db, mail, and config.json's entry lists files, db, mail with no whole_subscription key; Add a job now opens as 'Daily backup 2'"
 
     say "slice 3.7 job mail survives the 0.3.0 forget and another job's"
     for n in 1 2 3; do
@@ -2323,6 +2518,7 @@ EOS
     done
     counts0=$(mail_counts)
     postForm admin "$M/restore/mail?dom_id=$DOM&job=$jd" "$WORK/s3-r-mail.html" mailbox=alice@example.test "snapshot=$snap0" folder= > "$WORK/s3-r-mail-post.json"
+    st=$(restore_status_job "$WORK/s3-r-mail-post.json" "$jd" 'Daily backup' mail)
     id=$(restore_wait "$WORK/s3-r-mail-post.json" "the mail restore from Daily backup")
     asPanel "restore-result.php $id" > "$WORK/s3-r-mail-result.json"
     T=$(jq -r '.record.result.restored_to' "$WORK/s3-r-mail-result.json")
@@ -2336,7 +2532,26 @@ EOS
     [ "$(grep -F "$T." <<<"$counts1" | awk -F'\t' '$2 != "-"' | LC_ALL=C sort)" = "$want" ] || fail "the restored folders and counts differ: want $(tr '\n' ';' <<<"$want"), got $(grep -F "$T." <<<"$counts1" | tr '\n' ';')"
     sum=$(awk -F'\t' '$2 != "-" { s += $2 } END { print s + 0 }' <<<"$counts0")
     jt "$WORK/s3-r-mail-result.json" ".record.result.messages == $sum" || fail "the mail restore counts $(jq .record.result.messages "$WORK/s3-r-mail-result.json") messages, not alice's $sum"
-    ok "restore/index with Daily backup shows section 9's paragraph and the Mail section; restore/mail shows 'These are the backups of the job Daily backup.' and offers the job's mail copies, not 0.3.0's; alice@example.test restored from ${snap0:0:8} (no folder) into '$T' on Plesk's Dovecot $(px 'dovecot --version' | cut -d' ' -f1): all $sum messages, each folder under its name with its count ($(sed "s/^$T\.//; s/\t/ /" <<<"$want" | paste -sd, - | sed 's/,/, /g')), alice's other folders unchanged"
+    ok "restore/index with Daily backup shows section 9's paragraph and the Mail section; restore/mail shows 'These are the backups of the job Daily backup.' and offers the job's mail copies, not 0.3.0's; alice@example.test restored from ${snap0:0:8} (no folder) into '$T' on Plesk's Dovecot $(px 'dovecot --version' | cut -d' ' -f1): all $sum messages, each folder under its name with its count ($(sed "s/^$T\.//; s/\t/ /" <<<"$want" | paste -sd, - | sed 's/,/, /g')), alice's other folders unchanged; the restore form led to its status page with job=$jd, which ($st when first read) reloads, Reload now and Back to the backups with the job, and Back names Daily backup"
+
+    say "slice 3.8.1 website files and a database restored from the job: the status page keeps the job"
+    # The fix pass (check 5; finding 10): a restore's status page and Back
+    # to the backups keep the job it was started from.
+    f=$(px "$R snapshots --subscription example.test --job $jd" | jq -r '[.[] | select(.tags | index("files"))] | sort_by(.time) | last | .id')
+    page="$M/restore/files?dom_id=$DOM&job=$jd&snapshot=$f&path=httpdocs"
+    [ "$(get admin "$page" "$WORK/s3-r-files-jd.html")" = 200 ] && grep -qF 'relical-test.txt' "$WORK/s3-r-files-jd.html" || fail "the files restore page of Daily backup's copy ${f:0:8} does not list relical-test.txt"
+    postForm admin "$page" "$WORK/s3-r-files-jd.html" "snapshot=$f" path=httpdocs what=folder > "$WORK/s3-r-files-jd-post.json"
+    out=$(restore_status_job "$WORK/s3-r-files-jd-post.json" "$jd" 'Daily backup' files)
+    id=$(restore_wait "$WORK/s3-r-files-jd-post.json" "the files restore from Daily backup")
+    asPanel "restore-result.php $id" | jq -e --arg j "$jd" '.record.request.job == $j' >/dev/null || fail "the files restore from Daily backup: $(asPanel "restore-result.php $id")"
+    d=$(px "$R snapshots --subscription example.test --job $jd" | jq -r '[.[] | select(.tags | index("db:example_wp"))] | sort_by(.time) | last | .id')
+    [ "$(get admin "$M/restore/database?dom_id=$DOM&job=$jd" "$WORK/s3-r-db-jd.html")" = 200 ] && grep -q "option value=\"$d\"" "$WORK/s3-r-db-jd.html" || fail "the database restore page of Daily backup does not offer its copy ${d:0:8}"
+    postForm admin "$M/restore/database?dom_id=$DOM&job=$jd" "$WORK/s3-r-db-jd.html" "snapshot=$d" > "$WORK/s3-r-db-jd-post.json"
+    ly=$(restore_status_job "$WORK/s3-r-db-jd-post.json" "$jd" 'Daily backup' database)
+    rf=$(restore_wait "$WORK/s3-r-db-jd-post.json" "the database restore from Daily backup")
+    asPanel "restore-result.php $rf" | jq -e --arg j "$jd" '.record.request.job == $j' >/dev/null || fail "the database restore from Daily backup: $(asPanel "restore-result.php $rf")"
+    px "rm -rf $W/restored-*"
+    ok "a folder of website files (${f:0:8}, restore $id, status page $out when first read) and the database example_wp (${d:0:8}, restore $rf, $ly) restored from Daily backup: each form led to the status page with job=$jd, which reloads, Reload now and Back to the backups with the job while it runs, and Back names Daily backup; the restored folders then removed"
 
     say "slice 3.9 a years row in Keep: the restic forget command line"
     far_runs
@@ -2379,10 +2594,24 @@ EOS
     jq -e '.formMessages.job_runs_every == ["Not saved: this job keeps no hourly backups, so running it every few hours would keep only the last backup of each day. Add a new hourly job instead."]' <<<"$out" >/dev/null \
         || fail "Save with Runs Hourly on Daily backup was not refused with J5 under Run this job: $(head -c 600 <<<"$out")"
     [ "$(px 'sha256sum < /etc/relical/config.json')" = "$cfg0" ] && [ "$(px "sha256sum < /etc/relical/jobs/$jd.json")" = "$saved" ] || fail "the refused Save changed config.json or the record of $jd"
+    # The fix pass (check 4; finding 2): a refused Save of a saved job
+    # leaves no error for the next page, J5 here and a stale page below.
+    [ "$(get admin "$M/jobs/edit?id=$jd" "$WORK/s3-jd-after-j5.html")" = 200 ] || fail "the page of Daily backup after the J5 refusal"
+    no_error_box "$WORK/s3-jd-after-j5.html" "the page of Daily backup opened after the J5 refusal" 'Not saved: this job keeps no hourly backups'
     runs_post weekly sunday 01:00
     set_runs "$jd"
     cfg_job "$jd" | jq -e '.runs == {"every": "weekly", "hours": 0, "minute": 0, "at": "01:00", "weekday": "sunday", "month_day": ""} and .leave_out_logs == true' >/dev/null || fail "Save with Weekly on Sunday at 01:00: $(cfg_job "$jd")"
-    ok "the page of Daily backup shows Back up, Subscriptions, Keep and Destination as text, the line why they cannot change yet, and Delete disabled with 'Not available yet'; Save with Runs Hourly was refused with J5 under Run this job and changed neither config.json nor the record; Save with Weekly on Sunday at 01:00 stored it, Leave out log files kept"
+    # Save from the page opened before that save: its revision is stale.
+    cfg0=$(px 'sha256sum < /etc/relical/config.json')
+    saved=$(px "sha256sum < /etc/relical/jobs/$jd.json")
+    runs_post monthly 1 01:00
+    out=$(postForm admin "$M/jobs/edit?id=$jd" "$WORK/s3-jd.html" 'job_name=Daily backup' "${RUNS_POST[@]}" "job_leave_out_logs=$(form_value "$WORK/s3-jd.html" job_leave_out_logs)" "job_rev=$(form_value "$WORK/s3-jd.html" job_rev)")
+    jq -e '(.formMessages.job_name | length == 1 and (.[0] | contains("changed since the page was opened"))) and (.redirect // null) == null' <<<"$out" >/dev/null \
+        || fail "Save from a page of Daily backup opened before its last save was not refused under Name: $(head -c 600 <<<"$out")"
+    [ "$(px 'sha256sum < /etc/relical/config.json')" = "$cfg0" ] && [ "$(px "sha256sum < /etc/relical/jobs/$jd.json")" = "$saved" ] || fail "the refused stale Save changed config.json or the record of $jd"
+    [ "$(get admin "$M/jobs/index" "$WORK/s3-jobs-after-stale.html")" = 200 ] || fail "the Jobs tab after the refused stale Save"
+    no_error_box "$WORK/s3-jobs-after-stale.html" "the Jobs tab opened after the refused stale Save" 'changed since the page was opened'
+    ok "the page of Daily backup shows Back up, Subscriptions, Keep and Destination as text, the line why they cannot change yet, and Delete disabled with 'Not available yet'; Save with Runs Hourly was refused with J5 under Run this job and changed neither config.json nor the record; Save with Weekly on Sunday at 01:00 stored it, Leave out log files kept; the page opened after the J5 refusal shows no error box; Save from the page opened before the Weekly save was refused under Name ('$(jq -r '.formMessages.job_name[0]' <<<"$out")'), changed nothing, and the Jobs tab after it shows no error box"
 
     say "slice 3.11 the Jobs list; Run all jobs now from the Jobs tab"
     [ "$(get admin "$M/jobs/index" "$WORK/s3-jobs.html")" = 200 ] || fail "the Jobs tab"
@@ -2398,9 +2627,10 @@ EOS
     grep -q 'name="return" value="jobs"' "$WORK/s3-jobs.html" || fail "Run all jobs now on the Jobs tab does not post return=jobs"
     out=$(postForm admin "$M/jobs/run-all" "$WORK/s3-jobs.html" return=jobs)
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Run all jobs now from the Jobs tab did not lead back to it: $(head -c 600 <<<"$out")"
-    [ "$(get admin "$M/jobs/index" "$WORK/s3-jobs-run.html")" = 200 ] && grep -qF 'Started: ' "$WORK/s3-jobs-run.html" || fail "the Jobs tab after Run all jobs now does not say what started"
+    msg_page admin "$M/jobs/index" "$WORK/s3-jobs-run.html" 'Started: ' "Started on the Jobs tab after Run all jobs now"
     jobs_idle "$RUN_BUDGET"
-    ok "the Jobs list has Name, Backs up, Subscriptions, Destination, Runs, Keeps, Last run, Next run; Daily backup reads '$(list_row "$WORK/s3-jobs.html" 'Daily backup')' (SCREENS-3 8c), Mail only 'Mail only', Yearly '1 year', Site archive 'Every backup', Big sites Off; Run all jobs now from the Jobs tab (return=jobs) led back to jobs/index with 'Started: ...', and every job it started finished"
+    list_refresh_idle
+    ok "the Jobs list has Name, Backs up, Subscriptions, Destination, Runs, Keeps, Last run, Next run; Daily backup reads '$(list_row "$WORK/s3-jobs.html" 'Daily backup')' (SCREENS-3 8c), Mail only 'Mail only', Yearly '1 year', Site archive 'Every backup', Big sites Off; Run all jobs now from the Jobs tab (return=jobs) led back to jobs/index with 'Started: ...', and every job it started finished; with no job running the Jobs list does not reload itself"
 
     say "slice 3.12 the extension's icons"
     for f in 32 64 128; do
@@ -2742,5 +2972,12 @@ say "summary"
 screen_flush
 echo "Relical screens and forms opened: $(wc -l < "$WORK/screens.txt"); lines they added to panel.log: $(awk -F'\t' '{s += $1} END {print s + 0}' "$WORK/screens.txt"), none of them an ERR line other than a message the page showed or an expected refusal"
 echo "Relical screens checked on their HTML (doubled ids; on the form pages, scripts after the form; on the job's page, Run now): $(wc -l < "$WORK/screens-checked.txt" 2>/dev/null || echo 0)"
+# The status messages read on the page a redirect led to (msg_page): how
+# often the first GET missed the message and the second showed it.
+if [ -s "$WORK/msg-after-redirect.tsv" ]; then
+    echo "Status messages read on the page a redirect led to: $(wc -l < "$WORK/msg-after-redirect.tsv"); the first GET missed the message $(grep -c $'\tsecond$' "$WORK/msg-after-redirect.tsv") times$(awk -F'\t' '$2 == "second" { printf "%s%s", (n++ ? "; " : " ("), $1 } END { if (n) printf ")" }' "$WORK/msg-after-redirect.tsv")"
+else
+    echo "Status messages read on the page a redirect led to: 0"
+fi
 lab_times
 printf '\nPASS\n'
