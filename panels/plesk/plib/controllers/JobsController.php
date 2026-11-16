@@ -60,7 +60,8 @@ class JobsController extends pm_Controller_Action
     /**
      * The Jobs tab (SCREENS-3 section 8): the toolbar, and the list of jobs
      * or the empty list. The destinations are read first: with none, Add a
-     * job is disabled with its reason and the empty list says to add one.
+     * job is disabled with its reason and the empty list says to add one;
+     * when they cannot be read, the error line says why and Add a job stays.
      * Run all jobs now posts to jobs/run-all with Plesk's forgery token,
      * read from a form rendered only for it (runAllForm()), and
      * `return` = jobs, so runAllAction comes back here.
@@ -77,8 +78,12 @@ class JobsController extends pm_Controller_Action
         $this->view->error = '';
         $this->view->resultsMessage = '';
 
-        $destinations = $this->destinationNames();
-        $this->view->hasDestination = $destinations !== [];
+        // Only a read that succeeded with no destination disables Add a
+        // job; a failed read says why and keeps it.
+        $read = BackupJobsView::destinationRead(RootScripts::run('destinations.php', ['list'], self::SCRIPT_TIMEOUT));
+        $destinations = $read['names'];
+        $this->view->destinationsError = $read['error'];
+        $this->view->hasDestination = $read['error'] !== '' || $read['names'] !== [];
         $jobs = $this->records();
         if (is_string($jobs)) {
             $this->view->error = $jobs;
@@ -635,16 +640,7 @@ class JobsController extends pm_Controller_Action
      */
     private function destinationNames(): array
     {
-        $result = RootScripts::run('destinations.php', ['list'], self::SCRIPT_TIMEOUT);
-        $names = [];
-        foreach (is_array($result['data']['destinations'] ?? null) ? $result['data']['destinations'] : [] as $record) {
-            if (is_array($record) && is_string($record['id'] ?? null) && is_string($record['name'] ?? null)) {
-                $names[$record['id']] = $record['name'];
-            }
-        }
-        uasort($names, 'strnatcasecmp');
-
-        return $names;
+        return BackupJobsView::destinationRead(RootScripts::run('destinations.php', ['list'], self::SCRIPT_TIMEOUT))['names'];
     }
 
     /** @return array{available: bool, message: string, jobs: array<string, array<string, mixed>>} */

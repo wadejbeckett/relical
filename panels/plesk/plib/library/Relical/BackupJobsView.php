@@ -1886,6 +1886,31 @@ final class BackupJobsView
     // ----- reading the core and the root scripts -----
 
     /**
+     * destinations.php list's answer (RootScripts::run): the destination
+     * names by id, sorted naturally, or why they could not be read in the
+     * built words of the Destinations tab. A read that failed is never
+     * "no destination": only a read that succeeded with an empty list is.
+     *
+     * @param array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $result
+     * @return array{names: array<string, string>, error: string}
+     */
+    public static function destinationRead(array $result): array
+    {
+        if ($result['code'] !== 0 || $result['timed_out'] || !is_array($result['data']['destinations'] ?? null)) {
+            return ['names' => [], 'error' => 'The destinations could not be read: ' . RootScripts::error($result)];
+        }
+        $names = [];
+        foreach ($result['data']['destinations'] as $record) {
+            if (is_array($record) && is_string($record['id'] ?? null) && is_string($record['name'] ?? null)) {
+                $names[$record['id']] = $record['name'];
+            }
+        }
+        uasort($names, 'strnatcasecmp');
+
+        return ['names' => $names, 'error' => ''];
+    }
+
+    /**
      * The `jobs` of the core's report (contract 0.4.0 "Reading a job" and
      * "The report: on or off and the next run"), keyed by job id. A report
      * that cannot be read is no error of the page: `available` false and

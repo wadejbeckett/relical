@@ -7,7 +7,8 @@
  * token (read from a pm_Form_Simple rendered only for it, never echoed)
  * and `return` = jobs, so the action comes back here; the page echoes no
  * Plesk form. Backs up may have a grey second line; Next run is the next
- * run's time, "–", or the pill Off.
+ * run's time, "–", or the pill Off. Destinations that cannot be read show
+ * the built error line above the list, and Add a job stays.
  *
  * @var pm_View $this
  */
@@ -50,6 +51,9 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
 </script>
 <?php endif; ?>
 
+<?php if ($this->destinationsError !== ''): ?>
+<p class="relical-error"><?php echo $e($this->destinationsError); ?></p>
+<?php endif; ?>
 <?php if ($this->error !== ''): ?>
 <p class="relical-error"><?php echo $e($this->error); ?></p>
 <?php elseif ($this->rows === []): ?>

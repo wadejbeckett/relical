@@ -161,7 +161,7 @@ final class BackupJobsViewTest extends TestCase
     }
 
     /** @param list<array<string, mixed>> $rows */
-    private static function index(array $rows, string $error = '', string $resultsMessage = '', bool $hasDestination = true): string
+    private static function index(array $rows, string $error = '', string $resultsMessage = '', bool $hasDestination = true, string $destinationsError = ''): string
     {
         return self::render(self::VIEWS . 'index.phtml', [
             'tabs' => Tabs::admin('jobs', [self::class, 'url']),
@@ -169,6 +169,7 @@ final class BackupJobsViewTest extends TestCase
             'addUrl' => '/jobs/add',
             'destinationAddUrl' => '/index/destination-add',
             'hasDestination' => $hasDestination,
+            'destinationsError' => $destinationsError,
             'runAllUrl' => '/modules/relical/index.php/jobs/run-all',
             'tokenForm' => PageMarkup::pleskForm('', 'Run all jobs now'),
             'rows' => $rows,
@@ -556,6 +557,60 @@ final class BackupJobsViewTest extends TestCase
         $none = self::index([], '', '', false);
         self::assertStringContainsString('<p>No jobs yet. A job says what is backed up, which subscriptions, when, and how long backups are kept. <a href="/index/destination-add">Add a destination</a> first.</p>', $none);
         self::assertStringNotContainsString('<table', $none);
+    }
+
+    /**
+     * destinations.php's answer: the names, or why they could not be read.
+     * A failed read is never "no destination" (S3-E7 review): only a read
+     * that succeeded with an empty list is.
+     */
+    public function testADestinationListThatCannotBeReadIsAnErrorNotNoDestination(): void
+    {
+        $ok = static fn (array $destinations): array => ['code' => 0, 'data' => ['destinations' => $destinations], 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+        self::assertSame(['names' => [], 'error' => ''], BackupJobsView::destinationRead($ok([])));
+        self::assertSame(
+            ['names' => ['d2' => 'archive', 'd1' => 'Offsite'], 'error' => ''],
+            BackupJobsView::destinationRead($ok([['id' => 'd1', 'name' => 'Offsite'], ['id' => 'd2', 'name' => 'archive'], ['id' => 'd3'], 'x']))
+        );
+
+        $timedOut = ['code' => -1, 'data' => null, 'stdout' => '', 'stderr' => '', 'timed_out' => true];
+        self::assertSame(['names' => [], 'error' => 'The destinations could not be read: the server did not finish in time'], BackupJobsView::destinationRead($timedOut));
+        $failed = ['code' => 1, 'data' => ['error' => 'destinations: the record d1.json cannot be read'], 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+        self::assertSame(['names' => [], 'error' => 'The destinations could not be read: destinations: the record d1.json cannot be read'], BackupJobsView::destinationRead($failed));
+        $garbled = ['code' => 0, 'data' => null, 'stdout' => 'not json', 'stderr' => '', 'timed_out' => false];
+        self::assertSame(['names' => [], 'error' => 'The destinations could not be read: exit 0'], BackupJobsView::destinationRead($garbled));
+        $noList = ['code' => 0, 'data' => ['destinations' => 'none'], 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+        self::assertSame('The destinations could not be read: exit 0', BackupJobsView::destinationRead($noList)['error']);
+    }
+
+    /**
+     * When the destinations cannot be read the Jobs tab says so in the
+     * built error line and keeps Add a job: it never claims there is no
+     * destination (S3-E7 review).
+     */
+    public function testDestinationsThatCannotBeReadSayWhyAndKeepAddAJob(): void
+    {
+        $why = 'The destinations could not be read: the server did not finish in time';
+        $empty = self::index([], '', '', true, $why);
+        self::assertStringContainsString('<p class="relical-error">' . $why . '</p>', $empty);
+        self::assertStringContainsString('id="relical-add-job" href="/jobs/add">Add a job</a>', $empty);
+        self::assertStringNotContainsString('Add a destination', $empty);
+        self::assertStringContainsString('<p>No jobs yet. A job says what is backed up, which subscriptions, when, and how long backups are kept.</p>', $empty);
+
+        $rows = self::index(BackupJobsView::rows([self::job()], [], self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone()), '', '', true, $why);
+        self::assertStringContainsString('<p class="relical-error">' . $why . '</p>', $rows);
+        self::assertStringContainsString('<table', $rows);
+        self::assertStringContainsString('id="relical-run-all"', $rows);
+
+        self::assertStringNotContainsString('<p class="relical-error">', self::index([]));
+
+        // The controller decides "no destination" only from a read that succeeded.
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
+        self::assertSame(1, preg_match('/public function indexAction\(\)\s*\{(.*?)\n    \}/s', $source, $m));
+        self::assertStringContainsString("\$read = BackupJobsView::destinationRead(RootScripts::run('destinations.php', ['list'], self::SCRIPT_TIMEOUT));", $m[1]);
+        self::assertStringContainsString("\$this->view->destinationsError = \$read['error'];", $m[1]);
+        self::assertStringContainsString("\$this->view->hasDestination = \$read['error'] !== '' || \$read['names'] !== [];", $m[1]);
+        self::assertStringNotContainsString('destinationNames()', $m[1]);
     }
 
     public function testJobsThatCannotBeReadSayWhy(): void
