@@ -92,6 +92,23 @@ final class Paths
     /** A backup job's run lock is LOCKS_DIR/job-<job id>.lock (core/internal/job/jobs.go JobLock). */
     public const JOB_LOCK_PREFIX = 'job-';
     public const JOB_LOCK_SUFFIX = '.lock';
+    /**
+     * Which subscriptions each job takes, and when each member was first
+     * missed (JobMembers; the hour rule, rule 4), kept by inventory.php.
+     */
+    public const JOB_MEMBERS = self::STATE_DIR . '/job-members.json';
+    /**
+     * Held from the read of JOB_MEMBERS to its write (JobMembers::update()).
+     * Not under LOCKS_DIR, whose job-*.lock files are the job run locks
+     * RunLocks and DestinationUse read.
+     */
+    public const JOB_MEMBERS_LOCK = self::STATE_DIR . '/job-members.lock';
+    /**
+     * The core's record of the subscriptions each job has backed up: job id
+     * => subscription name => time of the last backup that made a snapshot
+     * (core/internal/job/jobs.go). The extension reads it, never writes it.
+     */
+    public const JOB_COPIES = self::STATE_DIR . '/jobs-copied.json';
     /** The extension's own state: the audit of settings changes and control calls. */
     public const PANEL_STATE_DIR = self::STATE_DIR . '/panel';
     /** The recovery record (RecoveryRecord; written from slice 6). */
