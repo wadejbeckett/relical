@@ -152,12 +152,14 @@ $coversBoxes = BackupJobsView::coversBoxes();
     function keepBox(tier) { return document.querySelector('[name="' + cfg.keep[tier] + '"]'); }
 
     // The hours row shows while Hourly is chosen or when its count was
-    // above 0 as the page opened; the newest row only then. A row that
-    // hides has its box set to 0, and the typed value comes back when it
-    // shows again.
+    // above 0 as the page opened; the newest row only then. An empty box
+    // or a 0 does not open its row; a box a refused Save sent back with
+    // something else typed does, so its message shows. A row that hides
+    // has its box set to 0, and the typed value comes back when it shows
+    // again.
     var opened = {};
     var typed = {};
-    cfg.hideable.forEach(function (tier) { var input = keepBox(tier); opened[tier] = !!input && input.value.trim() !== '0'; });
+    cfg.hideable.forEach(function (tier) { var input = keepBox(tier); var count = input ? input.value.trim() : ''; opened[tier] = count !== '' && !/^0+$/.test(count); });
     function everyValue() { var input = field('runs_every'); return input ? input.value : ''; }
     function showKeepRows() {
         cfg.hideable.forEach(function (tier) {

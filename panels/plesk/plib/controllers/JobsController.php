@@ -101,7 +101,8 @@ class JobsController extends pm_Controller_Action
         $destinations = $this->destinationNames();
         $jobs = $this->records();
         $post = $this->getRequest()->isPost() ? $this->getRequest()->getPost() : [];
-        $form = $this->form(BackupJobsView::withPostedMinutes(BackupJobsView::addFields($destinations, $from, BackupJobsView::namesOf($jobs)), $post));
+        $fields = BackupJobsView::withPostedMinutes(BackupJobsView::addFields($destinations, $from, BackupJobsView::namesOf($jobs)), $post);
+        $form = $this->form($fields);
         if ($this->getRequest()->isPost()) {
             $outcome = $form->isValid($this->getRequest()->getPost())
                 ? BackupJobsView::saveNew([$form, 'getValue'], array_keys($destinations), $this->actor(), $this->jobsPhp())
@@ -114,6 +115,12 @@ class JobsController extends pm_Controller_Action
                 }
                 $this->_helper->json(['redirect' => pm_Context::getActionUrl('jobs', 'index')]);
                 return;
+            }
+            // Refused: the Keep boxes Keep every backup left out come back
+            // as the page opened them, not empty (after the save has read
+            // the post, so nothing put back here is ever stored).
+            foreach (BackupJobsView::unpostedKeep($fields, $post) as $element => $value) {
+                $form->getElement($element)->setValue($value);
             }
         }
         $this->view->pageTitle = BackupJobsView::ADD_JOB;

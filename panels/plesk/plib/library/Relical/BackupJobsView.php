@@ -708,6 +708,36 @@ final class BackupJobsView
     }
 
     /**
+     * The Keep boxes to put back on a refused Add a job page: with "Keep
+     * every backup" the page greys the six boxes, so the post leaves them
+     * out and Plesk's form reads each as empty; each box the post leaves
+     * out comes back with the value the page opened with ($fields), so
+     * choosing "Keep these, and remove older backups:" again shows the
+     * usual counts (SCREENS-3 6g). A box the post carries keeps what was
+     * posted. With "Keep these" nothing is put back: a box left out is
+     * refused under itself (keepCounts()).
+     *
+     * @param list<array{name: string, value: mixed}> $fields the form's fields as it opened
+     * @param array<string, mixed>                    $post
+     * @return array<string, string> element name => value
+     */
+    public static function unpostedKeep(array $fields, array $post): array
+    {
+        if (($post[self::ELEMENTS['keep_mode']] ?? null) !== 'everything') {
+            return [];
+        }
+        $opened = array_column($fields, 'value', 'name');
+        $out = [];
+        foreach (self::KEEP_ELEMENTS as $element) {
+            if (!array_key_exists($element, $post) && array_key_exists($element, $opened)) {
+                $out[$element] = (string) $opened[$element];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * A minute select's options: 00, 15, 30, 45, and $minute where it is
      * another minute, in order. The values are "0", "15" ... for the
      * minute of Hourly and "00", "15" ... (padded, as `at` holds them) for

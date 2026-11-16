@@ -281,6 +281,19 @@ final class JobsRunsKeepTest extends TestCase
         self::assertTrue(BackupJobsView::saveNew(self::post($fields, ['job_keep_yearly' => '2']), ['d1'], 'admin', self::jobsPhp($calls))['stored']);
         self::assertSame(['hourly', 'daily', 'weekly', 'monthly', 'yearly', 'last', 'everything'], array_keys(json_decode($calls[0][2], true)['keep']));
         self::assertSame(2, BackupJobRules::values(BackupJobRules::addPayload($calls[0][2]), ['d1'])['keep']['yearly']);
+
+        // Only those three: an unposted days, weeks or months box is
+        // refused, never read as 0 (which would keep fewer backups).
+        foreach (['job_keep_daily', 'job_keep_weekly', 'job_keep_monthly'] as $element) {
+            $values = array_column($fields, 'value', 'name');
+            unset($values[$element]);
+            $value = static fn (string $name): mixed => $values[$name] ?? null;
+            $calls = [];
+            $outcome = BackupJobsView::saveNew($value, ['d1'], 'admin', self::jobsPhp($calls));
+            self::assertFalse($outcome['stored'], $element);
+            self::assertSame('Use a whole number from 0 to 999.', $outcome['errors'][$element] ?? null, $element);
+            self::assertSame([], $calls, $element);
+        }
     }
 
     public function testAPostedEmptyBoxIsRefused(): void
@@ -292,6 +305,42 @@ final class JobsRunsKeepTest extends TestCase
             self::assertSame('Use a whole number from 0 to 999.', $outcome['errors'][$element] ?? null, $element);
             self::assertSame([], $calls);
         }
+    }
+
+    /**
+     * Keep every backup greys the six boxes, so a post leaves them out and
+     * Plesk's form reads them as empty: a refused Save (an empty name)
+     * comes back with each left-out box at the value the page opened with,
+     * so choosing "Keep these" again shows the usual counts. A box the
+     * post carries keeps what was posted; with "Keep these" nothing is
+     * refilled (a left-out box is refused under itself).
+     */
+    public function testKeepEveryBackupComesBackWithTheOpeningCounts(): void
+    {
+        $fields = self::blank();
+        $post = array_column($fields, 'value', 'name');
+        $post['job_keep_mode'] = 'everything';
+        $post['job_name'] = '';
+        foreach (BackupJobsView::KEEP_ELEMENTS as $element) {
+            unset($post[$element]);
+        }
+        $post['job_keep_weekly'] = '5';
+        self::assertSame(
+            ['job_keep_hourly' => '0', 'job_keep_daily' => '14', 'job_keep_monthly' => '12', 'job_keep_yearly' => '0', 'job_keep_last' => '0'],
+            BackupJobsView::unpostedKeep($fields, $post)
+        );
+
+        $from = self::record(BackupJobRules::DEFAULT_RUNS, self::keep(24, 7, 0, 0, 2, 3));
+        $fields = BackupJobsView::addFields(self::DESTINATIONS, $from);
+        $post = ['job_keep_mode' => 'everything'];
+        self::assertSame(
+            ['job_keep_hourly' => '24', 'job_keep_daily' => '7', 'job_keep_weekly' => '0', 'job_keep_monthly' => '0', 'job_keep_yearly' => '2', 'job_keep_last' => '3'],
+            BackupJobsView::unpostedKeep($fields, $post)
+        );
+
+        self::assertSame([], BackupJobsView::unpostedKeep($fields, ['job_keep_mode' => 'table']));
+        self::assertSame([], BackupJobsView::unpostedKeep($fields, []));
+        self::assertSame([], BackupJobsView::unpostedKeep(BackupJobsView::jobFields($from), ['job_keep_mode' => 'everything']), "a saved job's page has no Keep boxes");
     }
 
     public function testKeepEveryBackupStoresEveryCountZeroWhateverIsPosted(): void
@@ -410,6 +459,76 @@ final class JobsRunsKeepTest extends TestCase
         $timedOut = static fn (array $args): array => ['code' => -1, 'data' => null, 'stdout' => '', 'stderr' => '', 'timed_out' => true];
         $reply = BackupJobsView::forecast(self::post(self::blank()), null, $timedOut, new DateTimeImmutable(self::NOW));
         self::assertSame('Next runs could not be worked out: the server did not finish in time. The job still runs at the times chosen above.', $reply['next_runs']);
+    }
+
+    /**
+     * An answer of next-runs that is not three ISO slots and, with --keep,
+     * a whole kept of at least 1 and a whole oldest_hours of at least 0 is
+     * never put into a line: both lines say it could not be worked out.
+     *
+     * @return array<string, array{0: array<string, mixed>}>
+     */
+    public static function malformedAnswers(): array
+    {
+        $slots = ['2026-11-13T01:00:00+00:00', '2026-11-14T01:00:00+00:00', '2026-11-15T01:00:00+00:00'];
+        $good = ['slots_local' => $slots, 'kept' => 29, 'oldest_hours' => 7608];
+
+        return [
+            'kept missing' => [array_diff_key($good, ['kept' => true])],
+            'kept a string' => [['kept' => '29'] + $good],
+            'kept 0' => [['kept' => 0] + $good],
+            'kept a float' => [['kept' => 29.0] + $good],
+            'oldest_hours missing' => [array_diff_key($good, ['oldest_hours' => true])],
+            'oldest_hours negative' => [['oldest_hours' => -5] + $good],
+            'oldest_hours null' => [['oldest_hours' => null] + $good],
+            'two slots' => [['slots_local' => array_slice($slots, 0, 2)] + $good],
+            'four slots' => [['slots_local' => array_merge($slots, ['2026-11-16T01:00:00+00:00'])] + $good],
+            'no slots' => [array_diff_key($good, ['slots_local' => true])],
+            'slots keyed' => [['slots_local' => ['a' => $slots[0], 'b' => $slots[1], 'c' => $slots[2]]] + $good],
+            'a slot not ISO' => [['slots_local' => [$slots[0], 'Sat 14 Nov 01:00', $slots[2]]] + $good],
+            'a slot without its offset' => [['slots_local' => [$slots[0], '2026-11-14T01:00:00', $slots[2]]] + $good],
+            'a slot not a string' => [['slots_local' => [$slots[0], 1763082000, $slots[2]]] + $good],
+            'not an object' => [[]],
+        ];
+    }
+
+    /** @dataProvider malformedAnswers */
+    public function testAMalformedAnswerNeverGivesALine(array $data): void
+    {
+        $cli = static fn (array $args): array => ['code' => 0, 'data' => $data === [] ? null : $data, 'stdout' => (string) json_encode($data), 'stderr' => '', 'timed_out' => false];
+        $reply = BackupJobsView::nextRuns(true, self::post(self::blank(), ['seq' => '3']), static fn (string $id): ?array => null, $cli, new DateTimeImmutable(self::NOW));
+        self::assertSame([
+            'ok' => false, 'seq' => 3,
+            'message' => 'the answer of next-runs could not be read',
+            'next_runs' => 'Next runs could not be worked out: the answer of next-runs could not be read. The job still runs at the times chosen above.',
+            'never' => false,
+            'result' => BackupJobsView::RESULT_FAILED,
+        ], $reply);
+
+        $forecast = BackupJobsView::forecast(self::post(self::blank()), null, $cli, new DateTimeImmutable(self::NOW));
+        self::assertFalse($forecast['ok']);
+        self::assertSame([], $forecast['slots']);
+        self::assertNull($forecast['kept']);
+        self::assertNull($forecast['oldest_hours']);
+        self::assertSame(BackupJobsView::RESULT_FAILED, $forecast['result']);
+    }
+
+    /** Without --keep (Keep every backup) kept and oldest_hours are not read, and the three slots still must be right. */
+    public function testWithoutKeepOnlyTheSlotsAreRead(): void
+    {
+        $slots = ['2026-11-13T01:00:00+00:00', '2026-11-14T01:00:00+00:00', '2026-11-15T01:00:00+00:00'];
+        $everything = self::post(self::blank(), ['job_keep_mode' => 'everything']);
+        $cli = static fn (array $data): callable => static fn (array $args): array => ['code' => 0, 'data' => $data, 'stdout' => (string) json_encode($data), 'stderr' => '', 'timed_out' => false];
+
+        $reply = BackupJobsView::forecast($everything, null, $cli(['slots_local' => $slots, 'kept' => 'x', 'oldest_hours' => -1]), new DateTimeImmutable(self::NOW));
+        self::assertTrue($reply['ok']);
+        self::assertNull($reply['kept']);
+        self::assertNull($reply['oldest_hours']);
+        self::assertSame('Next runs: Fri 13 Nov 01:00 · Sat 14 Nov 01:00 · Sun 15 Nov 01:00.', $reply['next_runs']);
+
+        $reply = BackupJobsView::forecast($everything, null, $cli(['slots_local' => array_slice($slots, 0, 2)]), new DateTimeImmutable(self::NOW));
+        self::assertFalse($reply['ok']);
+        self::assertSame('Next runs could not be worked out: the answer of next-runs could not be read. The job still runs at the times chosen above.', $reply['next_runs']);
     }
 
     public function testRunNowOnlyHidesNextRunsAndAsksNothing(): void
