@@ -13,8 +13,13 @@
  * log files can change (BackupJobRules::changeable()): Back up,
  * Subscriptions, Backup type, Keep and Destination are text, each its own
  * row, so no change leaves earlier backups outside the job's Keep, and
- * the grey line under Name says so. While the job runs, the page reloads
- * itself. No tab bar (an inner page).
+ * the grey line under Name says so. The saved Keep is one line per row
+ * above 0 (or "Keep every backup"), then the result line, which follows
+ * the Runs as the page holds them (jobs/next-runs with the job's id, so
+ * the saved Keep is counted). When Run this job is changed to Hourly on a
+ * job that keeps no hourly backups, the script shows J5's words under the
+ * select as a hint (7c); jobs.php set's refusal is the rule. While the
+ * job runs, the page reloads itself. No tab bar (an inner page).
  *
  * @var pm_View $this
  */
@@ -67,7 +72,7 @@ $keep = $this->savedKeep;
 </div>
 
 <?php echo $form; ?>
-<div id="relical-job" data-config="<?php echo $e(json_encode(BackupJobsView::jobScript(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
+<div id="relical-job" data-config="<?php echo $e(json_encode($this->jobScript, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
     <p class="relical-muted" id="relical-job-fixed"><?php echo $e(BackupJobsView::FIXED_LINE); ?></p>
     <?php foreach ($this->savedRows as $row): ?>
     <div class="relical-dest-rows relical-job-plain" id="<?php echo $e($row['id']); ?>">
@@ -76,8 +81,9 @@ $keep = $this->savedKeep;
     <?php endforeach; ?>
     <?php include __DIR__ . '/_runs.phtml'; ?>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-saved-keep">
-        <div class="relical-row"><span class="relical-label"><?php echo $e($keep['label']); ?></span><div><span><?php echo $e($keep['value']); ?></span><?php if ($keep['hint'] !== ''): ?><span class="relical-hint"><?php echo $e($keep['hint']); ?></span><?php endif; ?></div></div>
+        <div class="relical-row"><span class="relical-label"><?php echo $e($keep['label']); ?></span><div><?php foreach ($keep['lines'] as $line): ?><span class="relical-saved-line"><?php echo $e($line); ?></span><?php endforeach; ?><span class="relical-hint" id="relical-keep-result" aria-live="polite"><?php echo $e($this->forecast['result']); ?></span></div></div>
     </div>
+    <span class="relical-hint" id="<?php echo $e($this->jobScript['j5Hint']); ?>" hidden><?php echo $e($this->jobScript['j5']['message']); ?></span>
     <?php include __DIR__ . '/_more-options.phtml'; ?>
 </div>
 <script type="text/javascript">
@@ -110,6 +116,18 @@ $keep = $this->savedKeep;
     var logsRow = rowOf(cfg.names.leave_out_logs);
     if (logs && logsRow) { logs.appendChild(logsRow); }
     if (more && moreBox) { moreBox.hidden = true; more.addEventListener('click', function () { moreBox.hidden = !moreBox.hidden; more.setAttribute('aria-expanded', moreBox.hidden ? 'false' : 'true'); }); }
+
+    // J5 as a hint under the Run this job select (7c): a job that keeps
+    // rows without an hourly line, and did not run hourly, is refused at
+    // Save when it is moved to Hourly. The hint shows only after a change.
+    var hint = document.getElementById(cfg.j5Hint);
+    var every = document.querySelector('[name="' + cfg.names.runs_every + '"]');
+    var runsFields = document.getElementById('relical-runs-fields');
+    if (hint && runsFields && runsFields.parentNode) { runsFields.parentNode.insertBefore(hint, runsFields.nextSibling); }
+    var j5 = cfg.j5;
+    if (hint && every && !j5.everything && j5.hourly === 0 && j5.every !== 'hours') {
+        every.addEventListener('change', function () { hint.hidden = every.value !== 'hours'; });
+    }
 
     // The toolbar's forms post Plesk's forgery token. The page took it
     // from the job's form; where that form did not carry it, it comes

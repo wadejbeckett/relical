@@ -73,9 +73,11 @@ final class ControllerRedirectTest extends TestCase
     }
 
     /**
-     * Every POST of the Jobs pages (Add job, a job's Save, Run now) is
-     * answered with Plesk's JSON redirect, to an absolute action URL, and
-     * Run now's GET only redirects to the job's page.
+     * Every POST of the Jobs pages that changes something (Add job, a
+     * job's Save, Run now, Run all jobs now) is answered with Plesk's JSON
+     * redirect, to an absolute action URL, and Run now's GET only
+     * redirects to the job's page. jobs/next-runs changes nothing and
+     * answers its lines as JSON (its own test below).
      */
     public function testEveryPostOfTheJobsPagesAnswersWithAJsonRedirect(): void
     {
@@ -85,6 +87,9 @@ final class ControllerRedirectTest extends TestCase
         foreach ($m as [, $action, $body]) {
             if (!str_contains($body, 'isPost()')) {
                 self::assertStringNotContainsString('RootScripts::start', $body, $action . ' starts nothing on a GET');
+                continue;
+            }
+            if ($action === 'nextRuns') {
                 continue;
             }
             $posts[] = $action;
@@ -113,6 +118,47 @@ final class ControllerRedirectTest extends TestCase
         );
         self::assertStringNotContainsString('isValid', preg_replace('/BackupJobsView::runNow\(.*?\);/s', '', $run[1]) ?? '', 'no second check of the form decides the start');
         self::assertStringNotContainsString('BackupJobsView::busy(', $run[1], 'the decision is runNow()\'s alone');
+    }
+
+    /**
+     * jobs/next-runs (SCREENS-3 6e): a GET goes to the Jobs list before
+     * anything is read or run; a POST is decided by
+     * BackupJobsView::nextRuns(), handed Plesk's form's own answer (its
+     * forgery token), which asks the core through cli.php with the short
+     * timeout and reads a saved job through jobs.php get; it starts
+     * nothing and stores nothing, and answers JSON.
+     */
+    public function testNextRunsIsPostOnlyAndAsksTheCoreOnlyThroughTheView(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
+        self::assertSame(1, preg_match('/public function nextRunsAction\(\)\s*\{(.*?)\n    \}/s', $source, $m));
+        $body = $m[1];
+
+        self::assertMatchesRegularExpression("/^\s*\\\$request = \\\$this->getRequest\(\);\s*if \(!\\\$request->isPost\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(pm_Context::getActionUrl\('jobs', 'index'\), \['prependBase' => false\]\);\s*return;\s*\}/", $body);
+        $get = (int) strpos($body, 'return;');
+        foreach (['BackupJobsView::nextRuns(', 'nextRunsForm()', 'nextRunsCli()', 'savedRecord('] as $call) {
+            $at = strpos($body, $call);
+            self::assertTrue($at !== false && $at > $get, $call . ' comes after the GET has gone');
+        }
+        self::assertMatchesRegularExpression(
+            '/\$answer = BackupJobsView::nextRuns\(\s*\$this->nextRunsForm\(\)->isValid\(\$post\),\s*static fn \(string \$element\): mixed => \$post\[\$element\] \?\? null,\s*fn \(string \$id\): \?array => \$this->savedRecord\(\$id\),\s*self::nextRunsCli\(\),\s*new DateTimeImmutable\(\'now\'\)\s*\);\s*\$this->_helper->json\(\$answer\);\s*$/s',
+            $body
+        );
+        self::assertSame(1, substr_count($body, 'isValid'), 'no second check of the form');
+        foreach (['RootScripts', 'jobsPhp', 'startBackupJob', '_status'] as $absent) {
+            self::assertStringNotContainsString($absent, $body, $absent);
+        }
+        self::assertMatchesRegularExpression("/private static function nextRunsCli\(\): callable\s*\{\s*return static fn \(array \\\$args\): array => RootScripts::run\('cli\.php', \\\$args, self::NEXT_RUNS_TIMEOUT\);/", $source);
+        self::assertStringContainsString('private const NEXT_RUNS_TIMEOUT = 10.0;', $source);
+        self::assertMatchesRegularExpression("/private function savedRecord\(string \\\$id\): \?array\s*\{\s*\\\$result = RootScripts::run\('jobs\.php', \['get', \\\$id\], self::SCRIPT_TIMEOUT\);/", $source);
+        self::assertMatchesRegularExpression("/private function nextRunsForm\(\): pm_Form_Simple\s*\{\s*\\\$form = new pm_Form_Simple\(\);\s*\\\$form->setAction\(pm_Context::getActionUrl\('jobs', 'next-runs'\)\);\s*\\\$form->addControlButtons/", $source, 'only the forgery token is checked');
+
+        // Add a job and a saved job's page render both lines for the values they open with.
+        foreach (['add', 'edit'] as $action) {
+            self::assertSame(1, preg_match('/public function ' . $action . 'Action\(\)\s*\{(.*?)\n    \}/s', $source, $a));
+            self::assertSame(1, substr_count($a[1], 'BackupJobsView::forecast('), $action . ': one call of next-runs per page');
+            self::assertStringContainsString('BackupJobsView::withPostedMinutes(', $a[1], $action);
+        }
     }
 
     /**

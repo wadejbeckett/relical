@@ -5,9 +5,11 @@
  * radios (the two helper lines of "The whole subscription"; the ticks and
  * their helper under "Only these parts:"), the Subscriptions row with its
  * radios, its greyed buttons and the Except line, the Backup type row as
- * plain text, the Runs row (_runs.phtml), the Keep row, the line that
- * stands in for the Destination select on a server with no destination,
- * and More options (_more-options.phtml).
+ * plain text, the Run this job row (_runs.phtml), the Keep row (6g: the
+ * two radios, the six sentences with the words after each box, the
+ * helper and the result line, rendered for the values the page opens
+ * with), the line that stands in for the Destination select on a server
+ * with no destination, and More options (_more-options.phtml).
  *
  * The page script stands after the form and after every row it places
  * (the Runs row comes first, with its own script, which fills it with the
@@ -15,16 +17,23 @@
  * names that stood after it would stay below the form, and the fields in
  * it would no longer be posted. It sets the rows in SCREENS-3 6a's order
  * (BackupJobsView::FORM_ORDER) inside the form, puts the Keep radios and
- * the five Keep counts of Plesk's form into the Keep row, the Back up
- * ticks under "Only these parts:" and the Subscriptions radios into their
- * row (they stay Plesk's fields, so their names and refusals are as
- * built), greys the ticks unless "Only these parts:" is chosen, shows the
- * Log files tick only while Website files is part of the job, opens and
- * closes More options, keeps the G13 line true to Runs and the Keep table
- * as they change, and adds "Save and run now" before Plesk's Save. Every
- * line is in the HTML as it arrives. Without the script these rows stand
- * below the form, the ticks are live, and the page still works (layout
- * rule 12), without "Save and run now".
+ * the six Keep boxes of Plesk's form into the Keep row, each box followed
+ * by its words ("days"), the Back up ticks under "Only these parts:" and
+ * the Subscriptions radios into their row (they stay Plesk's fields, so
+ * their names and refusals are as built), greys the ticks unless "Only
+ * these parts:" is chosen, shows the Log files tick only while Website
+ * files is part of the job, opens and closes More options, and adds "Save
+ * and run now" before Plesk's Save. In Keep it shows the hours row while
+ * Run this job is Hourly or when its count was above 0 as the page
+ * opened, and the newest row only then; a row it hides has its box set
+ * to 0, and the typed value comes back when the row shows again (a
+ * hidden box still posts what it holds). Choosing Hourly sets an hours
+ * count of 0 to 24. Keep every backup greys the six boxes and their
+ * helper; the server then stores every count 0. The result line follows
+ * from jobs/next-runs (_runs.phtml). Every line is in the HTML as it
+ * arrives. Without the script these rows stand below the form, every
+ * Keep row is shown and posted as typed, the ticks are live, and the page
+ * still works (layout rule 12), without "Save and run now".
  *
  * @var pm_View $this
  */
@@ -75,8 +84,8 @@ $coversBoxes = BackupJobsView::coversBoxes();
     <?php endforeach; ?>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-keep">
         <div class="relical-row"><span class="relical-label">Keep</span><div><div id="relical-keep-choice"></div>
-            <div class="relical-sub-option" id="relical-keep-table"><div class="relical-keep" id="relical-keep-fields"></div><span class="relical-hint"><?php echo $e(BackupJobsView::KEEP_HELP); ?></span><span class="relical-hint" id="relical-g13"<?php echo $this->g13 === '' ? ' hidden' : ''; ?>><?php echo $e($this->g13); ?></span></div>
-            <div class="relical-sub-option" id="relical-keep-everything"><span class="relical-hint"><?php echo $e(BackupJobsView::KEEP_EVERYTHING_LINE); ?></span></div>
+            <div class="relical-sub-option" id="relical-keep-table"><div class="relical-keep" id="relical-keep-fields"></div><div id="relical-keep-units"><?php foreach (BackupJobsView::KEEP_UNITS as $tier => $unit): ?><span class="relical-keep-unit" id="<?php echo $e(BackupJobsView::keepUnitId($tier)); ?>"><?php echo $e($unit); ?></span> <?php endforeach; ?></div><span class="relical-hint" id="relical-keep-help"><?php echo $e(BackupJobsView::KEEP_HELP); ?></span></div>
+            <span class="relical-hint" id="relical-keep-result" aria-live="polite"><?php echo $e($this->forecast['result']); ?></span>
         </div></div>
     </div>
     <?php if (!$this->hasDestination): ?>
@@ -115,25 +124,75 @@ $coversBoxes = BackupJobsView::coversBoxes();
     var moreBox = document.getElementById(cfg.more.box);
     if (more && moreBox && more.parentNode) { more.parentNode.insertBefore(moreBox, more.nextSibling); }
 
-    // The Keep radios in the Keep row, the five Keep counts in one row under
-    // Keep table, each with its name before it, and Keep everything's line under it.
+    // The Keep radios in the Keep row, the six sentences under "Keep
+    // these, and remove older backups:", each box followed by its words,
+    // and the helper under them.
     var keep = document.getElementById('relical-keep-fields');
     var keepRow = document.getElementById('relical-job-keep');
     var choice = document.getElementById('relical-keep-choice');
     var table = document.getElementById('relical-keep-table');
-    var everything = document.getElementById('relical-keep-everything');
+    var units = document.getElementById('relical-keep-units');
     var modeRow = rowOf(cfg.names.keep_mode);
     var tableRadio = radio(cfg.names.keep_mode, 'table');
     var everythingRadio = radio(cfg.names.keep_mode, 'everything');
+    var keepRows = {};
     if (keep && keepRow && keepRow.parentNode !== box) {
-        cfg.keep.forEach(function (name) { var row = rowOf(name); if (row) { keep.appendChild(row); } });
+        Object.keys(cfg.keep).forEach(function (tier) {
+            var row = rowOf(cfg.keep[tier]);
+            var unit = document.getElementById(cfg.units[tier]);
+            if (!row) { return; }
+            keepRows[tier] = row;
+            keep.appendChild(row);
+            if (unit) { row.appendChild(unit); }
+        });
+        if (units) { units.hidden = true; }
         if (choice && modeRow) { choice.appendChild(modeRow); }
         if (table && tableRadio) { under(table, tableRadio); }
-        if (everything && everythingRadio) { under(everything, everythingRadio); }
     }
+    function keepBox(tier) { return document.querySelector('[name="' + cfg.keep[tier] + '"]'); }
+
+    // The hours row shows while Hourly is chosen or when its count was
+    // above 0 as the page opened; the newest row only then. A row that
+    // hides has its box set to 0, and the typed value comes back when it
+    // shows again.
+    var opened = {};
+    var typed = {};
+    cfg.hideable.forEach(function (tier) { var input = keepBox(tier); opened[tier] = !!input && input.value.trim() !== '0'; });
+    function everyValue() { var input = field('runs_every'); return input ? input.value : ''; }
+    function showKeepRows() {
+        cfg.hideable.forEach(function (tier) {
+            var row = keepRows[tier];
+            var input = keepBox(tier);
+            if (!row || !input) { return; }
+            var shown = opened[tier] || (tier === 'hourly' && everyValue() === cfg.hourly.every);
+            if (!shown && row.style.display !== 'none') {
+                typed[tier] = input.value;
+                input.value = '0';
+            } else if (shown && row.style.display === 'none' && typed[tier] !== undefined) {
+                input.value = typed[tier];
+            }
+            row.style.display = shown ? '' : 'none';
+        });
+    }
+    // Keep every backup greys the six boxes and their helper.
     function showKeep() {
-        if (table) { table.style.display = everythingRadio && everythingRadio.checked ? 'none' : ''; }
-        if (everything) { everything.style.display = everythingRadio && everythingRadio.checked ? '' : 'none'; }
+        var all = everythingRadio && everythingRadio.checked;
+        if (table) { table.classList.toggle(cfg.greyed, !!all); }
+        Object.keys(cfg.keep).forEach(function (tier) { var input = keepBox(tier); if (input) { input.disabled = !!all; } });
+    }
+    // Choosing Hourly sets an hours count of 0 to 24 (rule 17).
+    var every = field('runs_every');
+    if (every) {
+        every.addEventListener('change', function () {
+            var hours = keepBox('hourly');
+            var hidden = keepRows.hourly && keepRows.hourly.style.display === 'none';
+            var count = hidden && typed.hourly !== undefined ? typed.hourly : (hours ? hours.value : '');
+            if (every.value === cfg.hourly.every && hours && count.trim() === '0') {
+                hours.value = cfg.hourly.count;
+                typed.hourly = cfg.hourly.count;
+            }
+            showKeepRows();
+        });
     }
 
     // Back up: the helper lines under "The whole subscription", the ticks
@@ -181,28 +240,7 @@ $coversBoxes = BackupJobsView::coversBoxes();
         logsRow.style.display = on ? '' : 'none';
     }
 
-    // The G13 line, true to Runs and the Keep table as they change (BackupJobsView::g13Line).
-    var g13 = document.getElementById('relical-g13');
-    function count(key) { var input = field(key); var v = input ? input.value.trim() : ''; return /^[0-9]{1,3}$/.test(v) ? parseInt(v, 10) : 0; }
-    function g13Line() {
-        if (everythingRadio && everythingRadio.checked) { return ''; }
-        var every = field('runs_every') ? field('runs_every').value : '';
-        var hours = field('runs_hours') ? parseInt(field('runs_hours').value, 10) || 0 : 0;
-        if (every === 'hours' && count('hourly') === 0 && count('daily') > 0) { return cfg.g13.hours_zero; }
-        if (!cfg.g13.lines[every]) { return ''; }
-        var finer = every === 'hours' && hours <= 1 ? [] : cfg.g13.finer[every];
-        if (!finer.some(function (tier) { return count(tier) > 0; })) { return ''; }
-        return cfg.g13.lines[every].replace('%d', String(hours));
-    }
-    function showG13() {
-        if (!g13) { return; }
-        var line = g13Line();
-        g13.textContent = line;
-        g13.hidden = line === '';
-    }
-    cfg.keep.forEach(function (name) { var input = document.querySelector('[name="' + name + '"]'); if (input) { input.addEventListener('input', showG13); } });
-    ['runs_every', 'runs_hours'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('change', showG13); } });
-    [tableRadio, everythingRadio].forEach(function (radio) { if (radio) { radio.addEventListener('change', function () { showKeep(); showG13(); }); } });
+    [tableRadio, everythingRadio].forEach(function (radio) { if (radio) { radio.addEventListener('change', showKeep); } });
     [wholeRadio, partsRadio].forEach(function (input) { if (input) { input.addEventListener('change', function () { showSources(); showLogs(); }); } });
     if (files) { files.addEventListener('change', showLogs); }
 
@@ -244,9 +282,9 @@ $coversBoxes = BackupJobsView::coversBoxes();
         send.parentNode.insertBefore(button, send);
     }
 
+    showKeepRows();
     showKeep();
     showSources();
     showLogs();
-    showG13();
 })();
 </script>

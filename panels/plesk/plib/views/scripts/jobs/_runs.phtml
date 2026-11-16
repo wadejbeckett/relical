@@ -1,27 +1,41 @@
 <?php
 /**
- * The Runs row of Add job and of the page of one job (CONTENT s-job-add
- * item 8), included after the page's one Plesk form: the label, a place
- * for the Runs fields and the grey line under them (U3).
+ * The Run this job row of Add a job and of a saved job's page (SCREENS-3
+ * 6e), included after the page's one Plesk form: the label, a place for
+ * the fields, the grey "This job never runs by itself." of "Only when I
+ * press Run now", the zone line and the Next runs line.
  *
- * The Runs fields are Plesk's own fields (the select "Every N hours ·
- * Daily · Weekly · Monthly" and the fields each choice needs), so their
- * names and refusals are as built and each can be read in the HTML as it
- * arrives. The script, which stands after the form, puts them in this
- * row in their order and shows only the fields of the chosen form: every
- * [N] hours at minute [0]; at [01:00]; on [Monday] at [01:00]; on day [1]
- * at [01:00]. Without it the fields stand as rows of the form and the page
- * still works.
+ * The fields are Plesk's own (the select Daily · Hourly · Weekly · Monthly
+ * · Only when I press Run now, and the selects each choice needs), so
+ * their names and refusals are as built and each can be read in the HTML
+ * as it arrives. The Next runs line, and the result line under Keep
+ * (#relical-keep-result), are rendered by the server for the values the
+ * page opens with ($this->forecast, one call of the core's next-runs), so
+ * they show without the script.
+ *
+ * The script, which stands after the form, puts the fields in this row in
+ * their order and shows only those of the chosen choice: at [01] : [00];
+ * every [6] hours at minute [00]; on [Sunday] at [01] : [00]; on day [1]
+ * at [01] : [00]. After every change of a Run this job field or a Keep
+ * box it asks jobs/next-runs again (POST, with Plesk's forgery token and
+ * a `seq` it raises each time), uses only the answer to its latest
+ * request, shows "Next runs: working them out…" while it waits and the
+ * failure lines when the answer cannot be had. Times and counts are the
+ * core's: the page never works them out and never reads the browser's
+ * zone. Without the script the fields stand as rows of the form, the
+ * lines show the values the page opened with, and the page still works
+ * (layout rule 12).
  *
  * @var pm_View $this
  */
 use Noiz\Relical\BackupJobsView;
 
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$forecast = $this->forecast;
 ?>
-<div id="relical-runs" data-config="<?php echo $e(json_encode(BackupJobsView::runsScript(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
+<div id="relical-runs" data-config="<?php echo $e(json_encode(BackupJobsView::runsScript((string) $this->nextRunsUrl, (string) $this->jobId), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
     <div class="relical-dest-rows relical-job-plain" id="relical-job-runs">
-        <div class="relical-row"><span class="relical-label">Runs</span><div><div class="relical-runs" id="relical-runs-fields"></div><span class="relical-hint"><?php echo $e(BackupJobsView::RUNS_LINE); ?></span></div></div>
+        <div class="relical-row"><span class="relical-label"><?php echo $e(BackupJobsView::RUNS_LABEL); ?></span><div><div class="relical-runs" id="relical-runs-fields"></div><span class="relical-muted" id="relical-never-runs"<?php echo $forecast['never'] ? '' : ' hidden'; ?>><?php echo $e(BackupJobsView::NEVER_RUNS); ?></span><span class="relical-hint" id="relical-runs-zone"><?php echo $e($this->runsZone); ?></span><span class="relical-hint" id="relical-next-runs" aria-live="polite"<?php echo $forecast['never'] ? ' hidden' : ''; ?>><?php echo $e($forecast['next_runs']); ?></span></div></div>
     </div>
 </div>
 <script type="text/javascript">
@@ -34,18 +48,79 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
         return input && input.closest ? input.closest('.form-row') : null;
     }
 
-    // The Runs fields in one row, each with its words before it.
+    // The fields in one row, each with its words before it.
     var fields = document.getElementById('relical-runs-fields');
     var rows = {};
     cfg.fields.forEach(function (name) { var row = rowOf(name); if (row) { rows[name] = row; if (fields) { fields.appendChild(row); } } });
 
-    // Only the fields of the chosen form.
+    // Only the fields of the chosen choice; "Only when I press Run now"
+    // shows its grey line in place of Next runs.
     var every = document.querySelector('[name="' + cfg.every + '"]');
+    var next = document.getElementById(cfg.lines.next);
+    var never = document.getElementById(cfg.lines.never);
+    var result = document.getElementById(cfg.lines.result);
     function showRuns() {
-        var shown = (every && cfg.shows[every.value]) || [];
+        var choice = every ? every.value : '';
+        var shown = cfg.shows[choice] || [];
         cfg.fields.forEach(function (name) { if (name !== cfg.every && rows[name]) { rows[name].style.display = shown.indexOf(name) < 0 ? 'none' : ''; } });
+        if (never) { never.hidden = choice !== cfg.none; }
+        if (next) { next.hidden = choice === cfg.none; }
     }
-    if (every) { every.addEventListener('change', showRuns); }
+
+    // Next runs and the result line, from the core through jobs/next-runs.
+    // Only the answer to the latest request is used.
+    var seq = 0;
+    var timer = null;
+    function token() {
+        var input = document.querySelector('form input[name="forgery_protection_token"]:not([value=""])');
+        var meta = document.querySelector('meta[name="forgery_protection_token"]');
+        return input ? input.value : (meta ? meta.getAttribute('content') : '');
+    }
+    function show(answer) {
+        if (next) { next.textContent = answer.next_runs; next.hidden = answer.never === true; }
+        if (never) { never.hidden = answer.never !== true; }
+        if (result) { result.textContent = answer.result; }
+    }
+    function ask() {
+        timer = null;
+        if (!cfg.url) { return; }
+        seq += 1;
+        var mine = seq;
+        var parts = ['forgery_protection_token=' + encodeURIComponent(token()), 'seq=' + mine];
+        if (cfg.jobId) { parts.push('job_id=' + encodeURIComponent(cfg.jobId)); }
+        cfg.send.forEach(function (name) {
+            var input = document.querySelector('[name="' + name + '"]:not([type="radio"])') || document.querySelector('input[type="radio"][name="' + name + '"]:checked');
+            if (input && !input.disabled) { parts.push(encodeURIComponent(name) + '=' + encodeURIComponent(input.value)); }
+        });
+        if (next && every && every.value !== cfg.none) { next.textContent = cfg.waiting; }
+        var request = new XMLHttpRequest();
+        request.open('POST', cfg.url, true);
+        request.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+        request.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+        request.onreadystatechange = function () {
+            if (request.readyState !== 4 || mine !== seq) { return; }
+            var answer = null;
+            try { answer = JSON.parse(request.responseText); } catch (err) { answer = null; }
+            if (answer && typeof answer.next_runs === 'string' && typeof answer.result === 'string') {
+                if (typeof answer.seq === 'number' && answer.seq !== seq) { return; }
+                show(answer);
+                return;
+            }
+            show({next_runs: cfg.failed.replace('%s', cfg.unreachable), never: every && every.value === cfg.none, result: cfg.resultFailed});
+        };
+        request.send(parts.join('&'));
+    }
+    function later(wait) { if (timer) { window.clearTimeout(timer); } timer = window.setTimeout(ask, wait); }
+    // A document listener runs after the fields' own (the Keep row's
+    // script sets and hides its boxes first), so the request carries them.
+    function asks(event) {
+        var name = event.target && event.target.name;
+        if (!name || cfg.send.indexOf(name) < 0) { return; }
+        if (name === cfg.every) { showRuns(); }
+        later(event.type === 'input' ? 300 : 0);
+    }
+    document.addEventListener('change', asks);
+    document.addEventListener('input', asks);
     showRuns();
 })();
 </script>

@@ -30,6 +30,15 @@
  * "Subscriptions"); the boxes that stand under a radio keep the indent of
  * the Keep boxes; More options is a link-button whose arrow turns down
  * while its box is open, as on a destination's page.
+ *
+ * Slice 3's Run this job and Keep (SCREENS-3 6e, 6g), by id as well: the
+ * select's name box leaves the flow (its words are the row's label, "Run
+ * this job"), while "every", "hours at minute", "on", "on day", "at" and
+ * ":" stand before their selects; the six Keep sentences stand one under
+ * the other, each box between its words; the lines the script hides
+ * (Next runs, "This job never runs by itself.", the J5 hint) use the
+ * hidden attribute, which a rule by id keeps hidden; the saved Keep is
+ * one line per row.
  */
 include __DIR__ . '/../index/_destination-style.phtml';
 include __DIR__ . '/../index/_not-available-style.phtml';
@@ -41,20 +50,24 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 .relical-job-plain .relical-hint { margin-top: 2px; }
 .relical-group { margin: 0 0 4px; }
 #relical-keep-fields, #relical-runs-fields { display: flex; flex-wrap: wrap; align-items: baseline; }
-#relical-keep-fields { gap: 4px 18px; }
+#relical-keep-fields { flex-direction: column; align-items: flex-start; gap: 4px; }
 #relical-runs-fields { gap: 4px 8px; }
 #relical-keep-fields .form-row, #relical-runs-fields .form-row, #relical-job-logs .form-row { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 0; border: 0; width: auto; }
 #relical-keep-fields .form-row > *, #relical-job-logs .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
 #relical-runs-fields .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
 #relical-keep-fields input[type="text"], #relical-runs-fields input[type="text"] { width: 4em; }
 #relical-job-logs[hidden] { display: none; }
-#relical-keep-table, #relical-keep-everything, #relical-job-logs { margin: 2px 0 6px 24px; }
+#relical-keep-table, #relical-job-logs { margin: 2px 0 6px 24px; }
+#relical-keep-units[hidden], #relical-next-runs[hidden], #relical-never-runs[hidden], #relical-runs-j5[hidden] { display: none; }
+#relical-never-runs { display: block; margin-top: 4px; }
+#relical-keep-result { margin-top: 6px; }
+#relical-job-saved-keep .relical-saved-line { display: block; }
 /* The log files tick stands before its name; no other row turns round. */
 #relical-job-logs .form-row { flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
 .relical-run-now { display: inline; }
-/* The select and the hours carry their names for screen readers; the row shows the words of CONTENT. */
-#relical-runs-fields label[for="job_runs_every"], #relical-runs-fields label[for="job_runs_hours"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-#job_runs_every-form-row > .field-name, #job_runs_hours-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* The select carries its name for screen readers; the row's label shows it. */
+#relical-runs-fields label[for="job_runs_every"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#job_runs_every-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 #relical-keep-choice > .form-row { margin: 0; padding: 0; border: 0; }
 #relical-keep-choice > .form-row > label, #relical-keep-choice > .form-row > .field-name { display: none; }
 #relical-keep-choice > .form-row > .field-value { margin: 0; padding: 0; width: auto; float: none; }

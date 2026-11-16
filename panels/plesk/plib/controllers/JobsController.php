@@ -34,6 +34,9 @@ class JobsController extends pm_Controller_Action
     /** How long the screens wait for a root script. */
     private const SCRIPT_TIMEOUT = 60.0;
 
+    /** How long the Next runs line waits for the core's next-runs (BackupJobsView::NEXT_RUNS_TIMEOUT). */
+    private const NEXT_RUNS_TIMEOUT = 10.0;
+
     /** After Run now, how often and how long the page waits to see the run hold its lock. */
     private const START_POLLS = 6;
     private const START_POLL_MICROSECONDS = 500000;
@@ -87,7 +90,9 @@ class JobsController extends pm_Controller_Action
      * on the first free "Daily backup" (SCREENS-3 6b). With Save and run
      * now the stored job is started as Run now starts one
      * (BackupJobsView::runNow) and the answer goes to its page (6j, J2 and
-     * J3); plain Save goes to the Jobs list with J1.
+     * J3); plain Save goes to the Jobs list with J1. The page opens with
+     * the Next runs line and the result line for the values it holds
+     * (one call of the core's next-runs), so they show without its script.
      */
     public function addAction()
     {
@@ -95,7 +100,8 @@ class JobsController extends pm_Controller_Action
         $from = $fromId === '' ? null : $this->record($this->jobIdParam($fromId));
         $destinations = $this->destinationNames();
         $jobs = $this->records();
-        $form = $this->form(BackupJobsView::addFields($destinations, $from, BackupJobsView::namesOf($jobs)));
+        $post = $this->getRequest()->isPost() ? $this->getRequest()->getPost() : [];
+        $form = $this->form(BackupJobsView::withPostedMinutes(BackupJobsView::addFields($destinations, $from, BackupJobsView::namesOf($jobs)), $post));
         if ($this->getRequest()->isPost()) {
             $outcome = $form->isValid($this->getRequest()->getPost())
                 ? BackupJobsView::saveNew([$form, 'getValue'], array_keys($destinations), $this->actor(), $this->jobsPhp())
@@ -119,7 +125,7 @@ class JobsController extends pm_Controller_Action
         $count = self::subscriptionCount();
         $this->view->subscriptions = BackupJobsView::subscriptionCount($count);
         $this->view->subscriptionsHelp = BackupJobsView::subscriptionsHelp($count);
-        $this->view->g13 = BackupJobsView::g13Of([$form, 'getValue']);
+        $this->runsLines(BackupJobsView::forecast([$form, 'getValue'], null, self::nextRunsCli(), new DateTimeImmutable('now')), '');
         $this->view->form = $form;
         $this->view->destinationAddUrl = pm_Context::getActionUrl('index', 'destination-add');
         $this->view->hasDestination = $destinations !== [];
@@ -129,13 +135,14 @@ class JobsController extends pm_Controller_Action
     /**
      * The page of one job (`?id=j1`): its facts, the toolbar (Run now, Turn
      * off or Turn on, Duplicate), and its form, in which the name and the
-     * Runs can change (Save keeps it on this page).
+     * Runs can change (Save keeps it on this page). Its Next runs line and
+     * result line are worked out for the Runs it holds and the saved Keep.
      */
     public function editAction()
     {
         $id = $this->jobIdParam((string) $this->getRequest()->getParam('id'));
         $record = $this->record($id);
-        $form = $this->form(BackupJobsView::jobFields($record));
+        $form = $this->form(BackupJobsView::withPostedMinutes(BackupJobsView::jobFields($record), $this->getRequest()->isPost() ? $this->getRequest()->getPost() : []));
         if ($this->getRequest()->isPost()) {
             $post = $this->getRequest()->getPost();
             // A field the post does not carry reads as not posted, not as
@@ -157,6 +164,8 @@ class JobsController extends pm_Controller_Action
         $this->view->resultsMessage = $results['message'];
         $this->view->savedRows = BackupJobsView::savedRows($record, $destinations, self::subscriptionCount());
         $this->view->savedKeep = BackupJobsView::savedKeep($record);
+        $this->view->jobScript = BackupJobsView::jobScript($record);
+        $this->runsLines(BackupJobsView::forecast([$form, 'getValue'], (array) $record['keep'], self::nextRunsCli(), new DateTimeImmutable('now')), $id);
         // Leave out log files is a tick only where the job may change it (7b).
         $this->view->hasLogsTick = in_array('leave_out_logs', BackupJobRules::changeable($record), true);
         $this->view->form = $form;
@@ -170,6 +179,35 @@ class JobsController extends pm_Controller_Action
         $this->view->logUrl = pm_Context::getActionUrl('index', 'log');
         $this->view->refreshSeconds = $facts['refresh_seconds'];
         $this->view->refreshUrl = $this->jobUrl($id);
+    }
+
+    /**
+     * The Next runs line and the result line for the values a job form
+     * holds (POST only, SCREENS-3 6e and 6g): BackupJobsView::nextRuns()
+     * decides. With Plesk's form token valid it asks the core's next-runs
+     * through cli.php, as root, with the posted Runs and Keep (on a saved
+     * job's page, `job_id`, the saved Keep read through jobs.php get), and
+     * answers with the words of both lines as JSON. The core works out
+     * every time and count; nothing is stored. A GET only goes to the
+     * Jobs list and runs nothing.
+     */
+    public function nextRunsAction()
+    {
+        $request = $this->getRequest();
+        if (!$request->isPost()) {
+            $this->_helper->viewRenderer->setNoRender(true);
+            $this->_redirect(pm_Context::getActionUrl('jobs', 'index'), ['prependBase' => false]);
+            return;
+        }
+        $post = $request->getPost();
+        $answer = BackupJobsView::nextRuns(
+            $this->nextRunsForm()->isValid($post),
+            static fn (string $element): mixed => $post[$element] ?? null,
+            fn (string $id): ?array => $this->savedRecord($id),
+            self::nextRunsCli(),
+            new DateTimeImmutable('now')
+        );
+        $this->_helper->json($answer);
     }
 
     /**
@@ -378,6 +416,50 @@ class JobsController extends pm_Controller_Action
     }
 
     /**
+     * The form of jobs/next-runs as Plesk checks it: only its forgery
+     * token. The page's script posts it; this form is only validated,
+     * never drawn.
+     */
+    private function nextRunsForm(): pm_Form_Simple
+    {
+        $form = new pm_Form_Simple();
+        $form->setAction(pm_Context::getActionUrl('jobs', 'next-runs'));
+        $form->addControlButtons([
+            'sendTitle' => 'Save',
+            'cancelLink' => pm_Context::getActionUrl('jobs', 'index'),
+            'cancelHidden' => true,
+            'hideLegend' => true,
+        ]);
+
+        return $form;
+    }
+
+    /**
+     * The view's Run this job lines and Keep result line (BackupJobsView::forecast())
+     * and what the page's script needs to ask again: the action and, on a
+     * saved job's page, the job.
+     *
+     * @param array{ok: bool, slots: list<string>, kept: ?int, oldest_hours: ?int, next_runs: string, never: bool, result: string, message: string} $forecast
+     */
+    private function runsLines(array $forecast, string $jobId): void
+    {
+        $this->view->forecast = $forecast;
+        $this->view->runsZone = BackupJobsView::runsZone(self::zoneLine());
+        $this->view->nextRunsUrl = pm_Context::getActionUrl('jobs', 'next-runs');
+        $this->view->jobId = $jobId;
+    }
+
+    /**
+     * cli.php as root for the core's next-runs, with its short timeout.
+     *
+     * @return callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool}
+     */
+    private static function nextRunsCli(): callable
+    {
+        return static fn (array $args): array => RootScripts::run('cli.php', $args, self::NEXT_RUNS_TIMEOUT);
+    }
+
+    /**
      * The form of Run all jobs now as Plesk checks it (its forgery token);
      * Overview draws its own markup for it (IndexController::runAllForm()
      * renders the same form only for the token), so this form is only
@@ -493,6 +575,14 @@ class JobsController extends pm_Controller_Action
         }
 
         return $result['data']['record'];
+    }
+
+    /** One job's record, or null when it cannot be read (jobs/next-runs answers that). */
+    private function savedRecord(string $id): ?array
+    {
+        $result = RootScripts::run('jobs.php', ['get', $id], self::SCRIPT_TIMEOUT);
+
+        return $result['code'] === 0 && is_array($result['data']['record'] ?? null) ? $result['data']['record'] : null;
     }
 
     /**
