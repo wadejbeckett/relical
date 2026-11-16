@@ -4,7 +4,10 @@
  * and Host key for an SFTP server), the toolbar with Test connection and
  * Remove (not available yet), and the form with the saved values of the
  * record's type, its type as plain text; Save runs the test, as on Add a
- * destination. No tab bar (an inner page).
+ * destination. No tab bar (an inner page). The result of Test connection
+ * comes right after its button and stands on the line under the toolbar
+ * (SCREENS-4 V4a, C13); the page script also writes the test into the
+ * Last test row (#relical-dest-last-test).
  *
  * @var pm_View $this
  */
@@ -25,7 +28,7 @@ $facts = $this->facts;
     <tbody>
         <tr>
             <td>Last test</td>
-            <td><?php if ($facts['test'] === null): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $facts['test']['word'] === 'OK' ? 'relical-pill-ok' : 'relical-pill-fail'; ?>"><?php echo $e($facts['test']['word']); ?></span> <?php echo $e($facts['test']['time']); ?><?php if ($facts['test']['word'] !== 'OK' && $facts['test']['message'] !== ''): ?> &middot; <?php echo $e($facts['test']['message']); ?><?php endif; ?><?php endif; ?></td>
+            <td id="relical-dest-last-test"><?php if ($facts['test'] === null): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $facts['test']['word'] === 'OK' ? 'relical-pill-ok' : 'relical-pill-fail'; ?>"><?php echo $e($facts['test']['word']); ?></span> <?php echo $e($facts['test']['time']); ?><?php if ($facts['test']['word'] !== 'OK' && $facts['test']['message'] !== ''): ?> &middot; <?php echo $e($facts['test']['message']); ?><?php endif; ?><?php endif; ?></td>
         </tr>
         <?php if ($facts['type'] === DestinationRecord::TYPE_SFTP): ?>
         <tr>
@@ -36,10 +39,10 @@ $facts = $this->facts;
     </tbody>
 </table>
 
-<div class="relical-toolbar">
+<div class="relical-toolbar" id="relical-dest-toolbar">
     <button type="button" class="relical-button" id="relical-probe"><?php echo $e(DestinationsView::TEST_CONNECTION); ?></button>
+    <div id="relical-probe-line"><span class="relical-result relical-hint hint" id="relical-probe-result" role="status"></span></div>
     <?php echo NotAvailable::button(DestinationsView::REMOVE, 'relical-dest-remove'); ?>
-    <span class="relical-result" id="relical-probe-result" role="status"></span>
 </div>
 
 <?php echo $this->form; ?>

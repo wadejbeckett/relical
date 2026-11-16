@@ -18,15 +18,19 @@ use Noiz\Relical\NotAvailable;
 
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
+// A job's page has the Log files tick only when the job takes Website
+// files (hasLogsTick); on Add a job it is there, and the page script
+// follows the tick it hides and shows with Leave out's label.
+$relicalLogsTick = isset($this->hasLogsTick) ? (bool) $this->hasLogsTick : true;
 ?>
 <button type="button" class="relical-link" id="relical-job-more" aria-expanded="false" aria-controls="relical-job-more-box"><span class="relical-more-arrow">›</span> <?php echo $e(BackupJobsView::MORE_OPTIONS); ?></button>
 <div id="relical-job-more-box">
     <div class="relical-dest-rows relical-job-plain" id="relical-job-leave-out-row">
-        <div class="relical-row"><span class="relical-label"><?php echo $e(BackupJobsView::LEAVE_OUT); ?></span><div>
+        <div class="relical-row"><span class="relical-label<?php echo $relicalLogsTick ? ' relical-label-live' : ''; ?>"><?php echo $e(BackupJobsView::LEAVE_OUT); ?></span><div>
             <div id="relical-job-logs"></div>
             <label class="relical-choice relical-not-available" for="relical-job-leave-out"><?php echo $greyed(BackupJobsView::LEAVE_OUT_FILES); ?></label>
             <textarea id="relical-job-leave-out" class="relical-leave-out" rows="2" disabled></textarea>
-            <span class="relical-hint"><?php echo $e(BackupJobsView::LEAVE_OUT_FILES_HELP); ?></span>
+            <span class="relical-hint hint"><?php echo $e(BackupJobsView::LEAVE_OUT_FILES_HELP); ?></span>
         </div></div>
     </div>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-warn-row">
@@ -34,19 +38,19 @@ $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
             <span class="relical-not-available"><?php echo $e(BackupJobsView::WARN_BEFORE); ?></span>
             <input type="text" id="relical-job-warn" size="3" value="<?php echo $e(BackupJobsView::WARN_HOURS); ?>" disabled>
             <span class="relical-not-available"><?php echo $e(BackupJobsView::WARN_AFTER); ?></span>
-            <span class="relical-hint"><?php echo $e(BackupJobsView::WARN_HELP); ?></span>
+            <span class="relical-hint hint"><?php echo $e(BackupJobsView::WARN_HELP); ?></span>
         </div></div>
     </div>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-notify-row">
         <div class="relical-row"><label class="relical-label relical-not-available" for="relical-job-notify"><?php echo $greyed(BackupJobsView::NOTIFY); ?></label><div>
             <input type="text" id="relical-job-notify" value="" disabled>
-            <span class="relical-hint"><?php echo $e(BackupJobsView::NOTIFY_HELP); ?></span>
+            <span class="relical-hint hint"><?php echo $e(BackupJobsView::NOTIFY_HELP); ?></span>
         </div></div>
     </div>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-customers-row">
         <div class="relical-row"><span class="relical-label relical-not-available"><?php echo $greyed(BackupJobsView::CUSTOMERS); ?></span><div>
             <label class="relical-choice relical-not-available"><input type="checkbox" id="relical-job-customers" disabled> <?php echo $e(BackupJobsView::CUSTOMERS_TICK); ?></label>
-            <span class="relical-hint"><?php echo $e(BackupJobsView::CUSTOMERS_HELP); ?></span>
+            <span class="relical-hint hint"><?php echo $e(BackupJobsView::CUSTOMERS_HELP); ?></span>
         </div></div>
     </div>
 </div>

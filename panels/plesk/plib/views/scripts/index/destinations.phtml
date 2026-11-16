@@ -15,7 +15,7 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
 
 <div class="relical-toolbar">
-    <a class="relical-button relical-primary" id="relical-add-destination" href="<?php echo $e($this->addUrl); ?>"><?php echo $e(DestinationsView::ADD); ?></a>
+    <a class="btn action" id="relical-add-destination" href="<?php echo $e($this->addUrl); ?>"><?php echo $e(DestinationsView::ADD); ?></a>
 </div>
 
 <?php if ($this->error !== ''): ?>

@@ -1,0 +1,784 @@
+{
+    "all": {
+        "requests": [
+            "<webspace><get><filter><id>1</id><id>2</id><id>3</id><id>4</id></filter><dataset><gen_info/><subscriptions/></dataset></get></webspace>",
+            "<site><get><filter><parent-id>1</parent-id><parent-id>2</parent-id><parent-id>3</parent-id><parent-id>4</parent-id></filter><dataset><gen_info/></dataset></get></site>",
+            "<webspace><get><filter><id>3</id><id>4</id></filter><dataset><stat/></dataset></get></webspace>",
+            "<site><get><filter><id>1</id><id>2</id><id>3</id><id>4</id></filter><dataset><gen_info/></dataset></get></site>",
+            "<mail><get_prefs><filter><site-id>1</site-id><site-id>12</site-id><site-id>2</site-id><site-id>13</site-id><site-id>3</site-id><site-id>4</site-id></filter></get_prefs></mail>",
+            "<db_server><get-local><filter><type>mysql</type></filter></get-local></db_server>",
+            "<database><get-db><filter><webspace-id>1</webspace-id><webspace-id>2</webspace-id><webspace-id>3</webspace-id><webspace-id>4</webspace-id></filter></get-db></database>"
+        ],
+        "lookups": [
+            "id:5"
+        ],
+        "webspaces": [
+            {
+                "id": 1,
+                "name": "example.test",
+                "sys_user": "u1",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/example.test",
+                "web_error": "",
+                "mail_domains": [
+                    "example.test",
+                    "shop.example.test"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "example_wp",
+                        "local": true
+                    }
+                ],
+                "plan_items": [],
+                "guid": "00000001-0000-4000-8000-000000000001",
+                "status": 0,
+                "owner": {
+                    "id": "5",
+                    "login": "cust1",
+                    "type": "customer"
+                },
+                "owner_error": "",
+                "domains": [
+                    {
+                        "id": 1,
+                        "name": "example.test",
+                        "guid": "00000001-0000-4000-8000-000000000001",
+                        "status": 0,
+                        "main": true,
+                        "mail": true
+                    },
+                    {
+                        "id": 12,
+                        "name": "shop.example.test",
+                        "guid": "aedec7aa-4b4f-4b70-9528-2dd8d530837f",
+                        "status": 0,
+                        "main": false,
+                        "mail": true
+                    }
+                ]
+            },
+            {
+                "id": 2,
+                "name": "mailonly.example.test",
+                "sys_user": "",
+                "uid": null,
+                "gid": null,
+                "home": "",
+                "web_error": "",
+                "mail_domains": [
+                    "mailonly.example.test",
+                    "other-mail.example.test"
+                ],
+                "databases": [],
+                "plan_items": [],
+                "guid": "00000002-0000-4000-8000-000000000002",
+                "status": 0,
+                "owner": {
+                    "id": "5",
+                    "login": "cust1",
+                    "type": "customer"
+                },
+                "owner_error": "",
+                "domains": [
+                    {
+                        "id": 2,
+                        "name": "mailonly.example.test",
+                        "guid": "00000002-0000-4000-8000-000000000002",
+                        "status": 0,
+                        "main": true,
+                        "mail": true
+                    },
+                    {
+                        "id": 13,
+                        "name": "other-mail.example.test",
+                        "guid": "bfefd8bb-5c50-4c81-8639-3ee9e641948a",
+                        "status": 0,
+                        "main": false,
+                        "mail": true
+                    }
+                ]
+            },
+            {
+                "id": 3,
+                "name": "mailweb.example.test",
+                "sys_user": "",
+                "uid": null,
+                "gid": null,
+                "home": "",
+                "web_error": "",
+                "mail_domains": [
+                    "mailweb.example.test"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "mailweb_old",
+                        "local": true
+                    }
+                ],
+                "plan_items": [],
+                "guid": "00000003-0000-4000-8000-000000000003",
+                "status": 0,
+                "owner": {
+                    "id": "5",
+                    "login": "cust1",
+                    "type": "customer"
+                },
+                "owner_error": "",
+                "domains": [
+                    {
+                        "id": 3,
+                        "name": "mailweb.example.test",
+                        "guid": "00000003-0000-4000-8000-000000000003",
+                        "status": 0,
+                        "main": true,
+                        "mail": true
+                    }
+                ]
+            },
+            {
+                "id": 4,
+                "name": "webonly.example.test",
+                "sys_user": "",
+                "uid": null,
+                "gid": null,
+                "home": "",
+                "web_error": "",
+                "mail_domains": [
+                    "webonly.example.test"
+                ],
+                "databases": [],
+                "plan_items": [],
+                "guid": "00000004-0000-4000-8000-000000000004",
+                "status": 0,
+                "owner": {
+                    "id": "5",
+                    "login": "cust1",
+                    "type": "customer"
+                },
+                "owner_error": "",
+                "domains": [
+                    {
+                        "id": 4,
+                        "name": "webonly.example.test",
+                        "guid": "00000004-0000-4000-8000-000000000004",
+                        "status": 0,
+                        "main": true,
+                        "mail": true
+                    }
+                ]
+            }
+        ],
+        "inventory": {
+            "version": 2,
+            "subscriptions": [
+                {
+                    "id": "1",
+                    "name": "example.test",
+                    "renamed_from": "",
+                    "sys_user": "u1",
+                    "uid": 10001,
+                    "gid": 1004,
+                    "home": "/var/www/vhosts/example.test",
+                    "features": [
+                        "mail",
+                        "files",
+                        "db"
+                    ],
+                    "mail_domains": [
+                        "example.test",
+                        "shop.example.test"
+                    ],
+                    "files": [
+                        "/var/www/vhosts/example.test"
+                    ],
+                    "file_excludes": [
+                        "logs/**",
+                        "statistics/logs/**",
+                        "tmp/**",
+                        ".cagefs/**",
+                        "restored-*"
+                    ],
+                    "databases": [
+                        {
+                            "type": "mysql",
+                            "name": "example_wp"
+                        }
+                    ],
+                    "destination": "",
+                    "retention": null,
+                    "panel_status": "active",
+                    "owner": {
+                        "id": "5",
+                        "login": "cust1",
+                        "type": "customer"
+                    },
+                    "archive": null
+                },
+                {
+                    "id": "2",
+                    "name": "mailonly.example.test",
+                    "renamed_from": "",
+                    "sys_user": "",
+                    "uid": 0,
+                    "gid": 0,
+                    "home": "",
+                    "features": [
+                        "mail"
+                    ],
+                    "mail_domains": [
+                        "mailonly.example.test",
+                        "other-mail.example.test"
+                    ],
+                    "files": [],
+                    "file_excludes": [
+                        "logs/**",
+                        "statistics/logs/**",
+                        "tmp/**",
+                        ".cagefs/**",
+                        "restored-*"
+                    ],
+                    "databases": [],
+                    "destination": "",
+                    "retention": null,
+                    "panel_status": "active",
+                    "owner": {
+                        "id": "5",
+                        "login": "cust1",
+                        "type": "customer"
+                    },
+                    "archive": null
+                },
+                {
+                    "id": "3",
+                    "name": "mailweb.example.test",
+                    "renamed_from": "",
+                    "sys_user": "",
+                    "uid": 0,
+                    "gid": 0,
+                    "home": "",
+                    "features": [
+                        "mail",
+                        "db"
+                    ],
+                    "mail_domains": [
+                        "mailweb.example.test"
+                    ],
+                    "files": [],
+                    "file_excludes": [
+                        "logs/**",
+                        "statistics/logs/**",
+                        "tmp/**",
+                        ".cagefs/**",
+                        "restored-*"
+                    ],
+                    "databases": [
+                        {
+                            "type": "mysql",
+                            "name": "mailweb_old"
+                        }
+                    ],
+                    "destination": "",
+                    "retention": null,
+                    "panel_status": "active",
+                    "owner": {
+                        "id": "5",
+                        "login": "cust1",
+                        "type": "customer"
+                    },
+                    "archive": null
+                },
+                {
+                    "id": "4",
+                    "name": "webonly.example.test",
+                    "renamed_from": "",
+                    "sys_user": "",
+                    "uid": 0,
+                    "gid": 0,
+                    "home": "",
+                    "features": [
+                        "mail"
+                    ],
+                    "mail_domains": [
+                        "webonly.example.test"
+                    ],
+                    "files": [],
+                    "file_excludes": [
+                        "logs/**",
+                        "statistics/logs/**",
+                        "tmp/**",
+                        ".cagefs/**",
+                        "restored-*"
+                    ],
+                    "databases": [],
+                    "destination": "",
+                    "retention": null,
+                    "panel_status": "active",
+                    "owner": {
+                        "id": "5",
+                        "login": "cust1",
+                        "type": "customer"
+                    },
+                    "archive": null
+                }
+            ],
+            "server": {
+                "features": [
+                    "panel-config"
+                ],
+                "config_command": [
+                    "/usr/sbin/plesk",
+                    "bin",
+                    "pleskbackup",
+                    "--server",
+                    "-exclude-mail",
+                    "-exclude-files",
+                    "-exclude-databases",
+                    "-exclude-logs",
+                    "-include-server-settings",
+                    "-output-file",
+                    "{output}"
+                ],
+                "config_ext": "tar"
+            },
+            "skipped": [],
+            "domains_off": [
+                {
+                    "guid": "00000001-0000-4000-8000-000000000001",
+                    "name": "example.test",
+                    "off_by": []
+                },
+                {
+                    "guid": "aedec7aa-4b4f-4b70-9528-2dd8d530837f",
+                    "name": "shop.example.test",
+                    "off_by": []
+                },
+                {
+                    "guid": "00000002-0000-4000-8000-000000000002",
+                    "name": "mailonly.example.test",
+                    "off_by": []
+                },
+                {
+                    "guid": "bfefd8bb-5c50-4c81-8639-3ee9e641948a",
+                    "name": "other-mail.example.test",
+                    "off_by": []
+                },
+                {
+                    "guid": "00000003-0000-4000-8000-000000000003",
+                    "name": "mailweb.example.test",
+                    "off_by": []
+                },
+                {
+                    "guid": "00000004-0000-4000-8000-000000000004",
+                    "name": "webonly.example.test",
+                    "off_by": []
+                }
+            ]
+        }
+    },
+    "plan-items": {
+        "requests": [
+            "<webspace><get><filter><id>1</id><id>2</id><id>3</id><id>4</id></filter><dataset><gen_info/><subscriptions/><plan-items/></dataset></get></webspace>",
+            "<service-plan><get><filter><guid>7d1eb050-d9e7-11f1-9a94-063fd813c4b4</guid></filter></get></service-plan>",
+            "<service-plan-addon><get><filter><guid>7d1eb050-d9e7-11f1-9a94-063fd813c4b4</guid></filter></get></service-plan-addon>",
+            "<site><get><filter><parent-id>1</parent-id><parent-id>2</parent-id><parent-id>3</parent-id><parent-id>4</parent-id></filter><dataset><gen_info/></dataset></get></site>",
+            "<webspace><get><filter><id>3</id><id>4</id></filter><dataset><stat/></dataset></get></webspace>",
+            "<site><get><filter><id>1</id><id>2</id><id>3</id><id>4</id></filter><dataset><gen_info/></dataset></get></site>",
+            "<mail><get_prefs><filter><site-id>1</site-id><site-id>12</site-id><site-id>2</site-id><site-id>13</site-id><site-id>3</site-id><site-id>4</site-id></filter></get_prefs></mail>",
+            "<db_server><get-local><filter><type>mysql</type></filter></get-local></db_server>",
+            "<database><get-db><filter><webspace-id>1</webspace-id><webspace-id>2</webspace-id><webspace-id>3</webspace-id><webspace-id>4</webspace-id></filter></get-db></database>"
+        ],
+        "lookups": [
+            "id:5"
+        ],
+        "webspaces": [
+            {
+                "id": 1,
+                "name": "example.test",
+                "sys_user": "u1",
+                "uid": 10001,
+                "gid": 1004,
+                "home": "/var/www/vhosts/example.test",
+                "web_error": "",
+                "mail_domains": [
+                    "example.test",
+                    "shop.example.test"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "example_wp",
+                        "local": true
+                    }
+                ],
+                "plan_items": [
+                    "relical-mail",
+                    "relical-web"
+                ],
+                "guid": "00000001-0000-4000-8000-000000000001",
+                "status": 0,
+                "owner": {
+                    "id": "5",
+                    "login": "cust1",
+                    "type": "customer"
+                },
+                "owner_error": "",
+                "domains": [
+                    {
+                        "id": 1,
+                        "name": "example.test",
+                        "guid": "00000001-0000-4000-8000-000000000001",
+                        "status": 0,
+                        "main": true,
+                        "mail": true
+                    },
+                    {
+                        "id": 12,
+                        "name": "shop.example.test",
+                        "guid": "aedec7aa-4b4f-4b70-9528-2dd8d530837f",
+                        "status": 0,
+                        "main": false,
+                        "mail": true
+                    }
+                ]
+            },
+            {
+                "id": 2,
+                "name": "mailonly.example.test",
+                "sys_user": "",
+                "uid": null,
+                "gid": null,
+                "home": "",
+                "web_error": "",
+                "mail_domains": [
+                    "mailonly.example.test",
+                    "other-mail.example.test"
+                ],
+                "databases": [],
+                "plan_items": [
+                    "relical-mail"
+                ],
+                "guid": "00000002-0000-4000-8000-000000000002",
+                "status": 0,
+                "owner": {
+                    "id": "5",
+                    "login": "cust1",
+                    "type": "customer"
+                },
+                "owner_error": "",
+                "domains": [
+                    {
+                        "id": 2,
+                        "name": "mailonly.example.test",
+                        "guid": "00000002-0000-4000-8000-000000000002",
+                        "status": 0,
+                        "main": true,
+                        "mail": true
+                    },
+                    {
+                        "id": 13,
+                        "name": "other-mail.example.test",
+                        "guid": "bfefd8bb-5c50-4c81-8639-3ee9e641948a",
+                        "status": 0,
+                        "main": false,
+                        "mail": true
+                    }
+                ]
+            },
+            {
+                "id": 3,
+                "name": "mailweb.example.test",
+                "sys_user": "",
+                "uid": null,
+                "gid": null,
+                "home": "",
+                "web_error": "",
+                "mail_domains": [
+                    "mailweb.example.test"
+                ],
+                "databases": [
+                    {
+                        "type": "mysql",
+                        "name": "mailweb_old",
+                        "local": true
+                    }
+                ],
+                "plan_items": [
+                    "relical-mail",
+                    "relical-web"
+                ],
+                "guid": "00000003-0000-4000-8000-000000000003",
+                "status": 0,
+                "owner": {
+                    "id": "5",
+                    "login": "cust1",
+                    "type": "customer"
+                },
+                "owner_error": "",
+                "domains": [
+                    {
+                        "id": 3,
+                        "name": "mailweb.example.test",
+                        "guid": "00000003-0000-4000-8000-000000000003",
+                        "status": 0,
+                        "main": true,
+                        "mail": true
+                    }
+                ]
+            },
+            {
+                "id": 4,
+                "name": "webonly.example.test",
+                "sys_user": "",
+                "uid": null,
+                "gid": null,
+                "home": "",
+                "web_error": "",
+                "mail_domains": [
+                    "webonly.example.test"
+                ],
+                "databases": [],
+                "plan_items": [
+                    "relical-web"
+                ],
+                "guid": "00000004-0000-4000-8000-000000000004",
+                "status": 0,
+                "owner": {
+                    "id": "5",
+                    "login": "cust1",
+                    "type": "customer"
+                },
+                "owner_error": "",
+                "domains": [
+                    {
+                        "id": 4,
+                        "name": "webonly.example.test",
+                        "guid": "00000004-0000-4000-8000-000000000004",
+                        "status": 0,
+                        "main": true,
+                        "mail": true
+                    }
+                ]
+            }
+        ],
+        "inventory": {
+            "version": 2,
+            "subscriptions": [
+                {
+                    "id": "1",
+                    "name": "example.test",
+                    "renamed_from": "",
+                    "sys_user": "u1",
+                    "uid": 10001,
+                    "gid": 1004,
+                    "home": "/var/www/vhosts/example.test",
+                    "features": [
+                        "files",
+                        "db"
+                    ],
+                    "mail_domains": [
+                        "example.test",
+                        "shop.example.test"
+                    ],
+                    "files": [
+                        "/var/www/vhosts/example.test"
+                    ],
+                    "file_excludes": [
+                        "logs/**",
+                        "statistics/logs/**",
+                        "tmp/**",
+                        ".cagefs/**",
+                        "restored-*"
+                    ],
+                    "databases": [
+                        {
+                            "type": "mysql",
+                            "name": "example_wp"
+                        }
+                    ],
+                    "destination": "",
+                    "retention": null,
+                    "panel_status": "active",
+                    "owner": {
+                        "id": "5",
+                        "login": "cust1",
+                        "type": "customer"
+                    },
+                    "archive": {
+                        "mode": "copy",
+                        "age_days": 365,
+                        "keep_flagged": true,
+                        "interval_hours": 24,
+                        "destination": "",
+                        "single_copy_ack": false,
+                        "domains": [
+                            {
+                                "id": "1",
+                                "guid": "00000001-0000-4000-8000-000000000001",
+                                "name": "example.test",
+                                "state": "active",
+                                "enabled_by": [
+                                    "plan"
+                                ],
+                                "frozen_by": []
+                            }
+                        ]
+                    }
+                },
+                {
+                    "id": "2",
+                    "name": "mailonly.example.test",
+                    "renamed_from": "",
+                    "sys_user": "",
+                    "uid": 0,
+                    "gid": 0,
+                    "home": "",
+                    "features": [],
+                    "mail_domains": [
+                        "mailonly.example.test",
+                        "other-mail.example.test"
+                    ],
+                    "files": [],
+                    "file_excludes": [
+                        "logs/**",
+                        "statistics/logs/**",
+                        "tmp/**",
+                        ".cagefs/**",
+                        "restored-*"
+                    ],
+                    "databases": [],
+                    "destination": "",
+                    "retention": null,
+                    "panel_status": "active",
+                    "owner": {
+                        "id": "5",
+                        "login": "cust1",
+                        "type": "customer"
+                    },
+                    "archive": {
+                        "mode": "copy",
+                        "age_days": 365,
+                        "keep_flagged": true,
+                        "interval_hours": 24,
+                        "destination": "",
+                        "single_copy_ack": false,
+                        "domains": [
+                            {
+                                "id": "2",
+                                "guid": "00000002-0000-4000-8000-000000000002",
+                                "name": "mailonly.example.test",
+                                "state": "active",
+                                "enabled_by": [
+                                    "plan"
+                                ],
+                                "frozen_by": []
+                            }
+                        ]
+                    }
+                },
+                {
+                    "id": "3",
+                    "name": "mailweb.example.test",
+                    "renamed_from": "",
+                    "sys_user": "",
+                    "uid": 0,
+                    "gid": 0,
+                    "home": "",
+                    "features": [
+                        "db"
+                    ],
+                    "mail_domains": [
+                        "mailweb.example.test"
+                    ],
+                    "files": [],
+                    "file_excludes": [
+                        "logs/**",
+                        "statistics/logs/**",
+                        "tmp/**",
+                        ".cagefs/**",
+                        "restored-*"
+                    ],
+                    "databases": [
+                        {
+                            "type": "mysql",
+                            "name": "mailweb_old"
+                        }
+                    ],
+                    "destination": "",
+                    "retention": null,
+                    "panel_status": "active",
+                    "owner": {
+                        "id": "5",
+                        "login": "cust1",
+                        "type": "customer"
+                    },
+                    "archive": {
+                        "mode": "copy",
+                        "age_days": 365,
+                        "keep_flagged": true,
+                        "interval_hours": 24,
+                        "destination": "",
+                        "single_copy_ack": false,
+                        "domains": [
+                            {
+                                "id": "3",
+                                "guid": "00000003-0000-4000-8000-000000000003",
+                                "name": "mailweb.example.test",
+                                "state": "active",
+                                "enabled_by": [
+                                    "plan"
+                                ],
+                                "frozen_by": []
+                            }
+                        ]
+                    }
+                }
+            ],
+            "server": {
+                "features": [
+                    "panel-config"
+                ],
+                "config_command": [
+                    "/usr/sbin/plesk",
+                    "bin",
+                    "pleskbackup",
+                    "--server",
+                    "-exclude-mail",
+                    "-exclude-files",
+                    "-exclude-databases",
+                    "-exclude-logs",
+                    "-include-server-settings",
+                    "-output-file",
+                    "{output}"
+                ],
+                "config_ext": "tar"
+            },
+            "skipped": [
+                {
+                    "name": "webonly.example.test",
+                    "reason": "nothing to back up: the subscription has no system user (no web hosting)"
+                }
+            ],
+            "domains_off": [
+                {
+                    "guid": "aedec7aa-4b4f-4b70-9528-2dd8d530837f",
+                    "name": "shop.example.test",
+                    "off_by": []
+                },
+                {
+                    "guid": "bfefd8bb-5c50-4c81-8639-3ee9e641948a",
+                    "name": "other-mail.example.test",
+                    "off_by": []
+                },
+                {
+                    "guid": "00000004-0000-4000-8000-000000000004",
+                    "name": "webonly.example.test",
+                    "off_by": []
+                }
+            ]
+        }
+    }
+}

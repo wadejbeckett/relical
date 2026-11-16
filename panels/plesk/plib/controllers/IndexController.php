@@ -437,7 +437,7 @@ class IndexController extends pm_Controller_Action
             return;
         }
         // As the administrator acting, so a saved record's test is audited with the login (test-saved runs as root).
-        $this->_helper->json(DestinationsView::check($request->getPost(), $this->actor(), static fn (array $args): array => RootScripts::run('destinations.php', $args, self::SCRIPT_TIMEOUT)));
+        $this->_helper->json(DestinationsView::check($request->getPost(), $this->actor(), static fn (array $args): array => RootScripts::run('destinations.php', $args, self::SCRIPT_TIMEOUT), self::zone()));
     }
 
     /** A destination's page. Public for DestinationsView::rows(). */

@@ -36,12 +36,36 @@ use SimpleXMLElement;
  *   `webspace-id`, 'no filter-id' for results without `filter-id`,
  *   'neither' for results without either, or
  *   another webspace id to name in `webspace-id`), stat (how the
- *   webspace read of the statistics answers it; see rpc()).
+ *   webspace read of the statistics answers it; see rpc()), switch (the
+ *   value of the permission Backup with Relical a webspace read with
+ *   `<permissions/>` gives: true or false, 'missing' for an answer
+ *   without that permission, 'no permissions' for one without the
+ *   element, any other text given as the value, or a list of values,
+ *   the permission given once with each; default false),
+ *   vendor (the webspace's `gen_info/vendor-guid`; null for none;
+ *   default the administrator's GUID, as Plesk gives it for a
+ *   subscription of the administrator or of its customer, task S4-E1).
+ *
+ * The task S4-E1 reads (fixtures inventory-*-response.xml, recorded by
+ * inventory-reads.sh): the permissions dataset, the customers by id and
+ * with an empty filter, the reseller list with each reseller's login and
+ * guid, and the service plan list with an empty filter, as the
+ * administrator or with a reseller's `<owner-id>`. The administrator's
+ * customer names `owner-login` admin and the administrator's GUID as
+ * its `vendor-guid` (recorded); a reseller's customer names the
+ * reseller's login and GUID there instead, which the lab could not
+ * record (the image's trial licence allows one client account) and is
+ * inferred from the administrator's customer and a reseller's own
+ * subscription.
  */
 final class PleskStandIn
 {
     public const PLAN = '7d1eb050-d9e7-11f1-9a94-063fd813c4b4';
     public const ADDON = '8c3004b8-63f6-1c70-6e6d-fbaf3634fa67';
+    /** The administrator's GUID: a webspace's vendor-guid when no reseller is its vendor. */
+    public const ADMIN_GUID = '7d1e26ee-d9e7-11f1-9a94-063fd813c4b4';
+    /** The permission name of the switch Backup with Relical. */
+    private const SWITCH = 'ext_permission_relical_relical_backup';
 
     /** The reseller list's whole answer on a server without resellers. */
     public const NO_RESELLER = '<result><status>ok</status></result>';
@@ -75,9 +99,34 @@ final class PleskStandIn
      * reseller names its owner by `<owner-id>`, where the administrator's
      * names `<owner-login>admin</owner-login>`.
      *
-     * @var array<int, array{login: string, plans?: array<string, list<string>>, addons?: array<string, list<string>>}>
+     * Each reseller's GUID is `guid` when given, otherwise
+     * self::resellerGuid() of its id.
+     *
+     * @var array<int, array{login: string, guid?: string, plans?: array<string, list<string>>, addons?: array<string, list<string>>}>
      */
     public array $resellers = [];
+
+    /**
+     * The customers the customer reads list, by client id: login, guid
+     * and the reseller that owns it (an id of $resellers; null for the
+     * administrator's customer). With no_owner_login true the answer's
+     * gen_info has no `owner-login`.
+     *
+     * @var array<int, array{login: string, guid: string, reseller: ?int, no_owner_login?: bool}>
+     */
+    public array $customers = [
+        5 => ['login' => 'cust1', 'guid' => 'c5c5c5c5-0000-4000-8000-000000000005', 'reseller' => null],
+        6 => ['login' => 'cust2', 'guid' => 'c6c6c6c6-0000-4000-8000-000000000006', 'reseller' => null],
+    ];
+
+    /**
+     * How the customer read by id answers one customer instead: id =>
+     * [errcode, errtext], or 'missing' for no result, or 'no guid' for
+     * an ok result without gen_info/guid.
+     *
+     * @var array<int, array{0: string, 1: string}|string>
+     */
+    public array $customerAnswers = [];
 
     /**
      * How the reseller list answers instead of listing $resellers: a list
@@ -147,9 +196,17 @@ final class PleskStandIn
             'site_error' => null,
             'site_answer' => null,
             'stat' => null,
+            'switch' => false,
+            'vendor' => self::ADMIN_GUID,
         ];
 
         return $this;
+    }
+
+    /** A reseller's GUID when the test gives none. */
+    public static function resellerGuid(int $id): string
+    {
+        return sprintf('%08x-1111-4000-8000-%012x', $id, $id);
     }
 
     /** @return list<object> pm_Domain stand-ins */
@@ -292,10 +349,12 @@ final class PleskStandIn
                 if (str_contains($request, '<plan-items/>') && $w['items'] !== null) {
                     $items = '<plan-items>' . self::items($w['items']) . '</plan-items>';
                 }
+                $permissions = str_contains($request, '<permissions/>') ? self::permissions($w['switch']) : '';
+                $vendor = $w['vendor'] === null ? '' : '<vendor-guid>' . $w['vendor'] . '</vendor-guid>';
                 $results .= '<result><status>ok</status><filter-id>' . $id . '</filter-id><id>' . $id . '</id><data><gen_info><name>' . $w['name'] . '</name><ascii-name>' . $w['name'] . '</ascii-name>'
-                    . '<status>' . $w['status'] . '</status>' . $owner . '<htype>vrt_hst</htype><guid>' . $w['guid'] . '</guid></gen_info>'
+                    . '<status>' . $w['status'] . '</status>' . $owner . '<htype>vrt_hst</htype><guid>' . $w['guid'] . '</guid>' . $vendor . '</gen_info>'
                     . '<subscriptions><subscription><locked>' . ($w['locked'] ? 'true' : 'false') . '</locked><synchronized>' . ($w['synchronized'] ? 'true' : 'false') . '</synchronized>' . $plans . '</subscription></subscriptions>'
-                    . $items . '</data></result>';
+                    . $permissions . $items . '</data></result>';
             }
 
             return self::packet('webspace', $results);
@@ -308,7 +367,8 @@ final class PleskStandIn
                 return self::packet('reseller', implode('', $this->resellerAnswer));
             }
             foreach ($this->resellers as $id => $reseller) {
-                $results .= '<result><status>ok</status><filter-id>' . $id . '</filter-id><id>' . $id . '</id><data><gen-info><cr-date>2026-11-09</cr-date><cname></cname><pname>' . $reseller['login'] . '</pname><login>' . $reseller['login'] . '</login><status>0</status></gen-info></data></result>';
+                $results .= '<result><status>ok</status><filter-id>' . $id . '</filter-id><id>' . $id . '</id><data><gen-info><cr-date>2026-11-09</cr-date><cname></cname><pname>' . $reseller['login'] . '</pname><login>' . $reseller['login'] . '</login><status>0</status>'
+                    . '<guid>' . ($reseller['guid'] ?? self::resellerGuid($id)) . '</guid></gen-info></data></result>';
             }
 
             // A server without resellers answers one ok result with no id
@@ -322,13 +382,17 @@ final class PleskStandIn
                 $ownerField = '<owner-login>admin</owner-login>';
                 if ($owner !== []) {
                     $reseller = $this->resellers[(int) $owner[0]] ?? null;
-                    if ($reseller === null || count($owner) !== 1 || !str_ends_with($request, '</filter><owner-id>' . $owner[0] . '</owner-id></get></' . $list . '>')) {
+                    $ending = '<owner-id>' . $owner[0] . '</owner-id></get></' . $list . '>';
+                    if ($reseller === null || count($owner) !== 1 || !(str_ends_with($request, '</filter>' . $ending) || str_ends_with($request, '<filter/>' . $ending))) {
                         throw new RuntimeException('the stand-in has no reseller for the request ' . $request);
                     }
                     $known = $reseller[$key] ?? [];
                     $ownerField = '<owner-id>' . $owner[0] . '</owner-id>';
                 }
-                foreach ($ids('guid') as $guid) {
+                // An empty filter lists every plan of the list (as the
+                // administrator, or of the reseller named), task S4-E1.
+                $guids = str_contains($request, '<filter/>') ? array_map('strval', array_keys($known)) : $ids('guid');
+                foreach ($guids as $guid) {
                     $answer = $owner === [] ? ($this->planAnswers[$list . ' ' . $guid] ?? null) : ($this->resellerErrors[$list . ' ' . $owner[0] . ' ' . $guid] ?? null);
                     if ($answer === 'missing') {
                         continue;
@@ -344,6 +408,34 @@ final class PleskStandIn
 
                 return self::packet($list, $results);
             }
+        }
+        if (str_starts_with($request, '<customer><get>')) {
+            $all = str_contains($request, '<filter/>');
+            if (!str_ends_with($request, '<dataset><gen_info/></dataset></get></customer>')) {
+                throw new RuntimeException('the stand-in does not know the customer request ' . $request);
+            }
+            foreach ($all ? array_map('strval', array_keys($this->customers)) : $ids('id') as $id) {
+                $c = $this->customers[(int) $id] ?? null;
+                $answer = $all ? null : ($this->customerAnswers[(int) $id] ?? null);
+                if ($answer === 'missing') {
+                    continue;
+                }
+                if ($c === null || is_array($answer)) {
+                    [$code, $text] = is_array($answer) ? $answer : ['1013', 'Client does not exist'];
+                    $results .= '<result><status>error</status><errcode>' . $code . '</errcode><errtext>' . htmlspecialchars($text) . '</errtext><filter-id>' . $id . '</filter-id><id>' . $id . '</id></result>';
+                    continue;
+                }
+                // As recorded (fixture inventory-customer-get-response.xml):
+                // filter-id and id, also with an empty filter, then guid,
+                // owner-login and vendor-guid in gen_info.
+                $reseller = $c['reseller'] === null ? null : $this->resellers[$c['reseller']];
+                $owner = (empty($c['no_owner_login']) ? '<owner-login>' . ($reseller === null ? 'admin' : $reseller['login']) . '</owner-login>' : '')
+                    . '<vendor-guid>' . ($reseller === null ? self::ADMIN_GUID : ($reseller['guid'] ?? self::resellerGuid($c['reseller']))) . '</vendor-guid>';
+                $results .= '<result><status>ok</status><filter-id>' . $id . '</filter-id><id>' . $id . '</id><data><gen_info><cr_date>2026-11-16</cr_date><cname/><pname>' . $c['login'] . '</pname><login>' . $c['login'] . '</login><status>0</status>'
+                    . ($answer === 'no guid' ? '' : '<guid>' . $c['guid'] . '</guid>') . $owner . '<external-id/><description/><password>(removed)</password><password_type>crypt</password_type></gen_info></data></result>';
+            }
+
+            return self::packet('customer', $results === '' && $all ? '<result><status>ok</status></result>' : $results);
         }
         if (str_starts_with($request, '<site><get>')) {
             foreach ($ids('parent-id') as $parent) {
@@ -419,6 +511,30 @@ final class PleskStandIn
         }
 
         throw new RuntimeException('the stand-in does not know the request ' . $request);
+    }
+
+    /**
+     * The permissions dataset of one webspace, in the shape the lab
+     * recorded (fixture inventory-webspace-get-permissions-response.xml):
+     * after `subscriptions` and before `plan-items`, one permission
+     * element per permission, name then value, Plesk's own first and
+     * each extension's as ext_permission_<extension>_<key>, the switch
+     * last.
+     */
+    private static function permissions(mixed $switch): string
+    {
+        if ($switch === 'no permissions') {
+            return '';
+        }
+        $out = '<permission><name>manage_dns</name><value>true</value></permission><permission><name>create_domains</name><value>true</value></permission>'
+            . '<permission><name>ext_permission_relical_relical_restore</name><value>true</value></permission>';
+        if ($switch !== 'missing') {
+            foreach (is_array($switch) ? $switch : [$switch] as $value) {
+                $out .= '<permission><name>' . self::SWITCH . '</name><value>' . (is_bool($value) ? ($value ? 'true' : 'false') : htmlspecialchars((string) $value)) . '</value></permission>';
+            }
+        }
+
+        return '<permissions>' . $out . '</permissions>';
     }
 
     /** @param list<string> $names */

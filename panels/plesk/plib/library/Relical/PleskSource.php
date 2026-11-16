@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Noiz\Relical;
 
+use InvalidArgumentException;
 use RuntimeException;
 use SimpleXMLElement;
 use Throwable;
@@ -57,6 +58,35 @@ use Throwable;
  *    the id of this server's own MySQL server. Only databases there are
  *    marked `local`; the MySQL option file reaches no other server.
  * pm_Domain::getName() is the punycode name (getDisplayName() is Unicode).
+ *
+ * Facts read only when asked (webspaces()'s $facts, task S4-E1; S4-E3
+ * asks for what its jobs need, the count on Add a job for all). With
+ * none asked every request and every array is the inventory's of 0.3.0,
+ * so a server without jobs reads Plesk exactly as before:
+ *  - FACT_SWITCH: the webspace get above gains <permissions/> after its
+ *    other datasets; each array gains `switch` (the effective value of
+ *    BackupSwitch::PLESK_NAME: true, false, or null when Plesk gave no
+ *    value or one that is neither), `switch_error` (why, '' when read)
+ *    and `locked` (`subscriptions/subscription/locked` alone: Plesk keeps
+ *    synchronized true while a permission is customised, S3-L1);
+ *  - FACT_PLANS: the two plan lists are read by GUID in every scope,
+ *    for every plan GUID of every subscription, customised ones too (a
+ *    reseller's plan with its <owner-id>, as above); each array gains
+ *    `plan_guids`, `main_plan` ({guid, name, reseller}: the GUID the
+ *    service-plan list answered, never an add-on plan; null when there
+ *    is none) and `main_plan_error` (mainPlan());
+ *  - FACT_OWNERS: the reseller list (read at most once per call, shared
+ *    with the plan reads; it gives each reseller's guid and login) and
+ *    API-RPC <customer><get><filter><id>…</id></filter><dataset>
+ *    <gen_info/></dataset></get></customer>, one request per CHUNK
+ *    distinct customers; each array gains `owner_guid`, `reseller`
+ *    ({id, login, guid} or null) and `owner_facts_error`
+ *    (ownerFacts(); the webspace's `gen_info/vendor-guid` names its
+ *    reseller).
+ * A fact that cannot be read never leaves a webspace out and adds no
+ * note: its value is null and its *_error says why. choices() reads what
+ * the pickers of Add a job offer: every service plan, reseller and
+ * customer, in a few list reads with an empty filter.
  * Requests list up to CHUNK ids at a time so a large server needs a handful
  * of calls rather than one per webspace (the core allows the inventory
  * command 60 seconds). No pm_Domain::getPlanItems() or
@@ -84,8 +114,24 @@ use Throwable;
  */
 final class PleskSource
 {
+    /** A fact webspaces() reads only when asked: the switch Backup with Relical and the lock (`switch`, `switch_error`, `locked`). */
+    public const FACT_SWITCH = 'switch';
+    /** A fact webspaces() reads only when asked: the main service plan (`plan_guids`, `main_plan`, `main_plan_error`). */
+    public const FACT_PLANS = 'plans';
+    /** A fact webspaces() reads only when asked: the owner's GUID and the reseller (`owner_guid`, `reseller`, `owner_facts_error`). */
+    public const FACT_OWNERS = 'owners';
+    private const FACTS = [self::FACT_SWITCH, self::FACT_PLANS, self::FACT_OWNERS];
+
     private const CHUNK = 200;
     private const NOT_FOUND = '1013';
+
+    /**
+     * The reseller list of the current call (resellers()), read at most
+     * once per webspaces() or choices().
+     *
+     * @var ?array{0: list<array{id: string, login: string, guid: string}>, 1: ?string}
+     */
+    private ?array $resellerList = null;
 
     /** @var list<array<string, mixed>> */
     private array $notes = [];
@@ -122,11 +168,21 @@ final class PleskSource
     }
 
     /**
-     * @param string $scope Coverage::SCOPE_*; plan items are read only when the scope needs them
+     * @param string       $scope Coverage::SCOPE_*; plan items are read only when the scope needs them
+     * @param list<string> $facts self::FACT_* to read as well; none by default, and then every
+     *                            request and every array is the inventory's of 0.3.0
      * @return list<array<string, mixed>>
      */
-    public function webspaces(string $scope): array
+    public function webspaces(string $scope, array $facts = []): array
     {
+        $unknownFacts = array_diff($facts, self::FACTS);
+        if ($unknownFacts !== []) {
+            throw new InvalidArgumentException(sprintf('PleskSource cannot read the fact "%s"', (string) reset($unknownFacts)));
+        }
+        $readSwitch = in_array(self::FACT_SWITCH, $facts, true);
+        $readPlans = in_array(self::FACT_PLANS, $facts, true);
+        $readOwners = in_array(self::FACT_OWNERS, $facts, true);
+        $this->resellerList = null;
         $planItems = $scope !== Coverage::SCOPE_ALL;
         $webspaces = [];
         $unreadable = [];
@@ -158,7 +214,7 @@ final class PleskSource
         $brokenInfo = [];
         [$results, $failed] = $this->bulk(array_merge(array_keys($webspaces), array_keys($broken)), static fn (array $ids): string => '<webspace><get><filter>'
             . implode('', array_map(static fn ($id): string => '<id>' . (int) $id . '</id>', $ids))
-            . '</filter><dataset><gen_info/><subscriptions/>' . ($planItems ? '<plan-items/>' : '') . '</dataset></get></webspace>', '//webspace/get/result');
+            . '</filter><dataset><gen_info/><subscriptions/>' . ($planItems ? '<plan-items/>' : '') . ($readSwitch ? '<permissions/>' : '') . '</dataset></get></webspace>', '//webspace/get/result');
         $info = [];
         foreach ($results as $result) {
             $id = (int) ($result->id ?? 0) ?: (int) $result->{'filter-id'};
@@ -195,8 +251,9 @@ final class PleskSource
             return [];
         }
 
-        [$plans, $plansUnread] = $planItems ? $this->plans($info) : [null, []];
+        [$plans, $plansUnread] = $planItems || $readPlans ? $this->plans($info, $readPlans) : [null, []];
         $owners = $this->owners($info);
+        $ownerFacts = $readOwners ? $this->ownerFacts($info, $owners) : [];
 
         // Every domain of every webspace: the main domain from the webspace
         // read, the others from the site reads.
@@ -248,7 +305,7 @@ final class PleskSource
             $domains = [$id => $main] + ($children[$id] ?? []);
             $guids = self::allGuids($domains);
             $items = [];
-            if ($plans !== null) {
+            if ($planItems && $plans !== null) {
                 $missing = $i['own_items'] === null ? 'the answer has no plan-items' : null;
                 foreach ($i['customised'] ? [] : $i['plan_guids'] as $guid) {
                     $missing ??= isset($plansUnread[$guid]) ? sprintf('the plan %s: %s', $guid, $plansUnread[$guid]) : null;
@@ -275,6 +332,16 @@ final class PleskSource
                 'domains' => $domains,
             ];
             $webspaces[$id]['plan_items'] = $items;
+            if ($readSwitch) {
+                $webspaces[$id] += ['switch' => $i['switch'], 'switch_error' => $i['switch_error'], 'locked' => $i['locked']];
+            }
+            if ($readPlans && $plans !== null) {
+                [$mainPlan, $mainPlanError] = self::mainPlan($i['plan_guids'], $plans, $plansUnread);
+                $webspaces[$id] += ['plan_guids' => $i['plan_guids'], 'main_plan' => $mainPlan, 'main_plan_error' => $mainPlanError];
+            }
+            if ($readOwners) {
+                $webspaces[$id] += $ownerFacts[$id];
+            }
         }
         $this->noneRead($webspaces, $unreadable);
         if ($webspaces === []) {
@@ -501,8 +568,9 @@ final class PleskSource
     /**
      * One webspace's answer to the bulk read.
      *
-     * @return array{status: ?int, guid: string, name: string, owner_key: string, plan_guids: list<string>, customised: bool, own_items: ?list<string>}
-     *         own_items null when the answer has no plan-items (only asked for in scope plan-items)
+     * @return array{status: ?int, guid: string, name: string, owner_key: string, vendor_guid: string, plan_guids: list<string>, locked: bool, customised: bool, own_items: ?list<string>, switch: ?bool, switch_error: string}
+     *         own_items null when the answer has no plan-items (only asked for in scope plan-items);
+     *         switch null, with switch_error, when the answer has no value of it (only asked for with FACT_SWITCH)
      */
     private static function webspaceInfo(SimpleXMLElement $data, bool $planItems): array
     {
@@ -510,6 +578,7 @@ final class PleskSource
         $ownerId = trim((string) $gen->{'owner-id'});
         $ownerLogin = trim((string) $gen->{'owner-login'});
         $subscription = $data->subscriptions->subscription;
+        [$switch, $switchError] = self::switchValue($data);
         $planGuids = [];
         foreach ($subscription->plan ?? [] as $plan) {
             $guid = strtolower(trim((string) $plan->{'plan-guid'}));
@@ -525,12 +594,54 @@ final class PleskSource
             'guid' => (string) $gen->guid,
             'name' => trim((string) $gen->{'ascii-name'}),
             'owner_key' => $ownerId !== '' ? 'id:' . $ownerId : ($ownerLogin !== '' ? 'login:' . $ownerLogin : ''),
+            'vendor_guid' => strtolower(trim((string) $gen->{'vendor-guid'})),
             'plan_guids' => $planGuids,
+            // S3-L1 (open point 3): Plesk marks a subscription whose own
+            // value of a permission was set by hand as locked, and keeps
+            // synchronized true; locked alone says it no longer follows
+            // its plans.
+            'locked' => $locked,
             // A2: Plesk marks a subscription changed by hand as locked and
             // leaves synchronized true; synchronized false is kept too.
             'customised' => $locked || !$synchronized,
             'own_items' => $planItems && isset($data->{'plan-items'}) ? PlanIndex::keys($data->{'plan-items'}) : null,
+            'switch' => $switch,
+            'switch_error' => $switchError,
         ];
+    }
+
+    /**
+     * The effective value of the switch Backup with Relical in one
+     * webspace's answer: `data/permissions/permission` whose `name` is
+     * BackupSwitch::PLESK_NAME, its `value` true or false (task S3-L1:
+     * Plesk gives the value the plan, its add-on plans or the
+     * subscription's own customised permissions make). Anything else is
+     * no value, with the reason; the webspace is still listed.
+     *
+     * @return array{0: ?bool, 1: string} the value, and why there is none ('' when there is)
+     */
+    private static function switchValue(SimpleXMLElement $data): array
+    {
+        if (!isset($data->permissions)) {
+            return [null, 'the answer has no permissions'];
+        }
+        $values = [];
+        foreach ($data->permissions->permission ?? [] as $permission) {
+            if (trim((string) $permission->name) === BackupSwitch::PLESK_NAME) {
+                $values[] = strtolower(trim((string) $permission->value));
+            }
+        }
+        if ($values === []) {
+            return [null, sprintf('the answer has no permission %s', BackupSwitch::PLESK_NAME)];
+        }
+        if (count(array_unique($values)) !== 1) {
+            return [null, sprintf('the answer gives the permission %s more than one value', BackupSwitch::PLESK_NAME)];
+        }
+        if ($values[0] !== 'true' && $values[0] !== 'false') {
+            return [null, sprintf('the answer gives the permission %s the value "%s"', BackupSwitch::PLESK_NAME, $values[0])];
+        }
+
+        return [$values[0] === 'true', ''];
     }
 
     /** A gen_info status as a number, null when Plesk gave none. */
@@ -568,14 +679,21 @@ final class PleskSource
      * the resellers; a reseller's read that fails leaves unread only the
      * GUIDs no other read answered ok for.
      *
+     * With $everyGuid (the fact FACT_PLANS asked), the plans of every
+     * subscription are read, customised ones too, since a customised
+     * subscription still has its main plan; the plan items rules look
+     * only at the GUIDs of subscriptions that follow their plans, as
+     * before. The index also says which list answered each GUID, with
+     * the plan's name and owner (mainPlan()).
+     *
      * @param array<int, array<string, mixed>> $info webspaceInfo() by webspace id
      * @return array{0: PlanIndex, 1: array<string, string>} the index, and plan GUID => why its items are unknown
      */
-    private function plans(array $info): array
+    private function plans(array $info, bool $everyGuid = false): array
     {
         $guids = [];
         foreach ($info as $i) {
-            if (!$i['customised']) {
+            if ($everyGuid || !$i['customised']) {
                 foreach ($i['plan_guids'] as $guid) {
                     $guids[(string) $guid] = true;
                 }
@@ -611,26 +729,27 @@ final class PleskSource
 
     /**
      * Reads the plans of the given GUIDs from both plan lists, as the
-     * administrator (no owner) or with one reseller's `<owner-id>`, into
-     * the index; records for each GUID whether a list answered ok, the
-     * first error, and how many lists answered 1013.
+     * administrator (no reseller) or with one reseller's `<owner-id>`,
+     * into the index; records for each GUID whether a list answered ok,
+     * the first error, and how many lists answered 1013.
      *
      * @param list<string>          $guids
+     * @param ?array{id: string, login: string, guid: string} $reseller
      * @param array<string, true>   $read    GUID => answered ok, filled in
      * @param array<string, string> $errors  GUID => the first error, filled in
      * @param array<string, int>    $unknown GUID => how many lists answered 1013, filled in
      * @return array<string, string> GUID => why, for each GUID a list request failed for as a whole, even alone
      */
-    private function readPlans(PlanIndex $index, array $guids, ?int $owner, array &$read, array &$errors, array &$unknown): array
+    private function readPlans(PlanIndex $index, array $guids, ?array $reseller, array &$read, array &$errors, array &$unknown): array
     {
         $failedAlone = [];
-        $ownerElement = $owner === null ? '' : '<owner-id>' . $owner . '</owner-id>';
-        foreach (['service-plan', 'service-plan-addon'] as $list) {
+        $ownerElement = $reseller === null ? '' : '<owner-id>' . (int) $reseller['id'] . '</owner-id>';
+        foreach ([PlanIndex::SERVICE_PLAN, PlanIndex::ADDON_PLAN] as $list) {
             [$results, $failed] = $this->bulk($guids, static fn (array $chunk): string => '<' . $list . '><get><filter>'
                 . implode('', array_map(static fn ($g): string => '<guid>' . htmlspecialchars((string) $g, ENT_XML1) . '</guid>', $chunk))
                 . '</filter>' . $ownerElement . '</get></' . $list . '>', '//' . $list . '/get/result');
             foreach ($results as $result) {
-                $guid = $index->add($result);
+                $guid = $index->add($result, $list, $reseller);
                 if ($guid !== null) {
                     $read[$guid] = true;
                     continue;
@@ -652,20 +771,32 @@ final class PleskSource
     }
 
     /**
-     * The client ids of every reseller, from one administrator's read
-     * (`<reseller><get>` with the filter `<all/>`, "All resellers on
-     * server" in the schema). Only these ids are ever named as a plan's
-     * owner: a customer's id is never one. A server without resellers
-     * answers one ok result with neither an id nor data (observed, F60),
-     * which is the empty list. A read that fails, or names a reseller
-     * with an error or without a usable id (an ok result with data but no
-     * id, or one without either beside other results), gives the reason
-     * as the second value, so that the plans still unread are not taken
-     * for plans no reseller owns.
+     * Every reseller, from one administrator's read (`<reseller><get>`
+     * with the filter `<all/>`, "All resellers on server" in the schema),
+     * made at most once per webspaces() or choices() call: its client id,
+     * login and GUID (`gen-info/login` and `gen-info/guid`, fixture
+     * reseller-get-response.xml). Only these ids are ever named as a
+     * plan's owner: a customer's id is never one. A server without
+     * resellers answers one ok result with neither an id nor data
+     * (observed, F60), which is the empty list. A read that fails, or
+     * names a reseller with an error or without a usable id (an ok result
+     * with data but no id, or one without either beside other results),
+     * gives the reason as the second value, so that the plans still
+     * unread are not taken for plans no reseller owns, and no subscription
+     * is taken to belong to no reseller. A login or GUID Plesk did not
+     * give is kept as '' (ownerFacts() says why when it needs one).
      *
-     * @return array{0: list<int>, 1: ?string} the reseller ids, and why the list is incomplete (null when it is not)
+     * @return array{0: list<array{id: string, login: string, guid: string}>, 1: ?string} the resellers, and why the list is incomplete (null when it is not)
      */
     private function resellers(): array
+    {
+        return $this->resellerList ??= $this->readResellers();
+    }
+
+    /**
+     * @return array{0: list<array{id: string, login: string, guid: string}>, 1: ?string}
+     */
+    private function readResellers(): array
     {
         try {
             $results = $this->call('<reseller><get><filter><all/></filter><dataset><gen-info/></dataset></get></reseller>')->xpath('//reseller/get/result') ?: [];
@@ -675,7 +806,7 @@ final class PleskSource
         if (count($results) === 1 && (string) $results[0]->status === 'ok' && !isset($results[0]->id) && !isset($results[0]->data)) {
             return [[], null];
         }
-        $ids = [];
+        $resellers = [];
         $why = null;
         foreach ($results as $result) {
             if ((string) $result->status !== 'ok') {
@@ -687,10 +818,15 @@ final class PleskSource
                 $why ??= 'Plesk gave a reseller without its id';
                 continue;
             }
-            $ids[(int) $id] = true;
+            $gen = $result->data->{'gen-info'};
+            $resellers[$id] = [
+                'id' => $id,
+                'login' => trim((string) ($gen->login ?? '')),
+                'guid' => strtolower(trim((string) ($gen->guid ?? ''))),
+            ];
         }
 
-        return [array_keys($ids), $why];
+        return [array_values($resellers), $why];
     }
 
     /**
@@ -724,6 +860,302 @@ final class PleskSource
         }
 
         return $out;
+    }
+
+    /**
+     * A subscription's main plan, from its plan GUIDs and the plan lists
+     * (FACT_PLANS): the one GUID the service-plan list answered ok, with
+     * the plan's name and the reseller who owns it (null for the
+     * administrator's plan). A GUID only the add-on list answered is an
+     * add-on plan and never the main plan (rule 2).
+     *
+     * The main plan is null when no GUID is a service plan: with
+     * main_plan_error '' when every GUID was read (the subscription
+     * follows no service plan, "(Custom)" on the screens), with the reason
+     * when one could not be read (it may be the main plan), or when Plesk
+     * gave more than one service plan, or the same GUID in both lists.
+     *
+     * @param list<string>          $guids  the subscription's plan GUIDs, as Plesk gave them
+     * @param array<string, string> $unread plan GUID => why it is unread (plans())
+     * @return array{0: ?array{guid: string, name: string, reseller: ?array{id: string, login: string, guid: string}}, 1: string}
+     */
+    private static function mainPlan(array $guids, PlanIndex $index, array $unread): array
+    {
+        $main = [];
+        $why = null;
+        foreach ($guids as $guid) {
+            $plan = $index->plan($guid);
+            if ($plan === null) {
+                $why ??= sprintf('the plan %s: %s', $guid, $unread[$guid] ?? 'it is missing from the answer');
+                continue;
+            }
+            if (count($plan['lists']) !== 1) {
+                return [null, sprintf('both plan lists answer the plan %s', $guid)];
+            }
+            if ($plan['lists'][0] === PlanIndex::SERVICE_PLAN) {
+                $main[$plan['guid']] = $plan;
+            }
+        }
+        if (count($main) > 1) {
+            return [null, sprintf('Plesk gave %d service plans for the subscription (%s)', count($main), implode(', ', array_keys($main)))];
+        }
+        if (count($main) === 1) {
+            $plan = reset($main);
+
+            return [['guid' => $plan['guid'], 'name' => $plan['name'], 'reseller' => $plan['reseller']], ''];
+        }
+
+        return [null, $why ?? ''];
+    }
+
+    /**
+     * The owner's GUID and the reseller of each webspace (FACT_OWNERS), by
+     * webspace id, from the owners pm_Client gave (owners()), the reseller
+     * list (resellers(), shared with plans()) and one `<customer><get>`
+     * by id per CHUNK distinct customers:
+     *  - the administrator's subscription: no owner GUID is kept (a job
+     *    chooses customers or resellers) and no reseller;
+     *  - a reseller's own subscription: the reseller from the list by its
+     *    id, and its GUID as the owner's;
+     *  - a customer's subscription: the customer's `gen_info/guid`, and
+     *    the reseller whose GUID equals the webspace's
+     *    `gen_info/vendor-guid`, none when no reseller's does (a customer
+     *    of the administrator: vendor-guid is the administrator's GUID,
+     *    tests/docker/inventory-reads.sh section 7) and the list gave
+     *    every reseller's GUID; unknown when it gave one without. That a reseller's
+     *    customer's subscription carries its reseller's GUID there is
+     *    inferred from a reseller's own subscription (fixtures
+     *    reseller-webspace-get-response.xml and reseller-get-response.xml):
+     *    the image's trial licence allows one client account
+     *    (reseller-plans.sh), so the lab cannot show a reseller's customer.
+     * A fact that cannot be read leaves its value null and says why in
+     * owner_facts_error ('' when both were read); the webspace is kept.
+     *
+     * @param array<int, array<string, mixed>> $info   webspaceInfo() by webspace id
+     * @param array<string, array{owner: ?array{id: string, login: string, type: string}, error: string}> $owners owners()
+     * @return array<int, array{owner_guid: ?string, reseller: ?array{id: string, login: string, guid: string}, owner_facts_error: string}>
+     */
+    private function ownerFacts(array $info, array $owners): array
+    {
+        [$resellers, $resellersFailed] = $this->resellers();
+        $resellerById = array_column($resellers, null, 'id');
+        $resellerByGuid = [];
+        $withoutGuid = null;
+        foreach ($resellers as $reseller) {
+            if (CoreRules::validGuid($reseller['guid'])) {
+                $resellerByGuid[$reseller['guid']] = $reseller;
+            } else {
+                $withoutGuid ??= $reseller;
+            }
+        }
+        $customerIds = [];
+        foreach ($owners as $owner) {
+            if (($owner['owner']['type'] ?? '') === 'customer') {
+                $customerIds[(int) $owner['owner']['id']] = true;
+            }
+        }
+        $customers = $this->customerGuids(array_keys($customerIds));
+
+        $out = [];
+        foreach ($info as $id => $i) {
+            $owner = $owners[$i['owner_key']] ?? ['owner' => null, 'error' => 'Plesk gave neither owner-id nor owner-login'];
+            $guid = null;
+            $reseller = null;
+            $why = [];
+            $type = $owner['owner']['type'] ?? '';
+            if ($owner['owner'] === null) {
+                $why[] = 'the owner is unknown: ' . $owner['error'];
+            } elseif ($type === 'reseller') {
+                $reseller = $resellerById[$owner['owner']['id']] ?? null;
+                if ($reseller === null) {
+                    $why[] = $resellersFailed !== null ? 'the resellers could not be read: ' . $resellersFailed : sprintf('the reseller list does not name the reseller with id %s', $owner['owner']['id']);
+                } elseif (!CoreRules::validGuid($reseller['guid'])) {
+                    $why[] = sprintf('Plesk gave the reseller %s without its guid', $reseller['login'] !== '' ? $reseller['login'] : $reseller['id']);
+                    $reseller = null;
+                } else {
+                    $guid = $reseller['guid'];
+                }
+            } elseif ($type === 'customer') {
+                $customer = $customers[(int) $owner['owner']['id']] ?? ['guid' => null, 'error' => 'it is missing from the answer'];
+                $guid = $customer['guid'];
+                if ($guid === null) {
+                    $why[] = sprintf('the customer with id %s: %s', $owner['owner']['id'], $customer['error']);
+                }
+                if ($i['vendor_guid'] === '') {
+                    $why[] = 'the answer has no vendor-guid, so its reseller is unknown';
+                } elseif (isset($resellerByGuid[$i['vendor_guid']])) {
+                    $reseller = $resellerByGuid[$i['vendor_guid']];
+                } elseif ($resellersFailed !== null) {
+                    $why[] = 'the resellers could not be read: ' . $resellersFailed;
+                } elseif ($withoutGuid !== null) {
+                    // The vendor-guid names no reseller Plesk gave a GUID
+                    // for: it may be the one it gave without, so the
+                    // reseller is unknown rather than none.
+                    $why[] = sprintf('Plesk gave the reseller %s without its guid, so the reseller is unknown', $withoutGuid['login'] !== '' ? $withoutGuid['login'] : $withoutGuid['id']);
+                }
+            }
+            $out[$id] = ['owner_guid' => $guid, 'reseller' => $reseller, 'owner_facts_error' => implode('; ', $why)];
+        }
+
+        return $out;
+    }
+
+    /**
+     * The GUID of each customer, by client id, from `<customer><get>` by
+     * id with the gen_info dataset, CHUNK ids a request (bulk()).
+     *
+     * @param list<int> $ids
+     * @return array<int, array{guid: ?string, error: string}>
+     */
+    private function customerGuids(array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+        [$results, $failed] = $this->bulk($ids, static fn (array $chunk): string => '<customer><get><filter>'
+            . implode('', array_map(static fn ($id): string => '<id>' . (int) $id . '</id>', $chunk))
+            . '</filter><dataset><gen_info/></dataset></get></customer>', '//customer/get/result');
+        $out = [];
+        foreach ($failed as $id => $why) {
+            $out[(int) $id] = ['guid' => null, 'error' => $why];
+        }
+        foreach ($results as $result) {
+            $id = (int) ($result->id ?? 0) ?: (int) $result->{'filter-id'};
+            if (!in_array($id, $ids, true) || isset($out[$id])) {
+                continue;
+            }
+            if ((string) $result->status !== 'ok') {
+                $out[$id] = ['guid' => null, 'error' => trim((string) $result->errtext)];
+                continue;
+            }
+            $guid = strtolower(trim((string) ($result->data->gen_info->guid ?? '')));
+            $out[$id] = CoreRules::validGuid($guid) ? ['guid' => $guid, 'error' => ''] : ['guid' => null, 'error' => 'Plesk gave the customer without its guid'];
+        }
+
+        return $out;
+    }
+
+    /**
+     * What the pickers of Add a job offer (SCREENS-4 3c), in one call:
+     * every service plan, the administrator's (`<service-plan><get>` with
+     * an empty filter) and each reseller's (the same with its
+     * `<owner-id>`), never an add-on plan (a job follows a subscription's
+     * main plan, rule 2); every reseller (resellers()); every customer
+     * (`<customer><get>` with an empty filter and gen_info). Each item
+     * has its GUID and its words: a plan "{name}" or "{name} (reseller
+     * {login})"; a reseller "{login} (reseller)"; a customer "{login}" or,
+     * when its gen_info names a reseller as its owner, "{login} (customer
+     * of reseller {login})". The lab shows the administrator's customer
+     * (inventory-reads.sh section 7): its gen_info gives `owner-login`
+     * admin and `vendor-guid` the administrator's GUID. A reseller's
+     * customer is taken to name its reseller in one of them (`owner-id`,
+     * `owner-login`, or a `vendor-guid` equal to the reseller's GUID);
+     * that is pinned on the stand-in only, since the image's trial
+     * licence allows one client account. Sorted by words.
+     * A read that fails throws: a picker that misses items is not offered.
+     *
+     * @return array{plans: list<array{guid: string, name: string, reseller: ?array{id: string, login: string, guid: string}, words: string}>,
+     *               clients: list<array{guid: string, id: string, login: string, type: string, reseller: ?array{id: string, login: string, guid: string}, words: string}>}
+     */
+    public function choices(): array
+    {
+        $this->resellerList = null;
+        [$resellers, $resellersFailed] = $this->resellers();
+        if ($resellersFailed !== null) {
+            throw new RuntimeException('Plesk could not list the resellers: ' . $resellersFailed);
+        }
+        $plans = [];
+        foreach ([null, ...$resellers] as $reseller) {
+            $owner = $reseller === null ? '' : '<owner-id>' . (int) $reseller['id'] . '</owner-id>';
+            foreach ($this->listAll('<service-plan><get><filter/>' . $owner . '</get></service-plan>', '//service-plan/get/result', 'service plans') as $result) {
+                $guid = strtolower(trim((string) $result->guid));
+                $name = trim((string) $result->name);
+                if (!CoreRules::validGuid($guid)) {
+                    throw new RuntimeException(sprintf('Plesk gave the service plan "%s" without its guid', $name));
+                }
+                $plans[$guid] = [
+                    'guid' => $guid,
+                    'name' => $name,
+                    'reseller' => $reseller,
+                    'words' => $reseller === null ? $name : sprintf('%s (reseller %s)', $name, $reseller['login']),
+                ];
+            }
+        }
+
+        $clients = [];
+        foreach ($resellers as $reseller) {
+            if (!CoreRules::validGuid($reseller['guid'])) {
+                throw new RuntimeException(sprintf('Plesk gave the reseller %s without its guid', $reseller['login'] !== '' ? $reseller['login'] : $reseller['id']));
+            }
+            $clients[$reseller['guid']] = ['guid' => $reseller['guid'], 'id' => $reseller['id'], 'login' => $reseller['login'], 'type' => 'reseller', 'reseller' => null, 'words' => sprintf('%s (reseller)', $reseller['login'])];
+        }
+        // A reseller is found by a value Plesk gave: an empty id or login
+        // would match a customer whose answer names none.
+        $resellerById = array_column(array_filter($resellers, static fn (array $r): bool => $r['id'] !== ''), null, 'id');
+        $resellerByLogin = array_column(array_filter($resellers, static fn (array $r): bool => $r['login'] !== ''), null, 'login');
+        $resellerByGuid = array_column($resellers, null, 'guid');
+        foreach ($this->listAll('<customer><get><filter/><dataset><gen_info/></dataset></get></customer>', '//customer/get/result', 'customers') as $result) {
+            $gen = $result->data->gen_info;
+            $guid = strtolower(trim((string) ($gen->guid ?? '')));
+            $login = trim((string) ($gen->login ?? ''));
+            if (!CoreRules::validGuid($guid)) {
+                throw new RuntimeException(sprintf('Plesk gave the customer %s without its guid', $login !== '' ? $login : trim((string) $result->id)));
+            }
+            $reseller = $resellerById[trim((string) ($gen->{'owner-id'} ?? ''))]
+                ?? $resellerByLogin[trim((string) ($gen->{'owner-login'} ?? ''))]
+                ?? $resellerByGuid[strtolower(trim((string) ($gen->{'vendor-guid'} ?? '')))]
+                ?? null;
+            $clients[$guid] = [
+                'guid' => $guid,
+                'id' => trim((string) $result->id),
+                'login' => $login,
+                'type' => 'customer',
+                'reseller' => $reseller,
+                'words' => $reseller === null ? $login : sprintf('%s (customer of reseller %s)', $login, $reseller['login']),
+            ];
+        }
+
+        return ['plans' => self::byWords($plans), 'clients' => self::byWords($clients)];
+    }
+
+    /**
+     * The results of one list read with an empty filter. A list with
+     * nothing in it answers one ok result with neither an id nor data, as
+     * the reseller list does (F60), or "not found" (1013); both are the
+     * empty list. Any other error result fails the read.
+     *
+     * @return list<SimpleXMLElement>
+     */
+    private function listAll(string $request, string $path, string $what): array
+    {
+        $out = [];
+        foreach ($this->call($request)->xpath($path) ?: [] as $result) {
+            if ((string) $result->status !== 'ok') {
+                if ((string) $result->errcode === self::NOT_FOUND) {
+                    continue;
+                }
+                throw new RuntimeException(sprintf('Plesk could not list the %s: %s', $what, trim((string) $result->errtext)));
+            }
+            if (!isset($result->id) && !isset($result->data) && !isset($result->guid)) {
+                continue;
+            }
+            $out[] = $result;
+        }
+
+        return $out;
+    }
+
+    /**
+     * @template T of array{guid: string, words: string}
+     * @param array<string, T> $items
+     * @return list<T>
+     */
+    private static function byWords(array $items): array
+    {
+        $items = array_values($items);
+        usort($items, static fn (array $a, array $b): int => [strtolower($a['words']), $a['guid']] <=> [strtolower($b['words']), $b['guid']]);
+
+        return $items;
     }
 
     /**

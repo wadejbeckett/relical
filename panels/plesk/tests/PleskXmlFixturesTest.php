@@ -105,6 +105,86 @@ final class PleskXmlFixturesTest extends TestCase
         self::assertSame(0, self::nodes('reseller-get-response.xml', '//password[. != "(removed)"]'), 'no password hash in a fixture');
     }
 
+    /**
+     * Task S4-E1, recorded by tests/docker/inventory-reads.sh sections 6
+     * and 7: the webspace get with <permissions/> (after the other
+     * datasets, in both scopes) gives the switch Backup with Relical as
+     * a permission name and value beside Plesk's own, its answer puts
+     * `permissions` before `plan-items`, and a subscription whose own
+     * value was set is locked while synchronized stays true.
+     */
+    public function testTheSwitchIsAPermissionOfTheWebspaceGet(): void
+    {
+        $perm = 'ext_permission_relical_relical_backup';
+        $cases = [
+            'inventory-webspace-get-permissions' => ['<dataset><gen_info/><subscriptions/><plan-items/><permissions/></dataset>', 'true', 'false', ['gen_info', 'subscriptions', 'permissions', 'plan-items']],
+            'inventory-webspace-get-permissions-locked' => ['<dataset><gen_info/><subscriptions/><plan-items/><permissions/></dataset>', 'false', 'true', ['gen_info', 'subscriptions', 'permissions', 'plan-items']],
+            'inventory-webspace-get-permissions-all' => ['<dataset><gen_info/><subscriptions/><permissions/></dataset>', 'false', 'false', ['gen_info', 'subscriptions', 'permissions']],
+        ];
+        foreach ($cases as $name => [$dataset, $value, $locked, $children]) {
+            self::assertStringContainsString('</filter>' . $dataset . '</get></webspace>', (string) file_get_contents(self::dir() . '/' . $name . '-request.xml'), $name);
+            $r = $name . '-response.xml';
+            $data = '/packet/webspace/get/result/data';
+            self::assertSame('ok', self::text($r, '/packet/webspace/get/result/status'), $name);
+            self::assertSame(1, self::nodes($r, $data . '/permissions/permission[name = "' . $perm . '"]'), $name);
+            self::assertSame($value, self::text($r, $data . '/permissions/permission[name = "' . $perm . '"]/value'), $name);
+            self::assertSame($locked, self::text($r, $data . '/subscriptions/subscription/locked'), $name);
+            self::assertSame('true', self::text($r, $data . '/subscriptions/subscription/synchronized'), $name);
+            self::assertGreaterThan(10, self::nodes($r, $data . '/permissions/permission'), $name . ': Plesk\'s own permissions are listed too');
+            self::assertSame(0, self::nodes($r, $data . '/permissions/permission[not(name) or not(value)]'), $name);
+            $names = [];
+            foreach (self::xpath($r)->query($data . '/*') ?: [] as $node) {
+                $names[] = $node->nodeName;
+            }
+            self::assertSame($children, $names, $name);
+            self::assertMatchesRegularExpression(self::GUID, self::text($r, $data . '/gen_info/vendor-guid'), $name);
+        }
+    }
+
+    /**
+     * Task S4-E1, inventory-reads.sh section 7: a customer read by id
+     * gives its guid, `owner-login` admin and the administrator's GUID
+     * as `vendor-guid` (also the vendor-guid of its subscription
+     * example.test); an id that does not exist answers 1013 with its
+     * filter-id. The reseller list of a server without resellers is one
+     * bare ok result. The empty-filter reads of choices() list every
+     * customer and every service plan of the administrator. No password
+     * hash is kept.
+     */
+    public function testTheOwnerAndChoicesReadsOfTheImage(): void
+    {
+        $c = '/packet/customer/get/result';
+        self::assertSame('<packet><customer><get><filter><id>2</id></filter><dataset><gen_info/></dataset></get></customer></packet>', trim(preg_replace('/^<\?xml[^>]*>\s*/', '', (string) file_get_contents(self::dir() . '/inventory-customer-get-request.xml'))));
+        foreach (['inventory-customer-get-response.xml', 'inventory-customer-get-all-response.xml'] as $r) {
+            self::assertSame(1, self::nodes($r, $c), $r);
+            self::assertSame('ok', self::text($r, $c . '/status'), $r);
+            self::assertSame('2', self::text($r, $c . '/id'), $r);
+            self::assertSame('cust1', self::text($r, $c . '/data/gen_info/login'), $r);
+            self::assertMatchesRegularExpression(self::GUID, self::text($r, $c . '/data/gen_info/guid'), $r);
+            self::assertSame('admin', self::text($r, $c . '/data/gen_info/owner-login'), $r);
+            self::assertSame(0, self::nodes($r, $c . '/data/gen_info/owner-id'), $r);
+            self::assertSame('(removed)', self::text($r, $c . '/data/gen_info/password'), $r . ': no password hash in a fixture');
+        }
+        self::assertSame(self::text('inventory-customer-get-response.xml', $c . '/data/gen_info/guid'), self::text('inventory-customer-get-all-response.xml', $c . '/data/gen_info/guid'));
+        $vendor = self::text('inventory-customer-get-response.xml', $c . '/data/gen_info/vendor-guid');
+        self::assertSame($vendor, self::text('inventory-webspace-get-permissions-response.xml', '/packet/webspace/get/result/data/gen_info/vendor-guid'), "the administrator's customer's subscription has the administrator as its vendor");
+        self::assertStringContainsString('<filter/>', (string) file_get_contents(self::dir() . '/inventory-customer-get-all-request.xml'));
+        self::assertSame('error', self::text('inventory-customer-get-missing-response.xml', $c . '[filter-id = "99999"]/status'));
+        self::assertSame('1013', self::text('inventory-customer-get-missing-response.xml', $c . '[filter-id = "99999"]/errcode'));
+        self::assertSame('ok', self::text('inventory-customer-get-missing-response.xml', $c . '[id = "2"]/status'));
+
+        self::assertSame(1, self::nodes('inventory-reseller-get-response.xml', '/packet/reseller/get/result'));
+        self::assertSame(0, self::nodes('inventory-reseller-get-response.xml', '/packet/reseller/get/result/*[name() != "status"]'));
+        self::assertSame('370f3687-2725-4543-b476-f3ee902e2a25', self::text('reseller-get-response.xml', '/packet/reseller/get/result/data/gen-info/guid'));
+        self::assertSame(self::text('reseller-get-response.xml', '/packet/reseller/get/result/data/gen-info/guid'), self::text('reseller-webspace-get-response.xml', '/packet/webspace/get/result/data/gen_info/vendor-guid'), "a reseller's own subscription has the reseller as its vendor");
+
+        $p = '/packet/service-plan/get/result';
+        self::assertStringContainsString('<service-plan><get><filter/></get></service-plan>', (string) file_get_contents(self::dir() . '/inventory-service-plan-get-all-request.xml'));
+        self::assertSame(4, self::nodes('inventory-service-plan-get-all-response.xml', $p . '[status = "ok"]'));
+        self::assertSame(4, self::nodes('inventory-service-plan-get-all-response.xml', $p . '[owner-login = "admin"][name != ""][guid != ""]'));
+        self::assertSame(1, self::nodes('inventory-service-plan-get-all-response.xml', $p . '[name = "Default Domain"]'));
+    }
+
     public function testGuidsKeepAcrossRenamesAndAChangeOfOwner(): void
     {
         $g = '/packet/webspace/get/result/data/gen_info/guid';

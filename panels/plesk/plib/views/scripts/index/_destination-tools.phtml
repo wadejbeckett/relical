@@ -69,21 +69,21 @@ $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
     <?php endif; ?>
     <?php if ($relicalSftp): ?>
     <div class="relical-dest-rows" id="relical-dest-auth">
-        <div class="relical-row"><span class="relical-label"><?php echo $e(DestinationsView::AUTHENTICATION); ?></span><div>
+        <div class="relical-row"><span class="relical-label relical-label-live"><?php echo $e(DestinationsView::AUTHENTICATION); ?></span><div>
             <label class="relical-choice"><input type="radio" id="relical-dest-auth-key" checked> <?php echo $e(DestinationsView::SIGN_IN_KEY); ?></label>
             <label class="relical-choice relical-not-available"><input type="radio" id="relical-dest-auth-password" disabled> <?php echo $greyed(DestinationsView::SIGN_IN_PASSWORD); ?></label>
         </div></div>
     </div>
     <div class="relical-dest-rows" id="relical-dest-key">
         <div class="relical-row">
-            <label class="relical-label" for="relical-public-key"><?php echo $e(DestinationsView::PUBLIC_KEY); ?></label>
+            <label class="relical-label relical-label-live" for="relical-public-key"><?php echo $e(DestinationsView::PUBLIC_KEY); ?></label>
             <div>
                 <?php if ($key['key'] !== ''): ?>
                 <div class="relical-copy-row">
                     <input type="text" id="relical-public-key" class="relical-key" readonly spellcheck="false" value="<?php echo $e($key['key']); ?>">
                     <button type="button" class="relical-button" id="relical-copy">Copy</button>
                 </div>
-                <span class="relical-hint"><?php echo $e(DestinationsView::PUBLIC_KEY_HELP); ?></span>
+                <span class="relical-hint hint"><?php echo $e(DestinationsView::PUBLIC_KEY_HELP); ?></span>
                 <?php else: ?>
                 <span class="relical-error">The public key could not be read: <?php echo $e($key['error']); ?></span>
                 <?php endif; ?>
@@ -92,17 +92,17 @@ $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
     </div>
     <div id="<?php echo $e(DestinationsView::HOST_KEY_BOX); ?>">
         <button type="button" class="relical-button" id="relical-check-host-key"><?php echo $e(DestinationsView::CHECK_HOST_KEY); ?></button>
-        <span class="relical-result" id="relical-host-key" role="status"></span>
+        <span class="relical-result relical-hint hint" id="relical-host-key" role="status"></span>
     </div>
     <?php endif; ?>
     <?php if ($relicalMode === 'add'): ?>
     <div class="relical-dest-rows" id="relical-dest-connection">
         <div class="relical-row">
-            <span class="relical-label"><?php echo $e(DestinationsView::TEST); ?></span>
+            <span class="relical-label relical-label-live"><?php echo $e(DestinationsView::TEST); ?></span>
             <div>
                 <button type="button" class="relical-button" id="relical-test"><?php echo $e(DestinationsView::TEST_CONNECTION); ?></button>
-                <span class="relical-result" id="relical-test-result" role="status"></span>
-                <span class="relical-hint"><?php echo $e(DestinationsView::SAVE_ALSO_TESTS); ?></span>
+                <span class="relical-result relical-hint hint" id="relical-test-result" role="status"></span>
+                <span class="relical-hint hint"><?php echo $e(DestinationsView::SAVE_ALSO_TESTS); ?></span>
             </div>
         </div>
     </div>
@@ -110,16 +110,16 @@ $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
     <button type="button" class="relical-link" id="relical-dest-more" aria-expanded="false" aria-controls="relical-dest-more-box"><span class="relical-more-arrow">›</span> <?php echo $e(DestinationsView::MORE_OPTIONS); ?></button>
     <div id="relical-dest-more-box">
         <div class="relical-dest-rows" id="relical-dest-owner">
-            <div class="relical-row"><span class="relical-label"><?php echo $e(DestinationsView::OWNER); ?></span><div>
+            <div class="relical-row"><span class="relical-label relical-label-live"><?php echo $e(DestinationsView::OWNER); ?></span><div>
                 <label class="relical-choice"><input type="radio" id="relical-dest-owner-you" checked> <?php echo $e(DestinationsView::OWNER_YOU); ?></label>
                 <label class="relical-choice relical-not-available"><input type="radio" id="relical-dest-owner-customer" disabled> <?php echo $greyed(DestinationsView::OWNER_CUSTOMER); ?></label>
-                <span class="relical-hint"><?php echo $e(DestinationsView::OWNER_HELP); ?></span>
+                <span class="relical-hint hint"><?php echo $e(DestinationsView::OWNER_HELP); ?></span>
             </div></div>
         </div>
         <div class="relical-dest-rows" id="relical-dest-restore-only-row">
             <div class="relical-row"><span class="relical-label"><?php echo $e(DestinationsView::RESTORE_ONLY); ?></span><div>
                 <label class="relical-choice relical-not-available"><input type="checkbox" id="relical-dest-restore-only" disabled> <?php echo $greyed(DestinationsView::RESTORE_ONLY_TICK); ?></label>
-                <span class="relical-hint"><?php echo $e(DestinationsView::RESTORE_ONLY_HELP); ?></span>
+                <span class="relical-hint hint"><?php echo $e(DestinationsView::RESTORE_ONLY_HELP); ?></span>
             </div></div>
         </div>
     </div>
@@ -248,7 +248,7 @@ $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
                 code.textContent = answer.fingerprint;
                 line.appendChild(code);
                 var note = document.createElement('span');
-                note.className = 'relical-hint';
+                note.className = 'relical-hint hint';
                 note.textContent = answer.trusted === 'same' ? cfg.words.matches : (answer.trusted === 'other' ? cfg.words.other : cfg.words.trusts);
                 line.appendChild(note);
             });
@@ -267,6 +267,10 @@ $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
         });
     }
 
+    // Test connection on a saved destination's page. The test is kept as
+    // the destination's last test, so the Last test row shows it too: its
+    // pill and the time the server gave (fact form), and a failure's
+    // message, as the page draws that row; the browser's clock is never read.
     var probe = document.getElementById('relical-probe');
     if (probe) {
         var probeResult = document.getElementById('relical-probe-result');
@@ -274,6 +278,11 @@ $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
             text(probeResult, cfg.words.testing);
             post({ op: 'probe', id: cfg.id }, function (answer) {
                 pill(probeResult, answer.ok === true, answer.message || cfg.words.noAnswer);
+                var lastTest = document.getElementById('relical-dest-last-test');
+                if (lastTest && typeof answer.time === 'string' && answer.time !== '') {
+                    pill(lastTest, answer.ok === true, answer.time);
+                    if (answer.ok !== true && answer.message) { lastTest.appendChild(document.createTextNode(' \u00b7 ' + answer.message)); }
+                }
             });
         });
     }
