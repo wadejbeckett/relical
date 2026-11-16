@@ -210,16 +210,22 @@ $coversBoxes = BackupJobsView::coversBoxes();
     if (more && moreBox) { moreBox.hidden = true; more.addEventListener('click', function () { moreBox.hidden = !moreBox.hidden; more.setAttribute('aria-expanded', moreBox.hidden ? 'false' : 'true'); }); }
 
     // Save and run now: a button of our own before Plesk's Save, which
-    // sets the hidden field and sends the one Plesk form.
+    // sets the hidden field and sends the one Plesk form. Every press of
+    // Plesk's Save itself clears the field first (a listener that runs
+    // before Plesk's own), so a plain Save after a refused Save and run
+    // now never starts the job.
     var runNow = field('run_now');
     var send = document.getElementById('btn-send');
     if (runNow && send && send.parentNode) {
+        var viaSaveRun = false;
+        runNow.value = '';
+        document.addEventListener('click', function (event) { if (send.contains(event.target)) { runNow.value = viaSaveRun ? '1' : ''; viaSaveRun = false; } }, true);
         var button = document.createElement('button');
         button.type = 'button';
         button.className = 'relical-button relical-primary';
         button.id = cfg.saveRun.id;
         button.textContent = cfg.saveRun.label;
-        button.addEventListener('click', function () { runNow.value = '1'; send.click(); });
+        button.addEventListener('click', function () { viaSaveRun = true; send.click(); });
         send.parentNode.insertBefore(button, send);
     }
 

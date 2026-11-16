@@ -836,16 +836,24 @@ final class BackupJobsView
         $text = static fn (string $element): string => is_string($v = $value($element)) ? $v : '';
         $sources = $value(self::ELEMENTS['sources']);
         $sources = is_array($sources) ? array_values($sources) : [];
-        $backUp = $text(self::ELEMENTS['back_up']);
-        if ($backUp === '') {
+        $backUp = $value(self::ELEMENTS['back_up']);
+        if ($backUp === null || $backUp === '') {
             $backUp = $sources === [] ? 'whole' : 'parts';
         }
-        if (!isset(self::BACK_UP_MODES[$backUp])) {
+        if (!is_string($backUp) || !isset(self::BACK_UP_MODES[$backUp])) {
             throw new InvalidArgumentException(self::BACK_UP_BAD);
         }
-        $covers = $text(self::ELEMENTS['covers']);
-        if ($covers !== '' && $covers !== self::COVERS_BUILT) {
+        $covers = $value(self::ELEMENTS['covers']);
+        if ($covers !== null && $covers !== '' && $covers !== self::COVERS_BUILT) {
             throw new InvalidArgumentException(self::COVERS_BAD);
+        }
+        // With the whole subscription the parts sent are the built ones;
+        // a posted part that is not one of them is sent as posted, so the
+        // rules refuse the whole save in their own words (it is never
+        // dropped).
+        $whole = $backUp === 'whole';
+        if ($whole && array_filter($sources, 'is_string') === $sources && array_diff($sources, BackupJobRules::BUILT_SOURCES) === []) {
+            $sources = BackupJobRules::BUILT_SOURCES;
         }
         $keep = [];
         foreach (self::KEEP_ELEMENTS as $tier => $element) {
@@ -854,8 +862,8 @@ final class BackupJobsView
 
         return [
             'name' => $text(self::ELEMENTS['name']),
-            'whole_subscription' => $backUp === 'whole',
-            'sources' => $backUp === 'whole' ? BackupJobRules::BUILT_SOURCES : $sources,
+            'whole_subscription' => $whole,
+            'sources' => $sources,
             'leave_out_logs' => in_array($text(self::ELEMENTS['leave_out_logs']), ['1', 'on', 'true'], true),
             'destination' => $text(self::ELEMENTS['destination']),
             'runs' => $runs,
@@ -999,6 +1007,21 @@ final class BackupJobsView
         }
 
         return self::answer($jobsPhp(['set', (string) $record['id'], $actor, $payload]), []);
+    }
+
+    /**
+     * The form's values, but only of the fields the post carries: Plesk's
+     * form gives an unposted tick its unticked value, and a saved job's
+     * page must tell "not posted" (keep the saved value) from "unticked"
+     * (SCREENS-3 7b).
+     *
+     * @param callable(string): mixed $value the form's value of an element name
+     * @param array<string, mixed>    $post  the request's POST
+     * @return callable(string): mixed
+     */
+    public static function postedOnly(callable $value, array $post): callable
+    {
+        return static fn (string $element): mixed => array_key_exists($element, $post) ? $value($element) : null;
     }
 
     /**
@@ -1215,6 +1238,58 @@ final class BackupJobsView
     public static function started(string $name): string
     {
         return sprintf('%s started. This page shows when it has finished.', $name);
+    }
+
+    /**
+     * After Add a job stored a job (SCREENS-3 6j): with Save and run now
+     * the stored job is started as Run now starts one (runNow(), with the
+     * record id jobs.php gave back), else nothing starts. The job stays
+     * stored either way; the answer says J1, J2 or J3.
+     *
+     * @param array{stored: bool, errors: array<string, string>, level: string, message: string, id: string, name: string} $outcome saveNew()'s answer, stored
+     * @param callable(): array{known: bool, running: bool, jobs: list<string>, message: string} $locks
+     * @param callable(): ?string $start starts the job; null when started, else why not
+     * @return array{started: bool, level: string, message: string}
+     */
+    public static function afterAdd(array $outcome, bool $runNow, callable $locks, callable $start): array
+    {
+        $run = self::addedGoesToJob($runNow, $outcome)
+            ? self::runNow(true, $outcome['id'], $outcome['name'], $locks, $start)
+            : null;
+        $said = self::added($outcome['name'], $run);
+
+        return ['started' => $run !== null && $run['started'], 'level' => $said['level'], 'message' => $said['message']];
+    }
+
+    /**
+     * Where Add a job's answer leads (SCREENS-3 6j): to the stored job's
+     * page after Save and run now, else (plain Save, or nothing stored) to
+     * the Jobs list or back to the form.
+     *
+     * @param array{stored: bool, id: string} $outcome
+     */
+    public static function addedGoesToJob(bool $runNow, array $outcome): bool
+    {
+        return $runNow && $outcome['stored'] && $outcome['id'] !== '';
+    }
+
+    /**
+     * The names of the jobs there are, for the name a blank Add a job opens
+     * with (6b); none when the list could not be read.
+     *
+     * @param list<array<string, mixed>>|string $records
+     * @return list<string>
+     */
+    public static function namesOf(array|string $records): array
+    {
+        $names = [];
+        foreach (is_array($records) ? $records : [] as $record) {
+            if (is_array($record) && is_string($record['name'] ?? null)) {
+                $names[] = $record['name'];
+            }
+        }
+
+        return $names;
     }
 
     /**

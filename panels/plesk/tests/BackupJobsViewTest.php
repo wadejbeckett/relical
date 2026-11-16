@@ -779,7 +779,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame(1, substr_count($source, "\$options['autoInsertNotEmptyValidator'] = false;"));
         self::assertStringContainsString("\$options['registerInArrayValidator'] = false;", $source);
         self::assertStringContainsString("BackupJobsView::saveNew([\$form, 'getValue'], array_keys(\$destinations), \$this->actor(), \$this->jobsPhp())", $source);
-        self::assertStringContainsString("BackupJobsView::saveJob([\$form, 'getValue'], \$record, \$this->actor(), \$this->jobsPhp())", $source);
+        self::assertStringContainsString("BackupJobsView::saveJob(BackupJobsView::postedOnly([\$form, 'getValue'], \$post), \$record, \$this->actor(), \$this->jobsPhp())", $source);
         self::assertSame(1, substr_count($source, "RootScripts::run('jobs.php', \$args, self::SCRIPT_TIMEOUT)"), 'jobs.php changes a job only through the view\'s saves and switches');
         foreach (["'add', ", "'set', ", "'turn-off'", "'turn-on'"] as $operation) {
             self::assertStringNotContainsString("RootScripts::run('jobs.php', [" . $operation, $source, $operation);
@@ -1506,6 +1506,22 @@ final class BackupJobsViewTest extends TestCase
         $calls = [];
         BackupJobsView::saveJob(self::post(BackupJobsView::jobFields($record), ['job_leave_out_logs' => null]), $record, 'admin', self::jobsPhp($calls));
         self::assertTrue(BackupJobRules::setPayload($calls[0][3])['leave_out_logs'], 'a post without the field keeps the saved value');
+
+        // Plesk's form gives an unposted tick as its unticked value "0"; the
+        // page reads only what the post carries, so a post without the
+        // field (the lab's set_runs) still keeps the saved value (7b).
+        $zend = static fn (string $element): mixed => $element === 'job_leave_out_logs' ? '0' : self::post(BackupJobsView::jobFields($record), [])($element);
+        $posted = array_column(BackupJobsView::jobFields($record), 'value', 'name');
+        unset($posted['job_leave_out_logs']);
+        $calls = [];
+        BackupJobsView::saveJob(BackupJobsView::postedOnly($zend, $posted), $record, 'admin', self::jobsPhp($calls));
+        self::assertTrue(BackupJobRules::setPayload($calls[0][3])['leave_out_logs']);
+        $calls = [];
+        BackupJobsView::saveJob(BackupJobsView::postedOnly($zend, $posted + ['job_leave_out_logs' => '0']), $record, 'admin', self::jobsPhp($calls));
+        self::assertFalse(BackupJobRules::setPayload($calls[0][3])['leave_out_logs'], 'the posted "0" of the unticked tick');
+        self::assertSame('0', BackupJobsView::postedOnly($zend, ['job_leave_out_logs' => '0'])('job_leave_out_logs'));
+        self::assertNull(BackupJobsView::postedOnly($zend, [])('job_leave_out_logs'));
+        self::assertSame(['files'], BackupJobsView::postedOnly(static fn (string $e): mixed => ['files'], ['job_sources' => ['files']])('job_sources'), 'a list is posted under its name without []');
     }
 
     /** Save on the job page sends the name and Runs from the page's revision. */
@@ -1605,6 +1621,14 @@ final class BackupJobsViewTest extends TestCase
             [['job_back_up' => 'parts', 'job_sources' => ['files', 'panel-config']], 'The data source panel-config is not built in this version.'],
             [['job_back_up' => 'parts', 'job_sources' => ['server-settings']], 'The data source server-settings is not built in this version.'],
             [['job_back_up' => 'parts', 'job_sources' => ['files', 'nonsense']], 'Sources entry must be one of files, db, mail, panel-config, server-settings, extra-folders.'],
+            // The whole subscription does not hide a part no screen offers.
+            [['job_back_up' => 'whole', 'job_sources' => ['mail', 'files', 'db', 'panel-config']], 'The data source panel-config is not built in this version.'],
+            [['job_back_up' => 'whole', 'job_sources' => ['nonsense']], 'Sources entry must be one of files, db, mail, panel-config, server-settings, extra-folders.'],
+            [['job_back_up' => 'whole', 'job_sources' => [['files']]], 'Sources entry must be one of files, db, mail, panel-config, server-settings, extra-folders.'],
+            [['job_back_up' => null, 'job_sources' => ['panel-config']], 'The data source panel-config is not built in this version.'],
+            // A value that is no word at all is refused, not read as missing.
+            [['job_back_up' => ['whole']], 'Back up must be the whole subscription or only these parts.'],
+            [['job_covers' => ['server']], 'Subscriptions must be the whole server.'],
         ] as [$changes, $message]) {
             $calls = [];
             $outcome = BackupJobsView::saveNew(self::post($fields, $base + $changes), ['d1'], 'admin', self::jobsPhp($calls));
@@ -1667,6 +1691,79 @@ final class BackupJobsViewTest extends TestCase
     }
 
     /**
+     * SAFETY (SCREENS-3 6j): Save and run now stores the job through a
+     * recording jobs.php, then starts the stored job by the id jobs.php
+     * gave back, through a recording start, and leads to its page with J2;
+     * a refused start says J3 and still leads there, the job stored. Plain
+     * Save starts nothing and goes to the Jobs list with J1; a refused save
+     * starts nothing.
+     */
+    public function testSaveAndRunNowStartsTheStoredJobAndOnlyThen(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $stored = ['ok' => true, 'message' => '', 'record' => ['id' => 'j7', 'name' => 'Daily backup']];
+        $starter = static function (array &$starts, ?string $why): callable {
+            return static function () use (&$starts, $why): ?string {
+                $starts[] = 'start';
+                return $why;
+            };
+        };
+
+        foreach ([
+            'started' => [null, ['started' => true, 'level' => 'info', 'message' => 'Job Daily backup saved. Daily backup started. This page shows when it has finished.']],
+            'refused' => ['job-run: no such unit', ['started' => false, 'level' => 'error', 'message' => 'Job Daily backup saved. Daily backup could not be started: job-run: no such unit.']],
+        ] as $case => [$why, $said]) {
+            $calls = [];
+            $starts = [];
+            $outcome = BackupJobsView::saveNew(self::post($fields, ['job_name' => 'Daily backup', 'job_run_now' => '1']), ['d1'], 'admin', self::jobsPhp($calls, $stored));
+            self::assertTrue($outcome['stored'], $case);
+            $after = BackupJobsView::afterAdd($outcome, true, static fn (): array => self::locks(), $starter($starts, $why));
+            self::assertSame($said, $after, $case);
+            self::assertSame(['start'], $starts, $case . ': the stored job is started once');
+            self::assertCount(1, $calls, $case . ': jobs.php only stored it; nothing removes it after a refused start');
+            self::assertSame('add', $calls[0][0]);
+            self::assertTrue(BackupJobsView::addedGoesToJob(true, $outcome), $case . ': to the job\'s page');
+        }
+
+        // The start is asked for the id jobs.php gave back.
+        $calls = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, ['job_name' => 'Daily backup']), ['d1'], 'admin', self::jobsPhp($calls, $stored));
+        $asked = [];
+        BackupJobsView::afterAdd($outcome, true, static function () use (&$asked): array {
+            $asked[] = 'locks';
+            return self::locks(false, ['j7']);
+        }, static fn (): ?string => null);
+        self::assertSame(['locks'], $asked);
+        self::assertSame(
+            ['started' => false, 'level' => 'error', 'message' => 'Job Daily backup saved. Daily backup is running already. Press Run now again when it has finished.'],
+            BackupJobsView::afterAdd($outcome, true, static fn (): array => self::locks(false, ['j7']), static fn (): ?string => null),
+            'the job of that id holds its lock: not started again'
+        );
+
+        // Plain Save: nothing starts, to the Jobs list with J1.
+        $starts = [];
+        $after = BackupJobsView::afterAdd($outcome, false, static fn (): array => self::locks(), $starter($starts, null));
+        self::assertSame(['started' => false, 'level' => 'info', 'message' => 'Job Daily backup saved'], $after);
+        self::assertSame([], $starts);
+        self::assertFalse(BackupJobsView::addedGoesToJob(false, $outcome), 'Save goes to the Jobs list');
+
+        // Nothing stored: nothing to start, back to the form.
+        $calls = [];
+        $refused = BackupJobsView::saveNew(self::post($fields, ['job_name' => '', 'job_run_now' => '1']), ['d1'], 'admin', self::jobsPhp($calls, $stored));
+        self::assertFalse($refused['stored']);
+        self::assertSame([], $calls);
+        self::assertFalse(BackupJobsView::addedGoesToJob(true, $refused));
+    }
+
+    /** The names a blank Add a job compares its "Daily backup" with: none when the list could not be read. */
+    public function testTheNamesOfTheJobsComeFromTheListAlreadyRead(): void
+    {
+        self::assertSame(['Website backup', 'Hourly sites'], BackupJobsView::namesOf([['id' => 'j1', 'name' => 'Website backup'], ['id' => 'j2', 'name' => 'Hourly sites']]));
+        self::assertSame([], BackupJobsView::namesOf('The jobs could not be read: timed out'));
+        self::assertSame('Daily backup 2', BackupJobsView::defaultName(BackupJobsView::namesOf([['id' => 'j1', 'name' => 'Daily backup']])));
+    }
+
+    /**
      * The stored job comes back with its id and name, so Add a job can
      * start it and go to its page.
      */
@@ -1698,12 +1795,20 @@ final class BackupJobsViewTest extends TestCase
 
         self::assertStringContainsString('<input type="hidden" name="job_run_now" value="" id="job_run_now">', $html);
         self::assertSame(['id' => 'relical-save-run', 'label' => 'Save and run now'], PageMarkup::config($html, 'relical-job')['saveRun']);
+        $script = PageMarkup::script($html, 'relical-job');
         self::assertMatchesRegularExpression(
             "/var runNow = field\\('run_now'\\); var send = document\\.getElementById\\('btn-send'\\);.*?"
-            . "button\\.addEventListener\\('click', function \\(\\) \\{ runNow\\.value = '1'; send\\.click\\(\\); \\}\\);"
+            . "button\\.addEventListener\\('click', function \\(\\) \\{ viaSaveRun = true; send\\.click\\(\\); \\}\\);"
             . ' send\\.parentNode\\.insertBefore\\(button, send\\);/',
-            PageMarkup::script($html, 'relical-job'),
-            'the button sets the field and sends the one Plesk form'
+            $script,
+            'the button sends the one Plesk form through its Save'
+        );
+        // The field is 1 only for a press of Save and run now: every press of
+        // Plesk's Save sets it, before Plesk's own listener (capture on the
+        // document), so a plain Save after a refused Save and run now starts nothing.
+        self::assertStringContainsString(
+            "var viaSaveRun = false; runNow.value = ''; document.addEventListener('click', function (event) { if (send.contains(event.target)) { runNow.value = viaSaveRun ? '1' : ''; viaSaveRun = false; } }, true);",
+            $script
         );
         self::assertStringNotContainsString('id="relical-save-run"', $html, 'no button in the markup: the script makes it');
     }

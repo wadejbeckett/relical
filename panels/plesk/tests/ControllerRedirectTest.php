@@ -134,23 +134,29 @@ final class ControllerRedirectTest extends TestCase
             strpos($body, '$jobs = $this->records();'),
             'the names are read before the form is built'
         );
-        self::assertStringContainsString("BackupJobsView::addFields(\$destinations, \$from, array_values(\$this->jobNames()))", $body);
-        self::assertStringContainsString("\$this->stored(\$form, \$outcome, \$form->getValue(BackupJobsView::ELEMENTS['run_now']) === '1')", $body);
+        // The names come from the one list read above, not from a second call to jobs.php.
+        self::assertStringContainsString("BackupJobsView::addFields(\$destinations, \$from, BackupJobsView::namesOf(\$jobs))", $body);
+        self::assertStringNotContainsString('jobNames()', $body);
+        self::assertStringContainsString("\$runNow = \$form->getValue(BackupJobsView::ELEMENTS['run_now']) === '1';", $body);
+        self::assertStringContainsString("\$this->stored(\$form, \$outcome, \$runNow)", $body);
+        // Plain Save goes to the Jobs list (J1); only Save and run now goes
+        // to the job's page (J2, J3): the choice is BackupJobsView::addedGoesToJob().
         self::assertMatchesRegularExpression(
-            "/if \(\\\$id !== ''\) \{\s*\\\$this->_helper->json\(\['redirect' => \\\$this->jobUrl\(\\\$id\)\]\);\s*return;\s*\}\s*\\\$this->_helper->json\(\['redirect' => pm_Context::getActionUrl\('jobs', 'index'\)\]\);/",
+            "/if \(BackupJobsView::addedGoesToJob\(\\\$runNow, \\\$outcome\)\) \{\s*\\\$this->_helper->json\(\['redirect' => \\\$this->jobUrl\(\\\$outcome\['id'\]\)\]\);\s*return;\s*\}\s*\\\$this->_helper->json\(\['redirect' => pm_Context::getActionUrl\('jobs', 'index'\)\]\);/",
             $body,
             'to the job\'s page after Save and run now, else to the Jobs list'
         );
         self::assertStringNotContainsString('startBackupJob', $body, 'the start is not the action\'s own');
 
-        // The start is BackupJobsView::runNow()'s, with the job just stored.
+        // The start is BackupJobsView::afterAdd()'s (runNow() inside), with the job just stored.
         self::assertSame(1, preg_match('/private function stored\(pm_Form_Simple \$form, array \$outcome, bool \$runNow\): bool\s*\{(.*?)\n    \}/s', $source, $s));
         self::assertMatchesRegularExpression(
-            '/if \(\$runNow && \$id !== \'\'\) \{\s*\$run = BackupJobsView::runNow\(\s*true,\s*\$id,\s*\$outcome\[\'name\'\],\s*fn \(\): array => \$this->locks\(\),\s*static fn \(\): \?string => RootScripts::startBackupJob\(\$id\)\s*\);/',
+            '/\$after = BackupJobsView::afterAdd\(\s*\$outcome,\s*\$runNow,\s*fn \(\): array => \$this->locks\(\),\s*static fn \(\): \?string => RootScripts::startBackupJob\(\$id\)\s*\);/',
             $s[1]
         );
-        self::assertStringContainsString('$this->waitForStart($id);', $s[1], 'the job\'s page shows Running');
-        self::assertStringContainsString("\$said = BackupJobsView::added(\$outcome['name'], \$run);", $s[1], 'J1, J2 or J3');
+        self::assertMatchesRegularExpression('/if \(\$after\[\'started\'\]\) \{\s*\$this->waitForStart\(\$id\);/', $s[1], 'the job\'s page shows Running');
+        self::assertStringContainsString("\$this->_status->addMessage(\$after['level'], \$after['message']);", $s[1], 'J1, J2 or J3');
+        self::assertLessThan(strpos($s[1], 'BackupJobsView::afterAdd('), strpos($s[1], "if (!\$outcome['stored'])"), 'nothing starts unless stored');
         self::assertStringNotContainsString('addMessage(\'info\'', $s[1], 'the message and its level are the view\'s');
     }
 

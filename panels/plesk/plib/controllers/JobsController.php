@@ -92,15 +92,15 @@ class JobsController extends pm_Controller_Action
         $from = $fromId === '' ? null : $this->record($this->jobIdParam($fromId));
         $destinations = $this->destinationNames();
         $jobs = $this->records();
-        $form = $this->form(BackupJobsView::addFields($destinations, $from, array_values($this->jobNames())));
+        $form = $this->form(BackupJobsView::addFields($destinations, $from, BackupJobsView::namesOf($jobs)));
         if ($this->getRequest()->isPost()) {
             $outcome = $form->isValid($this->getRequest()->getPost())
                 ? BackupJobsView::saveNew([$form, 'getValue'], array_keys($destinations), $this->actor(), $this->jobsPhp())
                 : null;
-            if ($outcome !== null && $this->stored($form, $outcome, $form->getValue(BackupJobsView::ELEMENTS['run_now']) === '1')) {
-                $id = $outcome['id'];
-                if ($id !== '') {
-                    $this->_helper->json(['redirect' => $this->jobUrl($id)]);
+            $runNow = $form->getValue(BackupJobsView::ELEMENTS['run_now']) === '1';
+            if ($outcome !== null && $this->stored($form, $outcome, $runNow)) {
+                if (BackupJobsView::addedGoesToJob($runNow, $outcome)) {
+                    $this->_helper->json(['redirect' => $this->jobUrl($outcome['id'])]);
                     return;
                 }
                 $this->_helper->json(['redirect' => pm_Context::getActionUrl('jobs', 'index')]);
@@ -132,7 +132,11 @@ class JobsController extends pm_Controller_Action
         $record = $this->record($id);
         $form = $this->form(BackupJobsView::jobFields($record));
         if ($this->getRequest()->isPost()) {
-            if ($form->isValid($this->getRequest()->getPost()) && $this->saved($form, BackupJobsView::saveJob([$form, 'getValue'], $record, $this->actor(), $this->jobsPhp()))) {
+            $post = $this->getRequest()->getPost();
+            // A field the post does not carry reads as not posted, not as
+            // Plesk's unticked value: Leave out log files then keeps the
+            // saved value (SCREENS-3 7b).
+            if ($form->isValid($post) && $this->saved($form, BackupJobsView::saveJob(BackupJobsView::postedOnly([$form, 'getValue'], $post), $record, $this->actor(), $this->jobsPhp()))) {
                 $this->_helper->json(['redirect' => $this->jobUrl($id)]);
                 return;
             }
@@ -415,21 +419,16 @@ class JobsController extends pm_Controller_Action
             return false;
         }
         $id = $outcome['id'];
-        $run = null;
-        if ($runNow && $id !== '') {
-            $run = BackupJobsView::runNow(
-                true,
-                $id,
-                $outcome['name'],
-                fn (): array => $this->locks(),
-                static fn (): ?string => RootScripts::startBackupJob($id)
-            );
-            if ($run['started']) {
-                $this->waitForStart($id);
-            }
+        $after = BackupJobsView::afterAdd(
+            $outcome,
+            $runNow,
+            fn (): array => $this->locks(),
+            static fn (): ?string => RootScripts::startBackupJob($id)
+        );
+        if ($after['started']) {
+            $this->waitForStart($id);
         }
-        $said = BackupJobsView::added($outcome['name'], $run);
-        $this->_status->addMessage($said['level'], $said['message']);
+        $this->_status->addMessage($after['level'], $after['message']);
 
         return true;
     }
