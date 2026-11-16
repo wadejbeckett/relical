@@ -2462,7 +2462,7 @@ upgrade() {
     cfg0=$(px 'cat /etc/relical/config.json' | jq -S .jobs)
     lines0=$(for j in j1 "$jh"; do forget_line "$j"; done)
     snaps0=$(for j in j1 "$jh" "$ja"; do printf '%s: %s\n' "$j" "$(snaps_of "$j" | tr '\n' ' ')"; done)
-    ok "kept: $(wc -l < "$WORK/records-before.txt") record files ($(tr '\n' ' ' < "$WORK/records-before.txt" | sed 's#\./##g')), config.json's $(jq length <<<"$cfg0") job entries, each job's snapshot ids, and the restic forget command lines of j1 and Hourly sites"
+    ok "kept: $(wc -l < "$WORK/records-before.txt") record files ($(sed 's#^\./##' "$WORK/records-before.txt" | paste -sd' ' -)), config.json's $(jq length <<<"$cfg0") job entries, each job's snapshot ids, and the restic forget command lines of j1 and Hourly sites"
 
     say "upgrade 6. upgrade to $PKG_VERSION-$PKG_RELEASE"
     lab_install "$ZIP"
