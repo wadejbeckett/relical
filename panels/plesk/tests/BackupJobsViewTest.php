@@ -236,7 +236,7 @@ final class BackupJobsViewTest extends TestCase
      * one call of a cli.php that answers as the core's next-runs would,
      * on Thursday 12 November 2026 at 10:20 UTC (SCREENS-3 6e).
      */
-    private static function forecast(callable $value, ?array $savedKeep): array
+    private static function forecast(callable $value, ?array $savedKeep, bool $off = false): array
     {
         $cli = static function (array $args): array {
             $data = [
@@ -249,7 +249,7 @@ final class BackupJobsViewTest extends TestCase
             return ['code' => 0, 'data' => $data, 'stdout' => (string) json_encode($data), 'stderr' => '', 'timed_out' => false];
         };
 
-        return BackupJobsView::forecast($value, $savedKeep, $cli, new DateTimeImmutable('2026-11-12T10:20:00Z'));
+        return BackupJobsView::forecast($value, $savedKeep, $cli, new DateTimeImmutable('2026-11-12T10:20:00Z'), $off);
     }
 
     private static function add(array $destinations = self::DESTINATIONS, array $errors = [], ?int $count = 334, ?array $from = null, array $names = []): string
@@ -287,7 +287,7 @@ final class BackupJobsViewTest extends TestCase
             'savedRows' => BackupJobsView::savedRows($record, self::DESTINATIONS, 334),
             'savedKeep' => BackupJobsView::savedKeep($record),
             'jobScript' => BackupJobsView::jobScript($record),
-            'forecast' => self::forecast(self::values($fields), (array) $record['keep']),
+            'forecast' => self::forecast(self::values($fields), (array) $record['keep'], $record['enabled'] !== true),
             'runsZone' => BackupJobsView::runsZone('Server time: SAST (UTC+2)'),
             'nextRunsUrl' => '/modules/relical/index.php/jobs/next-runs',
             'form' => self::form($fields),
@@ -865,7 +865,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame('Next runs: working them out…', $config['waiting']);
         self::assertSame(array_merge(BackupJobsView::RUNS_ELEMENTS, ['job_keep_mode'], array_values(BackupJobsView::KEEP_ELEMENTS)), $config['send']);
         $script = PageMarkup::script($html, 'relical-runs');
-        self::assertMatchesRegularExpression('/cfg\.fields\.forEach\(function \(name\) \{ var row = rowOf\(name\); if \(row\) \{ rows\[name\] = row; if \(fields\) \{ fields\.appendChild\(row\); \} \} \}\);/', $script, 'each field goes into the row');
+        self::assertStringContainsString("names.forEach(function (name) { var row = rowOf(name); if (row) { rows[name] = row; group.appendChild(row); } }); groups.push({node: group, names: names}); if (fields) { fields.appendChild(group); } });", $script, 'each field goes into the row, in its phrase (SCREENS-4 V9)');
         self::assertMatchesRegularExpression("/var shown = cfg\\.shows\\[choice\\] \\|\\| \\[\\];.*?rows\\[name\\]\\.style\\.display = shown\\.indexOf\\(name\\) < 0 \\? 'none' : '';/", $script, 'only the chosen choice\'s fields show');
         // Only the answer to the latest request is shown.
         self::assertMatchesRegularExpression('/if \(request\.readyState !== 4 \|\| mine !== seq\) \{ return; \}/', $script);
@@ -1420,8 +1420,9 @@ final class BackupJobsViewTest extends TestCase
         }
         self::assertStringContainsString('display: flex', $body('#relical-keep-fields .form-row'), 'each Keep sentence is one line');
         // The Runs row's own form rows take no box (a field error then
-        // stands under the row): their fields are the flex items of
-        // #relical-runs-fields (testAFieldErrorStandsOnItsOwnLineUnderTheRunsAndKeepRows).
+        // stands under the row): their fields are the flex items of the
+        // phrase they stand in, inside #relical-runs-fields (SCREENS-4 V9;
+        // testAFieldErrorStandsOnItsOwnLineUnderTheRunsAndKeepRows).
         self::assertStringContainsString('display: contents', $body('#relical-runs-fields .form-row'));
         self::assertStringContainsString('flex-direction: row-reverse', $body('#relical-job-logs .form-row'), 'Leave out log files keeps its tick before its name');
 
@@ -1710,7 +1711,7 @@ final class BackupJobsViewTest extends TestCase
             ['job_name', '#relical-job-fixed', '#relical-job-saved', '#relical-job-saved-subscriptions', '#relical-job-runs', '#relical-job-type', '#relical-job-saved-keep', '#relical-job-saved-destination', '#relical-job-more'],
             PageMarkup::config($html, 'relical-job')['order']
         );
-        $script = (string) preg_replace('/\s+/', ' ', (string) preg_replace('#^\s*//.*$#m', '', substr($html, (int) strrpos($html, '<script'))));
+        $script = PageMarkup::script($html, 'relical-job');
         self::assertMatchesRegularExpression('/var previous = null; cfg\.order\.forEach\(function \(part\) \{ var node = .*? previous = node; \}\);/', $script, 'Name, the saved values, Runs, Keep');
         self::assertMatchesRegularExpression("/document\\.querySelectorAll\\('\\.relical-toolbar input\\[name=\"forgery_protection_token\"\\]'\\);/", $script, 'every toolbar form gets the token');
     }
@@ -2331,10 +2332,10 @@ final class BackupJobsViewTest extends TestCase
             self::assertIsInt($result, $page);
             self::assertGreaterThan($result, strpos($html, '<script', (int) strpos($html, 'id="relical-runs"')), $page . ': the Runs script follows the result line');
             $script = PageMarkup::script($html, 'relical-runs');
-            self::assertStringContainsString("function show(answer) { var next = document.getElementById(cfg.lines.next); var never = document.getElementById(cfg.lines.never); var result = document.getElementById(cfg.lines.result); if (next) { next.textContent = answer.next_runs; next.hidden = answer.never === true; } if (never) { never.hidden = answer.never !== true; } if (result) { result.textContent = answer.result; }", $script, $page);
+            self::assertStringContainsString("function show(answer) { var next = document.getElementById(cfg.lines.next); var never = document.getElementById(cfg.lines.never); var result = document.getElementById(cfg.lines.result); if (next) { next.textContent = answer.next_runs; next.hidden = answer.never === true; } if (never) { never.hidden = answer.never !== true; } if (result) { result.textContent = keepRefused() ? '' : answer.result; }", $script, $page);
             self::assertStringContainsString('function showRuns() { var choice = every ? every.value : \'\'; var shown = cfg.shows[choice] || []; var next = document.getElementById(cfg.lines.next); var never = document.getElementById(cfg.lines.never);', $script, $page);
             self::assertSame(3, substr_count($script, 'document.getElementById(cfg.lines.next)'), $page . ': in showRuns, show and ask, each when it runs');
-            self::assertSame(1, substr_count($script, 'document.getElementById(cfg.lines.result)'), $page . ': only in show');
+            self::assertSame(2, substr_count($script, 'document.getElementById(cfg.lines.result)'), $page . ': in show and in quiet (SCREENS-4 V7), each when it runs');
             self::assertSame(['next' => 'relical-next-runs', 'never' => 'relical-never-runs', 'result' => 'relical-keep-result'], PageMarkup::config($html, 'relical-runs')['lines'], $page);
         }
 
@@ -2398,8 +2399,8 @@ final class BackupJobsViewTest extends TestCase
     public function testJ5IsSaidOnceOnASavedJobsPage(): void
     {
         $html = self::edit(self::job(), self::runsResults(), self::locks());
-        // The page's own script, the last one (the Runs script stands inside #relical-job).
-        $script = (string) preg_replace('/\s+/', ' ', (string) preg_replace('#^\s*//.*$#m', '', substr($html, (int) strrpos($html, '<script'))));
+        // The page's own script (the Runs script stands inside #relical-job; the refusals' script after it).
+        $script = PageMarkup::script($html, 'relical-job');
 
         self::assertStringContainsString("var runsRow = every && every.closest ? every.closest('.form-row') : null;", $script);
         self::assertStringContainsString(

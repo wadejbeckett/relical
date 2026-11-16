@@ -4,7 +4,7 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 echo $this->render('restore/_style.phtml');
 ?>
 <?php if (($this->jobName ?? '') !== ''): ?>
-<p>Job: <strong><?php echo $e($this->jobName); ?></strong></p>
+<p id="relical-database-job">These are the backups of the job <strong><?php echo $e($this->jobName); ?></strong>.</p>
 <?php endif; ?>
 <p>
     The database is restored as an SQL file, <code>&lt;database&gt;.sql</code>,

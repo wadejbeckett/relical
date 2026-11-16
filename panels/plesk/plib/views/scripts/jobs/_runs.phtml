@@ -17,14 +17,20 @@
  * (both pages include this file after their Keep row), puts the fields
  * in this row in their order and shows only those of the chosen choice:
  * at [01] : [00]; every [6] hours at minute [00]; on [Sunday] at [01] :
- * [00]; on day [1] at [01] : [00]. After every change of a Run this job field or a Keep
+ * [00]; on day [1] at [01] : [00]. Each phrase ("every [6] hours at
+ * minute [00]", "on [Sunday]", "on day [1]", "at [01] : [00]") stands in
+ * a group of its own that never breaks, so the row breaks only between
+ * phrases (SCREENS-4 V9). After every change of a Run this job field or a Keep
  * box it asks jobs/next-runs again (POST, with Plesk's forgery token and
  * a `seq` it raises each time), uses only the answer to its latest
  * request, shows "Next runs: working them out…" while it waits and the
  * failure lines when the answer cannot be had. Times and counts are the
  * core's: the page never works them out and never reads the browser's
  * zone. It looks the three lines up each time it uses them, so it does
- * not depend on where the page includes it. Without the script the fields stand as
+ * not depend on where the page includes it. While a Keep field carries
+ * Plesk's field error the line under Keep stays empty: the error says
+ * what the line would (SCREENS-4 V7); the change that takes the error
+ * away asks again, and the answer fills the line. Without the script the fields stand as
  * rows of the form, the lines show the values the page opened with, and
  * the page still works (layout rule 12).
  *
@@ -50,10 +56,12 @@ $forecast = $this->forecast;
         return input && input.closest ? input.closest('.form-row') : null;
     }
 
-    // The fields in one row, each with its words before it.
+    // The fields in one row, each with its words before it, phrase by
+    // phrase: the words and selects of one phrase stay on one line.
     var fields = document.getElementById('relical-runs-fields');
     var rows = {};
-    cfg.fields.forEach(function (name) { var row = rowOf(name); if (row) { rows[name] = row; if (fields) { fields.appendChild(row); } } });
+    var groups = [];
+    cfg.groups.forEach(function (names) { var group = document.createElement('span'); group.className = 'relical-phrase'; names.forEach(function (name) { var row = rowOf(name); if (row) { rows[name] = row; group.appendChild(row); } }); groups.push({node: group, names: names}); if (fields) { fields.appendChild(group); } });
 
     // Only the fields of the chosen choice; "Only when I press Run now"
     // shows its grey line in place of Next runs.
@@ -64,6 +72,8 @@ $forecast = $this->forecast;
         var next = document.getElementById(cfg.lines.next);
         var never = document.getElementById(cfg.lines.never);
         cfg.fields.forEach(function (name) { if (name !== cfg.every && rows[name]) { rows[name].style.display = shown.indexOf(name) < 0 ? 'none' : ''; } });
+        // A phrase whose fields the choice does not show takes no place in the row.
+        groups.forEach(function (group) { group.node.hidden = !group.names.some(function (name) { return name === cfg.every || shown.indexOf(name) >= 0; }); });
         if (never) { never.hidden = choice !== cfg.none; }
         if (next) { next.hidden = choice === cfg.none; }
     }
@@ -77,6 +87,17 @@ $forecast = $this->forecast;
         var meta = document.querySelector('meta[name="forgery_protection_token"]');
         return input ? input.value : (meta ? meta.getAttribute('content') : '');
     }
+    // Whether a Keep field (its radios, its boxes) carries Plesk's field
+    // error: the row marked, or an error line of the row's own shown.
+    function keepRefused() {
+        return cfg.keep.some(function (name) {
+            var input = document.querySelector('[name="' + name + '"]');
+            var row = input && input.closest ? input.closest('.form-row') : null;
+            if (!row) { return false; }
+            if (row.classList.contains('error')) { return true; }
+            return Array.prototype.some.call(row.querySelectorAll('.field-errors'), function (span) { return span.closest('.form-row') === row && span.style.display !== 'none' && span.textContent.trim() !== ''; });
+        });
+    }
     // The lines are looked up each time an answer is shown, not as the
     // script runs: when the result line (#relical-keep-result) was drawn
     // after this script, a lookup made then found nothing and Add a job's
@@ -87,7 +108,7 @@ $forecast = $this->forecast;
         var result = document.getElementById(cfg.lines.result);
         if (next) { next.textContent = answer.next_runs; next.hidden = answer.never === true; }
         if (never) { never.hidden = answer.never !== true; }
-        if (result) { result.textContent = answer.result; }
+        if (result) { result.textContent = keepRefused() ? '' : answer.result; }
     }
     function ask() {
         timer = null;
@@ -130,6 +151,14 @@ $forecast = $this->forecast;
     }
     document.addEventListener('change', asks);
     document.addEventListener('input', asks);
+    // Plesk writes a refused save's errors into the page without drawing
+    // it again: the line under Keep empties as soon as a Keep field's
+    // error shows. The line is only emptied, so the watch does not wake
+    // itself.
+    function quiet() { var result = document.getElementById(cfg.lines.result); if (result && result.textContent !== '' && keepRefused()) { result.textContent = ''; } }
+    var keepRow = document.getElementById(cfg.keepRow);
+    if (keepRow && window.MutationObserver) { new MutationObserver(quiet).observe(keepRow, {attributes: true, attributeFilter: ['class', 'style'], childList: true, characterData: true, subtree: true}); }
+    quiet();
     showRuns();
 })();
 </script>

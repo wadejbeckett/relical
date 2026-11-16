@@ -251,24 +251,22 @@ final class RestoreViewTest extends TestCase
             foreach (['j1', 'j2', 'j3'] as $job) {
                 $case = self::cases()[$name];
                 $html = self::render(self::VIEWS, $case['view'], array_merge($case['vars'], self::withJob($job, false, $jobs)));
-                self::assertStringContainsString('<p>Job: <strong>' . $jobs[$job]['name'] . '</strong></p>', $html, $name . ' ' . $job);
+                self::assertStringContainsString('<p id="relical-' . $name . '-job">These are the backups of the job <strong>' . $jobs[$job]['name'] . '</strong>.</p>', $html, $name . ' ' . $job);
                 self::assertSame([], PageMarkup::duplicateIds($html), $name . ' ' . $job);
             }
         }
     }
 
-    /** A choice with one built option is plain text: no select and no Show. */
+    /** A choice with one built option: no select, no Show and no "Job:" line; the paragraph names the job (SCREENS-4 C18). */
     public function testOneJobAndNoNightlyBackupIsPlainText(): void
     {
         $case = self::cases()['index'];
         $html = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob('j1', false), ['features' => ['files', 'db']]));
 
-        self::assertStringContainsString('<p>Job: <strong>Website &lt;backup&gt;</strong></p>', $html);
-        foreach (['<select', '<form', 'Show</button>', \Noiz\Relical\RestoreRequest::NO_JOB_LABEL] as $absent) {
+        foreach (['<select', '<form', 'Show</button>', 'Job:', \Noiz\Relical\RestoreRequest::NO_JOB_LABEL] as $absent) {
             self::assertStringNotContainsString($absent, $html, $absent);
         }
-        self::assertStringContainsString('These are the backups of the job <strong>Website &lt;backup&gt;</strong>.', $html);
-        self::assertLessThan(strpos($html, 'These are the backups'), strpos($html, '<p>Job: '));
+        self::assertSame(1, substr_count($html, 'These are the backups of the job <strong>Website &lt;backup&gt;</strong>.'));
     }
 
     public function testAJobListThatCannotBeReadIsSaidAndThe030PageStays(): void
@@ -287,9 +285,10 @@ final class RestoreViewTest extends TestCase
         foreach (['files', 'database'] as $name) {
             $case = self::cases()[$name];
             $html = self::render(self::VIEWS, $case['view'], array_merge($case['vars'], self::withJob('j1')));
-            self::assertStringContainsString('<p>Job: <strong>Website &lt;backup&gt;</strong></p>', $html, $name);
+            $line = '<p id="relical-' . $name . '-job">These are the backups of the job <strong>Website &lt;backup&gt;</strong>.</p>';
+            self::assertStringContainsString($line, $html, $name);
             $golden = (string) file_get_contents(self::GOLDEN . $name . '.html');
-            self::assertSame($golden, str_replace("<p>Job: <strong>Website &lt;backup&gt;</strong></p>\n", '', $html), $name . ': nothing else changes');
+            self::assertSame($golden, str_replace($line . "\n", '', $html), $name . ': nothing else changes');
         }
     }
 

@@ -3,8 +3,12 @@
  * The restore points of a subscription. For an administrator whose
  * subscription a job covers, the Job choice comes first: the jobs, and
  * "No job (the nightly backup)" only where the 0.3.0 settings are saved
- * (RestoreRequest::jobChoices()); one choice is plain text. Without a job
- * the page is the 0.3.0 page.
+ * (RestoreRequest::jobChoices()). The select and Show stand on one line
+ * at one height, with the paragraph's usual gap under the row; their
+ * rules stand here, by the row's id, because restore/_style.phtml is the
+ * 0.3.0 and customer pages' too. With one choice there is no select and
+ * no line of its own: the paragraph under it names the job (SCREENS-4
+ * C18). Without a job the page is the 0.3.0 page.
  *
  * @var pm_View $this
  */
@@ -17,7 +21,12 @@ $points = $this->points;
 <?php endif; ?>
 <?php $choices = $this->jobChoices ?? []; ?>
 <?php if (count($choices) > 1): ?>
-<form method="get" action="<?php echo $e($this->jobFormUrl); ?>">
+<style type="text/css">
+#relical-restore-job { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin: 0 0 1em; }
+#relical-restore-job > label { align-self: center; }
+#relical-restore-job > .relical-button { padding-top: 0; padding-bottom: 0; }
+</style>
+<form method="get" action="<?php echo $e($this->jobFormUrl); ?>" id="relical-restore-job">
     <input type="hidden" name="dom_id" value="<?php echo $e($this->domainId); ?>">
     <label for="relical-job">Job</label>
     <select id="relical-job" name="job">
@@ -27,8 +36,6 @@ $points = $this->points;
     </select>
     <button type="submit" class="relical-button">Show</button>
 </form>
-<?php elseif (count($choices) === 1): ?>
-<p>Job: <strong><?php echo $e(reset($choices)); ?></strong></p>
 <?php endif; ?>
 <?php if (($this->jobName ?? '') !== ''): ?>
 <p>

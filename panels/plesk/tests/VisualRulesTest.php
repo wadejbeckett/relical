@@ -28,8 +28,11 @@ use ReflectionMethod;
  * their parts together, take the page's width and scroll in their own box
  * (V6, V6a, V6b), Overview's steps in one set of columns with one rule
  * under them and step 3's "Not available yet" said once (V10, V11), a job
- * that is off named on Overview (8a), and messages with a full stop (V13).
- * The pages are rendered with the
+ * that is off named on Overview (8a), and messages with a full stop (V13);
+ * and those S4-V1c builds: a refusal said once and gone when its field
+ * changes (V7, V8), phrases that stay together (V9, C15, C16), facts on
+ * the label column (V12), a job that is off (C17) and the restore pages'
+ * job row (C18). The pages are rendered with the
  * view stand-ins of the tests that own them (their private helpers,
  * called by reflection), so every page is drawn as those tests draw it.
  */
@@ -698,5 +701,228 @@ final class VisualRulesTest extends TestCase
             static fn (array $args): array => throw new \LogicException('nothing is sent')
         );
         self::assertSame('Back up must be the whole subscription or only these parts.', $outcome['message']);
+    }
+
+    // ----- S4-V1c: (7) a job that is off -----
+
+    /** The three slots of BackupJobsViewTest's next-runs stand-in, in the list form. */
+    private const SLOTS = 'Fri 13 Nov 01:00 · Sat 14 Nov 01:00 · Sun 15 Nov 01:00';
+
+    public function testAJobThatIsOffGivesItsNextRunsOnceItIsTurnedOn(): void
+    {
+        self::assertSame('Next runs once it is turned on: %s.', BackupJobsView::NEXT_RUNS_OFF);
+        self::assertSame('Next runs: %s.', BackupJobsView::NEXT_RUNS);
+        $results = self::call(BackupJobsViewTest::class, 'fixtureResults');
+        $locks = self::call(BackupJobsViewTest::class, 'locks');
+        $on = self::job(['files', 'db']);
+        $off = array_merge($on, ['enabled' => false]);
+
+        $offPage = self::call(BackupJobsViewTest::class, 'edit', $off, $results, $locks);
+        self::assertStringContainsString('<span class="relical-hint hint" id="relical-next-runs" aria-live="polite">Next runs once it is turned on: ' . self::SLOTS . '.</span>', $offPage);
+        self::assertStringContainsString('<tr><td>Next run</td><td>—</td></tr>', $offPage, 'the fact stays the dash');
+        $onPage = self::call(BackupJobsViewTest::class, 'edit', $on, $results, $locks);
+        self::assertStringContainsString('<span class="relical-hint hint" id="relical-next-runs" aria-live="polite">Next runs: ' . self::SLOTS . '.</span>', $onPage);
+        self::assertStringNotContainsString('once it is turned on', $onPage);
+
+        // jobs/next-runs on the page of a job that is off: the job's own record says it is off.
+        $cli = static function (array $args): array {
+            $data = ['slots' => ['2026-11-13T01:00:00Z', '2026-11-14T01:00:00Z', '2026-11-15T01:00:00Z'], 'slots_local' => ['2026-11-13T01:00:00+00:00', '2026-11-14T01:00:00+00:00', '2026-11-15T01:00:00+00:00'], 'kept' => 29, 'oldest_hours' => 7608];
+
+            return ['code' => 0, 'data' => $data, 'stdout' => (string) json_encode($data), 'stderr' => '', 'timed_out' => false];
+        };
+        $values = array_merge(array_column(BackupJobsView::jobFields($off), 'value', 'name'), ['job_id' => 'j1', 'seq' => '3']);
+        $post = static fn (string $element): mixed => $values[$element] ?? null;
+        $now = new DateTimeImmutable('2026-11-12T10:20:00Z');
+        self::assertSame('Next runs once it is turned on: ' . self::SLOTS . '.', BackupJobsView::nextRuns(true, $post, static fn (string $id): array => $off, $cli, $now)['next_runs']);
+        self::assertSame('Next runs: ' . self::SLOTS . '.', BackupJobsView::nextRuns(true, $post, static fn (string $id): array => $on, $cli, $now)['next_runs']);
+        // The controller draws the page of a job that is off with the same words.
+        self::assertStringContainsString("BackupJobsView::forecast([\$form, 'getValue'], (array) \$record['keep'], self::nextRunsCli(), new DateTimeImmutable('now'), \$record['enabled'] !== true)", (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php'));
+    }
+
+    // ----- S4-V1c: V12 the facts on the label column -----
+
+    public function testTheFactsAboveAFormStandOnTheLabelColumn(): void
+    {
+        self::assertSame('color: #777; width: 216px; box-sizing: border-box; padding-right: 16px;', self::rules('index/_destination-style.phtml')['.relical-facts td:first-child'] ?? null);
+        $saved = self::destinationPages()['a saved destination'];
+        self::assertStringContainsString('<table class="relical-table relical-facts">', $saved);
+        self::assertStringContainsString('<table class="relical-table relical-facts">', self::jobPage(['files', 'db']));
+    }
+
+    // ----- S4-V1c: (9) the restore pages' job row -----
+
+    public function testTheRestorePagesNameTheJobInOneSentence(): void
+    {
+        $one = ['j1' => ['name' => 'Website <backup>', 'sources' => ['files', 'db']]];
+        $two = $one + ['j2' => ['name' => 'Site archive', 'sources' => ['files', 'db']]];
+        $case = RestoreViewTest::cases()['index'];
+
+        // One job choice: no "Job:" line; the paragraph names the job.
+        $html = RestoreViewTest::render(RestoreViewTest::VIEWS, 'index', array_merge($case['vars'], self::call(RestoreViewTest::class, 'withJob', 'j1', false, $one)));
+        self::assertStringNotContainsString('Job:', $html);
+        self::assertStringNotContainsString('<form', $html);
+        self::assertStringNotContainsString('relical-restore-job', $html, 'no row and no style of the row');
+        self::assertSame(1, substr_count($html, 'These are the backups of the job <strong>Website &lt;backup&gt;</strong>.'));
+
+        // Two choices: the select and Show on one line, at one height, the paragraph's usual gap under the row.
+        $html = RestoreViewTest::render(RestoreViewTest::VIEWS, 'index', array_merge($case['vars'], self::call(RestoreViewTest::class, 'withJob', 'j2', false, $two)));
+        self::assertMatchesRegularExpression('#<form method="get" action="[^"]*" id="relical-restore-job">\s*<input type="hidden" name="dom_id" value="17">\s*<label for="relical-job">Job</label>\s*<select id="relical-job" name="job">#', $html);
+        self::assertStringContainsString('<button type="submit" class="relical-button">Show</button>', $html);
+        preg_match_all('#<style[^>]*>(.*?)</style>#s', $html, $styles);
+        $rules = [];
+        foreach ($styles[1] as $css) {
+            preg_match_all('/([^{}]+)\{([^}]*)\}/', $css, $m, PREG_SET_ORDER);
+            foreach ($m as $rule) {
+                $rules[trim($rule[1])] = trim($rule[2]);
+            }
+        }
+        self::assertSame('display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin: 0 0 1em;', $rules['#relical-restore-job'] ?? null);
+        self::assertSame('align-self: center;', $rules['#relical-restore-job > label'] ?? null);
+        self::assertSame('padding-top: 0; padding-bottom: 0;', $rules['#relical-restore-job > .relical-button'] ?? null);
+        // The shared style of the 0.3.0 and customer pages is not changed (their goldens hold it).
+        self::assertStringNotContainsString('relical-restore-job', (string) file_get_contents(self::VIEWS . 'restore/_style.phtml'));
+
+        // The files and database pages: the job in the sentence of the mail page.
+        foreach (['files' => 'relical-files-job', 'database' => 'relical-database-job'] as $name => $id) {
+            $page = RestoreViewTest::cases()[$name];
+            $html = RestoreViewTest::render(RestoreViewTest::VIEWS, $page['view'], array_merge($page['vars'], self::call(RestoreViewTest::class, 'withJob', 'j1', false, $one)));
+            self::assertStringContainsString('<p id="' . $id . '">These are the backups of the job <strong>Website &lt;backup&gt;</strong>.</p>', $html, $name);
+            self::assertStringNotContainsString('Job:', $html, $name);
+        }
+    }
+
+    // ----- S4-V1c: V9, C15, C16 phrases that stay together -----
+
+    public function testThePhrasesOfRunThisJobStayTogether(): void
+    {
+        self::assertSame(
+            [['job_runs_every'], ['job_runs_hours', 'job_runs_minute'], ['job_runs_weekday'], ['job_runs_month_day'], ['job_runs_at_hour', 'job_runs_at_minute']],
+            BackupJobsView::runsScript()['groups']
+        );
+        // Every field of the row is in exactly one phrase.
+        self::assertEqualsCanonicalizing(BackupJobsView::RUNS_ELEMENTS, array_merge(...BackupJobsView::runsScript()['groups']));
+        $rules = self::rules('jobs/_style.phtml');
+        self::assertSame('display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; max-width: 100%; white-space: nowrap;', $rules['#relical-runs-fields > .relical-phrase'] ?? null);
+        self::assertSame('display: none;', $rules['#relical-runs-fields > .relical-phrase[hidden]'] ?? null);
+        // A field error inside a phrase takes a line of its own under it and wraps as text does.
+        self::assertSame('order: 9; flex: 0 0 100%; white-space: normal;', $rules['#relical-runs-fields .field-errors'] ?? null);
+        foreach (['add' => self::call(BackupJobsViewTest::class, 'add'), 'a job\'s page' => self::jobPage(['files', 'db'])] as $page => $html) {
+            $script = PageMarkup::script($html, 'relical-runs');
+            self::assertStringContainsString(
+                "cfg.groups.forEach(function (names) { var group = document.createElement('span'); group.className = 'relical-phrase'; "
+                . "names.forEach(function (name) { var row = rowOf(name); if (row) { rows[name] = row; group.appendChild(row); } }); "
+                . "groups.push({node: group, names: names}); if (fields) { fields.appendChild(group); } });",
+                $script,
+                $page
+            );
+            // A phrase whose fields the choice does not show takes no place in the row.
+            self::assertStringContainsString(
+                "groups.forEach(function (group) { group.node.hidden = !group.names.some(function (name) { return name === cfg.every || shown.indexOf(name) >= 0; }); });",
+                $script,
+                $page
+            );
+        }
+    }
+
+    public function testTheCountAndShowThemStandOnTheRadiosLine(): void
+    {
+        $html = self::call(BackupJobsViewTest::class, 'add');
+        self::assertStringContainsString(
+            '<span class="relical-count-line hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count">334 subscriptions</span> · '
+            . '<span class="relical-not-available" aria-disabled="true" id="relical-job-show-them">Show them (not yet available)</span></span>',
+            $html
+        );
+        // The helper stays under the radio, after the line.
+        self::assertMatchesRegularExpression('#id="relical-job-count-line">.*?</span></span>\s*<span class="relical-hint hint">Every subscription\. New ones are included as they are created\.</span>#s', $html);
+        // A count that cannot be read: Show them alone, no separator.
+        self::assertStringContainsString(
+            '<span class="relical-count-line hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count"></span>'
+            . '<span class="relical-not-available" aria-disabled="true" id="relical-job-show-them">Show them (not yet available)</span></span>',
+            self::call(BackupJobsViewTest::class, 'add', ['d1' => 'Backup server'], [], null)
+        );
+        // The script puts the line after the radio's label.
+        self::assertStringContainsString(
+            "var countLine = document.getElementById(cfg.covers.countLine); var serverRadio = radio(cfg.names.covers, 'server'); "
+            . "var serverLabel = serverRadio && serverRadio.closest ? serverRadio.closest('.indent-box') : null; serverLabel = serverLabel ? serverLabel.querySelector('label') : null; "
+            . "if (countLine && serverLabel && serverLabel.parentNode) { serverLabel.parentNode.insertBefore(countLine, serverLabel.nextSibling); }",
+            PageMarkup::script($html, 'relical-job')
+        );
+        self::assertSame('relical-job-count-line', PageMarkup::config($html, 'relical-job')['covers']['countLine']);
+        $rules = self::rules('jobs/_style.phtml');
+        self::assertSame('display: inline; margin: 0 0 0 8px; white-space: nowrap;', $rules['#relical-job-count-line'] ?? null);
+        // C16: the Log files tick stands at the field column; the Keep boxes keep the indent of a box under a radio.
+        self::assertSame('margin: 2px 0 6px;', $rules['#relical-job-logs'] ?? null);
+        self::assertSame('margin: 2px 0 6px 24px;', $rules['#relical-keep-table'] ?? null);
+        self::assertArrayNotHasKey('#relical-keep-table, #relical-job-logs', $rules);
+    }
+
+    // ----- S4-V1c: (12) a refusal said once and gone when its field changes -----
+
+    /** @return array<string, string> the four forms of ours */
+    private static function forms(): array
+    {
+        $pages = self::destinationPages();
+
+        return [
+            'Add a destination' => $pages['Add a destination'],
+            'a saved destination' => $pages['a saved destination'],
+            'Add a job' => self::call(BackupJobsViewTest::class, 'add'),
+            'a job\'s page' => self::jobPage(['files', 'db']),
+        ];
+    }
+
+    public function testEveryFormTakesAFieldsRefusalAwayWhenTheFieldChanges(): void
+    {
+        $keep = array_merge(['job_keep_mode'], array_values(BackupJobsView::KEEP_ELEMENTS));
+        self::assertSame($keep, BackupJobsView::keepFields());
+        foreach (self::forms() as $page => $html) {
+            // Once on the page, after the form, so the fields exist when it runs.
+            self::assertSame(1, substr_count($html, 'id="relical-refusals"'), $page);
+            self::assertGreaterThan(strrpos($html, '</form>'), strpos($html, 'id="relical-refusals"'), $page);
+            self::assertSame([], PageMarkup::scriptsBeforeForm($html), $page);
+            self::assertSame($page === 'Add a job' ? [$keep] : [], PageMarkup::config($html, 'relical-refusals')['together'], $page);
+            $script = PageMarkup::script($html, 'relical-refusals');
+            self::assertStringContainsString(
+                "function clearRefusal(row) { if (!row) { return; } Array.prototype.forEach.call(row.querySelectorAll('.field-errors'), function (span) { if (span.closest('.form-row') !== row) { return; } span.innerHTML = ''; span.style.display = 'none'; }); row.classList.remove('error'); }",
+                $script,
+                $page
+            );
+            self::assertStringContainsString(
+                "function changed(event) { var field = event.target; if (!field || !field.name) { return; } var name = field.name.replace(/\[\]$/, ''); clearRefusal(rowOf(field)); "
+                . "cfg.together.forEach(function (names) { if (names.indexOf(name) < 0) { return; } names.forEach(function (other) { clearRefusal(rowOf(document.querySelector('[name=\"' + other + '\"], [name=\"' + other + '[]\"]'))); }); }); } "
+                . "document.addEventListener('input', changed, true); document.addEventListener('change', changed, true);",
+                $script,
+                $page
+            );
+        }
+    }
+
+    public function testTheLineUnderKeepIsEmptyWhileAKeepFieldIsRefused(): void
+    {
+        // The page script: the line is emptied while a Keep field carries a field error, and the answer is not written then.
+        $script = PageMarkup::script(self::call(BackupJobsViewTest::class, 'add'), 'relical-runs');
+        self::assertStringContainsString(
+            "function keepRefused() { return cfg.keep.some(function (name) { var input = document.querySelector('[name=\"' + name + '\"]'); var row = input && input.closest ? input.closest('.form-row') : null; "
+            . "if (!row) { return false; } if (row.classList.contains('error')) { return true; } return Array.prototype.some.call(row.querySelectorAll('.field-errors'), function (span) { return span.closest('.form-row') === row && span.style.display !== 'none' && span.textContent.trim() !== ''; }); }); }",
+            $script
+        );
+        self::assertStringContainsString("if (result) { result.textContent = keepRefused() ? '' : answer.result; }", $script);
+        self::assertStringContainsString(
+            "function quiet() { var result = document.getElementById(cfg.lines.result); if (result && result.textContent !== '' && keepRefused()) { result.textContent = ''; } } "
+            . "var keepRow = document.getElementById(cfg.keepRow); if (keepRow && window.MutationObserver) { new MutationObserver(quiet).observe(keepRow, {attributes: true, attributeFilter: ['class', 'style'], childList: true, characterData: true, subtree: true}); } quiet();",
+            $script
+        );
+        self::assertSame(BackupJobsView::keepFields(), BackupJobsView::runsScript()['keep']);
+        self::assertSame('relical-job-keep', BackupJobsView::runsScript()['keepRow']);
+
+        // The page drawn after a refused save: no line under Keep while a Keep field is refused.
+        $forecast = ['ok' => true, 'next_runs' => 'Next runs: x.', 'result' => BackupJobRules::KEEP_ZERO];
+        self::assertSame(['ok' => true, 'next_runs' => 'Next runs: x.', 'result' => ''], BackupJobsView::keepSaidOnce($forecast, static fn (string $element): bool => $element === 'job_keep_yearly'));
+        self::assertSame(['ok' => true, 'next_runs' => 'Next runs: x.', 'result' => ''], BackupJobsView::keepSaidOnce($forecast, static fn (string $element): bool => $element === 'job_keep_mode'));
+        self::assertSame($forecast, BackupJobsView::keepSaidOnce($forecast, static fn (string $element): bool => $element === 'job_name'), 'a refusal elsewhere leaves the line');
+        self::assertStringContainsString(
+            "\$forecast = BackupJobsView::keepSaidOnce(\$forecast, static fn (string \$element): bool => \$form->getElement(\$element) !== null && \$form->getElement(\$element)->hasErrors());",
+            (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php')
+        );
     }
 }
