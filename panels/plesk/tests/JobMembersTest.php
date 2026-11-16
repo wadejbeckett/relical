@@ -556,9 +556,18 @@ final class JobMembersTest extends TestCase
         file_put_contents($target, (string) file_get_contents(self::FIXTURE));
         symlink($target, $this->path());
 
-        $result = $this->update([self::sub(self::A, 'example.test', true)], '2026-11-16T10:00:00Z');
+        // B's switch is unread: read through the link, the target's list
+        // would keep B; refused, the choice alone does not take it.
+        $result = $this->update(
+            [self::sub(self::A, 'example.test', true), self::sub(self::B, 'shop.example.test', null, true, 18)],
+            '2026-11-16T10:30:00Z',
+        );
 
-        self::assertNotNull($result['note']);
+        self::assertSame(['j1' => [self::A]], JobMembers::lists($result['state']));
+        self::assertSame(
+            ['name' => '', 'reason' => 'backup jobs: ' . $this->path() . ' cannot be read (it is a symbolic link); this run takes each job\'s subscriptions from its choice alone and leaves the file as it is'],
+            $result['note'],
+        );
         self::assertTrue(is_link($this->path()));
         self::assertSame(file_get_contents(self::FIXTURE), file_get_contents($target));
     }
