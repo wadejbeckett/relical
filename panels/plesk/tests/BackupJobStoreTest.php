@@ -717,6 +717,8 @@ final class BackupJobStoreTest extends TestCase
         // A record of a job that is not the whole subscription has no
         // whole_subscription key (encode()); an override may add one.
         $created = array_diff_key(BackupJobRules::create('j1', $values, 'admin', self::NOW), ['whole_subscription' => true]);
+        // Nor a `yearly` of 0 in its Keep (keepFile()).
+        $created['keep'] = array_diff_key($created['keep'], ['yearly' => 0]);
         $record = array_diff_key(array_replace($created, $override), array_flip($drop));
         self::assertSame(BackupJobRules::create('j1', $values, 'admin', self::NOW), BackupJobRules::decode(json_encode($created, JSON_THROW_ON_ERROR), 'j1'));
 
@@ -1112,6 +1114,62 @@ final class BackupJobStoreTest extends TestCase
         self::assertStringNotContainsString('yearly', (string) file_get_contents($this->dir . '/etc/jobs/j2.json'));
         self::assertSame(['hourly', 'daily', 'weekly', 'monthly', 'last', 'everything'], array_keys(BackupJobRules::configEntry($plain)['keep']));
         self::assertSame($plain, BackupJobRules::decode(BackupJobRules::encode($plain), 'j2'));
+    }
+
+    /**
+     * A record file is read as strictly as it is written: its years line
+     * stands between `monthly` and `last`, the Keep's keys in their order,
+     * and only above 0 (the extension never writes `yearly` 0), so every
+     * record that reads writes back byte for byte.
+     */
+    public function testARecordReadsAYearsLineOnlyInItsPlaceAndOnlyAboveZero(): void
+    {
+        $record = $this->store()->add('admin', BackupJobRules::addPayload(self::payload(self::FORM)), ['d1']);
+        $file = json_decode(BackupJobRules::encode(['keep' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => 2, 'last' => 0, 'everything' => false]] + $record), true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame(['hourly', 'daily', 'weekly', 'monthly', 'yearly', 'last', 'everything'], array_keys($file['keep']));
+        self::assertSame(2, BackupJobRules::decode(json_encode($file, JSON_THROW_ON_ERROR), 'j1')['keep']['yearly'], 'in its place it reads');
+
+        $bad = [
+            'yearly after last' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'yearly' => 3, 'everything' => false],
+            'yearly first' => ['yearly' => 3, 'hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => false],
+            'yearly 0 written' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => 0, 'last' => 0, 'everything' => false],
+            'counts out of order' => ['daily' => 14, 'hourly' => 0, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => false],
+        ];
+        foreach ($bad as $case => $keep) {
+            try {
+                BackupJobRules::decode(json_encode(['keep' => $keep] + $file, JSON_THROW_ON_ERROR), 'j1');
+                self::fail('a record with ' . $case . ' was read');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('keep', $e->getMessage(), $case);
+            }
+        }
+    }
+
+    /**
+     * An add payload may leave `yearly` out, but where it is there it
+     * stands between `monthly` and `last` (contract, "Job records: years
+     * in Keep and Run now only"); a payload that sends `yearly` 0 in its
+     * place is taken, as the built form's payload is.
+     */
+    public function testAnAddPayloadTakesAYearsLineOnlyBetweenMonthlyAndLast(): void
+    {
+        $inPlace = ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'yearly' => 0, 'last' => 0, 'everything' => false];
+        self::assertSame($inPlace, BackupJobRules::addPayload(self::payload(['keep' => $inPlace] + self::FORM))['keep']);
+
+        $bad = [
+            'yearly after last' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'yearly' => 2, 'everything' => false],
+            'yearly first' => ['yearly' => 2, 'hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => false],
+            'yearly before monthly' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'yearly' => 2, 'monthly' => 12, 'last' => 0, 'everything' => false],
+            'yearly after everything' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => false, 'yearly' => 2],
+        ];
+        foreach ($bad as $case => $keep) {
+            try {
+                BackupJobRules::addPayload(self::payload(['keep' => $keep] + self::FORM));
+                self::fail('an add payload with ' . $case . ' was taken');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('yearly', $e->getMessage(), $case);
+            }
+        }
     }
 
     /**

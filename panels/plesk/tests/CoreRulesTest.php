@@ -259,7 +259,9 @@ final class CoreRulesTest extends TestCase
             'admin',
             '2026-11-13T09:00:00Z'
         );
-        $record['keep'] = $keep;
+        // The record file as the extension writes it: `yearly` only above
+        // 0 (a record that writes `yearly` 0 fails the read).
+        $record['keep'] = ($keep['yearly'] ?? null) === 0 ? array_diff_key($keep, ['yearly' => 0]) : $keep;
         $file = json_encode(array_diff_key($record, ['whole_subscription' => true]), JSON_THROW_ON_ERROR);
         $read = true;
         try {

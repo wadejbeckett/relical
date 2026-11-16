@@ -268,7 +268,7 @@ final class BackupJobRules
     public static function addPayload(string $json): array
     {
         $f = StrictJson::fields(StrictJson::object(self::payloadText($json), 'the job'), self::FIELDS, 'the job');
-        $f['keep'] = self::keepFields($f['keep'], 'keep');
+        $f['keep'] = self::keepFields($f['keep'], 'keep', false);
         self::bool($f['keep']['everything'], 'keep everything');
         if (!is_string($f['name']) || !is_string($f['destination'])) {
             throw new InvalidArgumentException('the job\'s name and destination must be strings');
@@ -530,7 +530,7 @@ final class BackupJobRules
         }
         $covers = StrictJson::fields($f['covers'], ['kind', 'items'], 'covers');
         $f['covers'] = ['kind' => $covers['kind'], 'items' => $covers['items']];
-        $f['keep'] = self::keepFields($f['keep'], 'the job record\'s keep');
+        $f['keep'] = self::keepFields($f['keep'], 'the job record\'s keep', true);
         if ($f['runs'] !== null) {
             $f['runs'] = StrictJson::fields($f['runs'], self::RUNS_KEYS, 'runs');
         }
@@ -716,16 +716,34 @@ final class BackupJobRules
     /**
      * A Keep object of a payload or a record file: exactly the six counts
      * and `everything`, or the five of a Keep written before `yearly`,
-     * which reads with `yearly` 0. The keys come back in KEEP_PAYLOAD_KEYS
-     * order, so a Keep is stored with `yearly` between `monthly` and
-     * `last` wherever the object wrote it.
+     * which reads with `yearly` 0. Where `yearly` is there it stands
+     * between `monthly` and `last`. A record file is read as strictly as
+     * it is written: its keys in KEEP_PAYLOAD_KEYS order (or the order of
+     * a Keep written before `yearly`) and `yearly` only above 0, since
+     * keepFile() writes no `yearly` 0, so every record that reads writes
+     * back byte for byte. The keys come back in KEEP_PAYLOAD_KEYS order.
      *
      * @return array<string, mixed>
      */
-    private static function keepFields(mixed $value, string $where): array
+    private static function keepFields(mixed $value, string $where, bool $record): array
     {
-        $yearly = $value instanceof \stdClass && array_key_exists('yearly', get_object_vars($value));
+        $have = $value instanceof \stdClass ? array_map('strval', array_keys(get_object_vars($value))) : [];
+        $yearly = in_array('yearly', $have, true);
         $f = StrictJson::fields($value, $yearly ? self::KEEP_PAYLOAD_KEYS : self::KEEP_PAYLOAD_KEYS_BEFORE_YEARLY, $where);
+        if ($yearly) {
+            $at = (int) array_search('yearly', $have, true);
+            if ($at === 0 || $have[$at - 1] !== 'monthly' || ($have[$at + 1] ?? null) !== 'last') {
+                throw new InvalidArgumentException(sprintf('%s writes "yearly" only between "monthly" and "last"', $where));
+            }
+        }
+        if ($record) {
+            if ($have !== ($yearly ? self::KEEP_PAYLOAD_KEYS : self::KEEP_PAYLOAD_KEYS_BEFORE_YEARLY)) {
+                throw new InvalidArgumentException(sprintf('%s must hold its keys in the order %s', $where, implode(', ', self::KEEP_PAYLOAD_KEYS)));
+            }
+            if ($yearly && $f['yearly'] === 0) {
+                throw new InvalidArgumentException(sprintf('%s writes "yearly" only above 0', $where));
+            }
+        }
         $out = [];
         foreach (self::KEEP_PAYLOAD_KEYS as $key) {
             $out[$key] = array_key_exists($key, $f) ? $f[$key] : 0;
