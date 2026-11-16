@@ -22,9 +22,10 @@
  * request, shows "Next runs: working them out…" while it waits and the
  * failure lines when the answer cannot be had. Times and counts are the
  * core's: the page never works them out and never reads the browser's
- * zone. Without the script the fields stand as rows of the form, the
- * lines show the values the page opened with, and the page still works
- * (layout rule 12).
+ * zone. It looks the three lines up each time it uses them, since the
+ * result line is drawn after it. Without the script the fields stand as
+ * rows of the form, the lines show the values the page opened with, and
+ * the page still works (layout rule 12).
  *
  * @var pm_View $this
  */
@@ -56,12 +57,11 @@ $forecast = $this->forecast;
     // Only the fields of the chosen choice; "Only when I press Run now"
     // shows its grey line in place of Next runs.
     var every = document.querySelector('[name="' + cfg.every + '"]');
-    var next = document.getElementById(cfg.lines.next);
-    var never = document.getElementById(cfg.lines.never);
-    var result = document.getElementById(cfg.lines.result);
     function showRuns() {
         var choice = every ? every.value : '';
         var shown = cfg.shows[choice] || [];
+        var next = document.getElementById(cfg.lines.next);
+        var never = document.getElementById(cfg.lines.never);
         cfg.fields.forEach(function (name) { if (name !== cfg.every && rows[name]) { rows[name].style.display = shown.indexOf(name) < 0 ? 'none' : ''; } });
         if (never) { never.hidden = choice !== cfg.none; }
         if (next) { next.hidden = choice === cfg.none; }
@@ -76,7 +76,14 @@ $forecast = $this->forecast;
         var meta = document.querySelector('meta[name="forgery_protection_token"]');
         return input ? input.value : (meta ? meta.getAttribute('content') : '');
     }
+    // The lines are looked up each time an answer is shown: the result
+    // line (#relical-keep-result) is drawn after this script on Add a job
+    // and on a saved job's page, so a lookup made as the script runs
+    // finds nothing (browser-check.md, slice 3, finding 4).
     function show(answer) {
+        var next = document.getElementById(cfg.lines.next);
+        var never = document.getElementById(cfg.lines.never);
+        var result = document.getElementById(cfg.lines.result);
         if (next) { next.textContent = answer.next_runs; next.hidden = answer.never === true; }
         if (never) { never.hidden = answer.never !== true; }
         if (result) { result.textContent = answer.result; }
@@ -92,6 +99,7 @@ $forecast = $this->forecast;
             var input = document.querySelector('[name="' + name + '"]:not([type="radio"])') || document.querySelector('input[type="radio"][name="' + name + '"]:checked');
             if (input && !input.disabled) { parts.push(encodeURIComponent(name) + '=' + encodeURIComponent(input.value)); }
         });
+        var next = document.getElementById(cfg.lines.next);
         if (next && every && every.value !== cfg.none) { next.textContent = cfg.waiting; }
         var request = new XMLHttpRequest();
         request.open('POST', cfg.url, true);

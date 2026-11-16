@@ -94,7 +94,7 @@ final class BackupJobsView
     public const TURN_OFF = 'Turn off';
     public const TURN_ON = 'Turn on';
     public const DUPLICATE = 'Duplicate';
-    /** Seconds between reloads of a job's page while its own run holds its lock. */
+    /** Seconds between reloads of a job's page, and of the Jobs list, while a job's own run holds its lock. */
     public const REFRESH_SECONDS = 5;
     /** The empty Jobs list (SCREENS-3 8b). */
     public const EMPTY = 'No jobs yet. A job says what is backed up, which subscriptions, when, and how long backups are kept.';
@@ -302,7 +302,7 @@ final class BackupJobsView
      * @param array{known: bool, running: bool, jobs: list<string>, message: string} $locks locks()
      * @param callable(string): string     $url          the page of a job id
      * @param ?DateTimeImmutable           $now          the server's clock, for "today" and "this year" in Next run (now when null)
-     * @return list<array{name: string, url: string, backs_up: array{text: string, line: string}, covers: string, destination: string, runs: string, keep: string, last_run: array{word: string, class: string, time: string, reason: string}, next_run: array{word: string, class: string, text: string}}>
+     * @return list<array{name: string, url: string, backs_up: array{text: string, line: string}, covers: string, destination: string, runs: string, keep: string, last_run: array{word: string, class: string, time: string, reason: string}, next_run: array{word: string, class: string, text: string}, running: bool}> `running`: the job's own run holds its lock
      */
     public static function rows(array $records, array $destinations, array $results, array $locks, callable $url, DateTimeZone $zone, ?int $subscriptions = null, ?DateTimeImmutable $now = null): array
     {
@@ -322,10 +322,30 @@ final class BackupJobsView
                 'keep' => self::keepColumn($record['keep']),
                 'last_run' => self::lastRun($id, $results, $locks, $zone),
                 'next_run' => self::nextRunCell($record, $results, $now),
+                'running' => self::busy($id, $locks) !== null,
             ];
         }
 
         return $rows;
+    }
+
+    /**
+     * How often the Jobs list reloads itself (SCREENS-3 section 8):
+     * REFRESH_SECONDS while any listed job's own run holds its lock, as a
+     * saved job's page does, else 0 (no reload). The rows say which, from
+     * the one read of the locks the list makes.
+     *
+     * @param list<array{running: bool}> $rows rows()
+     */
+    public static function listRefreshSeconds(array $rows): int
+    {
+        foreach ($rows as $row) {
+            if (($row['running'] ?? false) === true) {
+                return self::REFRESH_SECONDS;
+            }
+        }
+
+        return 0;
     }
 
     /**

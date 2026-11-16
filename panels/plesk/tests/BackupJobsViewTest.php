@@ -175,6 +175,8 @@ final class BackupJobsViewTest extends TestCase
             'rows' => $rows,
             'error' => $error,
             'resultsMessage' => $resultsMessage,
+            'refreshSeconds' => BackupJobsView::listRefreshSeconds($rows),
+            'refreshUrl' => '/modules/relical/index.php/jobs/index',
         ]);
     }
 
@@ -1223,7 +1225,7 @@ final class BackupJobsViewTest extends TestCase
             'it shows only while Website files is part of the job'
         );
         self::assertMatchesRegularExpression(
-            "/if \\(cfg\\.backUp\\.built\\.indexOf\\(tick\\.value\\) < 0\\) \\{ return; \\} tick\\.disabled = !parts;/",
+            "/if \\(cfg\\.backUp\\.built\\.indexOf\\(tick\\.value\\) < 0\\) \\{ return; \\} if \\(parts\\) \\{ .*? tick\\.disabled = false; return; \\} .*? tick\\.disabled = true;/",
             $script,
             'the ticks are greyed unless "Only these parts:" is chosen'
         );
@@ -1415,9 +1417,11 @@ final class BackupJobsViewTest extends TestCase
         foreach (['#relical-runs-fields .form-row > *', '#relical-keep-fields .form-row > *'] as $selector) {
             self::assertMatchesRegularExpression('/width: auto;.*float: none;.*margin: 0;/s', $body($selector), $selector);
         }
-        foreach (['#relical-runs-fields .form-row', '#relical-keep-fields .form-row'] as $selector) {
-            self::assertStringContainsString('display: flex', $body($selector), $selector);
-        }
+        self::assertStringContainsString('display: flex', $body('#relical-keep-fields .form-row'), 'each Keep sentence is one line');
+        // The Runs row's own form rows take no box (a field error then
+        // stands under the row): their fields are the flex items of
+        // #relical-runs-fields (testAFieldErrorStandsOnItsOwnLineUnderTheRunsAndKeepRows).
+        self::assertStringContainsString('display: contents', $body('#relical-runs-fields .form-row'));
         self::assertStringContainsString('flex-direction: row-reverse', $body('#relical-job-logs .form-row'), 'Leave out log files keeps its tick before its name');
 
         foreach ($rules as [$selector, $text]) {
@@ -2289,5 +2293,206 @@ final class BackupJobsViewTest extends TestCase
         [$decision, , $starts] = self::runNow(true, self::locks(), 'job-run: systemd-run relical-job-j1.service: Unit relical-job-j1.service was already loaded or has a fragment file.');
         self::assertSame(['level' => 'error', 'message' => 'Website backup could not be started: job-run: systemd-run relical-job-j1.service: Unit relical-job-j1.service was already loaded or has a fragment file.', 'started' => false], $decision);
         self::assertSame(1, $starts);
+    }
+
+    // ----- the browser pass of 16 November 2026 (browser-check.md, slice 3) -----
+
+    /**
+     * Finding 4: Add a job's result line never changed, because the Runs
+     * script took #relical-keep-result as it ran, before the element was
+     * drawn. No script of a jobs page looks an element up before it
+     * stands in the page, on any page and in any state, and the Runs
+     * script looks its three lines up when it uses them.
+     */
+    public function testNoJobsPageScriptLooksUpAnElementBeforeItStands(): void
+    {
+        $pages = [
+            'Add a job' => self::add(),
+            'Add a job with no destination' => self::add([]),
+            'Add a job refused' => self::add(self::DESTINATIONS, ['job_keep_yearly' => 'Keep at least one backup: set one line above 0.']),
+            'Add a job after Duplicate' => self::add(self::DESTINATIONS, [], 334, self::fixtureRecords()[2]),
+            'a saved job' => self::edit(self::job(), self::runsResults(), self::locks()),
+            'a saved whole-subscription job' => self::edit(self::wholeJob(), self::runsResults(), self::locks()),
+            'a saved job while it runs' => self::edit(self::job(), self::runsResults(), self::locks(false, ['j1'])),
+            'a job saved without Runs' => self::edit(self::sliceOneRecord(), self::runsResults(), self::locks()),
+            'the Jobs list' => self::index(BackupJobsView::rows([self::job()], self::DESTINATIONS, self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone())),
+            'the empty Jobs list' => self::index([]),
+        ];
+        foreach ($pages as $page => $html) {
+            self::assertSame([], PageMarkup::idsLookedUpBeforeTheyStand($html), $page);
+        }
+
+        // The Runs script asks for each line when it shows an answer.
+        foreach (['Add a job' => $pages['Add a job'], 'a saved job' => $pages['a saved job']] as $page => $html) {
+            $script = PageMarkup::script($html, 'relical-runs');
+            self::assertStringContainsString("function show(answer) { var next = document.getElementById(cfg.lines.next); var never = document.getElementById(cfg.lines.never); var result = document.getElementById(cfg.lines.result); if (next) { next.textContent = answer.next_runs; next.hidden = answer.never === true; } if (never) { never.hidden = answer.never !== true; } if (result) { result.textContent = answer.result; }", $script, $page);
+            self::assertStringContainsString('function showRuns() { var choice = every ? every.value : \'\'; var shown = cfg.shows[choice] || []; var next = document.getElementById(cfg.lines.next); var never = document.getElementById(cfg.lines.never);', $script, $page);
+            self::assertSame(3, substr_count($script, 'document.getElementById(cfg.lines.next)'), $page . ': in showRuns, show and ask, each when it runs');
+            self::assertSame(1, substr_count($script, 'document.getElementById(cfg.lines.result)'), $page . ': only in show');
+            self::assertSame(['next' => 'relical-next-runs', 'never' => 'relical-never-runs', 'result' => 'relical-keep-result'], PageMarkup::config($html, 'relical-runs')['lines'], $page);
+        }
+
+        // The check itself: the order as it was, a lookup that runs later,
+        // and a function that is never called.
+        $box = '<div id="relical-runs" data-config="' . htmlspecialchars('{"lines":{"result":"late"}}', ENT_QUOTES) . '"></div>';
+        $asItWas = $box . "<script>(function () { var box = document.getElementById('relical-runs'); var cfg = JSON.parse(box.getAttribute('data-config')); var result = document.getElementById(cfg.lines.result); })();</script><span id=\"late\"></span>";
+        self::assertSame(['late (script 1)'], PageMarkup::idsLookedUpBeforeTheyStand($asItWas));
+        $called = $box . "<script>(function () { var box = document.getElementById('relical-runs'); var cfg = JSON.parse(box.getAttribute('data-config')); function show() { var x = document.getElementById('late'); } [1].forEach(function () { show(); }); })();</script><span id=\"late\"></span>";
+        self::assertSame(['late (script 1)'], PageMarkup::idsLookedUpBeforeTheyStand($called));
+        $later = $box . "<script>(function () { var box = document.getElementById('relical-runs'); var cfg = JSON.parse(box.getAttribute('data-config')); function show() { var x = document.getElementById(cfg.lines.result); } function never() { document.getElementById('late'); } document.addEventListener('change', function () { show(); }); window.setTimeout(show, 0); })();</script><span id=\"late\"></span>";
+        self::assertSame([], PageMarkup::idsLookedUpBeforeTheyStand($later));
+    }
+
+    /**
+     * Findings 6 and 7: a field error that Plesk writes into a field's box
+     * widened that box in our flex rows and pushed the words and selects
+     * after it away. The rules proved in the lab's browser: the boxes and
+     * (in the Runs row) the rows themselves take no box of their own, and
+     * an error stands on a line of its own under the row.
+     */
+    public function testAFieldErrorStandsOnItsOwnLineUnderTheRunsAndKeepRows(): void
+    {
+        foreach (['Add a job' => self::add(), 'a saved job' => self::edit(self::job(), self::runsResults(), self::locks())] as $page => $html) {
+            $rules = self::cssRules($html);
+            self::assertStringContainsString('flex-wrap: wrap;', self::cssBody($rules, '#relical-keep-fields .form-row'), $page);
+            self::assertStringContainsString('display: flex;', self::cssBody($rules, '#relical-keep-fields .form-row'), $page);
+            self::assertStringContainsString('display: contents;', self::cssBody($rules, '#relical-keep-fields .form-row > .field-value'), $page);
+            $keepError = self::cssBody($rules, '#relical-keep-fields .form-row .field-errors');
+            self::assertStringContainsString('order: 9;', $keepError, $page);
+            self::assertStringContainsString('flex: 0 0 100%;', $keepError, $page);
+            foreach (['#relical-runs-fields .form-row', '#relical-runs-fields .form-row > .field-value'] as $selector) {
+                self::assertStringContainsString('display: contents;', self::cssBody($rules, $selector), $page . ': ' . $selector);
+                self::assertStringNotContainsString('display: flex', self::cssBody($rules, $selector), $page . ': ' . $selector);
+            }
+            $runsError = self::cssBody($rules, '#relical-runs-fields .field-errors');
+            self::assertStringContainsString('order: 9;', $runsError, $page);
+            self::assertStringContainsString('flex: 0 0 100%;', $runsError, $page);
+
+            // A row the scripts hide (style.display = 'none' on the row)
+            // stays hidden: an inline style outranks every rule here, as
+            // long as none of them is !important.
+            foreach ($rules as [$selector, $body]) {
+                if (str_starts_with($selector, '#relical-runs-fields') || str_starts_with($selector, '#relical-keep-fields')) {
+                    self::assertStringNotContainsString('!important', $body, $page . ': ' . $selector);
+                }
+            }
+            self::assertStringContainsString("rows[name].style.display = shown.indexOf(name) < 0 ? 'none' : '';", PageMarkup::script($html, 'relical-runs'), $page);
+        }
+        self::assertStringContainsString("row.style.display = shown ? '' : 'none';", PageMarkup::script(self::add(), 'relical-job'));
+    }
+
+    /**
+     * Finding 6: after a refused Save the red field error and the grey
+     * J5 hint said the same sentence one under the other, and the red one
+     * stayed when the select moved on. At most one of them shows: the
+     * hint hides while the Run this job row carries a field error, and a
+     * change of the select clears that error and shows the hint by J5's
+     * rule. The refusal and its words are the server's, unchanged.
+     */
+    public function testJ5IsSaidOnceOnASavedJobsPage(): void
+    {
+        $html = self::edit(self::job(), self::runsResults(), self::locks());
+        // The page's own script, the last one (the Runs script stands inside #relical-job).
+        $script = (string) preg_replace('/\s+/', ' ', (string) preg_replace('#^\s*//.*$#m', '', substr($html, (int) strrpos($html, '<script'))));
+
+        self::assertStringContainsString("var runsRow = every && every.closest ? every.closest('.form-row') : null;", $script);
+        self::assertStringContainsString(
+            "function rowError() { if (!runsRow) { return false; } if (runsRow.classList.contains('error')) { return true; } return Array.prototype.some.call(runsRow.querySelectorAll('.field-errors'), function (span) { return span.style.display !== 'none' && span.textContent.trim() !== ''; }); }",
+            $script
+        );
+        self::assertStringContainsString(
+            "function clearRowError() { if (!runsRow) { return; } Array.prototype.forEach.call(runsRow.querySelectorAll('.field-errors'), function (span) { span.innerHTML = ''; span.style.display = 'none'; }); runsRow.classList.remove('error'); }",
+            $script
+        );
+        self::assertStringContainsString("var j5Applies = !j5.everything && j5.hourly === 0 && j5.every !== 'hours';", $script);
+        self::assertStringContainsString("function showHint() { if (hint) { hint.hidden = !(changed && j5Applies && every && every.value === 'hours') || rowError(); } }", $script);
+        self::assertStringContainsString("if (every) { every.addEventListener('change', function () { changed = true; clearRowError(); showHint(); }); }", $script);
+        self::assertStringContainsString("if (runsRow && window.MutationObserver) { new MutationObserver(showHint).observe(runsRow, {attributes: true, attributeFilter: ['class'], childList: true, characterData: true, subtree: true}); }", $script);
+        self::assertStringNotContainsString("hint.hidden = every.value !== 'hours';", $script, 'the old hint that ignored the error is gone');
+        // The hint stands outside the row the observer watches, so showing it changes nothing there.
+        self::assertStringContainsString('if (hint && runsFields && runsFields.parentNode) { runsFields.parentNode.insertBefore(hint, runsFields.nextSibling); }', $script);
+        self::assertStringContainsString('<span class="relical-hint" id="relical-runs-j5" hidden>', $html);
+    }
+
+    /**
+     * Finding 5: Save and run now, our own button, stood against Plesk's
+     * Save in another blue and size with no gap. On Add a job it takes
+     * Plesk's own primary classes and Plesk's Save is drawn as an
+     * ordinary button; a saved job's page has no Save and run now and its
+     * Save stays Plesk's primary button.
+     */
+    public function testAddAJobsThreeButtonsShareOneStyle(): void
+    {
+        $html = self::add();
+        $script = PageMarkup::script($html, 'relical-job');
+        self::assertStringContainsString("button.className = 'btn action';", $script);
+        self::assertStringNotContainsString('relical-primary', $script);
+        self::assertStringContainsString("function plainSave() { send.classList.remove('action'); } plainSave(); if (document.readyState !== 'complete') { window.addEventListener('load', plainSave); }", $script);
+        self::assertLessThan(strpos($script, 'plainSave();'), strpos($script, 'send.parentNode.insertBefore(button, send);'), 'only once the button is placed');
+        $rule = self::cssBody(self::cssRules($html), '#relical-save-run');
+        self::assertStringContainsString('margin: 0 8px 4px 0;', $rule);
+        self::assertStringContainsString('vertical-align: middle;', $rule);
+        self::assertStringNotContainsString('id="relical-save-run"', $html, 'without the script there is no such button and Save stays primary');
+
+        $saved = self::edit(self::job(), self::runsResults(), self::locks());
+        self::assertStringNotContainsString("classList.remove('action')", $saved);
+        self::assertStringNotContainsString("button.className = 'btn action';", $saved, 'no Save and run now here');
+    }
+
+    /**
+     * Finding 8: after the three ticks were unticked under "Only these
+     * parts:", "The whole subscription" showed three empty greyed ticks
+     * under a choice that backs up all three. Under "The whole
+     * subscription" the built ticks show ticked and greyed (greyed ticks
+     * are not posted, and the server reads 'whole'); "Only these parts:"
+     * gives them back as the administrator left them.
+     */
+    public function testTheWholeSubscriptionShowsItsTicksTicked(): void
+    {
+        $script = PageMarkup::script(self::add(), 'relical-job');
+        self::assertStringContainsString("var leftAs = {}; Array.prototype.forEach.call(ticks, function (tick) { leftAs[tick.value] = tick.checked; });", $script);
+        self::assertStringContainsString(
+            'function showSources() { var parts = partsRadio && partsRadio.checked; Array.prototype.forEach.call(ticks, function (tick) { if (cfg.backUp.built.indexOf(tick.value) < 0) { return; } '
+            . 'if (parts) { if (tick.disabled) { tick.checked = leftAs[tick.value]; } tick.disabled = false; return; } '
+            . 'if (!tick.disabled) { leftAs[tick.value] = tick.checked; } tick.checked = true; tick.disabled = true; }); }',
+            $script
+        );
+        self::assertSame(BackupJobRules::BUILT_SOURCES, PageMarkup::config(self::add(), 'relical-job')['backUp']['built'], 'Plesk configuration is not built: its tick is left as it is');
+    }
+
+    /**
+     * Finding 9: the Jobs list said Running until it was reloaded by
+     * hand. While any listed job's own run holds its lock it reloads
+     * itself as a saved job's page does; not otherwise. The rows say
+     * which, from the one read of the locks the list already makes.
+     */
+    public function testTheJobsListReloadsItselfWhileAJobsOwnRunHoldsItsLock(): void
+    {
+        $meta = '<meta http-equiv="refresh" content="5;url=/modules/relical/index.php/jobs/index">';
+        $jobs = [self::job(), array_replace(self::job('Second'), ['id' => 'j2'])];
+        foreach ([['j1'], ['j2'], ['j1', 'j2']] as $held) {
+            $rows = BackupJobsView::rows($jobs, self::DESTINATIONS, self::fixtureResults(), self::locks(false, $held), [self::class, 'jobUrl'], self::zone());
+            self::assertSame(BackupJobsView::REFRESH_SECONDS, BackupJobsView::listRefreshSeconds($rows), implode(',', $held));
+            self::assertSame(1, substr_count(self::index($rows), $meta), implode(',', $held));
+            foreach ($rows as $row) {
+                self::assertSame(in_array($row['url'] === '/jobs/edit?id=j1' ? 'j1' : 'j2', $held, true), $row['running']);
+            }
+        }
+        // relical.lock alone (the nightly 0.3.0 run), another job's lock, no lock, locks unread: no reload.
+        foreach ([self::locks(true), self::locks(false, ['j9']), self::locks(), BackupJobsView::locks(null, 'exit 1')] as $locks) {
+            $rows = BackupJobsView::rows($jobs, self::DESTINATIONS, self::fixtureResults(), $locks, [self::class, 'jobUrl'], self::zone());
+            self::assertSame(0, BackupJobsView::listRefreshSeconds($rows));
+            self::assertStringNotContainsString('http-equiv="refresh"', self::index($rows));
+        }
+        self::assertStringNotContainsString('http-equiv="refresh"', self::index([]));
+
+        // The controller: one read of the locks for the rows, and the reload from those rows.
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
+        self::assertSame(1, preg_match('/public function indexAction\(\)\s*\{(.*?)\n    \}/s', $source, $m));
+        self::assertSame(1, substr_count($m[1], '$this->locks()'), 'no extra root call per row');
+        self::assertStringContainsString('$this->view->refreshSeconds = 0;', $m[1], 'no reload unless the rows say so');
+        self::assertStringContainsString("\$this->view->refreshUrl = pm_Context::getActionUrl('jobs', 'index');", $m[1]);
+        self::assertStringContainsString('$this->view->refreshSeconds = BackupJobsView::listRefreshSeconds($this->view->rows);', $m[1]);
+        self::assertLessThan(strpos($m[1], 'listRefreshSeconds('), strpos($m[1], 'BackupJobsView::rows('));
     }
 }

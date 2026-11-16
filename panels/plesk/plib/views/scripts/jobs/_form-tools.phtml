@@ -23,7 +23,9 @@
  * their names and refusals are as built), greys the ticks unless "Only
  * these parts:" is chosen, shows the Log files tick only while Website
  * files is part of the job, opens and closes More options, and adds "Save
- * and run now" before Plesk's Save. In Keep it shows the hours row while
+ * and run now" before Plesk's Save, in Plesk's primary style, with Save
+ * drawn as an ordinary button. Under "The whole subscription" the built
+ * ticks show ticked and greyed. In Keep it shows the hours row while
  * Run this job is Hourly or when its count was above 0 as the page
  * opened, and the newest row only then; a row it hides has its box set
  * to 0, and the typed value comes back when the row shows again (a
@@ -209,12 +211,21 @@ $coversBoxes = BackupJobsView::coversBoxes();
         under(partsBox, partsRadio);
         if (sourcesRow) { partsBox.insertBefore(sourcesRow, partsBox.firstChild); }
     }
+    // Under "The whole subscription" the built ticks show ticked and
+    // greyed, since it backs up all of them (greyed ticks are not posted;
+    // the server reads "whole"); "Only these parts:" gives them back as
+    // the administrator left them, or as the page opened.
     var ticks = document.querySelectorAll('input[type="checkbox"][name="' + cfg.names.sources + '[]"]');
+    var leftAs = {};
+    Array.prototype.forEach.call(ticks, function (tick) { leftAs[tick.value] = tick.checked; });
     function showSources() {
         var parts = partsRadio && partsRadio.checked;
         Array.prototype.forEach.call(ticks, function (tick) {
             if (cfg.backUp.built.indexOf(tick.value) < 0) { return; }
-            tick.disabled = !parts;
+            if (parts) { if (tick.disabled) { tick.checked = leftAs[tick.value]; } tick.disabled = false; return; }
+            if (!tick.disabled) { leftAs[tick.value] = tick.checked; }
+            tick.checked = true;
+            tick.disabled = true;
         });
     }
 
@@ -275,13 +286,20 @@ $coversBoxes = BackupJobsView::coversBoxes();
             form.addEventListener('keydown', function (event) { if (event.key === 'Enter' && !viaSaveRun) { runNow.value = ''; } }, true);
             form.addEventListener('submit', function () { if (!pressed) { runNow.value = ''; } }, true);
         }
+        // Plesk's own primary style, and Plesk's Save drawn as an ordinary
+        // button, so one button is primary (SCREENS-3 6j). Plesk's button
+        // script stands inside the form, before this one; the class is
+        // taken off again once the page has loaded, in case it draws late.
         var button = document.createElement('button');
         button.type = 'button';
-        button.className = 'relical-button relical-primary';
+        button.className = 'btn action';
         button.id = cfg.saveRun.id;
         button.textContent = cfg.saveRun.label;
         button.addEventListener('click', function () { viaSaveRun = true; send.click(); });
         send.parentNode.insertBefore(button, send);
+        function plainSave() { send.classList.remove('action'); }
+        plainSave();
+        if (document.readyState !== 'complete') { window.addEventListener('load', plainSave); }
     }
 
     showKeepRows();

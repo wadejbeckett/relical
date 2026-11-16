@@ -8,7 +8,9 @@
  * and `return` = jobs, so the action comes back here; the page echoes no
  * Plesk form. Backs up may have a grey second line; Next run is the next
  * run's time, "–", or the pill Off. Destinations that cannot be read show
- * the built error line above the list, and Add a job stays.
+ * the built error line above the list, and Add a job stays. While any
+ * listed job's own run holds its lock the list reloads itself every
+ * REFRESH_SECONDS, as a saved job's page does; not when nothing runs.
  *
  * @var pm_View $this
  */
@@ -22,6 +24,9 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
 ?>
 <?php echo $this->renderTabs($this->tabs); ?>
 <?php include __DIR__ . '/_style.phtml'; ?>
+<?php if ($this->refreshSeconds > 0): ?>
+<meta http-equiv="refresh" content="<?php echo $e($this->refreshSeconds); ?>;url=<?php echo $e($this->refreshUrl); ?>">
+<?php endif; ?>
 <div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
 
 <div class="relical-toolbar">

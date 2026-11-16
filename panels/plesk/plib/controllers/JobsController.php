@@ -64,7 +64,10 @@ class JobsController extends pm_Controller_Action
      * when they cannot be read, the error line says why and Add a job stays.
      * Run all jobs now posts to jobs/run-all with Plesk's forgery token,
      * read from a form rendered only for it (runAllForm()), and
-     * `return` = jobs, so runAllAction comes back here.
+     * `return` = jobs, so runAllAction comes back here. While any listed
+     * job's own run holds its lock the page reloads itself
+     * (BackupJobsView::listRefreshSeconds(), from the rows and their one
+     * read of the locks).
      */
     public function indexAction()
     {
@@ -77,6 +80,10 @@ class JobsController extends pm_Controller_Action
         $this->view->rows = [];
         $this->view->error = '';
         $this->view->resultsMessage = '';
+        // While a listed job's own run holds its lock, the list reloads
+        // itself as a saved job's page does (SCREENS-3 section 8).
+        $this->view->refreshSeconds = 0;
+        $this->view->refreshUrl = pm_Context::getActionUrl('jobs', 'index');
 
         // Only a read that succeeded with no destination disables Add a
         // job; a failed read says why and keeps it.
@@ -96,6 +103,7 @@ class JobsController extends pm_Controller_Action
         $results = $this->results();
         $this->view->resultsMessage = $results['message'];
         $this->view->rows = BackupJobsView::rows($jobs, $destinations, $results, $this->locks(), [$this, 'jobUrl'], self::zone(), self::subscriptionCount(), new DateTimeImmutable('now'));
+        $this->view->refreshSeconds = BackupJobsView::listRefreshSeconds($this->view->rows);
     }
 
     /**
@@ -510,29 +518,19 @@ class JobsController extends pm_Controller_Action
     }
 
     /**
-     * Shows Add a job's answer (BackupJobsView::saveNew()): each refusal
-     * under its field (or at the top where the form has no such field, as
-     * with Destination on a server with none), and, once the job is
+     * Shows Add a job's answer (BackupJobsView::saveNew()): a refusal
+     * under its fields (refusal()), and nothing queued; once the job is
      * stored, J1 after Save, or the job started as Run now starts it with
-     * J2 or J3 after Save and run now (SCREENS-3 6j).
+     * J2 or J3 after Save and run now (SCREENS-3 6j), queued for the page
+     * addAction() redirects to.
      *
      * @param array{stored: bool, errors: array<string, string>, level: string, message: string, id: string, name: string} $outcome
      * @return bool whether it was stored
      */
     private function stored(pm_Form_Simple $form, array $outcome, bool $runNow): bool
     {
-        foreach ($outcome['errors'] as $element => $message) {
-            $field = $form->getElement($element);
-            if ($field === null) {
-                $this->_status->addMessage('error', $message);
-                continue;
-            }
-            $field->addError($message);
-        }
         if (!$outcome['stored']) {
-            if ($outcome['level'] !== '') {
-                $this->_status->addMessage($outcome['level'], $outcome['message']);
-            }
+            $this->refusal($form, $outcome);
             return false;
         }
         $id = $outcome['id'];
@@ -546,27 +544,50 @@ class JobsController extends pm_Controller_Action
             $this->waitForStart($id);
         }
         $this->_status->addMessage($after['level'], $after['message']);
-
         return true;
     }
 
     /**
-     * Shows a saved job's save (BackupJobsView::saveJob()): each
-     * refusal under its field, the message at the top.
+     * Shows a saved job's save (BackupJobsView::saveJob()): a refusal
+     * under its fields (refusal()), and nothing queued; once stored, the
+     * message, queued for the page editAction() redirects to.
      *
      * @param array{stored: bool, errors: array<string, string>, level: string, message: string} $outcome
      * @return bool whether it was stored
      */
     private function saved(pm_Form_Simple $form, array $outcome): bool
     {
-        foreach ($outcome['errors'] as $element => $message) {
-            $form->getElement($element)->addError($message);
+        if (!$outcome['stored']) {
+            $this->refusal($form, $outcome);
+            return false;
         }
         if ($outcome['level'] !== '') {
             $this->_status->addMessage($outcome['level'], $outcome['message']);
         }
+        return true;
+    }
 
-        return $outcome['stored'];
+    /**
+     * A refused save, said under the form's fields only. Plesk answers its
+     * form's post with JSON that carries the field errors and not the
+     * status messages, so a message queued here would wait for whatever
+     * page is opened next (browser-check.md, slice 3, finding 2). A
+     * refusal for a field the form lacks, and a whole refused save whose
+     * message no field carries (jobs.php refused or failed, J13 and J14
+     * among them), stand under Name.
+     *
+     * @param array{errors: array<string, string>, message: string} $outcome
+     */
+    private function refusal(pm_Form_Simple $form, array $outcome): void
+    {
+        $name = $form->getElement(BackupJobsView::ELEMENTS['name']);
+        foreach ($outcome['errors'] as $element => $message) {
+            $field = $form->getElement($element) ?? $name;
+            $field->addError($message);
+        }
+        if ($outcome['message'] !== '' && !in_array($outcome['message'], $outcome['errors'], true)) {
+            $name->addError($outcome['message']);
+        }
     }
 
     /**

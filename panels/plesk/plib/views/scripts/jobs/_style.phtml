@@ -39,6 +39,16 @@
  * (Next runs, "This job never runs by itself.", the J5 hint) use the
  * hidden attribute, which a rule by id keeps hidden; the saved Keep is
  * one line per row.
+ *
+ * Measured on 16 November 2026 (browser-check.md, slice 3, findings 5 to
+ * 7): Plesk writes a field's error as a block into the field's box, which
+ * in our flex rows widened the box and pushed the words after it away.
+ * In the Keep rows the box, and in the Runs row the rows and their boxes,
+ * take no box of their own (display: contents), and the error stands on a
+ * line of its own at the row's end. A row the scripts hide keeps its
+ * inline display: none, which outranks these rules. Save and run now
+ * takes Plesk's own primary classes from the script, with a gap before
+ * Save.
  */
 include __DIR__ . '/../index/_destination-style.phtml';
 include __DIR__ . '/../index/_not-available-style.phtml';
@@ -52,7 +62,13 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 #relical-keep-fields, #relical-runs-fields { display: flex; flex-wrap: wrap; align-items: baseline; }
 #relical-keep-fields { flex-direction: column; align-items: flex-start; gap: 4px; }
 #relical-runs-fields { gap: 4px 8px; }
-#relical-keep-fields .form-row, #relical-runs-fields .form-row, #relical-job-logs .form-row { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 0; border: 0; width: auto; }
+#relical-keep-fields .form-row, #relical-job-logs .form-row { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 0; border: 0; width: auto; }
+/* A field error stands on a line of its own under its row (findings 6 and 7 of slice 3): the boxes Plesk writes it into take no box of their own. */
+#relical-keep-fields .form-row { flex-wrap: wrap; }
+#relical-keep-fields .form-row > .field-value { display: contents; }
+#relical-keep-fields .form-row .field-errors { order: 9; flex: 0 0 100%; }
+#relical-runs-fields .form-row, #relical-runs-fields .form-row > .field-value { display: contents; }
+#relical-runs-fields .field-errors { order: 9; flex: 0 0 100%; }
 #relical-keep-fields .form-row > *, #relical-job-logs .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
 #relical-runs-fields .form-row > * { width: auto; min-width: 0; flex: none; float: none; margin: 0; padding: 0; }
 #relical-keep-fields input[type="text"], #relical-runs-fields input[type="text"] { width: 4em; }
@@ -65,6 +81,8 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 /* The log files tick stands before its name; no other row turns round. */
 #relical-job-logs .form-row { flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
 .relical-run-now { display: inline; }
+/* Add a job: the button the script puts before Save carries Plesk's own primary classes; a gap before Save. */
+#relical-save-run { margin: 0 8px 4px 0; vertical-align: middle; }
 /* The select carries its name for screen readers; the row's label shows it. */
 #relical-runs-fields label[for="job_runs_every"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 #job_runs_every-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

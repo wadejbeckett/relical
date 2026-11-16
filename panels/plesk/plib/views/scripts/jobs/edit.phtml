@@ -18,8 +18,10 @@
  * the Runs as the page holds them (jobs/next-runs with the job's id, so
  * the saved Keep is counted). When Run this job is changed to Hourly on a
  * job that keeps no hourly backups, the script shows J5's words under the
- * select as a hint (7c); jobs.php set's refusal is the rule. While the
- * job runs, the page reloads itself. No tab bar (an inner page).
+ * select as a hint (7c); jobs.php set's refusal is the rule. The hint
+ * hides while the row shows that refusal, and a change of the select
+ * clears the refusal, so J5 is said once. While the job runs, the page
+ * reloads itself. No tab bar (an inner page).
  *
  * @var pm_View $this
  */
@@ -119,15 +121,23 @@ $keep = $this->savedKeep;
 
     // J5 as a hint under the Run this job select (7c): a job that keeps
     // rows without an hourly line, and did not run hourly, is refused at
-    // Save when it is moved to Hourly. The hint shows only after a change.
+    // Save when it is moved to Hourly. The hint shows only after a change,
+    // and J5 is said once: while the row carries Plesk's field error (the
+    // refusal of a Save) the hint is hidden, and a change of the select
+    // takes that error away and shows the hint by J5's rule.
     var hint = document.getElementById(cfg.j5Hint);
     var every = document.querySelector('[name="' + cfg.names.runs_every + '"]');
     var runsFields = document.getElementById('relical-runs-fields');
     if (hint && runsFields && runsFields.parentNode) { runsFields.parentNode.insertBefore(hint, runsFields.nextSibling); }
     var j5 = cfg.j5;
-    if (hint && every && !j5.everything && j5.hourly === 0 && j5.every !== 'hours') {
-        every.addEventListener('change', function () { hint.hidden = every.value !== 'hours'; });
-    }
+    var runsRow = every && every.closest ? every.closest('.form-row') : null;
+    var j5Applies = !j5.everything && j5.hourly === 0 && j5.every !== 'hours';
+    var changed = false;
+    function rowError() { if (!runsRow) { return false; } if (runsRow.classList.contains('error')) { return true; } return Array.prototype.some.call(runsRow.querySelectorAll('.field-errors'), function (span) { return span.style.display !== 'none' && span.textContent.trim() !== ''; }); }
+    function clearRowError() { if (!runsRow) { return; } Array.prototype.forEach.call(runsRow.querySelectorAll('.field-errors'), function (span) { span.innerHTML = ''; span.style.display = 'none'; }); runsRow.classList.remove('error'); }
+    function showHint() { if (hint) { hint.hidden = !(changed && j5Applies && every && every.value === 'hours') || rowError(); } }
+    if (every) { every.addEventListener('change', function () { changed = true; clearRowError(); showHint(); }); }
+    if (runsRow && window.MutationObserver) { new MutationObserver(showHint).observe(runsRow, {attributes: true, attributeFilter: ['class'], childList: true, characterData: true, subtree: true}); }
 
     // The toolbar's forms post Plesk's forgery token. The page took it
     // from the job's form; where that form did not carry it, it comes

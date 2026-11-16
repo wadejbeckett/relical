@@ -316,4 +316,66 @@ final class ControllerRedirectTest extends TestCase
         // Turn off and Turn on check the revision the page was built from.
         self::assertMatchesRegularExpression("/if \(\\\$action !== 'run'\) \{\s*\\\$form->addElement\('hidden', BackupJobsView::REV_ELEMENT/", $source);
     }
+
+    /**
+     * A message queued with _status->addMessage shows on the next page
+     * the browser opens. Plesk answers its own form posts with JSON that
+     * carries the field errors only, so a message queued on a refused
+     * save waited for whichever page came next (browser-check.md, slice
+     * 3, finding 2: "Error: ..." above the next page's "saved"). Jobs
+     * queues a message only on a path that ends in a redirect: Run now,
+     * Run all jobs now, Turn off and Turn on, a job stored by Add a job
+     * (J1, J2, J3) and a saved job's "saved". Every refusal stands under
+     * a field, one for a field the form lacks and a whole refused save
+     * under Name.
+     */
+    public function testJobsQueuesAMessageOnlyOnAPathThatEndsInARedirect(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
+        preg_match_all('/(?:public|private|protected) (?:static )?function (\w+)\([^)]*\)(?::\s*[\w?|]+)?\s*\{(.*?)\n    \}/s', $source, $m, PREG_SET_ORDER);
+        $bodies = [];
+        foreach ($m as [, $name, $body]) {
+            $bodies[$name] = $body;
+        }
+        $queuing = array_keys(array_filter($bodies, static fn (string $body): bool => str_contains($body, '_status->addMessage')));
+        self::assertSame(['runAction', 'runAllAction', 'switchJob', 'stored', 'saved'], $queuing, 'a new place that queues a message is checked here first');
+        self::assertSame(5, substr_count($source, '_status->addMessage'), 'one in each');
+
+        // Run now, Run all jobs now, Turn off and Turn on: from the message
+        // on, every way out of the action is a redirect.
+        foreach (['runAction', 'runAllAction', 'switchJob'] as $name) {
+            $after = substr($bodies[$name], (int) strpos($bodies[$name], '_status->addMessage'));
+            $ways = explode('return;', $after);
+            $last = array_pop($ways);
+            foreach ($ways as $way) {
+                self::assertMatchesRegularExpression('/->_redirect\(|json\(\[\'redirect\' => /', $way, $name . ': a return without a redirect after the message');
+            }
+            self::assertMatchesRegularExpression("/\\\$this->_helper->json\(\['redirect' => [^;]+\]\);\s*$/", $last, $name . ': it ends in the JSON redirect');
+        }
+
+        // Add a job: refusals under their fields, a message only once the
+        // job is stored, and a stored job is answered with a redirect.
+        $stored = $bodies['stored'];
+        self::assertSame(1, preg_match("/if \(!\\\$outcome\['stored'\]\) \{\s*\\\$this->refusal\(\\\$form, \\\$outcome\);\s*return false;\s*\}/", $stored), 'refused: under the fields, nothing queued');
+        self::assertLessThan(strpos($stored, '_status->addMessage'), strpos($stored, 'return false;'));
+        self::assertMatchesRegularExpression("/\\\$this->_status->addMessage\(\\\$after\['level'\], \\\$after\['message'\]\);\s*return true;\s*$/", $stored);
+        self::assertMatchesRegularExpression(
+            "/if \(\\\$outcome !== null && \\\$this->stored\(\\\$form, \\\$outcome, \\\$runNow\)\) \{\s*if \(BackupJobsView::addedGoesToJob\(\\\$runNow, \\\$outcome\)\) \{\s*\\\$this->_helper->json\(\['redirect' => \\\$this->jobUrl\(\\\$outcome\['id'\]\)\]\);\s*return;\s*\}\s*\\\$this->_helper->json\(\['redirect' => pm_Context::getActionUrl\('jobs', 'index'\)\]\);\s*return;\s*\}/",
+            $bodies['addAction']
+        );
+
+        // A saved job's page: its message only when the job was stored, which the action answers with a redirect.
+        $saved = $bodies['saved'];
+        self::assertMatchesRegularExpression("/if \(!\\\$outcome\['stored'\]\) \{\s*\\\$this->refusal\(\\\$form, \\\$outcome\);\s*return false;\s*\}/", $saved);
+        self::assertLessThan(strpos($saved, '_status->addMessage'), strpos($saved, 'return false;'));
+        self::assertMatchesRegularExpression("/\\\$this->saved\(\\\$form, BackupJobsView::saveJob\([^;]*\)\)\) \{\s*\\\$this->_helper->json\(\['redirect' => \\\$this->jobUrl\(\\\$id\)\]\);\s*return;\s*\}/", $bodies['editAction']);
+
+        // Every refusal under a field: one for a field the form lacks, and
+        // a whole refused save whose message no field carries, under Name.
+        $refusal = $bodies['refusal'] ?? '';
+        self::assertStringContainsString("\$name = \$form->getElement(BackupJobsView::ELEMENTS['name']);", $refusal);
+        self::assertStringContainsString('$field = $form->getElement($element) ?? $name;', $refusal);
+        self::assertMatchesRegularExpression("/if \(\\\$outcome\['message'\] !== '' && !in_array\(\\\$outcome\['message'\], \\\$outcome\['errors'\], true\)\) \{\s*\\\$name->addError\(\\\$outcome\['message'\]\);\s*\}/", $refusal);
+        self::assertStringNotContainsString('addMessage', $refusal);
+    }
 }
