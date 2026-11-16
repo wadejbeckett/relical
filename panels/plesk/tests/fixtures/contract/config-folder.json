@@ -1,0 +1,66 @@
+{
+    "version": 2,
+    "server_id": "host.example.test",
+    "restic_bin": "/usr/local/lib/relical/restic",
+    "doveadm_bin": "/usr/bin/doveadm",
+    "state_dir": "/var/lib/relical",
+    "keys_dir": "/etc/relical/keys",
+    "mailbox_pattern": "/var/qmail/mailnames/{domain}/{mailbox}/Maildir",
+    "mail_folder_prefix": "INBOX.",
+    "roots": {
+        "files": [
+            "/var/www/vhosts"
+        ],
+        "mail": [
+            "/var/qmail/mailnames"
+        ]
+    },
+    "mysql": {
+        "defaults_file": "/etc/relical/mysql.cnf"
+    },
+    "inventory_command": [
+        "/opt/psa/admin/sbin/modules/relical/relical-root",
+        "inventory.php"
+    ],
+    "default_destination": "d1",
+    "destinations": {
+        "d1": {
+            "repository": "/var/backups/relical/{subscription}",
+            "archive_repository": "/var/backups/relical/_archive/{archive}",
+            "env": {},
+            "prune": "local",
+            "owner": "provider"
+        }
+    },
+    "retention": {
+        "daily": 14,
+        "weekly": 8,
+        "monthly": 12,
+        "last": 0
+    },
+    "limit_upload_kib": 0,
+    "low_priority": true,
+    "archive": {
+        "stage_dir": "/var/qmail/mailnames/.relical-archive",
+        "batch_max_bytes": 8589934592,
+        "batch_max_contents": 50000,
+        "run_budget_bytes": 34359738368,
+        "max_run_hours": 20,
+        "hold_days": 365,
+        "auto_purge": false,
+        "check_parts": 12,
+        "checkpoint_every_batches": 20,
+        "expunge_batch": 500,
+        "removal_cap_messages": 5000,
+        "removal_cap_percent": 10,
+        "removal_grace_hours": 24,
+        "max_clock_skew_seconds": 3600,
+        "doveadm_timeout_seconds": 600
+    },
+    "escrow": {
+        "recipients": [],
+        "destination": "",
+        "keep_daily": 30,
+        "keep_monthly": 12
+    }
+}

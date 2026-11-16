@@ -78,6 +78,30 @@ final class InventoryJobsTest extends TestCase
     }
 
     /**
+     * A whole-subscription job reaches the inventory and the restore
+     * pages' job list with every part this version builds, Mail included
+     * (BackupJobRules::configEntry, rule 22); an only-these-parts job
+     * with Mail alone lists only Mail. Every subscription it covers keeps
+     * its mail domains, which the core's job backs up.
+     */
+    public function testAWholeSubscriptionJobListsEveryBuiltPartAndAMailJobItsMail(): void
+    {
+        $whole = array_replace(ConfigWriterTest::jobRecord(), ['id' => 'j2', 'name' => 'Whole', 'whole_subscription' => true, 'sources' => ['files', 'db', 'mail']]);
+        $mail = array_replace(ConfigWriterTest::jobRecord(), ['id' => 'j3', 'name' => 'Mail', 'sources' => ['mail']]);
+
+        self::assertSame([
+            ['id' => 'j2', 'name' => 'Whole', 'sources' => ['files', 'db', 'mail']],
+            ['id' => 'j3', 'name' => 'Mail', 'sources' => ['mail']],
+        ], Inventory::jobsOf([$mail, $whole], 'example.test'));
+
+        $inventory = Inventory::build(self::webspaces(), 'plan-items', [\Noiz\Relical\Paths::FILES_ROOT], null, [$whole], false);
+        foreach ($inventory['subscriptions'] as $subscription) {
+            self::assertSame(['j2'], array_column($subscription['jobs'], 'id'), $subscription['name']);
+            self::assertSame([$subscription['name']], $subscription['mail_domains'], $subscription['name']);
+        }
+    }
+
+    /**
      * A job that is off is listed like one that is on: Run now runs it
      * once (job-run.php), and the core backs up only the subscriptions
      * whose `jobs` name it, so an inventory without it would make that

@@ -15,8 +15,8 @@ use Throwable;
  */
 final class JobsScript
 {
-    /** The message after Turn off (CONTENT, the page of one job; C14). */
-    public const TURNED_OFF = '%s is off: it makes no new copies. What it stored stays restorable; nothing is deleted.';
+    /** The message after Turn off (SCREENS-3 section 10, J8). */
+    public const TURNED_OFF = '%s is off: it makes no new backups. What it stored stays restorable; nothing is deleted.';
     /** The message after Turn on (the mockup's). */
     public const TURNED_ON = '%s is on';
 
@@ -42,7 +42,7 @@ final class JobsScript
                     break;
                 case 'set':
                     $payload = BackupJobRules::setPayload($args[3]);
-                    $record = $store->set($args[1], $args[2], $payload['rev'], $payload['name'], $payload['runs']);
+                    $record = $store->set($args[1], $args[2], $payload['rev'], $payload['name'], $payload['runs'], $payload['leave_out_logs']);
                     $message = sprintf('Job %s saved', $record['name']);
                     break;
                 case 'turn-off':

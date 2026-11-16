@@ -1,8 +1,8 @@
 <?php
 /**
- * The Destinations tab (CONTENT s-destinations): Add destination and the
- * list of destination records. Columns not built in this version (Restore
- * only, Recovery file, Used by, Stored) are left off.
+ * The Destinations tab (SCREENS-3.md section 3): Add a destination and the
+ * list of destination records, by name: Name, Destination type, Where and
+ * Last test. Used by and Space used come in a later slice.
  *
  * @var pm_View $this
  */
@@ -15,7 +15,7 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
 
 <div class="relical-toolbar">
-    <a class="relical-button relical-primary" href="<?php echo $e($this->addUrl); ?>">Add destination</a>
+    <a class="relical-button relical-primary" id="relical-add-destination" href="<?php echo $e($this->addUrl); ?>"><?php echo $e(DestinationsView::ADD); ?></a>
 </div>
 
 <?php if ($this->error !== ''): ?>
@@ -32,13 +32,13 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
         <tr>
             <td><a href="<?php echo $e($row['url']); ?>"><?php echo $e($row['name']); ?></a></td>
             <td><?php echo $e($row['type']); ?></td>
-            <td><?php echo $e($row['owner']); ?></td>
+            <td><?php echo $e($row['where']); ?></td>
             <td><?php if ($row['test'] === null): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $row['test']['word'] === 'OK' ? 'relical-pill-ok' : 'relical-pill-fail'; ?>"><?php echo $e($row['test']['word']); ?></span> <?php echo $e($row['test']['time']); ?><?php endif; ?></td>
         </tr>
         <?php endforeach; ?>
     </tbody>
 </table>
 <?php endif; ?>
-<?php if ($this->error === ''): ?>
+<?php if ($this->error === '' && $this->rows !== []): ?>
 <p class="relical-muted"><?php echo $e(DestinationsView::itemsTotal(count($this->rows))); ?></p>
 <?php endif; ?>

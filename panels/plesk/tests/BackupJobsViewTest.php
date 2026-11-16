@@ -628,9 +628,9 @@ final class BackupJobsViewTest extends TestCase
         $errors = $outcome['errors'];
         self::assertSame([
             'job_name' => 'Give the job a name.',
-            'job_sources' => 'Tick at least one thing to back up.',
+            'job_sources' => 'Tick at least one part.',
             'job_destination' => 'Choose a destination.',
-            'job_keep_last' => 'Keep at least one copy: set one count above 0.',
+            'job_keep_last' => 'Keep at least one backup: set one line above 0.',
         ], $errors);
 
         $html = self::add(self::DESTINATIONS, $errors);
@@ -673,14 +673,18 @@ final class BackupJobsViewTest extends TestCase
             'job_keep_hourly' => ' 0', 'job_keep_daily' => '14', 'job_keep_weekly' => '8', 'job_keep_monthly' => '12', 'job_keep_last' => '2'];
         $posted = BackupJobsView::posted(static fn (string $element): mixed => $values[$element] ?? null, BackupJobRules::DEFAULT_RUNS, false);
 
-        self::assertSame(['name' => 'Nightly sites', 'sources' => ['files', 'db'], 'leave_out_logs' => false, 'destination' => 'd1',
+        self::assertSame(['name' => 'Nightly sites', 'whole_subscription' => false, 'sources' => ['files', 'db'], 'leave_out_logs' => false, 'destination' => 'd1',
             'runs' => BackupJobRules::DEFAULT_RUNS,
             'keep' => ['hourly' => '0', 'daily' => '14', 'weekly' => '8', 'monthly' => '12', 'last' => '2', 'everything' => false]], $posted, 'a source no tick offers is not sent');
         $payload = BackupJobsView::addPayload($posted);
-        self::assertSame($posted, BackupJobRules::addPayload($payload), 'jobs.php reads it as sent');
-        self::assertSame(['rev' => 3, 'name' => 'Bäckerei', 'runs' => BackupJobRules::DEFAULT_RUNS], BackupJobRules::setPayload(BackupJobsView::setPayload(3, 'Bäckerei', BackupJobRules::DEFAULT_RUNS)));
-        self::assertSame(['rev' => 3, 'name' => 'Bäckerei', 'runs' => null], BackupJobRules::setPayload(BackupJobsView::setPayload(3, 'Bäckerei', null)), 'a job slice 1 saved keeps no Runs');
-        self::assertMatchesRegularExpression('/^[\x20-\x7e]+$/D', BackupJobsView::setPayload(3, 'Bäckerei', null), 'printable ASCII, as mod_wrapper carries it');
+        // The form sends no years line yet (S3-E6b puts it on the page);
+        // jobs.php reads a Keep without one as a years line of 0.
+        $read = $posted;
+        $read['keep'] = ['hourly' => '0', 'daily' => '14', 'weekly' => '8', 'monthly' => '12', 'yearly' => 0, 'last' => '2', 'everything' => false];
+        self::assertSame($read, BackupJobRules::addPayload($payload), 'jobs.php reads it as sent');
+        self::assertSame(['rev' => 3, 'name' => 'Bäckerei', 'runs' => BackupJobRules::DEFAULT_RUNS, 'leave_out_logs' => true], BackupJobRules::setPayload(BackupJobsView::setPayload(3, 'Bäckerei', BackupJobRules::DEFAULT_RUNS, true)));
+        self::assertSame(['rev' => 3, 'name' => 'Bäckerei', 'runs' => null, 'leave_out_logs' => false], BackupJobRules::setPayload(BackupJobsView::setPayload(3, 'Bäckerei', null, false)), 'a job slice 1 saved keeps no Runs');
+        self::assertMatchesRegularExpression('/^[\x20-\x7e]+$/D', BackupJobsView::setPayload(3, 'Bäckerei', null, true), 'printable ASCII, as mod_wrapper carries it');
         self::assertSame('Job Nightly sites saved', BackupJobsView::saved('Nightly sites'));
     }
 
@@ -744,9 +748,9 @@ final class BackupJobsViewTest extends TestCase
         $outcome = BackupJobsView::saveNew(self::post($fields, $base + ['job_keep_mode' => 'everything']), ['d1'], 'admin', self::jobsPhp($calls));
         self::assertTrue($outcome['stored']);
         self::assertSame('Job Site archive saved', $outcome['message']);
-        self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => true], self::sentPayload($calls[0])['keep']);
+        self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 0, 'last' => 0, 'everything' => true], self::sentPayload($calls[0])['keep']);
         $stored = BackupJobRules::values(self::sentPayload($calls[0]), ['d1'])['keep'];
-        self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => true], $stored, 'stored as Keep everything');
+        self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 0, 'last' => 0, 'everything' => true], $stored, 'stored as Keep everything');
 
         // Keep everything with the hidden table at 0 is no refusal: the counts are not read.
         $calls = [];
@@ -756,7 +760,7 @@ final class BackupJobsViewTest extends TestCase
 
         $calls = [];
         self::assertTrue(BackupJobsView::saveNew(self::post($fields, $base + ['job_keep_mode' => 'table', 'job_keep_hourly' => '24']), ['d1'], 'admin', self::jobsPhp($calls))['stored']);
-        self::assertSame(['hourly' => '24', 'daily' => '14', 'weekly' => '8', 'monthly' => '12', 'last' => '0', 'everything' => false], self::sentPayload($calls[0])['keep']);
+        self::assertSame(['hourly' => '24', 'daily' => '14', 'weekly' => '8', 'monthly' => '12', 'yearly' => 0, 'last' => '0', 'everything' => false], self::sentPayload($calls[0])['keep'], 'the form sends no years line yet: it reads as 0');
 
         foreach ([null, '', 'archive', ['everything']] as $mode) {
             $calls = [];
@@ -964,7 +968,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertTrue($outcome['stored']);
         $sent = self::sentPayload($calls[0]);
         self::assertSame('Copy of Site archive', $sent['name']);
-        self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'last' => 0, 'everything' => true], $sent['keep']);
+        self::assertSame(['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 0, 'last' => 0, 'everything' => true], $sent['keep']);
         self::assertSame($archive['runs'], $sent['runs']);
         self::assertSame($archive['sources'], $sent['sources']);
         self::assertSame('d1', $sent['destination']);
@@ -1338,7 +1342,11 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame(['stored' => true, 'errors' => [], 'level' => 'info', 'message' => 'Job Shops hourly saved'], $outcome);
         self::assertSame('set', $calls[0][0]);
         self::assertSame(['j1', 'admin'], [$calls[0][1], $calls[0][2]]);
-        self::assertSame(['rev' => 2, 'name' => 'Shops hourly', 'runs' => ['every' => 'hours', 'hours' => 3, 'minute' => 5, 'at' => '', 'weekday' => '', 'month_day' => '']], BackupJobRules::setPayload($calls[0][3]));
+        self::assertSame(['rev' => 2, 'name' => 'Shops hourly', 'runs' => ['every' => 'hours', 'hours' => 3, 'minute' => 5, 'at' => '', 'weekday' => '', 'month_day' => ''], 'leave_out_logs' => $hourly['leave_out_logs']], BackupJobRules::setPayload($calls[0][3]), 'the saved Leave out log files, while the page has no tick for it');
+        $calls = [];
+        $logsKept = array_replace($hourly, ['leave_out_logs' => !$hourly['leave_out_logs']]);
+        BackupJobsView::saveJob(self::post(BackupJobsView::jobFields($logsKept), []), $logsKept, 'admin', self::jobsPhp($calls));
+        self::assertSame(!$hourly['leave_out_logs'], BackupJobRules::setPayload($calls[0][3])['leave_out_logs']);
 
         // A job slice 1 saved keeps Run now only, or takes Runs.
         $slice1 = self::sliceOneRecord();
@@ -1363,7 +1371,7 @@ final class BackupJobsViewTest extends TestCase
         $hourly = self::fixtureRecords()[0];
         $calls = [];
         self::assertSame(
-            ['level' => 'info', 'message' => 'Hourly sites is off: it makes no new copies. What it stored stays restorable; nothing is deleted.'],
+            ['level' => 'info', 'message' => 'Hourly sites is off: it makes no new backups. What it stored stays restorable; nothing is deleted.'],
             BackupJobsView::switchJob(true, false, $hourly, '2', 'admin', self::jobsPhp($calls))
         );
         self::assertSame([['turn-off', 'j1', 'admin', '{"rev":2}']], $calls);

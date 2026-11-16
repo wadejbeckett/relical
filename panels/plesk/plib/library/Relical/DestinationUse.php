@@ -10,11 +10,13 @@ use RuntimeException;
 /**
  * Which backup jobs use a destination record, for DestinationSave as root:
  *
- * - while a job record names the destination, its host, port, user and
- *   path cannot be changed (CONNECTION_FIXED): the job's copies stay where
- *   they are, and a destination that pointed elsewhere would make the next
- *   run start new repositories there and leave the copies out of reach.
- *   Its name and a new host key may still change;
+ * - while a job record names the destination, where it points cannot be
+ *   changed: an SFTP server's host, port, user and folder
+ *   (CONNECTION_FIXED, SCREENS-3 D5), a folder on this server's path
+ *   (PATH_FIXED, D6). The job's backups stay where they are, and a
+ *   destination that pointed elsewhere would make the next run start new
+ *   repositories there and leave the backups out of reach. Its name and a
+ *   new host key may still change;
  * - while the run of such a job holds its lock locks/job-<id>.lock
  *   (core/internal/job/jobs.go JobLock), nothing of the destination is
  *   saved or pinned (IN_USE), so a run never sees its known_hosts file or
@@ -27,8 +29,11 @@ use RuntimeException;
  */
 final class DestinationUse
 {
-    /** The refusal of a change of where a destination a job names points. */
-    public const CONNECTION_FIXED = 'A job stores its copies here, so the host, port, user and path cannot be changed. Add a new destination instead';
+    /** The refusal of a change of where an SFTP destination a job names points (D5, without the final full stop). */
+    public const CONNECTION_FIXED = 'A job stores its backups here, so the host, port, user and folder cannot be changed. Add a new destination instead';
+
+    /** The refusal of a change of the path of a folder on this server a job names (D6, without the final full stop). */
+    public const PATH_FIXED = 'A job stores its backups here, so the path cannot be changed. Add a new destination instead';
 
     /** The refusal of a save or a pin while a run of a job that names the destination holds its lock. */
     public const IN_USE = 'A backup is using this destination. Save again when it has finished';
@@ -80,19 +85,24 @@ final class DestinationUse
     }
 
     /**
-     * Refuses a change of host, port, user or path while a job names the
-     * destination.
+     * Refuses, while a job names the destination, a change of an SFTP
+     * record's host, port, user or folder, or of a folder record's path.
+     * The values are of the record's own type (DestinationSave refuses any
+     * other first).
      *
-     * @param array<string, mixed>                                      $record the saved record
-     * @param array{host: string, port: int, user: string, path: string} $values the values to save
-     * @throws InvalidArgumentException CONNECTION_FIXED
+     * @param array<string, mixed>      $record the saved record
+     * @param array<string, string|int> $values the values to save (DestinationRecord::values() of its type)
+     * @throws InvalidArgumentException CONNECTION_FIXED or PATH_FIXED
      */
     public function refuseMove(array $record, array $values): void
     {
-        foreach (['host', 'port', 'user', 'path'] as $field) {
-            if ($record['sftp'][$field] !== $values[$field]) {
+        [$block, $fields, $refusal] = ($record['type'] ?? null) === DestinationRecord::TYPE_FOLDER
+            ? ['folder', ['path'], self::PATH_FIXED]
+            : ['sftp', ['host', 'port', 'user', 'path'], self::CONNECTION_FIXED];
+        foreach ($fields as $field) {
+            if ($record[$block][$field] !== ($values[$field] ?? null)) {
                 if ($this->jobsNaming((string) $record['id']) !== []) {
-                    throw new InvalidArgumentException(self::CONNECTION_FIXED);
+                    throw new InvalidArgumentException($refusal);
                 }
 
                 return;

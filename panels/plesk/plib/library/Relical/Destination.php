@@ -129,6 +129,88 @@ final class Destination
         return "pwd\n-ls \"" . $this->path . "\"\n";
     }
 
+    /**
+     * The parts of the backup path in turn as the write test makes them,
+     * from the session's start folder (the user's home for a relative
+     * path, as restic's sftp: base): "/a", "/a/b" or "a", "a/b".
+     *
+     * @return list<string>
+     */
+    public function folderParts(): array
+    {
+        $out = [];
+        $at = str_starts_with($this->path, '/') ? '/' : '';
+        foreach (array_values(array_filter(explode('/', $this->path), 'strlen')) as $part) {
+            $at = $at === '' || $at === '/' ? $at . $part : $at . '/' . $part;
+            $out[] = $at;
+        }
+
+        return $out;
+    }
+
+    /**
+     * The first session of the write test (DestinationWriteTest), none of
+     * which changes anything: whether the one test file is there (ls of
+     * its full path, which lists that name or nothing, never the folder),
+     * then into the backup path part by part with cd ("/" first for a full
+     * path). Without a leading "-" the session stops at the first part
+     * that is not there, so the last command echoed names it.
+     */
+    public function writeTestLookCommands(string $name): string
+    {
+        $commands = '-ls "' . $this->testFile($name) . "\"\n";
+        if (str_starts_with($this->path, '/')) {
+            $commands .= "cd \"/\"\n";
+        }
+        foreach (array_filter(explode('/', $this->path), 'strlen') as $part) {
+            $commands .= 'cd "' . $part . "\"\n";
+        }
+
+        return $commands;
+    }
+
+    /**
+     * The second session of the write test: mkdir of each part in $make
+     * (folderParts() not there yet), the put of the local file $sent to the
+     * test file, the get of it back to $received, and the removal of the
+     * test file as the last command. put and get carry a "-", so the
+     * removal runs once the put has started, even when the put stopped part
+     * way; a mkdir that fails stops the session before anything is written.
+     *
+     * @param list<string> $make
+     */
+    public function writeTestCommands(array $make, string $sent, string $received, string $name): string
+    {
+        foreach ([$sent, $received] as $local) {
+            if (!str_starts_with($local, '/') || preg_match('/["\\\\\x00-\x1f\x7f]/', $local) === 1) {
+                throw new InvalidArgumentException('a local file of the test must be a full path without quotes or control characters');
+            }
+        }
+        $commands = '';
+        foreach ($make as $part) {
+            if (!in_array($part, $this->folderParts(), true)) {
+                throw new InvalidArgumentException('only a part of the backup path is made');
+            }
+            $commands .= 'mkdir "' . $part . "\"\n";
+        }
+        $file = $this->testFile($name);
+
+        return $commands
+            . '-put "' . $sent . '" "' . $file . "\"\n"
+            . '-get "' . $file . '" "' . $received . "\"\n"
+            . 'rm "' . $file . "\"\n";
+    }
+
+    /** The test file in the backup path; only a name DestinationWriteTest::NAME allows. */
+    private function testFile(string $name): string
+    {
+        if (preg_match(DestinationWriteTest::NAME, $name) !== 1) {
+            throw new InvalidArgumentException('the test file must be named .relical-test- and 16 hex characters');
+        }
+
+        return ($this->path === '/' ? '' : $this->path) . '/' . $name;
+    }
+
     /** Whether sftp's stderr from probeCommands() says the backup path does not exist. */
     public function pathMissing(string $stderr): bool
     {

@@ -13,13 +13,15 @@ use RuntimeException;
  * Without a destination id they work on the 0.3.0 destination of the saved
  * settings, pinned in Paths::KNOWN_HOSTS, exactly as 0.3.0 did: `scan`
  * reads the key the host offers, `trust <fingerprint>` pins it when it has
- * that fingerprint, and probe tests the connection; nothing else is
- * written. With an id last they work on that destination record and its
- * own known_hosts.<id>, and no other file: `trust` pins through
- * DestinationSave::pin() (the connection test with the key must pass, the
- * pin is written under the destinations lock and audited, and it is
- * refused while a run of a job that names the destination holds its lock),
- * and probe keeps its outcome as the record's last test, audited as root.
+ * that fingerprint, and probe runs the 0.3.0 list-only test
+ * (ConnectionTest); nothing else is written. With an id last they work on
+ * that destination record and its own known_hosts.<id>, and no other file:
+ * `trust` pins through DestinationSave::pin() (the write test with the key
+ * must pass, the pin is written under the destinations lock and audited,
+ * and it is refused while a run of a job that names the destination holds
+ * its lock), and probe runs the write test of the record's type
+ * (DestinationWriteTest) and keeps its outcome as the record's last test,
+ * audited as root.
  */
 final class DestinationCheck
 {
@@ -30,34 +32,42 @@ final class DestinationCheck
     /** @var callable(Destination): string */
     private $scan;
     /** @var callable(Destination): array{ok: bool, message: string} */
-    private $test;
+    private $listTest;
     private string $knownHosts;
 
     /**
      * @param callable(): array<string, mixed>                      $settings   Settings::configInput() of the saved settings
      * @param callable(Destination): string                          $scan       ssh-keyscan's output for a destination
-     * @param callable(Destination): array{ok: bool, message: string} $test       the connection test of a destination
+     * @param callable(Destination): array{ok: bool, message: string} $writeTest  the write test of an SFTP destination record (DestinationWriteTest::sftp())
+     * @param callable(Destination): array{ok: bool, message: string} $listTest   the 0.3.0 list-only test of the 0.3.0 destination (DestinationSave::connectionTest())
      * @param DestinationUse                                         $use        the jobs that name a destination, and their locks
      * @param string                                                 $knownHosts the 0.3.0 destination's known_hosts file
+     * @param ?callable(string): array{ok: bool, message: string}    $folderTest the write test of a folder on this server (DestinationWriteTest::folder())
      */
-    public function __construct(callable $settings, DestinationStore $store, callable $scan, callable $test, DestinationUse $use, string $knownHosts = Paths::KNOWN_HOSTS)
+    public function __construct(callable $settings, DestinationStore $store, callable $scan, callable $writeTest, callable $listTest, DestinationUse $use, string $knownHosts = Paths::KNOWN_HOSTS, ?callable $folderTest = null)
     {
         $this->settings = $settings;
         $this->store = $store;
-        $this->save = new DestinationSave($store, $scan, $test, $use);
+        $this->save = new DestinationSave($store, $scan, $writeTest, $use, $folderTest);
         $this->scan = $scan;
-        $this->test = $test;
+        $this->listTest = $listTest;
         $this->knownHosts = $knownHosts;
     }
 
     public static function fromPlesk(): self
     {
+        $store = DestinationStore::fromPlesk();
+        $write = DestinationWriteTest::fromPlesk($store->sshDir());
+
         return new self(
             static fn (): array => Settings::fromPlesk()->configInput(),
-            DestinationStore::fromPlesk(),
+            $store,
             [DestinationSave::class, 'keyscan'],
+            [$write, 'sftp'],
             [DestinationSave::class, 'connectionTest'],
-            DestinationUse::fromPlesk()
+            DestinationUse::fromPlesk(),
+            Paths::KNOWN_HOSTS,
+            [$write, 'folder']
         );
     }
 
@@ -108,9 +118,11 @@ final class DestinationCheck
     }
 
     /**
-     * probe.php `[<id>]`: {ok, message}; with an id the outcome is kept as
-     * the record's last test, audited as root (the panel's Test connection
-     * runs destinations.php test-saved with its login instead).
+     * probe.php `[<id>]`: {ok, message}. Without an id the 0.3.0 list-only
+     * test of the 0.3.0 destination; with one the write test of that
+     * record, its outcome kept as the record's last test, audited as root
+     * (the panel's Test connection runs destinations.php test-saved with
+     * its login instead).
      *
      * @param list<string> $args
      * @return array{ok: bool, message: string}
@@ -121,7 +133,7 @@ final class DestinationCheck
         if ($id !== null) {
             return $this->save->testSaved($id, 'root');
         }
-        $result = ($this->test)($this->destination(null));
+        $result = ($this->listTest)($this->destination(null));
 
         return ['ok' => $result['ok'], 'message' => $result['message']];
     }

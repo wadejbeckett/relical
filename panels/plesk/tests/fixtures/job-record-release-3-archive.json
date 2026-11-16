@@ -1,0 +1,45 @@
+{
+    "id": "j2",
+    "rev": 1,
+    "name": "Site archive",
+    "sources": [
+        "files",
+        "db"
+    ],
+    "leave_out_logs": true,
+    "leave_out": [],
+    "extra_folders": [],
+    "mailbox_cleanup": null,
+    "covers": {
+        "kind": "server",
+        "items": []
+    },
+    "except": [],
+    "backup_type": "incremental",
+    "destination": "d1",
+    "runs": {
+        "every": "daily",
+        "hours": 0,
+        "minute": 0,
+        "at": "01:00",
+        "weekday": "",
+        "month_day": ""
+    },
+    "runs_since": "2026-11-12T08:05:00Z",
+    "keep": {
+        "hourly": 0,
+        "daily": 0,
+        "weekly": 0,
+        "monthly": 0,
+        "last": 0,
+        "everything": true
+    },
+    "warn_hours": 0,
+    "customers_may_restore": false,
+    "notify": "",
+    "enabled": true,
+    "turned_off": null,
+    "created": "2026-11-12T08:05:00Z",
+    "changed": "2026-11-12T08:05:00Z",
+    "changed_by": "admin"
+}

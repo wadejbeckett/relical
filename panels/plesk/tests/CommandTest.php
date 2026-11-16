@@ -1145,11 +1145,17 @@ final class CommandTest extends TestCase
         yield 'destinations set from a page with a preset' => ['destinations.php', ['set', 'd1', 'admin', '{"rev":2,"name":"Box","preset":"none","host":"sftp2.example.test","port":23,"user":"backup2","path":"relical","fingerprint":""}']];
         yield 'jobs list' => ['jobs.php', ['list']];
         yield 'jobs get' => ['jobs.php', ['get', 'j1']];
-        yield 'jobs add' => ['jobs.php', ['add', 'admin', '{"name":"Website backup","sources":["files","db"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
-        yield 'jobs add every 6 hours keeping everything' => ['jobs.php', ['add', 'admin', '{"name":"Site archive","sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"hours","hours":6,"minute":30,"at":"","weekday":"","month_day":""},"keep":{"hourly":0,"daily":0,"weekly":0,"monthly":0,"last":0,"everything":true}}']];
-        yield 'jobs add with a refusal for the form' => ['jobs.php', ['add', 'admin', '{"name":"","sources":[],"leave_out_logs":true,"destination":"","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":0,"weekly":0,"monthly":0,"last":0,"everything":false}}']];
-        yield 'jobs set' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":3,"name":"Nightly sites","runs":{"every":"monthly","hours":0,"minute":0,"at":"04:00","weekday":"","month_day":"last"}}']];
-        yield 'jobs set of a job without runs' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":3,"name":"Nightly sites","runs":null}']];
+        yield 'jobs add' => ['jobs.php', ['add', 'admin', '{"name":"Website backup","whole_subscription":false,"sources":["files","db"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
+        yield 'jobs add every 6 hours keeping everything' => ['jobs.php', ['add', 'admin', '{"name":"Site archive","whole_subscription":false,"sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"hours","hours":6,"minute":30,"at":"","weekday":"","month_day":""},"keep":{"hourly":0,"daily":0,"weekly":0,"monthly":0,"last":0,"everything":true}}']];
+        yield 'jobs add with a refusal for the form' => ['jobs.php', ['add', 'admin', '{"name":"","whole_subscription":false,"sources":[],"leave_out_logs":true,"destination":"","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":0,"weekly":0,"monthly":0,"last":0,"everything":false}}']];
+        yield 'jobs set' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":3,"name":"Nightly sites","runs":{"every":"monthly","hours":0,"minute":0,"at":"04:00","weekday":"","month_day":"last"},"leave_out_logs":true}']];
+        yield 'jobs set of a job without runs' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":3,"name":"Nightly sites","runs":null,"leave_out_logs":false}']];
+        // From slice 3 a job may be added to run only when Run now is pressed.
+        yield 'jobs add without runs' => ['jobs.php', ['add', 'admin', '{"name":"M","whole_subscription":false,"sources":["files"],"leave_out_logs":true,"destination":"d1","keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false},"runs":null}']];
+        // The years line is optional in the payload and stands between the months and the newest line.
+        yield 'jobs add with a years line' => ['jobs.php', ['add', 'admin', '{"name":"M","whole_subscription":false,"sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":0,"weekly":0,"monthly":0,"yearly":2,"last":0,"everything":false}}']];
+        yield 'jobs set to Run now only' => ['jobs.php', ['set', 'j1', 'admin', '{"rev":3,"name":"Nightly sites","runs":null,"leave_out_logs":true}']];
+        yield 'jobs add with mail' => ['jobs.php', ['add', 'admin', '{"name":"M","whole_subscription":false,"sources":["mail"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
         yield 'jobs turn-off' => ['jobs.php', ['turn-off', 'j1', 'admin', '{"rev":3}']];
         yield 'jobs turn-on' => ['jobs.php', ['turn-on', 'j12', 'admin', '{"rev":4}']];
         yield 'cli status' => ['cli.php', ['status']];
@@ -1257,8 +1263,8 @@ final class CommandTest extends TestCase
         yield 'jobs get of a path' => ['jobs.php', ['get', '../j1']];
         yield 'jobs get of an id the extension never gives' => ['jobs.php', ['get', 'jx']];
         yield 'jobs add with a bad login' => ['jobs.php', ['add', '-x', '{"name":"Website backup","sources":["files","db"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
-        yield 'jobs add with mail' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["mail"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
-        yield 'jobs add without runs' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["files"],"leave_out_logs":true,"destination":"d1","keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false},"runs":null}']];
+        yield 'jobs add with a years line and no keep everything' => ['jobs.php', ['add', 'admin', '{"name":"M","whole_subscription":false,"sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":0,"weekly":0,"monthly":0,"yearly":2,"last":0}}']];
+        yield 'jobs add with a keep line no table has' => ['jobs.php', ['add', 'admin', '{"name":"M","whole_subscription":false,"sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":0,"weekly":0,"monthly":0,"quarterly":2,"last":0,"everything":false}}']];
         yield 'jobs add every 5 hours' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"hours","hours":5,"minute":0,"at":"","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
         yield 'jobs add on day 31' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"monthly","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":"31"},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}']];
         yield 'jobs add with keep everything not a tick' => ['jobs.php', ['add', 'admin', '{"name":"M","sources":["files"],"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":"yes"}}']];
@@ -1632,6 +1638,100 @@ final class CommandTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
         Command::rootArgv($script, $args);
+    }
+
+    /**
+     * jobs.php payloads of slice 3 (task S3-E5a): add takes the whole
+     * subscription and Mail, a part not built is refused; set takes
+     * exactly rev, name, runs and leave_out_logs.
+     *
+     * @return iterable<string, array{list<string>, bool}>
+     */
+    public static function jobRecordPayloads(): iterable
+    {
+        $add = static fn (string $whole, string $sources): array => ['add', 'admin', '{"name":"M","whole_subscription":' . $whole . ',"sources":' . $sources . ',"leave_out_logs":true,"destination":"d1","runs":{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""},"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}'];
+        $runs = '{"every":"daily","hours":0,"minute":0,"at":"01:00","weekday":"","month_day":""}';
+        yield 'add the whole subscription' => [$add('true', '["files","db","mail"]'), true];
+        yield 'add mail and files' => [$add('false', '["mail","files"]'), true];
+        yield 'add plesk configuration' => [$add('false', '["panel-config"]'), false];
+        yield 'add server settings' => [$add('false', '["files","server-settings"]'), false];
+        yield 'add extra folders' => [$add('true', '["files","db","mail","extra-folders"]'), false];
+        yield 'add whole subscription not a tick' => [$add('"yes"', '["files"]'), false];
+        yield 'add without whole subscription' => [['add', 'admin', '{"name":"M","sources":["files"],"leave_out_logs":true,"destination":"d1","runs":' . $runs . ',"keep":{"hourly":0,"daily":14,"weekly":8,"monthly":12,"last":0,"everything":false}}'], false];
+        yield 'set with leave out logs' => [['set', 'j1', 'admin', '{"rev":1,"name":"N","runs":' . $runs . ',"leave_out_logs":false}'], true];
+        yield 'set without leave out logs' => [['set', 'j1', 'admin', '{"rev":1,"name":"N","runs":' . $runs . '}'], false];
+        yield 'set with leave out logs not a tick' => [['set', 'j1', 'admin', '{"rev":1,"name":"N","runs":' . $runs . ',"leave_out_logs":1}'], false];
+        yield 'set of the whole subscription' => [['set', 'j1', 'admin', '{"rev":1,"name":"N","runs":' . $runs . ',"leave_out_logs":true,"whole_subscription":true}'], false];
+    }
+
+    /**
+     * @dataProvider jobRecordPayloads
+     * @param list<string> $args
+     */
+    public function testJobsPhpTakesTheSlice3PayloadsAndRefusesPartsNotBuilt(array $args, bool $allowed): void
+    {
+        if (!$allowed) {
+            $this->expectException(InvalidArgumentException::class);
+        }
+        self::assertSame(array_merge(Paths::rootCommand(), ['jobs.php'], $args), Command::rootArgv('jobs.php', $args));
+    }
+
+    /**
+     * destinations.php payloads with a type (slice 3): without one, read
+     * exactly as releases 1 to 3 sent them (allowedScripts); "sftp" adds
+     * only the type; "folder" takes exactly its own keys.
+     *
+     * @return iterable<string, array{list<string>}>
+     */
+    public static function typedDestinationPayloads(): iterable
+    {
+        yield 'test of an SFTP server' => [['test', '{"type":"sftp","id":"","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'add of an SFTP server' => [['add', 'admin', '{"type":"sftp","name":"Box","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":"' . self::FINGERPRINT . '"}']];
+        yield 'set of an SFTP server' => [['set', 'd1', 'admin', '{"type":"sftp","rev":2,"name":"Box","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}']];
+        yield 'test of a folder' => [['test', '{"type":"folder","id":"","path":"/var/backups/relical"}']];
+        yield 'test of a saved folder' => [['test', '{"type":"folder","id":"d2","path":"/var/backups/relical"}']];
+        yield 'add of a folder' => [['add', 'admin', '{"type":"folder","name":"Local disk","path":"/var/backups/relical"}']];
+        yield 'set of a folder' => [['set', 'd2', 'admin', '{"type":"folder","rev":1,"name":"Local disk","path":"/mnt/disk1/relical"}']];
+    }
+
+    /**
+     * @dataProvider typedDestinationPayloads
+     * @param list<string> $args
+     */
+    public function testDestinationPayloadsTakeTheirType(array $args): void
+    {
+        self::assertSame($args, Command::destinationsArgs($args));
+        self::assertSame(array_merge(Paths::rootCommand(), ['destinations.php'], $args), Command::rootArgv('destinations.php', $args));
+    }
+
+    /** @return iterable<string, array{list<string>, string}> */
+    public static function refusedDestinationTypes(): iterable
+    {
+        $type = 'Choose SFTP server or A folder on this server';
+        yield 'add of S3' => [['add', 'admin', '{"type":"s3","name":"B","path":"relical"}'], $type];
+        yield 'test of S3' => [['test', '{"type":"s3","id":"","path":"relical"}'], $type];
+        yield 'set of an empty type' => [['set', 'd1', 'admin', '{"type":"","rev":1,"name":"B","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}'], $type];
+        yield 'a type that is not text' => [['add', 'admin', '{"type":1,"name":"B","host":"backup.example.test","port":22,"user":"relical","path":"relical","fingerprint":""}'], $type];
+        yield 'a folder with a host' => [['add', 'admin', '{"type":"folder","name":"B","path":"/var/backups/relical","host":"backup.example.test"}'], 'the destination has the unknown key "host"'];
+        yield 'a folder with a fingerprint' => [['add', 'admin', '{"type":"folder","name":"B","path":"/var/backups/relical","fingerprint":""}'], 'the destination has the unknown key "fingerprint"'];
+        yield 'a folder without its path' => [['add', 'admin', '{"type":"folder","name":"B"}'], 'the destination is missing "path"'];
+        yield 'a folder change without a rev' => [['set', 'd2', 'admin', '{"type":"folder","name":"B","path":"/var/backups/relical"}'], 'the destination is missing "rev"'];
+        yield 'a folder test with a user' => [['test', '{"type":"folder","id":"","path":"/var/backups/relical","user":"relical"}'], 'the test has the unknown key "user"'];
+        yield 'a folder inside the websites' => [['add', 'admin', '{"type":"folder","name":"B","path":"/var/www/vhosts/example.test"}'], '/var/www/vhosts/example.test is inside /var/www/vhosts'];
+        yield 'a relative folder path' => [['test', '{"type":"folder","id":"","path":"relical"}'], 'Use a full path that starts with /'];
+        yield 'an SFTP payload without its fingerprint' => [['add', 'admin', '{"type":"sftp","name":"B","host":"backup.example.test","port":22,"user":"relical","path":"relical"}'], 'the destination is missing "fingerprint"'];
+        yield 'an SFTP payload with a folder path' => [['add', 'admin', '{"type":"sftp","name":"B","path":"/var/backups/relical"}'], 'the destination is missing "host"'];
+    }
+
+    /**
+     * @dataProvider refusedDestinationTypes
+     * @param list<string> $args
+     */
+    public function testDestinationPayloadsOfAnotherTypeOrWithTheOtherTypesKeysAreRefused(array $args, string $message): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($message);
+        Command::destinationsArgs($args);
     }
 
     public function testBackgroundRunIsFullyEscapedAndDetached(): void

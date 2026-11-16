@@ -1,55 +1,76 @@
 <?php
 /**
- * The parts of the destination form that are not fields of Plesk's form
- * (CONTENT s-destination-add and s-destination-storagebox): Destination
- * type, Authentication and Owner as plain text (one built option each),
- * "This server's public key" with Copy, Check host key and its fingerprint
- * line, and on Add destination Test connection with "Save also runs the
- * test". Included after the form by destination-add.phtml ($relicalMode
- * 'add') and destination.phtml ('edit'), so the form's markup exists when
- * the page script runs.
+ * The rows of the destination form that are not fields of Plesk's form
+ * (SCREENS-3.md 4a and section 5): on a saved page the Destination type as
+ * plain text; for an SFTP server Sign in with, This server's key with
+ * Copy, and Check host key with its result line; on Add a destination the
+ * Test row; and More options with Belongs to and Use only to restore from.
+ * Included after the form by destination-add.phtml ($relicalMode 'add',
+ * $relicalType '') and destination.phtml ('edit', the record's type), so
+ * the form's markup exists when the page script runs.
  *
- * The page script copies the key, and asks index/destination-check (POST,
- * with the form's forgery token) for the host key and the test; a checked
- * fingerprint goes into the form's hidden field, so Save trusts that key.
- * It also sets the rows in CONTENT's order (DestinationsView::formOrder()),
- * so Test connection comes after the Host, Port and User it reads, and puts
- * Check host key with its result line into the Host row, right after the
- * Host field (DestinationsView::hostKey(); the owner, 12 November 2026).
- * Without it the rows and the button stand below the form and the page
- * works apart from those buttons.
+ * None of these rows posts a value: their radios and tick have no name,
+ * and a greyed control is never posted (SCREENS-3 Shared patterns).
+ *
+ * The page script sets the rows in 4a's order
+ * (DestinationsView::formOrder()), puts the word Port, Port's row and Check
+ * host key with its result line into the Host row, right after the Host
+ * field (DestinationsView::hostKey(); the owner, 12 November 2026), shows
+ * the rows of the chosen type and hides the other's
+ * (DestinationsView::typeRows()), opens and closes More options, copies the
+ * key, and asks index/destination-check (POST, with the form's forgery
+ * token) for the host key and the test; a checked fingerprint goes into
+ * the form's hidden field, so Save trusts that key. Without it the rows
+ * stand below the form, all shown, and the page works apart from those
+ * buttons.
  *
  * @var pm_View $this
  * @var string $relicalMode
+ * @var string $relicalType
  */
+use Noiz\Relical\DestinationRecord;
 use Noiz\Relical\DestinationsView;
+use Noiz\Relical\NotAvailable;
 
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$relicalSftp = $relicalMode === 'add' || $relicalType === DestinationRecord::TYPE_SFTP;
 $relicalConfig = [
     'mode' => $relicalMode,
     'id' => $relicalMode === 'edit' ? (string) $this->destinationId : '',
+    'type' => $relicalMode === 'edit' ? $relicalType : '',
     'checkUrl' => (string) $this->checkUrl,
     'names' => DestinationsView::ELEMENTS + ['fingerprint' => DestinationsView::FINGERPRINT_ELEMENT],
-    'order' => DestinationsView::formOrder($relicalMode),
+    'order' => DestinationsView::formOrder($relicalMode, $relicalType === '' ? DestinationRecord::TYPE_SFTP : $relicalType),
+    'rows' => DestinationsView::typeRows(),
     'hostKey' => DestinationsView::hostKey(),
+    'more' => ['button' => 'relical-dest-more', 'box' => 'relical-dest-more-box'],
     'words' => [
-        'fingerprint' => 'Host key fingerprint:',
+        'hostKey' => DestinationsView::HOST_KEY,
         'trusts' => DestinationsView::SAVING_TRUSTS,
         'matches' => DestinationsView::MATCHES_TRUSTED,
+        'other' => DestinationsView::OTHER_KEY,
         'checking' => 'Checking…',
         'testing' => 'Testing…',
         'noAnswer' => 'The server did not answer.',
         'copied' => 'Copied',
+        'port' => DestinationsView::PORT_WORD,
     ],
 ];
 $key = $this->publicKey;
+$greyed = static fn (string $label): string => $e(NotAvailable::label($label));
 ?>
 <div id="relical-dest" data-config="<?php echo $e(json_encode($relicalConfig, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
+    <?php if ($relicalMode === 'edit'): ?>
     <div class="relical-dest-rows" id="relical-dest-type">
-        <div class="relical-row"><span class="relical-label">Destination type</span><span><?php echo $e(DestinationsView::TYPE); ?></span></div>
+        <div class="relical-row"><span class="relical-label"><?php echo $e(DestinationsView::TYPE); ?></span><span><?php echo $e(DestinationRecord::typeLabel(['type' => $relicalType])); ?></span></div>
     </div>
+    <?php endif; ?>
+    <?php if ($relicalSftp): ?>
     <div class="relical-dest-rows" id="relical-dest-auth">
-        <div class="relical-row"><span class="relical-label">Authentication</span><span><?php echo $e(DestinationsView::AUTHENTICATION); ?></span></div>
+        <div class="relical-row"><span class="relical-label"><?php echo $e(DestinationsView::AUTHENTICATION); ?></span><div>
+            <label class="relical-choice"><input type="radio" id="relical-dest-auth-key" checked> <?php echo $e(DestinationsView::SIGN_IN_KEY); ?></label>
+            <label class="relical-choice relical-not-available"><input type="radio" id="relical-dest-auth-password" disabled> <?php echo $greyed(DestinationsView::SIGN_IN_PASSWORD); ?></label>
+        </div></div>
     </div>
     <div class="relical-dest-rows" id="relical-dest-key">
         <div class="relical-row">
@@ -60,7 +81,7 @@ $key = $this->publicKey;
                     <input type="text" id="relical-public-key" class="relical-key" readonly spellcheck="false" value="<?php echo $e($key['key']); ?>">
                     <button type="button" class="relical-button" id="relical-copy">Copy</button>
                 </div>
-                <span class="relical-hint">Add it to <span class="relical-code">authorized_keys</span> of the SFTP user</span>
+                <span class="relical-hint"><?php echo $e(DestinationsView::PUBLIC_KEY_HELP); ?></span>
                 <?php else: ?>
                 <span class="relical-error">The public key could not be read: <?php echo $e($key['error']); ?></span>
                 <?php endif; ?>
@@ -71,13 +92,11 @@ $key = $this->publicKey;
         <button type="button" class="relical-button" id="relical-check-host-key"><?php echo $e(DestinationsView::CHECK_HOST_KEY); ?></button>
         <span class="relical-result" id="relical-host-key" role="status"></span>
     </div>
-    <div class="relical-dest-rows" id="relical-dest-owner">
-        <div class="relical-row"><span class="relical-label">Owner</span><span><?php echo $e(DestinationsView::OWNER); ?></span></div>
-    </div>
+    <?php endif; ?>
     <?php if ($relicalMode === 'add'): ?>
     <div class="relical-dest-rows" id="relical-dest-connection">
         <div class="relical-row">
-            <span class="relical-label">Connection</span>
+            <span class="relical-label"><?php echo $e(DestinationsView::TEST); ?></span>
             <div>
                 <button type="button" class="relical-button" id="relical-test"><?php echo $e(DestinationsView::TEST_CONNECTION); ?></button>
                 <span class="relical-result" id="relical-test-result" role="status"></span>
@@ -86,6 +105,22 @@ $key = $this->publicKey;
         </div>
     </div>
     <?php endif; ?>
+    <button type="button" class="relical-link" id="relical-dest-more" aria-expanded="false" aria-controls="relical-dest-more-box"><span class="relical-more-arrow">›</span> <?php echo $e(DestinationsView::MORE_OPTIONS); ?></button>
+    <div id="relical-dest-more-box">
+        <div class="relical-dest-rows" id="relical-dest-owner">
+            <div class="relical-row"><span class="relical-label"><?php echo $e(DestinationsView::OWNER); ?></span><div>
+                <label class="relical-choice"><input type="radio" id="relical-dest-owner-you" checked> <?php echo $e(DestinationsView::OWNER_YOU); ?></label>
+                <label class="relical-choice relical-not-available"><input type="radio" id="relical-dest-owner-customer" disabled> <?php echo $greyed(DestinationsView::OWNER_CUSTOMER); ?></label>
+                <span class="relical-hint"><?php echo $e(DestinationsView::OWNER_HELP); ?></span>
+            </div></div>
+        </div>
+        <div class="relical-dest-rows" id="relical-dest-restore-only-row">
+            <div class="relical-row"><span class="relical-label"><?php echo $e(DestinationsView::RESTORE_ONLY); ?></span><div>
+                <label class="relical-choice relical-not-available"><input type="checkbox" id="relical-dest-restore-only" disabled> <?php echo $greyed(DestinationsView::RESTORE_ONLY_TICK); ?></label>
+                <span class="relical-hint"><?php echo $e(DestinationsView::RESTORE_ONLY_HELP); ?></span>
+            </div></div>
+        </div>
+    </div>
 </div>
 <script type="text/javascript">
 (function () {
@@ -93,6 +128,7 @@ $key = $this->publicKey;
     if (!box) { return; }
     var cfg = JSON.parse(box.getAttribute('data-config'));
     function field(key) { return document.querySelector('[name="' + cfg.names[key] + '"]'); }
+    function rowOf(part) { if (part.charAt(0) === '#') { return document.getElementById(part.slice(1)); } var input = document.querySelector('[name="' + part + '"]'); return input && input.closest ? input.closest('.form-row') : null; }
     function text(node, value) { node.textContent = value; }
     function token() {
         var input = document.querySelector('input[name="forgery_protection_token"]');
@@ -124,18 +160,40 @@ $key = $this->publicKey;
     // The rows top to bottom, each after the one before it.
     var previous = null;
     cfg.order.forEach(function (part) {
-        var node = part.charAt(0) === '#' ? document.getElementById(part.slice(1)) : document.querySelector('[name="' + part + '"]');
-        if (node && part.charAt(0) !== '#') { node = node.closest ? node.closest('.form-row') : null; }
+        var node = rowOf(part);
         if (!node) { return; }
         after(previous, node);
         previous = node;
     });
 
-    // Check host key and its result line in the Host row, right after the Host field.
+    // Host, then the word Port with Port's row, then Check host key and its result line, in the Host row.
     var hostKey = document.getElementById(cfg.hostKey.box);
     var hostField = document.querySelector('[name="' + cfg.hostKey.field + '"]');
     var hostValue = hostField && hostField.closest ? hostField.closest('.field-value') : null;
-    if (hostKey && hostValue && hostField.parentNode === hostValue) { hostValue.insertBefore(hostKey, hostField.nextSibling); }
+    var portRow = rowOf(cfg.hostKey.port);
+    if (hostValue && hostField.parentNode === hostValue) {
+        var anchor = hostField;
+        if (portRow) {
+            var word = document.createElement('span');
+            word.id = 'relical-dest-port-word';
+            word.textContent = cfg.words.port;
+            hostValue.insertBefore(word, anchor.nextSibling);
+            hostValue.insertBefore(portRow, word.nextSibling);
+            anchor = portRow;
+        }
+        if (hostKey) { hostValue.insertBefore(hostKey, anchor.nextSibling); }
+    }
+
+    // The rows of the chosen type shown, the other type's hidden; the server reads only the chosen type's fields.
+    var result = document.getElementById('relical-test-result');
+    function clearResult() { if (result) { text(result, ''); } }
+    function showType(type) { Object.keys(cfg.rows).forEach(function (each) { cfg.rows[each].forEach(function (part) { var row = rowOf(part); if (row) { row.style.display = each === type ? '' : 'none'; } }); }); }
+    var typeField = field('type'); var chosen = function () { return cfg.type !== '' ? cfg.type : (typeField ? typeField.value : 'sftp'); }; showType(chosen());
+    if (typeField) { typeField.addEventListener('change', function () { showType(chosen()); clearResult(); }); }
+    ['host', 'port', 'user', 'path', 'folder_path'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('input', clearResult); } });
+
+    // More options: closed at first; its arrow turns down while open.
+    var more = document.getElementById(cfg.more.button); var moreBox = document.getElementById(cfg.more.box); if (more && moreBox) { moreBox.hidden = true; more.addEventListener('click', function () { moreBox.hidden = !moreBox.hidden; more.setAttribute('aria-expanded', moreBox.hidden ? 'false' : 'true'); }); }
 
     var copy = document.getElementById('relical-copy');
     if (copy) {
@@ -153,33 +211,37 @@ $key = $this->publicKey;
     }
 
     var line = document.getElementById('relical-host-key');
-    function forget() { var fp = field('fingerprint'); if (fp) { fp.value = ''; } text(line, ''); }
-    ['host', 'port'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('input', forget); } });
-    document.getElementById('relical-check-host-key').addEventListener('click', function () {
-        text(line, cfg.words.checking);
-        post({ op: 'scan', id: cfg.id, host: value('host'), port: value('port') }, function (answer) {
-            if (!answer.ok) { pill(line, false, answer.message || cfg.words.noAnswer); return; }
-            var fp = field('fingerprint');
-            if (fp) { fp.value = answer.fingerprint; }
-            line.textContent = cfg.words.fingerprint + ' ';
-            var code = document.createElement('span');
-            code.className = 'relical-code';
-            code.textContent = answer.fingerprint;
-            line.appendChild(code);
-            var note = document.createElement('span');
-            note.className = 'relical-muted';
-            note.textContent = ' ' + (answer.pinned ? cfg.words.matches : cfg.words.trusts);
-            line.appendChild(note);
+    var check = document.getElementById('relical-check-host-key');
+    if (line && check) {
+        var forget = function () { var fp = field('fingerprint'); if (fp) { fp.value = ''; } text(line, ''); };
+        ['host', 'port'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('input', forget); } });
+        check.addEventListener('click', function () {
+            text(line, cfg.words.checking);
+            post({ op: 'scan', id: cfg.id, host: value('host'), port: value('port') }, function (answer) {
+                if (!answer.ok) { pill(line, false, answer.message || cfg.words.noAnswer); return; }
+                var fp = field('fingerprint');
+                if (fp) { fp.value = answer.fingerprint; }
+                // First line "Host key: ED25519 {fingerprint}"; the second says what Save does with it.
+                line.textContent = cfg.words.hostKey + ' ';
+                var code = document.createElement('span');
+                code.className = 'relical-code';
+                code.textContent = answer.fingerprint;
+                line.appendChild(code);
+                var note = document.createElement('span');
+                note.className = 'relical-hint';
+                note.textContent = answer.trusted === 'same' ? cfg.words.matches : (answer.trusted === 'other' ? cfg.words.other : cfg.words.trusts);
+                line.appendChild(note);
+            });
         });
-    });
+    }
 
     var test = document.getElementById('relical-test');
-    if (test) {
-        var result = document.getElementById('relical-test-result');
+    if (test && result) {
         test.addEventListener('click', function () {
             text(result, cfg.words.testing);
             var fp = field('fingerprint');
-            post({ op: 'test', id: cfg.id, host: value('host'), port: value('port'), user: value('user'), path: value('path'), fingerprint: fp ? fp.value : '' }, function (answer) {
+            var params = chosen() === 'folder' ? { op: 'test', type: 'folder', id: cfg.id, path: value('folder_path') } : { op: 'test', type: 'sftp', id: cfg.id, host: value('host'), port: value('port'), user: value('user'), path: value('path'), fingerprint: fp ? fp.value : '' };
+            post(params, function (answer) {
                 pill(result, answer.ok === true, answer.message || cfg.words.noAnswer);
             });
         });

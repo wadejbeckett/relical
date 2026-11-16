@@ -62,7 +62,10 @@ final class JobsScriptTest extends TestCase
             new PanelAudit($this->dir . '/var/panel/audit.jsonl', static fn (): string => self::NOW),
             static fn (): string => self::NOW,
             0.3,
-            fn (): bool => $this->root
+            fn (): bool => $this->root,
+            $this->dir . '/etc/ids.json',
+            $this->dir . '/etc/config.json',
+            $this->dir . '/var'
         );
     }
 
@@ -121,7 +124,7 @@ final class JobsScriptTest extends TestCase
         self::assertSame('j1', $out['record']['id']);
         self::assertSame(1, $this->writes);
 
-        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => 'Nightly sites', 'runs' => BackupJobRules::DEFAULT_RUNS])]);
+        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => 'Nightly sites', 'runs' => BackupJobRules::DEFAULT_RUNS, 'leave_out_logs' => true])]);
         self::assertSame(0, $code);
         self::assertTrue($out['ok']);
         self::assertSame('Job Nightly sites saved', $out['message']);
@@ -138,7 +141,7 @@ final class JobsScriptTest extends TestCase
         self::assertSame(0, $code);
         self::assertSame(['ok', 'message', 'record'], array_keys($out));
         self::assertTrue($out['ok']);
-        self::assertSame('Website backup is off: it makes no new copies. What it stored stays restorable; nothing is deleted.', $out['message']);
+        self::assertSame('Website backup is off: it makes no new backups. What it stored stays restorable; nothing is deleted.', $out['message']);
         self::assertSame([2, false, self::NOW], [$out['record']['rev'], $out['record']['enabled'], $out['record']['turned_off']]);
         self::assertSame(2, $this->writes);
 
@@ -174,16 +177,16 @@ final class JobsScriptTest extends TestCase
         self::assertFalse($out['ok']);
         self::assertSame([
             'name' => 'Give the job a name.',
-            'sources' => 'Tick at least one thing to back up.',
+            'sources' => 'Tick at least one part.',
             'destination' => 'Choose a destination.',
-            'keep' => 'Keep at least one copy: set one count above 0.',
+            'keep' => 'Keep at least one backup: set one line above 0.',
         ], $out['errors']);
         self::assertSame(implode(' ', $out['errors']), $out['message']);
         self::assertSame([0, ['jobs' => []]], $this->jobs(['list']));
         self::assertSame(0, $this->writes);
 
         $this->addJob();
-        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => '', 'runs' => BackupJobRules::DEFAULT_RUNS])]);
+        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => '', 'runs' => BackupJobRules::DEFAULT_RUNS, 'leave_out_logs' => true])]);
         self::assertSame([0, ['ok' => false, 'message' => 'Give the job a name.', 'errors' => ['name' => 'Give the job a name.']]], [$code, $out]);
         self::assertSame(1, $this->writes);
     }
@@ -194,11 +197,11 @@ final class JobsScriptTest extends TestCase
 
         self::assertSame(
             [2, ['error' => 'refused: this job was changed since the page was opened; open it again and repeat the change']],
-            $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 7, 'name' => 'Nightly sites', 'runs' => BackupJobRules::DEFAULT_RUNS])])
+            $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 7, 'name' => 'Nightly sites', 'runs' => BackupJobRules::DEFAULT_RUNS, 'leave_out_logs' => true])])
         );
         [$code, $out] = $this->jobs(['add', 'admin', self::json(['runs' => ['hours' => 5, 'every' => 'hours', 'minute' => 0, 'at' => '', 'weekday' => '', 'month_day' => '']] + BackupJobStoreTest::FORM)]);
         self::assertSame([2, 'refused: runs hours is not a value the form offers'], [$code, $out['error']]);
-        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => 'N', 'runs' => ['minute' => 60, 'every' => 'hours', 'hours' => 1, 'at' => '', 'weekday' => '', 'month_day' => '']])]);
+        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => 'N', 'runs' => ['minute' => 60, 'every' => 'hours', 'hours' => 1, 'at' => '', 'weekday' => '', 'month_day' => ''], 'leave_out_logs' => true])]);
         self::assertSame([2, 'refused: runs minute is not a value the form offers'], [$code, $out['error']]);
         [$code, $out] = $this->jobs(['add', 'admin', self::json(['mail' => true] + BackupJobStoreTest::FORM)]);
         self::assertSame(2, $code);
@@ -225,7 +228,7 @@ final class JobsScriptTest extends TestCase
         $this->addJob();
         self::assertSame([['writes' => 1, 'jobs' => 1]], $this->timerInstalls, 'after the record was stored and the configuration written');
 
-        $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => 'Nightly sites', 'runs' => BackupJobRules::DEFAULT_RUNS])]);
+        $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => 'Nightly sites', 'runs' => BackupJobRules::DEFAULT_RUNS, 'leave_out_logs' => true])]);
         $this->jobs(['turn-off', 'j1', 'admin', '{"rev":2}']);
         $this->jobs(['turn-on', 'j1', 'admin', '{"rev":3}']);
         $this->jobs(['list']);
@@ -303,5 +306,86 @@ final class JobsScriptTest extends TestCase
 
         $destinations = (string) file_get_contents(__DIR__ . '/../plib/scripts/destinations.php');
         self::assertStringContainsString("ConfigFiles::afterSave('destinations', 'destination', \$out, [ConfigFiles::class, 'writeSaved'])", $destinations);
+    }
+
+    /** The J8 words after Turn off, SCREENS-3 section 10, letter for letter. */
+    public function testTurnOffAnswersInJ8sWords(): void
+    {
+        self::assertSame('{name} is off: it makes no new backups. What it stored stays restorable; nothing is deleted.', sprintf(JobsScript::TURNED_OFF, '{name}'));
+        self::assertSame(sprintf(JobsScript::TURNED_OFF, 'Website backup'), \Noiz\Relical\BackupJobsView::turnedOff('Website backup'));
+    }
+
+    /** @return iterable<string, array{list<string>}> */
+    public static function partsNotBuilt(): iterable
+    {
+        yield 'plesk configuration' => [['panel-config']];
+        yield 'server settings' => [['files', 'server-settings']];
+        yield 'extra folders' => [['extra-folders', 'mail']];
+    }
+
+    /**
+     * @dataProvider partsNotBuilt
+     * @param list<string> $sources
+     */
+    public function testAPartNotBuiltIsARefusedPayloadAndIssuesNoId(array $sources): void
+    {
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['sources' => $sources] + BackupJobStoreTest::FORM)]);
+
+        self::assertSame(2, $code);
+        self::assertStringStartsWith('refused: the data source ', $out['error']);
+        self::assertFileDoesNotExist($this->dir . '/etc/ids.json');
+        self::assertSame(0, $this->writes);
+    }
+
+    public function testMailAndTheWholeSubscriptionAreSavedAndASetTakesLeaveOutLogFiles(): void
+    {
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'Mail', 'sources' => ['mail']] + BackupJobStoreTest::FORM)]);
+        self::assertSame([0, true, ['mail']], [$code, $out['ok'], $out['record']['sources']]);
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'Everything', 'whole_subscription' => true, 'sources' => ['files', 'db', 'mail']] + BackupJobStoreTest::FORM)]);
+        self::assertSame([0, 'j2', true], [$code, $out['record']['id'], $out['record']['whole_subscription']]);
+
+        [$code, $out] = $this->jobs(['set', 'j2', 'admin', self::json(['rev' => 1, 'name' => 'Everything', 'runs' => BackupJobRules::DEFAULT_RUNS, 'leave_out_logs' => false])]);
+        self::assertSame([0, false], [$code, $out['record']['leave_out_logs']]);
+        [$code, $out] = $this->jobs(['set', 'j1', 'admin', self::json(['rev' => 1, 'name' => 'Mail', 'runs' => BackupJobRules::DEFAULT_RUNS, 'leave_out_logs' => false])]);
+        self::assertSame([2, 'refused: job j1 backs up no Website files, so leave_out_logs must stay as saved'], [$code, $out['error']]);
+        [$code, $out] = $this->jobs(['set', 'j1', 'admin', '{"rev":1,"name":"Mail","runs":null}']);
+        self::assertSame(2, $code, 'a set without leave_out_logs is a refused payload');
+        self::assertSame(3, $this->writes);
+    }
+
+    /**
+     * Slice 3: a job may be added to run only when Run now is pressed,
+     * a saved job may be moved to it, its Keep may hold a years line, and
+     * a move to Hourly that would keep only the last backup of each day is
+     * refused under Runs (J5), storing and writing nothing.
+     */
+    public function testAJobMayRunOnlyWhenRunNowIsPressedAndKeepYearsAndRefusesAnHourlyMove(): void
+    {
+        $years = ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 2, 'last' => 0, 'everything' => false];
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'Yearly', 'runs' => null, 'keep' => $years] + BackupJobStoreTest::FORM)]);
+        self::assertSame([0, true, null, null], [$code, $out['ok'], $out['record']['runs'], $out['record']['runs_since']]);
+        self::assertSame($years, $out['record']['keep']);
+        $entry = BackupJobRules::configEntry($out['record']);
+        self::assertNull($entry['runs']);
+        self::assertArrayNotHasKey('runs_since', $entry);
+        self::assertSame(2, $entry['keep']['yearly']);
+        self::assertSame(1, $this->writes);
+
+        // A saved job with Runs may be moved to Run now only.
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'Nightly'] + BackupJobStoreTest::FORM)]);
+        self::assertSame([0, 'j2'], [$code, $out['record']['id']]);
+        [$code, $out] = $this->jobs(['set', 'j2', 'admin', self::json(['rev' => 1, 'name' => 'Nightly', 'runs' => null, 'leave_out_logs' => true])]);
+        self::assertSame([0, true, null], [$code, $out['ok'], $out['record']['runs']]);
+        self::assertSame(self::NOW, $out['record']['runs_since'], 'the time its Runs counted from stays');
+        self::assertSame(3, $this->writes);
+
+        // J5: it keeps no hourly backups, so it is not made hourly.
+        $hourly = ['every' => 'hours', 'hours' => 2, 'minute' => 0, 'at' => '', 'weekday' => '', 'month_day' => ''];
+        [$code, $out] = $this->jobs(['set', 'j2', 'admin', self::json(['rev' => 2, 'name' => 'Nightly', 'runs' => $hourly, 'leave_out_logs' => true])]);
+        self::assertSame([0, false], [$code, $out['ok']]);
+        self::assertSame(['runs' => BackupJobRules::HOURLY_NOT_KEPT], $out['errors']);
+        self::assertSame('Not saved: this job keeps no hourly backups, so running it every few hours would keep only the last backup of each day. Add a new hourly job instead.', $out['errors']['runs']);
+        self::assertNull($this->store()->get('j2')['runs'], 'nothing stored');
+        self::assertSame(3, $this->writes, 'a refusal wrote no configuration');
     }
 }

@@ -150,12 +150,41 @@ final class DestinationUseTest extends TestCase
         $answer = $this->scriptSet(self::payload($change + DestinationFakes::VALUES, $fingerprint, 1));
 
         self::assertSame(['error' => 'refused: ' . DestinationUse::CONNECTION_FIXED], $answer);
-        self::assertSame('A job stores its copies here, so the host, port, user and path cannot be changed. Add a new destination instead.', DestinationUse::CONNECTION_FIXED . '.', 'the line under the form');
+        self::assertSame('A job stores its backups here, so the host, port, user and folder cannot be changed. Add a new destination instead.', DestinationUse::CONNECTION_FIXED . '.', 'SCREENS-3 D5, as the page shows it');
         self::assertSame($files, $this->threeFiles(), 'the record, its known_hosts file and config.json stay byte for byte');
         self::assertSame($tests, count($this->f->tests), 'refused before anything connects');
         $line = $this->lastAudit();
         self::assertSame(['admin', 'destination-set', 'd1', null, 'refused: ' . DestinationUse::CONNECTION_FIXED], [$line['actor'], $line['kind'], $line['destination'], $line['after'], $line['result']]);
         self::assertTrue($this->lockFree('j1'));
+    }
+
+    /**
+     * A folder on this server a job names keeps its path (D6); its name may
+     * change. Its save is refused before the store until its write test is
+     * built, so refuseMove is checked on its own here.
+     */
+    public function testWhileAJobNamesAFolderOnThisServerItsPathCannotChange(): void
+    {
+        $use = $this->f->use();
+        $record = [
+            'id' => 'd2', 'rev' => 1, 'name' => 'Local disk', 'type' => 'folder', 'folder' => ['path' => '/var/backups/relical'],
+            'owner' => 'provider', 'last_test' => null, 'created' => DestinationFakes::NOW, 'changed' => DestinationFakes::NOW, 'changed_by' => 'admin',
+        ];
+        $this->f->jobs = [ConfigWriterTest::jobRecord('d2')];
+
+        $use->refuseMove($record, ['name' => 'Renamed', 'path' => '/var/backups/relical']);
+        try {
+            $use->refuseMove($record, ['name' => 'Local disk', 'path' => '/var/backups/relical2']);
+            self::fail('a folder a job names changed its path');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame(DestinationUse::PATH_FIXED, $e->getMessage());
+        }
+        self::assertSame('A job stores its backups here, so the path cannot be changed. Add a new destination instead.', DestinationUse::PATH_FIXED . '.', 'SCREENS-3 D6, as the page shows it');
+
+        // With no job naming it, the path may change.
+        $this->f->jobs = [ConfigWriterTest::jobRecord('d1')];
+        $use->refuseMove($record, ['name' => 'Local disk', 'path' => '/var/backups/relical2']);
+        $this->addToAssertionCount(1);
     }
 
     /** @dataProvider moves
@@ -396,7 +425,10 @@ final class DestinationUseTest extends TestCase
         }
 
         $controller = (string) file_get_contents(__DIR__ . '/../plib/controllers/IndexController.php');
-        self::assertStringContainsString("RootScripts::run('destinations.php', ['test-saved', \$id, \$this->actor()], self::SCRIPT_TIMEOUT)", $controller);
+        // The page's Test connection runs test-saved as the login acting (DestinationsView::check, tested in DestinationFormTest).
+        self::assertStringContainsString("DestinationsView::check(\$request->getPost(), \$this->actor(), static fn (array \$args): array => RootScripts::run('destinations.php', \$args, self::SCRIPT_TIMEOUT))", $controller);
+        $view = (string) file_get_contents(__DIR__ . '/../plib/library/Relical/DestinationsView.php');
+        self::assertStringContainsString("\$args = ['test-saved', \$id, \$actor];", $view);
         self::assertStringNotContainsString("RootScripts::run('probe.php', [\$id]", $controller);
         $script = (string) file_get_contents(__DIR__ . '/../plib/scripts/destinations.php');
         self::assertStringContainsString('ScriptIO::ok($save->testSaved($args[1], $args[2]));', $script);

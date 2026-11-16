@@ -14,9 +14,9 @@ declare(strict_types=1);
  *     relical-root jobs.php turn-on <job id> <login> <json>
  *
  * <login> is the panel login acting; <json> is what the page sends
- * (BackupJobRules::addPayload(): name, sources, leave_out_logs,
- * destination, Runs and Keep; setPayload(): rev, name and Runs;
- * revPayload() for turn-off and turn-on: rev). Every argument is ASCII by
+ * (BackupJobRules::addPayload(): name, whole_subscription, sources,
+ * leave_out_logs, destination, Runs and Keep; setPayload(): rev, name,
+ * Runs and leave_out_logs; revPayload() for turn-off and turn-on: rev). Every argument is ASCII by
  * its pattern: this script takes no free text and does not decode
  * RootArgs (Command::jobsArgs()).
  *
@@ -30,7 +30,12 @@ declare(strict_types=1);
  * message}} and stores nothing. After an add it also installs and starts
  * the jobs timer (relical-jobs.timer) when it is not there or differs;
  * when that fails it exits 1 with "jobs: job (id) was saved, but the jobs
- * timer was not installed: ...", and the job stays saved. Exit 2 when the arguments or the change
+ * timer was not installed: ...", and the job stays saved. An add takes
+ * its id from the issued-ids ledger /etc/relical/ids.json (written before
+ * the record; seeded, when it is not there, from the record files,
+ * config.json's jobs and the core's state-jobs.json and jobs-copied.json),
+ * so no id is ever given twice; a ledger or seed file that cannot be read
+ * fails the add (exit 1) and nothing is written. Exit 2 when the arguments or the change
  * are refused otherwise (a Runs no form offers, a stale revision, a job
  * already off or on), 1 when the work failed, including a configuration
  * that could not be written after the job was stored.

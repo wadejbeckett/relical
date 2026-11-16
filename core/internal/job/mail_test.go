@@ -132,6 +132,9 @@ func TestBackupMailGroupsByHostAndTags(t *testing.T) {
 	if !strings.Contains(log(), "backup --json --host host.example.test --one-file-system --group-by host,tags --tag mail") {
 		t.Errorf("%s", log())
 	}
+	if l := log(); !strings.Contains(l, " --group-by host,tags --tag mail --exclude ") || strings.Contains(l, "job:") || strings.Contains(l, "relical-job") {
+		t.Errorf("the 0.3.0 mail backup's tags are not mail alone:\n%s", l)
+	}
 	tmp := filepath.Join(e.Cfg.StateDir, "tmp")
 	if b, _ := os.ReadFile(env["FAKE_LOG"] + ".env"); !strings.Contains(string(b), "TMPDIR="+tmp+"\n") {
 		t.Errorf("restic's env: %s", b)

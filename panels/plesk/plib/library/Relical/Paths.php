@@ -58,6 +58,8 @@ final class Paths
     public const DESTINATIONS_DIR = self::ETC_DIR . '/destinations';
     /** The backup job records (BackupJobStore), `<job id>.json`. */
     public const BACKUP_JOBS_DIR = self::ETC_DIR . '/jobs';
+    /** The issued-ids ledger (BackupJobStore): the highest job number ever given, so no id is given twice. */
+    public const JOB_IDS = self::ETC_DIR . '/ids.json';
 
     public const STATE_DIR = '/var/lib/relical';
     /**

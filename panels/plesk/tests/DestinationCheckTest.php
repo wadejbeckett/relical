@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Noiz\Relical\Tests;
 
 use InvalidArgumentException;
+use Noiz\Relical\Destination;
 use Noiz\Relical\DestinationCheck;
 use Noiz\Relical\Paths;
 use PHPUnit\Framework\TestCase;
@@ -60,7 +61,7 @@ final class DestinationCheckTest extends TestCase
 
     public function testWithoutAnIdTheDestinationIsTheSavedSettingsPinnedInTheKnownHostsOf030(): void
     {
-        $check = new DestinationCheck(static fn (): array => self::SETTINGS, $this->f->store(), static fn (): string => '', static fn (): array => ['ok' => true, 'message' => ''], $this->f->use());
+        $check = new DestinationCheck(static fn (): array => self::SETTINGS, $this->f->store(), static fn (): string => '', static fn (): array => ['ok' => true, 'message' => ''], static fn (): array => ['ok' => true, 'message' => ''], $this->f->use());
         $destination = $check->destination(null);
 
         self::assertSame(Paths::KNOWN_HOSTS, $destination->knownHosts);
@@ -172,7 +173,7 @@ final class DestinationCheckTest extends TestCase
             $this->check()->hostkey(['trust', DestinationFakes::OTHER_FINGERPRINT, 'd1']);
             self::fail('pinned a key that is not the confirmed one');
         } catch (RuntimeException $e) {
-            self::assertStringContainsString('not the one confirmed', $e->getMessage());
+            self::assertSame('The backup server offered another host key than the one checked. Press Check host key and compare the new key with the one the backup server shows, then test again.; nothing was pinned', $e->getMessage());
         }
         self::assertSame([], $this->f->tests);
         self::assertSame($d1Before, file_get_contents($this->f->dir . '/etc/ssh/known_hosts.d1'));
@@ -225,6 +226,62 @@ final class DestinationCheckTest extends TestCase
         self::assertSame(['time' => DestinationFakes::NOW, 'ok' => false, 'message' => 'No answer.'], $record['last_test']);
         self::assertSame(1, $record['rev']);
         self::assertSame('destination-test', array_slice($this->f->auditLines(), -1)[0]['kind']);
+    }
+
+    /**
+     * The record paths run the write test, the 0.3.0 probe its list-only
+     * test: probe.php without an id runs only the list-only test; probe.php
+     * <id> and hostkey.php trust <fingerprint> <id> only the write test,
+     * and keep its outcome as the record's last test.
+     */
+    public function testTheRecordPathsRunTheWriteTestAndThe030ProbeTheListOnlyTest(): void
+    {
+        $this->addD1AndLegacy();
+        $ran = [];
+        $check = new DestinationCheck(
+            static fn (): array => self::SETTINGS,
+            $this->f->store(),
+            function (Destination $destination): string {
+                return $destination->knownHostsName() . ' ssh-ed25519 ' . $this->f->keys[$destination->host] . "\n";
+            },
+            function (Destination $destination) use (&$ran): array {
+                $ran[] = ['write', $destination->host, $destination->knownHosts];
+
+                return ['ok' => true, 'message' => 'Relical wrote, read back and removed a test file in relical on backup.example.test.'];
+            },
+            function (Destination $destination) use (&$ran): array {
+                $ran[] = ['list', $destination->host, $destination->knownHosts];
+
+                return ['ok' => true, 'message' => 'Connected.'];
+            },
+            $this->f->use(),
+            $this->f->legacyKnownHosts()
+        );
+
+        self::assertSame(['ok' => true, 'message' => 'Connected.'], $check->probe([]));
+        self::assertSame(['list', 'u000000-sub1.your-storagebox.example', $this->f->legacyKnownHosts()], $ran[0]);
+
+        self::assertSame(['ok' => true, 'message' => 'Relical wrote, read back and removed a test file in relical on backup.example.test.'], $check->probe(['d1']));
+        self::assertSame(['write', 'backup.example.test', $this->f->dir . '/etc/ssh/known_hosts.d1'], $ran[1]);
+        self::assertSame('Relical wrote, read back and removed a test file in relical on backup.example.test.', $this->f->store()->require('d1')['last_test']['message']);
+
+        $this->f->store()->recordTest('d1', 'root', ['time' => DestinationFakes::NOW, 'ok' => false, 'message' => 'earlier']);
+        self::assertSame(['ok' => true, 'fingerprint' => DestinationFakes::FINGERPRINT], $check->hostkey(['trust', DestinationFakes::FINGERPRINT, 'd1']));
+        self::assertSame('write', $ran[2][0]);
+        self::assertSame('backup.example.test', $ran[2][1]);
+        self::assertSame('Relical wrote, read back and removed a test file in relical on backup.example.test.', $this->f->store()->require('d1')['last_test']['message']);
+        self::assertCount(3, $ran);
+    }
+
+    /** On a server: the write test for the records, ConnectionTest's list-only test for the 0.3.0 probe. */
+    public function testOnAServerTheRecordsGetTheWriteTestAndThe030ProbeConnectionTest(): void
+    {
+        $check = (string) file_get_contents(__DIR__ . '/../plib/library/Relical/DestinationCheck.php');
+        self::assertStringContainsString("[\$write, 'sftp'],\n            [DestinationSave::class, 'connectionTest'],", $check);
+        self::assertStringContainsString("[\$write, 'folder']", $check);
+        $save = (string) file_get_contents(__DIR__ . '/../plib/library/Relical/DestinationSave.php');
+        self::assertStringContainsString("new self(\$store, [self::class, 'keyscan'], [\$write, 'sftp'], DestinationUse::fromPlesk(), [\$write, 'folder'])", $save);
+        self::assertStringContainsString('return ConnectionTest::run($destination, $sftp, Paths::SSH_KEY, [Process::class, \'capture\']);', $save);
     }
 
     public function testTheScriptsRunTheseFunctions(): void
