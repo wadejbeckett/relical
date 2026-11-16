@@ -73,7 +73,6 @@ final class BackupJobsView
      * [00]; on [Sunday]; on day [1]; at [01] : [00].
      */
     public const RUNS_ELEMENTS = ['job_runs_every', 'job_runs_hours', 'job_runs_minute', 'job_runs_weekday', 'job_runs_month_day', 'job_runs_at_hour', 'job_runs_at_minute'];
-    /** Which of the row's fields each choice of the select shows. */
     /**
      * The phrases of the row (SCREENS-4 V9), each kept on one line: the
      * select; "every [6] hours at minute [00]"; "on [Sunday]"; "on day
@@ -86,6 +85,7 @@ final class BackupJobsView
         ['job_runs_month_day'],
         ['job_runs_at_hour', 'job_runs_at_minute'],
     ];
+    /** Which of the row's fields each choice of the select shows. */
     public const RUNS_SHOWS = [
         'daily' => ['job_runs_at_hour', 'job_runs_at_minute'],
         'hours' => ['job_runs_hours', 'job_runs_minute'],
