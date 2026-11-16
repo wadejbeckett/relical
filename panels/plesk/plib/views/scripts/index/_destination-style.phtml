@@ -9,9 +9,16 @@
  *
  * Port and Check host key stand beside the Host field and the result line
  * under them, in the Host row (_destination-tools.phtml; SCREENS-3 4a row
- * 3): Port's own row is drawn inline there, and its name box, whose label
- * the page writes as the word "Port" before the field, leaves the flow by
- * the row's id (layout rule 6). Every rule that must win inside Plesk's
+ * 3). The row's value is a wrapping flex line; Port's own row, its value
+ * and the host key box give their children to that line (display:
+ * contents), and Port's row draws no ::before or ::after, since Plesk's
+ * .form-row::after is a block that broke the line after Port. Host's and
+ * Port's errors and the host key line each take a line of their own under
+ * the row, in that order; Port keeps Plesk's ordinary colours when only
+ * Host is refused (browser-check.md, slice 3, findings 1 and 3, measured
+ * in the lab's browser). Port's name box, whose label the page writes as
+ * the word "Port" before the field, leaves the flow by the row's id
+ * (layout rule 6). Every rule that must win inside Plesk's
  * form names its box by id, because Plesk's own rules outrank a class rule
  * of ours (see jobs/_style.phtml). More options is a link-button whose
  * arrow turns down while its box is open.
@@ -42,12 +49,17 @@
 .relical-dest-rows { margin: 0 0 16px; }
 .relical-dest-rows .relical-row { display: flex; margin: 8px 0; }
 .relical-dest-rows .relical-label { width: 216px; flex: none; color: #555; }
-#relical-dest-host-key { display: inline; margin: 0; padding: 0; }
+#dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: center; }
+#dest_host-form-row > .field-value > #dest_host { margin-bottom: 0; }
+#dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }
+#dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }
+#relical-dest-host-key { display: contents; }
 #relical-check-host-key { margin: 0 0 0 8px; vertical-align: baseline; }
 #relical-host-key { display: block; margin: 4px 0 0; }
-#dest_host-form-row #dest_port-form-row { display: inline; margin: 0; padding: 0; border: 0; }
+#dest_host-errors, #dest_port-errors, #relical-host-key { flex: 0 0 100%; }
+#dest_host-errors { order: 5; } #dest_port-errors { order: 6; } #relical-host-key { order: 7; }
+#dest_host-form-row.error #dest_port-form-row:not(.error) #dest_port { border-color: #b5b5b5; background-color: #fff; }
 #dest_host-form-row #dest_port-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-#dest_host-form-row #dest_port-form-row > .field-value { display: inline; margin: 0; padding: 0; width: auto; float: none; }
 #dest_host-form-row #dest_port { width: 6em; }
 #relical-dest-port-word { margin: 0 6px 0 12px; }
 .relical-choice { display: block; margin: 0 0 4px; }

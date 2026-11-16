@@ -388,36 +388,97 @@ final class DestinationsViewTest extends TestCase
     /**
      * Host, Port and Check host key on one row (4a row 3; the owner, 12
      * November 2026: "Host key button should be next to the hostname
-     * surely?"): the page script puts the word Port, Port's own row and
-     * the box of Check host key into the Host row's value, right after the
-     * Host field; Port's name box leaves the flow by its row id.
+     * surely?"): the page script puts Host's error line, the word Port,
+     * Port's own row and the box of Check host key into the Host row's
+     * value, right after the Host field; Port's name box leaves the flow by
+     * its row id. The rules were measured in the lab's browser
+     * (browser-check.md, slice 3, findings 1 and 3): the Host row's value is
+     * a wrapping flex line, Port's row and the host key box give their
+     * children to it, Port's row draws no ::before or ::after (Plesk's
+     * ::after is a block that broke the line after Port), and the errors
+     * and the host key line take lines of their own under the row.
      */
     public function testHostPortAndCheckHostKeyStandOnOneRow(): void
     {
         $pages = ['add' => self::addPage(), 'edit' => self::savedPage(self::record('d1', 'Storage two', true, null), DestinationFakes::FINGERPRINT)];
+        $rules = [
+            '#dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: center; }',
+            '#dest_host-form-row > .field-value > #dest_host { margin-bottom: 0; }',
+            '#dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }',
+            '#dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }',
+            '#relical-dest-host-key { display: contents; }',
+            '#dest_host-errors, #dest_port-errors, #relical-host-key { flex: 0 0 100%; }',
+            '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; } #relical-host-key { order: 7; }',
+            '#dest_host-form-row.error #dest_port-form-row:not(.error) #dest_port { border-color: #b5b5b5; background-color: #fff; }',
+            // Kept from slice 3: Port's name box out of the flow, its width, the word Port's margin, the button's gap.
+            '#dest_host-form-row #dest_port-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }',
+            '#dest_host-form-row #dest_port { width: 6em; }',
+            '#relical-dest-port-word { margin: 0 6px 0 12px; }',
+            '#relical-check-host-key { margin: 0 0 0 8px; vertical-align: baseline; }',
+            '#relical-host-key { display: block; margin: 4px 0 0; }',
+        ];
         foreach ($pages as $mode => $html) {
             self::assertNotContains('#relical-dest-host-key', DestinationsView::formOrder($mode), $mode . ': no row of its own');
             self::assertSame(['box' => 'relical-dest-host-key', 'field' => 'dest_host', 'port' => 'dest_port'], self::config($html)['hostKey'], $mode);
             self::assertStringNotContainsString('<span class="relical-label">Host key</span>', $html, $mode);
+            foreach ($rules as $rule) {
+                self::assertStringContainsString("\n" . $rule . "\n", $html, $mode);
+            }
+            // Port's row, its value and the host key box are never drawn inline: Plesk's ::after of an inline row breaks the line.
+            self::assertDoesNotMatchRegularExpression('/(#dest_port-form-row|#dest_port-form-row > \.field-value|#relical-dest-host-key) \{[^}]*display: inline[;\s]/', $html, $mode);
+            // Port's name hides only once Port stands in the Host row beside the word "Port"; without the script Port keeps its own row and its name (layout rule 12).
+            self::assertStringNotContainsString("\n#dest_port-form-row > .field-name", $html, $mode);
             $script = PageMarkup::script($html, 'relical-dest');
+            // Host's error line first, right after Host: Plesk writes Host's error into the first .field-errors of the Host row's value.
             self::assertStringContainsString(
                 "var hostKey = document.getElementById(cfg.hostKey.box); var hostField = document.querySelector('[name=\"' + cfg.hostKey.field + '\"]'); "
                 . "var hostValue = hostField && hostField.closest ? hostField.closest('.field-value') : null; var portRow = rowOf(cfg.hostKey.port); "
-                . "if (hostValue && hostField.parentNode === hostValue) { var anchor = hostField; if (portRow) { var word = document.createElement('span'); word.id = 'relical-dest-port-word'; word.textContent = cfg.words.port; "
+                . "var hostErrors = document.getElementById(cfg.hostKey.field + '-errors'); "
+                . 'if (hostValue && hostField.parentNode === hostValue) { var anchor = hostField; '
+                . 'if (hostErrors && hostErrors.parentNode === hostValue) { hostValue.insertBefore(hostErrors, anchor.nextSibling); anchor = hostErrors; } '
+                . "if (portRow) { var word = document.createElement('span'); word.id = 'relical-dest-port-word'; word.textContent = cfg.words.port; "
                 . 'hostValue.insertBefore(word, anchor.nextSibling); hostValue.insertBefore(portRow, word.nextSibling); anchor = portRow; } if (hostKey) { hostValue.insertBefore(hostKey, anchor.nextSibling); } }',
                 $script,
                 $mode
             );
-            // Port's row inside the Host row, its name box out of the flow, by ids.
-            self::assertStringContainsString('#dest_host-form-row #dest_port-form-row { display: inline; margin: 0; padding: 0; border: 0; }', $html, $mode);
-            // Port's name hides only once Port stands in the Host row beside the word "Port"; without the script Port keeps its own row and its name (layout rule 12).
-            self::assertStringNotContainsString("\n#dest_port-form-row > .field-name", $html, $mode);
-            self::assertStringContainsString('#dest_host-form-row #dest_port-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }', $html, $mode);
-            self::assertStringContainsString('#dest_host-form-row #dest_port-form-row > .field-value { display: inline; margin: 0; padding: 0; width: auto; float: none; }', $html, $mode);
-            self::assertStringContainsString('#relical-dest-port-word { margin: 0 6px 0 12px; }', $html, $mode);
-            self::assertStringContainsString('#relical-dest-host-key { display: inline;', $html, $mode);
-            self::assertStringContainsString('#relical-host-key { display: block;', $html, $mode);
+            $moved = strpos($script, 'hostValue.insertBefore(hostErrors, anchor.nextSibling)');
+            self::assertNotFalse($moved, $mode);
+            foreach (['hostValue.insertBefore(word, ', 'hostValue.insertBefore(portRow, ', 'hostValue.insertBefore(hostKey, '] as $later) {
+                self::assertGreaterThan($moved, strpos($script, $later), $mode . ': Host\'s error line stands before ' . $later);
+            }
         }
+        // Both pages draw the Host row the same.
+        self::assertNotSame('', self::hostRowStyle($pages['add']));
+        self::assertSame(self::hostRowStyle($pages['add']), self::hostRowStyle($pages['edit']));
+    }
+
+    /**
+     * Typing in Host or Port, and pressing Check host key, clear the field
+     * errors of both rows, as they clear the host key line: a red "Check
+     * the host key first" never stays under a host whose key was just
+     * checked (browser-check.md, slice 3).
+     */
+    public function testTypingInHostOrPortAndCheckingTheKeyClearTheirFieldErrors(): void
+    {
+        foreach (['add' => self::addPage(), 'edit' => self::savedPage(self::record('d1', 'Storage two', true, null), DestinationFakes::FINGERPRINT)] as $mode => $html) {
+            $script = PageMarkup::script($html, 'relical-dest');
+            self::assertStringContainsString(
+                "function clearErrors() { [cfg.hostKey.field, cfg.hostKey.port].forEach(function (name) { var span = document.getElementById(name + '-errors'); if (span) { span.textContent = ''; span.style.display = 'none'; } var row = document.getElementById(name + '-form-row'); if (row && row.classList) { row.classList.remove('error'); } }); }",
+                $script,
+                $mode
+            );
+            self::assertStringContainsString("var forget = function () { var fp = field('fingerprint'); if (fp) { fp.value = ''; } text(line, ''); clearErrors(); };", $script, $mode);
+            self::assertStringContainsString("['host', 'port'].forEach(function (key) { var input = field(key); if (input) { input.addEventListener('input', forget); } });", $script, $mode);
+            self::assertStringContainsString("check.addEventListener('click', function () { clearErrors(); text(line, cfg.words.checking);", $script, $mode);
+        }
+    }
+
+    /** The style rules of the Host row on $html, in their order. */
+    private static function hostRowStyle(string $html): string
+    {
+        preg_match_all('/^(#dest_\S*|#relical-dest-host-key|#relical-host-key|#relical-check-host-key|#relical-dest-port-word) .*$/m', $html, $m);
+
+        return implode("\n", $m[0]);
     }
 
     /** SCREENS-3.md section 5: a saved SFTP destination's page. */

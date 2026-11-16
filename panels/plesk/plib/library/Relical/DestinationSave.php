@@ -57,6 +57,12 @@ final class DestinationSave
     /** The answer of a host key check that got no answer in time (SCREENS-3 4c): host, port, seconds. */
     public const NO_ANSWER = 'No answer from %s on port %d within %d seconds. Check the host name and the port, and that the backup server lets this server in, then press Check host key again.';
 
+    /** The answer of a host key check whose host gave no ed25519 key (SCREENS-3 4c "No key given"): host, port. */
+    public const NO_KEY = '%s gave no ED25519 host key on port %d. Check the host name and the port, and that the backup server lets this server in, then press Check host key again.';
+
+    /** The same for a test, and so for a Save (4d, 4f): it ends as its neighbours there end. */
+    public const NO_KEY_TEST = '%s gave no ED25519 host key on port %d. Check the host name and the port, and that the backup server lets this server in, then test again.';
+
     /** The scan reply's `trusted`: no key trusted for the saved id at this host and port, the scanned one, or another. */
     public const TRUSTED_NONE = 'none';
     public const TRUSTED_SAME = 'same';
@@ -132,8 +138,8 @@ final class DestinationSave
      * `trusted` (SCREENS-3 4c): `same` when `id` names a saved SFTP record
      * at the same host and port whose pinned line is the scanned one,
      * `other` when such a record has another line pinned, `none` in every
-     * other case. A scan that gets no answer in time answers {ok: false,
-     * message} with 4c's sentence.
+     * other case. A scan that gets no answer in time, or no ed25519 key,
+     * answers {ok: false, message} with 4c's sentence.
      *
      * @param array{id: ?string, host: string, port: int} $payload DestinationRecord::scanPayload()
      * @return array{ok: bool, host?: string, port?: int, fingerprint?: string, pinned?: bool, trusted?: string, message?: string}
@@ -147,7 +153,15 @@ final class DestinationSave
         } catch (HostNoAnswer $e) {
             return ['ok' => false, 'message' => sprintf(self::NO_ANSWER, $destination->host, $destination->port, self::KEYSCAN_TIMEOUT)];
         }
-        $key = HostKey::fromKeyscan($scanned, $destination);
+        try {
+            $key = HostKey::fromKeyscan($scanned, $destination);
+        } catch (InvalidArgumentException $e) {
+            if ($e->getCode() !== HostKey::NO_KEY) {
+                throw $e;
+            }
+
+            return ['ok' => false, 'message' => sprintf(self::NO_KEY, $destination->host, $destination->port)];
+        }
         $line = $key->knownHostsLine($destination);
         $record = $payload['id'] !== null ? $this->store->get($payload['id']) : null;
         $trusted = self::TRUSTED_NONE;
@@ -438,7 +452,8 @@ final class DestinationSave
                 return HostKey::trustedLine($scanned, $destination, $fingerprint);
             } catch (InvalidArgumentException $e) {
                 // A scan without the one key expected is an answer of the host, not a refused value.
-                throw new RuntimeException($e->getMessage(), 0, $e);
+                $message = $e->getCode() === HostKey::NO_KEY ? sprintf(self::NO_KEY_TEST, $destination->host, $destination->port) : $e->getMessage();
+                throw new RuntimeException($message, 0, $e);
             } catch (RuntimeException $e) {
                 throw new RuntimeException(DestinationWriteTest::HOST_KEY_CHANGED, 0, $e);
             }

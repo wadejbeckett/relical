@@ -53,6 +53,9 @@ final class DestinationFakes
     /** @var list<string> hosts whose key scan runs out of time (HostNoAnswer) */
     public array $silent = [];
 
+    /** What every key scan prints, when set, in place of the key of $keys. */
+    public ?string $scanOutput = null;
+
     /**
      * The filesystem the store's FolderPath sees: these paths are there,
      * and each link of $links leads to its real path.
@@ -159,6 +162,9 @@ final class DestinationFakes
         return function (Destination $destination): string {
             if (in_array($destination->host, $this->silent, true)) {
                 throw HostNoAnswer::forScan($destination, DestinationSave::KEYSCAN_TIMEOUT);
+            }
+            if ($this->scanOutput !== null) {
+                return $this->scanOutput;
             }
             $key = $this->keys[$destination->host] ?? null;
 

@@ -487,8 +487,10 @@ class IndexController extends pm_Controller_Action
      * Has root test and store the form's destination (destinations.php add
      * or set), reading only the fields of its type (SCREENS-3 4a, 4f). A
      * refused value goes under its field; a refusal of the save or a
-     * failed test under Host (SFTP) or Path (a folder) and at the top,
-     * with the form kept as typed and nothing stored.
+     * failed test under Host (SFTP) or Path (a folder), with the form kept
+     * as typed and nothing stored. A refusal queues no status message:
+     * Plesk's form post is answered as JSON with the field errors only, so
+     * a queued message would wait for the next page.
      *
      * @param ?array<string, mixed> $record the saved record, null for a new one
      * @return bool whether it was stored
@@ -519,13 +521,11 @@ class IndexController extends pm_Controller_Action
         if ($result['code'] !== 0 || !is_array($data)) {
             $message = DestinationsView::refusal(RootScripts::error($result));
             $this->destinationError($form, DestinationsView::refusalElement($type, $message), $message . '.');
-            $this->_status->addMessage('error', $message . '.');
             return false;
         }
         if (($data['ok'] ?? false) !== true) {
             $message = DestinationsView::notSaved((string) ($data['message'] ?? ''));
             $this->destinationError($form, DestinationsView::testElement($type), $message);
-            $this->_status->addMessage('error', $message);
             return false;
         }
         $this->_status->addMessage('info', DestinationsView::saved((string) $values['name'], $record === null));

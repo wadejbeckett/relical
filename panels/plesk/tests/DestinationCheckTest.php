@@ -179,6 +179,30 @@ final class DestinationCheckTest extends TestCase
         self::assertSame($d1Before, file_get_contents($this->f->dir . '/etc/ssh/known_hosts.d1'));
     }
 
+    public function testAHostThatGivesNoKeyIsSaidInTheContractsWords(): void
+    {
+        [$legacyBefore, $d1Before] = $this->addD1AndLegacy();
+        unset($this->f->keys['backup.example.test'], $this->f->keys['u000000-sub1.your-storagebox.example']);
+
+        try {
+            $this->check()->hostkey(['trust', DestinationFakes::FINGERPRINT, 'd1']);
+            self::fail('pinned a key that the host did not give');
+        } catch (RuntimeException $e) {
+            self::assertSame('backup.example.test gave no ED25519 host key on port 22. Check the host name and the port, and that the backup server lets this server in, then test again.; nothing was pinned', $e->getMessage());
+        }
+        foreach ([['scan', 'd1'], ['scan'], ['trust', DestinationFakes::OTHER_FINGERPRINT]] as $args) {
+            try {
+                $this->check()->hostkey($args);
+                self::fail('hostkey.php ' . implode(' ', $args) . ' answered without a key');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringEndsWith('did not offer an ed25519 host key', $e->getMessage(), 'the 0.3.0 words');
+            }
+        }
+        self::assertSame([], $this->f->tests);
+        self::assertSame($d1Before, file_get_contents($this->f->dir . '/etc/ssh/known_hosts.d1'));
+        self::assertSame($legacyBefore, file_get_contents($this->f->legacyKnownHosts()));
+    }
+
     public function testTrustWithAnIdWaitsForTheDestinationsLock(): void
     {
         $this->addD1AndLegacy();

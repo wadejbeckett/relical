@@ -92,6 +92,36 @@ final class HostKeyTest extends TestCase
         HostKey::fromKeyscan($output, self::destination());
     }
 
+    /**
+     * A scan without any ed25519 key (a closed port, an unknown host name)
+     * is told apart from the other refusals by its code, so the screens
+     * can say it in SCREENS-3 4c's words while hostkey.php keeps the 0.3.0
+     * sentence.
+     */
+    public function testAScanWithoutAKeyIsToldApartByItsCode(): void
+    {
+        foreach (['empty' => '', 'only comments' => "# host:23 SSH-2.0-OpenSSH\n", 'only rsa' => '[u000000-sub1.your-storagebox.example]:23 ssh-rsa AAAAB3NzaC1yc2E=' . "\n"] as $case => $output) {
+            try {
+                HostKey::fromKeyscan($output, self::destination());
+                self::fail($case . ': a key was read');
+            } catch (InvalidArgumentException $e) {
+                self::assertSame(HostKey::NO_KEY, $e->getCode(), $case);
+                self::assertSame('[u000000-sub1.your-storagebox.example]:23 did not offer an ed25519 host key', $e->getMessage(), $case . ': the 0.3.0 words');
+            }
+        }
+        foreach (self::badScans() as $case => [$output, $message]) {
+            if ($message === 'did not offer') {
+                continue;
+            }
+            try {
+                HostKey::fromKeyscan($output, self::destination());
+                self::fail($case . ': a key was read');
+            } catch (InvalidArgumentException $e) {
+                self::assertNotSame(HostKey::NO_KEY, $e->getCode(), $case . ': another refusal');
+            }
+        }
+    }
+
     public function testFingerprintArgument(): void
     {
         self::assertSame(self::FINGERPRINT, HostKey::fingerprintArg(self::FINGERPRINT));

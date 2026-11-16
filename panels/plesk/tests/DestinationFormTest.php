@@ -321,5 +321,15 @@ final class DestinationFormTest extends TestCase
         self::assertStringContainsString('DestinationsView::testElement($type)', $save);
         self::assertStringContainsString("DestinationsView::savePayload(\$values, \$fingerprint, \$rev, \$input['type'] ?? null)", $save);
         self::assertStringNotContainsString("ELEMENTS['host']", $save, 'no refusal is fixed under Host');
+        // Plesk's form post is answered as JSON with the field errors only: a
+        // status message queued by a refused save would wait in the session
+        // for the next page (browser-check.md, slice 3, finding 2). Every
+        // refusal goes under a field and nowhere else; only a stored
+        // destination queues its message, for the list it is sent back to.
+        self::assertSame(1, substr_count($save, '_status->addMessage('), 'one status message');
+        self::assertStringContainsString("\$this->_status->addMessage('info', DestinationsView::saved((string) \$values['name'], \$record === null));\n\n        return true;", $save, 'only on the stored path');
+        self::assertSame(4, substr_count($save, '$this->destinationError($form, '), 'every refusal under a field');
+        self::assertSame(1, preg_match('/private function destinationError\(pm_Form_Simple \$form, string \$element, string \$message\): void\s*\{(.*?)\n    \}/s', $source, $m));
+        self::assertStringNotContainsString('_status', $m[1]);
     }
 }
