@@ -596,6 +596,8 @@ final class JobsRunsKeepTest extends TestCase
         self::assertSame('The number of backups kept could not be worked out now. The newest backup always stays.', BackupJobsView::resultLine($keep, $daily, null, null));
         // One kept, hourly with no hours line and a days line: the day sentence follows.
         self::assertSame('After a year of runs every 2 hours this keeps 1 backup: the newest. Of each day only its last backup is kept.', BackupJobsView::resultLine(self::keep(0, 1, 0, 0, 0, 0) + ['everything' => false], self::runs('hours', ['hours' => 2]), 1, 0));
+        // Hourly with no hours line and no days line: no day sentence, since no day is thinned.
+        self::assertSame('After a year of runs every 6 hours this keeps 20 backups; the oldest is about 10 months old. The newest backup always stays.', BackupJobsView::resultLine(self::keep(0, 0, 8, 12, 0, 0) + ['everything' => false], self::runs('hours', ['hours' => 6]), 20, 7578));
 
         // {runs} and {age} by their rules.
         self::assertSame('runs every 12 hours', BackupJobsView::runsWords(self::runs('hours', ['hours' => 12])));
