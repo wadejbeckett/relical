@@ -385,13 +385,16 @@ post() { # post <cookie> <path> <form page> <fields>; prints the JSON answer
 login admin admin
 # Since 0.4.0 the extension opens on Overview (index/index), and the 0.3.0
 # settings page, unchanged, is at index/settings; its saves and every
-# 0.3.0 screen lead back there (task S1-E4). Before any job, Overview reads
-# "Add a destination, then a job." (since task S2-F4, without the words
-# "Relical is installed" before it) and links the settings page.
+# 0.3.0 screen lead back there (task S1-E4). Before any destination,
+# Overview shows the set-up block "Set up backups in three steps" with
+# step 1, Destinations, "Not done" (since slice 3, SCREENS-3 1b; without
+# the words "Relical is installed") and links the settings page.
 SETTINGS=/modules/relical/index.php/index/settings
 SAVED='"redirect":"\\/modules\\/relical\\/index.php\\/index\\/settings"'
 [ "$(get admin /modules/relical/index.php "$WORK/overview.html")" = 200 ] || fail "the Overview"
-grep -qF 'Add a destination, then a job.' "$WORK/overview.html" && ! grep -qF 'Relical is installed' "$WORK/overview.html" || fail "Overview before any job does not read 'Add a destination, then a job.' alone"
+grep -qF '<div id="relical-setup">' "$WORK/overview.html" && grep -qF '<h3>Set up backups in three steps</h3>' "$WORK/overview.html" \
+    && perl -0ne 'exit(m{<div class="relical-step" id="relical-step-destinations">(?:(?!<div class="relical-step" ).)*<span class="relical-pill relical-pill-off">Not done</span>}s ? 0 : 1)' "$WORK/overview.html" \
+    && ! grep -qF 'Relical is installed' "$WORK/overview.html" || fail "Overview before any destination does not show 'Set up backups in three steps' with step 1 'Not done' (and not 'Relical is installed')"
 grep -q 'href="/modules/relical/index.php/index/settings"' "$WORK/overview.html" || fail "Overview does not link the 0.3.0 settings page"
 [ "$(get admin "$SETTINGS" "$WORK/admin.html")" = 200 ] || fail "admin settings page"
 grep -q "$(px 'cut -d" " -f2 /etc/relical/ssh/id_ed25519.pub')" "$WORK/admin.html" || fail "the settings page does not show the public key"

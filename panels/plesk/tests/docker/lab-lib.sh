@@ -24,6 +24,12 @@ R='/usr/local/lib/relical/relical -config /etc/relical/config.json'
 # slice ledger (lab_image_digest).
 LAB_IMAGE=plesk/plesk:latest
 LAB_SFTP_IMAGE=atmoz/sftp:alpine
+# The test SFTP user (atmoz/sftp's user spec, name:password:uid:gid:dirs):
+# u000000-sub1, uid 1001, with the folders relical, relical2 and relical3
+# in its home, each its own to write to. The home itself belongs to root
+# (the image's chroot), so the user cannot make a folder there; a second
+# and a third destination on one server take relical2 and relical3.
+LAB_SFTP_USER='u000000-sub1::1001:1001:relical,relical2,relical3'
 # A lab's name: relical-v2- and then lower-case letters, digits and dashes.
 LAB_NAME_RE='^relical-v2-[a-z0-9][a-z0-9-]*$'
 
@@ -330,16 +336,71 @@ screen_require() {
     [ -z "$missing" ] || fail "screens never checked on their HTML:$missing"
 }
 
+# The v2 administrator pages whose shown words must hold no "cover"
+# (FIX_PL nocover; SCREENS-3 open point 12). The 0.3.0 pages index/settings
+# and index/log are not v2 pages.
+NOCOVER_ROUTES='index/index index/destinations index/destination-add index/destination jobs/index jobs/add jobs/edit recovery/index settings/index log/index restore/index restore/mail restore/files restore/database'
+
+# screen_nocover <since> <route>...: FIX_PL's nocover on every page get
+# kept since the file <since> was made (a page of NOCOVER_ROUTES fetched
+# with a 200, not as the customer cust), each file as last fetched; fails
+# unless each named route was among them. Sets NOCOVER_N to how many
+# pages it read (call it outside a command substitution: it fails the run).
+screen_nocover() {
+    local since=$1 route cookie file n=0 r missing= seen=
+    shift
+    [ -f "$WORK/pages.tsv" ] || fail "no page was kept to read for the word cover"
+    while IFS=$'\t' read -r route cookie file; do
+        [ "$cookie" != cust ] && [[ " $NOCOVER_ROUTES " == *" $route "* ]] && [ -f "$file" ] && [ "$file" -nt "$since" ] || continue
+        fix_check nocover "$file"
+        seen+=" $route "
+        n=$((n + 1))
+    done < <(tac "$WORK/pages.tsv" | awk -F'\t' '!s[$3]++' | tac)
+    for r in "$@"; do [[ $seen == *" $r "* ]] || missing+=" $r"; done
+    [ -z "$missing" ] || fail "pages never read for the word cover:$missing"
+    NOCOVER_N=$n
+}
+
 # ---------------------------------------------------------------------------
-# The screens the slice 2 fix pass changed (task S2-F4; TEST-PLAN.md, "v2
-# slice 2: the fix pass"). perl -e "$FIX_PL" <check> <file> [<arg>]
-# prints one line per fault and nothing when the page passes:
+# The screens the slice 2 fix pass and slice 3 changed (tasks S2-F4 and
+# S3-L2a; TEST-PLAN.md, "v2 slice 2: the fix pass"; SCREENS-3.md).
+# perl -e "$FIX_PL" <check> <file> [<arg>] prints one line per fault and
+# nothing when the page passes:
 #   tabs      the tab bar Plesk draws (Jsw.bar.Tabs, lab fact 4) reads
-#             Overview, Destinations, Jobs, in that order
-#   empty     Overview with nothing set up reads "Add a destination, then
-#             a job." and not "Relical is installed"
-#   installed the page does not say "Relical is installed" (the whole
-#             page, so also a Plesk page without extension content)
+#             Overview, Destinations, Jobs, Recovery, Settings, Log, in
+#             that order (SCREENS-3 1a)
+#   steps     Overview's set-up block #relical-setup (SCREENS-3 1b): the
+#             heading, the three step rows with their names, texts,
+#             buttons and pills, and the recover line #relical-recover-lost.
+#             <arg> is the state: "none" (no destination, no job),
+#             "dest|<line>" (a destination, no job) or "both|<line>|<line>"
+#             (a destination and a job), each <line> the grey line under a
+#             done step, "{time}" standing for a fact time ("13 Nov 2026
+#             01:00"). Neither "Relical is installed" nor "Add a
+#             destination, then a job." is on the page
+#   installed the page says neither "Relical is installed" nor "Add a
+#             destination, then a job." (the whole page, so also a Plesk
+#             page without extension content)
+#   notyet    a tab page not built yet (SCREENS-3 section 2): one
+#             #relical-not-available reading "Not available yet in this
+#             version." and no form, link or button in the extension's
+#             content (its scripts and styles left out)
+#   destform  Add a destination (SCREENS-3 4a, 4b): the Destination type
+#             select with its six options in order, the four last
+#             disabled; Port and Check host key put into the Host row by
+#             the page script (its data, hostKey); Sign in with, its
+#             second radio disabled; More options with Belongs to and Use
+#             only to restore from
+#   destlist  the Destinations list (SCREENS-3 section 3): the columns
+#             Name, Destination type, Where, Last test, and no Owner
+#   jobslist  the Jobs list (SCREENS-3 8c): the columns Name, Backs up,
+#             Subscriptions, Destination, Runs, Keeps, Last run, Next run
+#   nocover   no word cover, covers, covered or covering (whole words, any
+#             case; "Recover" is not one) in what the extension's content
+#             shows: its text, the title, placeholder, alt, aria-label and
+#             label attributes, the value of a submit or button input, and
+#             the sentences (string values with a space) in a page
+#             script's data-config (SCREENS-3 open point 12)
 #   preset    the extension's content names no preset (dest_preset among
 #             them) and no storage company (Hetzner, Storage Box)
 #   hostkey   the box relical-dest-host-key holds Check host key and its
@@ -352,7 +413,6 @@ screen_require() {
 #             so there is nothing to restore here." with a link to the
 #             Jobs tab, and the whole body says neither "every night" nor
 #             "config.json"
-# shellcheck disable=SC2016
 FIX_PL='
 use strict;
 use warnings;
@@ -361,21 +421,199 @@ my ($check, $file, $arg) = @ARGV;
 open(my $fh, "<", $file) or die "cannot read $file\n";
 my $html = do { local $/; <$fh> };
 if ($check eq "installed") {
-    print "the page says \"Relical is installed\"\n" if index($html, "Relical is installed") >= 0;
+    for my $w ("Relical is installed", "Add a destination, then a job.") { print "the page says \"$w\"\n" if index($html, $w) >= 0; }
     exit 0;
 }
 my ($c) = $html =~ m{<template\s+id="gen-id-[^"]*"\s*>(.*?)</template>}s;
 if (!defined $c) { print "no extension content (no <template id=\"gen-id-...\">)\n"; exit 0; }
-sub unesc { my ($s) = @_; $s =~ s/&quot;/"/g; $s =~ s/&#0*39;/\x27/g; $s =~ s/&lt;/</g; $s =~ s/&gt;/>/g; $s =~ s/&amp;/&/g; return $s; }
+sub unesc { my ($s) = @_; $s =~ s/&quot;/"/g; $s =~ s/&#0*39;/\x27/g; $s =~ s/&lt;/</g; $s =~ s/&gt;/>/g; $s =~ s/&nbsp;/ /g; $s =~ s/&amp;/&/g; return $s; }
+# text <markup>: what it shows, tags dropped, entities read, spaces folded.
+sub text { my ($s) = @_; $s =~ s/<[^>]*>/ /g; $s = unesc($s); $s =~ s/\s+/ /g; $s =~ s/^ | $//g; return $s; }
+# attrs <open tag>: its attributes; one without a value is there with "".
+sub attrs { my ($t) = @_; my %a; $a{lc $1} = defined $3 ? unesc($3) : "" while $t =~ /\s([a-zA-Z][\w:-]*)(=(?:"([^"]*)"))?/g; return \%a; }
+# bare <markup>: the markup without its scripts and styles.
+sub bare { my ($s) = @_; $s =~ s{<(script|style)\b[^>]*>.*?</\1\s*>}{}gis; return $s; }
+# choices <markup>: each label that holds an input, as [attributes of the input, text].
+sub choices { my ($s) = @_; my @l; push @l, [attrs($1), text($2)] while $s =~ m{<label\b[^>]*>\s*<input\b([^>]*)>(.*?)</label>}gs; return @l; }
+# columns <markup>: the column names of the first relical-table, or undef.
+sub columns { my ($s) = @_; my ($h) = $s =~ m{<table\b[^>]*\sclass="relical-table"[^>]*>\s*<thead>\s*<tr>(.*?)</tr>}s; return undef unless defined $h; return [map { text($_) } $h =~ m{<th\b[^>]*>(.*?)</th>}gs]; }
+sub config { my ($s, $id) = @_; my ($cfg) = $s =~ m{<div\b[^>]*\sid="\Q$id\E"[^>]*\sdata-config="([^"]*)"}; return defined $cfg ? eval { decode_json(unesc($cfg)) } : undef; }
+my $M = "/modules/relical/index.php";
 if ($check eq "tabs") {
     my ($js) = $html =~ m{new Jsw\.bar\.Tabs\((.*?)</script>}s;
     if (!defined $js) { print "no tab bar (no Jsw.bar.Tabs)\n"; exit 0; }
     my @t = $js =~ /"containerCls":"[^"]*","title":"([^"]*)"/g;
     my $got = join(", ", @t);
-    print "the tabs read \"$got\", not \"Overview, Destinations, Jobs\"\n" if $got ne "Overview, Destinations, Jobs";
-} elsif ($check eq "empty") {
-    print "Overview does not read \"Add a destination, then a job.\"\n" if index($c, "Add a destination, then a job.") < 0;
-    print "Overview says \"Relical is installed\"\n" if index($c, "Relical is installed") >= 0;
+    my $want = "Overview, Destinations, Jobs, Recovery, Settings, Log";
+    print "the tabs read \"$got\", not \"$want\"\n" if $got ne $want;
+} elsif ($check eq "steps") {
+    for my $w ("Relical is installed", "Add a destination, then a job.") { print "Overview says \"$w\"\n" if index($c, $w) >= 0; }
+    my @line = split /\|/, ($arg // ""), -1;
+    my $state = shift @line;
+    my %lines = (none => 0, dest => 1, both => 2);
+    die "steps: the state is none, dest|<line> or both|<line>|<line>, not \"" . ($arg // "") . "\"\n" unless defined $state && exists $lines{$state} && @line == $lines{$state};
+    my $at = index($c, "<div id=\"relical-setup\">");
+    if ($at < 0) { print "no set-up block (#relical-setup)\n"; exit 0; }
+    my $block = substr($c, $at);
+    my $end = index($block, "<p id=\"relical-recover-lost\">");
+    my $steps = $end < 0 ? $block : substr($block, 0, $end);
+    print "the set-up block does not start with the heading \"Set up backups in three steps\"\n" unless $block =~ m{^<div id="relical-setup">\s*<h3>Set up backups in three steps</h3>};
+    my @ids = $steps =~ /<div class="relical-step" id="([^"]*)"/g;
+    print "the step rows are \"@ids\", not \"relical-step-destinations relical-step-jobs relical-step-recovery\"\n" if "@ids" ne "relical-step-destinations relical-step-jobs relical-step-recovery";
+    my $time = qr/[0-9]{1,2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}/;
+    my $none = $state eq "none";
+    my @want = (
+        ["relical-step-destinations", 1, "Destinations", "Where backups are stored: another server, a storage service or a disk you mounted.",
+            ["link", "Add a destination", "relical-step-add-destination", "$M/index/destination-add", $none], $none ? undef : $line[0]],
+        ["relical-step-jobs", 2, "Jobs", "What is backed up and when. A new job opens with the usual settings: every subscription, every night, and one backup a month for the last 12 months.",
+            $none ? ["off", "Add a job", "relical-step-add-job", "Add a destination first"] : ["link", "Add a job", "relical-step-add-job", "$M/jobs/add", $state eq "dest"], $state eq "both" ? $line[1] : undef],
+        ["relical-step-recovery", 3, "Recovery", "A key you keep off this server, so that a lost server can be rebuilt on a new one.",
+            ["off", "Set up recovery", "relical-step-recovery-button", "Not available yet"], undef],
+    );
+    for my $w (@want) {
+        my ($id, $n, $name, $txt, $button, $done) = @$w;
+        my ($s) = $steps =~ m{<div class="relical-step" id="\Q$id\E">(.*?)(?=<div class="relical-step" id=|<hr\b|\z)}s;
+        if (!defined $s) { print "no step $id\n"; next; }
+        my ($got_n) = $s =~ m{<span class="relical-step-number">\s*(.*?)\s*</span>}s;
+        print "step $id is numbered \"" . ($got_n // "") . "\", not $n\n" if ($got_n // "") ne $n;
+        my ($got_name) = $s =~ m{<div class="relical-step-name">(.*?)</div>}s;
+        print "step $id is named \"" . text($got_name // "") . "\", not \"$name\"\n" if text($got_name // "") ne $name;
+        my ($got_txt) = $s =~ m{<div class="relical-step-text">(.*?)</div>}s;
+        print "step $id reads \"" . text($got_txt // "") . "\", not \"$txt\"\n" if text($got_txt // "") ne $txt;
+        if ($button->[0] eq "link") {
+            my ($a, $t) = $s =~ m{<a\b([^>]*\sid="\Q$button->[2]\E"[^>]*)>(.*?)</a>}s;
+            if (!defined $a) { print "step $id has no link $button->[1] (#$button->[2])\n"; }
+            else {
+                my $at = attrs($a);
+                print "step $id: the link reads \"" . text($t) . "\", not \"$button->[1]\"\n" if text($t) ne $button->[1];
+                print "step $id: $button->[1] leads to \"" . ($at->{href} // "") . "\", not $button->[3]\n" if ($at->{href} // "") ne $button->[3];
+                my $primary = ($at->{class} // "") =~ /(^| )relical-primary( |$)/ ? 1 : 0;
+                print "step $id: $button->[1] is " . ($primary ? "primary" : "plain") . ", not " . ($button->[4] ? "primary" : "plain") . "\n" if $primary != ($button->[4] ? 1 : 0);
+            }
+            print "step $id: $button->[1] is also shown disabled\n" if $s =~ /aria-disabled/;
+        } else {
+            print "step $id: $button->[1] is a link, not disabled\n" if $s =~ /<a\b/;
+            print "step $id has no disabled $button->[1] (#$button->[2]) with the grey \"$button->[3]\" after it\n"
+                unless $s =~ m{<span class="relical-button" aria-disabled="true" id="\Q$button->[2]\E">\Q$button->[1]\E</span> <span class="relical-not-available">\Q$button->[3]\E</span>};
+        }
+        my ($pc, $pw) = $s =~ m{<span class="relical-pill ([^"]*)">(.*?)</span>}s;
+        my ($wc, $ww) = $id eq "relical-step-recovery" ? ("relical-pill-off", "Not available yet") : defined $done ? ("relical-pill-ok", "Done") : ("relical-pill-off", "Not done");
+        print "step $id shows the pill \"" . text($pw // "") . "\" (" . ($pc // "none") . "), not \"$ww\" ($wc)\n" if text($pw // "") ne $ww || ($pc // "") ne $wc;
+        my ($dl) = $s =~ m{<div class="relical-muted" id="\Q$id\E-done">(.*?)</div>}s;
+        if (defined $done) {
+            my $re = join($time, map { quotemeta } split(/\{time\}/, $done, -1));
+            if (!defined $dl) { print "step $id has no grey line \"$done\" (#$id-done)\n"; }
+            elsif (text($dl) !~ /^$re$/) { print "step $id: the grey line reads \"" . text($dl) . "\", not \"$done\"\n"; }
+        } elsif (defined $dl || $s =~ /-done"/) {
+            print "step $id has a grey line of a done step\n";
+        }
+    }
+    if ($end < 0) { print "no recover line (#relical-recover-lost)\n"; }
+    else {
+        my ($p) = substr($block, $end) =~ m{^<p id="relical-recover-lost">(.*?)</p>}s;
+        print "no rule before the recover line\n" unless $steps =~ m{<hr\b[^>]*>\s*$};
+        print "the recover line reads \"" . text($p // "") . "\", not \"Is this a new server that replaces a lost one? Recover a lost server Not available yet\"\n"
+            unless ($p // "") =~ m{^Is this a new server that replaces a lost one\? <span class="relical-button" aria-disabled="true" id="relical-recover-lost-button">Recover a lost server</span> <span class="relical-not-available">Not available yet</span>$};
+    }
+} elsif ($check eq "notyet") {
+    my $m = bare($c);
+    my @n = $m =~ m{<(\w+)\b[^>]*\sid="relical-not-available"[^>]*>(.*?)</\1\s*>}gs;
+    if (@n != 2) { print "the page has " . (@n / 2) . " elements #relical-not-available, not one\n"; }
+    elsif (text($n[1]) ne "Not available yet in this version.") { print "#relical-not-available reads \"" . text($n[1]) . "\", not \"Not available yet in this version.\"\n"; }
+    print "the page has a form\n" if $m =~ /<form\b/i;
+    print "the page has a link\n" if $m =~ /<a\b/i;
+    print "the page has a button\n" if $m =~ /<button\b/i || $m =~ /<input\b[^>]*\stype="(submit|button|image|reset)"/i;
+} elsif ($check eq "destform") {
+    my $m = bare($c);
+    my ($sel) = $m =~ m{<select\b[^>]*\sname="dest_type"[^>]*>(.*?)</select>}s;
+    if (!defined $sel) { print "no Destination type select (dest_type)\n"; }
+    else {
+        my @o;
+        push @o, [attrs($1), text($2)] while $sel =~ m{<option\b([^>]*)>(.*?)</option>}gs;
+        my @want = (["sftp", "SFTP server", 0], ["folder", "A folder on this server", 0], ["s3", "S3-compatible storage (not yet available)", 1],
+            ["other-cloud", "Other cloud storage (not yet available)", 1], ["rest", "restic REST server (not yet available)", 1],
+            ["rclone", "FTP and other services, through rclone (not yet available)", 1]);
+        my $got = join("; ", map { ($_->[0]{value} // "") . "=" . $_->[1] . (exists $_->[0]{disabled} ? " (disabled)" : "") } @o);
+        my $exp = join("; ", map { "$_->[0]=$_->[1]" . ($_->[2] ? " (disabled)" : "") } @want);
+        print "the Destination type options are \"$got\", not \"$exp\"\n" if $got ne $exp;
+    }
+    print "no Port field (dest_port)\n" unless $m =~ /<input\b[^>]*\sname="dest_port"/;
+    my $d = config($c, "relical-dest");
+    if (ref $d ne "HASH") { print "the page script has no data (#relical-dest data-config)\n"; }
+    else {
+        my $hk = $d->{hostKey};
+        print "the page script does not put Port into the Host row (hostKey: port dest_port, field dest_host)\n"
+            unless ref $hk eq "HASH" && ($hk->{port} // "") eq "dest_port" && ($hk->{field} // "") eq "dest_host";
+    }
+    my $auth = index($m, "id=\"relical-dest-auth\"");
+    if ($auth < 0) { print "no row Sign in with (#relical-dest-auth)\n"; }
+    else {
+        my ($row) = substr($m, $auth) =~ m{^(.*?)(?=class="relical-dest-rows"|id="relical-dest-host-key"|id="relical-dest-more"|\z)}s;
+        print "the row #relical-dest-auth is not labelled \"Sign in with\"\n" unless $row =~ m{<span class="relical-label">Sign in with</span>};
+        my @r = choices($row);
+        my $got = join("; ", map { $_->[1] . (exists $_->[0]{checked} ? " (chosen)" : "") . (exists $_->[0]{disabled} ? " (disabled)" : "") } @r);
+        my $exp = "This server\x27s key (recommended) (chosen); Password (not yet available) (disabled)";
+        print "Sign in with offers \"$got\", not \"$exp\"\n" if $got ne $exp || grep { ($_->[0]{type} // "") ne "radio" } @r;
+    }
+    my ($mb, $mt) = $m =~ m{<button\b([^>]*\sid="relical-dest-more"[^>]*)>(.*?)</button>}s;
+    my $box = index($m, "<div id=\"relical-dest-more-box\">");
+    if (!defined $mb) { print "no button More options (#relical-dest-more)\n"; }
+    else {
+        my $want = "\xe2\x80\xba More options: who it belongs to, use only to restore from";
+        print "More options reads \"" . text($mt) . "\", not \"$want\"\n" if text($mt) ne $want;
+        print "More options is not closed when the page opens (aria-expanded false)\n" unless (attrs($mb)->{"aria-expanded"} // "") eq "false";
+    }
+    if ($box < 0) { print "no box More options (#relical-dest-more-box)\n"; }
+    else {
+        my $in = substr($m, $box);
+        my $owner = index($in, "id=\"relical-dest-owner\"");
+        my $only = index($in, "id=\"relical-dest-restore-only-row\"");
+        if ($owner < 0) { print "the More options box has no row Belongs to (#relical-dest-owner)\n"; }
+        else {
+            my ($row) = substr($in, $owner) =~ m{^(.*?)(?=id="relical-dest-restore-only-row"|\z)}s;
+            my @r = choices($row);
+            my $got = join("; ", map { $_->[1] . (exists $_->[0]{checked} ? " (chosen)" : "") . (exists $_->[0]{disabled} ? " (disabled)" : "") } @r);
+            my $exp = "You, the server administrator (chosen); A customer (not yet available) (disabled)";
+            print "the row #relical-dest-owner is not labelled \"Belongs to\"\n" unless $row =~ m{<span class="relical-label">Belongs to</span>};
+            print "Belongs to offers \"$got\", not \"$exp\"\n" if $got ne $exp;
+        }
+        if ($only < 0) { print "the More options box has no row Use only to restore from (#relical-dest-restore-only-row)\n"; }
+        else {
+            my $row = substr($in, $only);
+            my @r = choices($row);
+            my $got = @r ? $r[0][1] . (($r[0][0]{type} // "") eq "checkbox" ? "" : " (not a tick)") . (exists $r[0][0]{disabled} ? " (disabled)" : "") . (exists $r[0][0]{checked} ? " (ticked)" : "") : "";
+            print "the row #relical-dest-restore-only-row is not labelled \"Use only to restore from\"\n" unless $row =~ m{<span class="relical-label">Use only to restore from</span>};
+            print "Use only to restore from offers \"$got\", not \"Never write to this destination (not yet available) (disabled)\"\n" if $got ne "Never write to this destination (not yet available) (disabled)";
+        }
+    }
+} elsif ($check eq "destlist" || $check eq "jobslist") {
+    my @want = $check eq "destlist" ? ("Name", "Destination type", "Where", "Last test") : ("Name", "Backs up", "Subscriptions", "Destination", "Runs", "Keeps", "Last run", "Next run");
+    my $got = columns(bare($c));
+    if (!defined $got) { print "no list (no table relical-table)\n"; }
+    else {
+        print "the columns are \"" . join(", ", @$got) . "\", not \"" . join(", ", @want) . "\"\n" if join("|", @$got) ne join("|", @want);
+        print "the list has an Owner column\n" if grep { $_ eq "Owner" } @$got;
+    }
+} elsif ($check eq "nocover") {
+    my $m = bare($c);
+    my @shown = (text($m));
+    while ($m =~ /<([a-zA-Z][\w-]*)(\s[^>]*)?>/g) {
+        my ($tag, $a) = (lc $1, attrs($2 // ""));
+        for my $k ("title", "placeholder", "alt", "aria-label", "label") { push @shown, $a->{$k} if defined $a->{$k}; }
+        push @shown, $a->{value} if $tag eq "input" && ($a->{type} // "") =~ /^(submit|button|reset)$/i && defined $a->{value};
+    }
+    my @data;
+    my $walk; $walk = sub { my ($v) = @_; if (ref $v eq "HASH") { $walk->($_) for values %$v; } elsif (ref $v eq "ARRAY") { $walk->($_) for @$v; } elsif (defined $v && !ref $v && $v =~ / /) { push @data, $v; } };
+    while ($c =~ /\sdata-config="([^"]*)"/g) { my $d = eval { decode_json(unesc($1)) }; $walk->($d) if defined $d; }
+    for (@data) { my $s = $_; utf8::encode($s) if utf8::is_utf8($s); push @shown, $s; }
+    my %seen;
+    for my $s (@shown) {
+        while ($s =~ /\b(cover(?:s|ed|ing)?)\b/gi) {
+            my $w = $1;
+            my $ctx = substr($s, $-[0] > 40 ? $-[0] - 40 : 0, 100);
+            print "the page shows the word \"$w\": \"$ctx\"\n" unless $seen{"$w $ctx"}++;
+        }
+    }
 } elsif ($check eq "preset") {
     my %seen;
     while ($c =~ /(\w*preset\w*|Hetzner|Storage Box)/gi) { print "the page names \"$1\"\n" unless $seen{lc $1}++; }
@@ -388,8 +626,7 @@ if ($check eq "tabs") {
         print "the box relical-dest-host-key has no button Check host key\n" unless $inner =~ m{<button\b[^>]*\sid="relical-check-host-key"[^>]*>\s*Check host key\s*</button>};
         print "the box relical-dest-host-key has no result line\n" unless $inner =~ m{<span\b[^>]*\sid="relical-host-key"[^>]*\srole="status"};
     }
-    my ($cfg) = $c =~ m{<div\b[^>]*\sid="relical-dest"[^>]*\sdata-config="([^"]*)"};
-    my $d = defined $cfg ? eval { decode_json(unesc($cfg)) } : undef;
+    my $d = config($c, "relical-dest");
     if (ref $d ne "HASH") { print "the page script has no data (#relical-dest data-config)\n"; }
     else {
         my $hk = $d->{hostKey};
@@ -473,7 +710,8 @@ lab_network() {
 }
 
 # lab_sftp: the SFTP container that stands in for the destination (user
-# u000000-sub1, port 2222). Its port script is copied into the container
+# u000000-sub1 with the folders of LAB_SFTP_USER, port 2222). Its port
+# script is copied into the container
 # before it starts, not mounted from WORK, so a held lab still starts on
 # 2222 after a restart once the run that made it has deleted WORK.
 lab_sftp() {
@@ -486,7 +724,7 @@ grep -q '^Port 2222' /etc/ssh/sshd_config || echo 'Port 2222' >> /etc/ssh/sshd_c
 EOS
     chmod 755 "$WORK/sftp.d/port.sh"
     id=$(docker create --name "$SFTP" --label "relical.lab=$LAB" --network "$NET" --network-alias sftp.example.test \
-        "$LAB_SFTP_IMAGE" 'u000000-sub1::1001:1001:relical')
+        "$LAB_SFTP_IMAGE" "$LAB_SFTP_USER")
     LAB_MADE_C+=" $id"
     docker cp "$WORK/sftp.d" "$id:/etc/sftp.d"
     docker start "$id" >/dev/null
@@ -572,12 +810,18 @@ login() { # login <plesk user> <cookie name>
     rm -f "$COOKIES/$2"
     curl -sk -c "$COOKIES/$2" -b "$COOKIES/$2" -o /dev/null "$BASE/login?secret=$secret"
 }
-get() { # get <cookie> <path> <out file>; prints the HTTP code
+# get <cookie> <path> <out file>: prints the HTTP code. A page answered
+# with a 200 is checked (screen_check) and kept in $WORK/pages.tsv as
+# "<route><TAB><cookie><TAB><file>" for screen_nocover.
+get() {
     local l code
     l=$(plog_lines)
     code=$(curl -sk -b "$COOKIES/$1" -c "$COOKIES/$1" -o "$3" -w '%{http_code}' "$BASE$2")
     plog_screen "$l" "GET $2" "$3"
-    if [ "$code" = 200 ]; then screen_check "$2" "$3"; fi
+    if [ "$code" = 200 ]; then
+        screen_check "$2" "$3"
+        printf '%s\t%s\t%s\n' "$(screen_route "$2")" "$1" "$3" >> "$WORK/pages.tsv"
+    fi
     printf '%s' "$code"
 }
 # page_token <page>: Plesk's forgery token as a browser posts it: the
@@ -685,9 +929,12 @@ timer_calendars() { sed -E 's/ ; next_elapse=[^}]*}/ }/'; }
 # form_value <page> <field>: the value the form would send for the input
 # named <field> on a Plesk form page (of a radio button or a checkbox,
 # the checked one's), whatever the order of its attributes; nothing when
-# the page has no such input, or none of them is checked.
+# the page has no such input, or none of them is checked. A Plesk tick
+# is a hidden input "0" and then the checkbox of the same name: the form
+# sends both and the server reads the last, so a ticked checkbox wins
+# over the hidden value before it, and an unticked one leaves it.
 form_value() {
-    perl -0ne 'while (/<input\b([^>]*)>/g) { my $a = $1; next unless $a =~ /\sname="\Q'"$2"'\E"/; next if $a =~ /\stype="(radio|checkbox)"/ && $a !~ /\schecked\b/; print $1 if $a =~ /\svalue="([^"]*)"/; last }' "$1"
+    perl -0ne 'my $v; while (/<input\b([^>]*)>/g) { my $a = $1; next unless $a =~ /\sname="\Q'"$2"'\E"/; my $t = $a =~ /\stype="(radio|checkbox)"/ ? $1 : ""; next if $t ne "" && $a !~ /\schecked\b/; my ($x) = $a =~ /\svalue="([^"]*)"/; if ($t ne "") { $v = $x; last } $v //= $x; } print $v if defined $v' "$1"
 }
 
 # status_row <page> <subscription>: the row of the 0.3.0 settings page's

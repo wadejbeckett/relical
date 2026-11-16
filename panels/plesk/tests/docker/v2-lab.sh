@@ -465,21 +465,22 @@ EOP
 # slices", slice 1; TEST-PLAN.md, "v2 slice 1: the lab run").
 
 M=/modules/relical/index.php
-# The SFTP user's folder in the SFTP containers: every destination's path
-# is "relical", so a subscription's repository is $SREPO/<subscription>.
+# The SFTP user's folder in the SFTP containers: a destination's folder is
+# "relical" unless a check names relical2 or relical3 (LAB_SFTP_USER), so
+# a subscription's repository is $SREPO/<subscription>.
 SREPO=/home/u000000-sub1/relical
 W=/var/www/vhosts/example.test
 SQL='mysql -uadmin -p"$(cat /etc/psa/.psa.shadow)"'
 DUMP='mysqldump -uadmin -p"$(cat /etc/psa/.psa.shadow)" --skip-comments --skip-dump-date'
 
 # sftp_other <alias>: a second SFTP container on the set's network, another
-# host (<alias>) with its own host key, user and port as the first. Named
-# <set>-sftp2 and removed with the set.
+# host (<alias>) with its own host key, and the user, folders and port of
+# the first. Named <set>-sftp2 and removed with the set.
 sftp_other() {
     local id name=${P%-plesk}-sftp2
     if docker container inspect "$name" >/dev/null 2>&1; then fail "already there: $name"; fi
     id=$(docker create --name "$name" --label "relical.lab=$LAB" --network "$NET" --network-alias "$1" \
-        "$LAB_SFTP_IMAGE" 'u000000-sub1::1001:1001:relical')
+        "$LAB_SFTP_IMAGE" "$LAB_SFTP_USER")
     LAB_MADE_C+=" $id"
     docker cp "$WORK/sftp.d" "$id:/etc/sftp.d"
     docker start "$id" >/dev/null
@@ -499,52 +500,95 @@ sftp_authorize() {
 # host_fp <sftp container>: the SHA256 fingerprint of its ed25519 host key.
 host_fp() { docker exec "$1" ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}'; }
 
-# add_destination <sftp container> <host> <name>: adds an SFTP destination
-# over HTTP as the Add destination page does: Check host key (op=scan),
-# Test connection of the values as typed (op=test), then Save, which tests
-# again and stores the record with the checked key. Sets DEST_ID. The
-# session is the cookie jar "admin". The form is posted as the page posts
-# it: since the fix pass (S2-F4) Add destination and the destination's
-# page carry no preset and name no storage company, the box with Check
-# host key and its result line goes into the Host row, and the record has
-# no "preset" key. With DEST_OLD=1 the page is the slice 1 package's,
-# which posts its Preset select (None, as a browser leaves it), and the
-# record it writes keeps "preset": the upgrade part's starting point.
+# dest_record <name>: the id of the one destination record named <name>.
+dest_record() {
+    local id
+    id=$(px 'for f in /etc/relical/destinations/d*.json; do [ -e "$f" ] && cat "$f" && echo; done' \
+        | jq -rs --arg n "$1" '[.[] | select(.name == $n) | .id] | if length == 1 then .[0] else empty end')
+    [[ $id =~ ^d[1-9][0-9]*$ ]] || fail "no single destination record is named '$1': $(px 'ls -l /etc/relical/destinations')"
+    printf '%s' "$id"
+}
+
+# add_destination <sftp container> <host> <name> [<folder>]: adds an SFTP
+# destination over HTTP as Add a destination does: Check host key
+# (op=scan), Test connection of the values as typed (op=test, type sftp),
+# then Save (Destination type SFTP server), which tests again and stores
+# the record with the checked key. <folder> is the Folder, relical by
+# default (relical2 and relical3 are the SFTP user's too, LAB_SFTP_USER).
+# Sets DEST_ID. The session is the cookie jar "admin". The page is read
+# as slice 3 draws it (FIX_PL destform, preset, hostkey) and the
+# Destinations list after Save (destlist); the record has no "preset"
+# key. With DEST_OLD=1 the page is an earlier package's, which posts
+# neither a Destination type nor a test's type (both read as SFTP) and
+# posts its Preset select (None, as a browser leaves it) when it has
+# one, and the record it writes keeps "preset" when it posted one: the
+# upgrade part's starting point.
 add_destination() {
-    local box=$1 host=$2 name=$3 fp out preset=()
+    local box=$1 host=$2 name=$3 folder=${4:-relical} fp out preset=() type=() ttype=()
     sftp_authorize "$box"
-    [ "$(get admin "$M/index/destination-add" "$WORK/dest-add.html")" = 200 ] || fail "Add destination answered no 200"
-    grep -qF "$(px 'cut -d" " -f2 /etc/relical/ssh/id_ed25519.pub')" "$WORK/dest-add.html" || fail "Add destination does not show this server's public key"
+    [ "$(get admin "$M/index/destination-add" "$WORK/dest-add.html")" = 200 ] || fail "Add a destination answered no 200"
+    grep -qF "$(px 'cut -d" " -f2 /etc/relical/ssh/id_ed25519.pub')" "$WORK/dest-add.html" || fail "Add a destination does not show this server's public key"
     if [ "${DEST_OLD:-0}" = 1 ]; then
-        grep -q 'name="dest_preset"' "$WORK/dest-add.html" || fail "the slice 1 package's Add destination has no Preset"
-        preset=(dest_preset=none)
+        if grep -q 'name="dest_preset"' "$WORK/dest-add.html"; then preset=(dest_preset=none); fi
     else
+        fix_check destform "$WORK/dest-add.html"
         fix_check preset "$WORK/dest-add.html"
         fix_check hostkey "$WORK/dest-add.html"
+        type=(dest_type=sftp) ttype=(type=sftp)
     fi
     post admin "$M/index/destination-check" "$WORK/dest-add.html" "op=scan&host=$host&port=2222" > "$WORK/dest-scan.json"
     fp=$(jq -r 'select(.ok) | .fingerprint' "$WORK/dest-scan.json")
     [ -n "$fp" ] && [ "$fp" = "$(host_fp "$box")" ] || fail "Check host key of $host: $(cat "$WORK/dest-scan.json"), not $(host_fp "$box")"
-    postForm admin "$M/index/destination-check" "$WORK/dest-add.html" op=test "host=$host" port=2222 user=u000000-sub1 path=relical "fingerprint=$fp" > "$WORK/dest-test.json"
-    jt "$WORK/dest-test.json" '.ok == true' || fail "Test connection of $host as typed: $(cat "$WORK/dest-test.json")"
-    out=$(postForm admin "$M/index/destination-add" "$WORK/dest-add.html" "dest_name=$name" "${preset[@]}" "dest_host=$host" dest_port=2222 \
-        dest_user=u000000-sub1 dest_path=relical "dest_fingerprint=$fp")
-    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/index\\/destinations"' <<<"$out" || fail "Save on Add destination did not store $host: $(head -c 600 <<<"$out")"
-    DEST_ID=$(px "grep -l '\"host\": *\"$host\"' /etc/relical/destinations/d*.json" | head -n 1 | sed 's#.*/\(d[0-9]*\)\.json#\1#')
-    [[ $DEST_ID =~ ^d[1-9][0-9]*$ ]] || fail "no destination record holds $host: $(px 'ls -l /etc/relical/destinations')"
+    postForm admin "$M/index/destination-check" "$WORK/dest-add.html" op=test "${ttype[@]}" id= "host=$host" port=2222 user=u000000-sub1 "path=$folder" "fingerprint=$fp" > "$WORK/dest-test.json"
+    jt "$WORK/dest-test.json" '.ok == true' || fail "Test connection of $host:$folder as typed: $(cat "$WORK/dest-test.json")"
+    out=$(postForm admin "$M/index/destination-add" "$WORK/dest-add.html" "dest_name=$name" "${type[@]}" "${preset[@]}" "dest_host=$host" dest_port=2222 \
+        dest_user=u000000-sub1 "dest_path=$folder" "dest_fingerprint=$fp")
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/index\\/destinations"' <<<"$out" || fail "Save on Add a destination did not store $host:$folder: $(head -c 600 <<<"$out")"
+    DEST_ID=$(dest_record "$name")
     [ "$(px "stat -c %a:%U /etc/relical/destinations/$DEST_ID.json /etc/relical/ssh/known_hosts.$DEST_ID" | sort -u)" = 600:root ] || fail "the record or its known_hosts file is not 0600 root"
-    if [ "${DEST_OLD:-0}" = 1 ]; then
-        px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e '.preset == "none"' >/dev/null || fail "the slice 1 package's record of $DEST_ID has no preset 'none': $(px "cat /etc/relical/destinations/$DEST_ID.json")"
+    px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e --arg h "$host" --arg f "$folder" '.type == "sftp" and .sftp.host == $h and .sftp.port == 2222 and .sftp.user == "u000000-sub1" and .sftp.path == $f' >/dev/null \
+        || fail "the record of $DEST_ID is not the SFTP server $host, port 2222, u000000-sub1, folder $folder: $(px "cat /etc/relical/destinations/$DEST_ID.json")"
+    if [ "${#preset[@]}" -gt 0 ]; then
+        px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e '.preset == "none"' >/dev/null || fail "the earlier package's record of $DEST_ID has no preset 'none': $(px "cat /etc/relical/destinations/$DEST_ID.json")"
     else
         px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e 'has("preset") | not' >/dev/null || fail "the record of $DEST_ID has a 'preset' key: $(px "cat /etc/relical/destinations/$DEST_ID.json")"
     fi
     px "ssh-keygen -lf /etc/relical/ssh/known_hosts.$DEST_ID" | grep -qF "$fp" || fail "known_hosts.$DEST_ID does not pin $fp"
     [ "$(get admin "$M/index/destinations" "$WORK/dests.html")" = 200 ] && grep -qF "$name" "$WORK/dests.html" || fail "the Destinations tab does not list $name"
+    [ "${DEST_OLD:-0}" = 1 ] || fix_check destlist "$WORK/dests.html"
     [ "$(get admin "$M/index/destination?id=$DEST_ID" "$WORK/dest-page.html")" = 200 ] || fail "the page of $DEST_ID"
     if [ "${DEST_OLD:-0}" != 1 ]; then
         fix_check preset "$WORK/dest-page.html"
         fix_check hostkey "$WORK/dest-page.html"
     fi
+    post admin "$M/index/destination-check" "$WORK/dest-page.html" "op=probe&id=$DEST_ID" > "$WORK/dest-probe.json"
+    jt "$WORK/dest-probe.json" '.ok == true' || fail "Test connection of $DEST_ID: $(cat "$WORK/dest-probe.json")"
+    px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e '.last_test.ok == true' >/dev/null || fail "$DEST_ID does not keep its passed test"
+}
+
+# add_folder_destination <name> <path>: adds a folder on this server over
+# HTTP as Add a destination does (SCREENS-3 4a, 4d): Test connection with
+# type folder and the Path (op=test), then Save with Destination type A
+# folder on this server and the Path, which tests again. Sets DEST_ID.
+# The session is the cookie jar "admin". The record is the folder type
+# with that path and no known_hosts file; its page's Test connection
+# passes and is kept as its last test.
+add_folder_destination() {
+    local name=$1 path=$2 out
+    [ "$(get admin "$M/index/destination-add" "$WORK/dest-add.html")" = 200 ] || fail "Add a destination answered no 200"
+    fix_check destform "$WORK/dest-add.html"
+    postForm admin "$M/index/destination-check" "$WORK/dest-add.html" op=test type=folder id= "path=$path" > "$WORK/dest-test.json"
+    jt "$WORK/dest-test.json" '.ok == true' || fail "Test connection of the folder $path as typed: $(cat "$WORK/dest-test.json")"
+    out=$(postForm admin "$M/index/destination-add" "$WORK/dest-add.html" "dest_name=$name" dest_type=folder "dest_folder_path=$path")
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/index\\/destinations"' <<<"$out" || fail "Save on Add a destination did not store the folder $path: $(head -c 600 <<<"$out")"
+    DEST_ID=$(dest_record "$name")
+    [ "$(px "stat -c %a:%U /etc/relical/destinations/$DEST_ID.json")" = 600:root ] || fail "the record of $DEST_ID is not 0600 root"
+    px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e --arg p "$path" '.type == "folder" and .folder == {"path": $p} and (has("sftp") | not) and (has("preset") | not)' >/dev/null \
+        || fail "the record of $DEST_ID is not the folder $path: $(px "cat /etc/relical/destinations/$DEST_ID.json")"
+    px "test ! -e /etc/relical/ssh/known_hosts.$DEST_ID" || fail "the folder destination $DEST_ID has a known_hosts file"
+    [ "$(get admin "$M/index/destinations" "$WORK/dests.html")" = 200 ] && grep -qF "$name" "$WORK/dests.html" || fail "the Destinations tab does not list $name"
+    fix_check destlist "$WORK/dests.html"
+    [ "$(get admin "$M/index/destination?id=$DEST_ID" "$WORK/dest-page.html")" = 200 ] || fail "the page of $DEST_ID"
     post admin "$M/index/destination-check" "$WORK/dest-page.html" "op=probe&id=$DEST_ID" > "$WORK/dest-probe.json"
     jt "$WORK/dest-probe.json" '.ok == true' || fail "Test connection of $DEST_ID: $(cat "$WORK/dest-probe.json")"
     px "cat /etc/relical/destinations/$DEST_ID.json" | jq -e '.last_test.ok == true' >/dev/null || fail "$DEST_ID does not keep its passed test"
@@ -592,15 +636,15 @@ plain_snaps() { px "$R snapshots --subscription example.test"; }
 ids() { jq -r '.[].id' | LC_ALL=C sort; }
 # count <unit tag>: the snapshots on stdin that carry the tag.
 count() { jq --arg t "$1" '[.[] | select(.tags | index($t))] | length'; }
-# far_runs: sets RUNS_POST to Add job's Runs fields as a browser posts
-# them (every field of the row, the chosen form's own among them) and
-# RUNS_WEEKDAY to their day: weekly, three days after the container's
-# today, at 01:00, so the jobs timer never starts the job while these
-# checks press Run now and count its copies.
+# far_runs: sets RUNS_POST to Add a job's Run this job fields as a
+# browser posts them (every field of the row, the chosen form's own among
+# them, SCREENS-3 6e) and RUNS_WEEKDAY to their day: weekly, three days
+# after the container's today, at 01:00, so the jobs timer never starts
+# the job while these checks press Run now and count its copies.
 far_runs() {
     RUNS_WEEKDAY=$(px 'date -d "+3 days" +%A' | tr '[:upper:]' '[:lower:]')
     [[ $RUNS_WEEKDAY =~ ^(mon|tues|wednes|thurs|fri|satur|sun)day$ ]] || fail "the container's day in three days: '$RUNS_WEEKDAY'"
-    RUNS_POST=(job_runs_every=weekly job_runs_hours=2 job_runs_minute=0 "job_runs_weekday=$RUNS_WEEKDAY" job_runs_month_day=1 job_runs_at=01:00)
+    runs_post weekly "$RUNS_WEEKDAY" 01:00
 }
 # repo_ids: the snapshot ids of example.test's repository at the SFTP
 # container, read from its files.
@@ -757,8 +801,8 @@ regression_1_job() {
     D030=$DEST_ID
     [ "$(get admin "$M/jobs/add" "$WORK/job-add-reg.html")" = 200 ] || fail "Add job on the upgraded server"
     far_runs
-    out=$(postForm admin "$M/jobs/add" "$WORK/job-add-reg.html" 'job_name=Website backup' 'job_sources[]=files' 'job_sources[]=db' job_leave_out_logs=1 \
-        "job_destination=$D030" "${RUNS_POST[@]}" job_keep_mode=table job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_last=0)
+    out=$(postForm admin "$M/jobs/add" "$WORK/job-add-reg.html" 'job_name=Website backup' job_back_up=parts 'job_sources[]=files' 'job_sources[]=db' job_covers=server job_leave_out_logs=1 \
+        "job_destination=$D030" "${RUNS_POST[@]}" job_keep_mode=table job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_yearly=0 job_keep_last=0)
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add job on the upgraded server did not save: $(head -c 600 <<<"$out")"
     JOB=j1
     px 'cat /etc/relical/config.json' > "$WORK/config-job-1.json"
@@ -837,13 +881,36 @@ regression_1_outside() {
 slice_1_hold() {
     login admin admin
     [ "$(get admin "$M" "$WORK/overview-hold.html")" = 200 ] || fail "Overview"
-    fix_check empty "$WORK/overview-hold.html"
+    fix_check steps "$WORK/overview-hold.html" none
     fix_check tabs "$WORK/overview-hold.html"
     sftp_authorize "$SFTP"
     HOLD_NOTE=$(printf '%s\n' \
-        "Nothing is set up yet. For Add destination: Host sftp.example.test, Port 2222, User u000000-sub1, Path relical;" \
+        "Nothing is set up yet. For Add a destination: Host sftp.example.test, Port 2222, User u000000-sub1, Folder relical;" \
         "this server's key is already in that user's authorized_keys.")
-    ok "fresh install with nothing set up: Overview reads 'Add a destination, then a job.' under the tabs Overview, Destinations, Jobs; the server's key is authorized at sftp.example.test"
+    ok "fresh install with nothing set up: Overview shows 'Set up backups in three steps' (Destinations and Jobs Not done, Add a job disabled until a destination exists, Recovery Not available yet) under the tabs Overview, Destinations, Jobs, Recovery, Settings, Log; the server's key is authorized at sftp.example.test"
+}
+
+# denied <path>: as the customer cust1 (the cookie jar cust), the page ends
+# on Plesk's "Permission denied"; its ERR line is the refusal expected.
+denied() {
+    local l
+    l=$(plog_lines)
+    curl -sk -L -b "$COOKIES/cust" -c "$COOKIES/cust" -o "$WORK/denied.html" "$BASE$1"
+    REFUSAL=1 plog_screen "$l" "GET $1" "$WORK/denied.html"
+    grep -q 'Permission denied' "$WORK/denied.html"
+}
+
+# next_runs_listed <Jobs list page>: how many rows of the list show a time
+# in their Next run cell (the eighth), in the list form of list_time.
+next_runs_listed() {
+    perl -0ne 'my $n = 0; while (m{<tr>(.*?)</tr>}gs) { my @c = $1 =~ m{<td\b[^>]*>(.*?)</td>}gs; $n++ if @c == 8 && $c[7] =~ m{^(today [0-9]{2}:[0-9]{2}|[A-Z][a-z]{2} [0-9]{1,2} [A-Z][a-z]{2}( [0-9]{4})? [0-9]{2}:[0-9]{2})$}; } print $n' "$1"
+}
+
+# list_time <epoch>: the time as a list shows it (SCREENS-3, "Dates and
+# times"), in the container's (the core's) zone: "today 01:00", "Fri 13
+# Nov 01:00", or "Fri 1 Jan 2027 01:00" in another year.
+list_time() {
+    px "t=$1; if [ \"\$(date -d @\$t +%F)\" = \"\$(date +%F)\" ]; then LC_ALL=C date -d @\$t '+today %H:%M'; elif [ \"\$(date -d @\$t +%Y)\" = \"\$(date +%Y)\" ]; then LC_ALL=C date -d @\$t '+%a %-d %b %H:%M'; else LC_ALL=C date -d @\$t '+%a %-d %b %Y %H:%M'; fi"
 }
 
 slice_1() {
@@ -854,14 +921,19 @@ slice_1() {
     say "slice 1.1 nothing set up"
     px 'test ! -e /etc/relical/config.json' || fail "a fresh install with nothing saved wrote config.json"
     [ "$(get admin "$M" "$WORK/overview-0.html")" = 200 ] || fail "Overview"
-    fix_check empty "$WORK/overview-0.html"
-    grep -q 'href="/modules/relical/index.php/index/destination-add"' "$WORK/overview-0.html" && grep -q 'href="/modules/relical/index.php/jobs/add"' "$WORK/overview-0.html" \
-        || fail "Overview's two steps do not link Add destination and Add job"
+    fix_check steps "$WORK/overview-0.html" none
     grep -q 'href="/modules/relical/index.php/index/settings"' "$WORK/overview-0.html" || fail "Overview does not link the 0.3.0 settings page"
     [ "$(get admin "$M/index/destinations" "$WORK/dests-0.html")" = 200 ] || fail "the Destinations tab"
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-tab-0.html")" = 200 ] || fail "the Jobs tab"
-    for page in overview-0 dests-0 jobs-tab-0; do fix_check tabs "$WORK/$page.html"; done
-    ok "no config.json; Overview reads 'Add a destination, then a job.' (not 'Relical is installed') with both steps and the link to index/settings; Overview, Destinations and Jobs each draw the tabs Overview, Destinations, Jobs in that order"
+    [ "$(get admin "$M/recovery/index" "$WORK/recovery-tab-0.html")" = 200 ] || fail "the Recovery tab"
+    [ "$(get admin "$M/settings/index" "$WORK/settings-tab-0.html")" = 200 ] || fail "the Settings tab"
+    [ "$(get admin "$M/log/index" "$WORK/log-tab-0.html")" = 200 ] || fail "the Log tab"
+    for page in overview-0 dests-0 jobs-tab-0 recovery-tab-0 settings-tab-0 log-tab-0; do fix_check tabs "$WORK/$page.html"; done
+    for page in recovery-tab-0 settings-tab-0 log-tab-0; do fix_check notyet "$WORK/$page.html"; done
+    login cust1 cust
+    for page in recovery settings log; do denied "$M/$page/index" || fail "the customer cust1 opened $page/index"; done
+    screen_require recovery/index settings/index log/index
+    ok "no config.json; Overview shows 'Set up backups in three steps' (Destinations and Jobs Not done, Add a job disabled with 'Add a destination first', Recovery Not available yet, 'Recover a lost server' disabled; not 'Relical is installed' or 'Add a destination, then a job.') and the link to index/settings; Overview, Destinations, Jobs, Recovery, Settings and Log each draw the tabs Overview, Destinations, Jobs, Recovery, Settings, Log in that order; Recovery, Settings and Log each hold only 'Not available yet in this version.', and the customer cust1 gets Permission denied on each"
 
     say "slice 1.1.1 the Backups page of a subscription nothing backs up"
     px 'test ! -e /etc/relical/config.json && test ! -e /etc/relical/panel-settings.json' || fail "a fresh install with nothing saved has config.json or the 0.3.0 settings"
@@ -876,18 +948,20 @@ slice_1() {
     jt "$WORK/config-d1.json" '.default_destination == "d1" and (.destinations | keys) == ["d1"] and (has("jobs") | not) and (.destinations.d1.repository == "sftp:u000000-sub1@sftp.example.test:relical/{subscription}")' \
         || fail "config.json after the first destination: $(jq -c '{default_destination, destinations, jobs}' "$WORK/config-d1.json")"
     px 'test ! -e /etc/relical/ssh/known_hosts' || fail "a destination record wrote the 0.3.0 known_hosts"
-    ok "Lab SFTP saved as d1 (host key checked, test passed, its own known_hosts.d1); config.json written with d1 as the only and default destination, no jobs, no 0.3.0 known_hosts"
+    [ "$(get admin "$M" "$WORK/overview-d1.html")" = 200 ] || fail "Overview with a destination"
+    fix_check steps "$WORK/overview-d1.html" 'dest|Lab SFTP, test OK {time}'
+    ok "Lab SFTP saved as d1 through Add a destination as slice 3 draws it (SFTP server, Folder relical; host key checked, test passed, its own known_hosts.d1) and listed under Name, Destination type, Where, Last test; config.json written with d1 as the only and default destination, no jobs, no 0.3.0 known_hosts; Overview's step 1 Done with 'Lab SFTP, test OK <time>', step 2 Add a job primary"
 
     say "slice 1.3 the job, added over HTTP"
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-0.html")" = 200 ] || fail "the Jobs tab"
-    grep -qF 'No jobs yet.' "$WORK/jobs-0.html" || fail "the Jobs tab with no job"
-    [ "$(get admin "$M/jobs/add" "$WORK/job-add.html")" = 200 ] || fail "Add job"
-    grep -qF 'Incremental. The first run copies everything; each later run stores only what changed. Every copy restores on its own, as a full copy would.' "$WORK/job-add.html" \
-        && grep -qF 'A run stores what it finds. Something added and deleted again between two runs is not stored.' "$WORK/job-add.html" \
-        && grep -qF 'The whole server' "$WORK/job-add.html" || fail "Add job lacks the Backup type, Runs or Covers line"
+    grep -qF 'No jobs yet. A job says what is backed up, which subscriptions, when, and how long backups are kept.' "$WORK/jobs-0.html" || fail "the Jobs tab with no job"
+    [ "$(get admin "$M/jobs/add" "$WORK/job-add.html")" = 200 ] || fail "Add a job"
+    grep -qF '<span class="relical-label">Backup type</span><div><span>Incremental</span><span class="relical-hint">Each run stores only what changed; every backup restores on its own.</span>' "$WORK/job-add.html" \
+        && grep -qF 'id="relical-runs-zone">Time zone: ' "$WORK/job-add.html" \
+        && perl -0ne 'exit(m{for="job_covers-server">\s*The whole server\s*</label>} ? 0 : 1)' "$WORK/job-add.html" || fail "Add a job lacks the Backup type, Run this job's time zone line or the Subscriptions choice The whole server"
     far_runs
-    out=$(postForm admin "$M/jobs/add" "$WORK/job-add.html" 'job_name=Website backup' 'job_sources[]=files' 'job_sources[]=db' job_leave_out_logs=1 \
-        "job_destination=d1" "${RUNS_POST[@]}" job_keep_mode=table job_keep_hourly=0 job_keep_daily=0 job_keep_weekly=0 job_keep_monthly=0 job_keep_last=1)
+    out=$(postForm admin "$M/jobs/add" "$WORK/job-add.html" 'job_name=Website backup' job_back_up=parts 'job_sources[]=files' 'job_sources[]=db' job_covers=server job_leave_out_logs=1 \
+        "job_destination=d1" "${RUNS_POST[@]}" job_keep_mode=table job_keep_hourly=0 job_keep_daily=0 job_keep_weekly=0 job_keep_monthly=0 job_keep_yearly=0 job_keep_last=1)
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add job did not save: $(head -c 600 <<<"$out")"
     JOB=j1
     px 'cat /etc/relical/config.json' > "$WORK/config-j1.json"
@@ -900,7 +974,8 @@ slice_1() {
         || fail "the inventory without 0.3.0 settings: $(jq -c '[.subscriptions[] | {name, features, jobs}], .server.features' "$WORK/inventory-j1.json")"
     [ "$(get admin "$M/jobs/add" "$WORK/job-add-2.html")" = 200 ] && grep -q 'name="job_name"' "$WORK/job-add-2.html" || fail "Add job with a job saved does not open its form"
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-1.html")" = 200 ] && grep -qF 'Website backup' "$WORK/jobs-1.html" || fail "the Jobs tab does not list Website backup"
-    ok "Website backup saved as j1 (files and databases to d1, weekly on $RUNS_WEEKDAY at 01:00, Keep table Last 1, the rest 0); the inventory gives example.test features [] and jobs j1, the server features []; Add job still opens its form with a job saved"
+    fix_check jobslist "$WORK/jobs-1.html"
+    ok "Website backup saved as j1 (Only these parts: files and databases, the whole server, to d1, weekly on $RUNS_WEEKDAY at 01:00, Keep newest 1, the rest 0); the inventory gives example.test features [] and jobs j1, the server features []; Add a job still opens its form with a job saved; the Jobs list has the columns Name, Backs up, Subscriptions, Destination, Runs, Keeps, Last run, Next run"
 
     say "slice 1.4 three Run nows"
     for n in 1 2 3; do
@@ -919,6 +994,7 @@ slice_1() {
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-ok.html")" = 200 ] && grep -q 'relical-pill-ok">OK<' "$WORK/jobs-ok.html" || fail "the Jobs list does not show the run as OK"
     [ "$(get admin "$M/jobs/edit?id=j1" "$WORK/job-ok.html")" = 200 ] && grep -q 'relical-pill-ok">OK</span> last run' "$WORK/job-ok.html" || fail "the job's page does not show the run as OK"
     [ "$(get admin "$M" "$WORK/overview-1.html")" = 200 ] || fail "Overview"
+    fix_check steps "$WORK/overview-1.html" 'both|Lab SFTP, test OK {time}|Website backup'
     grep -qF '1 OK · 0 failed' "$WORK/overview-1.html" || fail "Overview's Jobs tile does not read '1 OK · 0 failed'"
     grep -q "href=\"/modules/relical/index.php/restore/index?dom_id=$DOM\"" "$WORK/overview-1.html" || fail "Overview's Subscriptions table has no Restore link for example.test"
     # The address that showed the plain Backups page before the job now
@@ -927,7 +1003,7 @@ slice_1() {
     # plain text, not a select.
     [ "$(get admin "$M/restore/index?dom_id=$DOM" "$WORK/restore-job.html")" = 200 ] || fail "the Backups page of example.test with the job"
     grep -qF '<p>Job: <strong>Website backup</strong></p>' "$WORK/restore-job.html" && ! grep -q 'id="relical-job"' "$WORK/restore-job.html" \
-        && grep -qF 'These are the copies of the job <strong>Website backup</strong>' "$WORK/restore-job.html" \
+        && grep -qF 'These are the backups of the job <strong>Website backup</strong>' "$WORK/restore-job.html" \
         && grep -q "snapshot=$(jq -r '.[] | select(.tags | index("files")) | .id' "$WORK/job-snaps-3.json")" "$WORK/restore-job.html" \
         || fail "restore/index?dom_id=$DOM with the job does not show the job's restore points"
     ! grep -qF 'No job backs up' "$WORK/restore-job.html" || fail "restore/index?dom_id=$DOM with the job still says no job backs it up"
@@ -939,7 +1015,7 @@ slice_1() {
     jt "$WORK/cache-clear-1.json" '.removed >= 1' || fail "cache-clear.php example.test after the Backups page: $(cat "$WORK/cache-clear-1.json")"
     # Every form page has been opened by now: each must have been checked.
     screen_require "${!SCREEN_BOX[@]}"
-    ok "three Run nows each backed up files and example_wp tagged job:j1 and relical-job and thinned the job to its newest copy of each (Keep Last 1); the repository holds just those two; Jobs list, job page and Overview ('1 OK · 0 failed', Restore link) show the run as OK; restore/index?dom_id=$DOM, plain before the job, now shows j1 as its one Job (plain text) and its files copy"
+    ok "three Run nows each backed up files and example_wp tagged job:j1 and relical-job and thinned the job to its newest copy of each (Keep newest 1); the repository holds just those two; Jobs list, job page and Overview ('1 OK · 0 failed', Restore link, steps 1 and 2 Done) show the run as OK; restore/index?dom_id=$DOM, plain before the job, now shows j1 as its one Job (plain text), 'These are the backups of the job Website backup' and its files copy"
 
     say "slice 1.5 the night's backup --all on this server, started by hand"
     px 'systemctl cat relical-backup.service' | grep -q '^ExecStart=/usr/local/lib/relical/relical .*backup --all' || fail "relical-backup.service does not run backup --all"
@@ -997,7 +1073,7 @@ slice_1() {
     f=$(jq -r '.[] | select(.tags | index("files")) | .id' "$WORK/jC.json")
     snap0=$(jq -r '.[] | select(.tags | index("files")) | .id' "$WORK/pB.json" | head -n 1)
     [ "$(get admin "$M/restore/index?dom_id=$DOM&job=j1" "$WORK/r-idx-j1.html")" = 200 ] || fail "the restore points of j1"
-    grep -qF 'These are the copies of the job <strong>Website backup</strong>' "$WORK/r-idx-j1.html" || fail "the restore points page does not name the job"
+    grep -qF 'These are the backups of the job <strong>Website backup</strong>' "$WORK/r-idx-j1.html" || fail "the restore points page does not name the job"
     grep -q "snapshot=$f" "$WORK/r-idx-j1.html" || fail "the job's files copy ${f:0:8} is not offered"
     ! grep -q "snapshot=$snap0" "$WORK/r-idx-j1.html" || fail "the job's restore points offer a 0.3.0 copy"
     [ "$(get admin "$M/restore/index?dom_id=$DOM&job=" "$WORK/r-idx-none.html")" = 200 ] || fail "the restore points of no job"
@@ -1068,52 +1144,76 @@ cfg_job() { px 'cat /etc/relical/config.json' | jq -c --arg j "$1" '.jobs[] | se
 # snaps_of <job>: the full ids of example.test's copies of the job, sorted.
 snaps_of() { px "$R snapshots --subscription example.test --job $1" | ids; }
 
-# runs_post <every> <values>: sets RUNS_POST to the Runs fields as a
-# browser posts them, every field of the row with the chosen form's own:
+# runs_post <every> <values>: sets RUNS_POST to the Run this job fields
+# as a browser posts them (SCREENS-3 6e), every field of the row with the
+# chosen form's own, the others at the page's defaults:
 #   hours <n> <minute> | daily <HH:MM> | weekly <day> <HH:MM>
+#   | monthly <day> <HH:MM> | none
+# The time is the hour and the minute select (job_runs_at_hour, _minute);
+# a minute that is not a quarter hour is one more option the page offers.
 runs_post() {
-    local hours=2 minute=0 weekday=monday at=01:00
+    local hours=6 minute=0 weekday=sunday day=1 at=01:00
     case $1 in
         hours) hours=$2 minute=$3 ;;
         daily) at=$2 ;;
         weekly) weekday=$2 at=$3 ;;
+        monthly) day=$2 at=$3 ;;
+        none) ;;
         *) fail "runs_post: unknown form $1" ;;
     esac
-    RUNS_POST=("job_runs_every=$1" "job_runs_hours=$hours" "job_runs_minute=$minute" "job_runs_weekday=$weekday" job_runs_month_day=1 "job_runs_at=$at")
+    [[ $at =~ ^[0-9]{2}:[0-9]{2}$ ]] || fail "runs_post: the time '$at' is not HH:MM"
+    RUNS_POST=("job_runs_every=$1" "job_runs_hours=$hours" "job_runs_minute=$minute" "job_runs_weekday=$weekday" "job_runs_month_day=$day" \
+        "job_runs_at_hour=${at%:*}" "job_runs_at_minute=${at#*:}")
 }
 
-# add_job <name> <sources> <keep> <destination>: Add job over HTTP with the
-# Runs of RUNS_POST, as a browser posts the form. <sources> holds files,
-# leave (Leave out log files ticked) and db, comma separated; <keep> is
-# everything or H/D/W/M/L. Sets JOB_ID.
+# add_job <name> <sources> <keep> <destination>: Add a job over HTTP with
+# the Runs of RUNS_POST, as a browser posts the form (SCREENS-3 6c to 6i).
+# <sources> is comma separated: whole (Back up "The whole subscription",
+# whose parts the server takes, so no part is posted), or the parts mail,
+# files and db (Back up "Only these parts:"); leave ticks Leave out "Log
+# files". Subscriptions is "The whole server". <keep> is everything (Keep
+# every backup: the six boxes are greyed and post nothing) or
+# H/D/W/M/L[/Y], the hours, days, weeks, months and newest counts and the
+# years, 0 when left out. Save, not Save and run now. Sets JOB_ID.
 add_job() {
-    local name=$1 src=$2 keep=$3 dest=$4 out h d w m l
+    local name=$1 src=$2 keep=$3 dest=$4 out h d w m l y part parts=()
     local f=(job_name="$name")
-    case ,$src, in *,files,*) f+=('job_sources[]=files') ;; esac
+    for part in mail files db; do
+        case ,$src, in *,$part,*) parts+=("job_sources[]=$part") ;; esac
+    done
+    case ,$src, in
+        *,whole,*)
+            [ "${#parts[@]}" = 0 ] || fail "add_job: '$src' names parts beside whole"
+            f+=(job_back_up=whole) ;;
+        *) f+=(job_back_up=parts "${parts[@]}") ;;
+    esac
+    f+=(job_covers=server)
     case ,$src, in *,leave,*) f+=(job_leave_out_logs=1) ;; *) f+=(job_leave_out_logs=0) ;; esac
-    case ,$src, in *,db,*) f+=('job_sources[]=db') ;; esac
     f+=("job_destination=$dest" "${RUNS_POST[@]}")
     if [ "$keep" = everything ]; then
-        f+=(job_keep_mode=everything job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_last=0)
+        f+=(job_keep_mode=everything)
     else
-        IFS=/ read -r h d w m l <<<"$keep"
-        f+=(job_keep_mode=table "job_keep_hourly=$h" "job_keep_daily=$d" "job_keep_weekly=$w" "job_keep_monthly=$m" "job_keep_last=$l")
+        IFS=/ read -r h d w m l y <<<"$keep"
+        f+=(job_keep_mode=table "job_keep_hourly=$h" "job_keep_daily=$d" "job_keep_weekly=$w" "job_keep_monthly=$m" "job_keep_yearly=${y:-0}" "job_keep_last=$l")
     fi
-    [ "$(get admin "$M/jobs/add" "$WORK/job-add-s2.html")" = 200 ] || fail "Add job"
+    [ "$(get admin "$M/jobs/add" "$WORK/job-add-s2.html")" = 200 ] || fail "Add a job"
     out=$(postForm admin "$M/jobs/add" "$WORK/job-add-s2.html" "${f[@]}")
-    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add job '$name' did not save: $(head -c 600 <<<"$out")"
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add a job '$name' did not save: $(head -c 600 <<<"$out")"
     JOB_ID=$(job_id "$name")
 }
 
 # set_runs <job>: Save on the job's page with its name and the Runs of
-# RUNS_POST, from the revision the page was built from.
+# RUNS_POST, from the revision the page was built from, and Leave out log
+# files as the page holds it (SCREENS-3 7b: the page posts it whenever
+# the tick is shown; a job without Website files shows none).
 set_runs() {
-    local page=$WORK/job-$1-set.html out name rev
+    local page=$WORK/job-$1-set.html out name rev leave=()
     [ "$(get admin "$M/jobs/edit?id=$1" "$page")" = 200 ] || fail "the page of $1"
     name=$(form_value "$page" job_name)
     rev=$(form_value "$page" job_rev)
     [ -n "$name" ] && [[ $rev =~ ^[0-9]+$ ]] || fail "the page of $1 has no name or revision ('$name', '$rev')"
-    out=$(postForm admin "$M/jobs/edit?id=$1" "$page" "job_name=$name" "${RUNS_POST[@]}" "job_rev=$rev")
+    if grep -q 'name="job_leave_out_logs"' "$page"; then leave=("job_leave_out_logs=$(form_value "$page" job_leave_out_logs)"); fi
+    out=$(postForm admin "$M/jobs/edit?id=$1" "$page" "job_name=$name" "${RUNS_POST[@]}" "${leave[@]}" "job_rev=$rev")
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$1"'"' <<<"$out" || fail "Save on the page of $1: $(head -c 600 <<<"$out")"
 }
 
@@ -1129,7 +1229,7 @@ switch_job() {
     out=$(postForm admin "$M/jobs/turn-$2" "$page" "job_id=$1" "job_rev=$rev")
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$1"'"' <<<"$out" || fail "Turn $2 of $1: $(head -c 600 <<<"$out")"
     [ "$(get admin "$M/jobs/edit?id=$1" "$page")" = 200 ] || fail "the page of $1 after Turn $2"
-    if [ "$2" = off ]; then msg="$name is off: it makes no new copies. What it stored stays restorable; nothing is deleted."; else msg="$name is on"; fi
+    if [ "$2" = off ]; then msg="$name is off: it makes no new backups. What it stored stays restorable; nothing is deleted."; else msg="$name is on"; fi
     grep -qF "$msg" "$page" || fail "the page of $1 after Turn $2 does not say '$msg'"
     grep -q "id=\"relical-turn-$([ "$2" = off ] && echo on || echo off)\"" "$page" || fail "the page of $1 after Turn $2 does not offer the other"
     [ "$(cfg_job "$1" | jq -r .enabled)" = "$([ "$2" = off ] && echo false || echo true)" ] || fail "config.json after Turn $2 of $1: $(cfg_job "$1")"
@@ -1401,21 +1501,22 @@ slice_2_hold() {
     JOB=j1 run_now hold-1
     JOB=j2 run_now hold-2
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-hold.html")" = 200 ] || fail "the Jobs list"
-    [ "$(grep -c 'relical-pill-ok">OK<' "$WORK/jobs-hold.html")" -ge 2 ] && [ "$(grep -c '>next ' "$WORK/jobs-hold.html")" = 2 ] \
+    fix_check jobslist "$WORK/jobs-hold.html"
+    [ "$(grep -c 'relical-pill-ok">OK<' "$WORK/jobs-hold.html")" -ge 2 ] && [ "$(next_runs_listed "$WORK/jobs-hold.html")" = 2 ] \
         || fail "the Jobs list does not show both jobs OK with a next run"
     [ "$(get admin "$M" "$WORK/overview-hold-2.html")" = 200 ] && grep -qF '2 OK · 0 failed' "$WORK/overview-hold-2.html" && grep -q 'id="relical-run-all"' "$WORK/overview-hold-2.html" \
         || fail "Overview does not read '2 OK · 0 failed' with Run all jobs now"
     [ "$(get admin "$M/restore/index?dom_id=$DOM" "$WORK/restore-hold.html")" = 200 ] && grep -q '<option value="j1"' "$WORK/restore-hold.html" && grep -q '<option value="j2"' "$WORK/restore-hold.html" \
         || fail "the restore page of example.test does not offer both jobs"
     HOLD_NOTE=$(printf '%s\n' \
-        "Set up: the destination Lab SFTP (sftp.example.test, port 2222, user u000000-sub1, path relical) and two jobs, each run once:" \
-        "Hourly sites (website files without log files, and databases; every hour at minute 0; Keep 24 hourly and 7 daily copies)" \
-        "and Site archive (website files and databases; daily at 01:00; Keep everything)." \
+        "Set up: the destination Lab SFTP (sftp.example.test, port 2222, user u000000-sub1, folder relical) and two jobs, each run once:" \
+        "Hourly sites (website files without log files, and databases; every hour at minute 0; Keep 24 hours and 7 days)" \
+        "and Site archive (website files and databases; daily at 01:00; Keep every backup)." \
         "Hourly sites also runs by itself every hour on the hour, and Site archive every night at 01:00. The server checks for" \
         "due jobs every 15 minutes, so a job starts up to 15 minutes after its time." \
-        "To try: Add job with each Runs choice; Turn off and Turn on on a job's page; Duplicate; Run all jobs now on Overview;" \
+        "To try: Add a job with each Run this job choice; Turn off and Turn on on a job's page; Duplicate; Run all jobs now on Overview;" \
         "restore a file or a database of example.test from either job (Restore on Overview, then choose the job).")
-    ok "Lab SFTP saved as d1; Hourly sites (j1, every hour at minute 0, Keep 24/7/0/0/0) and Site archive (j2, daily at 01:00, Keep everything) added over HTTP and each run once by Run now, OK; the Jobs list shows both OK with their next run, Overview '2 OK · 0 failed' with Run all jobs now, the restore page of example.test both jobs"
+    ok "Lab SFTP saved as d1; Hourly sites (j1, every hour at minute 0, Keep 24/7/0/0/0) and Site archive (j2, daily at 01:00, Keep every backup) added over HTTP and each run once by Run now, OK; the Jobs list shows both OK with their next run, Overview '2 OK · 0 failed' with Run all jobs now, the restore page of example.test both jobs"
 }
 
 slice_2() {
@@ -1440,8 +1541,10 @@ slice_2() {
     jt <(cfg_job "$ja") '.enabled and .runs.every == "daily" and .runs.at == "'"$(at_local "$SLOT" '%H:%M')"'"
         and .keep == {"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 0, "everything": true}' || fail "config.json of Site archive: $(cfg_job "$ja")"
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-s2-0.html")" = 200 ] || fail "the Jobs list"
-    [ "$(grep -c ">next $(at_local "$SLOT" '%-d %b %Y %H:%M')<" "$WORK/jobs-s2-0.html")" = 2 ] || fail "the Jobs list does not show both new jobs On with the next run $(at_local "$SLOT" '%-d %b %Y %H:%M')"
-    grep -q '<td>Everything</td>' "$WORK/jobs-s2-0.html" || fail "the Jobs list does not show Keep 'Everything' for Site archive"
+    fix_check jobslist "$WORK/jobs-s2-0.html"
+    n=$(list_time "$SLOT")
+    [ "$(grep -c "<td>$n</td>" "$WORK/jobs-s2-0.html")" = 2 ] || fail "the Jobs list does not show both new jobs with the next run '$n'"
+    grep -q '<td>Every backup</td>' "$WORK/jobs-s2-0.html" || fail "the Jobs list does not show Keeps 'Every backup' for Site archive"
     delay_h=$(due_started "$jh" "$SLOT" "$mark")
     delay_a=$(due_started "$ja" "$SLOT" "$mark")
     t=$(px "date -u -d @$((SLOT - 1)) +%Y-%m-%dT%H:%M:%SZ")
@@ -1459,7 +1562,7 @@ slice_2() {
     runs_post daily "$(at_local "$SLOT" '%H:%M')"
     set_runs "$jh"
     jt <(cfg_job "$jh") '.runs.every == "daily"' || fail "Save of Hourly sites' Runs: $(cfg_job "$jh")"
-    ok "Hourly sites ($jh, every hour at minute $(at_local "$SLOT" '%M'), Keep Hourly 24 and Daily 7) and Site archive ($ja, daily at $(at_local "$SLOT" '%H:%M'), Keep everything) to d1, saved over HTTP before their slot $(at_local "$SLOT" '%H:%M') (the container's zone $z) and the timer's elapse at $(at_local "$ELAPSE" '%H:%M'), the Jobs list On with that next run; a backup --due pass started them $delay_h and $delay_a seconds after the slot (its notes and start lines, no Run now; the timer as the package installs it); each made one copy of files and example_wp tagged job:<id> and relical-job, Site archive's forget ran nothing ('the job keeps everything'); Hourly sites' Runs then saved as daily at the same time"
+    ok "Hourly sites ($jh, every hour at minute $(at_local "$SLOT" '%M'), Keep Hourly 24 and Daily 7) and Site archive ($ja, daily at $(at_local "$SLOT" '%H:%M'), Keep every backup) to d1, saved over HTTP before their slot $(at_local "$SLOT" '%H:%M') (the container's zone $z) and the timer's elapse at $(at_local "$ELAPSE" '%H:%M'), the Jobs list with that next run ('$n') and Keeps 'Every backup'; a backup --due pass started them $delay_h and $delay_a seconds after the slot (its notes and start lines, no Run now; the timer as the package installs it); each made one copy of files and example_wp tagged job:<id> and relical-job, Site archive's forget ran nothing ('the job keeps everything'); Hourly sites' Runs then saved as daily at the same time"
 
     say "slice 2.2 a forget beside a long backup in the same repository"
     # Big sites is saved and then turned off, so only Run now starts it
@@ -1686,7 +1789,7 @@ upgrade() {
     rec=$(px 'cat /etc/relical/destinations/d1.json')
     jq -e --argjson r "$rev" --argjson o "$(cat "$WORK/d1-slice1.json")" '(has("preset") | not) and .name == "Lab SFTP saved" and .rev == $r + 1 and .sftp == $o.sftp' <<<"$rec" >/dev/null \
         || fail "the record of d1 after its save: $rec"
-    ok "after the upgrade the record d1 the slice 1 package wrote (with \"preset\": \"none\") is unchanged by the install, listed on the Destinations tab and its page opens without a preset and with Check host key in the Host row, neither of which rewrote it; Test connection passes and its last-test write leaves the key out (same revision, same place), Run now of j1 backs up to it; Save on its page (name 'Lab SFTP saved') wrote revision $((rev + 1)) without the key, the host, port, user and path as before; Overview and Destinations draw the tabs Overview, Destinations, Jobs"
+    ok "after the upgrade the record d1 the slice 1 package wrote (with \"preset\": \"none\") is unchanged by the install, listed on the Destinations tab and its page opens without a preset and with Check host key in the Host row, neither of which rewrote it; Test connection passes and its last-test write leaves the key out (same revision, same place), Run now of j1 backs up to it; Save on its page (name 'Lab SFTP saved') wrote revision $((rev + 1)) without the key, the host, port, user and path as before; Overview and Destinations draw the tabs Overview, Destinations, Jobs, Recovery, Settings, Log"
 
     say "upgrade 5. one elapse of the jobs timer (every minute: the lab's drop-in)"
     fast_timer on
@@ -1703,7 +1806,7 @@ upgrade() {
 }
 
 fresh() {
-    local f n
+    local f n need
     lab_names "$NAME"
     touch "$WORK/fresh-start"
     say "fresh 1. containers, Plesk and data"
@@ -1728,16 +1831,22 @@ fresh() {
 
     if [ "${FACTS:-0}" = 1 ]; then facts; fi
 
-    # No page this part opened says "Relical is installed" (Overview with
-    # nothing set up reads "Add a destination, then a job." since S2-F4).
-    say "fresh 5. no page says 'Relical is installed'"
+    # No page this part opened says "Relical is installed" or "Add a
+    # destination, then a job." (Overview shows the set-up steps since
+    # slice 3), and no v2 administrator page shows the word cover.
+    say "fresh 5. no page says 'Relical is installed' or 'Add a destination, then a job.', none shows the word cover"
     n=0
     while IFS= read -r f; do
         fix_check installed "$f"
         n=$((n + 1))
     done < <(find "$WORK" -maxdepth 1 -name '*.html' -newer "$WORK/fresh-start" | LC_ALL=C sort)
     [ "$n" -gt 0 ] || fail "the fresh part kept no page to read"
-    ok "none of the $n pages the fresh part kept says 'Relical is installed'"
+    need=(index/index)
+    if [ "$SLICE" -ge 1 ] && [ "${HOLD:-0}" != 1 ]; then
+        need+=(index/destinations index/destination-add index/destination jobs/index jobs/add jobs/edit recovery/index settings/index log/index restore/index restore/files restore/database)
+    fi
+    screen_nocover "$WORK/fresh-start" "${need[@]}"
+    ok "none of the $n pages the fresh part kept says 'Relical is installed' or 'Add a destination, then a job.'; none of the $NOCOVER_N v2 administrator pages it kept ($(tr ' ' ',' <<<"${need[*]}") among them) shows the word cover, covers, covered or covering"
 
     if [ "${HOLD:-0}" = 1 ]; then
         say "hold"

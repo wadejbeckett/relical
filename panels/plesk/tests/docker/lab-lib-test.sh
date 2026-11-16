@@ -3,8 +3,9 @@
 # Checks of lab-lib.sh that need Docker but not Plesk: a lab never
 # removes what it did not make, a name that could meet another lab's
 # regression set is refused, the 0.3.0 snapshot ids are real ids, the
-# SFTP container of a held lab keeps its port when it is restarted after
-# the run's temporary folder is gone, and the screen checks of a page's
+# SFTP container of a held lab keeps its port and its user's three
+# folders when it is restarted after the run's temporary folder is gone,
+# and the screen checks of a page's
 # HTML (doubled ids, a script before its form, Run now) fail on bad
 # fixture pages and pass on good ones; and the readers of the regression
 # part's 0.3.0 server with a job (retained030, report030, form_value,
@@ -12,7 +13,10 @@
 # checks of the screens the slice 2 fix pass changed (FIX_PL: the tabs,
 # Overview with nothing set up, no preset, the host key box, the plain
 # Backups page) on fixtures shaped as release 2 and the fix pass draw
-# them. It uses
+# them, and those of slice 3 (the six tabs, the set-up steps, the pages
+# not built yet, Add a destination, the two lists' columns, no word
+# cover, and screen_nocover) on fixtures shaped as release 3 and release
+# 4 draw them. It uses
 # only alpine:3 and atmoz/sftp:alpine (both small), publishes no port,
 # and removes every container and network it made.
 #
@@ -122,21 +126,40 @@ if (snap_id mail "$WORK/backup.json") >/dev/null 2>&1; then fail "snap_id accept
 pass "snap_id gives the short id and fails on a missing unit or an empty id"
 
 # 5. The SFTP container of a held lab carries its port script inside
-# itself: with the run's folder gone it restarts on port 2222.
+# itself: with the run's folder gone it restarts on port 2222. Its user
+# u000000-sub1 has the folders relical, relical2 and relical3, each its
+# own (uid 1001) and writable by it, before and after the restart: the
+# home itself is root's, so the user could not make them.
+sftp_folders() { # sftp_folders <when>: the three folders, the user's own and writable
+    local d out
+    out=$(docker exec "$SFTP" stat -c '%u %F %n' /home/u000000-sub1 /home/u000000-sub1/relical /home/u000000-sub1/relical2 /home/u000000-sub1/relical3) \
+        || fail "$1: a folder of the SFTP user is missing: $(docker exec "$SFTP" ls -la /home/u000000-sub1 2>&1)"
+    [ "$out" = "$(printf '0 directory /home/u000000-sub1\n1001 directory /home/u000000-sub1/relical\n1001 directory /home/u000000-sub1/relical2\n1001 directory /home/u000000-sub1/relical3')" ] \
+        || fail "$1: the SFTP user's home and folders are not root's, then the user's (uid 1001): $out"
+    for d in relical relical2 relical3; do
+        docker exec -u 1001 "$SFTP" sh -c "touch /home/u000000-sub1/$d/.lab-lib-test && rm /home/u000000-sub1/$d/.lab-lib-test" \
+            || fail "$1: the SFTP user cannot write in $d"
+    done
+    if docker exec -u 1001 "$SFTP" mkdir /home/u000000-sub1/relical4 2>/dev/null; then fail "$1: the SFTP user can make a folder in its home, which is root's"; fi
+}
 (
     lab_names "$T-f"
     lab_network
     lab_sftp
+    timeout 30 bash -c "until docker exec $SFTP sh -c 'netstat -ltn 2>/dev/null | grep -q \":2222 \"'; do sleep 1; done" \
+        || fail "$SFTP does not listen on 2222: $(docker logs --tail 20 "$SFTP" 2>&1)"
+    sftp_folders "after the start"
     rm -rf "$WORK/sftp.d" "$WORK/port.sh"
     [ "$(docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}} {{end}}{{end}}' "$SFTP")" = "" ] || fail "$SFTP bind-mounts a file from the workstation"
     docker restart "$SFTP" >/dev/null || fail "$SFTP does not restart once the run's folder is gone"
     timeout 30 bash -c "until docker exec $SFTP sh -c 'netstat -ltn 2>/dev/null | grep -q \":2222 \"'; do sleep 1; done" \
         || fail "$SFTP does not listen on 2222 after a restart: $(docker logs --tail 20 "$SFTP" 2>&1)"
     [ "$(docker container inspect -f '{{.State.Running}}' "$SFTP")" = true ] || fail "$SFTP is not running after a restart"
+    sftp_folders "after a restart"
     lab_remove
     ! exists_c "$SFTP" && ! exists_n "$NET" || fail "lab_remove left the container or network this run made"
 ) || exit 1
-pass "the SFTP container restarts on port 2222 without the run's folder, and lab_remove removes what the run made"
+pass "the SFTP container restarts on port 2222 without the run's folder; its user has relical, relical2 and relical3 of its own to write in, in a home it cannot add to, before and after the restart; lab_remove removes what the run made"
 
 # 6. The screen checks (screen_check), on fixture pages shaped as Plesk
 # sends an extension's page: the extension's content in a <template> that
@@ -271,7 +294,7 @@ pass "screen_require fails, naming them, while any of the named pages was never 
 
 # get checks every page it fetched with a 200, and only those (curl and
 # the container are stood in for: get fetches the fixture page).
-rm -f "$WORK/screens-checked.txt" "$WORK/screen-ok.txt" "$WORK/screen-err.txt"
+rm -f "$WORK/screens-checked.txt" "$WORK/screen-ok.txt" "$WORK/screen-err.txt" "$WORK/pages.tsv"
 (
     # shellcheck disable=SC2329
     px() { printf '0\n'; }
@@ -292,8 +315,9 @@ rm -f "$WORK/screens-checked.txt" "$WORK/screen-ok.txt" "$WORK/screen-err.txt"
     [ "$code" = 403 ] || fail "get printed '$code', not 403"
 ) || exit 1
 [ "$(cat "$WORK/screens-checked.txt")" = jobs/edit ] || fail "get did not check the page it fetched with a 200 (and only it): '$(cat "$WORK/screens-checked.txt" 2>/dev/null)'"
+[ "$(cat "$WORK/pages.tsv")" = "$(printf 'jobs/edit\tadmin\t%s' "$WORK/got.html")" ] || fail "get did not keep the page it fetched with a 200 (and only it) in pages.tsv: '$(cat "$WORK/pages.tsv" 2>/dev/null)'"
 grep -qF 'ok   screen jobs/edit: one Plesk form; Run now is a control of its own' "$WORK/screen-ok.txt" && [ ! -s "$WORK/screen-err.txt" ] || fail "get's check of the job's page kept no pass: $(cat "$WORK/screen-ok.txt" "$WORK/screen-err.txt" 2>/dev/null)"
-pass "get checks the page it fetched with a 200 and records it in screens-checked.txt; a page answered otherwise is not checked"
+pass "get checks the page it fetched with a 200 and records it in screens-checked.txt and, with its cookie jar and file, in pages.tsv; a page answered otherwise is not checked"
 
 # ok() fails the run on a screen check that failed in a subshell, and
 # prints the passed checks before its own line.
@@ -371,11 +395,15 @@ EOH
 [ "$(form_value "$WORK/settings.html" scope)" = all ] || fail "form_value scope gave '$(form_value "$WORK/settings.html" scope)', not the checked radio button's value"
 [ -z "$(form_value "$WORK/settings.html" other)" ] || fail "form_value read a radio button that is not checked"
 [ -z "$(form_value "$WORK/settings.html" sftp_user)" ] || fail "form_value read a field that is not on the page"
+# A Plesk tick: a hidden "0", then the checkbox of the same name.
+printf '<input type="hidden" name="job_leave_out_logs" value="0"><input type="checkbox" name="job_leave_out_logs" id="job_leave_out_logs" value="1" checked="checked">\n<input type="hidden" name="job_other" value="0"><input type="checkbox" name="job_other" id="job_other" value="1">\n<input type="hidden" name="job_rev" value="3"><input type="hidden" name="job_rev" value="4">\n' > "$WORK/tick.html"
+[ "$(form_value "$WORK/tick.html" job_leave_out_logs)" = 1 ] && [ "$(form_value "$WORK/tick.html" job_other)" = 0 ] && [ "$(form_value "$WORK/tick.html" job_rev)" = 3 ] \
+    || fail "form_value of a Plesk tick: ticked '$(form_value "$WORK/tick.html" job_leave_out_logs)', not ticked '$(form_value "$WORK/tick.html" job_other)', a field twice '$(form_value "$WORK/tick.html" job_rev)'"
 [ "$(status_row "$WORK/settings.html" example.test)" = 'example.test | files OK mail failed | 2026-11-12 03:01' ] \
     || fail "status_row example.test gave '$(status_row "$WORK/settings.html" example.test)'"
 [ "$(status_row "$WORK/settings.html" 'Plesk configuration')" = 'Plesk configuration | panel-config OK | 2026-11-12 03:02' ] || fail "status_row of the Plesk configuration"
 [ -z "$(status_row "$WORK/settings.html" other.example.test)" ] || fail "status_row gave a row for a subscription not in the table"
-pass "form_value reads a field's value in any attribute order, of radio buttons the checked one's; status_row gives a status row's cells as text, nothing for a subscription not listed"
+pass "form_value reads a field's value in any attribute order, of radio buttons the checked one's, of a Plesk tick 1 when ticked and its hidden 0 when not, of a field twice the first; status_row gives a status row's cells as text, nothing for a subscription not listed"
 
 # timer_calendars: a timer's calendar as units030 compares it, without
 # the next time it fires, which moves on whenever the timer fires during a
@@ -503,10 +531,11 @@ if log_waits_for backup j1 forget '' forget example.test d2 < "$WORK/log-030-job
 pass "log_waits_for passes a run that waited for the repository and went on after the holder's result, and fails without the wait note (or one of another run or destination), on a wait or result before the holder's result, a failed result, no holder result, a place note, or a job's result taken for the 0.3.0 run's"
 
 
-# 8. The screens the slice 2 fix pass changed (FIX_PL, fix_check), on
-# fixture pages shaped as the release 2 package (relical-0.4.0-S2-L1-*)
-# drew them and as the fix pass draws them: each check fails on the
-# first, naming the fault, and passes on the second.
+# 8. The screens the slice 2 fix pass and slice 3 changed (FIX_PL,
+# fix_check), on fixture pages shaped as the packages draw them: release
+# 2 (relical-0.4.0-S2-L1-*) and release 3 (relical-0.4.0-S2-L2-*), and
+# the fix pass and release 4 (slice 3, SCREENS-3.md): each check fails on
+# the earlier page, naming the fault, and passes on the later one.
 # fix <check> <file> [<arg>]: the faults FIX_PL prints.
 fix() { perl -e "$FIX_PL" "$1" "$2" "${3:-}"; }
 # fix_fails <check> <file> <reason> [<arg>]: the page fails, naming the reason.
@@ -532,17 +561,123 @@ tabs() {
     done
     printf '<div id="pm-bar-0a1b" class="tabs"></div><script type="text/javascript">Jsw.onReady(function () { new Jsw.bar.Tabs({"id":"pm-bar-0a1b","items":[%s]}); });</script>' "${items%,}"
 }
-{ tabs Overview Destinations Jobs; printf '<p>Add a destination, then a job.</p>'; } | page "$WORK/fix-overview.html"
-{ tabs Overview Jobs Destinations; printf '<p>Relical is installed. Add a destination, then a job.</p>'; } | page "$WORK/fix-overview-r2.html"
+SIX='Overview Destinations Jobs Recovery Settings Log'
+# shellcheck disable=SC2086
+{ tabs $SIX; printf '<p id="relical-not-available">Not available yet in this version.</p>'; } | page "$WORK/fix-tab-r4.html"
+{ tabs Overview Destinations Jobs; printf '<p>Add a destination, then a job.</p>'; } | page "$WORK/fix-tab-r3.html"
+{ tabs Overview Jobs Destinations; printf '<p>Relical is installed. Add a destination, then a job.</p>'; } | page "$WORK/fix-tab-r2.html"
 printf '<p>Add a destination, then a job.</p>' | page "$WORK/fix-notabs.html"
-fix_passes tabs "$WORK/fix-overview.html"
-fix_fails tabs "$WORK/fix-overview-r2.html" 'the tabs read "Overview, Jobs, Destinations", not "Overview, Destinations, Jobs"'
+fix_passes tabs "$WORK/fix-tab-r4.html"
+fix_fails tabs "$WORK/fix-tab-r3.html" 'the tabs read "Overview, Destinations, Jobs", not "Overview, Destinations, Jobs, Recovery, Settings, Log"'
+fix_fails tabs "$WORK/fix-tab-r2.html" 'the tabs read "Overview, Jobs, Destinations", not "Overview, Destinations, Jobs, Recovery, Settings, Log"'
+# shellcheck disable=SC2086
+{ tabs Overview Destinations Jobs Settings Recovery Log; } | page "$WORK/fix-tab-order.html"
+fix_fails tabs "$WORK/fix-tab-order.html" 'the tabs read "Overview, Destinations, Jobs, Settings, Recovery, Log"'
 fix_fails tabs "$WORK/fix-notabs.html" 'no tab bar'
-fix_passes empty "$WORK/fix-overview.html"
-fix_fails empty "$WORK/fix-overview-r2.html" 'Overview says "Relical is installed"'
-printf '<p>Nothing here.</p>' | page "$WORK/fix-blank.html"
-fix_fails empty "$WORK/fix-blank.html" 'Overview does not read "Add a destination, then a job."'
+fix_fails tabs "$WORK/bare.html" 'no extension content'
+pass "the tabs check passes Overview, Destinations, Jobs, Recovery, Settings, Log and fails release 3's three tabs, release 2's Overview, Jobs, Destinations, the six in another order and a page without a tab bar"
+
+# setup <state> [<line 1> [<line 2>]]: Overview's set-up block as release 4
+# draws it (views/scripts/index/index.phtml, Overview::setupSteps): state
+# none, dest or both; a line is the grey line under a done step.
+setup() {
+    local s1 s2 b1 b2 p1 p2
+    case $1 in
+        none) b1=' relical-primary' p1='relical-pill-off">Not done' p2='relical-pill-off">Not done'
+            b2='<span class="relical-button" aria-disabled="true" id="relical-step-add-job">Add a job</span> <span class="relical-not-available">Add a destination first</span>' ;;
+        dest) b1='' p1='relical-pill-ok">Done' p2='relical-pill-off">Not done' s1="<div class=\"relical-muted\" id=\"relical-step-destinations-done\">$2</div>"
+            b2='<a href="/modules/relical/index.php/jobs/add" class="relical-button relical-primary" id="relical-step-add-job">Add a job</a>' ;;
+        both) b1='' p1='relical-pill-ok">Done' p2='relical-pill-ok">Done' s1="<div class=\"relical-muted\" id=\"relical-step-destinations-done\">$2</div>" s2="<div class=\"relical-muted\" id=\"relical-step-jobs-done\">$3</div>"
+            b2='<a href="/modules/relical/index.php/jobs/add" class="relical-button" id="relical-step-add-job">Add a job</a>' ;;
+    esac
+    cat <<EOH
+<div id="relical-setup">
+<h3>Set up backups in three steps</h3>
+<div class="relical-step" id="relical-step-destinations">
+    <span class="relical-step-number">1</span>
+    <div class="relical-step-main">
+        <div class="relical-step-name">Destinations</div>
+        <div class="relical-step-text">Where backups are stored: another server, a storage service or a disk you mounted.</div>
+        ${s1:-}
+    </div>
+    <div class="relical-step-action"><a href="/modules/relical/index.php/index/destination-add" class="relical-button$b1" id="relical-step-add-destination">Add a destination</a></div>
+    <div class="relical-step-state"><span class="relical-pill $p1</span></div>
+</div>
+<div class="relical-step" id="relical-step-jobs">
+    <span class="relical-step-number">2</span>
+    <div class="relical-step-main">
+        <div class="relical-step-name">Jobs</div>
+        <div class="relical-step-text">What is backed up and when. A new job opens with the usual settings: every subscription, every night, and one backup a month for the last 12 months.</div>
+        ${s2:-}
+    </div>
+    <div class="relical-step-action">$b2</div>
+    <div class="relical-step-state"><span class="relical-pill $p2</span></div>
+</div>
+<div class="relical-step" id="relical-step-recovery">
+    <span class="relical-step-number">3</span>
+    <div class="relical-step-main">
+        <div class="relical-step-name">Recovery</div>
+        <div class="relical-step-text">A key you keep off this server, so that a lost server can be rebuilt on a new one.</div>
+    </div>
+    <div class="relical-step-action"><span class="relical-button" aria-disabled="true" id="relical-step-recovery-button">Set up recovery</span> <span class="relical-not-available">Not available yet</span></div>
+    <div class="relical-step-state"><span class="relical-pill relical-pill-off">Not available yet</span></div>
+</div>
+<hr class="relical-rule">
+<p id="relical-recover-lost">Is this a new server that replaces a lost one? <span class="relical-button" aria-disabled="true" id="relical-recover-lost-button">Recover a lost server</span> <span class="relical-not-available">Not available yet</span></p>
+</div>
+EOH
+}
+R3_NOTHING='<p>Add a destination, then a job.</p>
+<ol class="relical-steps">
+    <li><a href="/modules/relical/index.php/index/destination-add">Add destination</a></li>
+    <li><a href="/modules/relical/index.php/jobs/add">Add job</a></li>
+</ol>'
+SETTINGS_LINK='<p class="relical-section"><a href="/modules/relical/index.php/index/settings">0.3.0 settings, status and email archiving</a></p>'
+# shellcheck disable=SC2086
+{ tabs $SIX; setup none; printf '%s' "$SETTINGS_LINK"; } | page "$WORK/fix-overview.html"
+# shellcheck disable=SC2086
+{ tabs $SIX; setup dest 'Lab SFTP, test OK 16 Nov 2026 07:34'; printf '%s' "$SETTINGS_LINK"; } | page "$WORK/fix-overview-dest.html"
+# shellcheck disable=SC2086
+{ tabs $SIX; setup both 'Lab SFTP, test OK 16 Nov 2026 07:34' 'Website backup'; printf '<div class="relical-tiles"></div>%s' "$SETTINGS_LINK"; } | page "$WORK/fix-overview-both.html"
+{ tabs Overview Destinations Jobs; printf '%s%s' "$R3_NOTHING" "$SETTINGS_LINK"; } | page "$WORK/fix-overview-r3.html"
+{ tabs Overview Jobs Destinations; printf '<p>Relical is installed. Add a destination, then a job.</p>'; } | page "$WORK/fix-overview-r2.html"
+fix_passes steps "$WORK/fix-overview.html" none
+fix_passes steps "$WORK/fix-overview-dest.html" 'dest|Lab SFTP, test OK {time}'
+fix_passes steps "$WORK/fix-overview-both.html" 'both|Lab SFTP, test OK {time}|Website backup'
+out=$(fix steps "$WORK/fix-overview-r3.html" none)
+for r in 'Overview says "Add a destination, then a job."' 'no set-up block (#relical-setup)'; do grep -qF -- "$r" <<<"$out" || fail "the steps check of release 3's Overview does not say '$r': $out"; done
+fix_fails steps "$WORK/fix-overview-r2.html" 'Overview says "Relical is installed"' none
+# Each state's page fails as another state, naming the step that differs.
+fix_fails steps "$WORK/fix-overview.html" 'step relical-step-destinations shows the pill "Not done" (relical-pill-off), not "Done" (relical-pill-ok)' 'dest|Lab SFTP, test OK {time}'
+fix_fails steps "$WORK/fix-overview-dest.html" 'step relical-step-jobs: Add a job is a link, not disabled' none
+fix_fails steps "$WORK/fix-overview-dest.html" 'step relical-step-destinations: Add a destination is plain, not primary' none
+fix_fails steps "$WORK/fix-overview-both.html" 'step relical-step-jobs: Add a job is plain, not primary' 'dest|Lab SFTP, test OK {time}'
+fix_fails steps "$WORK/fix-overview-both.html" 'the grey line reads "Website backup", not "Daily backup"' 'both|Lab SFTP, test OK {time}|Daily backup'
+fix_fails steps "$WORK/fix-overview-dest.html" 'the grey line reads "Lab SFTP, test OK 16 Nov 2026 07:34", not "Lab SFTP, test failed {time}"' 'dest|Lab SFTP, test failed {time}'
+# One fault at a time in release 4's page: each is named.
+bad_steps() { # bad_steps <sed script> <reason> [<state>]
+    sed "$1" "$WORK/fix-overview.html" > "$WORK/fix-overview-bad.html"
+    fix_fails steps "$WORK/fix-overview-bad.html" "$2" "${3:-none}"
+}
+bad_steps 's#<h3>Set up backups in three steps</h3>#<h3>Set up backups</h3>#' 'does not start with the heading "Set up backups in three steps"'
+bad_steps 's#id="relical-step-recovery"#id="relical-step-keys"#' 'the step rows are "relical-step-destinations relical-step-jobs relical-step-keys"'
+bad_steps 's#a disk you mounted\.#a disk outside this server.#' 'step relical-step-destinations reads "Where backups are stored: another server, a storage service or a disk outside this server."'
+bad_steps 's#and one backup a month for the last 12 months\.#and backups kept for a year.#' 'step relical-step-jobs reads'
+bad_steps 's#<span class="relical-not-available">Add a destination first</span>##' 'step relical-step-jobs has no disabled Add a job (#relical-step-add-job) with the grey "Add a destination first" after it'
+bad_steps 's#<span class="relical-button" aria-disabled="true" id="relical-step-add-job">Add a job</span>#<a href="/modules/relical/index.php/jobs/add" id="relical-step-add-job">Add a job</a>#' 'step relical-step-jobs: Add a job is a link, not disabled'
+bad_steps 's#relical-pill-off">Not available yet#relical-pill-off">Not set up#' 'step relical-step-recovery shows the pill "Not set up" (relical-pill-off), not "Not available yet" (relical-pill-off)'
+bad_steps 's#id="relical-step-recovery-button">Set up recovery</span> <span class="relical-not-available">Not available yet</span>#id="relical-step-recovery-button">Set up recovery</span>#' 'step relical-step-recovery has no disabled Set up recovery'
+bad_steps 's#<span class="relical-step-number">2</span>#<span class="relical-step-number">3</span>#' 'step relical-step-jobs is numbered "3", not 2'
+bad_steps 's#<div class="relical-step-name">Destinations</div>#<div class="relical-step-name">Storage</div>#' 'step relical-step-destinations is named "Storage", not "Destinations"'
+bad_steps 's#<p id="relical-recover-lost">.*</p>##' 'no recover line (#relical-recover-lost)'
+bad_steps 's#aria-disabled="true" id="relical-recover-lost-button"#id="relical-recover-lost-button"#' 'the recover line reads'
+bad_steps 's#<hr class="relical-rule">##' 'no rule before the recover line'
+bad_steps 's#index/destination-add" class#index/destinations" class#' 'step relical-step-destinations: Add a destination leads to "/modules/relical/index.php/index/destinations", not /modules/relical/index.php/index/destination-add'
+if (fix steps "$WORK/fix-overview.html" dest) >/dev/null 2>&1; then fail "the steps check took the state 'dest' without its line"; fi
+pass "the steps check passes release 4's set-up block with nothing set up, with a destination (step 1 Done with its grey line, Add a job primary) and with both (both Done, both buttons plain); it fails release 3's 'Add a destination, then a job.' list, release 2's 'Relical is installed', each state read as another, a grey line of another job or test, and one by one a changed heading, step id, number, name, text, button, link, pill, rule or recover line"
+
 fix_passes installed "$WORK/fix-overview.html"
+fix_fails installed "$WORK/fix-overview-r3.html" 'the page says "Add a destination, then a job."'
 fix_fails installed "$WORK/fix-overview-r2.html" 'the page says "Relical is installed"'
 # Plesk's own pages (the login link's landing page) carry no extension
 # content; 'installed' reads them whole all the same.
@@ -550,8 +685,30 @@ printf '<html><body><p>End-User License Agreement</p></body></html>' > "$WORK/fi
 fix_passes installed "$WORK/fix-plesk-page.html"
 printf '<html><body><p>Relical is installed.</p></body></html>' > "$WORK/fix-plesk-page-r2.html"
 fix_fails installed "$WORK/fix-plesk-page-r2.html" 'the page says "Relical is installed"'
-fix_fails tabs "$WORK/bare.html" 'no extension content'
-pass "the tabs check passes Overview, Destinations, Jobs and fails release 2's Overview, Jobs, Destinations and a page without a tab bar; Overview with nothing set up passes 'Add a destination, then a job.' and fails release 2's 'Relical is installed. ...' and a page without the line; 'installed' fails any page that says Relical is installed, a Plesk page without extension content among them, and passes such a page that does not"
+pass "'installed' fails any page that says 'Relical is installed' or 'Add a destination, then a job.' (releases 2 and 3), a Plesk page without extension content among them, and passes release 4's Overview and such a page that says neither"
+
+# notyet: Recovery, Settings and Log as release 4 draws them (the tab bar,
+# the zone line, the one line); release 3 has no such page (Plesk answers
+# its own error page, without the extension's content).
+NOTYET='<div class="relical-zone"><span>Server time: UTC</span></div>
+<p id="relical-not-available">Not available yet in this version.</p>'
+# shellcheck disable=SC2086
+{ tabs $SIX; printf '<style>.relical-not-available { color: #888; }</style>%s' "$NOTYET"; } | page "$WORK/fix-notyet.html"
+fix_passes notyet "$WORK/fix-notyet.html"
+printf '<html><body><h1>Page not found</h1></body></html>' > "$WORK/fix-notyet-r3.html"
+fix_fails notyet "$WORK/fix-notyet-r3.html" 'no extension content'
+bad_notyet() { # bad_notyet <sed script> <reason>
+    sed "$1" "$WORK/fix-notyet.html" > "$WORK/fix-notyet-bad.html"
+    fix_fails notyet "$WORK/fix-notyet-bad.html" "$2"
+}
+bad_notyet 's#Not available yet in this version\.#Not available yet.#' '#relical-not-available reads "Not available yet.", not "Not available yet in this version."'
+bad_notyet 's#<p id="relical-not-available">#<p id="relical-later">#' 'the page has 0 elements #relical-not-available, not one'
+bad_notyet 's#</p>#</p><p><a href="/modules/relical/index.php/index/settings">0.3.0 settings</a></p>#' 'the page has a link'
+bad_notyet 's#</p>#</p><button type="button">Set up</button>#' 'the page has a button'
+bad_notyet 's#</p>#</p><input type="submit" value="Save">#' 'the page has a button'
+bad_notyet 's#</p>#</p><form method="post"></form>#' 'the page has a form'
+bad_notyet 's#</p>#</p><p id="relical-not-available">Not available yet in this version.</p>#' 'the page has 2 elements #relical-not-available, not one'
+pass "the notyet check passes release 4's Recovery, Settings and Log page (its tab bar script and style are not read) and fails release 3's missing page, other words, no or two such lines, and a link, a button, a submit input or a form"
 
 DEST_FORM='<div class="form-row"><label for="dest_name">Name</label><input type="text" name="dest_name" id="dest_name" value=""></div><div class="form-row"><label for="dest_host">Host</label><div class="field-value"><input type="text" name="dest_host" id="dest_host" value=""></div></div>'
 R2_PRESET='<div class="form-row"><label for="dest_preset">Preset</label><select name="dest_preset" id="dest_preset"><option value="none" selected="selected">None</option><option value="hetzner">Hetzner Storage Box</option></select></div>'
@@ -610,6 +767,171 @@ printf '%s' "$NOTHING" | page "$WORK/fix-nothing-night.html"
 sed -i 's#</body>#<p>Plesk backs up every night.</p></body>#' "$WORK/fix-nothing-night.html"
 fix_fails nothing "$WORK/fix-nothing-night.html" 'says "every night"'
 pass "the nothing check passes the plain Backups page with its Jobs link and fails release 2's core error, a page for another subscription, and 'every night' anywhere in the body"
+
+# destform: Add a destination as release 4 draws it (Plesk's form with the
+# Destination type select and Port, then the rows of our own markup and
+# the page script's data) and as release 3 drew it (no select, the type,
+# Authentication and Owner as plain rows).
+R4_FORM='<div class="form-row" id="dest_name-form-row"><div class="field-name"><label for="dest_name">Name</label></div><div class="field-value"><input type="text" name="dest_name" id="dest_name" value=""></div></div>
+<div class="form-row" id="dest_type-form-row"><div class="field-name"><label for="dest_type">Destination type</label></div><div class="field-value"><select name="dest_type" id="dest_type">
+    <option value="sftp" selected="selected">SFTP server</option>
+    <option value="folder">A folder on this server</option>
+    <option value="s3" disabled="disabled">S3-compatible storage (not yet available)</option>
+    <option value="other-cloud" disabled="disabled">Other cloud storage (not yet available)</option>
+    <option value="rest" disabled="disabled">restic REST server (not yet available)</option>
+    <option value="rclone" disabled="disabled">FTP and other services, through rclone (not yet available)</option>
+</select></div></div>
+<div class="form-row" id="dest_host-form-row"><div class="field-name"><label for="dest_host">Host</label></div><div class="field-value"><input type="text" name="dest_host" id="dest_host" value=""></div></div>
+<div class="form-row" id="dest_port-form-row"><div class="field-name"><label for="dest_port">Port</label></div><div class="field-value"><input type="text" name="dest_port" id="dest_port" value="22"></div></div>'
+R4_CFG='{&quot;mode&quot;:&quot;add&quot;,&quot;names&quot;:{&quot;host&quot;:&quot;dest_host&quot;,&quot;port&quot;:&quot;dest_port&quot;},&quot;order&quot;:[&quot;dest_name&quot;,&quot;dest_type&quot;,&quot;dest_host&quot;,&quot;dest_port&quot;],&quot;hostKey&quot;:{&quot;box&quot;:&quot;relical-dest-host-key&quot;,&quot;field&quot;:&quot;dest_host&quot;,&quot;port&quot;:&quot;dest_port&quot;},&quot;words&quot;:{&quot;trusts&quot;:&quot;Saving trusts this host key. If it changes later, backups stop until you check it again.&quot;}}'
+R4_ROWS='<div class="relical-dest-rows" id="relical-dest-auth">
+        <div class="relical-row"><span class="relical-label">Sign in with</span><div>
+            <label class="relical-choice"><input type="radio" id="relical-dest-auth-key" checked> This server&#039;s key (recommended)</label>
+            <label class="relical-choice relical-not-available"><input type="radio" id="relical-dest-auth-password" disabled> Password (not yet available)</label>
+        </div></div>
+    </div>
+    <div id="relical-dest-host-key">
+        <button type="button" class="relical-button" id="relical-check-host-key">Check host key</button>
+        <span class="relical-result" id="relical-host-key" role="status"></span>
+    </div>
+    <button type="button" class="relical-link" id="relical-dest-more" aria-expanded="false" aria-controls="relical-dest-more-box"><span class="relical-more-arrow">›</span> More options: who it belongs to, use only to restore from</button>
+    <div id="relical-dest-more-box">
+        <div class="relical-dest-rows" id="relical-dest-owner">
+            <div class="relical-row"><span class="relical-label">Belongs to</span><div>
+                <label class="relical-choice"><input type="radio" id="relical-dest-owner-you" checked> You, the server administrator</label>
+                <label class="relical-choice relical-not-available"><input type="radio" id="relical-dest-owner-customer" disabled> A customer (not yet available)</label>
+                <span class="relical-hint">A customer&#039;s destination holds only that customer&#039;s subscriptions.</span>
+            </div></div>
+        </div>
+        <div class="relical-dest-rows" id="relical-dest-restore-only-row">
+            <div class="relical-row"><span class="relical-label">Use only to restore from</span><div>
+                <label class="relical-choice relical-not-available"><input type="checkbox" id="relical-dest-restore-only" disabled> Never write to this destination (not yet available)</label>
+                <span class="relical-hint">Used to read the backups of an old server. Jobs cannot choose it.</span>
+            </div></div>
+        </div>
+    </div>'
+R3_ROWS='<div class="relical-dest-rows" id="relical-dest-type">
+        <div class="relical-row"><span class="relical-label">Destination type</span><span>SFTP</span></div>
+    </div>
+    <div class="relical-dest-rows" id="relical-dest-auth">
+        <div class="relical-row"><span class="relical-label">Authentication</span><span>This server&#039;s key</span></div>
+    </div>
+    <div id="relical-dest-host-key">
+        <button type="button" class="relical-button" id="relical-check-host-key">Check host key</button>
+        <span class="relical-result" id="relical-host-key" role="status"></span>
+    </div>
+    <div class="relical-dest-rows" id="relical-dest-owner">
+        <div class="relical-row"><span class="relical-label">Owner</span><span>Provider</span></div>
+    </div>'
+DEST_SCRIPT='<script type="text/javascript">(function () { var box = document.getElementById("relical-dest"); })();</script>'
+{ plesk_form "$R4_FORM"; printf '<div id="relical-dest" data-config="%s">%s</div>%s' "$R4_CFG" "$R4_ROWS" "$DEST_SCRIPT"; } | page "$WORK/fix-destform.html"
+{ plesk_form "$DEST_FORM"; printf '<div id="relical-dest" data-config="%s">%s</div>%s' "$R3_CFG" "$R3_ROWS" "$DEST_SCRIPT"; } | page "$WORK/fix-destform-r3.html"
+fix_passes destform "$WORK/fix-destform.html"
+fix_passes hostkey "$WORK/fix-destform.html"
+fix_passes preset "$WORK/fix-destform.html"
+out=$(fix destform "$WORK/fix-destform-r3.html")
+for r in 'no Destination type select (dest_type)' 'no Port field (dest_port)' 'the page script does not put Port into the Host row' 'the row #relical-dest-auth is not labelled "Sign in with"' 'Sign in with offers ""' 'no button More options (#relical-dest-more)' 'no box More options (#relical-dest-more-box)'; do
+    grep -qF -- "$r" <<<"$out" || fail "the destform check of release 3's Add destination does not say '$r': $out"
+done
+bad_destform() { # bad_destform <sed script> <reason>
+    sed "$1" "$WORK/fix-destform.html" > "$WORK/fix-destform-bad.html"
+    fix_fails destform "$WORK/fix-destform-bad.html" "$2"
+}
+bad_destform 's#<option value="s3" disabled="disabled">#<option value="s3">#' 'the Destination type options are "sftp=SFTP server; folder=A folder on this server; s3=S3-compatible storage (not yet available); other-cloud'
+bad_destform 's#<option value="folder">A folder on this server</option>##' 'the Destination type options are "sftp=SFTP server; s3='
+bad_destform 's#<option value="folder">#<option value="folder" disabled="disabled">#' 'folder=A folder on this server (disabled)'
+bad_destform 's#Other cloud storage#Cloud storage#' 'other-cloud=Cloud storage (not yet available) (disabled)'
+bad_destform 's#&quot;field&quot;:&quot;dest_host&quot;,&quot;port&quot;:&quot;dest_port&quot;#\&quot;field\&quot;:\&quot;dest_host\&quot;#' 'the page script does not put Port into the Host row'
+bad_destform 's#name="dest_port"#name="dest_portx"#' 'no Port field (dest_port)'
+bad_destform 's#id="relical-dest-auth-password" disabled#id="relical-dest-auth-password"#' 'Sign in with offers "This server'"'"'s key (recommended) (chosen); Password (not yet available)", not'
+bad_destform 's#Password (not yet available)#Password#' 'Password (disabled)'
+bad_destform 's#<span class="relical-label">Sign in with</span>#<span class="relical-label">Authentication</span>#' 'is not labelled "Sign in with"'
+bad_destform 's#<span class="relical-more-arrow">›</span> ##' 'More options reads "More options: who it belongs to, use only to restore from"'
+bad_destform 's#aria-expanded="false"#aria-expanded="true"#' 'More options is not closed when the page opens'
+bad_destform 's#id="relical-dest-owner-customer" disabled#id="relical-dest-owner-customer"#' 'Belongs to offers "You, the server administrator (chosen); A customer (not yet available)", not'
+bad_destform 's#<span class="relical-label">Belongs to</span>#<span class="relical-label">Owner</span>#' 'is not labelled "Belongs to"'
+bad_destform 's#id="relical-dest-restore-only" disabled#id="relical-dest-restore-only"#' 'Use only to restore from offers "Never write to this destination (not yet available)", not'
+bad_destform 's#<div id="relical-dest-more-box">#<div id="relical-dest-more-panel">#' 'no box More options (#relical-dest-more-box)'
+pass "the destform check passes release 4's Add a destination (the type select's six options in order, the four last disabled; Port and Check host key into the Host row; Sign in with, its second radio disabled; More options closed, with Belongs to and Use only to restore from greyed) and fails release 3's page on each of them, and release 4's page with one of them changed"
+
+# destlist and jobslist: the lists' columns as release 4 and release 3
+# draw them (release 3: Owner on the Destinations list; Covers, Keep and
+# Status on the Jobs list).
+list() { # list <column>...: a relical-table with those columns and one row
+    local h= c= t
+    for t in "$@"; do h+="<th>$t</th>"; c+='<td>x</td>'; done
+    printf '<table class="relical-table">\n    <thead>\n        <tr>%s</tr>\n    </thead>\n    <tbody><tr>%s</tr></tbody>\n</table>' "$h" "$c"
+}
+# shellcheck disable=SC2086
+{ tabs $SIX; list Name 'Destination type' Where 'Last test'; } | page "$WORK/fix-destlist.html"
+{ tabs Overview Destinations Jobs; list Name 'Destination type' Owner 'Last test'; } | page "$WORK/fix-destlist-r3.html"
+# shellcheck disable=SC2086
+{ tabs $SIX; list Name 'Backs up' Subscriptions Destination Runs Keeps 'Last run' 'Next run'; } | page "$WORK/fix-jobslist.html"
+{ tabs Overview Destinations Jobs; list Name 'Backs up' Covers Destination Runs Keep 'Last run' Status; } | page "$WORK/fix-jobslist-r3.html"
+fix_passes destlist "$WORK/fix-destlist.html"
+out=$(fix destlist "$WORK/fix-destlist-r3.html")
+grep -qF 'the columns are "Name, Destination type, Owner, Last test", not "Name, Destination type, Where, Last test"' <<<"$out" && grep -qF 'the list has an Owner column' <<<"$out" \
+    || fail "the destlist check of release 3's list: $out"
+fix_passes jobslist "$WORK/fix-jobslist.html"
+fix_fails jobslist "$WORK/fix-jobslist-r3.html" 'the columns are "Name, Backs up, Covers, Destination, Runs, Keep, Last run, Status", not "Name, Backs up, Subscriptions, Destination, Runs, Keeps, Last run, Next run"'
+fix_fails jobslist "$WORK/fix-destlist.html" 'the columns are "Name, Destination type, Where, Last test"'
+# shellcheck disable=SC2086
+{ tabs $SIX; printf '<p>No jobs yet.</p>'; } | page "$WORK/fix-nolist.html"
+fix_fails destlist "$WORK/fix-nolist.html" 'no list (no table relical-table)'
+fix_fails jobslist "$WORK/fix-nolist.html" 'no list (no table relical-table)'
+# shellcheck disable=SC2086
+{ tabs $SIX; list Name 'Backs up' Subscriptions Destination Runs Keeps 'Next run' 'Last run'; } | page "$WORK/fix-jobslist-order.html"
+fix_fails jobslist "$WORK/fix-jobslist-order.html" 'the columns are "Name, Backs up, Subscriptions, Destination, Runs, Keeps, Next run, Last run"'
+pass "the destlist and jobslist checks pass release 4's columns (Name, Destination type, Where, Last test; Name, Backs up, Subscriptions, Destination, Runs, Keeps, Last run, Next run) and fail release 3's (Owner; Covers, Keep, Status), the other list, columns out of order and a page without a list"
+
+# nocover: release 4's words, and release 3's ("Covers", "For each
+# covered subscription:", "does not cover"). Ids, names, classes, scripts
+# and the keys of a page script's data are not words on the screen;
+# "Recover a lost server" holds the letters but not the word.
+NOCOVER_R4='<div id="relical-job" data-config="{&quot;names&quot;:{&quot;covers&quot;:&quot;job_covers&quot;},&quot;covers&quot;:{&quot;box&quot;:&quot;relical-job-covers-choice&quot;},&quot;words&quot;:{&quot;runs&quot;:&quot;This job never runs by itself.&quot;}}">
+<div class="relical-row" id="relical-job-covers-server"><label for="job_covers-server">The whole server</label><input type="radio" name="job_covers" id="job_covers-server" value="server" checked></div>
+<p id="relical-recover-lost">Is this a new server that replaces a lost one? <span class="relical-button" aria-disabled="true" id="relical-recover-lost-button">Recover a lost server</span></p>
+<p>Subscriptions: The whole server (1). Discovery runs; recovered is not this word: recovered.</p></div>
+<script>var covers = document.getElementById("relical-job-covers-choice"); // covered</script>
+<style>#relical-job-covers-server { margin: 0; } /* covers */</style>'
+printf '%s' "$NOCOVER_R4" | page "$WORK/fix-nocover.html"
+fix_passes nocover "$WORK/fix-nocover.html"
+printf '<table class="relical-table"><thead><tr><th>Name</th><th>Backs up</th><th>Covers</th></tr></thead></table><p>For each covered subscription:</p><p>job j1 does not cover example.test</p>' | page "$WORK/fix-nocover-r3.html"
+out=$(fix nocover "$WORK/fix-nocover-r3.html")
+for w in Covers covered cover; do grep -qF "the page shows the word \"$w\"" <<<"$out" || fail "the nocover check of release 3's words does not name '$w': $out"; done
+bad_nocover() { # bad_nocover <sed script> <word>
+    sed "$1" "$WORK/fix-nocover.html" > "$WORK/fix-nocover-bad.html"
+    fix_fails nocover "$WORK/fix-nocover-bad.html" "the page shows the word \"$2\""
+}
+bad_nocover 's#<p>Subscriptions:#<p title="Covering every subscription">Subscriptions:#' Covering
+bad_nocover 's#value="server" checked>#value="server" checked><input type="submit" value="Save covers">#' covers
+bad_nocover 's#<label for="job_covers-server">#<label for="job_covers-server" aria-label="COVER">#' COVER
+bad_nocover 's#This job never runs by itself\.#This job covers nothing.#' covers
+bad_nocover 's#<option#<option#; s#The whole server</label>#The whole server</label><select><option label="covered">x</option></select>#' covered
+pass "the nocover check passes release 4's words (with 'Recover' and 'recovered', and 'covers' in ids, names, keys, scripts and styles) and fails release 3's Covers, covered and cover, and the word in a title, a submit button, an aria-label, a label attribute or a sentence of a page script's data, in any case"
+
+# screen_nocover: every page get kept since a mark, of the v2 routes and
+# not as the customer, each file as last fetched, and every route named.
+(
+    : > "$WORK/pages.tsv"
+    mkdir -p "$WORK/nc"
+    touch -d '-1 min' "$WORK/nc/mark"
+    cp "$WORK/fix-nocover.html" "$WORK/nc/a.html"
+    cp "$WORK/fix-nocover-r3.html" "$WORK/nc/cust.html"
+    cp "$WORK/fix-nocover-r3.html" "$WORK/nc/settings030.html"
+    printf 'jobs/index\tadmin\t%s\nrestore/mail\tcust\t%s\nindex/settings\tadmin\t%s\n' "$WORK/nc/a.html" "$WORK/nc/cust.html" "$WORK/nc/settings030.html" > "$WORK/pages.tsv"
+    screen_nocover "$WORK/nc/mark" jobs/index
+    [ "$NOCOVER_N" = 1 ] || fail "screen_nocover read $NOCOVER_N pages, not the one of a v2 route as the administrator"
+    if (screen_nocover "$WORK/nc/mark" jobs/index jobs/add) > "$WORK/nc/out.txt" 2>&1; then fail "screen_nocover passed with jobs/add never read"; fi
+    grep -qF 'pages never read for the word cover: jobs/add' "$WORK/nc/out.txt" || fail "screen_nocover does not name the route never read: $(cat "$WORK/nc/out.txt")"
+    printf 'jobs/add\tadmin\t%s\n' "$WORK/nc/cust.html" >> "$WORK/pages.tsv"
+    if (screen_nocover "$WORK/nc/mark" jobs/index) > "$WORK/nc/out.txt" 2>&1; then fail "screen_nocover passed a page that shows covered"; fi
+    grep -qF 'cust.html fails the check nocover: the page shows the word' "$WORK/nc/out.txt" || fail "screen_nocover does not name the page and the word: $(cat "$WORK/nc/out.txt")"
+    printf 'jobs/edit\tadmin\t%s\n' "$WORK/nc/cust.html" >> "$WORK/pages.tsv"
+    touch -d '-2 min' "$WORK/nc/cust.html"
+    screen_nocover "$WORK/nc/mark" jobs/index
+) || exit 1
+pass "screen_nocover reads the pages of the v2 routes kept since its mark as the administrator (not the customer's, not index/settings, not a page older than the mark), fails naming a page that shows the word, and fails naming a route it never read"
 
 if (fix_check tabs "$WORK/fix-overview-r2.html") > "$WORK/fix-check.txt" 2>&1; then fail "fix_check passed release 2's tabs"; fi
 grep -qF 'fix-overview-r2.html fails the check tabs: the tabs read' "$WORK/fix-check.txt" || fail "fix_check does not name the page and the fault: $(cat "$WORK/fix-check.txt")"
