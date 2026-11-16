@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Noiz\Relical\Tests;
 
 use Noiz\Relical\Inventory;
+use Noiz\Relical\Paths;
 use PHPUnit\Framework\TestCase;
 
 final class InventoryTest extends TestCase
@@ -80,6 +81,20 @@ final class InventoryTest extends TestCase
             '-exclude-mail', '-exclude-files', '-exclude-databases', '-exclude-logs',
             '-include-server-settings', '-output-file', '{output}',
         ], $server['config_command']);
+        // One subscription's configuration to stdout, for a job's
+        // configuration part; always written, whatever the features say.
+        self::assertSame([
+            '/usr/sbin/plesk', 'bin', 'pleskbackup', '--domains-name', '{subscription}',
+            '-exclude-mail', '-exclude-files', '-exclude-databases', '-exclude-logs',
+            '-output-file', 'stdout',
+        ], $server['subscription_config_command']);
+        self::assertSame(
+            ['features', 'config_command', 'subscription_config_command', 'config_ext'],
+            array_keys($server)
+        );
+        $withoutSettings = Inventory::build([], 'all', [Paths::FILES_ROOT], null, [], false)['server'];
+        self::assertSame([], $withoutSettings['features']);
+        self::assertSame($server['subscription_config_command'], $withoutSettings['subscription_config_command'] ?? null);
     }
 
     public function testPlanItemScopeGatesFeatures(): void

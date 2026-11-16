@@ -347,6 +347,16 @@ type Server struct {
 	// repository's key as PLESK_BACKUP_PASSWORD, so that the passwords
 	// inside the panel's backup are encrypted with it.
 	EncryptWithRepoKey *bool `json:"encrypt_with_repo_key"`
+	// SubscriptionConfigCommand prints one subscription's panel
+	// configuration to standard output; a job's configuration part pipes
+	// it into that subscription's repository. The argument that is
+	// exactly {subscription} is replaced by the subscription's name.
+	// Optional: only jobs use it, so Load clears an invalid value and
+	// keeps the reason in SubscriptionConfigError instead of failing.
+	SubscriptionConfigCommand []string `json:"subscription_config_command,omitempty"`
+	// SubscriptionConfigError says why Load cleared an invalid
+	// SubscriptionConfigCommand; empty when it was valid or absent.
+	SubscriptionConfigError string `json:"-"`
 }
 
 // Has reports whether feature is among the server's features.
@@ -1032,6 +1042,39 @@ func validateServer(s *Server) []error {
 	return errs
 }
 
+// checkSubscriptionConfigCommand returns why argv is not a usable
+// subscription_config_command, or "" when it is. A nil argv (the key is
+// absent) is allowed; an explicit empty list is not.
+func checkSubscriptionConfigCommand(argv []string) string {
+	if argv == nil {
+		return ""
+	}
+	if len(argv) == 0 {
+		return "subscription_config_command must not be empty"
+	}
+	if !config.CleanAbs(argv[0]) {
+		return fmt.Sprintf("subscription_config_command[0] %q must be a clean absolute path", argv[0])
+	}
+	whole := 0
+	for _, a := range argv {
+		if a == "{subscription}" {
+			whole++
+		}
+	}
+	if whole != 1 {
+		return fmt.Sprintf("subscription_config_command must have an argument that is exactly {subscription} exactly once, found %d", whole)
+	}
+	for i, a := range argv {
+		if a != "{subscription}" && strings.Contains(a, "{subscription}") {
+			return fmt.Sprintf("subscription_config_command[%d] %q has {subscription} inside a longer argument", i, a)
+		}
+		if strings.Contains(a, "{output}") {
+			return fmt.Sprintf("subscription_config_command[%d] %q must not contain {output}: the configuration goes to standard output", i, a)
+		}
+	}
+	return ""
+}
+
 // reservedDatabases are MySQL's and Plesk's own databases. The dump runs
 // with the administrator's credentials, so a subscription listing one of
 // them would get a copy of every customer's data.
@@ -1217,6 +1260,13 @@ func validate(cfg *config.Config, subs []Subscription, server *Server, requireID
 			server.EncryptWithRepoKey = &on
 		}
 		fatal = append(fatal, validateServer(server)...)
+		// Only a job's configuration part uses this command, so an
+		// invalid one must not stop the 0.3.0 run: clear it and keep
+		// the reason for that part's failed result.
+		if reason := checkSubscriptionConfigCommand(server.SubscriptionConfigCommand); reason != "" {
+			server.SubscriptionConfigCommand = nil
+			server.SubscriptionConfigError = reason
+		}
 	}
 	if err := errors.Join(fatal...); err != nil {
 		return Inventory{}, fmt.Errorf("inventory: %w", err)

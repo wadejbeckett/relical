@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -209,6 +210,61 @@ func TestServerValidation(t *testing.T) {
 		if _, err := load(context.Background(), cfg); err == nil {
 			t.Errorf("%s accepted", name)
 		}
+	}
+
+	// subscription_config_command: absent loads as nil; a valid one loads
+	// as given; an invalid one never fails the load (only jobs use it) but
+	// is cleared, with its reason kept for the job's configuration part.
+	cfg.Server = json.RawMessage(validServer)
+	if inv, err := load(context.Background(), cfg); err != nil || inv.Server.SubscriptionConfigCommand != nil || inv.Server.SubscriptionConfigError != "" {
+		t.Fatalf("absent: %+v %v", inv.Server, err)
+	}
+	withSub := func(list string) string {
+		return strings.Replace(validServer, `"config_ext"`, `"subscription_config_command": `+list+`, "config_ext"`, 1)
+	}
+	good := `["/usr/sbin/plesk", "bin", "pleskbackup", "--domains-name", "{subscription}", "-exclude-mail", "-output-file", "stdout"]`
+	cfg.Server = json.RawMessage(withSub(good))
+	inv, err = load(context.Background(), cfg)
+	want := []string{"/usr/sbin/plesk", "bin", "pleskbackup", "--domains-name", "{subscription}", "-exclude-mail", "-output-file", "stdout"}
+	if err != nil || !reflect.DeepEqual(inv.Server.SubscriptionConfigCommand, want) || inv.Server.SubscriptionConfigError != "" {
+		t.Fatalf("valid: %+v %v", inv.Server, err)
+	}
+	for name, c := range map[string]struct{ list, reason string }{
+		"empty list":       {`[]`, "must not be empty"},
+		"relative argv[0]": {strings.Replace(good, `"/usr/sbin/plesk"`, `"plesk"`, 1), "clean absolute path"},
+		"unclean argv[0]":  {strings.Replace(good, `"/usr/sbin/plesk"`, `"/usr/sbin/../sbin/plesk"`, 1), "clean absolute path"},
+		"no subscription":  {strings.Replace(good, `"{subscription}"`, `"example.test"`, 1), "{subscription} exactly once"},
+		"subscription x2":  {strings.Replace(good, `"-exclude-mail"`, `"{subscription}"`, 1), "{subscription} exactly once"},
+		"inside a longer":  {strings.Replace(good, `"-exclude-mail"`, `"--domains-name={subscription}"`, 1), "inside a longer argument"},
+		"only inside":      {strings.Replace(good, `"{subscription}"`, `"--domains-name={subscription}"`, 1), "{subscription} exactly once"},
+		"output":           {strings.Replace(good, `"stdout"`, `"{output}"`, 1), "{output}"},
+		"output in longer": {strings.Replace(good, `"stdout"`, `"/tmp/{output}.tar"`, 1), "{output}"},
+	} {
+		cfg.Server = json.RawMessage(withSub(c.list))
+		inv, err := load(context.Background(), cfg)
+		if err != nil {
+			t.Errorf("%s: the load failed: %v", name, err)
+			continue
+		}
+		if inv.Server.SubscriptionConfigCommand != nil {
+			t.Errorf("%s: kept %q", name, inv.Server.SubscriptionConfigCommand)
+		}
+		if !strings.Contains(inv.Server.SubscriptionConfigError, c.reason) {
+			t.Errorf("%s: reason %q does not say %q", name, inv.Server.SubscriptionConfigError, c.reason)
+		}
+		if inv.Server.ConfigExt != "tar" || len(inv.Server.ConfigCommand) != 5 {
+			t.Errorf("%s: the rest of the server block changed: %+v", name, inv.Server)
+		}
+	}
+	// The 0.3.0 config_command checks stay fatal beside a valid new field.
+	cfg.Server = json.RawMessage(strings.Replace(withSub(good), `"{output}"`, `"/tmp/x"`, 1))
+	if _, err := load(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "config_command") {
+		t.Errorf("config_command without {output} beside a valid subscription_config_command: %v", err)
+	}
+	// The reason never leaves the core in JSON.
+	b, _ := json.Marshal(Server{SubscriptionConfigError: "x"})
+	if strings.Contains(string(b), "SubscriptionConfigError") || strings.Contains(string(b), "subscription_config_command") {
+		t.Errorf("marshal: %s", b)
 	}
 }
 

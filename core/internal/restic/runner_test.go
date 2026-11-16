@@ -4,7 +4,9 @@ import (
 	"context"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -497,5 +499,93 @@ func TestForgetArgsKeepYearly(t *testing.T) {
 		if args, err := ForgetJobArgs("tags", "job:j1", "h", config.Retention{Daily: 1, Yearly: y}, true); err == nil {
 			t.Errorf("yearly %d: %q", y, args)
 		}
+	}
+}
+
+// OwnProcessGroup (a job's Plesk configuration call): restic and the
+// command it starts share a process group of their own, so a stop
+// reaches the command's children too, and whatever is left in the group
+// when restic has exited is killed. Without it nothing changes: a stop
+// signals restic alone. The stand-in restic plays restic starting the
+// configuration command, which leaves a child behind.
+func TestOwnProcessGroupStopsTheWholeGroup(t *testing.T) {
+	alive := func(pid int) bool { return syscall.Kill(pid, 0) == nil }
+	gone := func(pid int) bool {
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if !alive(pid) {
+				return true
+			}
+		}
+		return false
+	}
+	summary := `{"message_type":"summary","files_new":1,"data_added":10,"total_duration":0.1,"snapshot_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}`
+	for _, c := range []struct {
+		name, script string
+		group, stop  bool
+		wantGone     bool
+	}{
+		// The check's case: a child that waits, stopped by the context.
+		{"stopped", `sleep 600 & echo $! > "$PIDFILE"; wait`, true, true, true},
+		// A child that ignores SIGTERM and holds no pipe of ours: the
+		// group's SIGKILL after restic exits ends it.
+		{"stopped, child ignores SIGTERM", `(trap '' TERM; exec sleep 600) >/dev/null 2>&1 & echo $! > "$PIDFILE"; wait`, true, true, true},
+		{"finished, child left behind", `(trap '' TERM; exec sleep 600) >/dev/null 2>&1 & echo $! > "$PIDFILE"; echo '` + summary + `'`, true, false, true},
+		// Without OwnProcessGroup the built behaviour: only restic is
+		// signalled, and the child lives on (this test then kills it).
+		{"stopped, no own group", `sleep 600 >/dev/null 2>&1 & echo $! > "$PIDFILE"; wait`, false, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := dir + "/restic"
+			pidfile := dir + "/child.pid"
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+c.script+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			r := Runner{Bin: bin, Repository: dir + "/repo", PasswordFile: dir + "/key", CacheDir: dir + "/cache",
+				Env: map[string]string{"PIDFILE": pidfile}, OwnProcessGroup: c.group}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var pid int
+			go func() {
+				for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+					if b, err := os.ReadFile(pidfile); err == nil && strings.HasSuffix(string(b), "\n") {
+						if c.stop {
+							cancel()
+						}
+						return
+					}
+				}
+			}()
+			start := time.Now()
+			_, err := r.BackupStdin(ctx, []string{"/bin/true"}, "panel-config-example.test.tar", []string{"panel-config"})
+			if took := time.Since(start); took > 20*time.Second {
+				t.Errorf("the call took %s", took)
+			}
+			if c.stop && (err == nil || !strings.Contains(err.Error(), "cancelled")) {
+				t.Errorf("a stopped call gave %v", err)
+			}
+			if !c.stop && err != nil {
+				t.Errorf("a finished call gave %v", err)
+			}
+			b, rerr := os.ReadFile(pidfile)
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+			if pid <= 0 {
+				t.Fatalf("pid file %q", b)
+			}
+			if c.wantGone {
+				if !gone(pid) {
+					syscall.Kill(pid, syscall.SIGKILL)
+					t.Errorf("the child %d outlived the call", pid)
+				}
+				return
+			}
+			if !alive(pid) {
+				t.Errorf("without OwnProcessGroup the child %d was stopped too: the built behaviour changed", pid)
+			}
+			syscall.Kill(pid, syscall.SIGKILL)
+		})
 	}
 }

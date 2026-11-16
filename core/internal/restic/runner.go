@@ -76,6 +76,12 @@ type Runner struct {
 	// TmpDir is restic's TMPDIR (check without --with-cache builds a
 	// temporary cache there), when set.
 	TmpDir string
+	// OwnProcessGroup starts restic in a process group of its own, with
+	// the command it runs for --stdin-from-command: a stop sends SIGTERM
+	// to the whole group, and the group gets SIGKILL once restic has
+	// exited, so no child of that command outlives the call. A job's
+	// Plesk configuration call sets it; every other call leaves it off.
+	OwnProcessGroup bool
 
 	// retryLocks replaces retriesLock when set: ArchiveRepo's waits
 	// differ from the backup runner's.
@@ -214,7 +220,8 @@ func IsConnectionFailure(msg string) bool {
 // command builds the exec.Cmd. The environment is built from scratch so
 // that RESTIC_* variables from the caller never leak in. Cancelling ctx
 // sends SIGTERM, on which restic removes its own lock; restic is killed
-// only if it has not exited 60 seconds later.
+// only if it has not exited 60 seconds later. With OwnProcessGroup the
+// SIGTERM goes to restic's own process group instead.
 func (r Runner) command(ctx context.Context, args ...string) *exec.Cmd {
 	full := []string{}
 	sftp := r.SftpArgs
@@ -245,6 +252,12 @@ func (r Runner) command(ctx context.Context, args ...string) *exec.Cmd {
 	}
 	cmd := exec.CommandContext(ctx, name, full...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	if r.OwnProcessGroup {
+		// SIGTERM to the group: restic removes its lock, and the
+		// command it started for --stdin-from-command ends too.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	}
 	cmd.WaitDelay = 60 * time.Second
 	// r.Env first: exec keeps the last value of a variable, so the ones
 	// set here always win over an Env entry of the same name.
@@ -281,7 +294,13 @@ func (r Runner) run(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := r.command(ctx, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if r.OwnProcessGroup && cmd.Process != nil {
+		// Also after a normal exit: nothing the command started may
+		// outlive the call (as runConfigCommand does for 0.3.0's dump).
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	if err != nil {
 		var xe *exec.ExitError
 		if errors.As(err, &xe) {
 			return stdout.Bytes(), &ExitError{Command: args[0], Code: xe.ExitCode(), Stderr: stderr.String(), Cancelled: ctx.Err()}

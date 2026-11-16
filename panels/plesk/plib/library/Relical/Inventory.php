@@ -361,6 +361,7 @@ final class Inventory
             'server' => [
                 'features' => $withSettings ? ['panel-config'] : [],
                 'config_command' => Paths::panelConfigCommand(),
+                'subscription_config_command' => Paths::subscriptionConfigCommand(),
                 'config_ext' => 'tar',
             ],
             'skipped' => $skipped,

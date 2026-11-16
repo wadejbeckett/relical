@@ -8,6 +8,7 @@ use Noiz\Relical\ArchiveSettings;
 use Noiz\Relical\DomainSettings;
 use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\Inventory;
+use Noiz\Relical\Paths;
 use Noiz\Relical\Settings;
 use Noiz\Relical\SubscriptionSettings;
 use PHPUnit\Framework\TestCase;
@@ -680,6 +681,11 @@ final class InventoryArchiveTest extends TestCase
         self::assertSame([['name' => '', 'reason' => 'email archiving: the state of the domain example.test of example.test is unknown: Plesk reported no usable GUID for it', 'invalid' => true]], $inventory['skipped']);
         self::assertSame([['guid' => self::G_SHOP, 'name' => 'shop.example.test', 'off_by' => []]], $inventory['domains_off']);
         if ($guid === '') {
+            // The fixture is 0.3.0's and stays as it was: the server key
+            // added in 0.4.0 for a job's configuration part is checked
+            // here and set aside before the comparison.
+            self::assertSame(Paths::subscriptionConfigCommand(), $inventory['server']['subscription_config_command']);
+            unset($inventory['server']['subscription_config_command']);
             self::assertSame(self::fixture('../inventory-unusable-main-guid.json'), $inventory);
         }
     }

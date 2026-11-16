@@ -245,4 +245,21 @@ final class Paths
             '-include-server-settings', '-output-file', '{output}',
         ];
     }
+
+    /**
+     * One subscription's configuration, written to standard output, for a
+     * job's configuration part: the core replaces the argument
+     * `{subscription}` with the subscription's name and pipes the output
+     * into that subscription's repository.
+     *
+     * @return list<string>
+     */
+    public static function subscriptionConfigCommand(): array
+    {
+        return [
+            self::PLESK, 'bin', 'pleskbackup', '--domains-name', '{subscription}',
+            '-exclude-mail', '-exclude-files', '-exclude-databases', '-exclude-logs',
+            '-output-file', 'stdout',
+        ];
+    }
 }
