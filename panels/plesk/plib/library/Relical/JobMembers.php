@@ -270,13 +270,18 @@ final class JobMembers
      * and `note` is a skipped line (informational, not invalid) naming the
      * file and the error. A lock still busy after $wait seconds: the lists
      * are worked out from the file as it is (it is replaced whole, never
-     * half-written), nothing is written, and `note` says so.
+     * half-written), nothing is written, and `note` says so. A folder or
+     * lock file that cannot be made or opened: the same, with a line that
+     * names the error. A file that cannot be saved: the lists worked out
+     * are returned, the file keeps the lists it had, and `note` names the
+     * error. update() throws nothing for any of these, so one run never
+     * fails the inventory over this file.
      *
      * @param list<array<string, mixed>> $entries
      * @param list<array<string, mixed>> $subscriptions
      * @param list<array<string, mixed>> $notes
+     * @param (callable(string, string): void)|null $write writes the file's text (RootFile::write when null)
      * @return array{state: array{version: int, jobs: array<string, array{members: array<string, array{name: string, locked: ?bool, missed: ?string}>}>}, note: ?array{name: string, reason: string}}
-     * @throws RuntimeException when the state folder or the lock file cannot be made or opened
      */
     public static function update(
         array $entries,
@@ -286,25 +291,19 @@ final class JobMembers
         string $path = Paths::JOB_MEMBERS,
         string $lock = Paths::JOB_MEMBERS_LOCK,
         float $wait = self::LOCK_WAIT,
+        ?callable $write = null,
     ): array {
         if ($entries === []) {
             return ['state' => self::none(), 'note' => null];
         }
-        RootFile::ensureDir(dirname($path));
-        if (dirname($lock) !== dirname($path)) {
-            RootFile::ensureDir(dirname($lock));
-        }
-        if (is_link($lock)) {
-            throw new RuntimeException(sprintf('%s is a symbolic link', $lock));
-        }
-        $previousUmask = umask(0077);
         try {
-            $handle = @fopen($lock, 'c');
-        } finally {
-            umask($previousUmask);
-        }
-        if ($handle === false) {
-            throw new RuntimeException(sprintf('could not open %s', $lock));
+            $handle = self::openLock($path, $lock);
+        } catch (Throwable $e) {
+            return self::withoutWriting($entries, $subscriptions, $notes, $now, $path, sprintf(
+                'backup jobs: %s cannot be locked (%s); this run worked out its lists from the file as it is and left it unchanged',
+                $path,
+                $e->getMessage(),
+            ));
         }
         try {
             $deadline = microtime(true) + $wait;
@@ -326,7 +325,15 @@ final class JobMembers
                 $state = self::next($before, $entries, $subscriptions, $notes, $now);
                 $text = self::encode($state);
                 if (!file_exists($path) || @file_get_contents($path) !== $text) {
-                    RootFile::write($path, $text);
+                    try {
+                        ($write ?? [RootFile::class, 'write'])($path, $text);
+                    } catch (Throwable $e) {
+                        return ['state' => $state, 'note' => Inventory::skip('', sprintf(
+                            'backup jobs: %s cannot be saved (%s); this run used the lists it worked out and the file keeps the lists it had',
+                            $path,
+                            $e->getMessage(),
+                        ))];
+                    }
                 }
 
                 return ['state' => $state, 'note' => null];
@@ -336,6 +343,35 @@ final class JobMembers
         } finally {
             fclose($handle);
         }
+    }
+
+    /**
+     * The lock file opened (made 0600 when missing), with the folders of
+     * the file and the lock made 0700.
+     *
+     * @return resource
+     * @throws RuntimeException when a folder or the lock file cannot be made or opened
+     */
+    private static function openLock(string $path, string $lock)
+    {
+        RootFile::ensureDir(dirname($path));
+        if (dirname($lock) !== dirname($path)) {
+            RootFile::ensureDir(dirname($lock));
+        }
+        if (is_link($lock)) {
+            throw new RuntimeException(sprintf('%s is a symbolic link', $lock));
+        }
+        $previousUmask = umask(0077);
+        try {
+            $handle = @fopen($lock, 'c');
+        } finally {
+            umask($previousUmask);
+        }
+        if ($handle === false) {
+            throw new RuntimeException(sprintf('could not open %s', $lock));
+        }
+
+        return $handle;
     }
 
     /**

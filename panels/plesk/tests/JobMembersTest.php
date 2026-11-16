@@ -128,6 +128,50 @@ final class JobMembersTest extends TestCase
         self::assertSame(['j1' => []], JobMembers::lists($state));
     }
 
+    /**
+     * @return array<string, mixed>
+     */
+    private static function missedAt(string $missed): array
+    {
+        return ['version' => JobMembers::VERSION, 'jobs' => ['j1' => ['members' => [
+            self::A => ['name' => 'site17.example.test', 'locked' => false, 'missed' => $missed],
+        ]]]];
+    }
+
+    /** @return array<string, array{string, string, bool}> */
+    public static function missedTimes(): array
+    {
+        return [
+            'one second short of the hour' => ['2026-11-16T09:00:01Z', '2026-11-16T10:00:00Z', true],
+            'exactly the hour' => ['2026-11-16T09:00:00Z', '2026-11-16T10:00:00Z', false],
+            'more than the hour' => ['2026-11-16T08:59:59Z', '2026-11-16T10:00:00Z', false],
+            'the same second' => ['2026-11-16T10:00:00Z', '2026-11-16T10:00:00Z', true],
+            'one second in the future' => ['2026-11-16T10:00:01Z', '2026-11-16T10:00:00Z', true],
+            'two hours in the future' => ['2026-11-16T12:00:00Z', '2026-11-16T10:00:00Z', true],
+            'a day in the future' => ['2026-11-17T10:00:00Z', '2026-11-16T10:00:00Z', true],
+        ];
+    }
+
+    /**
+     * A missed time in the future (the clock was set back, or a tool wrote
+     * a later time) is less than an hour before now: the member stays and
+     * its missed time is unchanged, however far ahead it is.
+     *
+     * @dataProvider missedTimes
+     */
+    public function testAMemberNotTakenLeavesOnlyAnHourOrMoreAfterItsMissedTime(string $missed, string $now, bool $stays): void
+    {
+        $state = self::step(self::missedAt($missed), [self::A => false], $now);
+
+        if ($stays) {
+            self::assertSame([self::A => ['name' => 'site17.example.test', 'locked' => false, 'missed' => $missed]], self::members($state));
+            self::assertSame(['j1' => [self::A]], JobMembers::lists($state));
+        } else {
+            self::assertSame([], self::members($state));
+            self::assertSame(['j1' => []], JobMembers::lists($state));
+        }
+    }
+
     public function testAMemberMissedLongAfterTheFirstMissLeaves(): void
     {
         $state = self::step(JobMembers::none(), [self::A => true], '2026-11-16T10:00:00Z');
@@ -314,6 +358,31 @@ final class JobMembersTest extends TestCase
         self::assertSame(1, preg_match('/cannot be read \((.*)\); /', $broken, $why));
         self::assertStringContainsString(str_replace([$this->path(), '(' . $why[1] . ')'], [Paths::JOB_MEMBERS, '(<why>)'], $broken), $section);
         self::assertStringContainsString(str_replace($this->path(), Paths::JOB_MEMBERS, $this->busyNote()), $section);
+        foreach ([$this->lockedNote(), $this->unsavedNote()] as $line) {
+            self::assertSame(1, preg_match('/^(backup jobs: \S+ cannot be (?:locked|saved) )\((.*)\)(; .*)$/', $line, $parts));
+            self::assertStringContainsString(str_replace($this->path(), Paths::JOB_MEMBERS, $parts[1]) . '(<why>)' . $parts[3], $section);
+        }
+    }
+
+    private function lockedNote(): string
+    {
+        @mkdir(dirname($this->path()), 0700, true);
+        @unlink($this->lock());
+        mkdir($this->lock(), 0700);
+        $note = $this->update([self::sub(self::A, 'example.test', true)], '2026-11-16T10:00:00Z')['note'];
+        rmdir($this->lock());
+
+        return (string) $note['reason'];
+    }
+
+    private function unsavedNote(): string
+    {
+        $failing = static function (string $path, string $text): void {
+            throw new \RuntimeException('the disk is full');
+        };
+        $note = JobMembers::update([self::switchedOn()], [self::sub(self::A, 'example.test', true)], [], self::clock('2026-11-16T10:00:00Z'), $this->path(), $this->lock(), JobMembers::LOCK_WAIT, $failing)['note'];
+
+        return (string) $note['reason'];
     }
 
     private function brokenNote(): string
@@ -515,6 +584,90 @@ final class JobMembersTest extends TestCase
         self::assertSame($before, file_get_contents($this->path()));
         self::assertNotNull($result['note']);
         self::assertStringStartsWith('backup jobs: ' . $this->path() . ' is in use by another run', $result['note']['reason']);
+    }
+
+    public function testAFileThatCannotBeSavedGivesTheWorkedOutListsAndAnInformationalLine(): void
+    {
+        $this->update([self::sub(self::A, 'example.test', true)], '2026-11-16T10:00:00Z');
+        $before = (string) file_get_contents($this->path());
+        $failing = static function (string $path, string $text): void {
+            throw new \RuntimeException(sprintf('could not write %s', $path));
+        };
+
+        $result = JobMembers::update([self::switchedOn()], [self::sub(self::A, 'example.test', false)], [], self::clock('2026-11-16T10:30:00Z'), $this->path(), $this->lock(), JobMembers::LOCK_WAIT, $failing);
+
+        // The lists as worked out (A stays under the hour), the file as it was.
+        self::assertSame(['j1' => [self::A]], JobMembers::lists($result['state']));
+        self::assertSame('2026-11-16T10:30:00Z', $result['state']['jobs']['j1']['members'][self::A]['missed']);
+        self::assertSame($before, file_get_contents($this->path()));
+        self::assertNotNull($result['note']);
+        self::assertSame('', $result['note']['name']);
+        self::assertArrayNotHasKey('invalid', $result['note']);
+        self::assertSame(
+            'backup jobs: ' . $this->path() . ' cannot be saved (could not write ' . $this->path() . '); this run used the lists it worked out and the file keeps the lists it had',
+            $result['note']['reason'],
+        );
+        // The lock is released.
+        $handle = fopen($this->lock(), 'c');
+        self::assertNotFalse($handle);
+        self::assertTrue(flock($handle, LOCK_EX | LOCK_NB));
+        flock($handle, LOCK_UN);
+        fclose($handle);
+    }
+
+    public function testAFileWhoseFolderCannotBeWrittenGivesAnInformationalLineAndNoException(): void
+    {
+        // The real writer: the file's folder is a regular file, so nothing can be made in it.
+        $notAFolder = $this->dir . '/plain';
+        file_put_contents($notAFolder, 'x');
+        $path = $notAFolder . '/job-members.json';
+
+        $result = JobMembers::update([self::switchedOn()], [self::sub(self::A, 'example.test', true)], [], self::clock('2026-11-16T10:00:00Z'), $path, $this->lock());
+
+        self::assertSame(['j1' => [self::A]], JobMembers::lists($result['state']));
+        self::assertNotNull($result['note']);
+        self::assertSame(
+            'backup jobs: ' . $path . ' cannot be locked (could not create ' . $notAFolder . '); this run worked out its lists from the file as it is and left it unchanged',
+            $result['note']['reason'],
+        );
+        self::assertSame('x', file_get_contents($notAFolder));
+    }
+
+    public function testALockFileThatCannotBeOpenedGivesTheListsFromTheFileAndAnInformationalLine(): void
+    {
+        $this->update([self::sub(self::A, 'example.test', true)], '2026-11-16T10:00:00Z');
+        $before = (string) file_get_contents($this->path());
+        unlink($this->lock());
+        mkdir($this->lock(), 0700);
+
+        $result = $this->update([self::sub(self::A, 'example.test', false)], '2026-11-16T10:30:00Z');
+
+        self::assertSame(['j1' => [self::A]], JobMembers::lists($result['state']));
+        self::assertSame('2026-11-16T10:30:00Z', $result['state']['jobs']['j1']['members'][self::A]['missed']);
+        self::assertSame($before, file_get_contents($this->path()));
+        self::assertNotNull($result['note']);
+        self::assertSame('', $result['note']['name']);
+        self::assertSame(
+            'backup jobs: ' . $this->path() . ' cannot be locked (could not open ' . $this->lock() . '); this run worked out its lists from the file as it is and left it unchanged',
+            $result['note']['reason'],
+        );
+    }
+
+    public function testALockFileThatIsASymbolicLinkGivesAnInformationalLine(): void
+    {
+        mkdir(dirname($this->path()), 0700);
+        symlink($this->dir . '/elsewhere.lock', $this->lock());
+
+        $result = $this->update([self::sub(self::A, 'example.test', true)], '2026-11-16T10:00:00Z');
+
+        self::assertSame(['j1' => [self::A]], JobMembers::lists($result['state']));
+        self::assertNotNull($result['note']);
+        self::assertSame(
+            'backup jobs: ' . $this->path() . ' cannot be locked (' . $this->lock() . ' is a symbolic link); this run worked out its lists from the file as it is and left it unchanged',
+            $result['note']['reason'],
+        );
+        self::assertFileDoesNotExist($this->path());
+        self::assertFileDoesNotExist($this->dir . '/elsewhere.lock');
     }
 
     public function testWithoutJobsNoFileAndNoLockFileIsMade(): void
