@@ -31,7 +31,7 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
 
 <div class="relical-toolbar">
 <?php if ($this->hasDestination): ?>
-    <a class="relical-button relical-primary" id="<?php echo $e(BackupJobsView::ADD_JOB_ID); ?>" href="<?php echo $e($this->addUrl); ?>"><?php echo $e(BackupJobsView::ADD_JOB); ?></a>
+    <a class="btn action" id="<?php echo $e(BackupJobsView::ADD_JOB_ID); ?>" href="<?php echo $e($this->addUrl); ?>"><?php echo $e(BackupJobsView::ADD_JOB); ?></a>
 <?php else: ?>
     <?php echo NotAvailable::button(BackupJobsView::ADD_JOB, BackupJobsView::ADD_JOB_ID, BackupJobsView::ADD_FIRST); ?>
 <?php endif; ?>

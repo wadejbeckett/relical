@@ -73,7 +73,7 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
         <div class="relical-muted" id="<?php echo $e($step['done_id']); ?>"><?php echo $e($step['done']); ?></div>
         <?php endif; ?>
     </div>
-    <div class="relical-step-action"><?php if ($step['state'] === 'disabled'): ?><?php echo NotAvailable::button($step['button'], $step['button_id'], $step['note']); ?><?php else: ?><a href="<?php echo $e($links[$step['link']]); ?>" class="relical-button<?php echo $step['state'] === 'primary' ? ' relical-primary' : ''; ?>" id="<?php echo $e($step['button_id']); ?>"><?php echo $e($step['button']); ?></a><?php endif; ?></div>
+    <div class="relical-step-action"><?php if ($step['state'] === 'disabled'): ?><?php echo NotAvailable::button($step['button'], $step['button_id'], $step['note']); ?><?php else: ?><a href="<?php echo $e($links[$step['link']]); ?>" class="<?php echo $step['state'] === 'primary' ? 'btn action' : 'relical-button'; ?>" id="<?php echo $e($step['button_id']); ?>"><?php echo $e($step['button']); ?></a><?php endif; ?></div>
     <div class="relical-step-state"><span class="relical-pill <?php echo $e($step['pill_class']); ?>"><?php echo $e($step['pill']); ?></span></div>
 </div>
 <?php endforeach; ?>
@@ -99,7 +99,7 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <form method="post" action="<?php echo $e($this->runAllUrl); ?>" id="relical-run-all-form" class="relical-run-now">
     <input type="hidden" name="forgery_protection_token" value="<?php echo $e(BackupJobsView::formToken((string) $this->tokenForm)); ?>">
     <input type="hidden" name="return" value="overview">
-    <button type="submit" class="relical-button relical-primary" id="relical-run-all"><?php echo $e(RunAllJobs::RUN_ALL); ?></button>
+    <button type="submit" class="btn action" id="relical-run-all"><?php echo $e(RunAllJobs::RUN_ALL); ?></button>
 </form>
 </div>
 <script type="text/javascript">

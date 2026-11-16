@@ -983,7 +983,7 @@ slice_1() {
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-0.html")" = 200 ] || fail "the Jobs tab"
     grep -qF 'No jobs yet. A job says what is backed up, which subscriptions, when, and how long backups are kept.' "$WORK/jobs-0.html" || fail "the Jobs tab with no job"
     [ "$(get admin "$M/jobs/add" "$WORK/job-add.html")" = 200 ] || fail "Add a job"
-    grep -qF '<span class="relical-label">Backup type</span><div><span>Incremental</span><span class="relical-hint">Each run stores only what changed; every backup restores on its own.</span>' "$WORK/job-add.html" \
+    grep -qF '<span class="relical-label">Backup type</span><div><span>Incremental</span><span class="relical-hint hint">Each run stores only what changed; every backup restores on its own.</span>' "$WORK/job-add.html" \
         && grep -qF 'id="relical-runs-zone">Time zone: ' "$WORK/job-add.html" \
         && perl -0ne 'exit(m{for="job_covers-server">\s*The whole server\s*</label>} ? 0 : 1)' "$WORK/job-add.html" || fail "Add a job lacks the Backup type, Run this job's time zone line or the Subscriptions choice The whole server"
     far_runs
@@ -2096,14 +2096,16 @@ msg_page() {
 # page as S3-F1 draws it (browser-check.md, slice 3, findings 1 and 3):
 # a wrapping flex line with Port and Check host key in it, the Port row's
 # ::before and ::after (Plesk's clearing block) off, and the two error
-# lines and the host key line under it, in that order.
+# lines under it, in that order. Since S4-V1a (SCREENS-4 V4a) the line
+# stands on one baseline and the host key box is a column, so the host
+# key line stands under Check host key, at the button's x.
 HOST_ROW_RULES=(
-    '#dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: center; }'
+    '#dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: baseline; }'
     '#dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }'
     '#dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }'
-    '#relical-dest-host-key { display: contents; }'
-    '#dest_host-errors, #dest_port-errors, #relical-host-key { flex: 0 0 100%; }'
-    '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; } #relical-host-key { order: 7; }'
+    '#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; margin: 0 0 0 8px; }'
+    '#dest_host-errors, #dest_port-errors { flex: 0 0 100%; }'
+    '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; }'
 )
 # host_row_rules <page>: the page's own content holds every rule of
 # HOST_ROW_RULES (fix pass check 7).

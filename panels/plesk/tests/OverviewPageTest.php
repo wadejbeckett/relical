@@ -485,7 +485,7 @@ final class OverviewPageTest extends TestCase
         self::assertStringContainsString('<span class="relical-step-number">1</span>', $one);
         self::assertStringContainsString('<div class="relical-step-name">Destinations</div>', $one);
         self::assertStringContainsString('<div class="relical-step-text">Where backups are stored: another server, a storage service or a disk you mounted.</div>', $one);
-        self::assertStringContainsString('<a href="/modules/relical/index.php/index/destination-add" class="relical-button relical-primary" id="relical-step-add-destination">Add a destination</a>', $one);
+        self::assertStringContainsString('<a href="/modules/relical/index.php/index/destination-add" class="btn action" id="relical-step-add-destination">Add a destination</a>', $one);
         self::assertStringContainsString('<span class="relical-pill relical-pill-off">Not done</span>', $one);
         self::assertStringNotContainsString('relical-step-destinations-done', $one);
 
@@ -529,7 +529,7 @@ final class OverviewPageTest extends TestCase
         self::assertStringContainsString('<div class="relical-muted" id="relical-step-destinations-done">Backup host, test OK 11 Nov 2026 09:00</div>', $one);
 
         $two = self::stepRow($html, 'relical-step-jobs');
-        self::assertStringContainsString('<a href="/modules/relical/index.php/jobs/add" class="relical-button relical-primary" id="relical-step-add-job">Add a job</a>', $two);
+        self::assertStringContainsString('<a href="/modules/relical/index.php/jobs/add" class="btn action" id="relical-step-add-job">Add a job</a>', $two);
         self::assertStringContainsString('<span class="relical-pill relical-pill-off">Not done</span>', $two);
         self::assertStringNotContainsString('relical-step-jobs-done', $two);
         self::assertStringNotContainsString('Add a destination first', $html);
@@ -662,7 +662,7 @@ final class OverviewPageTest extends TestCase
     {
         $html = self::render(self::vars());
 
-        self::assertSame(1, preg_match('#<div class="relical-toolbar">\s*<form method="post" action="/modules/relical/index.php/jobs/run-all" id="relical-run-all-form" class="relical-run-now">\s*<input type="hidden" name="forgery_protection_token" value="' . PageMarkup::TOKEN . '">\s*<input type="hidden" name="return" value="overview">\s*<button type="submit" class="relical-button relical-primary" id="relical-run-all">Run all jobs now</button>\s*</form>\s*</div>#', $html));
+        self::assertSame(1, preg_match('#<div class="relical-toolbar">\s*<form method="post" action="/modules/relical/index.php/jobs/run-all" id="relical-run-all-form" class="relical-run-now">\s*<input type="hidden" name="forgery_protection_token" value="' . PageMarkup::TOKEN . '">\s*<input type="hidden" name="return" value="overview">\s*<button type="submit" class="btn action" id="relical-run-all">Run all jobs now</button>\s*</form>\s*</div>#', $html));
         self::assertSame(1, substr_count($html, 'name="return"'), 'one return field, inside the form (SCREENS-3.md 8a)');
         self::assertSame(1, substr_count($html, 'Run all jobs now'));
         self::assertStringNotContainsString('Held list', $html);

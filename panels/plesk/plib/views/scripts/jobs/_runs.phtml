@@ -37,7 +37,7 @@ $forecast = $this->forecast;
 ?>
 <div id="relical-runs" data-config="<?php echo $e(json_encode(BackupJobsView::runsScript((string) $this->nextRunsUrl, (string) $this->jobId), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
     <div class="relical-dest-rows relical-job-plain" id="relical-job-runs">
-        <div class="relical-row"><span class="relical-label"><?php echo $e(BackupJobsView::RUNS_LABEL); ?></span><div><div class="relical-runs" id="relical-runs-fields"></div><span class="relical-muted" id="relical-never-runs"<?php echo $forecast['never'] ? '' : ' hidden'; ?>><?php echo $e(BackupJobsView::NEVER_RUNS); ?></span><span class="relical-hint" id="relical-runs-zone"><?php echo $e($this->runsZone); ?></span><span class="relical-hint" id="relical-next-runs" aria-live="polite"<?php echo $forecast['never'] ? ' hidden' : ''; ?>><?php echo $e($forecast['next_runs']); ?></span></div></div>
+        <div class="relical-row"><span class="relical-label relical-label-live"><?php echo $e(BackupJobsView::RUNS_LABEL); ?></span><div><div class="relical-runs" id="relical-runs-fields"></div><span class="relical-hint hint" id="relical-never-runs"<?php echo $forecast['never'] ? '' : ' hidden'; ?>><?php echo $e(BackupJobsView::NEVER_RUNS); ?></span><span class="relical-hint hint" id="relical-runs-zone"><?php echo $e($this->runsZone); ?></span><span class="relical-hint hint" id="relical-next-runs" aria-live="polite"<?php echo $forecast['never'] ? ' hidden' : ''; ?>><?php echo $e($forecast['next_runs']); ?></span></div></div>
     </div>
 </div>
 <script type="text/javascript">

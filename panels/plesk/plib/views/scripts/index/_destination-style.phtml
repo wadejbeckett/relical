@@ -7,16 +7,28 @@
  * name and a 16px gap, so the text starts where the fields above and below
  * it start.
  *
- * Port and Check host key stand beside the Host field and the result line
- * under them, in the Host row (_destination-tools.phtml; SCREENS-3 4a row
- * 3). The row's value is a wrapping flex line; Port's own row, its value
- * and the host key box give their children to that line (display:
- * contents), and Port's row draws no ::before or ::after, since Plesk's
- * .form-row::after is a block that broke the line after Port. Host's and
- * Port's errors and the host key line each take a line of their own under
- * the row, in that order; Port keeps Plesk's ordinary colours when only
- * Host is refused (browser-check.md, slice 3, findings 1 and 3, measured
- * in the lab's browser). Port's name box, whose label the page writes as
+ * Port and Check host key stand beside the Host field, in the Host row
+ * (_destination-tools.phtml; SCREENS-3 4a row 3). The row's value is a
+ * wrapping flex line on one baseline; Port's own row and its value give
+ * their children to that line (display: contents), and Port's row draws
+ * no ::before or ::after, since Plesk's .form-row::after is a block that
+ * broke the line after Port. The host key box is a column: Check host key,
+ * and its result line right under it, at the button's x (SCREENS-4 V4a).
+ * Host's and Port's errors each take a line of their own under the row,
+ * in that order; Port keeps Plesk's ordinary colours when only Host is
+ * refused (browser-check.md, slice 3, findings 1 and 3, measured in the
+ * lab's browser).
+ *
+ * SCREENS-4 section 0a (the visual pass of 16 November 2026): a label
+ * whose row can be used now also carries relical-label-live, which takes
+ * the colour of the text around it in place of the grey (V1); a label
+ * stands on its row's first line, on the baseline of the first control or
+ * text (V2); main buttons are Plesk's own "btn action" (V3); a helper line
+ * or a button's result carries Plesk's class hint, which gives its size
+ * and colour, and is at most 500 px wide (V4, V4a). On a saved
+ * destination's page the toolbar is a wrapping line and the result of
+ * Test connection takes the line under it, at the button's x. No colour
+ * value of ours is added for any of these. Port's name box, whose label the page writes as
  * the word "Port" before the field, leaves the flow by the row's id
  * (layout rule 6). Every rule that must win inside Plesk's
  * form names its box by id, because Plesk's own rules outrank a class rule
@@ -30,8 +42,6 @@
 .relical-toolbar .relical-button { margin-right: 8px; }
 .relical-button { display: inline-block; padding: 6px 12px; border: 1px solid #c0c0c0; background: #fafafa; border-radius: 4px; text-decoration: none; color: #333; cursor: pointer; font: inherit; }
 .relical-button:hover { background: #f0f0f0; text-decoration: none; }
-.relical-primary { background: #28aade; border-color: #1f8fbd; color: #fff; }
-.relical-primary:hover { background: #1f8fbd; color: #fff; }
 .relical-table { border-collapse: collapse; margin: 6px 0 12px; }
 .relical-table th { padding: 4px 18px 6px 0; text-align: left; font-size: 0.85em; color: #777; font-weight: 600; border-bottom: 1px solid #ddd; }
 .relical-table td { padding: 8px 18px 8px 0; border-bottom: 1px solid #ececec; vertical-align: top; }
@@ -44,20 +54,22 @@
 .relical-code { font-family: monospace; background: #f3f3f3; padding: 0 4px; border-radius: 3px; }
 .relical-key { font-family: monospace; width: 100%; max-width: 640px; box-sizing: border-box; }
 .relical-copy-row { display: flex; gap: 8px; align-items: center; max-width: 720px; }
-.relical-hint { display: block; color: #777; font-size: 0.9em; margin-top: 4px; }
-.relical-result { margin-left: 10px; }
+.relical-hint { display: block; margin-top: 4px; max-width: 500px; }
 .relical-dest-rows { margin: 0 0 16px; }
-.relical-dest-rows .relical-row { display: flex; margin: 8px 0; }
+.relical-dest-rows .relical-row { display: flex; align-items: baseline; margin: 8px 0; }
 .relical-dest-rows .relical-label { width: 216px; flex: none; color: #555; }
-#dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: center; }
+.relical-dest-rows .relical-label-live { color: inherit; }
+.relical-toolbar .btn.action { margin-right: 8px; }
+#dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: baseline; }
 #dest_host-form-row > .field-value > #dest_host { margin-bottom: 0; }
 #dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }
 #dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }
-#relical-dest-host-key { display: contents; }
-#relical-check-host-key { margin: 0 0 0 8px; vertical-align: baseline; }
-#relical-host-key { display: block; margin: 4px 0 0; }
-#dest_host-errors, #dest_port-errors, #relical-host-key { flex: 0 0 100%; }
-#dest_host-errors { order: 5; } #dest_port-errors { order: 6; } #relical-host-key { order: 7; }
+#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; margin: 0 0 0 8px; }
+#relical-check-host-key { margin: 0; vertical-align: baseline; }
+#dest_host-errors, #dest_port-errors { flex: 0 0 100%; }
+#dest_host-errors { order: 5; } #dest_port-errors { order: 6; }
+#relical-dest-toolbar { display: flex; flex-wrap: wrap; align-items: baseline; }
+#relical-dest-toolbar > #relical-probe-line { order: 1; flex: 0 0 100%; }
 #dest_host-form-row.error #dest_port-form-row:not(.error) #dest_port { border-color: #b5b5b5; background-color: #fff; }
 #dest_host-form-row #dest_port-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 #dest_host-form-row #dest_port { width: 6em; }

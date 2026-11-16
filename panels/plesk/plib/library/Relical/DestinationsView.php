@@ -366,15 +366,20 @@ final class DestinationsView
      * {ok, fingerprint, trusted} or {ok: false, message}; `test` (Test
      * connection on Add a destination) sends the values of its type
      * (SCREENS-3 4d) and `probe` (Test connection of a saved destination)
-     * runs test-saved as $actor; both answer {ok, message}. A refused field
-     * or request is answered before anything runs, with its message and a
-     * full stop; a root script's refusal without its "refused: ".
+     * runs test-saved as $actor; both answer {ok, message}. `probe` also
+     * answers `time`: test-saved keeps the test as the destination's last
+     * test, so the page writes it into the Last test row (SCREENS-4 C13),
+     * with the time in the fact form ("16 Nov 2026 14:40") in $zone, read
+     * from the server's clock ($now, or now) once test-saved has answered,
+     * as the record's own time was. A refused field or request is answered
+     * before anything runs, with its message and a full stop; a root
+     * script's refusal without its "refused: ".
      *
      * @param array<string, mixed> $post the posted fields
      * @param callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $run destinations.php with these arguments
-     * @return array{ok: bool, message?: string, fingerprint?: string, trusted?: string}
+     * @return array{ok: bool, message?: string, fingerprint?: string, trusted?: string, time?: string}
      */
-    public static function check(array $post, string $actor, callable $run): array
+    public static function check(array $post, string $actor, callable $run, ?DateTimeZone $zone = null, ?DateTimeImmutable $now = null): array
     {
         $text = static fn (string $key): string => is_string($post[$key] ?? null) ? trim($post[$key]) : '';
         $op = $text('op');
@@ -407,8 +412,12 @@ final class DestinationsView
 
             return ['ok' => true, 'fingerprint' => (string) ($data['fingerprint'] ?? ''), 'trusted' => in_array($trusted, self::TRUSTED, true) ? $trusted : 'none'];
         }
+        $answer = ['ok' => ($data['ok'] ?? false) === true, 'message' => (string) ($data['message'] ?? '')];
+        if ($op === 'probe') {
+            $answer['time'] = self::time(($now ?? new DateTimeImmutable('now'))->format(DATE_ATOM), $zone ?? new DateTimeZone('UTC'));
+        }
 
-        return ['ok' => ($data['ok'] ?? false) === true, 'message' => (string) ($data['message'] ?? '')];
+        return $answer;
     }
 
     /** The message after a save: SCREENS-3 section 10, D1 and D2. */

@@ -487,7 +487,8 @@ if ($check eq "tabs") {
                 my $at = attrs($a);
                 print "step $id: the link reads \"" . text($t) . "\", not \"$button->[1]\"\n" if text($t) ne $button->[1];
                 print "step $id: $button->[1] leads to \"" . ($at->{href} // "") . "\", not $button->[3]\n" if ($at->{href} // "") ne $button->[3];
-                my $primary = ($at->{class} // "") =~ /(^| )relical-primary( |$)/ ? 1 : 0;
+                my $cls = " " . ($at->{class} // "") . " ";
+                my $primary = $cls =~ / btn / && $cls =~ / action / ? 1 : 0;
                 print "step $id: $button->[1] is " . ($primary ? "primary" : "plain") . ", not " . ($button->[4] ? "primary" : "plain") . "\n" if $primary != ($button->[4] ? 1 : 0);
             }
             print "step $id: $button->[1] is also shown disabled\n" if $s =~ /aria-disabled/;
@@ -549,7 +550,7 @@ if ($check eq "tabs") {
     if ($auth < 0) { print "no row Sign in with (#relical-dest-auth)\n"; }
     else {
         my ($row) = substr($m, $auth) =~ m{^(.*?)(?=class="relical-dest-rows"|id="relical-dest-host-key"|id="relical-dest-more"|\z)}s;
-        print "the row #relical-dest-auth is not labelled \"Sign in with\"\n" unless $row =~ m{<span class="relical-label">Sign in with</span>};
+        print "the row #relical-dest-auth is not labelled \"Sign in with\"\n" unless $row =~ m{<span class="relical-label relical-label-live">Sign in with</span>};
         my @r = choices($row);
         my $got = join("; ", map { $_->[1] . (exists $_->[0]{checked} ? " (chosen)" : "") . (exists $_->[0]{disabled} ? " (disabled)" : "") } @r);
         my $exp = "This server\x27s key (recommended) (chosen); Password (not yet available) (disabled)";
@@ -574,7 +575,7 @@ if ($check eq "tabs") {
             my @r = choices($row);
             my $got = join("; ", map { $_->[1] . (exists $_->[0]{checked} ? " (chosen)" : "") . (exists $_->[0]{disabled} ? " (disabled)" : "") } @r);
             my $exp = "You, the server administrator (chosen); A customer (not yet available) (disabled)";
-            print "the row #relical-dest-owner is not labelled \"Belongs to\"\n" unless $row =~ m{<span class="relical-label">Belongs to</span>};
+            print "the row #relical-dest-owner is not labelled \"Belongs to\"\n" unless $row =~ m{<span class="relical-label relical-label-live">Belongs to</span>};
             print "Belongs to offers \"$got\", not \"$exp\"\n" if $got ne $exp;
         }
         if ($only < 0) { print "the More options box has no row Use only to restore from (#relical-dest-restore-only-row)\n"; }

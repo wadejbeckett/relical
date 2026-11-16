@@ -583,11 +583,11 @@ pass "the tabs check passes Overview, Destinations, Jobs, Recovery, Settings, Lo
 setup() {
     local s1 s2 b1 b2 p1 p2
     case $1 in
-        none) b1=' relical-primary' p1='relical-pill-off">Not done' p2='relical-pill-off">Not done'
+        none) b1='btn action' p1='relical-pill-off">Not done' p2='relical-pill-off">Not done'
             b2='<span class="relical-button" aria-disabled="true" id="relical-step-add-job">Add a job</span> <span class="relical-not-available">Add a destination first</span>' ;;
-        dest) b1='' p1='relical-pill-ok">Done' p2='relical-pill-off">Not done' s1="<div class=\"relical-muted\" id=\"relical-step-destinations-done\">$2</div>"
-            b2='<a href="/modules/relical/index.php/jobs/add" class="relical-button relical-primary" id="relical-step-add-job">Add a job</a>' ;;
-        both) b1='' p1='relical-pill-ok">Done' p2='relical-pill-ok">Done' s1="<div class=\"relical-muted\" id=\"relical-step-destinations-done\">$2</div>" s2="<div class=\"relical-muted\" id=\"relical-step-jobs-done\">$3</div>"
+        dest) b1='relical-button' p1='relical-pill-ok">Done' p2='relical-pill-off">Not done' s1="<div class=\"relical-muted\" id=\"relical-step-destinations-done\">$2</div>"
+            b2='<a href="/modules/relical/index.php/jobs/add" class="btn action" id="relical-step-add-job">Add a job</a>' ;;
+        both) b1='relical-button' p1='relical-pill-ok">Done' p2='relical-pill-ok">Done' s1="<div class=\"relical-muted\" id=\"relical-step-destinations-done\">$2</div>" s2="<div class=\"relical-muted\" id=\"relical-step-jobs-done\">$3</div>"
             b2='<a href="/modules/relical/index.php/jobs/add" class="relical-button" id="relical-step-add-job">Add a job</a>' ;;
     esac
     cat <<EOH
@@ -600,7 +600,7 @@ setup() {
         <div class="relical-step-text">Where backups are stored: another server, a storage service or a disk you mounted.</div>
         ${s1:-}
     </div>
-    <div class="relical-step-action"><a href="/modules/relical/index.php/index/destination-add" class="relical-button$b1" id="relical-step-add-destination">Add a destination</a></div>
+    <div class="relical-step-action"><a href="/modules/relical/index.php/index/destination-add" class="$b1" id="relical-step-add-destination">Add a destination</a></div>
     <div class="relical-step-state"><span class="relical-pill $p1</span></div>
 </div>
 <div class="relical-step" id="relical-step-jobs">
@@ -672,6 +672,9 @@ bad_steps 's#<div class="relical-step-name">Destinations</div>#<div class="relic
 bad_steps 's#<p id="relical-recover-lost">.*</p>##' 'no recover line (#relical-recover-lost)'
 bad_steps 's#aria-disabled="true" id="relical-recover-lost-button"#id="relical-recover-lost-button"#' 'the recover line reads'
 bad_steps 's#<hr class="relical-rule">##' 'no rule before the recover line'
+# Slice 3's main button (relical-primary) is no longer read as primary: the step to take carries Plesk's own "btn action" (SCREENS-4 V3).
+bad_steps 's#class="btn action" id="relical-step-add-destination"#class="relical-button relical-primary" id="relical-step-add-destination"#' 'step relical-step-destinations: Add a destination is plain, not primary'
+bad_steps 's#class="btn action" id="relical-step-add-destination"#class="btn" id="relical-step-add-destination"#' 'step relical-step-destinations: Add a destination is plain, not primary'
 bad_steps 's#index/destination-add" class#index/destinations" class#' 'step relical-step-destinations: Add a destination leads to "/modules/relical/index.php/index/destinations", not /modules/relical/index.php/index/destination-add'
 if (fix steps "$WORK/fix-overview.html" dest) >/dev/null 2>&1; then fail "the steps check took the state 'dest' without its line"; fi
 pass "the steps check passes release 4's set-up block with nothing set up, with a destination (step 1 Done with its grey line, Add a job primary) and with both (both Done, both buttons plain); it fails release 3's 'Add a destination, then a job.' list, release 2's 'Relical is installed', each state read as another, a grey line of another job or test, and one by one a changed heading, step id, number, name, text, button, link, pill, rule or recover line"
@@ -785,28 +788,28 @@ R4_FORM='<div class="form-row" id="dest_name-form-row"><div class="field-name"><
 <div class="form-row" id="dest_port-form-row"><div class="field-name"><label for="dest_port">Port</label></div><div class="field-value"><input type="text" name="dest_port" id="dest_port" value="22"></div></div>'
 R4_CFG='{&quot;mode&quot;:&quot;add&quot;,&quot;names&quot;:{&quot;host&quot;:&quot;dest_host&quot;,&quot;port&quot;:&quot;dest_port&quot;},&quot;order&quot;:[&quot;dest_name&quot;,&quot;dest_type&quot;,&quot;dest_host&quot;,&quot;dest_port&quot;],&quot;hostKey&quot;:{&quot;box&quot;:&quot;relical-dest-host-key&quot;,&quot;field&quot;:&quot;dest_host&quot;,&quot;port&quot;:&quot;dest_port&quot;},&quot;words&quot;:{&quot;trusts&quot;:&quot;Saving trusts this host key. If it changes later, backups stop until you check it again.&quot;}}'
 R4_ROWS='<div class="relical-dest-rows" id="relical-dest-auth">
-        <div class="relical-row"><span class="relical-label">Sign in with</span><div>
+        <div class="relical-row"><span class="relical-label relical-label-live">Sign in with</span><div>
             <label class="relical-choice"><input type="radio" id="relical-dest-auth-key" checked> This server&#039;s key (recommended)</label>
             <label class="relical-choice relical-not-available"><input type="radio" id="relical-dest-auth-password" disabled> Password (not yet available)</label>
         </div></div>
     </div>
     <div id="relical-dest-host-key">
         <button type="button" class="relical-button" id="relical-check-host-key">Check host key</button>
-        <span class="relical-result" id="relical-host-key" role="status"></span>
+        <span class="relical-result relical-hint hint" id="relical-host-key" role="status"></span>
     </div>
     <button type="button" class="relical-link" id="relical-dest-more" aria-expanded="false" aria-controls="relical-dest-more-box"><span class="relical-more-arrow">›</span> More options: who it belongs to, use only to restore from</button>
     <div id="relical-dest-more-box">
         <div class="relical-dest-rows" id="relical-dest-owner">
-            <div class="relical-row"><span class="relical-label">Belongs to</span><div>
+            <div class="relical-row"><span class="relical-label relical-label-live">Belongs to</span><div>
                 <label class="relical-choice"><input type="radio" id="relical-dest-owner-you" checked> You, the server administrator</label>
                 <label class="relical-choice relical-not-available"><input type="radio" id="relical-dest-owner-customer" disabled> A customer (not yet available)</label>
-                <span class="relical-hint">A customer&#039;s destination holds only that customer&#039;s subscriptions.</span>
+                <span class="relical-hint hint">A customer&#039;s destination holds only that customer&#039;s subscriptions.</span>
             </div></div>
         </div>
         <div class="relical-dest-rows" id="relical-dest-restore-only-row">
             <div class="relical-row"><span class="relical-label">Use only to restore from</span><div>
                 <label class="relical-choice relical-not-available"><input type="checkbox" id="relical-dest-restore-only" disabled> Never write to this destination (not yet available)</label>
-                <span class="relical-hint">Used to read the backups of an old server. Jobs cannot choose it.</span>
+                <span class="relical-hint hint">Used to read the backups of an old server. Jobs cannot choose it.</span>
             </div></div>
         </div>
     </div>'
@@ -845,11 +848,13 @@ bad_destform 's#&quot;field&quot;:&quot;dest_host&quot;,&quot;port&quot;:&quot;d
 bad_destform 's#name="dest_port"#name="dest_portx"#' 'no Port field (dest_port)'
 bad_destform 's#id="relical-dest-auth-password" disabled#id="relical-dest-auth-password"#' 'Sign in with offers "This server'"'"'s key (recommended) (chosen); Password (not yet available)", not'
 bad_destform 's#Password (not yet available)#Password#' 'Password (disabled)'
-bad_destform 's#<span class="relical-label">Sign in with</span>#<span class="relical-label">Authentication</span>#' 'is not labelled "Sign in with"'
+bad_destform 's#<span class="relical-label relical-label-live">Sign in with</span>#<span class="relical-label relical-label-live">Authentication</span>#' 'is not labelled "Sign in with"'
+bad_destform 's#<span class="relical-label relical-label-live">Sign in with</span>#<span class="relical-label">Sign in with</span>#' 'is not labelled "Sign in with"'
 bad_destform 's#<span class="relical-more-arrow">›</span> ##' 'More options reads "More options: who it belongs to, use only to restore from"'
 bad_destform 's#aria-expanded="false"#aria-expanded="true"#' 'More options is not closed when the page opens'
 bad_destform 's#id="relical-dest-owner-customer" disabled#id="relical-dest-owner-customer"#' 'Belongs to offers "You, the server administrator (chosen); A customer (not yet available)", not'
-bad_destform 's#<span class="relical-label">Belongs to</span>#<span class="relical-label">Owner</span>#' 'is not labelled "Belongs to"'
+bad_destform 's#<span class="relical-label relical-label-live">Belongs to</span>#<span class="relical-label relical-label-live">Owner</span>#' 'is not labelled "Belongs to"'
+bad_destform 's#<span class="relical-label relical-label-live">Belongs to</span>#<span class="relical-label">Belongs to</span>#' 'is not labelled "Belongs to"'
 bad_destform 's#id="relical-dest-restore-only" disabled#id="relical-dest-restore-only"#' 'Use only to restore from offers "Never write to this destination (not yet available)", not'
 bad_destform 's#<div id="relical-dest-more-box">#<div id="relical-dest-more-panel">#' 'no box More options (#relical-dest-more-box)'
 pass "the destform check passes release 4's Add a destination (the type select's six options in order, the four last disabled; Port and Check host key into the Host row; Sign in with, its second radio disabled; More options closed, with Belongs to and Use only to restore from greyed) and fails release 3's page on each of them, and release 4's page with one of them changed"
