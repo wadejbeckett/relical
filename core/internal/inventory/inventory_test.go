@@ -245,6 +245,9 @@ func TestServerValidation(t *testing.T) {
 		"a list of numbers": {`[1]`, "has the wrong type (a JSON number where a list of strings is expected)"},
 		"an object":         {`{}`, "has the wrong type (a JSON object where a list of strings is expected)"},
 		"a boolean":         {`true`, "has the wrong type (a JSON bool where a list of strings is expected)"},
+		// encoding/json would load a null element as "" with no error.
+		"a null element":       {strings.Replace(good, `"-exclude-mail"`, `null`, 1), "has the wrong type (a JSON null where a list of strings is expected)"},
+		"a null first element": {strings.Replace(good, `"/usr/sbin/plesk"`, `null`, 1), "has the wrong type (a JSON null where a list of strings is expected)"},
 	} {
 		cfg.Server = json.RawMessage(withSub(c.list))
 		inv, err := load(context.Background(), cfg)

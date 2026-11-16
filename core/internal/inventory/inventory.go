@@ -788,15 +788,27 @@ func decodeServer(raw json.RawMessage) (*Server, error) {
 		return nil, fmt.Errorf("server: %w", err)
 	}
 	if isSet(w.SubscriptionConfigCommand) {
-		err := json.Unmarshal(w.SubscriptionConfigCommand, &s.SubscriptionConfigCommand)
+		// Pointers, because encoding/json loads a null element of a
+		// []string as "" without an error.
+		var argv []*string
+		err := json.Unmarshal(w.SubscriptionConfigCommand, &argv)
 		var te *json.UnmarshalTypeError
 		switch {
 		case errors.As(err, &te):
 			// validate leaves a nil command with this reason as it is.
-			s.SubscriptionConfigCommand = nil
 			s.SubscriptionConfigError = fmt.Sprintf("subscription_config_command has the wrong type (a JSON %s where a list of strings is expected)", te.Value)
 		case err != nil:
 			return nil, fmt.Errorf("server: subscription_config_command: %w", err)
+		default:
+			s.SubscriptionConfigCommand = make([]string, 0, len(argv))
+			for _, a := range argv {
+				if a == nil {
+					s.SubscriptionConfigCommand = nil
+					s.SubscriptionConfigError = "subscription_config_command has the wrong type (a JSON null where a list of strings is expected)"
+					break
+				}
+				s.SubscriptionConfigCommand = append(s.SubscriptionConfigCommand, *a)
+			}
 		}
 	}
 	return &s, nil
