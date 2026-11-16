@@ -51,22 +51,22 @@ $coversBoxes = BackupJobsView::coversBoxes();
 <div id="relical-job" data-config="<?php echo $e(json_encode(BackupJobsView::formScript(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
     <div class="relical-sub-option" id="relical-job-whole">
         <?php foreach (BackupJobsView::WHOLE_HELP as $line): ?>
-        <span class="relical-hint"><?php echo $e($line); ?></span>
+        <span class="relical-hint hint"><?php echo $e($line); ?></span>
         <?php endforeach; ?>
     </div>
     <div class="relical-sub-option" id="relical-job-parts">
-        <span class="relical-hint" id="relical-job-parts-help"><?php echo $e(BackupJobsView::PARTS_HELP); ?></span>
+        <span class="relical-hint hint" id="relical-job-parts-help"><?php echo $e(BackupJobsView::PARTS_HELP); ?></span>
     </div>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-subscriptions">
-        <div class="relical-row"><span class="relical-label"><?php echo $e(BackupJobsView::SUBSCRIPTIONS); ?> *</span><div>
+        <div class="relical-row"><span class="relical-label relical-label-live"><?php echo $e(BackupJobsView::SUBSCRIPTIONS); ?> *</span><div>
             <div id="relical-job-covers-choice"></div>
             <div class="relical-sub-option" id="<?php echo $e($coversBoxes['server']); ?>">
                 <span class="relical-count" id="relical-job-count"><?php echo $e($this->subscriptions); ?></span>
                 <span class="relical-button" aria-disabled="true" id="relical-job-show-them"><?php echo $greyed(BackupJobsView::COVERS_BUTTONS['server']); ?></span>
-                <span class="relical-hint"><?php echo $e($this->subscriptionsHelp); ?></span>
+                <span class="relical-hint hint"><?php echo $e($this->subscriptionsHelp); ?></span>
             </div>
             <div class="relical-sub-option" id="<?php echo $e($coversBoxes['switched_on']); ?>">
-                <span class="relical-hint"><?php echo $e(BackupJobsView::COVERS_HELP['switched_on']); ?></span>
+                <span class="relical-hint hint"><?php echo $e(BackupJobsView::COVERS_HELP['switched_on']); ?></span>
             </div>
             <?php foreach (['plans', 'clients', 'subscriptions'] as $choice): ?>
             <div class="relical-sub-option" id="<?php echo $e($coversBoxes[$choice]); ?>">
@@ -76,19 +76,19 @@ $coversBoxes = BackupJobsView::coversBoxes();
             <div id="relical-job-except">
                 <span class="relical-not-available"><?php echo $e(BackupJobsView::EXCEPT); ?></span>
                 <span class="relical-button" aria-disabled="true" id="relical-job-except-button"><?php echo $e(BackupJobsView::EXCEPT_BUTTON); ?></span><span class="relical-not-available"><?php echo $e(NotAvailable::SUFFIX); ?></span>
-                <span class="relical-hint"><?php echo $e(BackupJobsView::EXCEPT_HELP); ?></span>
+                <span class="relical-hint hint"><?php echo $e(BackupJobsView::EXCEPT_HELP); ?></span>
             </div>
         </div></div>
     </div>
     <?php foreach ($this->plainRows as $row): ?>
     <div class="relical-dest-rows relical-job-plain" id="<?php echo $e($row['id']); ?>">
-        <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php if ($row['hint'] !== ''): ?><span class="relical-hint"><?php echo $e($row['hint']); ?></span><?php endif; ?></div></div>
+        <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php if ($row['hint'] !== ''): ?><span class="relical-hint hint"><?php echo $e($row['hint']); ?></span><?php endif; ?></div></div>
     </div>
     <?php endforeach; ?>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-keep">
-        <div class="relical-row"><span class="relical-label">Keep</span><div><div id="relical-keep-choice"></div>
-            <div class="relical-sub-option" id="relical-keep-table"><div class="relical-keep" id="relical-keep-fields"></div><div id="relical-keep-units"><?php foreach (BackupJobsView::KEEP_UNITS as $tier => $unit): ?><span class="relical-keep-unit" id="<?php echo $e(BackupJobsView::keepUnitId($tier)); ?>"><?php echo $e($unit); ?></span> <?php endforeach; ?></div><span class="relical-hint" id="relical-keep-help"><?php echo $e(BackupJobsView::KEEP_HELP); ?></span></div>
-            <span class="relical-hint" id="relical-keep-result" aria-live="polite"><?php echo $e($this->forecast['result']); ?></span>
+        <div class="relical-row"><span class="relical-label relical-label-live">Keep</span><div><div id="relical-keep-choice"></div>
+            <div class="relical-sub-option" id="relical-keep-table"><div class="relical-keep" id="relical-keep-fields"></div><div id="relical-keep-units"><?php foreach (BackupJobsView::KEEP_UNITS as $tier => $unit): ?><span class="relical-keep-unit" id="<?php echo $e(BackupJobsView::keepUnitId($tier)); ?>"><?php echo $e($unit); ?></span> <?php endforeach; ?></div><span class="relical-hint hint" id="relical-keep-help"><?php echo $e(BackupJobsView::KEEP_HELP); ?></span></div>
+            <span class="relical-hint hint" id="relical-keep-result" aria-live="polite"><?php echo $e($this->forecast['result']); ?></span>
         </div></div>
     </div>
     <?php include __DIR__ . '/_runs.phtml'; ?>
@@ -249,10 +249,14 @@ $coversBoxes = BackupJobsView::coversBoxes();
     var logs = document.getElementById(cfg.more.logs);
     var logsRow = rowOf(cfg.names.leave_out_logs);
     if (logs && logsRow) { logs.appendChild(logsRow); }
+    // Leave out's label is in the colour of a row that can be used only
+    // while the tick shows (SCREENS-4 V1a).
+    var leaveOutLabel = document.querySelector('#relical-job-leave-out-row .relical-label');
     function showLogs() {
         if (!logsRow) { return; }
         var on = (wholeRadio && wholeRadio.checked) || (files && files.checked);
         logsRow.style.display = on ? '' : 'none';
+        if (leaveOutLabel) { leaveOutLabel.classList.toggle('relical-label-live', !!on); }
     }
 
     [tableRadio, everythingRadio].forEach(function (radio) { if (radio) { radio.addEventListener('change', showKeep); } });

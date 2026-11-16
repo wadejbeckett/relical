@@ -523,7 +523,7 @@ final class BackupJobsViewTest extends TestCase
         $rows = BackupJobsView::rows([self::job()], self::DESTINATIONS, self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone(), null, self::now());
         $html = self::index($rows);
 
-        self::assertStringContainsString('<a class="relical-button relical-primary" id="relical-add-job" href="/jobs/add">Add a job</a>', $html);
+        self::assertStringContainsString('<a class="btn action" id="relical-add-job" href="/jobs/add">Add a job</a>', $html);
         self::assertStringContainsString('<form method="post" action="/modules/relical/index.php/jobs/run-all" id="relical-run-all-form" class="relical-run-now">', $html);
         self::assertStringContainsString('<input type="hidden" name="forgery_protection_token" value="' . PageMarkup::TOKEN . '">', $html);
         self::assertStringContainsString('<input type="hidden" name="return" value="jobs">', $html);
@@ -749,25 +749,25 @@ final class BackupJobsViewTest extends TestCase
         // 6c: the whole subscription chosen, its two helper lines, the ticks' helper.
         self::assertStringContainsString('<input type="radio" name="job_back_up" value="whole" checked>The whole subscription', $html);
         self::assertStringContainsString('<input type="radio" name="job_back_up" value="parts">Only these parts:', $html);
-        self::assertStringContainsString('<span class="relical-hint">Website files, databases, mail and Plesk configuration of each subscription.</span>', $html);
-        self::assertStringContainsString('<span class="relical-hint">Plesk configuration is not available yet; until it is, the job backs up the other three.</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint">Website files, databases, mail and Plesk configuration of each subscription.</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint">Plesk configuration is not available yet; until it is, the job backs up the other three.</span>', $html);
         self::assertStringContainsString(self::escaped(BackupJobsView::PARTS_HELP), $html);
         self::assertStringContainsString('MySQL and MariaDB databases on this server; PostgreSQL and remote databases are skipped and listed on Overview', $html);
         // 6d: the count, Show them, the helpers and the Except line.
         self::assertStringContainsString('<span class="relical-count" id="relical-job-count">334 subscriptions</span>', $html);
         self::assertStringContainsString('id="relical-job-show-them">Show them (not yet available)</span>', $html);
-        self::assertStringContainsString('<span class="relical-hint">Every subscription. New ones are included as they are created.</span>', $html);
-        self::assertStringContainsString('<span class="relical-hint">Switched on by their service plan or an add-on plan, for example from your billing system.</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint">Every subscription. New ones are included as they are created.</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint">Switched on by their service plan or an add-on plan, for example from your billing system.</span>', $html);
         self::assertStringContainsString('id="relical-job-choose-plans">Choose service plans</span>', $html);
         self::assertStringContainsString('id="relical-job-choose-clients">Choose</span>', $html);
         self::assertStringContainsString('id="relical-job-choose-subscriptions">Choose subscriptions</span>', $html);
         self::assertStringContainsString('<span class="relical-not-available">Except</span>', $html);
-        self::assertStringContainsString('<span class="relical-hint">Left out of this job although the choice above includes them.</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint">Left out of this job although the choice above includes them.</span>', $html);
         // 6i: More options with the live Log files tick and the four greyed rows.
         self::assertStringContainsString('<input type="checkbox" name="job_leave_out_logs" value="1" checked>', $html);
         foreach ([
             'More options: leave out log files and folders, warnings, what customers may restore',
-            '<span class="relical-label">Leave out</span>',
+            '<span class="relical-label relical-label-live">Leave out</span>',
             'Files and folders (not yet available)',
             'Warn me (not yet available)',
             'when the newest good backup is older than',
@@ -784,7 +784,7 @@ final class BackupJobsViewTest extends TestCase
         foreach (['job_keep_hourly' => '0', 'job_keep_daily' => '14', 'job_keep_weekly' => '8', 'job_keep_monthly' => '12', 'job_keep_yearly' => '0', 'job_keep_last' => '0'] as $name => $value) {
             self::assertStringContainsString(sprintf('<input name="%s" value="%s">', $name, $value), $html);
         }
-        self::assertStringContainsString('<span class="relical-hint" id="relical-keep-help">Days, weeks, months and years without a backup are not counted. A backup that any line keeps stays.</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint" id="relical-keep-help">Days, weeks, months and years without a backup are not counted. A backup that any line keeps stays.</span>', $html);
         self::assertSame([], PageMarkup::duplicateIds($html));
         self::assertSame(1, substr_count($html, 'id="btn-send"'), 'one Plesk form');
     }
@@ -844,10 +844,10 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('<option value="23">23</option></select>', $html);
         self::assertStringContainsString('<label for="job_runs_at_minute">:</label><select name="job_runs_at_minute"><option value="00" selected>00</option><option value="15">15</option><option value="30">30</option><option value="45">45</option></select>', $html);
         self::assertStringNotContainsString('name="job_runs_at"', $html);
-        self::assertSame(1, preg_match('#<div class="relical-dest-rows relical-job-plain" id="relical-job-runs">\s*<div class="relical-row"><span class="relical-label">Run this job</span><div><div class="relical-runs" id="relical-runs-fields"></div>'
-            . '<span class="relical-muted" id="relical-never-runs" hidden>This job never runs by itself.</span>'
-            . '<span class="relical-hint" id="relical-runs-zone">Time zone: SAST \(UTC\+2\), the server&\#039;s.</span>'
-            . '<span class="relical-hint" id="relical-next-runs" aria-live="polite">Next runs: Fri 13 Nov 01:00 · Sat 14 Nov 01:00 · Sun 15 Nov 01:00.</span></div></div>#u', $html));
+        self::assertSame(1, preg_match('#<div class="relical-dest-rows relical-job-plain" id="relical-job-runs">\s*<div class="relical-row"><span class="relical-label relical-label-live">Run this job</span><div><div class="relical-runs" id="relical-runs-fields"></div>'
+            . '<span class="relical-hint hint" id="relical-never-runs" hidden>This job never runs by itself.</span>'
+            . '<span class="relical-hint hint" id="relical-runs-zone">Time zone: SAST \(UTC\+2\), the server&\#039;s.</span>'
+            . '<span class="relical-hint hint" id="relical-next-runs" aria-live="polite">Next runs: Fri 13 Nov 01:00 · Sat 14 Nov 01:00 · Sun 15 Nov 01:00.</span></div></div>#u', $html));
         self::assertStringNotContainsString('A run stores what it finds.', $html);
 
         // The script puts the fields in the row and shows those of the chosen choice.
@@ -885,7 +885,7 @@ final class BackupJobsViewTest extends TestCase
 
         self::assertStringContainsString('<label><input type="radio" name="job_keep_mode" value="table" checked>Keep these, and remove older backups:</label><br>', $html);
         self::assertStringContainsString('<label><input type="radio" name="job_keep_mode" value="everything">Keep every backup</label><br>', $html);
-        self::assertStringContainsString('<span class="relical-hint" id="relical-keep-result" aria-live="polite">After a year of daily runs this keeps 29 backups; the oldest is about 10 months old. The newest backup always stays.</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint" id="relical-keep-result" aria-live="polite">After a year of daily runs this keeps 29 backups; the oldest is about 10 months old. The newest backup always stays.</span>', $html);
         self::assertStringNotContainsString('relical-keep-everything', $html);
 
         $script = PageMarkup::script($html, 'relical-job');
@@ -903,7 +903,7 @@ final class BackupJobsViewTest extends TestCase
     {
         $html = self::add();
 
-        self::assertStringContainsString('<span class="relical-label">Backup type</span><div><span>Incremental</span><span class="relical-hint">Each run stores only what changed; every backup restores on its own.</span></div>', $html);
+        self::assertStringContainsString('<span class="relical-label">Backup type</span><div><span>Incremental</span><span class="relical-hint hint">Each run stores only what changed; every backup restores on its own.</span></div>', $html);
         self::assertStringContainsString('<span class="relical-count" id="relical-job-count">334 subscriptions</span>', $html);
         self::assertSame('1 subscription', BackupJobsView::subscriptionCount(1));
 
@@ -1255,13 +1255,13 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame(BackupJobsView::KEEP_ELEMENTS, $config['keep']);
         self::assertSame(1, preg_match('#<div class="relical-dest-rows relical-job-plain" id="relical-job-keep">(.*?)</div></div>\s*</div>#s', $html, $m));
         self::assertMatchesRegularExpression(
-            '#^\s*<div class="relical-row"><span class="relical-label">Keep</span><div><div id="relical-keep-choice"></div>\s*'
+            '#^\s*<div class="relical-row"><span class="relical-label relical-label-live">Keep</span><div><div id="relical-keep-choice"></div>\s*'
             . '<div class="relical-sub-option" id="relical-keep-table"><div class="relical-keep" id="relical-keep-fields"></div>'
             . '<div id="relical-keep-units"><span class="relical-keep-unit" id="relical-keep-unit-hourly">hours</span> <span class="relical-keep-unit" id="relical-keep-unit-daily">days</span> '
             . '<span class="relical-keep-unit" id="relical-keep-unit-weekly">weeks</span> <span class="relical-keep-unit" id="relical-keep-unit-monthly">months</span> '
             . '<span class="relical-keep-unit" id="relical-keep-unit-yearly">years</span> <span class="relical-keep-unit" id="relical-keep-unit-last">backups, whatever their age</span> </div>'
-            . '<span class="relical-hint" id="relical-keep-help">Days, weeks, months and years without a backup are not counted. A backup that any line keeps stays.</span></div>\s*'
-            . '<span class="relical-hint" id="relical-keep-result" aria-live="polite">After a year of daily runs this keeps 29 backups; the oldest is about 10 months old. The newest backup always stays.</span>\s*$#u',
+            . '<span class="relical-hint hint" id="relical-keep-help">Days, weeks, months and years without a backup are not counted. A backup that any line keeps stays.</span></div>\s*'
+            . '<span class="relical-hint hint" id="relical-keep-result" aria-live="polite">After a year of daily runs this keeps 29 backups; the oldest is about 10 months old. The newest backup always stays.</span>\s*$#u',
             $m[1]
         );
         self::assertSame(['hourly' => 'relical-keep-unit-hourly', 'daily' => 'relical-keep-unit-daily', 'weekly' => 'relical-keep-unit-weekly', 'monthly' => 'relical-keep-unit-monthly', 'yearly' => 'relical-keep-unit-yearly', 'last' => 'relical-keep-unit-last'], $config['units']);
@@ -1349,7 +1349,7 @@ final class BackupJobsViewTest extends TestCase
         $values = self::values(BackupJobsView::addFields(self::DESTINATIONS, self::sliceOneRecord()));
         self::assertSame(['none', '01', '00'], [$values('job_runs_every'), $values('job_runs_at_hour'), $values('job_runs_at_minute')]);
         $html = self::add(self::DESTINATIONS, [], 334, self::sliceOneRecord());
-        self::assertStringContainsString('<span class="relical-muted" id="relical-never-runs">This job never runs by itself.</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint" id="relical-never-runs">This job never runs by itself.</span>', $html);
         self::assertStringContainsString('id="relical-next-runs" aria-live="polite" hidden></span>', $html);
         self::assertStringContainsString('id="relical-keep-result" aria-live="polite">The newest backup always stays.</span>', $html);
         self::assertSame('Copy of Website backup', $values('job_name'));
@@ -1564,15 +1564,15 @@ final class BackupJobsViewTest extends TestCase
             self::assertStringContainsString(sprintf('<span class="relical-label">%s</span><div><span>%s</span>', $label, $value), $html, $label);
         }
         self::assertStringContainsString('<span class="relical-label">Keep</span><div><span class="relical-saved-line">One backup a day for the last 14 days</span><span class="relical-saved-line">One backup a week for the last 8 weeks</span><span class="relical-saved-line">One backup a month for the last 12 months</span>'
-            . '<span class="relical-hint" id="relical-keep-result" aria-live="polite">After a year of daily runs this keeps 29 backups; the oldest is about 10 months old. The newest backup always stays.</span>', $html);
-        self::assertStringContainsString('<span class="relical-hint">334 subscriptions</span>', $html);
-        self::assertStringContainsString('<span class="relical-label">Run this job</span>', $html);
+            . '<span class="relical-hint hint" id="relical-keep-result" aria-live="polite">After a year of daily runs this keeps 29 backups; the oldest is about 10 months old. The newest backup always stays.</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint">334 subscriptions</span>', $html);
+        self::assertStringContainsString('<span class="relical-label relical-label-live">Run this job</span>', $html);
         self::assertStringContainsString('Next runs: Fri 13 Nov 01:00 · Sat 14 Nov 01:00 · Sun 15 Nov 01:00.', $html);
         self::assertStringNotContainsString('A run stores what it finds.', $html);
         // The next-runs request names this job, so the saved Keep is counted.
         self::assertSame('j1', PageMarkup::config($html, 'relical-runs')['jobId']);
         // J5's hint, hidden until the select changes; the saved Runs and Keep for it.
-        self::assertStringContainsString('<span class="relical-hint" id="relical-runs-j5" hidden>' . self::escaped(BackupJobRules::HOURLY_NOT_KEPT) . '</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint" id="relical-runs-j5" hidden>' . self::escaped(BackupJobRules::HOURLY_NOT_KEPT) . '</span>', $html);
         self::assertSame(['every' => 'daily', 'everything' => false, 'hourly' => 0, 'message' => BackupJobRules::HOURLY_NOT_KEPT], PageMarkup::config($html, 'relical-job')['j5']);
         // The line that says what cannot be changed yet, under Name.
         self::assertStringContainsString('<p class="relical-muted" id="relical-job-fixed">' . self::escaped(BackupJobsView::FIXED_LINE) . '</p>', $html);
@@ -1597,8 +1597,8 @@ final class BackupJobsViewTest extends TestCase
     {
         $whole = self::edit(self::wholeJob(), self::fixtureResults(), self::locks());
         self::assertStringContainsString('<span class="relical-label">Back up</span><div><span>The whole subscription</span>'
-            . '<span class="relical-hint">Website files, databases, mail and Plesk configuration of each subscription.</span>'
-            . '<span class="relical-hint">Plesk configuration is not available yet; until it is, the job backs up the other three.</span>', $whole);
+            . '<span class="relical-hint hint">Website files, databases, mail and Plesk configuration of each subscription.</span>'
+            . '<span class="relical-hint hint">Plesk configuration is not available yet; until it is, the job backs up the other three.</span>', $whole);
         self::assertSame('The whole subscription', BackupJobsView::backUpText(self::wholeJob()));
 
         // A record of releases 1 to 3 opens with its parts and no helper lines.
@@ -1655,7 +1655,7 @@ final class BackupJobsViewTest extends TestCase
     {
         $html = self::edit(self::fixtureRecords()[2], self::runsResults(), self::locks());
 
-        self::assertStringContainsString('<span class="relical-label">Keep</span><div><span class="relical-saved-line">Keep every backup</span><span class="relical-hint" id="relical-keep-result" aria-live="polite">Nothing is ever removed. Every backup stays, so anything deleted later can still be restored. Space used grows with every run.</span>', $html);
+        self::assertStringContainsString('<span class="relical-label">Keep</span><div><span class="relical-saved-line">Keep every backup</span><span class="relical-hint hint" id="relical-keep-result" aria-live="polite">Nothing is ever removed. Every backup stays, so anything deleted later can still be restored. Space used grows with every run.</span>', $html);
         self::assertMatchesRegularExpression('#<td>Next run</td><td>12 Nov 2026 01:00</td>#', $html);
     }
 
@@ -1666,8 +1666,8 @@ final class BackupJobsViewTest extends TestCase
 
         self::assertStringContainsString('<option value="monthly">Monthly</option><option value="none" selected>Only when I press Run now</option></select>', $html);
         self::assertMatchesRegularExpression('#<td>Next run</td><td>—</td>#', $html);
-        self::assertStringContainsString('<span class="relical-label">Keep</span><div><span class="relical-saved-line">One backup a day for the last 14 days</span><span class="relical-saved-line">One backup a week for the last 8 weeks</span><span class="relical-saved-line">One backup a month for the last 12 months</span><span class="relical-hint" id="relical-keep-result" aria-live="polite">The newest backup always stays.</span>', $html);
-        self::assertStringContainsString('<span class="relical-muted" id="relical-never-runs">This job never runs by itself.</span>', $html);
+        self::assertStringContainsString('<span class="relical-label">Keep</span><div><span class="relical-saved-line">One backup a day for the last 14 days</span><span class="relical-saved-line">One backup a week for the last 8 weeks</span><span class="relical-saved-line">One backup a month for the last 12 months</span><span class="relical-hint hint" id="relical-keep-result" aria-live="polite">The newest backup always stays.</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint" id="relical-never-runs">This job never runs by itself.</span>', $html);
         self::assertSame([], PageMarkup::duplicateIds($html));
         self::assertSame('none', self::values(BackupJobsView::jobFields(self::sliceOneRecord()))('job_runs_every'));
         self::assertStringContainsString('<option value="none">Only when I press Run now</option>', self::edit(self::job(), self::fixtureResults(), self::locks()), 'a saved job may be set to Run now only');
@@ -2416,7 +2416,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringNotContainsString("hint.hidden = every.value !== 'hours';", $script, 'the old hint that ignored the error is gone');
         // The hint stands outside the row the observer watches, so showing it changes nothing there.
         self::assertStringContainsString('if (hint && runsFields && runsFields.parentNode) { runsFields.parentNode.insertBefore(hint, runsFields.nextSibling); }', $script);
-        self::assertStringContainsString('<span class="relical-hint" id="relical-runs-j5" hidden>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint" id="relical-runs-j5" hidden>', $html);
     }
 
     /**

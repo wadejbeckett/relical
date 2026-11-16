@@ -227,7 +227,7 @@ final class DestinationsViewTest extends TestCase
 
         self::assertStringContainsString('<li class="active"><a href="/modules/relical/index.php/index/destinations">Destinations</a></li>', $html);
         self::assertStringContainsString('Server time: SAST (UTC+2)', $html);
-        self::assertStringContainsString('<a class="relical-button relical-primary" id="relical-add-destination" href="/add">Add a destination</a>', $html);
+        self::assertStringContainsString('<a class="btn action" id="relical-add-destination" href="/add">Add a destination</a>', $html);
         self::assertStringContainsString('<th>Name</th><th>Destination type</th><th>Where</th><th>Last test</th></tr>', $html);
         self::assertStringNotContainsString('Owner', $html, 'no Owner column');
         self::assertStringNotContainsString('Provider', $html);
@@ -289,13 +289,13 @@ final class DestinationsViewTest extends TestCase
         self::assertMatchesRegularExpression('#<label class="relical-choice relical-not-available"><input type="radio" id="relical-dest-auth-password" disabled> Password \(not yet available\)</label>#', $html);
         // Row 8: This server's key, with Copy and the helper.
         self::assertSame("This server's key Copy Add this line to the file .ssh/authorized_keys of this user on the backup server.", self::text(self::element($html, 'relical-dest-key')));
-        self::assertStringContainsString('<label class="relical-label" for="relical-public-key">This server&#039;s key</label>', $html);
+        self::assertStringContainsString('<label class="relical-label relical-label-live" for="relical-public-key">This server&#039;s key</label>', $html);
         self::assertStringContainsString('value="' . self::PUBLIC_KEY . '"', $html);
         self::assertStringContainsString('<button type="button" class="relical-button" id="relical-copy">Copy</button>', $html);
         // Row 9: Test.
         self::assertSame('Test Test connection Save runs the test again.', self::text(self::element($html, 'relical-dest-connection')));
         self::assertStringContainsString('<button type="button" class="relical-button" id="relical-test">Test connection</button>', $html);
-        self::assertStringContainsString('<span class="relical-result" id="relical-test-result" role="status"></span>', $html);
+        self::assertStringContainsString('<span class="relical-result relical-hint hint" id="relical-test-result" role="status"></span>', $html);
         // Rows 10 to 12: More options, its box with Belongs to and Use only to restore from.
         self::assertSame('› More options: who it belongs to, use only to restore from', self::text(self::element($html, 'relical-dest-more')));
         self::assertStringContainsString('<button type="button" class="relical-link" id="relical-dest-more" aria-expanded="false" aria-controls="relical-dest-more-box">', $html);
@@ -317,7 +317,7 @@ final class DestinationsViewTest extends TestCase
         // Check host key and its result line, in the HTML as it arrives.
         self::assertMatchesRegularExpression(
             '#<div id="relical-dest-host-key">\s*<button type="button" class="relical-button" id="relical-check-host-key">Check host key</button>\s*'
-            . '<span class="relical-result" id="relical-host-key" role="status"></span>\s*</div>#',
+            . '<span class="relical-result relical-hint hint" id="relical-host-key" role="status"></span>\s*</div>#',
             $html
         );
 
@@ -354,7 +354,7 @@ final class DestinationsViewTest extends TestCase
         $script = PageMarkup::script(self::addPage(), 'relical-dest');
         // First line "Host key: ED25519 " then the fingerprint in the code style; the second line says what Save does with it.
         self::assertStringContainsString("line.textContent = cfg.words.hostKey + ' '; var code = document.createElement('span'); code.className = 'relical-code'; code.textContent = answer.fingerprint; line.appendChild(code);", $script);
-        self::assertStringContainsString("note.className = 'relical-hint'; note.textContent = answer.trusted === 'same' ? cfg.words.matches : (answer.trusted === 'other' ? cfg.words.other : cfg.words.trusts); line.appendChild(note);", $script);
+        self::assertStringContainsString("note.className = 'relical-hint hint'; note.textContent = answer.trusted === 'same' ? cfg.words.matches : (answer.trusted === 'other' ? cfg.words.other : cfg.words.trusts); line.appendChild(note);", $script);
         // No answer, a refused field (the answer's message) or no answer from the page: the pill Failed and the message.
         self::assertStringContainsString('if (!answer.ok) { pill(line, false, answer.message || cfg.words.noAnswer); return; }', $script);
         self::assertStringContainsString("then(done, function () { done({ ok: false, message: cfg.words.noAnswer }); });", $script);
@@ -393,29 +393,33 @@ final class DestinationsViewTest extends TestCase
      * value, right after the Host field; Port's name box leaves the flow by
      * its row id. The rules were measured in the lab's browser
      * (browser-check.md, slice 3, findings 1 and 3): the Host row's value is
-     * a wrapping flex line, Port's row and the host key box give their
-     * children to it, Port's row draws no ::before or ::after (Plesk's
-     * ::after is a block that broke the line after Port), and the errors
-     * and the host key line take lines of their own under the row.
+     * a wrapping flex line, Port's row gives its children to it, Port's
+     * row draws no ::before or ::after (Plesk's ::after is a block that
+     * broke the line after Port), and the errors take lines of their own
+     * under the row. Since the visual pass (SCREENS-4 V4a) the host key
+     * box is a column, so the host key line stands under Check host key
+     * at the button's x, and the line is on one baseline.
      */
     public function testHostPortAndCheckHostKeyStandOnOneRow(): void
     {
         $pages = ['add' => self::addPage(), 'edit' => self::savedPage(self::record('d1', 'Storage two', true, null), DestinationFakes::FINGERPRINT)];
         $rules = [
-            '#dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: center; }',
+            '#dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: baseline; }',
             '#dest_host-form-row > .field-value > #dest_host { margin-bottom: 0; }',
             '#dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }',
             '#dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }',
-            '#relical-dest-host-key { display: contents; }',
-            '#dest_host-errors, #dest_port-errors, #relical-host-key { flex: 0 0 100%; }',
-            '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; } #relical-host-key { order: 7; }',
+            // SCREENS-4 V4a: Check host key and its result line are one column, the result under the button at its x.
+            '#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; flex: 1 1 0; margin: 0 0 0 8px; }',
+            // A long result wraps inside the column and never widens it: the button keeps its place (S4-V1a review).
+            '#relical-host-key { overflow-wrap: anywhere; }',
+            '#dest_host-errors, #dest_port-errors { flex: 0 0 100%; }',
+            '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; }',
             '#dest_host-form-row.error #dest_port-form-row:not(.error) #dest_port { border-color: #b5b5b5; background-color: #fff; }',
             // Kept from slice 3: Port's name box out of the flow, its width, the word Port's margin, the button's gap.
             '#dest_host-form-row #dest_port-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }',
             '#dest_host-form-row #dest_port { width: 6em; }',
             '#relical-dest-port-word { margin: 0 6px 0 12px; }',
-            '#relical-check-host-key { margin: 0 0 0 8px; vertical-align: baseline; }',
-            '#relical-host-key { display: block; margin: 4px 0 0; }',
+            '#relical-check-host-key { margin: 0; vertical-align: baseline; white-space: nowrap; }',
         ];
         foreach ($pages as $mode => $html) {
             self::assertNotContains('#relical-dest-host-key', DestinationsView::formOrder($mode), $mode . ': no row of its own');
@@ -488,7 +492,7 @@ final class DestinationsViewTest extends TestCase
         $html = self::savedPage($record, DestinationFakes::FINGERPRINT);
 
         self::assertStringNotContainsString('class="tabs"', $html);
-        self::assertMatchesRegularExpression('#<td>Last test</td>\s*<td><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>#', $html);
+        self::assertMatchesRegularExpression('#<td>Last test</td>\s*<td id="relical-dest-last-test"><span class="relical-pill relical-pill-ok">OK</span> 11 Nov 2026 11:00</td>#', $html);
         self::assertMatchesRegularExpression('#<td>Host key</td>\s*<td>trusted, <span class="relical-code">' . preg_quote(DestinationFakes::FINGERPRINT, '#') . '</span></td>#', $html);
         self::assertStringContainsString('<button type="button" class="relical-button" id="relical-probe">Test connection</button>', $html);
         self::assertStringContainsString('<span class="relical-button" aria-disabled="true" id="relical-dest-remove">Remove</span> <span class="relical-not-available">Not available yet</span>', $html);
