@@ -136,8 +136,25 @@ func TestNextRunsRefusals(t *testing.T) {
 		{"keep everything with a count", []string{"--runs", nrRuns, "--keep", `{"daily": 7, "everything": true}`}, "--keep"},
 	} {
 		code, out, errs := runCLIErr(append([]string{"-config", missing, "next-runs"}, c.args...)...)
-		if code != 2 || out != "" || !strings.Contains(errs, c.flag) || !strings.Contains(errs, "usage: relical") {
+		// The usage text after the message names both flags, so the
+		// flag is looked for in the message alone: the first line.
+		msg, _, _ := strings.Cut(errs, "\n")
+		names := strings.HasPrefix(msg, "next-runs "+c.flag+": ")
+		if !hasArg(c.args, "--runs") {
+			names = msg == "next-runs needs --runs"
+		}
+		if code != 2 || out != "" || !names || !strings.Contains(errs, "usage: relical") {
 			t.Errorf("%s: exit %d, want 2 naming %s: %s%s", c.name, code, c.flag, out, errs)
 		}
 	}
+}
+
+// hasArg reports whether args holds the flag name.
+func hasArg(args []string, name string) bool {
+	for _, a := range args {
+		if a == name {
+			return true
+		}
+	}
+	return false
 }

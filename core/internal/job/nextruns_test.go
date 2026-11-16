@@ -190,6 +190,42 @@ func TestKeptInAYearInTheSheetsWords(t *testing.T) {
 	}
 }
 
+// KeptInAYear reads the hours, days and weeks of the server's zone, as
+// restic reads each snapshot's time in the offset it was made with.
+// Every run here is hourly at minute 0 in Europe/Berlin (UTC+1 in
+// winter, UTC+2 in summer until 25 October 2026 03:00), and each answer
+// differs from the one read in UTC:
+//   - ending Thursday 12 November 11:00 UTC, Keep 24 hours and 7 days:
+//     the last run of each Berlin day is 22:00 UTC, so the oldest kept
+//     is 6 November 22:00 UTC, 133 hours before (UTC: 23:00, 132);
+//   - ending 30 October 11:00 UTC, the same Keep, across the change:
+//     the last run of Saturday 24 October is 23:00 CEST, 21:00 UTC,
+//     134 hours before (UTC: 132).
+//
+// The second case was checked against restic 0.19.1 run with
+// TZ=Europe/Berlin in the review of this task (13 November 2026).
+func TestKeptInAYearInTheServersZone(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name         string
+		keep         config.Keep
+		end          time.Time
+		kept, oldest int
+	}{
+		{"November, 24 hours and 7 days", keepOf(24, 7, 0, 0, 0, 0), utc(2026, 11, 12, 11, 0), 29, 133},
+		{"across the change, 24 hours and 7 days", keepOf(24, 7, 0, 0, 0, 0), utc(2026, 10, 30, 11, 0), 29, 134},
+	} {
+		kept, oldest := KeptInAYear(nrHours(1, 0), c.keep, berlin, c.end)
+		hours := int(c.end.Sub(oldest) / time.Hour)
+		if kept != c.kept || hours != c.oldest {
+			t.Errorf("%s: keeps %d, the oldest %d hours old (%v); want %d, %d", c.name, kept, hours, oldest, c.kept, c.oldest)
+		}
+	}
+}
+
 // A run exactly one year before the end is not of the year: a monthly
 // year of 1 December ends with 12 runs, not 13.
 func TestKeptInAYearLeavesOutTheRunAYearBefore(t *testing.T) {

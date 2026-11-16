@@ -59,8 +59,8 @@ func TestRealKeptInAYearIsResticsForget(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			run, host := yearOfRuns(t, bin, c.r, c.end, c.end.AddDate(-1, 0, 0))
-			checkKeptInAYear(t, run, host, c.r, c.end, c.cases)
+			run, host := yearOfRuns(t, bin, c.r, time.UTC, c.end, c.end.AddDate(-1, 0, 0))
+			checkKeptInAYear(t, run, host, c.r, time.UTC, c.end, c.cases)
 		})
 	}
 }
@@ -79,8 +79,8 @@ func TestRealKeptInAYearIsResticsForgetHourly(t *testing.T) {
 		t.Skip("RELICAL_RESTIC not set (run make tools, then make integration)")
 	}
 	r, end := nrHours(1, 0), utc(2026, 11, 12, 11, 0)
-	run, host := yearOfRuns(t, bin, r, end, end.AddDate(0, 0, -10))
-	checkKeptInAYear(t, run, host, r, end, []keepCase{{keepOf(24, 7, 0, 0, 0, 0), 29, 132}, {keepOf(24, 0, 0, 0, 0, 0), 24, 23}})
+	run, host := yearOfRuns(t, bin, r, time.UTC, end, end.AddDate(0, 0, -10))
+	checkKeptInAYear(t, run, host, r, time.UTC, end, []keepCase{{keepOf(24, 7, 0, 0, 0, 0), 29, 132}, {keepOf(24, 0, 0, 0, 0, 0), 24, 23}})
 }
 
 // TestRealKeptInAYearOfHourlyRuns is the hourly case with the whole year
@@ -94,8 +94,31 @@ func TestRealKeptInAYearOfHourlyRuns(t *testing.T) {
 		t.Skip("RELICAL_RESTIC and RELICAL_YEAR_OF_HOURLY=1 not set: run by its own name")
 	}
 	r, end := nrHours(1, 0), utc(2026, 11, 12, 11, 0)
-	run, host := yearOfRuns(t, bin, r, end, end.AddDate(-1, 0, 0))
-	checkKeptInAYear(t, run, host, r, end, []keepCase{{keepOf(24, 7, 0, 0, 0, 0), 29, 132}, {keepOf(24, 0, 0, 0, 0, 0), 24, 23}})
+	run, host := yearOfRuns(t, bin, r, time.UTC, end, end.AddDate(-1, 0, 0))
+	checkKeptInAYear(t, run, host, r, time.UTC, end, []keepCase{{keepOf(24, 7, 0, 0, 0, 0), 29, 132}, {keepOf(24, 0, 0, 0, 0, 0), 24, 23}})
+}
+
+// The hourly runs in a zone that is not UTC, across a clock change:
+// restic runs with TZ=Europe/Berlin, so --time is read in Berlin and
+// each snapshot keeps the offset it was made with, and its hours and
+// days are Berlin's, as KeptInAYear's are with loc Berlin. The runs of
+// the last ten days before 30 October 2026 11:00 UTC cross the change
+// of 25 October, when 02:00 comes twice and runs once (at 01:00 UTC,
+// which is what restic reads "2026-10-25 02:00:00" as). The Keeps'
+// counts are used up within those ten days. In UTC the same Keeps
+// would keep their oldest at 132 and 180 hours.
+func TestRealKeptInAYearInTheServersZone(t *testing.T) {
+	bin := os.Getenv("RELICAL_RESTIC")
+	if bin == "" {
+		t.Skip("RELICAL_RESTIC not set (run make tools, then make integration)")
+	}
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, end := nrHours(1, 0), utc(2026, 10, 30, 11, 0)
+	run, host := yearOfRuns(t, bin, r, berlin, end, end.AddDate(0, 0, -10))
+	checkKeptInAYear(t, run, host, r, berlin, end, []keepCase{{keepOf(24, 7, 0, 0, 0, 0), 29, 134}, {keepOf(0, 9, 0, 0, 0, 0), 9, 182}})
 }
 
 type keepCase struct {
@@ -105,19 +128,19 @@ type keepCase struct {
 }
 
 // checkKeptInAYear compares, for each Keep, what restic's forget would
-// keep of run's snapshots with KeptInAYear of r's year ending at end and
-// with the sheet's numbers.
-func checkKeptInAYear(t *testing.T, run restic.Runner, host string, r config.Runs, end time.Time, cases []keepCase) {
+// keep of run's snapshots with KeptInAYear of r's year ending at end in
+// loc and with the sheet's numbers.
+func checkKeptInAYear(t *testing.T, run restic.Runner, host string, r config.Runs, loc *time.Location, end time.Time, cases []keepCase) {
 	t.Helper()
 	for _, k := range cases {
-		kept, oldest := KeptInAYear(r, k.keep, time.UTC, end)
+		kept, oldest := KeptInAYear(r, k.keep, loc, end)
 		hours := int(end.Sub(oldest) / time.Hour)
 		if kept != k.kept || hours != k.oldest {
-			t.Errorf("%+v: KeptInAYear keeps %d, the oldest %d hours old; the sheet says %d, %d", k.keep, kept, hours, k.kept, k.oldest)
+			t.Errorf("%+v: KeptInAYear keeps %d, the oldest %d hours old; want %d, %d", k.keep, kept, hours, k.kept, k.oldest)
 		}
-		times := resticWouldKeep(t, run, host, k.keep)
+		times := resticWouldKeep(t, run, host, loc, k.keep)
 		if len(times) != k.kept || len(times) != kept {
-			t.Errorf("%+v: restic keeps %d, KeptInAYear %d, the sheet %d", k.keep, len(times), kept, k.kept)
+			t.Errorf("%+v: restic keeps %d, KeptInAYear %d, want %d", k.keep, len(times), kept, k.kept)
 			continue
 		}
 		first := times[0]
@@ -134,11 +157,11 @@ func checkKeptInAYear(t *testing.T, run restic.Runner, host string, r config.Run
 }
 
 // yearOfRuns makes, in a fresh repository, one snapshot of job j1 for
-// each run of r with from < run <= end (from a year before end: the runs
-// KeptInAYear counts), each with restic backup --time at the run, and
-// returns the repository's runner and the host the snapshots were made
-// under.
-func yearOfRuns(t *testing.T, bin string, r config.Runs, end, from time.Time) (restic.Runner, string) {
+// each run of r in loc with from < run <= end (from a year before end:
+// the runs KeptInAYear counts), each with restic backup --time at the
+// run, restic running in loc's zone, and returns the repository's
+// runner and the host the snapshots were made under.
+func yearOfRuns(t *testing.T, bin string, r config.Runs, loc *time.Location, end, from time.Time) (restic.Runner, string) {
 	t.Helper()
 	ctx := context.Background()
 	e, _, _ := jobEnv(t)
@@ -152,7 +175,7 @@ func yearOfRuns(t *testing.T, bin string, r config.Runs, end, from time.Time) (r
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := map[string]string{"TZ": "UTC"}
+	env := map[string]string{"TZ": loc.String()}
 	for k, v := range run.Env {
 		env[k] = v
 	}
@@ -163,14 +186,14 @@ func yearOfRuns(t *testing.T, bin string, r config.Runs, end, from time.Time) (r
 	}
 	start := from
 	var runs []time.Time
-	for _, s := range slotsOf(r, time.UTC, localDay(start).AddDate(0, 0, -1), 368) {
+	for _, s := range slotsOf(r, loc, localDay(start.In(loc)).AddDate(0, 0, -1), 368) {
 		if s.After(start) && !s.After(end) {
 			runs = append(runs, s)
 		}
 	}
 	began := time.Now()
 	tags := []string{FilesTag, "job:j1", JobTag}
-	first, err := run.Backup(ctx, []string{src}, tags, nil, "--time", runs[0].Format("2006-01-02 15:04:05"))
+	first, err := run.Backup(ctx, []string{src}, tags, nil, "--time", runs[0].In(loc).Format("2006-01-02 15:04:05"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +208,7 @@ func yearOfRuns(t *testing.T, bin string, r config.Runs, end, from time.Time) (r
 		go func() {
 			defer wg.Done()
 			for s := range work {
-				if _, err := run.Backup(ctx, []string{src}, tags, nil, "--time", s.Format("2006-01-02 15:04:05"), "--parent", first.SnapshotID); err != nil {
+				if _, err := run.Backup(ctx, []string{src}, tags, nil, "--time", s.In(loc).Format("2006-01-02 15:04:05"), "--parent", first.SnapshotID); err != nil {
 					errs <- err
 				}
 			}
@@ -209,9 +232,9 @@ func yearOfRuns(t *testing.T, bin string, r config.Runs, end, from time.Time) (r
 }
 
 // resticWouldKeep runs restic forget with the job's own arguments for
-// keep, as a dry run, and returns the times of the snapshots it would
-// keep, which must be of one group.
-func resticWouldKeep(t *testing.T, run restic.Runner, host string, keep config.Keep) []time.Time {
+// keep, as a dry run in loc's zone, and returns the times of the
+// snapshots it would keep, which must be of one group.
+func resticWouldKeep(t *testing.T, run restic.Runner, host string, loc *time.Location, keep config.Keep) []time.Time {
 	t.Helper()
 	args, err := restic.ForgetJobArgs(GroupBy, "job:j1", host, keep.Retention(), false)
 	if err != nil {
@@ -221,7 +244,7 @@ func resticWouldKeep(t *testing.T, run restic.Runner, host string, keep config.K
 	cmd := exec.Command(run.Bin, args...)
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
-		"TZ=UTC",
+		"TZ=" + loc.String(),
 		"RESTIC_REPOSITORY=" + run.Repository,
 		"RESTIC_PASSWORD_FILE=" + run.PasswordFile,
 		"RESTIC_CACHE_DIR=" + run.CacheDir,
