@@ -2432,8 +2432,8 @@ final class BackupJobsViewTest extends TestCase
         $script = PageMarkup::script($html, 'relical-job');
         self::assertStringContainsString("button.className = 'btn action';", $script);
         self::assertStringNotContainsString('relical-primary', $script);
-        self::assertStringContainsString("function plainSave() { send.classList.remove('action'); } plainSave(); if (document.readyState !== 'complete') { window.addEventListener('load', plainSave); }", $script);
-        self::assertLessThan(strpos($script, 'plainSave();'), strpos($script, 'send.parentNode.insertBefore(button, send);'), 'only once the button is placed');
+        self::assertStringContainsString("if (send.classList.contains('action') && document.getElementById(cfg.saveRun.id)) { send.classList.remove('action'); }", $script);
+        self::assertLessThan(strpos($script, 'followSave();'), strpos($script, 'send.parentNode.insertBefore(button, send);'), 'only once the button is placed');
         $rule = self::cssBody(self::cssRules($html), '#relical-save-run');
         self::assertStringContainsString('margin: 0 8px 4px 0;', $rule);
         self::assertStringContainsString('vertical-align: middle;', $rule);
@@ -2442,6 +2442,65 @@ final class BackupJobsViewTest extends TestCase
         $saved = self::edit(self::job(), self::runsResults(), self::locks());
         self::assertStringNotContainsString("classList.remove('action')", $saved);
         self::assertStringNotContainsString("button.className = 'btn action';", $saved, 'no Save and run now here');
+    }
+
+    /**
+     * Finding 5, second pass: while the form is being sent Plesk's form
+     * script disables its Save (the property and its class 'disabled')
+     * while Save and run now stayed live, and after a refused save it
+     * gives its Save the class 'action' back, so two primary buttons
+     * stood side by side. On Add a job the script watches Plesk's Save
+     * for as long as the page lives: it takes 'action' off whenever it
+     * comes back while Save and run now stands on the page, and Save and
+     * run now follows Save in being disabled and enabled again. A saved
+     * job's page has no such watch; without the script nothing changes.
+     */
+    public function testSaveAndRunNowFollowsPlesksSaveWhileTheFormIsSent(): void
+    {
+        $html = self::add();
+        $script = PageMarkup::script($html, 'relical-job');
+
+        // (1) the class 'action' comes off whenever it comes back, only
+        // while Save and run now stands on the page (a remove of a class
+        // that is not there would still be a change of the attribute, and
+        // the watch would wake itself without end).
+        self::assertStringContainsString(
+            "function followSave() { if (send.classList.contains('action') && document.getElementById(cfg.saveRun.id)) { send.classList.remove('action'); }",
+            $script
+        );
+        // (2) Save and run now disabled, with Plesk's class, while Save is,
+        // and both taken back when Save is enabled again.
+        self::assertStringContainsString(
+            "var off = send.disabled || send.classList.contains('disabled'); button.disabled = off; button.classList.toggle('disabled', off); }",
+            $script
+        );
+        // The watch on Save's class and disabled state, for as long as the
+        // page lives: an observer that is never disconnected.
+        self::assertStringContainsString(
+            "followSave(); if (window.MutationObserver) { new MutationObserver(followSave).observe(send, {attributes: true, attributeFilter: ['class', 'disabled']}); } if (document.readyState !== 'complete') { window.addEventListener('load', followSave); }",
+            $script
+        );
+        self::assertStringNotContainsString('disconnect(', $script);
+        self::assertStringNotContainsString('plainSave', $script, 'the one-off removal is gone');
+        self::assertLessThan(
+            strpos($script, 'new MutationObserver(followSave)'),
+            strpos($script, 'send.parentNode.insertBefore(button, send);'),
+            'the watch starts once the button is placed'
+        );
+        // A press still posts as before: the button sends through Save.
+        self::assertStringContainsString("button.addEventListener('click', function () { viaSaveRun = true; send.click(); });", $script);
+
+        // (3) only on Add a job.
+        $saved = self::edit(self::job(), self::runsResults(), self::locks());
+        self::assertStringNotContainsString('followSave', $saved);
+        self::assertStringNotContainsString('.observe(send', $saved);
+        self::assertStringNotContainsString("button.classList.toggle('disabled'", $saved);
+
+        // (4) without the script: Plesk's Save as Plesk draws it, no button
+        // of ours, nothing disabled.
+        self::assertStringContainsString('<button type="submit" id="btn-send"></button>', $html);
+        self::assertStringNotContainsString('id="relical-save-run"', $html);
+        self::assertDoesNotMatchRegularExpression('/<button[^>]*id="btn-send"[^>]*disabled/', $html);
     }
 
     /**

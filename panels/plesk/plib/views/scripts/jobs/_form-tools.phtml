@@ -25,7 +25,8 @@
  * these parts:" is chosen, shows the Log files tick only while Website
  * files is part of the job, opens and closes More options, and adds "Save
  * and run now" before Plesk's Save, in Plesk's primary style, with Save
- * drawn as an ordinary button. Under "The whole subscription" the built
+ * drawn as an ordinary button for as long as the page lives, and
+ * disabled whenever Plesk disables its Save while the form is sent. Under "The whole subscription" the built
  * ticks show ticked and greyed. In Keep it shows the hours row while
  * Run this job is Hourly or when its count was above 0 as the page
  * opened, and the newest row only then; a row it hides has its box set
@@ -288,9 +289,7 @@ $coversBoxes = BackupJobsView::coversBoxes();
             form.addEventListener('submit', function () { if (!pressed) { runNow.value = ''; } }, true);
         }
         // Plesk's own primary style, and Plesk's Save drawn as an ordinary
-        // button, so one button is primary (SCREENS-3 6j). Plesk's button
-        // script stands inside the form, before this one; the class is
-        // taken off again once the page has loaded, in case it draws late.
+        // button, so one button is primary (SCREENS-3 6j).
         var button = document.createElement('button');
         button.type = 'button';
         button.className = 'btn action';
@@ -298,9 +297,24 @@ $coversBoxes = BackupJobsView::coversBoxes();
         button.textContent = cfg.saveRun.label;
         button.addEventListener('click', function () { viaSaveRun = true; send.click(); });
         send.parentNode.insertBefore(button, send);
-        function plainSave() { send.classList.remove('action'); }
-        plainSave();
-        if (document.readyState !== 'complete') { window.addEventListener('load', plainSave); }
+        // Plesk's form script disables its Save (the property and the
+        // class 'disabled') while the form is being sent, and after a
+        // refused save enables it and gives it the class 'action' back.
+        // A watch on Save for as long as the page lives takes 'action' off
+        // again while Save and run now stands on the page (only when it is
+        // there: a removal changes the attribute even when the class is
+        // absent, and the watch would wake itself without end), and lets
+        // Save and run now follow Save in being disabled and enabled, so
+        // a second press while a post is on its way does nothing.
+        function followSave() {
+            if (send.classList.contains('action') && document.getElementById(cfg.saveRun.id)) { send.classList.remove('action'); }
+            var off = send.disabled || send.classList.contains('disabled');
+            button.disabled = off;
+            button.classList.toggle('disabled', off);
+        }
+        followSave();
+        if (window.MutationObserver) { new MutationObserver(followSave).observe(send, {attributes: true, attributeFilter: ['class', 'disabled']}); }
+        if (document.readyState !== 'complete') { window.addEventListener('load', followSave); }
     }
 
     showKeepRows();
