@@ -420,6 +420,37 @@ final class RestoreRequestTest extends TestCase
     }
 
     /**
+     * The status page reads no job list: it carries the job its URL names
+     * on to its links (the page Back to the backups opens checks it
+     * against the list, as every restore page does), after the same check
+     * of its form; a customer's status page ignores it, as the customer's
+     * other restore pages do.
+     */
+    public function testTheStatusPageCarriesTheJobItsUrlNames(): void
+    {
+        // An administrator: the job, or the copies without a job ('').
+        self::assertSame('j2', RestoreRequest::statusJob('j2', true));
+        self::assertSame('j20261116-a1', RestoreRequest::statusJob('j20261116-a1', true));
+        self::assertSame('', RestoreRequest::statusJob('', true));
+        // No job in the URL: the links stay as built.
+        self::assertNull(RestoreRequest::statusJob(null, true));
+        // A customer: never a job, whatever the request says.
+        self::assertNull(RestoreRequest::statusJob('j2', false));
+        self::assertNull(RestoreRequest::statusJob('<b>', false));
+        self::assertNull(RestoreRequest::statusJob(['j1'], false));
+        self::assertNull(RestoreRequest::statusJob(null, false));
+
+        foreach (['J1', '../j1', 'j1"><script>', 'j1&id=x', "j1\n", 'x1', 'j', 'j' . str_repeat('a', 32), ['j1'], 7] as $param) {
+            try {
+                RestoreRequest::statusJob($param, true);
+                self::fail(var_export($param, true) . ' was accepted');
+            } catch (InvalidArgumentException $e) {
+                self::assertSame(RestoreRequest::CHOOSE_JOB, $e->getMessage());
+            }
+        }
+    }
+
+    /**
      * "No job (the nightly backup)" is offered only on a server that has the
      * 0.3.0 settings; there a request for it is refused like any job that
      * is not in the list, and the first job is the default. With no job

@@ -39,8 +39,12 @@ final class RestoreJobPagesTest extends TestCase
     public function testTheJobIsTakenOnlyFromTheListTheRootScriptReturns(): void
     {
         $source = self::source(self::CONTROLLER);
-        // The request's job is read in one place, and only handed to the choice from the list.
-        self::assertSame(1, substr_count($source, "getParam('job')"));
+        // The request's job is read in two places: handed to the choice from
+        // the list, and on the status page only to the check of its form,
+        // which carries it on to the page's links and reads nothing with it
+        // (testAStatusPageKeepsTheJobItWasStartedFrom).
+        self::assertSame(2, substr_count($source, "getParam('job')"));
+        self::assertSame(1, substr_count(self::method('public function statusAction()'), "getParam('job')"));
         self::assertStringContainsString("\$job = RestoreRequest::job(\$list['jobs'], \$this->getRequest()->getParam('job'), \$this->access->isAdmin(), \$nightly);", $source);
         $choose = self::method('private function chooseJob(string $unit): bool');
         self::assertStringContainsString('$list = $this->jobList();', $choose);
@@ -79,6 +83,8 @@ final class RestoreJobPagesTest extends TestCase
         $status = self::method('public function statusAction()');
         self::assertStringNotContainsString('chooseJob', $status);
         self::assertStringNotContainsString('$this->job', $status);
+        self::assertStringNotContainsString('backups(', $status);
+        self::assertStringNotContainsString('jobList(', $status);
         // The mail restore names the chosen job; the mailboxes are the live ones, read without a job.
         $mail = self::method('public function mailAction()');
         self::assertStringContainsString("RestoreRequest::mail(\$this->subscription(), \$form->getValues(), \$mailboxes['mailboxes'], \$points['points'], \$this->job)", $mail);
@@ -99,6 +105,53 @@ final class RestoreJobPagesTest extends TestCase
         // Every link and form keeps the job once a list is there, and only then.
         $url = self::method('private function url(string $action, array $query = []): string');
         self::assertMatchesRegularExpression("/if \\(\\\$this->jobs !== \\[\\]\\) \\{\\s*\\\$query\\['job'\\] = \\\$this->job;\\s*\\}/", $url);
+    }
+
+    /**
+     * A restore started from a job keeps it: the answer to the mail, files
+     * and database forms sends the browser to the status page with the
+     * job (url() adds it once the job list is there), and the status page
+     * carries the job its URL names on to its reload, Reload now and Back
+     * to the backups, so Back opens the restore points of that job. The
+     * status page reads no job list for it (one root call on each reload,
+     * restore-result.php, as built): the job passes only the check of its
+     * form (RestoreRequest::statusJob, RestoreRequestTest), and the page
+     * Back opens checks it against the list, as every restore page does.
+     * A malformed job is refused as the other restore pages refuse a job
+     * they do not offer; without a job in the URL, and for a customer,
+     * every link is as built.
+     */
+    public function testAStatusPageKeepsTheJobItWasStartedFrom(): void
+    {
+        $source = self::source(self::CONTROLLER);
+        // (1) Every restore starts through start(), after its page chose the job.
+        self::assertStringContainsString('$this->start($args);', self::method('public function mailAction()'));
+        self::assertStringContainsString('$this->start(RestoreRequest::files(', self::method('public function filesAction()'));
+        self::assertStringContainsString('$this->start(RestoreRequest::database(', self::method('public function databaseAction()'));
+        self::assertSame(3, substr_count($source, '$this->start('));
+        $start = self::method('private function start(array $args): void');
+        self::assertStringEndsWith("\$this->_helper->json(['redirect' => \$this->url('status', ['id' => \$id])]);", rtrim($start));
+        $url = self::method('private function url(string $action, array $query = []): string');
+        self::assertMatchesRegularExpression("/\\\$query = \\['dom_id' => \\\$this->domainId\\] \\+ \\\$query;\\s*if \\(\\\$this->jobs !== \\[\\]\\) \\{\\s*\\\$query\\['job'\\] = \\\$this->job;\\s*\\} elseif \\(\\\$this->statusJob !== null\\) \\{\\s*\\\$query\\['job'\\] = \\\$this->statusJob;\\s*\\}/", $url);
+
+        // (2) The status page takes the job right after the gate, before any
+        // read, and builds its reload, Reload now and Back with it.
+        $status = self::method('public function statusAction()');
+        self::assertMatchesRegularExpression(
+            "/public function statusAction\\(\\)\\s*\\{\\s*if \\(!\\\$this->gate\\('status'\\)\\) \\{\\s*return;\\s*\\}\\s*try \\{\\s*\\\$this->statusJob = RestoreRequest::statusJob\\(\\\$this->getRequest\\(\\)->getParam\\('job'\\), \\\$this->access->isAdmin\\(\\)\\);\\s*\\} catch \\(InvalidArgumentException \\\$e\\) \\{\\s*\\\$this->_status->addMessage\\('error', \\\$e->getMessage\\(\\)\\);\\s*\\\$this->redirectTo\\(\\\$this->url\\('index'\\)\\);\\s*return;\\s*\\}\\s*\\\$this->view->backUrl = \\\$this->url\\('index'\\);/",
+            $source
+        );
+        self::assertStringContainsString("\$this->view->refreshUrl = \$id !== '' ? \$this->url('status', ['id' => \$id]) : '';", $status);
+        // The job is set nowhere else, and only a status page has one.
+        self::assertSame(1, substr_count($source, '$this->statusJob = '));
+        self::assertStringContainsString('private ?string $statusJob = null;', $source);
+        // (3) No job in the URL, or a customer: statusJob() gives null and url()
+        // adds nothing; the job list stays empty on the status page.
+        self::assertStringNotContainsString('$this->jobs = ', $status);
+
+        // (5) One root call on each reload, as built: the restore's record.
+        self::assertSame(1, substr_count($status, 'RootScripts::run('));
+        self::assertStringContainsString("RootScripts::run('restore-result.php', [\$id], self::SCRIPT_TIMEOUT)", $status);
     }
 
     /**
