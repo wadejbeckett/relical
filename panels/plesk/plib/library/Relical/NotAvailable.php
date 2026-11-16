@@ -48,18 +48,15 @@ final class NotAvailable
      * A disabled button of our own markup: a span with its text (never
      * empty), then the grey note on the same line. $note is NOTE for a part
      * that is not built, or the reason a built button cannot be used yet
-     * ("Add a destination first"). The markup is escaped.
+     * ("Add a destination first"). An empty $note prints no note: a row
+     * whose pill says "Not available yet" already says it once (SCREENS-4
+     * V11). The markup is escaped.
      */
     public static function button(string $text, string $id, string $note = self::NOTE): string
     {
         $e = static fn (string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $button = sprintf('<span class="relical-button" aria-disabled="true" id="%s">%s</span>', $e($id), $e($text));
 
-        return sprintf(
-            '<span class="relical-button" aria-disabled="true" id="%s">%s</span> <span class="%s">%s</span>',
-            $e($id),
-            $e($text),
-            self::NOTE_CLASS,
-            $e($note)
-        );
+        return $note === '' ? $button : sprintf('%s <span class="%s">%s</span>', $button, self::NOTE_CLASS, $e($note));
     }
 }

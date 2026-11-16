@@ -12,6 +12,8 @@ use DOMXPath;
 use Noiz\Relical\BackupJobRules;
 use Noiz\Relical\BackupJobsView;
 use Noiz\Relical\DestinationsView;
+use Noiz\Relical\NotAvailable;
+use Noiz\Relical\Overview;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
@@ -21,7 +23,13 @@ use ReflectionMethod;
  * used now and on its control's line (V1, V1a, V2), Plesk's own main
  * buttons (V3, V3a), helper lines and results as Plesk's hint (V4), each
  * result under its button (V4a), and a saved destination's Last test
- * written by its Test connection (C13). The pages are rendered with the
+ * written by its Test connection (C13); and those S4-V1b builds: dates in
+ * the list form in every list and the Jobs tile (V5), lists that keep
+ * their parts together, take the page's width and scroll in their own box
+ * (V6, V6a, V6b), Overview's steps in one set of columns with one rule
+ * under them and step 3's "Not available yet" said once (V10, V11), a job
+ * that is off named on Overview (8a), and messages with a full stop (V13).
+ * The pages are rendered with the
  * view stand-ins of the tests that own them (their private helpers,
  * called by reflection), so every page is drawn as those tests draw it.
  */
@@ -411,5 +419,284 @@ final class VisualRulesTest extends TestCase
         foreach (['new Date', 'Date.now', 'toLocale'] as $clock) {
             self::assertStringNotContainsString($clock, $script, $clock);
         }
+    }
+
+    // ----- S4-V1b: (5) dates in lists -----
+
+    /** The fixed clock of S4-V1b's tests: Monday 16 November 2026, 14:40 in the server's zone. */
+    private const V1B_NOW = '2026-11-16T12:40:00Z';
+
+    /** The three list forms against V1B_NOW, each with the UTC time it is made from. */
+    private const LIST_TIMES = [
+        'today 14:40' => '2026-11-16T12:40:00Z',
+        'Fri 13 Nov 14:40' => '2026-11-13T12:40:00Z',
+        'Fri 1 Jan 2027 14:40' => '2027-01-01T12:40:00Z',
+    ];
+
+    /** The report's `jobs` with one entry for job j1 that last ran at $time, OK, with one good row for example.test. */
+    private static function ranAt(string $time, string $job = 'j1'): array
+    {
+        return ['job' => $job, 'ok' => true, 'failed' => 0, 'last_run' => $time, 'last_success' => $time, 'warning' => '', 'rows' => [
+            ['subscription' => 'example.test', 'unit' => 'files', 'ok' => true, 'time' => $time, 'error' => ''],
+        ]];
+    }
+
+    /** @param list<array<string, mixed>> $entries */
+    private static function report(array $entries): array
+    {
+        return BackupJobsView::results(0, (string) json_encode(['jobs' => $entries]), false);
+    }
+
+    private static function v1bNow(): DateTimeImmutable
+    {
+        return new DateTimeImmutable(self::V1B_NOW);
+    }
+
+    public function testEveryListAndTheTileGiveTheListFormAndTheFactsKeepTheFactForm(): void
+    {
+        $now = self::v1bNow();
+        $record = self::job(['files', 'db']);
+        $locks = self::call(BackupJobsViewTest::class, 'locks');
+        foreach (self::LIST_TIMES as $want => $utc) {
+            $results = self::report([self::ranAt($utc)]);
+            $jobs = BackupJobsView::rows([$record], ['d1' => 'Backup server'], $results, $locks, [BackupJobsViewTest::class, 'jobUrl'], self::zone(), null, $now);
+            self::assertSame($want, $jobs[0]['last_run']['time'], 'the Jobs list\'s Last run');
+
+            $destination = self::call(DestinationsViewTest::class, 'record', 'd1', 'Storage two', false, ['time' => $utc, 'ok' => true, 'message' => 'Connected.']);
+            self::assertSame($want, DestinationsView::rows([$destination], static fn (string $id): string => '/' . $id, self::zone(), $now)[0]['test']['time'], 'the Destinations list\'s Last test');
+
+            $subscriptions = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [$record], $results, static fn (int $id): string => '/r/' . $id, self::zone(), $now);
+            self::assertSame($want, $subscriptions[0]['last_backup']['time'], 'Overview\'s Last backup');
+
+            $tile = Overview::jobsTile([$record], $results, self::zone(), $now);
+            self::assertSame($want, $tile['last_run'], 'the Jobs tile');
+            // The facts and the tile's hover title keep the fact form.
+            $fact = (new DateTimeImmutable($utc))->setTimezone(self::zone())->format('j M Y H:i');
+            self::assertSame($fact, $tile['last_run_full'], 'the tile\'s title');
+            self::assertSame($fact, BackupJobsView::facts($record, $results, $locks, self::zone())['status']['time'], 'the job\'s Status');
+            self::assertSame($fact, DestinationsView::facts($destination, null, self::zone())['test']['time'], 'the destination\'s Last test');
+        }
+        self::assertSame('16 Nov 2026 14:40', BackupJobsView::facts($record, self::report([self::ranAt('2026-11-16T12:40:00Z')]), $locks, self::zone())['status']['time']);
+        self::assertSame('16 Nov 2026 14:40', DestinationsView::facts(self::call(DestinationsViewTest::class, 'record', 'd1', 'Storage two', false, ['time' => '2026-11-16T12:40:00Z', 'ok' => true, 'message' => 'Connected.']), null, self::zone())['test']['time']);
+        // A Failed or Warning Last run takes the same form.
+        $failed = self::ranAt('2026-11-13T12:40:00Z');
+        $failed['ok'] = false;
+        $failed['rows'][0]['ok'] = false;
+        $failed['rows'][0]['error'] = 'restic backup: exit 1';
+        $row = BackupJobsView::rows([$record], [], self::report([$failed]), $locks, [BackupJobsViewTest::class, 'jobUrl'], self::zone(), null, $now)[0]['last_run'];
+        self::assertSame(['Failed', 'Fri 13 Nov 14:40'], [$row['word'], $row['time']]);
+        $failedRow = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [$record], self::report([$failed]), static fn (int $id): string => '/r/' . $id, self::zone(), $now)[0]['last_backup'];
+        self::assertSame(['Failed', 'Fri 13 Nov 14:40'], [$failedRow['word'], $failedRow['time']]);
+    }
+
+    public function testTheJobsListWithoutAClockStillGivesLastRunInTheListForm(): void
+    {
+        // rows() takes the current time when no clock is given, so a
+        // caller that leaves $now out never gets the fact form in a list.
+        $row = BackupJobsView::rows([self::job(['files', 'db'])], [], self::report([self::ranAt('2020-11-13T12:40:00Z')]), self::call(BackupJobsViewTest::class, 'locks'), [BackupJobsViewTest::class, 'jobUrl'], self::zone())[0]['last_run'];
+        self::assertSame(['OK', 'Fri 13 Nov 2020 14:40'], [$row['word'], $row['time']]);
+    }
+
+    // ----- S4-V1b: (5) and (6) lists that keep their parts together -----
+
+    /** @return array<string, string> the three lists, each with a row, as their pages draw them */
+    private static function lists(): array
+    {
+        $now = self::v1bNow();
+        $record = self::job(['files', 'db']);
+        $results = self::report([self::ranAt('2026-11-13T12:40:00Z')]);
+        $rows = BackupJobsView::rows([$record], ['d1' => 'Backup server'], $results, self::call(BackupJobsViewTest::class, 'locks'), [BackupJobsViewTest::class, 'jobUrl'], self::zone(), null, $now);
+        $destination = self::call(DestinationsViewTest::class, 'record', 'd1', 'Storage two', false, ['time' => '2026-11-13T12:40:00Z', 'ok' => true, 'message' => 'Connected.']);
+        $overview = self::call(OverviewPageTest::class, 'vars', [
+            'rows' => Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [$record], $results, static fn (int $id): string => '/r/' . $id, self::zone(), $now),
+        ]);
+
+        return [
+            'jobs' => self::call(BackupJobsViewTest::class, 'index', $rows),
+            'destinations' => self::call(DestinationsViewTest::class, 'render', self::VIEWS . 'index/destinations.phtml', [
+                'tabs' => [], 'zone' => '', 'addUrl' => '/add', 'error' => '',
+                'rows' => DestinationsView::rows([$destination], static fn (string $id): string => '/' . $id, self::zone(), $now),
+            ]),
+            'overview' => self::call(OverviewPageTest::class, 'render', $overview),
+        ];
+    }
+
+    public function testEachListScrollsInItsOwnBoxAndKeepsItsPartsTogether(): void
+    {
+        $lists = self::lists();
+        $ids = ['jobs' => 'relical-jobs-table', 'destinations' => 'relical-destinations-table', 'overview' => 'relical-subscriptions-table'];
+        foreach ($ids as $page => $id) {
+            $x = self::xpath($lists[$page]);
+            $table = $x->query('//table[@id="' . $id . '"]')->item(0);
+            self::assertInstanceOf(DOMElement::class, $table, $page);
+            self::assertSame(['relical-table'], self::classes($table), $page . ': the list keeps its class');
+            $box = $table->parentNode;
+            self::assertInstanceOf(DOMElement::class, $box);
+            self::assertSame(['relical-list'], self::classes($box), $page . ': the table stands in its own box');
+        }
+        $rules = self::rules('index/_destination-style.phtml');
+        // V6b: the box scrolls sideways, never the page; V6: the list takes the page's width.
+        self::assertSame('overflow-x: auto; margin: 6px 0 12px;', $rules['.relical-list'] ?? null);
+        self::assertSame('width: 100%; margin: 0;', $rules['.relical-list > .relical-table'] ?? null);
+        // V6: a name, a date with its time, a number with its unit and a pill never break inside.
+        self::assertSame('white-space: nowrap;', $rules['.relical-list .relical-nowrap, .relical-list .relical-pill'] ?? null);
+
+        // The Jobs list: Name and Destination whole; Keeps breaks only after " · "; Last run's pill with its time; Next run whole.
+        $jobs = $lists['jobs'];
+        self::assertStringContainsString('<td class="relical-nowrap"><a href="/jobs/edit?id=j1">Website backup</a></td>', $jobs);
+        self::assertStringContainsString('<td class="relical-nowrap">Backup server</td>', $jobs);
+        self::assertStringContainsString('<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>', $jobs);
+        self::assertStringContainsString('<td class="relical-list-when"><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> Fri 13 Nov 14:40</span></td>', $jobs);
+        self::assertMatchesRegularExpression('#<td class="relical-list-when relical-nowrap">[^<]*</td>\s*</tr>#', $jobs);
+        self::assertStringContainsString('<th>Runs</th><th>Keeps</th><th class="relical-list-when">Last run</th><th class="relical-list-when">Next run</th>', $jobs);
+        // V6a: Last run and Next run as wide as "Warning" or "Running" with "Fri 31 Dec 2027 23:59".
+        self::assertSame('width: 15.5em;', self::rules('jobs/_style.phtml')['#relical-jobs-table .relical-list-when'] ?? null);
+
+        // The Destinations list: Name whole, the pill with its time.
+        $destinations = $lists['destinations'];
+        self::assertStringContainsString('<td class="relical-nowrap"><a href="/d1">Storage two</a></td>', $destinations);
+        self::assertStringContainsString('<td><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> Fri 13 Nov 14:40</span></td>', $destinations);
+
+        // Overview's Subscriptions: the name and the Jobs whole, the pill with its time.
+        $overview = $lists['overview'];
+        self::assertStringContainsString('<td class="relical-nowrap">example.test</td>', $overview);
+        self::assertStringContainsString('<td><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> Fri 13 Nov 14:40</span></td>', $overview);
+        self::assertStringContainsString('<td class="relical-nowrap">Website backup</td>', $overview);
+    }
+
+    public function testAKeepsCellOfOnePartIsOneGroup(): void
+    {
+        $record = self::job(['files', 'db']);
+        $record['keep'] = ['hourly' => 0, 'daily' => 0, 'weekly' => 0, 'monthly' => 0, 'yearly' => 0, 'last' => 0, 'everything' => true];
+        $rows = BackupJobsView::rows([$record], [], self::report([]), self::call(BackupJobsViewTest::class, 'locks'), [BackupJobsViewTest::class, 'jobUrl'], self::zone(), null, self::v1bNow());
+        self::assertStringContainsString('<td><span class="relical-nowrap">Every backup</span></td>', self::call(BackupJobsViewTest::class, 'index', $rows));
+    }
+
+    // ----- S4-V1b: (6) Overview's steps -----
+
+    public function testOverviewsStepsShareOneSetOfColumnsAndStep3SaysNotAvailableYetOnce(): void
+    {
+        foreach (['both steps done' => self::call(OverviewPageTest::class, 'vars'), 'nothing set up' => self::call(OverviewPageTest::class, 'noJob', [])] as $state => $vars) {
+            $html = self::call(OverviewPageTest::class, 'render', $vars);
+            $x = self::xpath($html);
+            $step3 = $x->query('//*[@id="relical-step-recovery"]')->item(0);
+            self::assertInstanceOf(DOMElement::class, $step3);
+            self::assertSame(1, substr_count($step3->textContent, NotAvailable::NOTE), $state . ': step 3 says "Not available yet" once');
+            self::assertSame(1, $x->query('.//*[' . self::hasClass('relical-pill') . ' and normalize-space()="Not available yet"]', $step3)->length, $state . ': the pill stays');
+            self::assertSame(0, $x->query('.//*[' . self::hasClass(NotAvailable::NOTE_CLASS) . ']', $step3)->length, $state . ': no grey note');
+            self::assertSame('Set up recovery', $x->query('//*[@id="relical-step-recovery-button"]')->item(0)->textContent);
+            self::assertSame(1, $x->query('//hr[' . self::hasClass('relical-rule') . ']')->length, $state . ': one rule');
+            // Every step has its four cells in the same order: number, text, button, pill.
+            foreach ($x->query('//*[' . self::hasClass('relical-step') . ']') as $step) {
+                $cells = [];
+                foreach ($step->childNodes as $child) {
+                    if ($child instanceof DOMElement) {
+                        $cells[] = self::classes($child)[0] ?? '';
+                    }
+                }
+                self::assertSame(['relical-step-number', 'relical-step-main', 'relical-step-action', 'relical-step-state'], $cells, $state . ': ' . $step->getAttribute('id'));
+            }
+        }
+        $rules = self::rules('index/index.phtml');
+        // V10: one grid on the block; each step takes its columns (subgrid), with fixed columns where subgrid is not known.
+        self::assertSame('max-width: 900px; margin: 0 0 20px; display: grid; grid-template-columns: 24px minmax(0, 1fr) auto auto; column-gap: 14px;', $rules['#relical-setup'] ?? null);
+        self::assertSame('grid-column: 1 / -1;', $rules['#relical-setup > *'] ?? null);
+        self::assertSame('display: grid; grid-template-columns: 24px minmax(0, 1fr) 11em 9em; grid-template-columns: subgrid; column-gap: 14px; align-items: center; padding: 10px 0; border-bottom: 1px solid #ececec;', $rules['#relical-setup > .relical-step'] ?? null);
+        // The number stands at the top of its step; button and pill on the row's centre line (align-items: center).
+        self::assertStringStartsWith('align-self: start;', $rules['.relical-step-number'] ?? '');
+        self::assertSame('text-align: right;', $rules['.relical-step-state'] ?? null);
+        // The last step draws no line of its own: the rule under it is the one line.
+        self::assertSame('border-bottom: 0;', $rules['#relical-setup > .relical-step:last-of-type'] ?? null);
+        self::assertArrayNotHasKey('.relical-step', $rules, 'the flex row of slice 3 is gone');
+    }
+
+    public function testADisabledButtonWithAnEmptyNotePrintsNoNote(): void
+    {
+        self::assertSame('<span class="relical-button" aria-disabled="true" id="x">Set up recovery</span>', NotAvailable::button('Set up recovery', 'x', ''));
+        self::assertSame('<span class="relical-button" aria-disabled="true" id="x">Add a job</span> <span class="relical-not-available">Add a destination first</span>', NotAvailable::button('Add a job', 'x', 'Add a destination first'));
+        self::assertSame('<span class="relical-button" aria-disabled="true" id="x">Recover a lost server</span> <span class="relical-not-available">Not available yet</span>', NotAvailable::button('Recover a lost server', 'x'));
+        $steps = Overview::setupSteps([], [], self::zone());
+        self::assertSame(['', 'Add a destination first', ''], array_column($steps, 'note'));
+        self::assertSame(NotAvailable::NOTE, $steps[2]['pill']);
+    }
+
+    // ----- S4-V1b: (8) a job that is off on Overview -----
+
+    public function testOverviewNamesAJobThatIsOff(): void
+    {
+        $now = self::v1bNow();
+        $on = self::job(['files', 'db']);
+        $off = BackupJobRules::create('j2', BackupJobRules::values([
+            'name' => 'Big sites', 'sources' => ['files'], 'leave_out_logs' => true, 'destination' => 'd1', 'runs' => BackupJobRules::DEFAULT_RUNS, 'keep' => BackupJobRules::DEFAULT_KEEP,
+        ], ['d1']), 'admin', '2026-11-11T09:00:00Z');
+        $off['enabled'] = false;
+        $results = self::report([self::ranAt('2026-11-16T10:00:00Z'), self::ranAt('2026-11-16T11:00:00Z', 'j2')]);
+        $destination = self::call(DestinationsViewTest::class, 'record', 'd1', 'Storage two', false, null);
+
+        // The tile: an off job still counts by its last run; the notes add "1 off" after the others.
+        $tile = Overview::jobsTile([$on, $off], $results, self::zone(), $now);
+        self::assertSame('2 OK · 0 failed', $tile['line']);
+        self::assertSame(['1 off'], $tile['notes']);
+        $warned = self::ranAt('2026-11-01T01:00:00Z', 'j2');
+        $warned['warning'] = 'the newest good backup (2026-11-01T01:00:00Z) is older than 48 hours';
+        $both = Overview::jobsTile([$on, $off], self::report([self::ranAt('2026-11-16T10:00:00Z'), $warned]), self::zone(), $now, ['j1']);
+        self::assertSame(['1 warning', '1 running', '1 off'], $both['notes'], 'after the warnings and running notes');
+        $off2 = $off;
+        $off2['id'] = 'j3';
+        self::assertSame(['2 off'], Overview::jobsTile([$on, $off, $off2], $results, self::zone(), $now)['notes']);
+        self::assertSame([], Overview::jobsTile([$on], $results, self::zone(), $now)['notes'], 'no job off, no note');
+
+        // Step 2's grey line.
+        self::assertSame('2 jobs, 1 off', Overview::setupSteps([$destination], [$on, $off], self::zone())[1]['done']);
+        self::assertSame('Big sites, off', Overview::setupSteps([$destination], [$off], self::zone())[1]['done']);
+        self::assertSame('Website backup', Overview::setupSteps([$destination], [$on], self::zone())[1]['done']);
+        self::assertSame('2 jobs', Overview::setupSteps([$destination], [$on, $on], self::zone())[1]['done']);
+
+        // The Subscriptions table's Jobs column.
+        $rows = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [$on, $off], $results, static fn (int $id): string => '/r/' . $id, self::zone(), $now);
+        self::assertSame('Big sites, off, Website backup', $rows[0]['jobs']);
+        self::assertSame('Big sites, off', Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [$off], $results, static fn (int $id): string => '/r/' . $id, self::zone(), $now)[0]['jobs']);
+        $third = self::job(['db']);
+        $third['id'] = 'j4';
+        self::assertSame('3 jobs, 1 off', Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [$on, $off, $third], $results, static fn (int $id): string => '/r/' . $id, self::zone(), $now)[0]['jobs']);
+
+        // The page shows them.
+        $html = self::call(OverviewPageTest::class, 'render', self::call(OverviewPageTest::class, 'vars', [
+            'steps' => Overview::setupSteps([$destination], [$on, $off], self::zone()),
+            'tile' => $tile,
+            'rows' => $rows,
+        ]));
+        self::assertStringContainsString('<div class="relical-muted" id="relical-step-jobs-done">2 jobs, 1 off</div>', $html);
+        self::assertStringContainsString('<div class="relical-tile-note">1 off · last run', $html);
+        self::assertStringContainsString('<td class="relical-nowrap">Big sites, off, Website backup</td>', $html);
+    }
+
+    // ----- S4-V1b: (10) messages with a full stop -----
+
+    public function testTheMessagesEndWithAFullStop(): void
+    {
+        self::assertSame('Job Website backup saved.', BackupJobsView::saved('Website backup'));
+        self::assertSame(['level' => 'info', 'message' => 'Job Website backup saved.'], BackupJobsView::added('Website backup', null), 'J1');
+        self::assertSame(
+            ['level' => 'info', 'message' => 'Job Website backup saved. Website backup started. This page shows when it has finished.'],
+            BackupJobsView::added('Website backup', ['level' => 'info', 'message' => 'Website backup started. This page shows when it has finished.', 'started' => true]),
+            'J2, unchanged'
+        );
+        self::assertSame(
+            ['level' => 'error', 'message' => 'Job Website backup saved. Website backup could not be started: the jobs timer is missing.'],
+            BackupJobsView::added('Website backup', ['level' => 'error', 'message' => 'Website backup could not be started: the jobs timer is missing.', 'started' => false]),
+            'J3, unchanged'
+        );
+        self::assertSame('Destination Storage two saved; test OK.', DestinationsView::saved('Storage two', true), 'D1');
+        self::assertSame('Destination saved; test OK.', DestinationsView::saved('Storage two', false), 'D2');
+        self::assertSame('Back up must be the whole subscription or only these parts.', BackupJobsView::BACK_UP_BAD);
+        // A refused Back up says it once, with one stop.
+        $outcome = BackupJobsView::saveNew(
+            self::call(BackupJobsViewTest::class, 'post', BackupJobsView::addFields(['d1' => 'Backup server']), ['job_name' => 'Daily backup', 'job_back_up' => 'everything']),
+            ['d1'],
+            'admin',
+            static fn (array $args): array => throw new \LogicException('nothing is sent')
+        );
+        self::assertSame('Back up must be the whole subscription or only these parts.', $outcome['message']);
     }
 }

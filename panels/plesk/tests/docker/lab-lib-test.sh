@@ -619,7 +619,7 @@ setup() {
         <div class="relical-step-name">Recovery</div>
         <div class="relical-step-text">A key you keep off this server, so that a lost server can be rebuilt on a new one.</div>
     </div>
-    <div class="relical-step-action"><span class="relical-button" aria-disabled="true" id="relical-step-recovery-button">Set up recovery</span> <span class="relical-not-available">Not available yet</span></div>
+    <div class="relical-step-action"><span class="relical-button" aria-disabled="true" id="relical-step-recovery-button">Set up recovery</span></div>
     <div class="relical-step-state"><span class="relical-pill relical-pill-off">Not available yet</span></div>
 </div>
 <hr class="relical-rule">
@@ -666,7 +666,9 @@ bad_steps 's#and one backup a month for the last 12 months\.#and backups kept fo
 bad_steps 's#<span class="relical-not-available">Add a destination first</span>##' 'step relical-step-jobs has no disabled Add a job (#relical-step-add-job) with the grey "Add a destination first" after it'
 bad_steps 's#<span class="relical-button" aria-disabled="true" id="relical-step-add-job">Add a job</span>#<a href="/modules/relical/index.php/jobs/add" id="relical-step-add-job">Add a job</a>#' 'step relical-step-jobs: Add a job is a link, not disabled'
 bad_steps 's#relical-pill-off">Not available yet#relical-pill-off">Not set up#' 'step relical-step-recovery shows the pill "Not set up" (relical-pill-off), not "Not available yet" (relical-pill-off)'
-bad_steps 's#id="relical-step-recovery-button">Set up recovery</span> <span class="relical-not-available">Not available yet</span>#id="relical-step-recovery-button">Set up recovery</span>#' 'step relical-step-recovery has no disabled Set up recovery'
+bad_steps 's#<span class="relical-button" aria-disabled="true" id="relical-step-recovery-button">Set up recovery</span></div>#<span class="relical-button" id="relical-step-recovery-button">Set up recovery</span></div>#' 'step relical-step-recovery has no disabled Set up recovery (#relical-step-recovery-button) alone in its cell'
+# Slice 3's grey note after step 3's button, which SCREENS-4 V11 removes.
+bad_steps 's#id="relical-step-recovery-button">Set up recovery</span></div>#id="relical-step-recovery-button">Set up recovery</span> <span class="relical-not-available">Not available yet</span></div>#' 'step relical-step-recovery: Set up recovery has a grey note after it'
 bad_steps 's#<span class="relical-step-number">2</span>#<span class="relical-step-number">3</span>#' 'step relical-step-jobs is numbered "3", not 2'
 bad_steps 's#<div class="relical-step-name">Destinations</div>#<div class="relical-step-name">Storage</div>#' 'step relical-step-destinations is named "Storage", not "Destinations"'
 bad_steps 's#<p id="relical-recover-lost">.*</p>##' 'no recover line (#relical-recover-lost)'
@@ -677,7 +679,7 @@ bad_steps 's#class="btn action" id="relical-step-add-destination"#class="relical
 bad_steps 's#class="btn action" id="relical-step-add-destination"#class="btn" id="relical-step-add-destination"#' 'step relical-step-destinations: Add a destination is plain, not primary'
 bad_steps 's#index/destination-add" class#index/destinations" class#' 'step relical-step-destinations: Add a destination leads to "/modules/relical/index.php/index/destinations", not /modules/relical/index.php/index/destination-add'
 if (fix steps "$WORK/fix-overview.html" dest) >/dev/null 2>&1; then fail "the steps check took the state 'dest' without its line"; fi
-pass "the steps check passes release 4's set-up block with nothing set up, with a destination (step 1 Done with its grey line, Add a job primary) and with both (both Done, both buttons plain); it fails release 3's 'Add a destination, then a job.' list, release 2's 'Relical is installed', each state read as another, a grey line of another job or test, and one by one a changed heading, step id, number, name, text, button, link, pill, rule or recover line"
+pass "the steps check passes release 4's set-up block with nothing set up, with a destination (step 1 Done with its grey line, Add a job primary) and with both (both Done, both buttons plain); it fails release 3's 'Add a destination, then a job.' list, release 2's 'Relical is installed', each state read as another, a grey line of another job or test, and one by one a changed heading, step id, number, name, text, button, link, pill, rule or recover line, and step 3's button with slice 3's grey note after it"
 
 fix_passes installed "$WORK/fix-overview.html"
 fix_fails installed "$WORK/fix-overview-r3.html" 'the page says "Add a destination, then a job."'

@@ -91,14 +91,17 @@ final class DestinationsView
     private const TRUSTED = ['none', 'same', 'other'];
 
     /**
-     * The list's rows, by name.
+     * The list's rows, by name. Last test's time is in the list form
+     * (BackupJobsView::listTime(), SCREENS-4 V5) against $now, the
+     * server's clock (now when null).
      *
      * @param list<array<string, mixed>> $records
      * @param callable(string): string   $url the page of a destination id
      * @return list<array{name: string, url: string, type: string, where: string, test: ?array{word: string, time: string}}>
      */
-    public static function rows(array $records, callable $url, DateTimeZone $zone): array
+    public static function rows(array $records, callable $url, DateTimeZone $zone, ?DateTimeImmutable $now = null): array
     {
+        $now ??= new DateTimeImmutable('now');
         $rows = [];
         foreach ($records as $record) {
             $rows[] = [
@@ -106,7 +109,7 @@ final class DestinationsView
                 'url' => $url((string) $record['id']),
                 'type' => DestinationRecord::typeLabel($record),
                 'where' => self::where($record),
-                'test' => self::test($record['last_test'] ?? null, $zone),
+                'test' => self::test($record['last_test'] ?? null, $zone, $now),
             ];
         }
 
@@ -423,7 +426,7 @@ final class DestinationsView
     /** The message after a save: SCREENS-3 section 10, D1 and D2. */
     public static function saved(string $name, bool $added): string
     {
-        return $added ? sprintf('Destination %s saved; test OK', $name) : 'Destination saved; test OK';
+        return $added ? sprintf('Destination %s saved; test OK.', $name) : 'Destination saved; test OK.';
     }
 
     /** The message when Save's test failed (SCREENS-3 4f): the test's message says what to do. */
@@ -470,15 +473,19 @@ final class DestinationsView
     }
 
     /**
+     * A record's last test: its pill word and its time, in the list form
+     * against $now (the list), else in the fact form (a page's facts).
+     *
      * @param mixed $test a record's `last_test`
      * @return ?array{word: string, time: string}
      */
-    private static function test($test, DateTimeZone $zone): ?array
+    private static function test($test, DateTimeZone $zone, ?DateTimeImmutable $now = null): ?array
     {
         if (!is_array($test) || !is_bool($test['ok'] ?? null) || !is_string($test['time'] ?? null)) {
             return null;
         }
+        $time = $now === null ? self::time($test['time'], $zone) : BackupJobsView::listTimeOf($test['time'], $zone, $now);
 
-        return ['word' => $test['ok'] ? 'OK' : 'Failed', 'time' => self::time($test['time'], $zone)];
+        return ['word' => $test['ok'] ? 'OK' : 'Failed', 'time' => $time];
     }
 }

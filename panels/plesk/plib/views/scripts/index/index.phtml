@@ -11,8 +11,23 @@
  * 0.3.0 settings page (index/settings).
  *
  * A step's button is a link of our own markup, primary while its step is
- * not done; a disabled one is a span with its text and a grey note
- * (NotAvailable::button).
+ * not done; a disabled one is a span with its text and, where it gives a
+ * reason, a grey note (NotAvailable::button; step 3's pill says "Not
+ * available yet", so its button has no note, SCREENS-4 V11).
+ *
+ * The three steps share one set of columns (SCREENS-4 V10): the block is a
+ * grid of number, text, button and pill, and each step takes its columns
+ * from it (subgrid), so the button and pill columns are as wide as the
+ * widest button and pill of the three and the texts break at one width.
+ * A browser without subgrid takes the fixed columns before it (11em holds
+ * "Add a destination" with the button's padding, 9em the pill "Not
+ * available yet"). Button and pill stand on the row's centre line. The
+ * last step draws no line of its own: the rule before the recover line is
+ * the one line under step 3.
+ *
+ * The Subscriptions list stands in its own box, which scrolls sideways
+ * when the list is wider than the page (SCREENS-4 V6, V6b); a name, a pill
+ * with its time and the Jobs cell never break inside.
  *
  * The page draws no Plesk form: Run all jobs now is a form of its own
  * markup posting to jobs/run-all with Plesk's forgery token, read from a
@@ -40,14 +55,15 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 .relical-tile-value { font-size: 1.3em; font-weight: 600; }
 .relical-tile-value.relical-muted { font-size: 1em; font-weight: normal; }
 .relical-tile-note { color: #777; font-size: 0.9em; margin-top: 4px; }
-#relical-setup { max-width: 900px; margin: 0 0 20px; }
+#relical-setup { max-width: 900px; margin: 0 0 20px; display: grid; grid-template-columns: 24px minmax(0, 1fr) auto auto; column-gap: 14px; }
+#relical-setup > * { grid-column: 1 / -1; }
 #relical-setup h3 { margin: 0 0 8px; }
-.relical-step { display: flex; align-items: flex-start; gap: 14px; padding: 10px 0; border-bottom: 1px solid #ececec; }
-.relical-step-number { flex: none; width: 24px; height: 24px; line-height: 24px; border-radius: 12px; background: #eee; color: #555; text-align: center; font-weight: 600; }
-.relical-step-main { flex: 1 1 auto; min-width: 0; }
+#relical-setup > .relical-step { display: grid; grid-template-columns: 24px minmax(0, 1fr) 11em 9em; grid-template-columns: subgrid; column-gap: 14px; align-items: center; padding: 10px 0; border-bottom: 1px solid #ececec; }
+#relical-setup > .relical-step:last-of-type { border-bottom: 0; }
+.relical-step-number { align-self: start; width: 24px; height: 24px; line-height: 24px; border-radius: 12px; background: #eee; color: #555; text-align: center; font-weight: 600; }
+.relical-step-main { min-width: 0; }
 .relical-step-name { font-weight: 600; margin-bottom: 2px; }
-.relical-step-action { flex: none; }
-.relical-step-state { flex: none; width: 130px; text-align: right; }
+.relical-step-state { text-align: right; }
 .relical-rule { border: 0; border-top: 1px solid #ddd; margin: 12px 0; }
 .relical-section { margin-top: 24px; }
 .relical-run-now { display: inline; }
@@ -118,7 +134,8 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
 <p class="relical-error"><?php echo $e($this->subscriptionsError); ?></p>
 <?php else: ?>
 <?php if ($this->resultsMessage !== ''): ?><p class="relical-muted"><?php echo $e($this->resultsMessage); ?></p><?php endif; ?>
-<table class="relical-table">
+<div class="relical-list">
+<table id="relical-subscriptions-table" class="relical-table">
     <thead>
         <tr><?php foreach (Overview::SUBSCRIPTION_COLUMNS as $column): ?><th><?php echo $e($column); ?></th><?php endforeach; ?></tr>
     </thead>
@@ -126,14 +143,15 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
         <?php foreach ($this->rows as $row): ?>
         <?php $last = $row['last_backup']; ?>
         <tr>
-            <td><?php echo $e($row['name']); ?></td>
-            <td><?php if ($last['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?><?php endif; ?></td>
-            <td><?php echo $row['jobs'] === '' ? '&ndash;' : $e($row['jobs']); ?></td>
+            <td class="relical-nowrap"><?php echo $e($row['name']); ?></td>
+            <td><?php if ($last['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-nowrap"><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?></span><?php endif; ?></td>
+            <td class="relical-nowrap"><?php echo $row['jobs'] === '' ? '&ndash;' : $e($row['jobs']); ?></td>
             <td><a href="<?php echo $e($row['restore_url']); ?>"><?php echo $e(Overview::RESTORE); ?></a></td>
         </tr>
         <?php endforeach; ?>
     </tbody>
 </table>
+</div>
 <p class="relical-muted"><?php echo $e(DestinationsView::itemsTotal(count($this->rows))); ?></p>
 <?php endif; ?>
 <?php endif; ?>

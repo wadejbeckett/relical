@@ -147,7 +147,8 @@ class IndexController extends pm_Controller_Action
             $records,
             $results,
             static fn (int $id): string => pm_Context::getActionUrl('restore', 'index') . '?' . http_build_query(['dom_id' => $id], '', '&', PHP_QUERY_RFC3986),
-            self::zone()
+            self::zone(),
+            new DateTimeImmutable('now')
         );
     }
 
@@ -355,7 +356,7 @@ class IndexController extends pm_Controller_Action
             $this->view->error = 'The destinations could not be read: ' . RootScripts::error($result);
             return;
         }
-        $this->view->rows = DestinationsView::rows($result['data']['destinations'], [$this, 'destinationUrl'], self::zone());
+        $this->view->rows = DestinationsView::rows($result['data']['destinations'], [$this, 'destinationUrl'], self::zone(), new DateTimeImmutable('now'));
     }
 
     /**
