@@ -3507,6 +3507,24 @@ final class BackupJobsViewTest extends TestCase
     }
 
     /**
+     * THE PAYLOAD: more chips than one mod_wrapper argument carries refuse
+     * the whole save under Name, nothing asked or sent; 800 are saved.
+     */
+    public function testMoreChipsThanThePayloadCarriesRefuseTheWholeSave(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $chips = static fn (int $n): string => implode(',', array_map(static fn (int $i): string => self::guid($i), range(1, $n)));
+        $calls = [];
+        $asked = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, ['job_covers' => 'subscriptions', 'job_covers_subscriptions' => $chips(1000)]), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked));
+        self::assertSame(['job_name' => 'The job must be a JSON object of at most 32768 bytes of printable ASCII.'], $outcome['errors']);
+        self::assertSame([[], []], [$calls, $asked]);
+        $outcome = BackupJobsView::saveNew(self::post($fields, ['job_covers' => 'subscriptions', 'job_covers_subscriptions' => $chips(800)]), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked, self::countAnswer(['subscriptions' => 800])));
+        self::assertTrue($outcome['stored']);
+        self::assertCount(800, self::sentPayload($calls[0])['covers']['items']);
+    }
+
+    /**
      * Rule 29: a saved job's Subscriptions and Except stay outside what it
      * may change; set's payload cannot carry them.
      */

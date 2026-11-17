@@ -1377,6 +1377,10 @@ final class BackupJobsView
             $posted = self::posted($value, $runs, $everything ?? false);
             $errors = self::errorElements(BackupJobRules::errors($posted, $destinations), $posted['keep']) + $errors;
             $payload = self::addPayload($posted);
+            // Read as jobs.php reads it: a payload past what crosses
+            // mod_wrapper (BackupJobRules::PAYLOAD_MAX) is refused here,
+            // before the check at Save asks anything.
+            BackupJobRules::addPayload($payload);
         } catch (Throwable $e) {
             // One full stop, whether the refusal ends with one (BACK_UP_BAD) or not.
             return self::refused(rtrim(ucfirst($e->getMessage()), '.') . '.');

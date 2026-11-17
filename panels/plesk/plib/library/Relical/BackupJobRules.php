@@ -135,11 +135,14 @@ final class BackupJobRules
     public const SET_FIELDS = ['rev', 'name', 'runs', 'leave_out_logs'];
 
     /**
-     * The longest payload the screens send (it crosses mod_wrapper as one
-     * argument): room for "Only these subscriptions" with about 1,600
-     * GUIDs of about 37 bytes each.
+     * The longest payload the screens send. It crosses Plesk's
+     * mod_wrapper as one argument, and mod_wrapper refuses an argument
+     * longer than 32768 bytes ("Command line argument number N is too
+     * long", measured in the lab on 17 November 2026): room for "Only
+     * these subscriptions" with about 800 GUIDs of about 37 bytes each.
+     * A longer payload is refused as a payload.
      */
-    public const PAYLOAD_MAX = 65536;
+    public const PAYLOAD_MAX = 32768;
 
     /** A job's keys in the configuration, in the order the core's fixture writes them. */
     public const CONFIG_KEYS = [

@@ -1492,22 +1492,25 @@ final class BackupJobStoreTest extends TestCase
     }
 
     /**
-     * THE PAYLOAD: "Only these subscriptions" with 1,000 chips crosses as
-     * one argument of at most PAYLOAD_MAX bytes; a longer one is refused.
+     * THE PAYLOAD: it crosses Plesk's mod_wrapper as one argument, which
+     * takes at most 32768 bytes (measured in the lab): "Only these
+     * subscriptions" with 800 chips fits; 1,000 chips are refused as a
+     * payload, never cut.
      */
-    public function testAThousandSubscriptionsFitThePayload(): void
+    public function testEightHundredSubscriptionsFitThePayloadAndAThousandAreRefused(): void
     {
-        self::assertSame(65536, BackupJobRules::PAYLOAD_MAX);
-        $items = array_map(static fn (int $n): string => self::guid($n), range(1, 1000));
+        self::assertSame(32768, BackupJobRules::PAYLOAD_MAX);
+        $items = array_map(static fn (int $n): string => self::guid($n), range(1, 800));
         $json = self::payload(['covers' => ['kind' => 'subscriptions', 'items' => $items]] + self::FORM);
-        self::assertGreaterThan(36000, strlen($json), 'about 37 bytes a GUID');
+        self::assertGreaterThan(29000, strlen($json), 'about 37 bytes a GUID');
+        self::assertLessThanOrEqual(BackupJobRules::PAYLOAD_MAX, strlen($json));
         $record = $this->store()->add('admin', BackupJobRules::addPayload($json), ['d1']);
         self::assertSame($items, $record['covers']['items']);
 
-        $long = self::payload(['name' => str_repeat('a', 10)] + ['covers' => ['kind' => 'subscriptions', 'items' => array_map(static fn (int $n): string => self::guid($n), range(1, 1700))]] + self::FORM);
+        $long = self::payload(['covers' => ['kind' => 'subscriptions', 'items' => array_map(static fn (int $n): string => self::guid($n), range(1, 1000))]] + self::FORM);
         self::assertGreaterThan(BackupJobRules::PAYLOAD_MAX, strlen($long));
         $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage('the job must be a JSON object of at most 65536 bytes of printable ASCII');
+        $this->expectExceptionMessage('the job must be a JSON object of at most 32768 bytes of printable ASCII');
         BackupJobRules::addPayload($long);
     }
 
