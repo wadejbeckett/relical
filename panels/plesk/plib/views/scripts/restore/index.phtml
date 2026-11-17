@@ -16,7 +16,13 @@
  * points, "Save as a file" in a form of our own markup that posts Plesk's
  * forgery token (taken from a pm_Form_Simple rendered for it and never
  * drawn) to restore/config, and "Put it back in Plesk", not available
- * yet. Without `config` (null) nothing of it is drawn.
+ * yet. Without `config` (null) nothing of it is drawn. Its count line
+ * and restore points use the page's one date form, as Mail and the tables
+ * do (SCREENS-4 X18). "Save as a file" takes the height of the main
+ * buttons of ours outside a Plesk form (S4-V2's rule for the toolbars'
+ * .btn.action), and its sentence stands under it at its x (X17). These
+ * rules stand here, by #relical-config, never in restore/_style.phtml,
+ * which the 0.3.0 and customer pages use too.
  *
  * @var pm_View $this
  */
@@ -85,8 +91,9 @@ $points = $this->points;
 <style type="text/css">
 #relical-config > form > .relical-config-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
 #relical-config > form > .relical-config-row > .relical-label { min-width: 120px; }
-#relical-config > form > .relical-config-row > .btn.action { padding: 6px 12px; font: inherit; vertical-align: baseline; margin: 0; }
-#relical-config > form > .relical-config-row > .relical-hint { display: block; flex-basis: 100%; margin-top: 0; max-width: 500px; font-size: 12px; }
+#relical-config > form > .relical-config-stack { display: block; margin: 0 0 8px; }
+#relical-config > form > .relical-config-stack > .btn.action { padding: 7px 13px; font: inherit; vertical-align: baseline; margin: 0; }
+#relical-config > form > .relical-config-stack > .relical-hint { display: block; margin-top: 4px; max-width: 500px; font-size: 12px; }
 </style>
 <div id="relical-config">
 <h3 class="relical-section">Plesk configuration</h3>
@@ -95,7 +102,7 @@ $points = $this->points;
 <?php else: ?>
 <p>
     <?php echo $e(count($config['points'])); ?> restore point<?php echo count($config['points']) === 1 ? '' : 's'; ?>,
-    the latest from <?php echo $e($config['points'][0]['fact']); ?>.
+    the latest from <?php echo $e($config['points'][0]['label']); ?>.
 </p>
 <form method="post" action="<?php echo $e($config['action']); ?>" id="relical-config-form">
     <input type="hidden" name="forgery_protection_token" value="<?php echo $e(BackupJobsView::formToken((string) $config['form'])); ?>">
@@ -103,11 +110,11 @@ $points = $this->points;
         <label class="relical-label" for="relical-config-backup">Restore point</label>
         <select id="relical-config-backup" name="snapshot">
 <?php foreach ($config['points'] as $i => $point): ?>
-            <option value="<?php echo $e($point['id']); ?>"<?php echo $i === 0 ? ' selected' : ''; ?>><?php echo $e($point['fact']); ?></option>
+            <option value="<?php echo $e($point['id']); ?>"<?php echo $i === 0 ? ' selected' : ''; ?>><?php echo $e($point['label']); ?></option>
 <?php endforeach; ?>
         </select>
     </div>
-    <div class="relical-config-row">
+    <div class="relical-config-stack">
         <button type="submit" class="btn action" id="relical-config-save">Save as a file</button>
         <span class="relical-hint hint">Relical writes this subscription's Plesk configuration from the chosen restore point into a file on this server. Nothing is applied: the live configuration stays as it is.</span>
     </div>

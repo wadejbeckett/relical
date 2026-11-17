@@ -1152,6 +1152,37 @@ final class VisualRulesTest extends TestCase
         self::assertStringContainsString("\n" . $labels . ' { margin-right: 8px; }' . "\n", $html);
     }
 
+    /**
+     * SCREENS-4 0a-quinquies X4: after a refusal of job_covers Plesk marks
+     * the Subscriptions row div.form-row.error, and main.css's
+     * ".error input[type=text]:not(:where(.pul-select input))" gives every
+     * text box in it border-color var(--pul-color-text-danger) (#b30122)
+     * and background-color var(--pul-color-bg-danger-subtle) (#ffdee0).
+     * A picker's search box keeps the ordinary look of Plesk's text input
+     * (its border and background variables, plesk-ui-library.css's
+     * .pul-input__input; main.css's ordinary rule computes #b5b5b5 and
+     * #fff), and with the focus main.css's focus colours, which the error
+     * rule would otherwise outrank, as it stands after them. Plesk's
+     * variables only, so the dark theme inverts them with the page.
+     */
+    public function testAPickersSearchBoxKeepsItsOrdinaryLookInARowWithAnError(): void
+    {
+        $rules = self::rules('jobs/_style.phtml');
+        self::assertSame(
+            'border-color: var(--pul-input--border-color, var(--pul-color-border-subtle)); background-color: var(--pul-input--bg-color, var(--pul-color-bg-input));',
+            $rules['#relical-job-subscriptions .form-row.error .relical-picker-search'] ?? null
+        );
+        self::assertSame(
+            'border-color: var(--pul-color-bg-primary); background-color: var(--pul-color-bg-primary-subtler);',
+            $rules['#relical-job-subscriptions .form-row.error .relical-picker-search:focus'] ?? null
+        );
+        foreach (['#relical-job-subscriptions .form-row.error .relical-picker-search', '#relical-job-subscriptions .form-row.error .relical-picker-search:focus'] as $selector) {
+            self::assertDoesNotMatchRegularExpression('/#[0-9a-fA-F]{3,8}\b|(?:rgb|hsl)a?\(|danger/', $rules[$selector] ?? '', $selector);
+        }
+        // The search boxes are text inputs of the row, so the rule meets them where Plesk's error rule does.
+        self::assertStringContainsString('<input type="text" class="relical-picker-search" id="relical-job-search-plans"', self::call(BackupJobsViewTest::class, 'add'));
+    }
+
     /** (4) The matches of a picker are a list to pick from: one bordered box as wide as the search box, a row each, Plesk's colours. */
     public function testThePickersMatchesAreAListToPickFrom(): void
     {

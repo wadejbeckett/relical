@@ -885,6 +885,9 @@ final class ContractFixturesTest extends TestCase
         self::assertStringContainsString('`' . trim(CoreRules::GUID, '/D') . '`', $section);
         self::assertStringContainsString('the page limit of ' . (int) Overview::TIMEOUT . ' seconds (`Overview::TIMEOUT`)', $section);
         self::assertStringContainsString('at most ' . CoverageRead::LIST_ROWS . ' rows', $section);
+        // SCREENS-4 X3: the count answer's number before Except, as CoverageRead gives it.
+        self::assertStringContainsString('`switched_on_all` is how many subscriptions have Relical switched on before Except', $section);
+        self::assertArrayHasKey('switched_on_all', CoverageRead::answer(Command::coverageArgs(['count', 'server']), CoverageReadTest::reader(CoverageReadTest::server())));
         self::assertStringContainsString('one request per ' . PleskSource::CHUNK . ' subscriptions', $section);
         self::assertStringContainsString('"' . BackupJobsView::NEXT_RUNS_REFUSED . '"', $section);
         self::assertStringContainsString('"' . CoverageRead::ADMINISTRATOR . '"', $section);

@@ -20,7 +20,9 @@
  * refused Save, Duplicate). Except is greyed and job_except emptied while
  * "Only these subscriptions" is chosen; its chips stay. "How to switch
  * Relical on" (_switch-help.phtml) follows the amber "0 subscriptions" of
- * the switched-on line.
+ * the switched-on line, drawn only while the count answer's
+ * switched_on_all says no subscription has Relical switched on before
+ * Except (SCREENS-4 X3).
  *
  * A change asks jobs/coverage once the changes have settled for
  * COVERAGE_SETTLE_MS, so a burst of clicks sends one count, and a newer
@@ -226,8 +228,15 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
         return mine;
     }
 
+    // How many subscriptions have Relical switched on before Except, from
+    // the latest count answer (switched_on_all); null when the answer has
+    // no such key or failed, which reads as before (SCREENS-4 X3).
+    var switchedOnAll = null;
     // A choice's count (3b): "Counting…", a number, none, or none with
-    // the helper's second sentence when it could not be had.
+    // the helper's second sentence when it could not be had. The
+    // switched-on 0 is amber, with "How to switch Relical on", only while
+    // no subscription has Relical switched on before Except; a 0 that
+    // Except alone leaves is the grey count of the other lines.
     function setCount(kind, state, reason) {
         var id = ids.kinds[kind];
         var line = byId(id.countLine);
@@ -238,9 +247,10 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
         var text = state === 'counting' ? words.counting : (typeof state === 'number' ? count(state) : '');
         var listed = typeof state === 'number' && state > 0;
         var zero = state === 0;
+        var amber = zero && kind === 'switched_on' && !(typeof switchedOnAll === 'number' && switchedOnAll > 0);
         if (node) {
             node.textContent = text;
-            node.className = 'relical-count' + (zero && kind === 'switched_on' ? ' ' + cfg.pills.zero : '');
+            node.className = 'relical-count' + (amber ? ' ' + cfg.pills.zero : '');
         }
         if (sep) { sep.hidden = !listed; }
         if (show) { show.hidden = !listed; }
@@ -252,8 +262,8 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
             help.hidden = help.textContent === '';
         }
         if (kind === 'switched_on' && how) {
-            how.hidden = !zero;
-            if (!zero && howBox) { howBox.hidden = true; how.setAttribute('aria-expanded', 'false'); }
+            how.hidden = !amber;
+            if (!amber && howBox) { howBox.hidden = true; how.setAttribute('aria-expanded', 'false'); }
         }
     }
     // Except's count (3d): "{n} left out", once it has chips.
@@ -279,11 +289,13 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
         countSeq = ask({op: 'count', kind: chosenKind()}, function (answer, mine) {
             if (mine !== countSeq) { return; }
             if (answer.ok !== true) {
+                switchedOnAll = null;
                 // A choice that needs chips and has none shows only its button (3b).
                 touched.forEach(function (kind) { setCount(kind, null, empty(kind) ? undefined : answer.reason); });
                 if (withExcept) { setExcept(null); }
                 return;
             }
+            switchedOnAll = typeof answer.switched_on_all === 'number' ? answer.switched_on_all : null;
             var counts = answer.counts || {};
             kinds.forEach(function (kind) {
                 var n = takesChips(kind) && chips[kind].length === 0 ? null : counts[kind];

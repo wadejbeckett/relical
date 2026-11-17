@@ -2967,10 +2967,11 @@ final class BackupJobsViewTest extends TestCase
         }
         self::assertSame([
             'Relical is switched on for a subscription by the permission "Backup with Relical" on its service plan or on one of its add-on plans. It is off on every plan until you tick it.',
-            '1. In Plesk, open Service Plans and press "Add an Add-on". Name the add-on plan, for example "Backup". On its Permissions tab tick "Backup with Relical" and press OK.',
+            // SCREENS-4 3e as changed on 17 November 2026 (X20): where the tick stands, how a plan's Permissions tab is reached, where "Unlock & sync" is.
+            '1. In Plesk, open Service Plans and press "Add an Add-on". Name the add-on plan, for example "Backup". On its Permissions tab tick "Backup with Relical", at the foot of the list, and press OK.',
             '2. Add that add-on plan to a subscription: Subscriptions, tick the subscription, Change Plan, choose "add" beside the add-on plan, then OK. Your billing system can add and remove it for you when a customer buys or cancels backups.',
-            '3. Or tick "Backup with Relical" on the Permissions tab of a service plan and press Update & Sync: every subscription on that plan is then switched on.',
-            '4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until you press "Unlock & sync" on its page in Plesk.',
+            '3. Or open a service plan in Service Plans, tick "Backup with Relical" on its Permissions tab and press Update & Sync: every subscription on that plan is then switched on.',
+            '4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until you press "Unlock & sync" in the Account box at the side of its page in Plesk.',
         ], $paragraphs);
         self::assertSame(BackupJobsView::SWITCH_HELP, $paragraphs);
         // Plesk's Service Plans has no tab Add-on Plans (SCREENS-4 0a-quater W1).
@@ -3097,9 +3098,9 @@ final class BackupJobsViewTest extends TestCase
             "function changed(picker) { write(picker); clearRefusal();",
             // Enter adds the first match and never sends the form.
             "if (event.key !== 'Enter' && event.keyCode !== 13) { return; } event.preventDefault(); event.stopPropagation(); var first = matches(picker)[0]; if (first) { add(picker, first); }",
-            // The amber 0 of the switched-on line, with How to switch Relical on.
-            "node.className = 'relical-count' + (zero && kind === 'switched_on' ? ' ' + cfg.pills.zero : '');",
-            "if (kind === 'switched_on' && how) { how.hidden = !zero;",
+            // The amber 0 of the switched-on line, with How to switch Relical on (X3: only while nothing is switched on before Except).
+            "node.className = 'relical-count' + (amber ? ' ' + cfg.pills.zero : '');",
+            "if (kind === 'switched_on' && how) { how.hidden = !amber;",
             // The chips are rebuilt from the hidden elements as the page opens.
             "(input ? input.value.split(',') : []).forEach(function (guid) {",
             // A burst of changes asks once, cfg.settle after the last; a newer request aborts the one it supersedes.
@@ -3117,6 +3118,40 @@ final class BackupJobsViewTest extends TestCase
         // The script never writes markup from an answer: only text nodes.
         self::assertStringNotContainsString('innerHTML = answer', $script);
         self::assertStringNotContainsString('.innerHTML = item', $script);
+    }
+
+    /**
+     * SCREENS-4 0a-quinquies X3, the row's three cases: 0 with nothing
+     * switched on before Except (switched_on_all 0, or no key, as before)
+     * draws the amber pill and "How to switch Relical on"; 0 by Except
+     * (switched_on_all above 0) the grey count of the other lines, no
+     * link and its box closed; above 0 as before. Before the first answer
+     * the switched-on line is built with no count and no amber class.
+     */
+    public function testTheAmberCountShowsOnlyWhenNothingIsSwitchedOnBeforeExcept(): void
+    {
+        $html = self::add();
+        $script = PageMarkup::script($html, 'relical-job-subscriptions');
+        foreach ([
+            // The number before Except, from each count answer; none when the answer has no key or failed.
+            "var switchedOnAll = null;",
+            "switchedOnAll = typeof answer.switched_on_all === 'number' ? answer.switched_on_all : null; var counts = answer.counts || {};",
+            "if (answer.ok !== true) { switchedOnAll = null;",
+            // Amber only for 0 when nothing is switched on before Except.
+            "var amber = zero && kind === 'switched_on' && !(typeof switchedOnAll === 'number' && switchedOnAll > 0);",
+            "node.className = 'relical-count' + (amber ? ' ' + cfg.pills.zero : '');",
+            // The link only with the amber count; its box closed otherwise.
+            "if (kind === 'switched_on' && how) { how.hidden = !amber; if (!amber && howBox) { howBox.hidden = true; how.setAttribute('aria-expanded', 'false'); } }",
+        ] as $part) {
+            self::assertStringContainsString($part, $script);
+        }
+        self::assertStringNotContainsString("(zero && kind === 'switched_on' ? ' ' + cfg.pills.zero : '')", $script);
+        self::assertStringNotContainsString('how.hidden = !zero', $script);
+
+        // The count built into the page before the first answer: empty, plain, and the link hidden.
+        $ids = BackupJobsView::subscriptionIds()['kinds']['switched_on'];
+        self::assertStringContainsString('<span class="relical-count" id="' . $ids['count'] . '"></span>', $html);
+        self::assertStringContainsString('id="relical-switch-how" aria-expanded="false" aria-controls="relical-switch-help" hidden>', $html);
     }
 
     /**
@@ -3885,6 +3920,30 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringNotContainsString('<span class="relical-pill relical-pill-warn">', $one);
         self::assertStringNotContainsString('id="relical-switch-how"', $one);
         self::assertStringContainsString('<span class="relical-hint hint">1 subscription</span>', $one);
+    }
+
+    /**
+     * SCREENS-4 0a-quinquies X3: a switched-on job with an Except whose
+     * list holds none reads the grey "0 subscriptions" of the other
+     * choices, with no "How to switch Relical on": the page makes no root
+     * call, so it cannot tell "none switched on" from "none left by
+     * Except", and with an Except the amber word would mislead.
+     */
+    public function testASwitchedOnJobWithExceptAndNoneShowsTheGreyCount(): void
+    {
+        $record = self::choice('switched_on', [], [self::S2]);
+        $rows = array_column(BackupJobsView::savedRows($record, self::DESTINATIONS, self::inJob([]), self::itemWords()), null, 'id');
+        self::assertSame(['0 subscriptions'], $rows['relical-job-saved-subscriptions']['lines']);
+        self::assertFalse($rows['relical-job-saved-subscriptions']['warn']);
+
+        $html = self::edit($record, self::fixtureResults(), self::locks(), self::inJob([]), self::itemWords());
+        self::assertStringNotContainsString('<span class="relical-pill relical-pill-warn">', $html);
+        self::assertStringNotContainsString('id="relical-switch-how"', $html);
+        self::assertStringContainsString('<span class="relical-hint hint">0 subscriptions</span>', $html);
+
+        // Without Except it stays amber with the link.
+        $plain = array_column(BackupJobsView::savedRows(self::choice('switched_on'), self::DESTINATIONS, self::inJob([]), self::itemWords()), null, 'id');
+        self::assertTrue($plain['relical-job-saved-subscriptions']['warn']);
     }
 
     /** SCREENS-4 5c: the line under Name names Except for every choice but "Only these subscriptions". */

@@ -465,13 +465,14 @@ final class RestoreViewTest extends TestCase
         self::assertLessThan(strpos($html, '<h3 class="relical-section">Mail</h3>'), strpos($html, '<h3 class="relical-section">Plesk configuration</h3>'), 'first, before Mail');
         $section = substr($html, (int) strpos($html, '<div id="relical-config">'), (int) strpos($html, '<h3 class="relical-section">Mail</h3>') - (int) strpos($html, '<div id="relical-config">'));
         $text = self::words($section);
-        self::assertStringContainsString('Plesk configuration 2 restore points, the latest from 27 Oct 2026 23:05.', $text);
+        // X18: the page's one date form, as the Mail line and the tables write it.
+        self::assertStringContainsString('Plesk configuration 2 restore points, the latest from 2026-10-27 23:05.', $text);
         self::assertStringContainsString('<form method="post" action="/modules/relical/index.php/restore/config?dom_id=17&amp;job=j1" id="relical-config-form">', $section);
         self::assertStringContainsString('<input type="hidden" name="forgery_protection_token" value="' . PageMarkup::TOKEN . '">', $section);
         self::assertStringContainsString('<label class="relical-label" for="relical-config-backup">Restore point</label>', $section);
         preg_match_all('#<option value="([0-9a-f]+)"( selected)?>([^<]*)</option>#', $section, $m, PREG_SET_ORDER);
         self::assertSame([self::CONFIG_NEW, self::CONFIG_OLD], array_column($m, 1), 'newest first');
-        self::assertSame(['27 Oct 2026 23:05', '20 Oct 2026 23:05'], array_column($m, 3), 'the fact form');
+        self::assertSame(['2026-10-27 23:05', '2026-10-20 23:05'], array_column($m, 3), 'the form of the page\'s other sections (X18)');
         self::assertSame(' selected', $m[0][2], 'the newest chosen');
         self::assertStringContainsString('<select id="relical-config-backup" name="snapshot">', $section);
         self::assertStringContainsString('<button type="submit" class="btn action" id="relical-config-save">Save as a file</button>', $section);
@@ -491,6 +492,38 @@ final class RestoreViewTest extends TestCase
         self::assertStringContainsString('.relical-not-available {', $html, 'the style of the grey note is on the page');
     }
 
+    /**
+     * SCREENS-4 0a-quinquies X17: "Save as a file" is 34 px high as the
+     * main buttons of ours outside a Plesk form (S4-V2's rule for
+     * '.relical-toolbar .btn.action, .relical-step-action .btn.action',
+     * the same declarations), and its grey sentence stands on a line of
+     * its own under it, at the button's x, at most 500 px. The rules stand
+     * in the section's own style, by #relical-config, so the 0.3.0 pages
+     * and restore/_style.phtml stay as they are.
+     */
+    public function testSaveAsAFileIsAMainButtonWithItsSentenceUnderIt(): void
+    {
+        $case = self::cases()['index'];
+        $jobs = ['j1' => ['name' => 'Daily backup', 'sources' => ['panel-config', 'mail', 'files', 'db']]];
+        $html = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob('j1', true, $jobs), self::configSection(self::configPoints())));
+
+        self::assertStringContainsString('<div class="relical-config-stack">' . "
+"
+            . '        <button type="submit" class="btn action" id="relical-config-save">Save as a file</button>' . "
+"
+            . '        <span class="relical-hint hint">Relical writes', $html);
+        $main = '{ padding: 7px 13px; font: inherit; vertical-align: baseline; }';
+        self::assertStringContainsString('.relical-toolbar .btn.action, .relical-step-action .btn.action ' . $main, (string) file_get_contents(__DIR__ . '/../plib/views/scripts/index/_destination-style.phtml'), 'S4-V2\'s main button rule');
+        self::assertStringContainsString("\n#relical-config > form > .relical-config-stack > .btn.action { padding: 7px 13px; font: inherit; vertical-align: baseline; margin: 0; }\n", $html);
+        // A block, not a flex row: the sentence goes under the button, at its x.
+        self::assertStringContainsString("\n#relical-config > form > .relical-config-stack { display: block; margin: 0 0 8px; }\n", $html);
+        self::assertStringContainsString("\n#relical-config > form > .relical-config-stack > .relical-hint { display: block; margin-top: 4px; max-width: 500px; font-size: 12px; }\n", $html);
+        self::assertStringNotContainsString('padding: 6px 12px', substr($html, (int) strpos($html, '#relical-config >'), 2000));
+
+        // The 0.3.0 pages' style is not touched.
+        self::assertStringNotContainsString('relical-config', (string) file_get_contents(__DIR__ . '/../plib/views/scripts/restore/_style.phtml'));
+    }
+
     /** No restore point yet: the built empty pattern, nothing to save. */
     public function testThePleskConfigurationSectionWithoutBackups(): void
     {
@@ -504,7 +537,7 @@ final class RestoreViewTest extends TestCase
         }
 
         $one = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob('j1', false, $jobs), self::configSection([self::configPoints()[1]])));
-        self::assertStringContainsString('Plesk configuration 1 restore point, the latest from 20 Oct 2026 23:05.', self::words($one));
+        self::assertStringContainsString('Plesk configuration 1 restore point, the latest from 2026-10-20 23:05.', self::words($one));
     }
 
     /**
@@ -551,9 +584,21 @@ final class RestoreViewTest extends TestCase
             . 'To put it back, use Plesk\'s own tool as root: PLESK_BACKUP_PASSWORD=$(cat /etc/relical/keys/example.test.key) plesk bin pleskrestore --restore ' . $file . ' -level domains -filter list:example.test -configuration-only '
             . 'Plesk\'s own restore may not bring back a site\'s own PHP settings; check them afterwards. '
             . 'Delete the file afterwards: it holds the subscription\'s settings and, encrypted, its passwords.', $text);
-        self::assertStringContainsString('<code>PLESK_BACKUP_PASSWORD=$(cat /etc/relical/keys/example.test.key) plesk bin pleskrestore --restore ' . $file . ' -level domains -filter list:example.test -configuration-only</code>', $html);
+        // X19: the sentence up to its colon is the paragraph; the command, every character as before, stands under it in a code box of its own.
+        self::assertStringContainsString('<p id="relical-config-command">To put it back, use Plesk\'s own tool as root:</p>' . "\n"
+            . '<pre id="relical-config-command-box"><code>PLESK_BACKUP_PASSWORD=$(cat /etc/relical/keys/example.test.key) plesk bin pleskrestore --restore ' . $file . ' -level domains -filter list:example.test -configuration-only</code></pre>', $html);
+        self::assertStringContainsString('#relical-config-command-box { display: block; max-width: 100%; box-sizing: border-box; margin: 0 0 1em; padding: 8px 12px; border: 1px solid var(--pul-input--border-color, var(--pul-color-border-subtle)); border-radius: 2px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, "Liberation Mono", Menlo, Courier, monospace; }', $html);
+        self::assertStringContainsString('#relical-config-command-box > code { -webkit-user-select: all; user-select: all; }', $html);
         self::assertStringNotContainsString('home directory', $html);
         self::assertSame(4, substr_count($html, '<p id="relical-config-'), 'four paragraphs');
+        self::assertSame(1, substr_count($html, 'pleskrestore'), 'the command once');
+
+        // Escaped exactly as before: a name with a character HTML escapes.
+        $odd = \Noiz\Relical\RestoreRecord::configFile($view, 'example.test', [['id' => self::CONFIG_OLD, 'short' => 'cccccccc', 'fact' => '20 Oct 2026 23:05']]);
+        $odd['subscription'] = "o'brien.example.test";
+        $odd['key'] = "/etc/relical/keys/o'brien.example.test.key";
+        $html = self::render(self::VIEWS, 'status', ['restore' => $view, 'configFile' => $odd] + $vars);
+        self::assertStringContainsString('<code>PLESK_BACKUP_PASSWORD=$(cat /etc/relical/keys/o&#039;brien.example.test.key) plesk bin pleskrestore --restore ' . $file . ' -level domains -filter list:o&#039;brien.example.test -configuration-only</code>', $html);
 
         $failed = \Noiz\Relical\RestoreRecord::view(['subscription' => 'example.test', 'unit' => 'panel-config', 'state' => 'failed', 'request' => [], 'error' => 'snapshot cccccccc not found'], 'example.test', null, 0, true);
         $html = self::render(self::VIEWS, 'status', ['restore' => $failed] + $vars);
