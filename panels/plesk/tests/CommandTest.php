@@ -1357,6 +1357,7 @@ final class CommandTest extends TestCase
         yield 'restore-run Plesk configuration without a job by an administrator' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', 'abcdef12']];
         yield 'restore-run the server\'s Plesk configuration of a job by an administrator' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', '_server', '--unit', 'panel-config', '--snapshot', 'abcdef12', '--job', 'j1']];
         yield 'restore-run the server\'s Plesk configuration by an administrator' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', '_server', '--unit', 'panel-config']];
+        yield 'restore-run the server\'s Plesk configuration of a point by an administrator' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', '_server', '--unit', 'panel-config', '--snapshot', 'abcdef12']];
         yield 'restore-run in _server by an administrator' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', '_server', '--unit', 'files']];
         yield 'restore-run without a unit' => ['restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--domain', 'example.test', '--mailbox', 'info']];
         yield 'restore-run a refused flag' => ['restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'files', '--database', 'x']];
@@ -1627,6 +1628,7 @@ final class CommandTest extends TestCase
             'without a job' => [['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', 'abcdef12'], 'the panel-config unit of a subscription is read from a job only; give --job'],
             'of the server with a job' => [['restore', '--subscription', '_server', '--unit', 'panel-config', '--snapshot', 'abcdef12', '--job', 'j1'], null],
             'of the server' => [['restore', '--subscription', '_server', '--unit', 'panel-config'], null],
+            'of the server with a point and no job' => [['restore', '--subscription', '_server', '--unit', 'panel-config', '--snapshot', 'abcdef12'], 'domain must be a lower-case domain name'],
             'files of the server' => [['restore', '--subscription', '_server', '--unit', 'files'], null],
             'a backup' => [['backup', '--subscription', 'example.test', '--unit', 'panel-config'], 'only a restore can be started here'],
             'a flag the restore does not take' => [['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--job', 'j1', '--path', 'x'], null],
