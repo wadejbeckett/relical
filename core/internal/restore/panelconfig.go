@@ -16,8 +16,11 @@ import (
 	"github.com/wadejbeckett/relical/core/internal/restic"
 )
 
+// PanelConfigRequest names the configuration to write to a file: the
+// server's (config.ServerName, in a run without a job), or one
+// subscription's from a job (env.Job set).
 type PanelConfigRequest struct {
-	Subscription string // must be config.ServerName
+	Subscription string // config.ServerName without a job, else a subscription with a job
 	Snapshot     string // "latest", or 8–64 hex characters
 }
 
@@ -43,18 +46,33 @@ func panelConfigPath(snap restic.Snapshot) (string, error) {
 // RunPanelConfig writes the panel configuration file of a panel-config
 // snapshot to <state_dir>/restore/panel-config-<date>-<id>.<ext>, mode
 // 0600, owned by root. Relical never applies it: the administrator
-// restores it with the panel's own tool.
+// restores it with the panel's own tool. The server's configuration
+// (config.ServerName) is read without a job, from the server's
+// repository; a subscription's only with a job (env.Job), from the
+// subscription's own repository at the job's destination, among the
+// job's copies.
 func RunPanelConfig(ctx context.Context, env job.Env, req PanelConfigRequest) (PanelConfigResult, error) {
 	res := PanelConfigResult{Subscription: req.Subscription, Unit: job.PanelConfigTag}
 	// Best effort: a failure here never stops this restore.
 	_ = CleanStale(env.Cfg, env.Now())
-	if req.Subscription != config.ServerName {
-		return res, fmt.Errorf("the panel configuration is restored from --subscription %s", config.ServerName)
+	server := req.Subscription == config.ServerName
+	if server && env.Job != nil {
+		return res, errors.New("the server's panel configuration is not a job's: restore it without --job")
+	}
+	if !server && env.Job == nil {
+		return res, errors.New("a subscription's Plesk configuration is restored from a job: give --job")
 	}
 	if !snapshotRE.MatchString(req.Snapshot) {
 		return res, fmt.Errorf("snapshot must be latest or 8-64 hex characters, got %q", req.Snapshot)
 	}
-	r, _, err := env.Runner(job.ServerSubscription())
+	sub := job.ServerSubscription()
+	if !server {
+		var err error
+		if sub, err = env.Subscription(req.Subscription); err != nil {
+			return res, err
+		}
+	}
+	r, _, err := env.Runner(sub)
 	if err != nil {
 		return res, err
 	}
@@ -67,6 +85,12 @@ func RunPanelConfig(ctx context.Context, env job.Env, req PanelConfigRequest) (P
 		return res, err
 	}
 	res.Snapshot = snap.ID
+	// A job's copy holds the one file its call names after the
+	// subscription; a dump of any other name is never written as this
+	// subscription's.
+	if want := "/" + job.PanelConfigTag + "-" + sub.Name + ".tar"; !server && (len(snap.Paths) != 1 || snap.Paths[0] != want) {
+		return res, fmt.Errorf("snapshot %s is not %s's Plesk configuration (paths %v, want %s)", snap.Short(), sub.Name, snap.Paths, want)
+	}
 	src, err := panelConfigPath(snap)
 	if err != nil {
 		return res, err
@@ -91,6 +115,13 @@ func RunPanelConfig(ctx context.Context, env job.Env, req PanelConfigRequest) (P
 	res.Bytes, err = dumpInto(ctx, r, snap.ID, src, dirfd, name, os.Geteuid(), os.Getegid())
 	if err != nil {
 		return res, err
+	}
+	if !server {
+		res.Note = "Relical does not apply the Plesk configuration. Restore it with Plesk's own tool: plesk bin pleskrestore --restore " +
+			res.RestoredTo + " -level domains -filter list:" + sub.Name + " -configuration-only, and delete this file afterwards: " +
+			"it holds the subscription's settings and, encrypted, its passwords. Its password (PLESK_BACKUP_PASSWORD) is the content of " +
+			filepath.Join(env.Cfg.KeysDir, sub.Name+".key") + "."
+		return res, nil
 	}
 	res.Note = "Relical does not apply the panel configuration. Restore it with Plesk's own tool, plesk bin pleskrestore, " +
 		"and delete this file afterwards: it holds the panel's settings and, encrypted, its passwords."

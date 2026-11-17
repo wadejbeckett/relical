@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/wadejbeckett/relical/core/internal/job"
+	"github.com/wadejbeckett/relical/core/internal/restic"
+	"github.com/wadejbeckett/relical/core/internal/restore"
 	"github.com/wadejbeckett/relical/core/internal/testutil"
 )
 
@@ -85,5 +87,54 @@ func TestBackupJobWithPanelConfig(t *testing.T) {
 	}
 	if strings.Join(units, ",") != "db:example_wp,files,panel-config" {
 		t.Errorf("job rows %v: %s", units, out)
+	}
+}
+
+// restore --subscription example.test --unit panel-config --job j1
+// writes j1's newest configuration copy of example.test to a file and
+// prints the result; snapshots with the same flags lists j1's copies
+// only; restore of _server with --job is refused before restic is asked.
+func TestRestorePanelConfigOfASubscriptionByJob(t *testing.T) {
+	cfg, state := jobConfig(t)
+	writeTestKey(t, cfg, "example.test")
+	os.WriteFile(os.Getenv("FAKE_SNAPSHOTS_OUT"), []byte(`[`+
+		`{"id":"1111111111111111111111111111111111111111111111111111111111111111","time":"2026-10-20T02:00:00Z","paths":["/panel-config-example.test.tar"],"hostname":"h","tags":["panel-config"]},`+
+		`{"id":"2222222222222222222222222222222222222222222222222222222222222222","time":"2026-10-21T02:00:00Z","paths":["/panel-config-example.test.tar"],"hostname":"h","tags":["panel-config","job:j1","relical-job"]},`+
+		`{"id":"3333333333333333333333333333333333333333333333333333333333333333","time":"2026-10-22T02:00:00Z","paths":["/panel-config-example.test.tar"],"hostname":"h","tags":["panel-config","job:j2","relical-job"]}]`), 0o600)
+
+	code, out := runCLI("-config", cfg, "snapshots", "--subscription", "example.test", "--unit", "panel-config", "--job", "j1")
+	var snaps []restic.Snapshot
+	if code != 0 || json.Unmarshal([]byte(out), &snaps) != nil || len(snaps) != 1 || snaps[0].ID[:1] != "2" {
+		t.Fatalf("snapshots: %d %s", code, out)
+	}
+	if !strings.Contains(fakeLog(), "snapshots --json --tag panel-config,job:j1\n") {
+		t.Errorf("restic args:\n%s", fakeLog())
+	}
+
+	code, out = runCLI("-config", cfg, "restore", "--subscription", "example.test", "--unit", "panel-config", "--job", "j1")
+	var res restore.PanelConfigResult
+	if code != 0 || json.Unmarshal([]byte(out), &res) != nil {
+		t.Fatalf("restore: %d %s", code, out)
+	}
+	want := filepath.Join(state, "restore", "panel-config-2026-10-21-22222222.tar")
+	if res.RestoredTo != want || res.Snapshot[:1] != "2" || res.Subscription != "example.test" || res.Unit != "panel-config" ||
+		!strings.Contains(res.Note, "plesk bin pleskrestore --restore "+want+" -level domains -filter list:example.test -configuration-only") {
+		t.Errorf("%s", out)
+	}
+	if fi, err := os.Stat(want); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("%v %v", fi, err)
+	}
+	env, _ := os.ReadFile(os.Getenv("FAKE_LOG") + ".env")
+	if !strings.Contains(string(env), "RESTIC_REPOSITORY=/jobrepo/example.test\n") {
+		t.Errorf("repository:\n%s", env)
+	}
+
+	os.Remove(os.Getenv("FAKE_LOG"))
+	code, out = runCLI("-config", cfg, "restore", "--subscription", "_server", "--unit", "panel-config", "--job", "j1")
+	if code != 1 || !strings.Contains(out, "the server's panel configuration is not a job's: restore it without --job") {
+		t.Errorf("_server with --job: %d %s", code, out)
+	}
+	if strings.Contains(fakeLog(), "snapshots") {
+		t.Errorf("restic asked:\n%s", fakeLog())
 	}
 }

@@ -47,7 +47,8 @@ commands:
   restore   [--subscription S] [--unit mail] --domain D --mailbox M [--snapshot ID] [--folder F] [--job J]
   restore   --subscription S --unit files [--snapshot ID] [--path P] [--job J]
   restore   --subscription S --unit db --database D [--snapshot ID] [--job J]
-  restore   --subscription _server --unit panel-config [--snapshot ID] [--job J]
+  restore   --subscription _server --unit panel-config [--snapshot ID]
+  restore   --subscription S --unit panel-config --job J [--snapshot ID]
   status    [--job J]
   report
   adopt     --subscription S

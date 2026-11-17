@@ -318,7 +318,11 @@ final class CommandTest extends TestCase
             ['restore', '--subscription', 'example.test', '--unit', 'mail', '--domain', 'example.test', '--mailbox', 'info', '--job', 'j1'],
             ['restore', '--subscription', 'example.test', '--unit', 'mail', '--domain', 'example.test', '--mailbox', 'info', '--job', 'j1'],
         ];
-        yield 'restore panel config of a job' => [['restore', '--subscription', '_server', '--unit', 'panel-config', '--job', 'j1'], ['restore', '--subscription', '_server', '--unit', 'panel-config', '--job', 'j1']];
+        yield 'snapshots of a subscription\'s panel config of a job' => [['snapshots', '--subscription', 'example.test', '--unit', 'panel-config', '--job', 'j1'], ['snapshots', '--subscription', 'example.test', '--unit', 'panel-config', '--job', 'j1']];
+        yield 'restore a subscription\'s panel config of a job' => [
+            ['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--job', 'j1', '--snapshot', 'latest'],
+            ['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', 'latest', '--job', 'j1'],
+        ];
         yield 'status of a job' => [['status', '--job', 'j1'], ['status', '--job', 'j1']];
         yield 'forget all' => [['forget', '--all'], ['forget', '--all']];
         yield 'forget one' => [['forget', '--subscription', 'example.test'], ['forget', '--subscription', 'example.test']];
@@ -410,6 +414,9 @@ final class CommandTest extends TestCase
         yield 'restore files with database' => [['restore', '--subscription', 'example.test', '--unit', 'files', '--database', 'x']];
         yield 'restore db with path' => [['restore', '--subscription', 'example.test', '--unit', 'db', '--database', 'x', '--path', 'a']];
         yield 'panel config on a subscription' => [['restore', '--subscription', 'example.test', '--unit', 'panel-config']];
+        yield 'snapshots of a subscription\'s panel config without a job' => [['snapshots', '--subscription', 'example.test', '--unit', 'panel-config']];
+        yield 'backup a subscription\'s panel config' => [['backup', '--subscription', 'example.test', '--unit', 'panel-config']];
+        yield 'restore the server\'s panel config of a job' => [['restore', '--subscription', '_server', '--unit', 'panel-config', '--job', 'j1']];
         yield 'mail on _server' => [['restore', '--subscription', '_server', '--unit', 'mail', '--domain', 'example.test', '--mailbox', 'info']];
         yield 'backup files on _server' => [['backup', '--subscription', '_server', '--unit', 'files']];
         yield 'job with all' => [['backup', '--job', 'j1', '--all']];
@@ -1548,6 +1555,52 @@ final class CommandTest extends TestCase
      * restore-read.php names a job with `--job <id>` last; the core gets it
      * last as well, and every 0.3.0 read keeps its 0.3.0 arguments.
      */
+    /**
+     * A subscription's Plesk configuration is read from a job only, the
+     * server's never from a job, and a subscription's is the
+     * administrator's: customers are refused it (task S4-C2).
+     *
+     * @return iterable<string, array{list<string>, string}>
+     */
+    public static function panelConfigRefusals(): iterable
+    {
+        $noJob = 'the panel-config unit of a subscription is read from a job only; give --job';
+        yield 'restore without a job' => [['restore', '--subscription', 'example.test', '--unit', 'panel-config'], $noJob];
+        yield 'snapshots without a job' => [['snapshots', '--subscription', 'example.test', '--unit', 'panel-config'], $noJob];
+        yield 'backup of a subscription' => [['backup', '--subscription', 'example.test', '--unit', 'panel-config'], 'the panel-config unit belongs to the _server subscription only'];
+        yield 'restore of the server from a job' => [['restore', '--subscription', '_server', '--unit', 'panel-config', '--job', 'j1'], 'the server\'s panel configuration is not a job\'s'];
+        yield 'files of the server from a job' => [['restore', '--subscription', '_server', '--unit', 'files', '--job', 'j1'], 'the panel-config unit belongs to the _server subscription only'];
+    }
+
+    /**
+     * @dataProvider panelConfigRefusals
+     * @param list<string> $args
+     */
+    public function testPanelConfigRefusalsNameWhat(array $args, string $message): void
+    {
+        try {
+            Command::parse($args);
+            self::fail('accepted');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame($message, $e->getMessage());
+        }
+    }
+
+    public function testCustomersAreRefusedASubscriptionsPanelConfig(): void
+    {
+        try {
+            Command::customerRestore(['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--job', 'j1']);
+            self::fail('accepted');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('unit must be one of mail, files, db', $e->getMessage());
+        }
+        // The same arguments are the administrator's through parse.
+        self::assertSame(
+            array_merge(self::PREFIX, ['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--job', 'j1']),
+            self::argv(['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--job', 'j1'])
+        );
+    }
+
     public function testTheReadsOfAJobCarryTheJob(): void
     {
         self::assertSame(['snapshots', '--subscription', 'example.test', '--job', 'j1'], Command::readCliArgs(['snapshots', 'example.test', '--job', 'j1']));
