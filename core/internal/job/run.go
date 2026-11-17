@@ -62,6 +62,10 @@ type Env struct {
 	// Note, when set, gets the run's notes for the run log as they come,
 	// such as a wait for a repository lock (lockRepository).
 	Note func(string)
+	// RunStarted is when the job's run started (runLockedJob), for the
+	// configuration phase's run budget (PanelConfigRunBudget); zero, and
+	// BackupJob takes its own start.
+	RunStarted time.Time
 }
 
 func (e Env) progress(rs []Result) {

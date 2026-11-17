@@ -115,17 +115,35 @@ func (e Env) JobSubscriptions() []inventory.Subscription {
 // BackupJob backs up, for every subscription the run's job covers (in
 // inventory order), the job's sources, at the job's destination, each
 // snapshot tagged with its unit, job:<id> and relical-job. A destination
-// that keeps failing to connect is given up on (Breaker). It needs
-// e.Job; without one it backs up nothing.
+// that keeps failing to connect is given up on (Breaker). When the
+// job's sources hold panel-config, its configuration phase
+// (backupPanelConfigs) runs after every subscription's other parts,
+// unless the run was stopped; a subscription whose only part in the job
+// is panel-config gets no result before it. It needs e.Job; without one
+// it backs up nothing.
 func (e Env) BackupJob(ctx context.Context) []Result {
 	results := []Result{}
-	for _, s := range e.JobSubscriptions() {
+	if e.Job == nil {
+		return results
+	}
+	runStarted := e.RunStarted
+	if runStarted.IsZero() {
+		runStarted = e.Now()
+	}
+	subs := e.JobSubscriptions()
+	for _, s := range subs {
 		if ctx.Err() != nil {
 			break
+		}
+		if !e.hasAny(s) && e.has(s, PanelConfigTag) {
+			continue
 		}
 		rs := e.guarded(s, func() []Result { return e.BackupSubscription(ctx, s, "") }, e.notTried(s, ""))
 		e.progress(rs)
 		results = append(results, rs...)
+	}
+	if ctx.Err() == nil && contains(e.Job.Sources, PanelConfigTag) && len(subs) > 0 {
+		results = append(results, e.backupPanelConfigs(ctx, subs, runStarted)...)
 	}
 	return results
 }

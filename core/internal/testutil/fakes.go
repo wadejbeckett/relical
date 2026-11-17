@@ -56,6 +56,14 @@ case "$1" in
           exit 1
         fi
         cat "$FAKE_BACKUP_OUT"; exit 0 ;;
+      *" --stdin "*)
+        # Like restic backup --stdin: store standard input.
+        cat >> "$FAKE_LOG.stdin"
+        if [ -n "$FAKE_BACKUP_EXIT" ] && [ "$FAKE_BACKUP_EXIT" != 0 ]; then
+          echo "Fatal: unable to save snapshot: backup failed" >&2
+          exit "$FAKE_BACKUP_EXIT"
+        fi
+        cat "$FAKE_BACKUP_OUT"; exit 0 ;;
     esac
     # Log each regular file given as a path, with its first line, so that
     # tests can see a file existed while it was backed up.

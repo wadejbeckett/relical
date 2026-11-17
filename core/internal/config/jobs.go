@@ -98,8 +98,10 @@ var JobSources = []string{SourceFiles, SourceDB, SourceMail, SourcePanelConfig, 
 
 // BuiltJobSources are the data sources this version backs up in a job:
 // Website files, Databases and Mail, the parts taken for each covered
-// subscription. The order of a job's sources does not matter to its run.
-var BuiltJobSources = []string{SourceFiles, SourceDB, SourceMail}
+// subscription, and the subscription's panel configuration, which a
+// job's run takes in a phase of its own after the other parts. The
+// order of a job's sources does not matter to its run.
+var BuiltJobSources = []string{SourceFiles, SourceDB, SourceMail, SourcePanelConfig}
 
 // Covers is which part of the server a job backs up. Kind is one of
 // Covers*. Items are GUIDs: of service plans for CoversPlans, of

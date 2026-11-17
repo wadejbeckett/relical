@@ -222,23 +222,25 @@ func TestServerValidation(t *testing.T) {
 	withSub := func(list string) string {
 		return strings.Replace(validServer, `"config_ext"`, `"subscription_config_command": `+list+`, "config_ext"`, 1)
 	}
-	good := `["/usr/sbin/plesk", "bin", "pleskbackup", "--domains-name", "{subscription}", "-exclude-mail", "-output-file", "stdout"]`
+	good := `["/usr/sbin/plesk", "bin", "pleskbackup", "--domains-name", "{subscription}", "-exclude-mail", "-output-file", "{output}"]`
 	cfg.Server = json.RawMessage(withSub(good))
 	inv, err = load(context.Background(), cfg)
-	want := []string{"/usr/sbin/plesk", "bin", "pleskbackup", "--domains-name", "{subscription}", "-exclude-mail", "-output-file", "stdout"}
+	want := []string{"/usr/sbin/plesk", "bin", "pleskbackup", "--domains-name", "{subscription}", "-exclude-mail", "-output-file", "{output}"}
 	if err != nil || !reflect.DeepEqual(inv.Server.SubscriptionConfigCommand, want) || inv.Server.SubscriptionConfigError != "" {
 		t.Fatalf("valid: %+v %v", inv.Server, err)
 	}
 	for name, c := range map[string]struct{ list, reason string }{
-		"empty list":       {`[]`, "must not be empty"},
-		"relative argv[0]": {strings.Replace(good, `"/usr/sbin/plesk"`, `"plesk"`, 1), "clean absolute path"},
-		"unclean argv[0]":  {strings.Replace(good, `"/usr/sbin/plesk"`, `"/usr/sbin/../sbin/plesk"`, 1), "clean absolute path"},
-		"no subscription":  {strings.Replace(good, `"{subscription}"`, `"example.test"`, 1), "{subscription} exactly once"},
-		"subscription x2":  {strings.Replace(good, `"-exclude-mail"`, `"{subscription}"`, 1), "{subscription} exactly once"},
-		"inside a longer":  {strings.Replace(good, `"-exclude-mail"`, `"--domains-name={subscription}"`, 1), "inside a longer argument"},
-		"only inside":      {strings.Replace(good, `"{subscription}"`, `"--domains-name={subscription}"`, 1), "{subscription} exactly once"},
-		"output":           {strings.Replace(good, `"stdout"`, `"{output}"`, 1), "{output}"},
-		"output in longer": {strings.Replace(good, `"stdout"`, `"/tmp/{output}.tar"`, 1), "{output}"},
+		"empty list":              {`[]`, "must not be empty"},
+		"relative argv[0]":        {strings.Replace(good, `"/usr/sbin/plesk"`, `"plesk"`, 1), "clean absolute path"},
+		"unclean argv[0]":         {strings.Replace(good, `"/usr/sbin/plesk"`, `"/usr/sbin/../sbin/plesk"`, 1), "clean absolute path"},
+		"no subscription":         {strings.Replace(good, `"{subscription}"`, `"example.test"`, 1), "{subscription} exactly once"},
+		"subscription x2":         {strings.Replace(good, `"-exclude-mail"`, `"{subscription}"`, 1), "{subscription} exactly once"},
+		"inside a longer":         {strings.Replace(good, `"-exclude-mail"`, `"--domains-name={subscription}"`, 1), "inside a longer argument"},
+		"only inside":             {strings.Replace(good, `"{subscription}"`, `"--domains-name={subscription}"`, 1), "{subscription} exactly once"},
+		"no output":               {strings.Replace(good, `"{output}"`, `"stdout"`, 1), "{output} exactly once"},
+		"output x2":               {strings.Replace(good, `"-exclude-mail"`, `"{output}"`, 1), "{output} exactly once"},
+		"output in longer":        {strings.Replace(good, `"-exclude-mail"`, `"/tmp/{output}.tar"`, 1), "{output} inside a longer argument"},
+		"output only in a longer": {strings.Replace(good, `"{output}"`, `"/tmp/{output}.tar"`, 1), "{output} exactly once"},
 		// A value of the wrong JSON type is cleared the same way: it must
 		// not fail the strict decode of the server block.
 		"a string":          {`"x"`, "has the wrong type (a JSON string where a list of strings is expected)"},

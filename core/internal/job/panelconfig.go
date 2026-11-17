@@ -139,6 +139,17 @@ func (e Env) BackupPanelConfig(ctx context.Context) Result {
 // mode 0700 and, when relical runs as root, owned by root, and removes
 // panel configuration files a killed run left behind.
 func (e Env) checkStaging() (string, error) {
+	dir, err := e.stagingDirChecked()
+	if err != nil {
+		return "", err
+	}
+	return dir, e.CleanStaging()
+}
+
+// stagingDirChecked is checkStaging without the removal of old files:
+// the staging directory, refused unless it is a real directory with mode
+// 0700 and, when relical runs as root, owned by root.
+func (e Env) stagingDirChecked() (string, error) {
 	dir := e.StagingDir()
 	fi, err := os.Lstat(dir)
 	if err != nil {
@@ -152,7 +163,7 @@ func (e Env) checkStaging() (string, error) {
 			return "", fmt.Errorf("staging directory %s is not owned by root; chown root %s", dir, dir)
 		}
 	}
-	return dir, e.CleanStaging()
+	return dir, nil
 }
 
 // CleanStaging removes panel configuration files that a killed run left

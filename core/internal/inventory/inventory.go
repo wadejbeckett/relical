@@ -355,10 +355,11 @@ type Server struct {
 	// repository's key as PLESK_BACKUP_PASSWORD, so that the passwords
 	// inside the panel's backup are encrypted with it.
 	EncryptWithRepoKey *bool `json:"encrypt_with_repo_key"`
-	// SubscriptionConfigCommand prints one subscription's panel
-	// configuration to standard output; a job's configuration part pipes
-	// it into that subscription's repository. The argument that is
-	// exactly {subscription} is replaced by the subscription's name.
+	// SubscriptionConfigCommand writes one subscription's panel
+	// configuration to a file; a job's configuration part backs the file
+	// up into that subscription's repository. The argument that is
+	// exactly {subscription} is replaced by the subscription's name, and
+	// the one that is exactly {output} by a file in the staging directory.
 	// Optional: only jobs use it, so Load clears an invalid value and
 	// keeps the reason in SubscriptionConfigError instead of failing.
 	SubscriptionConfigCommand []string `json:"subscription_config_command,omitempty"`
@@ -1098,7 +1099,9 @@ func validateServer(s *Server) []error {
 
 // checkSubscriptionConfigCommand returns why argv is not a usable
 // subscription_config_command, or "" when it is. A nil argv (the key is
-// absent) is allowed; an explicit empty list is not.
+// absent) is allowed; an explicit empty list is not. The arguments that
+// are exactly {subscription} and exactly {output} each appear once, and
+// neither placeholder appears inside a longer argument.
 func checkSubscriptionConfigCommand(argv []string) string {
 	if argv == nil {
 		return ""
@@ -1109,21 +1112,20 @@ func checkSubscriptionConfigCommand(argv []string) string {
 	if !config.CleanAbs(argv[0]) {
 		return fmt.Sprintf("subscription_config_command[0] %q must be a clean absolute path", argv[0])
 	}
-	whole := 0
-	for _, a := range argv {
-		if a == "{subscription}" {
-			whole++
+	for _, p := range []string{"{subscription}", "{output}"} {
+		whole := 0
+		for _, a := range argv {
+			if a == p {
+				whole++
+			}
 		}
-	}
-	if whole != 1 {
-		return fmt.Sprintf("subscription_config_command must have an argument that is exactly {subscription} exactly once, found %d", whole)
-	}
-	for i, a := range argv {
-		if a != "{subscription}" && strings.Contains(a, "{subscription}") {
-			return fmt.Sprintf("subscription_config_command[%d] %q has {subscription} inside a longer argument", i, a)
+		if whole != 1 {
+			return fmt.Sprintf("subscription_config_command must have an argument that is exactly %s exactly once, found %d", p, whole)
 		}
-		if strings.Contains(a, "{output}") {
-			return fmt.Sprintf("subscription_config_command[%d] %q must not contain {output}: the configuration goes to standard output", i, a)
+		for i, a := range argv {
+			if a != p && strings.Contains(a, p) {
+				return fmt.Sprintf("subscription_config_command[%d] %q has %s inside a longer argument", i, a, p)
+			}
 		}
 	}
 	return ""

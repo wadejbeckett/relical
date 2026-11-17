@@ -171,7 +171,6 @@ func TestJobRefusals(t *testing.T) {
 		{"sources left out", []map[string]any{jobWith(func(j map[string]any) { delete(j, "sources") })}, "job j1: sources: tick at least one data source"},
 		{"unknown source", []map[string]any{jobWith(func(j map[string]any) { j["sources"] = []any{"files", "photos"} })}, `job j1: sources: "photos" is not a data source`},
 		{"source twice", []map[string]any{jobWith(func(j map[string]any) { j["sources"] = []any{"files", "files"} })}, `job j1: sources: "files" is listed twice`},
-		{"panel-config", []map[string]any{jobWith(func(j map[string]any) { j["sources"] = []any{"files", "panel-config"} })}, `job j1: sources: "panel-config" is not built in this version`},
 		{"server-settings", []map[string]any{jobWith(func(j map[string]any) { j["sources"] = []any{"server-settings"} })}, `job j1: sources: "server-settings" is not built in this version`},
 		{"extra-folders", []map[string]any{jobWith(func(j map[string]any) { j["sources"] = []any{"extra-folders"} })}, `job j1: sources: "extra-folders" is not built in this version`},
 		{"no destination", []map[string]any{jobWith(func(j map[string]any) { j["destination"] = "" })}, `job j1: destination "" is not in destinations`},
@@ -239,6 +238,21 @@ func TestJobRefusals(t *testing.T) {
 // Keep everything (archive) loads with the five counts 0, and never as a
 // retention: Keep.Retention of such a Keep keeps nothing, so a forget
 // that used it by mistake would be refused by its guard, not thin.
+// Plesk configuration is built from slice 4: a job with it alone, or
+// with every other built source, loads; server-settings and
+// extra-folders stay refused (TestJobRefusals).
+func TestPanelConfigSourceLoads(t *testing.T) {
+	for _, sources := range [][]any{{"panel-config"}, {"files", "db", "mail", "panel-config"}} {
+		cfg, err := loadJobs(t, jobWith(func(j map[string]any) { j["sources"] = sources }))
+		if err != nil {
+			t.Fatalf("%v: %v", sources, err)
+		}
+		if got := cfg.Jobs[0].Sources; len(got) != len(sources) || got[len(got)-1] != SourcePanelConfig {
+			t.Errorf("%v: sources %q", sources, got)
+		}
+	}
+}
+
 func TestKeepEverythingLoads(t *testing.T) {
 	c, err := loadJobs(t, jobWith(func(j map[string]any) {
 		j["keep"] = map[string]any{"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 0, "everything": true}

@@ -81,12 +81,12 @@ final class InventoryTest extends TestCase
             '-exclude-mail', '-exclude-files', '-exclude-databases', '-exclude-logs',
             '-include-server-settings', '-output-file', '{output}',
         ], $server['config_command']);
-        // One subscription's configuration to stdout, for a job's
-        // configuration part; always written, whatever the features say.
+        // One subscription's configuration to a file of the core's, for a
+        // job's configuration part; always written, whatever the features say.
         self::assertSame([
             '/usr/sbin/plesk', 'bin', 'pleskbackup', '--domains-name', '{subscription}',
             '-exclude-mail', '-exclude-files', '-exclude-databases', '-exclude-logs',
-            '-output-file', 'stdout',
+            '-output-file', '{output}',
         ], $server['subscription_config_command']);
         self::assertSame(
             ['features', 'config_command', 'subscription_config_command', 'config_ext'],

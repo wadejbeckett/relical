@@ -264,10 +264,12 @@ final class Paths
     }
 
     /**
-     * One subscription's configuration, written to standard output, for a
-     * job's configuration part: the core replaces the argument
-     * `{subscription}` with the subscription's name and pipes the output
-     * into that subscription's repository.
+     * One subscription's configuration, written to a file, for a job's
+     * configuration part: the core replaces the argument `{subscription}`
+     * with the subscription's name and `{output}` with a file in its own
+     * root-only staging folder, backs that file up into the subscription's
+     * repository and removes it. Not `-output-file stdout`: Plesk then
+     * leaves a readable copy of the dump in its own temporary folder.
      *
      * @return list<string>
      */
@@ -276,7 +278,7 @@ final class Paths
         return [
             self::PLESK, 'bin', 'pleskbackup', '--domains-name', '{subscription}',
             '-exclude-mail', '-exclude-files', '-exclude-databases', '-exclude-logs',
-            '-output-file', 'stdout',
+            '-output-file', '{output}',
         ];
     }
 }

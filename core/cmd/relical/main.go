@@ -885,7 +885,8 @@ func runJobCommand(ctx context.Context, cmd string, env job.Env, j *config.Job, 
 // the run log as they come, with the notes of its waits for a repository
 // lock; it returns them all. It does not clean the panel configuration's
 // staging (CleanStaging): that is safe only under relical.lock, which a
-// job's run does not take, and a job stages nothing.
+// job's run does not take. A job's configuration phase removes each
+// staging file of its own as its call ends (job.Env.BackupJob).
 func runLockedJob(ctx context.Context, cmd string, env job.Env, j *config.Job, noForget bool, lg *job.Log, stderr io.Writer) ([]job.Result, error) {
 	env.Job = j
 	env.Breaker = job.NewBreaker()
@@ -916,6 +917,8 @@ func runLockedJob(ctx context.Context, cmd string, env job.Env, j *config.Job, n
 	}
 	var results []job.Result
 	if cmd == "backup" {
+		// The configuration phase's run budget counts from here.
+		env.RunStarted = env.Now()
 		results = env.BackupJob(ctx)
 		if len(results) == 0 && lg != nil {
 			lg.Note(fmt.Sprintf("job %s covers no subscription in the inventory; nothing was backed up", j.ID))

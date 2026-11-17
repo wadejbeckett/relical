@@ -291,7 +291,13 @@ func GlobEscape(s string) string {
 }
 
 func (r Runner) run(ctx context.Context, args ...string) ([]byte, error) {
+	return r.runInput(ctx, nil, args...)
+}
+
+// runInput is run with in, when not nil, as restic's standard input.
+func (r Runner) runInput(ctx context.Context, in io.Reader, args ...string) ([]byte, error) {
 	cmd := r.command(ctx, args...)
+	cmd.Stdin = in
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -370,6 +376,27 @@ func (r Runner) BackupStdin(ctx context.Context, command []string, filename stri
 	args = append(args, "--")
 	args = append(args, command...)
 	out, err := r.run(ctx, args...)
+	if err != nil {
+		return BackupSummary{}, err
+	}
+	return parseSummary(out)
+}
+
+// BackupReader saves what it reads from in as the single file filename
+// (restic backup --stdin), with the runner's host and tags. A job's
+// panel configuration part gives it the file the panel's command wrote,
+// already removed from the staging directory, so the file's name in the
+// snapshot is filename whatever the staging file was called.
+func (r Runner) BackupReader(ctx context.Context, in io.Reader, filename string, tags []string) (BackupSummary, error) {
+	if in == nil {
+		return BackupSummary{}, errors.New("restic backup: no input for --stdin")
+	}
+	args := append([]string{"backup", "--json"}, r.hostArgs()...)
+	args = append(args, "--stdin", "--stdin-filename", filename)
+	for _, t := range tags {
+		args = append(args, "--tag", t)
+	}
+	out, err := r.runInput(ctx, in, args...)
 	if err != nil {
 		return BackupSummary{}, err
 	}
