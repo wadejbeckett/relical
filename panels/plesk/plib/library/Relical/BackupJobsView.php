@@ -1410,7 +1410,9 @@ final class BackupJobsView
      * answer's `unknown`, the choice's list first, then Except's), then
      * Except that leaves none of a count above 0. A failed call, one that
      * timed out, or an answer that is no count refuses nothing and is no
-     * 0 (the save goes on; open point 11).
+     * 0 (the save goes on; open point 11); nor is a count beside a
+     * non-empty `skipped` (webspaces Plesk could not report), which gives
+     * neither Except-leaves-none nor J15.
      *
      * @param array{kind: string, items: list<string>} $covers
      * @param list<string>                             $except
@@ -1447,11 +1449,14 @@ final class BackupJobsView
                 $refused[] = self::GONE[$list];
             }
         }
-        if ($count === 0 && $data['except'] > 0) {
+        // A webspace Plesk could not report is in no count, so beside a
+        // skipped list a count of 0 is no 0: neither refusal nor J15.
+        $whole = !is_array($data['skipped'] ?? null) || $data['skipped'] === [];
+        if ($whole && $count === 0 && $data['except'] > 0) {
             $refused[] = self::EXCEPT_LEAVES_NONE;
         }
 
-        return ['refused' => $refused, 'none_switched_on' => $refused === [] && $kind === 'switched_on' && $count === 0];
+        return ['refused' => $refused, 'none_switched_on' => $whole && $refused === [] && $kind === 'switched_on' && $count === 0];
     }
 
     /**

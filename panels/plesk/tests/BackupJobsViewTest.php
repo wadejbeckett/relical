@@ -3468,6 +3468,50 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame('info', $outcome['level']);
     }
 
+    /**
+     * A webspace Plesk could not report is in no count (contract,
+     * coverage.php `skipped`), so a count of 0 beside a skipped list is
+     * no 0: Except-leaves-none does not refuse and J15 is not said (the
+     * save goes on, 3f and open point 11). A chip Plesk no longer has is
+     * still refused, since coverage.php names it only when it may.
+     */
+    public function testACountWithSkippedWebspacesIsNoZero(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $skipped = [['name' => 'example.test', 'reason' => 'Plesk did not report its hosting']];
+        $plans = ['job_covers' => 'plans', 'job_covers_plans' => self::guid(1), 'job_except' => self::guid(3)];
+
+        $answer = self::countAnswer(['plans' => 0], 1);
+        $answer['skipped'] = $skipped;
+        $calls = [];
+        $asked = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, $plans), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked, $answer));
+        self::assertTrue($outcome['stored'], 'Except-leaves-none is not said of a partial count');
+        self::assertSame([], $outcome['errors']);
+        self::assertCount(1, $calls);
+
+        $stored = ['ok' => true, 'message' => '', 'record' => ['id' => 'j7', 'name' => 'Switched on backup']];
+        $answer = self::countAnswer(['switched_on' => 0]);
+        $answer['skipped'] = $skipped;
+        $calls = [];
+        $asked = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, ['job_name' => 'Switched on backup', 'job_covers' => 'switched_on']), ['d1'], 'admin', self::jobsPhp($calls, $stored), self::coverageAtSave($asked, $answer));
+        self::assertTrue($outcome['stored']);
+        self::assertSame(
+            ['started' => false, 'level' => 'info', 'message' => 'Job Switched on backup saved.'],
+            BackupJobsView::afterAdd($outcome, false, static fn (): array => self::locks(), static fn (): ?string => null),
+            'J1, not J15, of a partial count'
+        );
+
+        $answer = self::countAnswer(['plans' => 0], 0, ['plans' => [self::guid(1)]]);
+        $answer['skipped'] = $skipped;
+        $calls = [];
+        $asked = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, $plans), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked, $answer));
+        self::assertSame(['job_covers' => 'A service plan you chose is no longer in Plesk. Remove it, then save again.'], $outcome['errors']);
+        self::assertSame([], $calls);
+    }
+
     /** The controller hands saveNew the check at Save: coverage.php as root within the page limit. */
     public function testAddAJobsSaveAsksCoveragePhpThroughTheRootScripts(): void
     {
