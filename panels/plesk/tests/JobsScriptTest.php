@@ -318,7 +318,6 @@ final class JobsScriptTest extends TestCase
     /** @return iterable<string, array{list<string>}> */
     public static function partsNotBuilt(): iterable
     {
-        yield 'plesk configuration' => [['panel-config']];
         yield 'server settings' => [['files', 'server-settings']];
         yield 'extra folders' => [['extra-folders', 'mail']];
     }
@@ -335,6 +334,28 @@ final class JobsScriptTest extends TestCase
         self::assertStringStartsWith('refused: the data source ', $out['error']);
         self::assertFileDoesNotExist($this->dir . '/etc/ids.json');
         self::assertSame(0, $this->writes);
+    }
+
+    /**
+     * Slice 4 (S4-E5a): Plesk configuration is stored as a part, a choice
+     * of Subscriptions with its Except is stored, and a choice that lists
+     * items and has none is refused under Subscriptions, storing nothing.
+     */
+    public function testPleskConfigurationAndSubscriptionsWithExceptAreStored(): void
+    {
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'Panel', 'sources' => ['panel-config']] + BackupJobStoreTest::FORM)]);
+        self::assertSame([0, true, ['panel-config']], [$code, $out['ok'], $out['record']['sources']]);
+        $covers = ['kind' => 'plans', 'items' => ['7d1e0000-0000-4000-8000-000000000001']];
+        $except = ['6f1c2d3e-0000-4000-8000-000000000003'];
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'Plans', 'covers' => $covers, 'except' => $except] + BackupJobStoreTest::FORM)]);
+        self::assertSame([0, 'j2', $covers, $except], [$code, $out['record']['id'], $out['record']['covers'], $out['record']['except']]);
+        self::assertSame(2, $this->writes);
+
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'None', 'covers' => ['kind' => 'clients', 'items' => []]] + BackupJobStoreTest::FORM)]);
+        self::assertSame([0, false, ['covers' => 'Choose at least one customer or reseller.']], [$code, $out['ok'], $out['errors']]);
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'Only', 'covers' => ['kind' => 'subscriptions', 'items' => $except], 'except' => $except] + BackupJobStoreTest::FORM)]);
+        self::assertSame([2, 'refused: Except is not used with Only these subscriptions.'], [$code, $out['error']]);
+        self::assertSame(2, $this->writes, 'nothing more written');
     }
 
     public function testMailAndTheWholeSubscriptionAreSavedAndASetTakesLeaveOutLogFiles(): void

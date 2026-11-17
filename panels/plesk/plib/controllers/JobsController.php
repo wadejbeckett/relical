@@ -109,7 +109,8 @@ class JobsController extends pm_Controller_Action
     /**
      * Add a job. GET: the blank job's form, or with `?from=j1` (Duplicate)
      * the form filled from that job. POST: jobs.php stores the job and
-     * writes the configuration; a refused field keeps the form as typed
+     * writes the configuration, after the check at Save of its
+     * Subscriptions and Except (coverage.php, SCREENS-4 3f); a refused field keeps the form as typed
      * with its message under the field, and nothing is stored. The job
      * names are read before the form is built, because a blank form opens
      * on the first free "Daily backup" (SCREENS-3 6b). With Save and run
@@ -130,7 +131,7 @@ class JobsController extends pm_Controller_Action
         $form = $this->form($fields);
         if ($this->getRequest()->isPost()) {
             $outcome = $form->isValid($this->getRequest()->getPost())
-                ? BackupJobsView::saveNew([$form, 'getValue'], array_keys($destinations), $this->actor(), $this->jobsPhp())
+                ? BackupJobsView::saveNew([$form, 'getValue'], array_keys($destinations), $this->actor(), $this->jobsPhp(), self::coverageAtSave())
                 : null;
             $runNow = $form->getValue(BackupJobsView::ELEMENTS['run_now']) === '1';
             if ($outcome !== null && $this->stored($form, $outcome, $runNow)) {
@@ -649,6 +650,18 @@ class JobsController extends pm_Controller_Action
     private function jobsPhp(): callable
     {
         return static fn (array $args): array => RootScripts::run('jobs.php', $args, self::SCRIPT_TIMEOUT);
+    }
+
+    /**
+     * coverage.php as root within the page limit Overview::TIMEOUT, for
+     * the check at Save of Add a job (BackupJobsView::checkAtSave();
+     * SCREENS-4 3f and J15). It reads Plesk and writes nothing.
+     *
+     * @return callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool}
+     */
+    private static function coverageAtSave(): callable
+    {
+        return static fn (array $args): array => RootScripts::run('coverage.php', $args, Overview::TIMEOUT);
     }
 
     // ----- what the pages read -----

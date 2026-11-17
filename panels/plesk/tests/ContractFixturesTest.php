@@ -769,7 +769,8 @@ final class ContractFixturesTest extends TestCase
             self::assertStringContainsString($takes === [] ? '`jobs.php ' . $op . '`' : '`' . $op . ' <' . implode('> <', $takes) . '>`', $both, $op);
         }
         self::assertStringContainsString('`{"name", "whole_subscription", "sources", "leave_out_logs", "destination", "runs", "keep": {"' . implode('", "', BackupJobRules::KEEP_PAYLOAD_KEYS) . '"}}`', $section);
-        self::assertSame(['name', 'whole_subscription', 'sources', 'leave_out_logs', 'destination', 'runs', 'keep'], BackupJobRules::FIELDS);
+        // Slice 4 added covers and except (section "Job records: Subscriptions and Except").
+        self::assertSame(['name', 'whole_subscription', 'sources', 'leave_out_logs', 'destination', 'runs', 'keep'], array_values(array_diff(BackupJobRules::FIELDS, ['covers', 'except'])));
         self::assertStringContainsString('`{"' . implode('", "', BackupJobRules::SET_FIELDS) . '"}`', $section);
         self::assertStringContainsString('(`' . implode('`, `', BackupJobRules::RUNS_KEYS) . '`, in any order', $section);
         self::assertStringContainsString('"' . sprintf(JobsScript::TURNED_OFF, '<name>') . '"', $section);
@@ -792,7 +793,7 @@ final class ContractFixturesTest extends TestCase
     {
         $section = self::section('### Job records: the whole subscription, Mail and the issued ids', '### Job records: years in Keep and Run now only');
 
-        self::assertStringContainsString('`{"' . implode('", "', BackupJobRules::FIELDS) . '"}`', $section);
+        self::assertStringContainsString('`{"' . implode('", "', array_diff(BackupJobRules::FIELDS, ['covers', 'except'])) . '"}`', $section);
         self::assertStringContainsString('`{"' . implode('", "', BackupJobRules::SET_FIELDS) . '"}`', $section);
         self::assertStringContainsString('`["' . implode('", "', BackupJobRules::BUILT_SOURCES) . '"]`', $section);
         self::assertStringContainsString('`' . \Noiz\Relical\Paths::JOB_IDS . '`', $section);
@@ -800,6 +801,32 @@ final class ContractFixturesTest extends TestCase
         self::assertStringContainsString('"' . sprintf(JobsScript::TURNED_OFF, '<name>') . '"', $section);
         self::assertStringContainsString('`name`, `runs`, `leave_out_logs`', $section);
         self::assertStringContainsString('"' . BackupJobRules::NOTHING_TICKED . '"', self::section('### 4.6b Backup job records (0.4.0, slice 1)', '### 4.6c One configuration input (0.4.0, slice 1)'));
+    }
+
+    /**
+     * "Job records: Subscriptions and Except" (slice 4, S4-E5a) names the
+     * payload, the parts, the limit and every word as the code has them.
+     */
+    public function testTheSlice4JobRecordsSectionNamesWhatTheCodeDoes(): void
+    {
+        $section = self::section('### Job records: Subscriptions and Except', '### The subscriptions in a job on the job page');
+
+        self::assertStringContainsString('`{"' . implode('", "', BackupJobRules::FIELDS) . '"}`', $section);
+        self::assertStringContainsString('`["' . implode('", "', BackupJobRules::BUILT_SOURCES) . '"]`', $section);
+        self::assertStringContainsString('`' . implode('`, `', array_keys(BackupJobRules::COVERS_KINDS)) . '`', $section);
+        self::assertStringContainsString('`BackupJobRules::PAYLOAD_MAX` ' . BackupJobRules::PAYLOAD_MAX . ' bytes', $section);
+        foreach (BackupJobRules::COVERS_NONE as $message) {
+            self::assertStringContainsString('"' . $message . '"', $section);
+        }
+        self::assertStringContainsString('"refused: ' . BackupJobRules::EXCEPT_NOT_USED . '"', $section);
+        self::assertStringContainsString('"' . \Noiz\Relical\BackupJobsView::COVERS_BAD . '"', $section);
+        foreach (\Noiz\Relical\BackupJobsView::GONE as $message) {
+            self::assertStringContainsString('"' . $message . '"', $section);
+        }
+        self::assertStringContainsString('"' . \Noiz\Relical\BackupJobsView::EXCEPT_LEAVES_NONE . '"', $section);
+        self::assertStringContainsString('"' . \Noiz\Relical\BackupJobsView::noneSwitchedOn('<name>') . '"', $section);
+        self::assertStringContainsString('`' . implode('`, `', array_slice(array_keys(\Noiz\Relical\BackupJobsView::COVERAGE_LISTS), 0, 3)) . '`', $section);
+        self::assertSame(['rev', 'name', 'runs', 'leave_out_logs'], BackupJobRules::SET_FIELDS);
     }
 
     /**

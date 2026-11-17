@@ -21,7 +21,7 @@ use Throwable;
  *
  * This version builds any number of jobs (SCREENS-3 sections 6 and 7):
  * Name, Back up (the whole subscription, or only the ticked parts),
- * Subscriptions (the whole server; the other choices greyed),
+ * Subscriptions (every choice, with Except; SCREENS-4 section 3),
  * Destination, Runs and Keep are fields; the backup type (Incremental) is
  * plain text. A part this version does not build is shown greyed and says
  * so (NotAvailable), never left off, and a post that names a value a
@@ -126,8 +126,6 @@ final class BackupJobsView
     public const ADD_FIRST = 'Add a destination first';
     /** Run all jobs now's hidden field `return` on the Jobs list (RunAllJobs::RETURN_JOBS). */
     public const RUN_ALL_RETURN = RunAllJobs::RETURN_JOBS;
-    /** The grey second line of a whole-subscription job's Backs up cell while Plesk configuration is not built (8c; rule 22). */
-    public const WHOLE_NOT_BUILT = 'Plesk configuration is not available yet.';
     /** The Next run cell of a job with no next run to show (8c). */
     public const NO_NEXT_RUN = '–';
     /** The grey line above Add a job's rows (SCREENS-3 6a row 0). */
@@ -139,15 +137,14 @@ final class BackupJobsView
     public const BACK_UP = 'Back up';
     /** The two radios of Back up: the whole subscription, or only the ticked parts. */
     public const BACK_UP_MODES = ['whole' => 'The whole subscription', 'parts' => 'Only these parts:'];
-    /** The two helper lines under "The whole subscription" (rule 22). */
+    /** The helper line under "The whole subscription" (rule 22; SCREENS-4 4). */
     public const WHOLE_HELP = [
         'Website files, databases, mail and Plesk configuration of each subscription.',
-        'Plesk configuration is not available yet; until it is, the job backs up the other three.',
     ];
-    /** The four parts, in the order of the ticks; Plesk configuration is not built yet. */
+    /** The four parts, in the order of the ticks. */
     public const SOURCE_LABELS = ['panel-config' => 'Plesk configuration', 'mail' => 'Mail', 'files' => 'Website files', 'db' => 'Databases'];
-    /** The parts a blank Add a job opens with ticked. */
-    public const DEFAULT_SOURCES = ['mail', 'files', 'db'];
+    /** The parts a blank Add a job opens with ticked: all four, in tick order (SCREENS-4 4). */
+    public const DEFAULT_SOURCES = ['panel-config', 'mail', 'files', 'db'];
     public const PARTS_HELP = 'Plesk configuration is the subscription\'s settings in Plesk: hosting, PHP, mail accounts, DNS, SSL/TLS certificates and database users.';
     public const DATABASES_HELP = 'MySQL and MariaDB databases on this server; PostgreSQL and remote databases are skipped and listed on Overview';
     /** A Back up no screen offers: the whole save is refused, never made smaller. */
@@ -156,7 +153,7 @@ final class BackupJobsView
     // ----- Subscriptions (SCREENS-3 6d) -----
     public const SUBSCRIPTIONS = 'Subscriptions';
     public const COVERS = 'The whole server';
-    /** The Subscriptions radios; only `server` is built in this version. */
+    /** The Subscriptions radios, every one live (SCREENS-4 3a). */
     public const COVERS_MODES = [
         'server' => 'The whole server',
         'switched_on' => 'Subscriptions that have Relical switched on',
@@ -164,7 +161,8 @@ final class BackupJobsView
         'clients' => 'Subscriptions of these customers or resellers',
         'subscriptions' => 'Only these subscriptions',
     ];
-    public const COVERS_BUILT = 'server';
+    /** The choice a blank Add a job opens on, and the one a post without job_covers reads as. */
+    public const COVERS_DEFAULT = 'server';
     /** The helper under a Subscriptions radio, where it has one. */
     public const COVERS_HELP = [
         'server' => 'Every subscription. New ones are included as they are created.',
@@ -244,8 +242,19 @@ final class BackupJobsView
         '3. Or tick "Backup with Relical" on the Permissions tab of a service plan: every subscription on that plan is then switched on.',
         '4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until it is unlocked and synced in Plesk.',
     ];
-    /** A Subscriptions choice no screen offers: the whole save is refused. */
-    public const COVERS_BAD = 'Subscriptions must be the whole server';
+    /** A Subscriptions choice no screen offers: the whole save is refused (SCREENS-4 3f). */
+    public const COVERS_BAD = 'Subscriptions must be one of the choices on the form.';
+    // The check at Save (SCREENS-4 3f), each under the radios (job_covers).
+    public const EXCEPT_LEAVES_NONE = 'Except leaves no subscription in this job. Take at least one subscription out of Except.';
+    /** A chip Plesk no longer has, by the list of coverage.php's `unknown` it stands in. */
+    public const GONE = [
+        'plans' => 'A service plan you chose is no longer in Plesk. Remove it, then save again.',
+        'clients' => 'A customer or reseller you chose is no longer in Plesk. Remove it, then save again.',
+        'subscriptions' => 'A subscription you chose is no longer in Plesk. Remove it, then save again.',
+        'except' => 'A subscription in Except is no longer in Plesk. Remove it, then save again.',
+    ];
+    /** J15 (SCREENS-4 section 9), after plain Save of a switched-on job while none has Relical switched on. */
+    public const NONE_SWITCHED_ON = 'Job %s saved. No subscription has Relical switched on yet, so it backs up nothing until one has.';
     /** A post whose ticks are not a list (no screen sends one). */
     public const SOURCES_BAD = 'Sources must be a list';
 
@@ -451,10 +460,9 @@ final class BackupJobsView
     }
 
     /**
-     * The Backs up cell (SCREENS-3 8c): "The whole subscription" for a
-     * whole-subscription job, with the grey line WHOLE_NOT_BUILT while
-     * Plesk configuration is not among the parts this version builds;
-     * else its parts (partsText()).
+     * The Backs up cell (SCREENS-3 8c, SCREENS-4 6a): "The whole
+     * subscription" for a whole-subscription job, with no grey line; else
+     * its parts (partsText()).
      *
      * @param array<string, mixed> $record
      * @return array{text: string, line: string}
@@ -464,7 +472,7 @@ final class BackupJobsView
         if (($record['whole_subscription'] ?? false) === true) {
             return [
                 'text' => self::BACK_UP_MODES['whole'],
-                'line' => in_array('panel-config', BackupJobRules::BUILT_SOURCES, true) ? '' : self::WHOLE_NOT_BUILT,
+                'line' => '',
             ];
         }
 
@@ -783,7 +791,19 @@ final class BackupJobsView
         $keep = BackupJobRules::DEFAULT_KEEP;
         $whole = true;
         $sources = self::DEFAULT_SOURCES;
+        $kind = self::COVERS_DEFAULT;
+        $chips = ['plans' => '', 'clients' => '', 'subscriptions' => ''];
+        $except = '';
         if ($from !== null) {
+            // Duplicate opens on the job's own choice, its items in that
+            // choice's hidden element and Except in job_except, each the
+            // GUIDs joined by "," (SCREENS-4 3c): the page's script draws
+            // the chips from them.
+            $kind = (string) ($from['covers']['kind'] ?? self::COVERS_DEFAULT);
+            if (isset($chips[$kind])) {
+                $chips[$kind] = implode(',', (array) ($from['covers']['items'] ?? []));
+            }
+            $except = implode(',', (array) ($from['except'] ?? []));
             $destination = (string) $from['destination'];
             $everything = ($from['keep']['everything'] ?? false) === true;
             if (!$everything) {
@@ -798,15 +818,16 @@ final class BackupJobsView
             self::field(self::ELEMENTS['back_up'], 'radio', self::BACK_UP, $whole ? 'whole' : 'parts', true, self::BACK_UP_MODES),
             // The ticks stand under "Only these parts:"; the row's own name is hidden (layout rule 6).
             self::field(self::ELEMENTS['sources'], 'multiCheckbox', '', $sources, false, self::sourceOptions(), self::DATABASES_HELP, ['disable' => self::notBuiltSources()]),
-            self::field(self::ELEMENTS['covers'], 'radio', '', self::COVERS_BUILT, false, self::coversOptions(), '', ['disable' => self::notBuiltCovers()]),
+            self::field(self::ELEMENTS['covers'], 'radio', '', $kind, false, self::coversOptions()),
             self::field(self::ELEMENTS['leave_out_logs'], 'checkbox', self::LEAVE_OUT_LOGS, $from === null || $from['leave_out_logs'] === true ? '1' : '0', false),
             self::field(self::ELEMENTS['run_now'], 'hidden', '', '', false),
             // The chips of the pickers and of Except (SCREENS-4 3c): empty
-            // as the page opens; the page's script writes them.
-            self::field(self::ELEMENTS['covers_plans'], 'hidden', '', '', false),
-            self::field(self::ELEMENTS['covers_clients'], 'hidden', '', '', false),
-            self::field(self::ELEMENTS['covers_subscriptions'], 'hidden', '', '', false),
-            self::field(self::ELEMENTS['except'], 'hidden', '', '', false),
+            // on a blank job, a duplicated job's own; the page's script
+            // writes them.
+            self::field(self::ELEMENTS['covers_plans'], 'hidden', '', $chips['plans'], false),
+            self::field(self::ELEMENTS['covers_clients'], 'hidden', '', $chips['clients'], false),
+            self::field(self::ELEMENTS['covers_subscriptions'], 'hidden', '', $chips['subscriptions'], false),
+            self::field(self::ELEMENTS['except'], 'hidden', '', $except, false),
         ];
         if ($destinations !== []) {
             $fields[] = self::field(self::ELEMENTS['destination'], 'select', 'Destination', $destination, true, ['' => self::CHOOSE_DESTINATION] + $destinations);
@@ -1000,7 +1021,7 @@ final class BackupJobsView
         return self::DEFAULT_NAME;
     }
 
-    /** The four ticks of Back up, a part that is not built greyed (6c; shared pattern). */
+    /** The four ticks of Back up, a part that is not built greyed (6c; shared pattern; every part is built from slice 4). */
     public static function sourceOptions(): array
     {
         $options = [];
@@ -1011,27 +1032,16 @@ final class BackupJobsView
         return $options;
     }
 
-    /** The five Subscriptions radios, the four that are not built greyed (6d). */
+    /** The five Subscriptions radios, every one live (SCREENS-4 3a). */
     public static function coversOptions(): array
     {
-        $options = [];
-        foreach (self::COVERS_MODES as $value => $label) {
-            $options[$value] = $value === self::COVERS_BUILT ? $label : NotAvailable::label($label);
-        }
-
-        return $options;
+        return self::COVERS_MODES;
     }
 
     /** The ticks that cannot be chosen: a part this version does not build. */
     public static function notBuiltSources(): array
     {
         return array_values(array_diff(array_keys(self::SOURCE_LABELS), BackupJobRules::BUILT_SOURCES));
-    }
-
-    /** The Subscriptions radios that cannot be chosen in this version. */
-    public static function notBuiltCovers(): array
-    {
-        return array_values(array_diff(array_keys(self::COVERS_MODES), [self::COVERS_BUILT]));
     }
 
     /**
@@ -1128,10 +1138,17 @@ final class BackupJobsView
      * Back up (SCREENS-3 6c): "The whole subscription" sends
      * `whole_subscription` true and every part this version builds; "Only
      * these parts:" sends the ticks as posted. A post that names neither
-     * reads as parts when a tick is posted, else as whole. Subscriptions
-     * (6d): only the whole server is built. A value no screen offers, in
-     * Back up, in Subscriptions or among the ticks, refuses the whole save
-     * (shared pattern): nothing is dropped to make a smaller job.
+     * reads as parts when a tick is posted, else as whole.
+     *
+     * Subscriptions (SCREENS-4 3c, 3f): the chosen radio (none posted
+     * reads as the whole server), the GUIDs of that choice's hidden
+     * element only, in the order posted and each once, and job_except
+     * unless the choice is "Only these subscriptions", where a non-empty
+     * Except refuses the whole save. A value no screen offers, in Back
+     * up, in Subscriptions (a choice, or a hidden value that is not
+     * lower-case GUIDs joined by ","), or among the ticks, refuses the
+     * whole save (shared pattern): nothing is dropped to make a smaller
+     * job.
      *
      * Keep (SCREENS-3 6g): the six counts in the record's order, years
      * between months and newest; a box of the hours, years or newest row
@@ -1139,7 +1156,7 @@ final class BackupJobsView
      *
      * @param callable(string): mixed      $value the form's value of an element name
      * @param ?array<string, int|string>   $runs  null for "Only when I press Run now"
-     * @return array{name: string, whole_subscription: bool, sources: list<mixed>, leave_out_logs: bool, destination: string, runs: ?array<string, int|string>, keep: array<string, int|string|bool>}
+     * @return array{name: string, whole_subscription: bool, sources: list<mixed>, leave_out_logs: bool, covers: array{kind: string, items: list<string>}, except: list<string>, destination: string, runs: ?array<string, int|string>, keep: array<string, int|string|bool>}
      * @throws InvalidArgumentException for a Back up, a Subscriptions or ticks no screen offers
      */
     public static function posted(callable $value, ?array $runs, bool $everything): array
@@ -1161,9 +1178,17 @@ final class BackupJobsView
         if (!is_string($backUp) || !isset(self::BACK_UP_MODES[$backUp])) {
             throw new InvalidArgumentException(self::BACK_UP_BAD);
         }
-        $covers = $value(self::ELEMENTS['covers']);
-        if ($covers !== null && $covers !== '' && $covers !== self::COVERS_BUILT) {
+        $kind = $value(self::ELEMENTS['covers']);
+        if ($kind === null || $kind === '') {
+            $kind = self::COVERS_DEFAULT;
+        }
+        if (!is_string($kind) || !array_key_exists($kind, BackupJobRules::COVERS_KINDS)) {
             throw new InvalidArgumentException(self::COVERS_BAD);
+        }
+        $items = BackupJobRules::COVERS_KINDS[$kind] ? self::postedGuids($value, self::ELEMENTS['covers_' . $kind]) : [];
+        $except = self::postedGuids($value, self::ELEMENTS['except']);
+        if ($kind === 'subscriptions' && $except !== []) {
+            throw new InvalidArgumentException(BackupJobRules::EXCEPT_NOT_USED);
         }
         // With the whole subscription the parts sent are the built ones;
         // a posted part that is not one of them is sent as posted, so the
@@ -1180,10 +1205,37 @@ final class BackupJobsView
             'whole_subscription' => $whole,
             'sources' => $sources,
             'leave_out_logs' => in_array($text(self::ELEMENTS['leave_out_logs']), ['1', 'on', 'true'], true),
+            'covers' => ['kind' => $kind, 'items' => $items],
+            'except' => $except,
             'destination' => $text(self::ELEMENTS['destination']),
             'runs' => $runs,
             'keep' => $keep + ['everything' => $everything],
         ];
+    }
+
+    /**
+     * The GUIDs of one hidden element of the Subscriptions row (SCREENS-4
+     * 3c), in the order posted, each once; none when it is empty or not
+     * posted.
+     *
+     * @param callable(string): mixed $value
+     * @return list<string>
+     * @throws InvalidArgumentException unless it is lower-case GUIDs joined by "," (never filtered)
+     */
+    private static function postedGuids(callable $value, string $element): array
+    {
+        $posted = $value($element);
+        if ($posted === null || $posted === '') {
+            return [];
+        }
+        $guids = is_string($posted) ? explode(',', $posted) : [''];
+        foreach ($guids as $guid) {
+            if (!CoreRules::validGuid($guid)) {
+                throw new InvalidArgumentException(sprintf('The value of %s must be GUIDs in lower case joined by ","', $element));
+            }
+        }
+
+        return array_values(array_unique($guids));
     }
 
     /**
@@ -1297,12 +1349,22 @@ final class BackupJobsView
      * every refusal under its field and nothing stored, or jobs.php add
      * with the payload the form made, through $jobsPhp, and its answer.
      *
+     * The check at Save (SCREENS-4 3f): once every field can be saved, a
+     * job whose choice lists items, has an Except or takes the
+     * subscriptions that have Relical switched on asks coverage.php once
+     * ($coverage: `count <kind>` with the choice's items and Except) and
+     * is refused under the radios when Except leaves none of a count
+     * above 0, or when a chip is one Plesk no longer has; when the count
+     * cannot be had the save goes on. A switched-on job saved while its
+     * count is 0 comes back with level `warning` and J15 (section 9).
+     *
      * @param callable(string): mixed $value        the form's value of an element name
      * @param list<string>            $destinations the ids of the destination records
      * @param callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $jobsPhp runs jobs.php as root with these arguments
+     * @param ?callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $coverage runs coverage.php as root; null asks nothing
      * @return array{stored: bool, errors: array<string, string>, level: string, message: string, id: string, name: string}
      */
-    public static function saveNew(callable $value, array $destinations, string $actor, callable $jobsPhp): array
+    public static function saveNew(callable $value, array $destinations, string $actor, callable $jobsPhp, ?callable $coverage = null): array
     {
         $errors = [];
         $runs = self::formRuns($value, $errors);
@@ -1322,8 +1384,70 @@ final class BackupJobsView
         if ($errors !== [] || $everything === null) {
             return ['stored' => false, 'errors' => $errors, 'level' => '', 'message' => '', 'id' => '', 'name' => ''];
         }
+        $check = $coverage === null ? ['refused' => [], 'none_switched_on' => false] : self::checkAtSave($posted['covers'], $posted['except'], $coverage);
+        if ($check['refused'] !== []) {
+            return ['stored' => false, 'errors' => [self::ELEMENTS['covers'] => implode(' ', $check['refused'])], 'level' => '', 'message' => '', 'id' => '', 'name' => ''];
+        }
+        $outcome = self::answer($jobsPhp(['add', $actor, $payload]), $posted['keep']);
+        if ($outcome['stored'] && $check['none_switched_on']) {
+            $outcome['level'] = 'warning';
+            $outcome['message'] = self::noneSwitchedOn($outcome['name']);
+        }
 
-        return self::answer($jobsPhp(['add', $actor, $payload]), $posted['keep']);
+        return $outcome;
+    }
+
+    /**
+     * The check at Save (SCREENS-4 3f) of a job's Subscriptions and
+     * Except: nothing is asked for the whole server without Except;
+     * otherwise coverage.php `count <kind>` once, with the choice's items
+     * (--plan, --client or --subscription) and Except (--except). The
+     * refusals, in this order: each chip Plesk no longer has (the
+     * answer's `unknown`, the choice's list first, then Except's), then
+     * Except that leaves none of a count above 0. A failed call, one that
+     * timed out, or an answer that is no count refuses nothing and is no
+     * 0 (the save goes on; open point 11).
+     *
+     * @param array{kind: string, items: list<string>} $covers
+     * @param list<string>                             $except
+     * @param callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $coverage
+     * @return array{refused: list<string>, none_switched_on: bool}
+     */
+    public static function checkAtSave(array $covers, array $except, callable $coverage): array
+    {
+        $kind = $covers['kind'];
+        $none = ['refused' => [], 'none_switched_on' => false];
+        if ($kind !== 'switched_on' && $covers['items'] === [] && $except === []) {
+            return $none;
+        }
+        $flag = ['plans' => '--plan', 'clients' => '--client', 'subscriptions' => '--subscription'][$kind] ?? '';
+        $args = ['count', $kind];
+        foreach ($covers['items'] as $guid) {
+            array_push($args, $flag, $guid);
+        }
+        foreach ($except as $guid) {
+            array_push($args, '--except', $guid);
+        }
+        Command::coverageArgs($args);
+        $result = $coverage($args);
+        $data = $result['data'];
+        if ($result['code'] !== 0 || $result['timed_out'] || !is_array($data) || array_key_exists('error', $data)
+            || !is_array($data['counts'] ?? null) || !is_int($data['counts'][$kind] ?? null) || !is_int($data['except'] ?? null)) {
+            return $none;
+        }
+        $count = $data['counts'][$kind];
+        $refused = [];
+        $unknown = is_array($data['unknown'] ?? null) ? $data['unknown'] : [];
+        foreach (array_unique([$kind, 'except']) as $list) {
+            if (isset(self::GONE[$list]) && is_array($unknown[$list] ?? null) && $unknown[$list] !== []) {
+                $refused[] = self::GONE[$list];
+            }
+        }
+        if ($count === 0 && $data['except'] > 0) {
+            $refused[] = self::EXCEPT_LEAVES_NONE;
+        }
+
+        return ['refused' => $refused, 'none_switched_on' => $refused === [] && $kind === 'switched_on' && $count === 0];
     }
 
     /**
@@ -2190,6 +2314,12 @@ final class BackupJobsView
         return sprintf('Job %s saved.', $name);
     }
 
+    /** J15 (SCREENS-4 section 9): a switched-on job saved while no subscription has Relical switched on. */
+    public static function noneSwitchedOn(string $name): string
+    {
+        return sprintf(self::NONE_SWITCHED_ON, $name);
+    }
+
     /** Under Add job's title after Duplicate (CONTENT C15, without its Start from sentence). */
     public static function filledFrom(string $name): string
     {
@@ -2235,7 +2365,8 @@ final class BackupJobsView
         $run = self::addedGoesToJob($runNow, $outcome)
             ? self::runNow(true, $outcome['id'], $outcome['name'], $locks, $start)
             : null;
-        $said = self::added($outcome['name'], $run);
+        // saveNew() gives the level `warning` only with J15.
+        $said = self::added($outcome['name'], $run, ($outcome['level'] ?? '') === 'warning');
 
         return ['started' => $run !== null && $run['started'], 'level' => $said['level'], 'message' => $said['message']];
     }
@@ -2273,16 +2404,20 @@ final class BackupJobsView
 
     /**
      * What a job added on Add a job says and at what level (SCREENS-3
-     * section 10): J1 after Save ($run null), J2 after Save and run now
-     * when the run started, J3 when it did not.
+     * section 10, SCREENS-4 section 9): J1 after Save ($run null), or J15
+     * (warning) for a switched-on job while no subscription has Relical
+     * switched on ($noneSwitchedOn); J2 after Save and run now when the
+     * run started, J3 when it did not.
      *
      * @param ?array{level: string, message: string, started: bool} $run runNow()'s decision, null after plain Save
      * @return array{level: string, message: string}
      */
-    public static function added(string $name, ?array $run): array
+    public static function added(string $name, ?array $run, bool $noneSwitchedOn = false): array
     {
         if ($run === null) {
-            return ['level' => 'info', 'message' => self::saved($name)];
+            return $noneSwitchedOn
+                ? ['level' => 'warning', 'message' => self::noneSwitchedOn($name)]
+                : ['level' => 'info', 'message' => self::saved($name)];
         }
 
         return [

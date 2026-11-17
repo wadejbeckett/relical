@@ -15,7 +15,7 @@ declare(strict_types=1);
  *
  * <login> is the panel login acting; <json> is what the page sends
  * (BackupJobRules::addPayload(): name, whole_subscription, sources,
- * leave_out_logs, destination, Runs and Keep; setPayload(): rev, name,
+ * leave_out_logs, covers, except, destination, Runs and Keep; setPayload(): rev, name,
  * Runs and leave_out_logs; revPayload() for turn-off and turn-on: rev). Every argument is ASCII by
  * its pattern: this script takes no free text and does not decode
  * RootArgs (Command::jobsArgs()).

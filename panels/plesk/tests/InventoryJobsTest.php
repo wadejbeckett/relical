@@ -93,7 +93,8 @@ final class InventoryJobsTest extends TestCase
         $mail = array_replace(ConfigWriterTest::jobRecord(), ['id' => 'j3', 'name' => 'Mail', 'sources' => ['mail']]);
 
         self::assertSame([
-            ['id' => 'j2', 'name' => 'Whole', 'sources' => ['files', 'db', 'mail'], 'left' => false],
+            // Every part this version builds, Plesk configuration with them (rule 22).
+            ['id' => 'j2', 'name' => 'Whole', 'sources' => ['files', 'db', 'mail', 'panel-config'], 'left' => false],
             ['id' => 'j3', 'name' => 'Mail', 'sources' => ['mail'], 'left' => false],
         ], Inventory::jobsOf([$mail, $whole], 'example.test', JobMembers::none(), []));
 

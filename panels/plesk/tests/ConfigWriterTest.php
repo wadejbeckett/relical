@@ -284,6 +284,29 @@ final class ConfigWriterTest extends TestCase
     }
 
     /**
+     * S4-E5a (rule 22): a whole-subscription record written by release 4
+     * (sources Website files, Databases and Mail) renders into config.json
+     * with Plesk configuration as well, the fixture's job beside it is
+     * unchanged, and the record's text is left as it was.
+     */
+    public function testAReleaseFourWholeSubscriptionRecordRendersPleskConfiguration(): void
+    {
+        $fixture = json_decode((string) file_get_contents(__DIR__ . '/fixtures/contract/config-jobs.json'), true, 32, JSON_THROW_ON_ERROR);
+        $path = __DIR__ . '/fixtures/job-record-release-4-whole.json';
+        $before = hash_file('sha256', $path);
+        $file = (string) file_get_contents($path);
+        $record = BackupJobRules::decode($file, 'j4');
+        $config = ConfigWriter::render(ConfigWriter::input(self::unsavedSettings(), [self::destinationRecord()], [self::jobRecord(), $record]), 'host.example.test');
+
+        self::assertSame($fixture['jobs'][0], $config['jobs'][0]);
+        self::assertSame('j4', $config['jobs'][1]['id']);
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], $config['jobs'][1]['sources']);
+        self::assertSame(['files', 'db', 'mail'], json_decode($file, true, 32, JSON_THROW_ON_ERROR)['sources']);
+        self::assertSame($file, BackupJobRules::encode($record));
+        self::assertSame($before, hash_file('sha256', $path));
+    }
+
+    /**
      * The three jobs of the contract fixture config-jobs-runs.json, as the
      * Add job form and Turn off save them on 1 November 2026: Hourly sites
      * (every hour at minute 15, Keep 24 hourly and 7 daily), Weekly sites

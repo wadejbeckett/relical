@@ -15,18 +15,18 @@ use InvalidArgumentException;
  * Pure. A record holds every field of the generic job as the core's
  * configuration names it (contract 0.4.0, "Jobs in the configuration"),
  * so a later slice adds values, not keys; this version builds what slices
- * 1 to 3 build and refuses every other value: Name, Back up (the whole
+ * 1 to 4 build and refuses every other value: Name, Back up (the whole
  * subscription, or only these parts: Website files with Leave out log
- * files, Databases, Mail), Destination, Runs (every 1, 2, 3, 4, 6, 8 or
- * 12 hours at a minute, daily, weekly or monthly at a time), Keep (the
+ * files, Databases, Mail, Plesk configuration), Subscriptions (every
+ * choice but `plan_item`: the whole server, switched on, service plans,
+ * customers or resellers, only these subscriptions) with an Except
+ * (coversChecked(); slice 4), Destination, Runs (every 1, 2, 3, 4, 6, 8
+ * or 12 hours at a minute, daily, weekly or monthly at a time), Keep (the
  * Keep table or Keep everything) and On or off; the backup type is
- * Incremental, the only choice built. A record may hold every choice of
- * Subscriptions but `plan_item` (the whole server, switched on, service
- * plans, customers or resellers, only these subscriptions) and an Except
- * (coversChecked(); slice 4); a new record covers the whole server with
- * no Except until Add a job saves the other choices (S4-E5). A record of
- * releases 1 to 4 covers the whole server with no Except and reads and
- * writes back byte for byte: the keys and their order do not change.
+ * Incremental, the only choice built. Add a job saves every choice of
+ * Subscriptions with its Except (S4-E5a). A record of releases 1 to 4
+ * covers the whole server with no Except and reads and writes back byte
+ * for byte: the keys and their order do not change.
  * Any number of jobs may be saved. What a saved job may change is
  * changeable(): its name, Runs, Leave out log files (with Website files)
  * and On or off; its Back up, Destination and Keep stay as saved until a
@@ -86,8 +86,13 @@ final class BackupJobRules
 
     /** Every data source of the generic job, in the order a run takes them. */
     public const SOURCES = ['files', 'db', 'mail', 'panel-config', 'server-settings', 'extra-folders'];
-    /** The data sources this version builds, in run order: Website files, Databases and Mail. */
-    public const BUILT_SOURCES = ['files', 'db', 'mail'];
+    /**
+     * The data sources this version builds, in run order: Website files,
+     * Databases, Mail and Plesk configuration (slice 4; rule 22: every
+     * whole-subscription job takes it from its next run, its record
+     * unchanged).
+     */
+    public const BUILT_SOURCES = ['files', 'db', 'mail', 'panel-config'];
 
     public const KEEP_KEYS = ['hourly', 'daily', 'weekly', 'monthly', 'yearly', 'last'];
     /** The Keep table's defaults (decisions 040, 041). */
@@ -124,13 +129,17 @@ final class BackupJobRules
     public const DEFAULT_RUNS = ['every' => 'daily', 'hours' => 0, 'minute' => 0, 'at' => '01:00', 'weekday' => '', 'month_day' => ''];
 
     /** The Add job form's fields, in its order: the keys of add's payload and of a refusal. */
-    public const FIELDS = ['name', 'whole_subscription', 'sources', 'leave_out_logs', 'destination', 'runs', 'keep'];
+    public const FIELDS = ['name', 'whole_subscription', 'sources', 'leave_out_logs', 'covers', 'except', 'destination', 'runs', 'keep'];
 
     /** Set's payload: the revision the page was built from, the name, the Runs and Leave out log files. */
     public const SET_FIELDS = ['rev', 'name', 'runs', 'leave_out_logs'];
 
-    /** The longest payload the screens send (it crosses mod_wrapper as one argument). */
-    public const PAYLOAD_MAX = 4096;
+    /**
+     * The longest payload the screens send (it crosses mod_wrapper as one
+     * argument): room for "Only these subscriptions" with about 1,600
+     * GUIDs of about 37 bytes each.
+     */
+    public const PAYLOAD_MAX = 65536;
 
     /** A job's keys in the configuration, in the order the core's fixture writes them. */
     public const CONFIG_KEYS = [
@@ -163,8 +172,21 @@ final class BackupJobRules
      */
     public const COVERS_KINDS = ['server' => false, 'switched_on' => false, 'plans' => true, 'clients' => true, 'subscriptions' => true];
 
-    /** What a new record covers until Add a job saves the other choices (S4-E5): the whole server, no Except. */
+    /** What a job covers when the values leave Subscriptions out (values built by the code itself): the whole server, no Except. */
     private const NEW_COVERS = ['kind' => 'server', 'items' => []];
+
+    /**
+     * The refusal under the Subscriptions radios of a choice that lists
+     * items and has none (SCREENS-4 3f).
+     */
+    public const COVERS_NONE = [
+        'plans' => 'Choose at least one service plan.',
+        'clients' => 'Choose at least one customer or reseller.',
+        'subscriptions' => 'Choose at least one subscription.',
+    ];
+
+    /** Except with "Only these subscriptions" (no screen sends it; SCREENS-4 3f). */
+    public const EXCEPT_NOT_USED = 'Except is not used with Only these subscriptions.';
 
     /**
      * A record's keys, in the order a file is written. `turned_off` and
@@ -203,7 +225,13 @@ final class BackupJobRules
      * refused payload (runs()). With Keep everything the six counts are
      * not read.
      *
-     * @param array{name: mixed, whole_subscription: mixed, sources: mixed, leave_out_logs: mixed, destination: mixed, keep: mixed} $input
+     * Subscriptions: a choice that lists items (service plans, customers
+     * or resellers, only these subscriptions) and has none is refused
+     * under `covers` (COVERS_NONE). Add's payload always holds `covers`
+     * and `except`; values built by the code itself may leave them out:
+     * the whole server, no Except.
+     *
+     * @param array{name: mixed, whole_subscription: mixed, sources: mixed, leave_out_logs: mixed, covers?: mixed, except?: mixed, destination: mixed, keep: mixed} $input
      * @param list<string> $destinations
      * @return array<string, string> field => message
      * @throws InvalidArgumentException for a value no screen offers
@@ -222,6 +250,10 @@ final class BackupJobRules
             $errors['sources'] = self::NOTHING_TICKED;
         }
         self::bool($input['leave_out_logs'] ?? null, 'leave_out_logs');
+        [$covers] = self::coversInput($input['covers'] ?? self::NEW_COVERS, $input['except'] ?? []);
+        if (self::COVERS_KINDS[$covers['kind']] && $covers['items'] === []) {
+            $errors['covers'] = self::COVERS_NONE[$covers['kind']];
+        }
         $destination = $input['destination'] ?? null;
         if (!is_string($destination) || !in_array($destination, $destinations, true)) {
             $errors['destination'] = self::NO_DESTINATION;
@@ -237,15 +269,16 @@ final class BackupJobRules
 
     /**
      * The form's values, checked: name (trimmed), whole_subscription,
-     * sources (in run order),
-     * leave_out_logs, destination, runs (runs(), or null for a job that
-     * runs only when Run now is pressed) and keep (six whole numbers and
-     * everything; with Keep everything the six counts are 0 whatever was
-     * posted; a keep without `yearly` reads it as 0).
+     * sources (in run order), leave_out_logs, covers ({kind, items}) and
+     * except (GUIDs, as sent; the whole server and no Except where the
+     * input leaves them out), destination, runs (runs(), or null for a job
+     * that runs only when Run now is pressed) and keep (six whole numbers
+     * and everything; with Keep everything the six counts are 0 whatever
+     * was posted; a keep without `yearly` reads it as 0).
      *
      * @param array<string, mixed> $input
      * @param list<string>         $destinations
-     * @return array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, destination: string, runs: ?array<string, int|string>, keep: array{hourly: int, daily: int, weekly: int, monthly: int, yearly: int, last: int, everything: bool}}
+     * @return array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, covers: array{kind: string, items: list<string>}, except: list<string>, destination: string, runs: ?array<string, int|string>, keep: array{hourly: int, daily: int, weekly: int, monthly: int, yearly: int, last: int, everything: bool}}
      * @throws BackupJobRefused when a field is refused
      * @throws InvalidArgumentException for a Runs no screen offers
      */
@@ -255,12 +288,15 @@ final class BackupJobRules
         if ($errors !== []) {
             throw new BackupJobRefused($errors);
         }
+        [$covers, $except] = self::coversInput($input['covers'] ?? self::NEW_COVERS, $input['except'] ?? []);
 
         return [
             'name' => trim((string) $input['name']),
             'whole_subscription' => ($input['whole_subscription'] ?? false) === true,
             'sources' => self::sources($input['sources']),
             'leave_out_logs' => (bool) $input['leave_out_logs'],
+            'covers' => $covers,
+            'except' => $except,
             'destination' => (string) $input['destination'],
             'runs' => ($input['runs'] ?? null) === null ? null : self::runs($input['runs']),
             'keep' => self::keep($input['keep']),
@@ -269,10 +305,16 @@ final class BackupJobRules
 
     /**
      * Add's payload: `{"name", "whole_subscription", "sources",
-     * "leave_out_logs", "destination", "runs": {"every", "hours", "minute",
-     * "at", "weekday", "month_day"}, "keep": {"hourly", "daily", "weekly",
-     * "monthly", "yearly", "last", "everything"}}` (`yearly` optional);
-     * `whole_subscription` is true or false. Runs must be one the form offers
+     * "leave_out_logs", "covers": {"kind", "items"}, "except",
+     * "destination", "runs": {"every", "hours", "minute", "at", "weekday",
+     * "month_day"}, "keep": {"hourly", "daily", "weekly", "monthly",
+     * "yearly", "last", "everything"}}` (`yearly` optional);
+     * `whole_subscription` is true or false. `covers` is a kind of
+     * COVERS_KINDS but `plan_item` with its items, and `except` a list,
+     * each of distinct lower-case GUIDs: none for the whole server and for
+     * switched on, `except` empty with "only these subscriptions"
+     * (coversInput()); a choice that lists items may send none, which is
+     * refused under Subscriptions (errors()). Runs must be one the form offers
      * (runs()), or null for a job that runs only when Run now is pressed.
      * `keep` may leave `yearly` out, which reads it as 0, and holds it
      * between `monthly` and `last` where it is there. The counts may be
@@ -280,11 +322,13 @@ final class BackupJobRules
      * refused under Keep, not here, and with `everything` true they are
      * not read.
      *
-     * @return array{name: mixed, whole_subscription: bool, sources: mixed, leave_out_logs: mixed, destination: mixed, runs: ?array<string, int|string>, keep: mixed}
+     * @return array{name: mixed, whole_subscription: bool, sources: mixed, leave_out_logs: mixed, covers: array{kind: string, items: list<string>}, except: list<string>, destination: mixed, runs: ?array<string, int|string>, keep: mixed}
      */
     public static function addPayload(string $json): array
     {
         $f = StrictJson::fields(StrictJson::object(self::payloadText($json), 'the job'), self::FIELDS, 'the job');
+        $covers = StrictJson::fields($f['covers'], ['kind', 'items'], 'covers');
+        [$f['covers'], $f['except']] = self::coversInput(['kind' => $covers['kind'], 'items' => $covers['items']], $f['except']);
         $f['keep'] = self::keepFields($f['keep'], 'keep', false);
         self::bool($f['keep']['everything'], 'keep everything');
         if (!is_string($f['name']) || !is_string($f['destination'])) {
@@ -295,7 +339,7 @@ final class BackupJobRules
         self::bool($f['leave_out_logs'], 'leave_out_logs');
         $f['runs'] = $f['runs'] === null ? null : self::runs(self::runsObject($f['runs']));
 
-        /** @var array{name: mixed, whole_subscription: bool, sources: mixed, leave_out_logs: mixed, destination: mixed, runs: ?array<string, int|string>, keep: mixed} $f */
+        /** @var array{name: mixed, whole_subscription: bool, sources: mixed, leave_out_logs: mixed, covers: array{kind: string, items: list<string>}, except: list<string>, destination: mixed, runs: ?array<string, int|string>, keep: mixed} $f */
         return $f;
     }
 
@@ -335,10 +379,12 @@ final class BackupJobRules
 
     /**
      * A new record from checked values (values()), on and counting its
-     * Runs from $now. A job added without Runs (it runs only when Run now
-     * is pressed) has no `runs_since`. Duplicate is an add like any other.
+     * Runs from $now, with the Subscriptions and Except it was given (the
+     * whole server and no Except where the values leave them out). A job
+     * added without Runs (it runs only when Run now is pressed) has no
+     * `runs_since`. Duplicate is an add like any other.
      *
-     * @param array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, destination: string, runs: ?array<string, int|string>, keep: array<string, int|bool>} $values
+     * @param array{name: string, whole_subscription: bool, sources: list<string>, leave_out_logs: bool, covers?: array{kind: string, items: list<string>}, except?: list<string>, destination: string, runs: ?array<string, int|string>, keep: array<string, int|bool>} $values
      * @return array<string, mixed>
      */
     public static function create(string $id, array $values, string $actor, string $now): array
@@ -356,8 +402,8 @@ final class BackupJobRules
                 'enabled' => true,
                 'turned_off' => null,
                 'changed_by' => $actor,
-                'covers' => self::NEW_COVERS,
-                'except' => [],
+                'covers' => $values['covers'] ?? self::NEW_COVERS,
+                'except' => $values['except'] ?? [],
                 default => self::NOT_BUILT[$key],
             };
         }
@@ -593,7 +639,7 @@ final class BackupJobRules
         self::bool($record['whole_subscription'] ?? null, 'whole_subscription');
         $sources = self::sources($record['sources'] ?? null);
         if ($sources === [] || $sources !== $record['sources']) {
-            throw new InvalidArgumentException(sprintf('the sources of job %s must be Website files, Databases and Mail, at least one, in that order', $record['id']));
+            throw new InvalidArgumentException(sprintf('the sources of job %s must be Website files, Databases, Mail and Plesk configuration, at least one, in that order', $record['id']));
         }
         self::bool($record['leave_out_logs'] ?? null, 'leave_out_logs');
         DestinationRecord::id(is_string($record['destination'] ?? null) ? $record['destination'] : '');
@@ -701,6 +747,42 @@ final class BackupJobRules
         }
 
         return $value;
+    }
+
+    /**
+     * Add's Subscriptions and Except (addPayload(), values()), checked as
+     * a record's are (coversChecked()) but for a choice that lists items
+     * and has none, which errors() refuses under Subscriptions: `covers`
+     * exactly {kind, items} of a kind in COVERS_KINDS (`plan_item` is not
+     * built), its items and `except` distinct lower-case GUIDs, no item
+     * for the whole server and for switched on, `except` empty with
+     * "only these subscriptions".
+     *
+     * @return array{0: array{kind: string, items: list<string>}, 1: list<string>}
+     * @throws InvalidArgumentException for a value no screen offers
+     */
+    private static function coversInput(mixed $covers, mixed $except): array
+    {
+        if (!is_array($covers) || array_keys($covers) !== ['kind', 'items']) {
+            throw new InvalidArgumentException('covers must be a kind and its items');
+        }
+        $kind = $covers['kind'];
+        if ($kind === 'plan_item') {
+            throw new InvalidArgumentException('covers plan_item is not built in this version');
+        }
+        if (!is_string($kind) || !array_key_exists($kind, self::COVERS_KINDS)) {
+            throw new InvalidArgumentException('covers must be server, switched_on, plans, clients or subscriptions');
+        }
+        $items = self::guidList($covers['items'], 'covers items');
+        if (!self::COVERS_KINDS[$kind] && $items !== []) {
+            throw new InvalidArgumentException(sprintf('covers %s lists nothing', $kind));
+        }
+        $except = self::guidList($except, 'except');
+        if ($kind === 'subscriptions' && $except !== []) {
+            throw new InvalidArgumentException(self::EXCEPT_NOT_USED);
+        }
+
+        return [['kind' => $kind, 'items' => $items], $except];
     }
 
     private static function nameError(mixed $value): ?string

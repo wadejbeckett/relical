@@ -383,7 +383,7 @@ final class BackupJobsViewTest extends TestCase
 
         self::assertSame(['Daily backup', 'Hourly sites', 'Site archive'], array_column($rows, 'name'));
         self::assertSame([
-            ['text' => 'The whole subscription', 'line' => 'Plesk configuration is not available yet.'],
+            ['text' => 'The whole subscription', 'line' => ''],
             ['text' => 'Website files and databases', 'line' => ''],
             ['text' => 'Website files and databases', 'line' => ''],
         ], array_column($rows, 'backs_up'));
@@ -399,7 +399,7 @@ final class BackupJobsViewTest extends TestCase
 
         $html = self::index($rows);
         self::assertMatchesRegularExpression(
-            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j3">Daily backup</a></td>\s*<td>The whole subscription<br><span class="relical-muted">Plesk configuration is not available yet\.</span></td>\s*<td>The whole server \(1\)</td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
+            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j3">Daily backup</a></td>\s*<td>The whole subscription</td>\s*<td>The whole server \(1\)</td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
             . '<td>Daily <span class="relical-nowrap">at 01:00</span></td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*<td class="relical-list-last-run">&ndash;</td>\s*<td class="relical-list-next-run relical-nowrap">Thu 12 Nov 01:00</td>#u',
             $html
         );
@@ -458,8 +458,9 @@ final class BackupJobsViewTest extends TestCase
     {
         $cell = static fn (array $record): array => BackupJobsView::backsUpCell($record);
 
-        self::assertNotContains('panel-config', BackupJobRules::BUILT_SOURCES);
-        self::assertSame(['text' => 'The whole subscription', 'line' => 'Plesk configuration is not available yet.'], $cell(self::wholeJob()));
+        // SCREENS-4 6a: with Plesk configuration built, no grey line.
+        self::assertContains('panel-config', BackupJobRules::BUILT_SOURCES);
+        self::assertSame(['text' => 'The whole subscription', 'line' => ''], $cell(self::wholeJob()));
         self::assertSame(['text' => 'Mail only', 'line' => ''], $cell(self::job('Mail', BackupJobRules::DEFAULT_KEEP, ['mail'])));
         self::assertSame(['text' => 'Website files only', 'line' => ''], $cell(self::job('Sites', BackupJobRules::DEFAULT_KEEP, ['files'])));
         self::assertSame(['text' => 'Databases only', 'line' => ''], $cell(self::job('Databases', BackupJobRules::DEFAULT_KEEP, ['db'])));
@@ -720,15 +721,15 @@ final class BackupJobsViewTest extends TestCase
             '<label for="job_back_up">Back up *</label>',
             '>The whole subscription</label>',
             '>Only these parts:</label>',
-            '<input type="checkbox" name="job_sources[]" value="panel-config" disabled>Plesk configuration (not yet available)',
+            '<input type="checkbox" name="job_sources[]" value="panel-config" checked>Plesk configuration',
             '<input type="checkbox" name="job_sources[]" value="mail" checked>Mail',
             '<input type="checkbox" name="job_sources[]" value="files" checked>Website files',
             '<input type="checkbox" name="job_sources[]" value="db" checked>Databases',
             '<input type="radio" name="job_covers" value="server" checked>The whole server',
-            '<input type="radio" name="job_covers" value="switched_on" disabled>Subscriptions that have Relical switched on (not yet available)',
-            '<input type="radio" name="job_covers" value="plans" disabled>Subscriptions on these service plans (not yet available)',
-            '<input type="radio" name="job_covers" value="clients" disabled>Subscriptions of these customers or resellers (not yet available)',
-            '<input type="radio" name="job_covers" value="subscriptions" disabled>Only these subscriptions (not yet available)',
+            '<input type="radio" name="job_covers" value="switched_on">Subscriptions that have Relical switched on<',
+            '<input type="radio" name="job_covers" value="plans">Subscriptions on these service plans<',
+            '<input type="radio" name="job_covers" value="clients">Subscriptions of these customers or resellers<',
+            '<input type="radio" name="job_covers" value="subscriptions">Only these subscriptions<',
             '<label for="job_destination">Destination *</label>',
             'id="relical-job-subscriptions"',
             'id="relical-job-type"',
@@ -748,11 +749,11 @@ final class BackupJobsViewTest extends TestCase
             PageMarkup::config($html, 'relical-job')['order']
         );
         self::assertDoesNotMatchRegularExpression('/<input name="job_name"[^>]*placeholder=/', $html, 'the name field opens filled, with no placeholder');
-        // 6c: the whole subscription chosen, its two helper lines, the ticks' helper.
+        // 6c: the whole subscription chosen, its helper line (SCREENS-4 4), the ticks' helper.
         self::assertStringContainsString('<input type="radio" name="job_back_up" value="whole" checked>The whole subscription', $html);
         self::assertStringContainsString('<input type="radio" name="job_back_up" value="parts">Only these parts:', $html);
         self::assertStringContainsString('<span class="relical-hint hint">Website files, databases, mail and Plesk configuration of each subscription.</span>', $html);
-        self::assertStringContainsString('<span class="relical-hint hint">Plesk configuration is not available yet; until it is, the job backs up the other three.</span>', $html);
+        self::assertStringNotContainsString('Plesk configuration is not available yet', $html);
         self::assertStringContainsString(self::escaped(BackupJobsView::PARTS_HELP), $html);
         self::assertStringContainsString('MySQL and MariaDB databases on this server; PostgreSQL and remote databases are skipped and listed on Overview', $html);
         // 6d, SCREENS-4 3a: the count, Show them, the helpers and the Except line (S4-E4b pins them in full).
@@ -923,7 +924,7 @@ final class BackupJobsViewTest extends TestCase
             self::assertStringNotContainsString($absent, $html, $absent);
         }
         // What is not built is shown greyed, never left off and never as working.
-        foreach (['Plesk configuration (not yet available)', 'Only these subscriptions (not yet available)', 'Except'] as $greyed) {
+        foreach (['Files and folders (not yet available)', 'Warn me (not yet available)', 'Customers (not yet available)'] as $greyed) {
             self::assertStringContainsString($greyed, $html, $greyed);
         }
     }
@@ -1003,7 +1004,7 @@ final class BackupJobsViewTest extends TestCase
 
         self::assertSame(1, substr_count($source, "\$options['autoInsertNotEmptyValidator'] = false;"));
         self::assertStringContainsString("\$options['registerInArrayValidator'] = false;", $source);
-        self::assertStringContainsString("BackupJobsView::saveNew([\$form, 'getValue'], array_keys(\$destinations), \$this->actor(), \$this->jobsPhp())", $source);
+        self::assertStringContainsString("BackupJobsView::saveNew([\$form, 'getValue'], array_keys(\$destinations), \$this->actor(), \$this->jobsPhp(), self::coverageAtSave())", $source);
         self::assertStringContainsString("BackupJobsView::saveJob(BackupJobsView::postedOnly([\$form, 'getValue'], \$post), \$record, \$this->actor(), \$this->jobsPhp())", $source);
         self::assertSame(1, substr_count($source, "RootScripts::run('jobs.php', \$args, self::SCRIPT_TIMEOUT)"), 'jobs.php changes a job only through the view\'s saves and switches');
         foreach (["'add', ", "'set', ", "'turn-off'", "'turn-on'"] as $operation) {
@@ -1018,7 +1019,8 @@ final class BackupJobsViewTest extends TestCase
             'job_keep_hourly' => ' 0', 'job_keep_daily' => '14', 'job_keep_weekly' => '8', 'job_keep_monthly' => '12', 'job_keep_yearly' => '1', 'job_keep_last' => '2'];
         $posted = BackupJobsView::posted(static fn (string $element): mixed => $values[$element] ?? null, BackupJobRules::DEFAULT_RUNS, false);
 
-        self::assertSame(['name' => 'Nightly sites', 'whole_subscription' => false, 'sources' => ['db', 'files', 'mail'], 'leave_out_logs' => false, 'destination' => 'd1',
+        self::assertSame(['name' => 'Nightly sites', 'whole_subscription' => false, 'sources' => ['db', 'files', 'mail'], 'leave_out_logs' => false,
+            'covers' => ['kind' => 'server', 'items' => []], 'except' => [], 'destination' => 'd1',
             'runs' => BackupJobRules::DEFAULT_RUNS,
             'keep' => ['hourly' => '0', 'daily' => '14', 'weekly' => '8', 'monthly' => '12', 'yearly' => '1', 'last' => '2', 'everything' => false]], $posted, 'the ticks as posted');
         $payload = BackupJobsView::addPayload($posted);
@@ -1600,8 +1602,7 @@ final class BackupJobsViewTest extends TestCase
     {
         $whole = self::edit(self::wholeJob(), self::fixtureResults(), self::locks());
         self::assertStringContainsString('<span class="relical-label">Back up</span><div><span>The whole subscription</span>'
-            . '<span class="relical-hint hint">Website files, databases, mail and Plesk configuration of each subscription.</span>'
-            . '<span class="relical-hint hint">Plesk configuration is not available yet; until it is, the job backs up the other three.</span>', $whole);
+            . '<span class="relical-hint hint">Website files, databases, mail and Plesk configuration of each subscription.</span></div>', $whole);
         self::assertSame('The whole subscription', BackupJobsView::backUpText(self::wholeJob()));
 
         // A record of releases 1 to 3 opens with its parts and no helper lines.
@@ -1827,14 +1828,14 @@ final class BackupJobsViewTest extends TestCase
         self::assertTrue(BackupJobsView::saveNew(self::post($fields, $base), ['d1'], 'admin', self::jobsPhp($calls))['stored'], 'the blank form: the whole subscription');
         $sent = self::sentPayload($calls[0]);
         self::assertTrue($sent['whole_subscription']);
-        self::assertSame(['files', 'db', 'mail'], $sent['sources']);
-        self::assertSame(['files', 'db', 'mail'], BackupJobRules::BUILT_SOURCES);
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], $sent['sources']);
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], BackupJobRules::BUILT_SOURCES);
 
         // The ticks are greyed with the whole subscription, so whatever
         // they hold the parts sent are the built ones.
         $calls = [];
         BackupJobsView::saveNew(self::post($fields, $base + ['job_back_up' => 'whole', 'job_sources' => ['db']]), ['d1'], 'admin', self::jobsPhp($calls));
-        self::assertSame(['files', 'db', 'mail'], self::sentPayload($calls[0])['sources']);
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], self::sentPayload($calls[0])['sources']);
 
         $calls = [];
         BackupJobsView::saveNew(self::post($fields, $base + ['job_back_up' => 'parts', 'job_sources' => ['files', 'db']]), ['d1'], 'admin', self::jobsPhp($calls));
@@ -1852,7 +1853,7 @@ final class BackupJobsViewTest extends TestCase
         $calls = [];
         BackupJobsView::saveNew(self::post($fields, $base + ['job_back_up' => null, 'job_sources' => null]), ['d1'], 'admin', self::jobsPhp($calls));
         self::assertTrue(self::sentPayload($calls[0])['whole_subscription']);
-        self::assertSame(['files', 'db', 'mail'], self::sentPayload($calls[0])['sources']);
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], self::sentPayload($calls[0])['sources']);
     }
 
     /**
@@ -1868,19 +1869,19 @@ final class BackupJobsViewTest extends TestCase
         foreach ([
             [['job_back_up' => 'everything'], 'Back up must be the whole subscription or only these parts.'],
             [['job_back_up' => 'Whole'], 'Back up must be the whole subscription or only these parts.'],
-            [['job_covers' => 'plans'], 'Subscriptions must be the whole server.'],
-            [['job_covers' => 'switched_on'], 'Subscriptions must be the whole server.'],
-            [['job_back_up' => 'parts', 'job_sources' => ['files', 'panel-config']], 'The data source panel-config is not built in this version.'],
+            [['job_covers' => 'plan_item'], 'Subscriptions must be one of the choices on the form.'],
+            [['job_covers' => 'domains'], 'Subscriptions must be one of the choices on the form.'],
+            [['job_back_up' => 'parts', 'job_sources' => ['files', 'extra-folders']], 'The data source extra-folders is not built in this version.'],
             [['job_back_up' => 'parts', 'job_sources' => ['server-settings']], 'The data source server-settings is not built in this version.'],
             [['job_back_up' => 'parts', 'job_sources' => ['files', 'nonsense']], 'Sources entry must be one of files, db, mail, panel-config, server-settings, extra-folders.'],
             // The whole subscription does not hide a part no screen offers.
-            [['job_back_up' => 'whole', 'job_sources' => ['mail', 'files', 'db', 'panel-config']], 'The data source panel-config is not built in this version.'],
+            [['job_back_up' => 'whole', 'job_sources' => ['mail', 'files', 'db', 'panel-config', 'server-settings']], 'The data source server-settings is not built in this version.'],
             [['job_back_up' => 'whole', 'job_sources' => ['nonsense']], 'Sources entry must be one of files, db, mail, panel-config, server-settings, extra-folders.'],
             [['job_back_up' => 'whole', 'job_sources' => [['files']]], 'Sources entry must be one of files, db, mail, panel-config, server-settings, extra-folders.'],
-            [['job_back_up' => null, 'job_sources' => ['panel-config']], 'The data source panel-config is not built in this version.'],
+            [['job_back_up' => null, 'job_sources' => ['extra-folders']], 'The data source extra-folders is not built in this version.'],
             // A value that is no word at all is refused, not read as missing.
             [['job_back_up' => ['whole']], 'Back up must be the whole subscription or only these parts.'],
-            [['job_covers' => ['server']], 'Subscriptions must be the whole server.'],
+            [['job_covers' => ['server']], 'Subscriptions must be one of the choices on the form.'],
             // Ticks posted as one plain value, not a list, are refused, not
             // read as no ticks (which would make the whole subscription).
             [['job_back_up' => null, 'job_sources' => 'panel-config'], 'Sources must be a list.'],
@@ -1923,7 +1924,7 @@ final class BackupJobsViewTest extends TestCase
         // Duplicate of a whole-subscription job opens on the whole subscription.
         $whole = self::values(BackupJobsView::addFields(self::DESTINATIONS, self::wholeJob()));
         self::assertSame('whole', $whole('job_back_up'));
-        self::assertSame(['mail', 'files', 'db'], $whole('job_sources'), 'the greyed ticks open as a blank job\'s');
+        self::assertSame(['panel-config', 'mail', 'files', 'db'], $whole('job_sources'), 'the greyed ticks open as a blank job\'s');
     }
 
     // ----- Save and run now -----
@@ -2940,22 +2941,20 @@ final class BackupJobsViewTest extends TestCase
 
     /**
      * Nothing on the choices' lines, Show them or Except says "Not
-     * available yet"; the four radios keep their suffix and stay disabled
-     * until S4-E5a makes them live (finding F12).
+     * available yet", and since S4-E5a no radio does either: every
+     * choice is live (finding F12).
      */
-    public function testOnlyTheFourRadiosStillSayTheyAreNotAvailableYet(): void
+    public function testNoChoiceOfTheSubscriptionsRowSaysItIsNotAvailableYet(): void
     {
         $html = self::add();
         $row = self::subscriptionsMarkup($html);
         self::assertStringNotContainsString('(not yet available)', $row);
         self::assertStringNotContainsString('aria-disabled', $row);
         self::assertStringNotContainsString(' disabled', $row);
-        self::assertSame(
-            ['server' => 'The whole server', 'switched_on' => 'Subscriptions that have Relical switched on (not yet available)', 'plans' => 'Subscriptions on these service plans (not yet available)', 'clients' => 'Subscriptions of these customers or resellers (not yet available)', 'subscriptions' => 'Only these subscriptions (not yet available)'],
-            BackupJobsView::coversOptions()
-        );
+        self::assertSame(BackupJobsView::COVERS_MODES, BackupJobsView::coversOptions());
         foreach (['switched_on', 'plans', 'clients', 'subscriptions'] as $value) {
-            self::assertStringContainsString('<input type="radio" name="job_covers" value="' . $value . '" disabled>', $html, $value);
+            self::assertStringContainsString('<input type="radio" name="job_covers" value="' . $value . '">', $html, $value);
+            self::assertStringNotContainsString('<input type="radio" name="job_covers" value="' . $value . '" disabled>', $html, $value);
         }
         self::assertStringContainsString('<input type="radio" name="job_covers" value="server" checked>The whole server<', $html);
     }
@@ -3113,6 +3112,419 @@ final class BackupJobsViewTest extends TestCase
     }
 
     // S4-E5a
+
+    /** A lower-case GUID as Plesk gives one, numbered. */
+    private static function guid(int $n): string
+    {
+        return sprintf('6f1c2d3e-0000-4000-8000-%012d', $n);
+    }
+
+    /**
+     * A recording coverage.php for the check at Save: each call's
+     * arguments, answered with $data (a count answer; null: Plesk's
+     * answer for one subscription switched on), or failing.
+     *
+     * @param list<list<string>> $asked
+     */
+    private static function coverageAtSave(array &$asked, ?array $data = null, int $code = 0, bool $timedOut = false): callable
+    {
+        return static function (array $args) use (&$asked, $data, $code, $timedOut): array {
+            $asked[] = $args;
+            $data ??= [
+                'counts' => ['server' => 1, 'switched_on' => 1, 'plans' => null, 'clients' => null, 'subscriptions' => null],
+                'except' => 0,
+                'unknown' => ['plans' => [], 'clients' => [], 'subscriptions' => [], 'except' => []],
+                'skipped' => [],
+            ];
+            if ($code !== 0) {
+                $data = ['error' => 'the subscriptions could not be read from Plesk: Plesk is busy'];
+            }
+
+            return ['code' => $code, 'data' => $timedOut ? null : $data, 'stdout' => (string) json_encode($data), 'stderr' => '', 'timed_out' => $timedOut];
+        };
+    }
+
+    /** A count answer of coverage.php with $counts and $unknown over the defaults. */
+    private static function countAnswer(array $counts, int $except = 0, array $unknown = []): array
+    {
+        return [
+            'counts' => $counts + ['server' => 1, 'switched_on' => 1, 'plans' => null, 'clients' => null, 'subscriptions' => null],
+            'except' => $except,
+            'unknown' => $unknown + ['plans' => [], 'clients' => [], 'subscriptions' => [], 'except' => []],
+            'skipped' => [],
+        ];
+    }
+
+    /**
+     * SCREENS-4 4 (rule 22): a blank Add a job opens with all four ticks
+     * ticked, Plesk configuration first and live, and one helper line
+     * under "The whole subscription"; Save sends every part this version
+     * builds, Plesk configuration last.
+     */
+    public function testABlankJobTicksAllFourPartsAndTheWholeSubscriptionSendsThemAll(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        self::assertSame(['panel-config', 'mail', 'files', 'db'], self::values($fields)('job_sources'));
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], BackupJobRules::BUILT_SOURCES);
+        self::assertSame(['panel-config' => 'Plesk configuration', 'mail' => 'Mail', 'files' => 'Website files', 'db' => 'Databases'], BackupJobsView::sourceOptions());
+        self::assertSame([], BackupJobsView::notBuiltSources());
+        self::assertSame(['Website files, databases, mail and Plesk configuration of each subscription.'], BackupJobsView::WHOLE_HELP);
+
+        $html = self::add();
+        foreach (['panel-config' => 'Plesk configuration', 'mail' => 'Mail', 'files' => 'Website files', 'db' => 'Databases'] as $value => $label) {
+            self::assertStringContainsString('<input type="checkbox" name="job_sources[]" value="' . $value . '" checked>' . $label . '<', $html, $value);
+        }
+        self::assertStringNotContainsString('Plesk configuration (not yet available)', $html);
+        self::assertStringNotContainsString('Plesk configuration is not available yet', $html);
+        self::assertSame(1, substr_count($html, 'Website files, databases, mail and Plesk configuration of each subscription.'));
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], PageMarkup::config($html, 'relical-job')['backUp']['built'], 'the script leaves no tick greyed under Only these parts:');
+
+        $calls = [];
+        self::assertTrue(BackupJobsView::saveNew(self::post($fields, ['job_back_up' => 'whole']), ['d1'], 'admin', self::jobsPhp($calls))['stored']);
+        $sent = self::sentPayload($calls[0]);
+        self::assertTrue($sent['whole_subscription']);
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], $sent['sources']);
+        $record = BackupJobRules::create('j1', BackupJobRules::values($sent, ['d1']), 'admin', self::NOW);
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], $record['sources']);
+        self::assertTrue($record['whole_subscription']);
+
+        // Only these parts: Plesk configuration alone is a job.
+        $calls = [];
+        self::assertTrue(BackupJobsView::saveNew(self::post($fields, ['job_back_up' => 'parts', 'job_sources' => ['panel-config']]), ['d1'], 'admin', self::jobsPhp($calls))['stored']);
+        $sent = self::sentPayload($calls[0]);
+        self::assertSame([false, ['panel-config']], [$sent['whole_subscription'], $sent['sources']]);
+        self::assertSame(['panel-config'], BackupJobRules::configEntry(BackupJobRules::create('j2', BackupJobRules::values($sent, ['d1']), 'admin', self::NOW))['sources']);
+    }
+
+    /**
+     * SCREENS-4 4: Duplicate of a job saved by releases 1 to 4 with "Only
+     * these parts:" opens with its own ticks; Plesk configuration is
+     * unticked, because that job never had it. Duplicate of a whole
+     * subscription opens as a blank job's four.
+     */
+    public function testDuplicateOfAReleaseFourPartsJobLeavesPleskConfigurationUnticked(): void
+    {
+        $parts = self::job('Sites', BackupJobRules::DEFAULT_KEEP, ['files', 'db']);
+        self::assertSame(['files', 'db'], self::values(BackupJobsView::addFields(self::DESTINATIONS, $parts))('job_sources'));
+        $html = self::add(self::DESTINATIONS, [], 334, $parts);
+        self::assertStringContainsString('<input type="checkbox" name="job_sources[]" value="panel-config">Plesk configuration<', $html);
+        self::assertStringContainsString('<input type="checkbox" name="job_sources[]" value="files" checked>Website files<', $html);
+
+        $release4 = BackupJobRules::decode((string) file_get_contents(__DIR__ . '/fixtures/job-record-release-4-whole.json'), 'j4');
+        self::assertSame(['panel-config', 'mail', 'files', 'db'], self::values(BackupJobsView::addFields(self::DESTINATIONS, $release4))('job_sources'));
+    }
+
+    /** SCREENS-4 6a: the Jobs list's whole-subscription cell has no grey line. */
+    public function testTheWholeSubscriptionCellHasNoGreyLine(): void
+    {
+        self::assertSame(['text' => 'The whole subscription', 'line' => ''], BackupJobsView::backsUpCell(self::wholeJob()));
+        $release4 = BackupJobRules::decode((string) file_get_contents(__DIR__ . '/fixtures/job-record-release-4-whole.json'), 'j4');
+        self::assertSame(['text' => 'The whole subscription', 'line' => ''], BackupJobsView::backsUpCell($release4));
+        self::assertFalse(defined(BackupJobsView::class . '::WHOLE_NOT_BUILT'));
+        $html = self::index(BackupJobsView::rows([$release4], self::DESTINATIONS, self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone(), 1, self::now()));
+        self::assertStringNotContainsString('Plesk configuration is not available yet', $html);
+        self::assertStringNotContainsString('not available', $html);
+    }
+
+    /** SCREENS-4 3a: every choice of Subscriptions is live: no suffix, nothing disabled. */
+    public function testEverySubscriptionsChoiceIsLive(): void
+    {
+        self::assertSame(BackupJobsView::COVERS_MODES, BackupJobsView::coversOptions());
+        $covers = array_values(array_filter(BackupJobsView::addFields(self::DESTINATIONS), static fn (array $f): bool => $f['name'] === 'job_covers'))[0];
+        self::assertSame('server', $covers['value'], 'a blank job opens on the whole server');
+        self::assertArrayNotHasKey('disable', $covers['attributes']);
+        $html = self::add();
+        foreach (BackupJobsView::COVERS_MODES as $value => $label) {
+            self::assertStringContainsString('<input type="radio" name="job_covers" value="' . $value . '"' . ($value === 'server' ? ' checked' : '') . '>' . $label . '<', $html, $value);
+        }
+        foreach (BackupJobsView::COVERS_MODES as $label) {
+            self::assertStringNotContainsString($label . ' (not yet available)', $html);
+        }
+    }
+
+    /** @return iterable<string, array{string, string, string}> */
+    public static function chippedChoices(): iterable
+    {
+        yield 'service plans' => ['plans', 'job_covers_plans', '--plan'];
+        yield 'customers or resellers' => ['clients', 'job_covers_clients', '--client'];
+        yield 'only these subscriptions' => ['subscriptions', 'job_covers_subscriptions', '--subscription'];
+    }
+
+    /**
+     * SCREENS-4 3c, 3f: each choice is saved with the chips of its own
+     * hidden element, the GUIDs in the order posted, each once, and
+     * Except unless the choice is "Only these subscriptions"; the chips
+     * of the other choices are not stored.
+     *
+     * @dataProvider chippedChoices
+     */
+    public function testEachChoiceSavesItsOwnChipsAndExcept(string $kind, string $element, string $flag): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $others = ['job_covers_plans' => self::guid(91), 'job_covers_clients' => self::guid(92), 'job_covers_subscriptions' => self::guid(93)];
+        unset($others[$element]);
+        $except = $kind === 'subscriptions' ? '' : self::guid(3) . ',' . self::guid(4) . ',' . self::guid(3);
+        $post = ['job_covers' => $kind, $element => self::guid(2) . ',' . self::guid(1) . ',' . self::guid(2), 'job_except' => $except] + $others;
+        $calls = [];
+        $asked = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, $post), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked, self::countAnswer([$kind => 2])));
+        self::assertTrue($outcome['stored'], $kind);
+        $sent = self::sentPayload($calls[0]);
+        self::assertSame(['kind' => $kind, 'items' => [self::guid(2), self::guid(1)]], $sent['covers']);
+        self::assertSame($kind === 'subscriptions' ? [] : [self::guid(3), self::guid(4)], $sent['except']);
+        $record = BackupJobRules::create('j1', BackupJobRules::values($sent, ['d1']), 'admin', self::NOW);
+        self::assertSame($sent['covers'], $record['covers']);
+        self::assertSame($sent['except'], $record['except']);
+        self::assertSame([$sent['covers'], $sent['except']], [BackupJobRules::configEntry($record)['covers'], BackupJobRules::configEntry($record)['except']]);
+        $want = ['count', $kind, $flag, self::guid(2), $flag, self::guid(1)];
+        if ($kind !== 'subscriptions') {
+            array_push($want, '--except', self::guid(3), '--except', self::guid(4));
+        }
+        self::assertSame([$want], $asked, 'one count, with this choice\'s chips and Except only');
+    }
+
+    /** The whole server and the switched-on subscriptions list no item; Except is saved with both. */
+    public function testTheWholeServerAndSwitchedOnSaveExceptAndNoItems(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        foreach (['server', 'switched_on'] as $kind) {
+            $calls = [];
+            $asked = [];
+            $post = ['job_covers' => $kind, 'job_covers_plans' => self::guid(91), 'job_covers_subscriptions' => self::guid(93), 'job_except' => self::guid(5)];
+            self::assertTrue(BackupJobsView::saveNew(self::post($fields, $post), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked))['stored'], $kind);
+            $sent = self::sentPayload($calls[0]);
+            self::assertSame(['kind' => $kind, 'items' => []], $sent['covers'], $kind);
+            self::assertSame([self::guid(5)], $sent['except'], $kind);
+            self::assertSame([['count', $kind, '--except', self::guid(5)]], $asked, $kind);
+        }
+
+        // No job_covers at all (a post no page makes, or the lab's helpers): the whole server, as built.
+        foreach ([null, ''] as $none) {
+            $calls = [];
+            $asked = [];
+            self::assertTrue(BackupJobsView::saveNew(self::post($fields, ['job_covers' => $none]), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked))['stored']);
+            self::assertSame([['kind' => 'server', 'items' => []], []], [self::sentPayload($calls[0])['covers'], self::sentPayload($calls[0])['except']]);
+            self::assertSame([], $asked, 'the whole server without Except asks nothing');
+        }
+    }
+
+    /**
+     * SAFETY (SCREENS-4 3f): a Subscriptions value no screen offers, Except
+     * with "Only these subscriptions", or a hidden value that is not GUIDs
+     * joined by "," refuses the whole save under Name, never filtered.
+     */
+    public function testASubscriptionsPostNoScreenSendsRefusesTheWholeSave(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $bad = 'The value of job_covers_plans must be GUIDs in lower case joined by ",".';
+        foreach ([
+            [['job_covers' => 'plan_item'], 'Subscriptions must be one of the choices on the form.'],
+            [['job_covers' => 'Server'], 'Subscriptions must be one of the choices on the form.'],
+            [['job_covers' => 'everything'], 'Subscriptions must be one of the choices on the form.'],
+            [['job_covers' => ['server']], 'Subscriptions must be one of the choices on the form.'],
+            [['job_covers' => 'subscriptions', 'job_covers_subscriptions' => self::guid(1), 'job_except' => self::guid(2)], 'Except is not used with Only these subscriptions.'],
+            [['job_covers' => 'plans', 'job_covers_plans' => strtoupper(self::guid(1))], $bad],
+            [['job_covers' => 'plans', 'job_covers_plans' => self::guid(1) . ',,' . self::guid(2)], $bad],
+            [['job_covers' => 'plans', 'job_covers_plans' => self::guid(1) . ','], $bad],
+            [['job_covers' => 'plans', 'job_covers_plans' => ' ' . self::guid(1)], $bad],
+            [['job_covers' => 'plans', 'job_covers_plans' => self::guid(1) . ';' . self::guid(2)], $bad],
+            [['job_covers' => 'plans', 'job_covers_plans' => [self::guid(1)]], $bad],
+            [['job_covers' => 'server', 'job_except' => 'example.test'], 'The value of job_except must be GUIDs in lower case joined by ",".'],
+        ] as [$changes, $message]) {
+            $calls = [];
+            $asked = [];
+            $outcome = BackupJobsView::saveNew(self::post($fields, $changes), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked));
+            self::assertFalse($outcome['stored'], json_encode($changes));
+            self::assertSame(['job_name' => $message], $outcome['errors'], json_encode($changes));
+            self::assertSame([[], []], [$calls, $asked], json_encode($changes) . ': nothing is asked or sent');
+        }
+        self::assertSame('Subscriptions must be one of the choices on the form.', BackupJobsView::COVERS_BAD);
+    }
+
+    /** SCREENS-4 3f: a choice that needs chips and has none is refused under the radios, and nothing is asked. */
+    public function testAChoiceWithoutChipsIsRefusedUnderTheRadios(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        foreach ([
+            'plans' => 'Choose at least one service plan.',
+            'clients' => 'Choose at least one customer or reseller.',
+            'subscriptions' => 'Choose at least one subscription.',
+        ] as $kind => $message) {
+            $calls = [];
+            $asked = [];
+            // The chips of another choice do not count.
+            $outcome = BackupJobsView::saveNew(self::post($fields, ['job_covers' => $kind, 'job_covers_' . ($kind === 'plans' ? 'clients' : 'plans') => self::guid(1)]), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked));
+            self::assertFalse($outcome['stored'], $kind);
+            self::assertSame(['job_covers' => $message], $outcome['errors'], $kind);
+            self::assertSame([[], []], [$calls, $asked], $kind);
+            self::assertSame($message, BackupJobRules::COVERS_NONE[$kind]);
+        }
+        // Shown with the other fields' refusals, each under its own field.
+        $calls = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, ['job_covers' => 'plans', 'job_name' => '']), ['d1'], 'admin', self::jobsPhp($calls));
+        self::assertSame(['job_name' => 'Give the job a name.', 'job_covers' => 'Choose at least one service plan.'], $outcome['errors']);
+    }
+
+    /**
+     * SCREENS-4 3f: the check at Save asks coverage.php once and refuses
+     * under the radios: Except that leaves nothing of a count above 0, and
+     * every chip Plesk no longer has; when the count cannot be had the
+     * save goes on.
+     */
+    public function testTheCheckAtSaveRefusesUnderTheRadios(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $plans = ['job_covers' => 'plans', 'job_covers_plans' => self::guid(1), 'job_except' => self::guid(3)];
+        $leavesNone = 'Except leaves no subscription in this job. Take at least one subscription out of Except.';
+        foreach ([
+            'Except leaves none' => [$plans, self::countAnswer(['plans' => 0], 2), $leavesNone],
+            'Except leaves none of the whole server' => [['job_covers' => 'server', 'job_except' => self::guid(3)], self::countAnswer(['server' => 0], 1), $leavesNone],
+            'a plan gone' => [$plans, self::countAnswer(['plans' => 0], 0, ['plans' => [self::guid(1)]]), 'A service plan you chose is no longer in Plesk. Remove it, then save again.'],
+            'a customer gone' => [['job_covers' => 'clients', 'job_covers_clients' => self::guid(1)], self::countAnswer(['clients' => 1], 0, ['clients' => [self::guid(1)]]), 'A customer or reseller you chose is no longer in Plesk. Remove it, then save again.'],
+            'a subscription gone' => [['job_covers' => 'subscriptions', 'job_covers_subscriptions' => self::guid(1)], self::countAnswer(['subscriptions' => 0], 0, ['subscriptions' => [self::guid(1)]]), 'A subscription you chose is no longer in Plesk. Remove it, then save again.'],
+            'an Except gone' => [$plans, self::countAnswer(['plans' => 1], 0, ['except' => [self::guid(3)]]), 'A subscription in Except is no longer in Plesk. Remove it, then save again.'],
+            'a plan and an Except gone' => [$plans, self::countAnswer(['plans' => 0], 0, ['plans' => [self::guid(1)], 'except' => [self::guid(3)]]),
+                'A service plan you chose is no longer in Plesk. Remove it, then save again. A subscription in Except is no longer in Plesk. Remove it, then save again.'],
+        ] as $case => [$post, $answer, $message]) {
+            $calls = [];
+            $asked = [];
+            $outcome = BackupJobsView::saveNew(self::post($fields, $post), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked, $answer));
+            self::assertFalse($outcome['stored'], $case);
+            self::assertSame(['job_covers' => $message], $outcome['errors'], $case);
+            self::assertSame([], $calls, $case . ': nothing stored');
+            self::assertCount(1, $asked, $case . ': one call');
+        }
+
+        // A count of 0 without Except, or Except that leaves some, is saved.
+        foreach ([self::countAnswer(['plans' => 0], 0), self::countAnswer(['plans' => 1], 1)] as $answer) {
+            $calls = [];
+            $asked = [];
+            self::assertTrue(BackupJobsView::saveNew(self::post($fields, $plans), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked, $answer))['stored']);
+            self::assertCount(1, $calls);
+        }
+
+        // When the count cannot be worked out, the save goes on (3f; open point 11).
+        foreach (['fails' => [1, false], 'times out' => [0, true]] as $case => [$code, $timedOut]) {
+            $calls = [];
+            $asked = [];
+            $outcome = BackupJobsView::saveNew(self::post($fields, $plans), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked, null, $code, $timedOut));
+            self::assertTrue($outcome['stored'], $case);
+            self::assertSame(['info', 'Job Site archive saved.'], [$outcome['level'], $outcome['message']], $case);
+            self::assertCount(1, $asked, $case);
+        }
+        // An answer that is not a count is no count either.
+        $calls = [];
+        $asked = [];
+        self::assertTrue(BackupJobsView::saveNew(self::post($fields, $plans), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked, ['counts' => 'many']))['stored']);
+
+        // A refused field asks nothing: the check runs only on a form that can be saved.
+        $asked = [];
+        $calls = [];
+        BackupJobsView::saveNew(self::post($fields, ['job_name' => ''] + $plans), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked, self::countAnswer(['plans' => 0], 2)));
+        self::assertSame([[], []], [$asked, $calls]);
+    }
+
+    /**
+     * SCREENS-4 section 9: plain Save of a switched-on job while no
+     * subscription has Relical switched on says J15 (warning) in place of
+     * J1; with the count unknown, J1; Save and run now keeps J2 and J3.
+     */
+    public function testJ15AfterSavingASwitchedOnJobThatNoSubscriptionHasYet(): void
+    {
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $stored = ['ok' => true, 'message' => '', 'record' => ['id' => 'j7', 'name' => 'Switched on backup']];
+        $post = ['job_name' => 'Switched on backup', 'job_covers' => 'switched_on'];
+        $j15 = 'Job Switched on backup saved. No subscription has Relical switched on yet, so it backs up nothing until one has.';
+        self::assertSame($j15, BackupJobsView::noneSwitchedOn('Switched on backup'));
+
+        $calls = [];
+        $asked = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, $post), ['d1'], 'admin', self::jobsPhp($calls, $stored), self::coverageAtSave($asked, self::countAnswer(['switched_on' => 0])));
+        self::assertTrue($outcome['stored']);
+        self::assertSame([['count', 'switched_on']], $asked);
+        $none = static fn (): array => self::locks();
+        self::assertSame(['started' => false, 'level' => 'warning', 'message' => $j15], BackupJobsView::afterAdd($outcome, false, $none, static fn (): ?string => null));
+        self::assertSame(
+            ['started' => true, 'level' => 'info', 'message' => 'Job Switched on backup saved. Switched on backup started. This page shows when it has finished.'],
+            BackupJobsView::afterAdd($outcome, true, $none, static fn (): ?string => null),
+            'J2'
+        );
+        self::assertSame(
+            ['started' => false, 'level' => 'error', 'message' => 'Job Switched on backup saved. Switched on backup could not be started: job-run: no such unit.'],
+            BackupJobsView::afterAdd($outcome, true, $none, static fn (): ?string => 'job-run: no such unit'),
+            'J3'
+        );
+
+        // The count unknown, or above 0: J1.
+        foreach ([self::coverageAtSave($asked, null, 1), self::coverageAtSave($asked, null, 0, true), self::coverageAtSave($asked, self::countAnswer(['switched_on' => 1]))] as $coverage) {
+            $calls = [];
+            $outcome = BackupJobsView::saveNew(self::post($fields, $post), ['d1'], 'admin', self::jobsPhp($calls, $stored), $coverage);
+            self::assertSame(['started' => false, 'level' => 'info', 'message' => 'Job Switched on backup saved.'], BackupJobsView::afterAdd($outcome, false, $none, static fn (): ?string => null));
+        }
+        // J15 is the switched-on choice's alone: 0 subscriptions of the whole server is J1.
+        $calls = [];
+        $asked = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, ['job_covers' => 'server', 'job_except' => self::guid(1)] + $post), ['d1'], 'admin', self::jobsPhp($calls, $stored), self::coverageAtSave($asked, self::countAnswer(['server' => 0, 'switched_on' => 0])));
+        self::assertSame('info', $outcome['level']);
+    }
+
+    /** The controller hands saveNew the check at Save: coverage.php as root within the page limit. */
+    public function testAddAJobsSaveAsksCoveragePhpThroughTheRootScripts(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
+        self::assertStringContainsString(
+            "BackupJobsView::saveNew([\$form, 'getValue'], array_keys(\$destinations), \$this->actor(), \$this->jobsPhp(), self::coverageAtSave())",
+            $source
+        );
+        self::assertStringContainsString("return static fn (array \$args): array => RootScripts::run('coverage.php', \$args, Overview::TIMEOUT);", $source);
+    }
+
+    /**
+     * Duplicate opens on the job's own choice, its chips in the hidden
+     * element of that choice and Except in job_except, each the GUIDs
+     * joined by ","; the page's script draws the chips from them.
+     */
+    public function testDuplicateOpensOnTheJobsChoiceWithItsChipsAndExcept(): void
+    {
+        $fixture = static fn (string $kind, string $id): array => BackupJobRules::decode((string) file_get_contents(__DIR__ . '/fixtures/job-record-' . $kind . '.json'), $id);
+        $plans = self::values(BackupJobsView::addFields(self::DESTINATIONS, $fixture('plans', 'j3')));
+        self::assertSame(['plans', '7d1e0000-0000-4000-8000-000000000001,7d1e0000-0000-4000-8000-000000000002', '', '', ''],
+            [$plans('job_covers'), $plans('job_covers_plans'), $plans('job_covers_clients'), $plans('job_covers_subscriptions'), $plans('job_except')]);
+        $except = self::values(BackupJobsView::addFields(self::DESTINATIONS, $fixture('except', 'j6')));
+        self::assertSame(['switched_on', '', self::guid(3) . ',' . self::guid(4)], [$except('job_covers'), $except('job_covers_plans'), $except('job_except')]);
+        $only = self::values(BackupJobsView::addFields(self::DESTINATIONS, $fixture('subscriptions', 'j5')));
+        self::assertSame(['subscriptions', self::guid(1) . ',' . self::guid(2), ''], [$only('job_covers'), $only('job_covers_subscriptions'), $only('job_except')]);
+        $html = self::add(self::DESTINATIONS, [], 334, $fixture('clients', 'j4'));
+        self::assertStringContainsString('<input type="radio" name="job_covers" value="clients" checked>', $html);
+        self::assertStringContainsString('<input type="hidden" name="job_covers_clients" value="c9280000-0000-4000-8000-000000000001" id="job_covers_clients">', $html);
+
+        // Saved again unchanged, the copy holds the same choice and Except.
+        $calls = [];
+        $asked = [];
+        $fields = BackupJobsView::addFields(self::DESTINATIONS, $fixture('except', 'j6'));
+        self::assertTrue(BackupJobsView::saveNew(self::post($fields, []), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked))['stored']);
+        self::assertSame([['kind' => 'switched_on', 'items' => []], [self::guid(3), self::guid(4)]], [self::sentPayload($calls[0])['covers'], self::sentPayload($calls[0])['except']]);
+    }
+
+    /**
+     * Rule 29: a saved job's Subscriptions and Except stay outside what it
+     * may change; set's payload cannot carry them.
+     */
+    public function testSubscriptionsAndExceptStayOutsideWhatASavedJobMayChange(): void
+    {
+        $record = BackupJobRules::decode((string) file_get_contents(__DIR__ . '/fixtures/job-record-plans.json'), 'j3');
+        self::assertSame(['name', 'runs', 'leave_out_logs', 'enabled'], BackupJobRules::changeable($record));
+        self::assertSame(['rev', 'name', 'runs', 'leave_out_logs'], BackupJobRules::SET_FIELDS);
+        foreach (['covers' => ['kind' => 'server', 'items' => []], 'except' => []] as $key => $value) {
+            $payload = json_encode(['rev' => 1, 'name' => 'Plans', 'runs' => null, 'leave_out_logs' => true, $key => $value]);
+            try {
+                BackupJobRules::setPayload((string) $payload);
+                self::fail($key . ' is taken by set');
+            } catch (\InvalidArgumentException $e) {
+                self::assertSame('the job has the unknown key "' . $key . '"', $e->getMessage());
+            }
+        }
+    }
 
     // S4-E5b
 }

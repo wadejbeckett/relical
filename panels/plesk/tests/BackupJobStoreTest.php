@@ -30,6 +30,8 @@ final class BackupJobStoreTest extends TestCase
         'whole_subscription' => false,
         'sources' => ['files', 'db'],
         'leave_out_logs' => true,
+        'covers' => ['kind' => 'server', 'items' => []],
+        'except' => [],
         'destination' => 'd1',
         'runs' => BackupJobRules::DEFAULT_RUNS,
         'keep' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => false],
@@ -440,16 +442,15 @@ final class BackupJobStoreTest extends TestCase
     public static function payloadsNoScreenSends(): iterable
     {
         $form = self::FORM;
-        yield 'plesk configuration ticked' => [json_encode(['sources' => ['panel-config']] + $form)];
         yield 'server settings ticked' => [json_encode(['sources' => ['files', 'server-settings']] + $form)];
         yield 'extra folders ticked' => [json_encode(['sources' => ['extra-folders']] + $form)];
-        yield 'the whole subscription with plesk configuration' => [json_encode(['whole_subscription' => true, 'sources' => ['panel-config', 'mail', 'files', 'db']] + $form)];
+        yield 'the whole subscription with server settings' => [json_encode(['whole_subscription' => true, 'sources' => ['panel-config', 'mail', 'files', 'db', 'server-settings']] + $form)];
         yield 'whole subscription not a tick' => [json_encode(['whole_subscription' => 1] + $form)];
         yield 'whole subscription missing' => [json_encode(array_diff_key($form, ['whole_subscription' => true]))];
         yield 'an unknown source' => [json_encode(['sources' => ['www']] + $form)];
         yield 'a source twice' => [json_encode(['sources' => ['files', 'files']] + $form)];
         yield 'a field not built' => [json_encode($form + ['warn_hours' => 48])];
-        yield 'covers' => [json_encode($form + ['covers' => ['kind' => 'plans', 'items' => ['1']]])];
+        yield 'covers' => [json_encode(['covers' => ['kind' => 'plans', 'items' => ['1']]] + $form)];
         yield 'enabled' => [json_encode($form + ['enabled' => false])];
         yield 'runs_since' => [json_encode($form + ['runs_since' => '2026-11-01T00:00:00Z'])];
         yield 'no runs' => [json_encode(array_diff_key($form, ['runs' => true]))];
@@ -685,7 +686,8 @@ final class BackupJobStoreTest extends TestCase
         yield 'keep everything with a count' => [['keep' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => true]]];
         yield 'keep everything not a tick' => [['keep' => ['hourly' => 0, 'daily' => 14, 'weekly' => 8, 'monthly' => 12, 'last' => 0, 'everything' => 1]]];
         yield 'covers a plan' => [['covers' => ['kind' => 'plans', 'items' => ['1']]]];
-        yield 'plesk configuration' => [['sources' => ['panel-config']]];
+        yield 'server settings' => [['sources' => ['files', 'server-settings']]];
+        yield 'plesk configuration before mail' => [['sources' => ['files', 'panel-config', 'mail']]];
         yield 'mail before files' => [['sources' => ['mail', 'files']]];
         yield 'whole subscription written false' => [['whole_subscription' => false]];
         yield 'whole subscription not a tick' => [['whole_subscription' => 'yes']];
@@ -1140,16 +1142,16 @@ final class BackupJobStoreTest extends TestCase
         self::assertSame($file, BackupJobRules::encode($record));
 
         $entry = BackupJobRules::configEntry($record);
-        self::assertSame(['files', 'db', 'mail'], $entry['sources']);
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], $entry['sources']);
         self::assertArrayNotHasKey('whole_subscription', $entry);
         self::assertSame(BackupJobRules::CONFIG_KEYS, array_keys($entry));
-        self::assertSame(['files', 'db', 'mail'], BackupJobRules::BUILT_SOURCES);
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], BackupJobRules::BUILT_SOURCES);
         self::assertArrayNotHasKey('whole_subscription', $this->auditLines()[0]['after']);
 
         // Rule 22: a whole-subscription job renders every part this
         // version builds, whatever its record lists.
         $older = array_replace($record, ['sources' => ['files', 'db']]);
-        self::assertSame(['files', 'db', 'mail'], BackupJobRules::configEntry($older)['sources']);
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], BackupJobRules::configEntry($older)['sources']);
     }
 
     public function testOnlyTheseParts(): void
@@ -1401,5 +1403,157 @@ final class BackupJobStoreTest extends TestCase
         $new = $store->set('j1', 'admin', 1, 'Website backup', $runs, true);
         self::assertSame([2, $runs], [$new['rev'], $new['runs']]);
         self::assertSame($new, $store->get('j1'));
+    }
+
+    // ----- S4-E5a: Subscriptions and Except from Add a job; Plesk configuration -----
+
+    private static function guid(int $n): string
+    {
+        return sprintf('6f1c2d3e-0000-4000-8000-%012d', $n);
+    }
+
+    /**
+     * Add's payload carries Subscriptions and Except (SCREENS-4 3f): each
+     * choice is stored with its GUIDs and Except as sent, and its
+     * configuration entry carries them.
+     */
+    public function testAddStoresEveryChoiceOfSubscriptionsAndExcept(): void
+    {
+        $store = $this->store();
+        foreach ([
+            [['kind' => 'switched_on', 'items' => []], [self::guid(3)]],
+            [['kind' => 'plans', 'items' => [self::guid(2), self::guid(1)]], [self::guid(3), self::guid(4)]],
+            [['kind' => 'clients', 'items' => [self::guid(5)]], []],
+            [['kind' => 'subscriptions', 'items' => [self::guid(6), self::guid(7)]], []],
+            [['kind' => 'server', 'items' => []], [self::guid(8)]],
+        ] as $i => [$covers, $except]) {
+            $record = $store->add('admin', BackupJobRules::addPayload(self::payload(['covers' => $covers, 'except' => $except] + self::FORM)), ['d1']);
+            self::assertSame('j' . ($i + 1), $record['id']);
+            self::assertSame([$covers, $except], [$record['covers'], $record['except']]);
+            $file = (string) file_get_contents($this->dir . '/etc/jobs/' . $record['id'] . '.json');
+            self::assertSame($record, BackupJobRules::decode($file, $record['id']));
+            self::assertSame($file, BackupJobRules::encode($record));
+            $entry = BackupJobRules::configEntry($record);
+            self::assertSame([$covers, $except], [$entry['covers'], $entry['except']]);
+            self::assertSame(['covers' => $covers, 'except' => $except], array_intersect_key($this->auditLines()[$i]['after'], ['covers' => true, 'except' => true]));
+        }
+    }
+
+    /** A choice that needs items and has none is refused under Subscriptions, and nothing is stored. */
+    public function testAChoiceWithoutItemsIsRefusedUnderSubscriptions(): void
+    {
+        foreach (BackupJobRules::COVERS_NONE as $kind => $message) {
+            try {
+                $this->store()->add('admin', BackupJobRules::addPayload(self::payload(['covers' => ['kind' => $kind, 'items' => []]] + self::FORM)), ['d1']);
+                self::fail($kind . ' without items was stored');
+            } catch (BackupJobRefused $e) {
+                self::assertSame(['covers' => $message], $e->errors);
+            }
+        }
+        self::assertSame([
+            'plans' => 'Choose at least one service plan.',
+            'clients' => 'Choose at least one customer or reseller.',
+            'subscriptions' => 'Choose at least one subscription.',
+        ], BackupJobRules::COVERS_NONE);
+        self::assertFileDoesNotExist($this->dir . '/etc/jobs/j1.json');
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function subscriptionsNoScreenSends(): iterable
+    {
+        $form = self::FORM;
+        $g = sprintf('6f1c2d3e-0000-4000-8000-%012d', 1);
+        yield 'covers missing' => [json_encode(array_diff_key($form, ['covers' => true])), 'the job is missing "covers"'];
+        yield 'except missing' => [json_encode(array_diff_key($form, ['except' => true])), 'the job is missing "except"'];
+        yield 'covers not an object' => [json_encode(['covers' => 'server'] + $form), 'covers must be an object'];
+        yield 'covers with another key' => [json_encode(['covers' => ['kind' => 'server', 'items' => [], 'all' => true]] + $form), 'covers has the unknown key "all"'];
+        yield 'a kind no screen offers' => [json_encode(['covers' => ['kind' => 'everything', 'items' => []]] + $form), 'covers must be server, switched_on, plans, clients or subscriptions'];
+        yield 'the plan item kind' => [json_encode(['covers' => ['kind' => 'plan_item', 'items' => [$g]]] + $form), 'covers plan_item is not built in this version'];
+        yield 'a kind that is no word' => [json_encode(['covers' => ['kind' => 1, 'items' => []]] + $form), 'covers must be server, switched_on, plans, clients or subscriptions'];
+        yield 'items for the whole server' => [json_encode(['covers' => ['kind' => 'server', 'items' => [$g]]] + $form), 'covers server lists nothing'];
+        yield 'items for switched on' => [json_encode(['covers' => ['kind' => 'switched_on', 'items' => [$g]]] + $form), 'covers switched_on lists nothing'];
+        yield 'an item that is no GUID' => [json_encode(['covers' => ['kind' => 'plans', 'items' => ['1']]] + $form), 'covers items must be GUIDs in lower case (^[0-9a-f][0-9a-f-]{7,63}$)'];
+        yield 'an item in capitals' => [json_encode(['covers' => ['kind' => 'plans', 'items' => [strtoupper($g)]]] + $form), 'covers items must be GUIDs in lower case (^[0-9a-f][0-9a-f-]{7,63}$)'];
+        yield 'an item twice' => [json_encode(['covers' => ['kind' => 'plans', 'items' => [$g, $g]]] + $form), 'covers items list ' . $g . ' twice'];
+        yield 'items not a list' => [json_encode(['covers' => ['kind' => 'plans', 'items' => ['a' => $g]]] + $form), 'covers items must be a list'];
+        yield 'except not a list' => [json_encode(['except' => $g] + $form), 'except must be a list'];
+        yield 'except twice' => [json_encode(['except' => [$g, $g]] + $form), 'except list ' . $g . ' twice'];
+        yield 'except with only these subscriptions' => [json_encode(['covers' => ['kind' => 'subscriptions', 'items' => [$g]], 'except' => [sprintf('6f1c2d3e-0000-4000-8000-%012d', 2)]] + $form), 'Except is not used with Only these subscriptions'];
+    }
+
+    /**
+     * @dataProvider subscriptionsNoScreenSends
+     */
+    public function testASubscriptionsPayloadNoScreenSendsIsRefused(string $json, string $message): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($message);
+        BackupJobRules::addPayload($json);
+    }
+
+    /**
+     * THE PAYLOAD: "Only these subscriptions" with 1,000 chips crosses as
+     * one argument of at most PAYLOAD_MAX bytes; a longer one is refused.
+     */
+    public function testAThousandSubscriptionsFitThePayload(): void
+    {
+        self::assertSame(65536, BackupJobRules::PAYLOAD_MAX);
+        $items = array_map(static fn (int $n): string => self::guid($n), range(1, 1000));
+        $json = self::payload(['covers' => ['kind' => 'subscriptions', 'items' => $items]] + self::FORM);
+        self::assertGreaterThan(36000, strlen($json), 'about 37 bytes a GUID');
+        $record = $this->store()->add('admin', BackupJobRules::addPayload($json), ['d1']);
+        self::assertSame($items, $record['covers']['items']);
+
+        $long = self::payload(['name' => str_repeat('a', 10)] + ['covers' => ['kind' => 'subscriptions', 'items' => array_map(static fn (int $n): string => self::guid($n), range(1, 1700))]] + self::FORM);
+        self::assertGreaterThan(BackupJobRules::PAYLOAD_MAX, strlen($long));
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('the job must be a JSON object of at most 65536 bytes of printable ASCII');
+        BackupJobRules::addPayload($long);
+    }
+
+    /**
+     * Rule 22: a whole-subscription record written by release 4 (sources
+     * Website files, Databases and Mail) reads and writes back byte for
+     * byte and renders every part this version builds, Plesk
+     * configuration last; nothing is written to it.
+     */
+    public function testAReleaseFourWholeSubscriptionRecordTakesPleskConfigurationUnchanged(): void
+    {
+        $file = (string) file_get_contents(__DIR__ . '/fixtures/job-record-release-4-whole.json');
+        $record = BackupJobRules::decode($file, 'j4');
+        self::assertSame(['files', 'db', 'mail'], $record['sources']);
+        self::assertTrue($record['whole_subscription']);
+        self::assertSame($file, BackupJobRules::encode($record));
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], BackupJobRules::configEntry($record)['sources']);
+        self::assertSame(['kind' => 'server', 'items' => []], BackupJobRules::configEntry($record)['covers']);
+        self::assertSame([], BackupJobRules::configEntry($record)['except']);
+    }
+
+    /** The records of releases 1 to 3 keep their entries: their sources stay their own, without Plesk configuration. */
+    public function testTheRecordsOfReleasesOneToThreeKeepTheirSources(): void
+    {
+        foreach ([self::SLICE_1_RECORD, self::RELEASE_3_HOURLY, self::RELEASE_3_ARCHIVE] as $path) {
+            $file = (string) file_get_contents($path);
+            $raw = json_decode($file, true, 32, JSON_THROW_ON_ERROR);
+            $record = BackupJobRules::decode($file, $raw['id']);
+            self::assertArrayNotHasKey('whole_subscription', $raw, basename($path));
+            // The entry is the record without its own keys, byte for byte.
+            $entry = BackupJobRules::configEntry($record);
+            self::assertSame(array_diff_key($raw, array_flip(['rev', 'turned_off', 'created', 'changed', 'changed_by'])), $entry, basename($path));
+            self::assertNotContains('panel-config', $entry['sources'], basename($path));
+        }
+    }
+
+    /** Plesk configuration is a part a record may hold, alone or with others, in run order. */
+    public function testPleskConfigurationIsAPartAJobMayHold(): void
+    {
+        $store = $this->store();
+        $only = $store->add('admin', BackupJobRules::addPayload(self::payload(['sources' => ['panel-config']] + self::FORM)), ['d1']);
+        self::assertSame(['panel-config'], $only['sources']);
+        self::assertSame(['panel-config'], BackupJobRules::configEntry($only)['sources']);
+        $mixed = $store->add('admin', BackupJobRules::addPayload(self::payload(['sources' => ['panel-config', 'mail', 'files']] + self::FORM)), ['d1']);
+        self::assertSame(['files', 'mail', 'panel-config'], $mixed['sources']);
+        $whole = $store->add('admin', BackupJobRules::addPayload(self::payload(['whole_subscription' => true, 'sources' => ['panel-config', 'mail', 'files', 'db']] + self::FORM)), ['d1']);
+        self::assertSame(['files', 'db', 'mail', 'panel-config'], $whole['sources']);
     }
 }
