@@ -93,7 +93,7 @@ $greyed = static fn (string $label): string => $e(NotAvailable::label($label));
     </div>
     <div id="<?php echo $e(DestinationsView::HOST_KEY_BOX); ?>">
         <button type="button" class="relical-button" id="relical-check-host-key"><?php echo $e(DestinationsView::CHECK_HOST_KEY); ?></button>
-        <span class="relical-result relical-hint hint" id="relical-host-key" role="status"></span>
+        <div id="relical-host-key-line"><span class="relical-result relical-hint hint" id="relical-host-key" role="status"></span></div>
     </div>
     <?php endif; ?>
     <?php if ($relicalMode === 'add'): ?>

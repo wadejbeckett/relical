@@ -318,7 +318,7 @@ final class DestinationsViewTest extends TestCase
         // Check host key and its result line, in the HTML as it arrives.
         self::assertMatchesRegularExpression(
             '#<div id="relical-dest-host-key">\s*<button type="button" class="relical-button" id="relical-check-host-key">Check host key</button>\s*'
-            . '<span class="relical-result relical-hint hint" id="relical-host-key" role="status"></span>\s*</div>#',
+            . '<div id="relical-host-key-line"><span class="relical-result relical-hint hint" id="relical-host-key" role="status"></span></div>\s*</div>#',
             $html
         );
 
@@ -397,9 +397,9 @@ final class DestinationsViewTest extends TestCase
      * a wrapping flex line, Port's row gives its children to it, Port's
      * row draws no ::before or ::after (Plesk's ::after is a block that
      * broke the line after Port), and the errors take lines of their own
-     * under the row. Since the visual pass (SCREENS-4 V4a) the host key
-     * box is a column, so the host key line stands under Check host key
-     * at the button's x, and the line is on one baseline.
+     * under the row. Since the visual pass (SCREENS-4 V4a) the line is on
+     * one baseline, and since S4-V2 the host key result takes a line of its
+     * own under the whole row, after the two errors, at the field column.
      */
     public function testHostPortAndCheckHostKeyStandOnOneRow(): void
     {
@@ -409,18 +409,18 @@ final class DestinationsViewTest extends TestCase
             '#dest_host-form-row > .field-value > #dest_host { margin-bottom: 0; }',
             '#dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }',
             '#dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }',
-            // SCREENS-4 V4a: Check host key and its result line are one column, the result under the button at its x.
-            '#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; flex: 1 1 0; margin: 0 0 0 8px; }',
-            // A long result wraps inside the column and never widens it: the button keeps its place (S4-V1a review).
+            // SCREENS-4 V4a (S4-V2): the host key box gives its button and its result line to the Host row's line.
+            '#relical-dest-host-key { display: contents; }',
             '#relical-host-key { overflow-wrap: anywhere; }',
-            '#dest_host-errors, #dest_port-errors { flex: 0 0 100%; }',
-            '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; }',
+            // Under the row, each on a line of its own at the field column: Host's error, Port's error, the result.
+            '#dest_host-errors, #dest_port-errors, #relical-host-key-line { flex: 0 0 100%; }',
+            '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; } #relical-host-key-line { order: 7; }',
             '#dest_host-form-row.error #dest_port-form-row:not(.error) #dest_port { border-color: #b5b5b5; background-color: #fff; }',
             // Kept from slice 3: Port's name box out of the flow, its width, the word Port's margin, the button's gap.
             '#dest_host-form-row #dest_port-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }',
             '#dest_host-form-row #dest_port { width: 6em; }',
             '#relical-dest-port-word { margin: 0 6px 0 12px; }',
-            '#relical-check-host-key { margin: 0; vertical-align: baseline; white-space: nowrap; }',
+            '#relical-check-host-key { margin: 0 0 0 8px; vertical-align: baseline; white-space: nowrap; }',
         ];
         foreach ($pages as $mode => $html) {
             self::assertNotContains('#relical-dest-host-key', DestinationsView::formOrder($mode), $mode . ': no row of its own');
@@ -481,7 +481,7 @@ final class DestinationsViewTest extends TestCase
     /** The style rules of the Host row on $html, in their order. */
     private static function hostRowStyle(string $html): string
     {
-        preg_match_all('/^(#dest_\S*|#relical-dest-host-key|#relical-host-key|#relical-check-host-key|#relical-dest-port-word) .*$/m', $html, $m);
+        preg_match_all('/^(#dest_\S*|#relical-dest-host-key|#relical-host-key|#relical-host-key-line|#relical-check-host-key|#relical-dest-port-word) .*$/m', $html, $m);
 
         return implode("\n", $m[0]);
     }

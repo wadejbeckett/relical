@@ -56,7 +56,11 @@
  * break, so the row breaks only between phrases; a field error inside a
  * phrase still takes a line of its own under it (V9). The count of The
  * whole server and its Show them stand on the radio's line and stay
- * together (C15). The Log files tick has no indent of its own (C16).
+ * together (C15). The Log files tick has no indent of its own (C16), and
+ * Plesk's .form-row::after, a flex item of its row, takes no gap before
+ * it (measured 17 November). In the Jobs list a time in Runs stays with
+ * its word ("at 01:00", "on Sunday"), and Last run and Next run have a
+ * width each (V6, V6a).
  */
 include __DIR__ . '/../index/_destination-style.phtml';
 include __DIR__ . '/../index/_not-available-style.phtml';
@@ -93,6 +97,8 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 #relical-job-saved-keep .relical-saved-line { display: block; }
 /* The log files tick stands before its name; no other row turns round. */
 #relical-job-logs .form-row { flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
+/* SCREENS-4 C16, measured 17 November: Plesk's .form-row::after is a flex item too, which row-reverse put first, 6 px of gap before the tick. */
+#relical-job-logs .form-row::after { content: none; display: none; }
 .relical-run-now { display: inline; }
 /* Add a job: the button the script puts before Save carries Plesk's own primary classes; a gap before Save. */
 #relical-save-run { margin: 0 8px 4px 0; vertical-align: middle; }
@@ -117,12 +123,17 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 #relical-job-more-box[hidden] { display: none; }
 #relical-job-leave-out { display: block; width: 100%; max-width: 420px; margin: 4px 0 0; }
 #relical-job-fixed { margin: 6px 0 14px; }
-/* The Jobs list (SCREENS-4 V6a): Last run and Next run keep one width
-   through a reload, as wide as their widest cell, the pill of a warned
-   or a running job with "Fri 31 Dec 2027 23:59". Worked out in Open Sans, Plesk's
-   font: the time about 9.95em (ten digits at 0.572em, F r i D e c 2.92em,
-   four spaces 1.04em, the colon 0.27em), the pill about 4.8em (its word
-   at 0.85em bold, 3.55em, and 8 px of padding on each side), a space
-   0.26em: about 15em; 15.5em leaves room. Not measured in a browser. */
-#relical-jobs-table .relical-list-when { width: 15.5em; }
+/* The Jobs list (SCREENS-4 V6a): Last run and Next run keep their widths
+   through a reload, each as wide as its own widest cell and no wider.
+   Worked out from the advance widths of Open Sans, Plesk's font (the
+   regular and the 600 face Plesk serves), in em of the cell's size: the
+   widest time is "Mon 28 May 2027 23:59", 11.11em (the digits all one
+   width; Mon and May the widest day and month); the widest pill is
+   "Warning", 4.60em (the word in 600 at 0.85em, 3.45em, and 8 px of
+   padding on each side at 14 px); a space 0.26em. Last run holds the
+   pill, a space and a time: 15.96em, so 16em. Next run holds a time, a
+   dash or the pill "Off" (2.43em), never a pill with a time: 11.11em, so
+   11.2em. */
+#relical-jobs-table .relical-list-last-run { width: 16em; }
+#relical-jobs-table .relical-list-next-run { width: 11.2em; }
 </style>
