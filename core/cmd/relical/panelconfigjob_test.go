@@ -60,7 +60,7 @@ func TestBackupJobWithPanelConfig(t *testing.T) {
 		t.Errorf("configuration: %+v", r)
 	}
 	c, _ := os.ReadFile(calls)
-	if !strings.HasPrefix(string(c), "--domains-name example.test -output-file "+filepath.Join(state, "staging", "panel-config-job-slot1-")) {
+	if !strings.HasPrefix(string(c), "--domains-name example.test -output-file "+filepath.Join(state, "staging", "job-panel-config-slot1-")) {
 		t.Errorf("stand-in called with %q", c)
 	}
 	if !strings.Contains(fakeLog(), "backup --json --host h --stdin --stdin-filename panel-config-example.test.tar --tag panel-config --tag job:j1 --tag relical-job") {

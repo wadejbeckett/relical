@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -64,11 +65,52 @@ const panelConfigStopWait = 10 * time.Second
 // (never job-*.lock, which the extension reads as a running job).
 func panelConfigSlotLock(n int) string { return fmt.Sprintf("panel-config-%d.lock", n) }
 
+// panelConfigJobStaged starts the name of every staging file of the
+// phase. It does not start with stagingPrefix: the sweep of the 0.3.0
+// runs (CleanStaging) runs under relical.lock, which a job does not
+// take, and would otherwise remove the file of a call in progress.
+const panelConfigJobStaged = "job-panel-config-slot"
+
 // panelConfigStaged starts the name of the staging file of a call that
-// holds slot n. It starts with stagingPrefix, so the sweep of the 0.3.0
-// runs (CleanStaging) also removes a file a killed run left; the holder
-// of slot n removes any such file of its slot before its call.
-func panelConfigStaged(n int) string { return fmt.Sprintf("%sjob-slot%d-", stagingPrefix, n) }
+// holds slot n. Only the holder of slot n names such a file, so a file of
+// slot n whose slot can be taken was left by a killed run: the holder
+// removes its slot's before its call, and each phase removes those of
+// every slot it can take when it starts (sweepPanelConfigStaging).
+func panelConfigStaged(n int) string { return fmt.Sprintf("%s%d-", panelConfigJobStaged, n) }
+
+// sweepPanelConfigStaging removes, from staging, the phase's files of
+// every slot whose lock it can take now: a killed run left them. A slot
+// another call holds keeps its file, and no other file is touched. What
+// cannot be removed is noted; the holder of that slot tries again before
+// its call.
+func (e Env) sweepPanelConfigStaging(staging string) {
+	old, err := filepath.Glob(filepath.Join(staging, panelConfigJobStaged+"*"))
+	if err != nil {
+		return
+	}
+	slots := map[int][]string{}
+	for _, p := range old {
+		rest := strings.TrimPrefix(filepath.Base(p), panelConfigJobStaged)
+		i := strings.IndexByte(rest, '-')
+		n, err := strconv.Atoi(rest[:max(i, 0)])
+		if i <= 0 || err != nil || n < 1 || rest[:i] != strconv.Itoa(n) {
+			continue
+		}
+		slots[n] = append(slots[n], p)
+	}
+	for n, files := range slots {
+		release, ok, err := tryFlock(filepath.Join(e.Cfg.StateDir, "locks", panelConfigSlotLock(n)))
+		if err != nil || !ok {
+			continue
+		}
+		for _, p := range files {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				e.note(fmt.Sprintf("job %s: removing a staging file left by an earlier run: %v", e.Job.ID, err))
+			}
+		}
+		release()
+	}
+}
 
 // takePanelConfigSlot takes the first free slot of PanelConfigAtOnce, an
 // exclusive flock on locks/panel-config-<n>.lock, never waited for; 0
@@ -163,8 +205,10 @@ func (e Env) backupPanelConfigs(ctx context.Context, subs []inventory.Subscripti
 	order := e.panelConfigOrder(subs)
 	unusable := e.subscriptionConfigUnusable()
 	if unusable == "" {
-		if _, err := e.stagingDirChecked(); err != nil {
+		if staging, err := e.stagingDirChecked(); err != nil {
 			unusable = err.Error()
+		} else {
+			e.sweepPanelConfigStaging(staging)
 		}
 	}
 	if unusable != "" {

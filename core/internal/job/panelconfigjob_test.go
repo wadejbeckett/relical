@@ -125,10 +125,14 @@ func panelResults(rs []Result) []Result {
 	return out
 }
 
+// jobStaged starts the name of a staging file of the phase: not
+// stagingPrefix, so the sweep of the 0.3.0 runs never removes it.
+const jobStaged = "job-panel-config-slot"
+
 // phaseFiles lists the staging files of the phase.
 func phaseFiles(t *testing.T, e Env) []string {
 	t.Helper()
-	m, err := filepath.Glob(filepath.Join(e.StagingDir(), stagingPrefix+"job-*"))
+	m, err := filepath.Glob(filepath.Join(e.StagingDir(), jobStaged+"*"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +160,7 @@ func TestPanelConfigJobArgv(t *testing.T) {
 		t.Fatalf("calls %q", calls)
 	}
 	c := strings.Fields(calls[0])
-	staging := f.e.StagingDir() + "/" + stagingPrefix + "job-slot1-"
+	staging := f.e.StagingDir() + "/" + jobStaged + "1-"
 	if c[0] != "example.test" || !strings.HasPrefix(c[1], staging) || !strings.HasSuffix(c[1], ".tar") ||
 		strings.TrimSpace(f.read("argv")) != "bin pleskbackup --domains-name example.test -exclude-mail -output-file "+c[1] {
 		t.Errorf("stand-in %q, argv %q", c, f.read("argv"))
@@ -760,7 +764,7 @@ func TestPanelConfigJobStagingMode(t *testing.T) {
 // holder of that slot before its call.
 func TestPanelConfigJobRemovesItsSlotsLeftover(t *testing.T) {
 	f := pcSetup(t, writeCfg, "panel-config")
-	left := filepath.Join(f.e.StagingDir(), stagingPrefix+"job-slot1-0011223344556677.tar")
+	left := filepath.Join(f.e.StagingDir(), jobStaged+"1-0011223344556677.tar")
 	if err := os.WriteFile(left, []byte("left"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -770,15 +774,179 @@ func TestPanelConfigJobRemovesItsSlotsLeftover(t *testing.T) {
 	if _, err := os.Lstat(left); !os.IsNotExist(err) {
 		t.Errorf("%s: %v", left, err)
 	}
-	// And the 0.3.0 sweep would remove such a file too.
-	if err := os.WriteFile(left, []byte("left"), 0o644); err != nil {
+}
+
+// When the phase starts it removes what killed runs left in every slot
+// it can take at that moment (slot 3 here, which its one call never
+// uses), and nothing of a slot another run holds (slot 2), nor any file
+// that is not the phase's.
+func TestPanelConfigJobRemovesFreeSlotsLeftovers(t *testing.T) {
+	f := pcSetup(t, writeCfg, "panel-config")
+	free := filepath.Join(f.e.StagingDir(), jobStaged+"3-0011223344556677.tar")
+	held := filepath.Join(f.e.StagingDir(), jobStaged+"2-8899aabbccddeeff.tar")
+	other := filepath.Join(f.e.StagingDir(), "panel-config-20261014T020000Z.tar")
+	for _, p := range []string{free, held, other} {
+		if err := os.WriteFile(p, []byte("left"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release, ok, err := tryFlock(filepath.Join(f.e.Cfg.StateDir, "locks", panelConfigSlotLock(2)))
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	defer release()
+	if rs := f.e.BackupJob(context.Background()); len(rs) != 1 || !rs[0].OK {
+		t.Fatalf("%+v", rs)
+	}
+	if _, err := os.Lstat(free); !os.IsNotExist(err) {
+		t.Errorf("kept the free slot's %s: %v", free, err)
+	}
+	for _, p := range []string{held, other} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("removed %s: %v", p, err)
+		}
+	}
+}
+
+// The sweep of the 0.3.0 runs (CleanStaging, under relical.lock, which a
+// job does not take) can run while a call is writing its file: it leaves
+// the phase's file alone, and the call backs it up.
+func TestPanelConfigJobSurvivesTheSweep(t *testing.T) {
+	written, goOn := filepath.Join(t.TempDir(), "written"), filepath.Join(t.TempDir(), "go")
+	f := pcSetup(t, writeCfg+`
+touch "`+written+`"
+i=0; while [ ! -e "`+goOn+`" ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done`, "panel-config")
+	swept := make(chan error, 1)
+	go func() {
+		for i := 0; i < 1000; i++ {
+			if _, err := os.Lstat(written); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		err := f.e.CleanStaging()
+		os.WriteFile(goOn, nil, 0o600)
+		swept <- err
+	}()
+	rs := f.e.BackupJob(context.Background())
+	if err := <-swept; err != nil {
 		t.Fatal(err)
 	}
-	if err := f.e.CleanStaging(); err != nil {
+	if len(rs) != 1 || !rs[0].OK {
+		t.Fatalf("%+v", rs)
+	}
+	if got := readFile(f.env["FAKE_LOG"] + ".stdin"); !strings.Contains(got, "cfg-example.test\n") {
+		t.Errorf("stored %q", got)
+	}
+}
+
+// The call waits for the repository lock, shared: while a prune or a
+// forget of another job holds it exclusive, the panel is not asked; once
+// it is released the call runs.
+func TestPanelConfigJobWaitsForTheRepositoryLock(t *testing.T) {
+	f := pcSetup(t, writeCfg, "panel-config")
+	old := RepoLockPoll
+	RepoLockPoll = 10 * time.Millisecond
+	t.Cleanup(func() { RepoLockPoll = old })
+	l, err := TakeRepoLock(context.Background(), f.e.Cfg.StateDir, "/other/example.test", true, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(left); !os.IsNotExist(err) {
-		t.Errorf("CleanStaging kept %s", left)
+	done := make(chan []Result, 1)
+	go func() { done <- f.e.BackupJob(context.Background()) }()
+	time.Sleep(500 * time.Millisecond)
+	if c := f.read("calls"); c != "" {
+		t.Errorf("the panel was asked while the repository was locked: %q", c)
+	}
+	select {
+	case rs := <-done:
+		l.Release()
+		t.Fatalf("the phase ended while the repository was locked: %+v", rs)
+	default:
+	}
+	l.Release()
+	rs := <-done
+	if len(rs) != 1 || !rs[0].OK || len(f.calls()) != 1 {
+		t.Fatalf("%v %+v", f.calls(), rs)
+	}
+}
+
+// A child the command leaves running when it exits 0 is ended with the
+// call: nothing it started outlives it.
+func TestPanelConfigJobEndsWhatTheCommandLeft(t *testing.T) {
+	f := pcSetup(t, "", "panel-config")
+	pid := filepath.Join(f.dir, "pid")
+	f.e.Inv.Server.SubscriptionConfigCommand[0] = testutil.FakeCommand(t, "plesk", standInArgs+
+		`sleep 600 >/dev/null 2>&1 & echo $! > "`+pid+`"
+`+writeCfg+`; exit 0`)
+	rs := f.e.BackupJob(context.Background())
+	if len(rs) != 1 || !rs[0].OK {
+		t.Fatalf("%+v", rs)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(readFile(pid)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !waitGone(n) {
+		syscall.Kill(n, syscall.SIGKILL)
+		t.Errorf("the command's child %d outlived the call", n)
+	}
+}
+
+// A subscription whose name starts with - is refused: the panel's
+// command would read it as an option.
+func TestPanelConfigJobRefusesADashName(t *testing.T) {
+	f := pcSetup(t, writeCfg, "panel-config")
+	f.e.Inv.Subscriptions[0].Name = "-x.example.test"
+	f.e.Inv.Subscriptions[0].Jobs = []inventory.SubscriptionJob{{ID: "j1"}}
+	f.e.Inv.Subscriptions = f.e.Inv.Subscriptions[:1]
+	rs := f.e.BackupJob(context.Background())
+	if len(rs) != 1 || rs[0].OK || !strings.Contains(rs[0].Error, `subscription name "-x.example.test" starts with -; refused`) {
+		t.Fatalf("%+v", rs)
+	}
+	if f.read("calls") != "" || strings.Contains(f.log(), "--stdin ") {
+		t.Errorf("ran: %q\n%s", f.read("calls"), f.log())
+	}
+}
+
+// What the command leaves in place of its file must be a regular file
+// that is not empty, reached without following a link; otherwise the
+// part fails and nothing is backed up.
+func TestPanelConfigJobRefusesWhatIsNotAFile(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "elsewhere.tar")
+	if err := os.WriteFile(target, []byte("not the subscription's"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct{ body, want string }{
+		"link":  {`ln -s "` + target + `" "$out"`, "wrote no "},
+		"empty": {`: > "$out"`, " is empty"},
+		"dir":   {`mkdir "$out"`, " is not a regular file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := pcSetup(t, c.body, "panel-config")
+			rs := f.e.BackupJob(context.Background())
+			if len(rs) != 1 || rs[0].OK || !strings.Contains(rs[0].Error, c.want) {
+				t.Fatalf("%+v", rs)
+			}
+			if strings.Contains(f.log(), "--stdin ") {
+				t.Errorf("backed up:\n%s", f.log())
+			}
+		})
+	}
+}
+
+// The command's output is kept as a tail with the key replaced as it
+// arrives: a key that straddles the start of the tail leaves no part of
+// itself in the error.
+func TestPanelConfigJobKeyAtTheTailsStart(t *testing.T) {
+	f := pcSetup(t, `printf '%s' "$PLESK_BACKUP_PASSWORD" >&2; head -c `+strconv.Itoa(maxCommandStderr-8)+` /dev/zero | tr '\0' x >&2; exit 1`, "panel-config")
+	rs := f.e.BackupJob(context.Background())
+	key := strings.TrimSpace(readFile(filepath.Join(f.e.Cfg.KeysDir, "example.test.key")))
+	if len(rs) != 1 || rs[0].OK || len(key) < 12 {
+		t.Fatalf("%+v", rs)
+	}
+	if e := rs[0].Error; strings.Contains(e, key[len(key)-8:]) {
+		t.Errorf("the error holds the end of the key: %q...", e[:min(len(e), 120)])
 	}
 }
 

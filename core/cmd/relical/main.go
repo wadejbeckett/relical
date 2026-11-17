@@ -735,8 +735,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 		return emit(stdout, nil, err)
 	}
 	defer unlock()
-	// Under the lock no panel configuration backup is running, so whatever
-	// is in staging was left by a killed run.
+	// Under the lock no 0.3.0 panel configuration backup is running, so
+	// whatever panel-config-* file is in staging was left by a killed run.
+	// A job's configuration phase runs beside this, but names its files
+	// job-panel-config-slot<n>-*, which this sweep never touches; the
+	// phase removes those of a killed run itself.
 	if err := env.CleanStaging(); err != nil {
 		return emit(stdout, nil, err)
 	}
@@ -886,7 +889,8 @@ func runJobCommand(ctx context.Context, cmd string, env job.Env, j *config.Job, 
 // lock; it returns them all. It does not clean the panel configuration's
 // staging (CleanStaging): that is safe only under relical.lock, which a
 // job's run does not take. A job's configuration phase removes each
-// staging file of its own as its call ends (job.Env.BackupJob).
+// staging file of its own as its call ends, and the files of its own name
+// that a killed run left in a slot no call holds (job.Env.BackupJob).
 func runLockedJob(ctx context.Context, cmd string, env job.Env, j *config.Job, noForget bool, lg *job.Log, stderr io.Writer) ([]job.Result, error) {
 	env.Job = j
 	env.Breaker = job.NewBreaker()

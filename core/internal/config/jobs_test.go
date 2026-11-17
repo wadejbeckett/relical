@@ -235,9 +235,6 @@ func TestJobRefusals(t *testing.T) {
 	}
 }
 
-// Keep everything (archive) loads with the five counts 0, and never as a
-// retention: Keep.Retention of such a Keep keeps nothing, so a forget
-// that used it by mistake would be refused by its guard, not thin.
 // Plesk configuration is built from slice 4: a job with it alone, or
 // with every other built source, loads; server-settings and
 // extra-folders stay refused (TestJobRefusals).
@@ -253,6 +250,9 @@ func TestPanelConfigSourceLoads(t *testing.T) {
 	}
 }
 
+// Keep everything (archive) loads with the five counts 0, and never as a
+// retention: Keep.Retention of such a Keep keeps nothing, so a forget
+// that used it by mistake would be refused by its guard, not thin.
 func TestKeepEverythingLoads(t *testing.T) {
 	c, err := loadJobs(t, jobWith(func(j map[string]any) {
 		j["keep"] = map[string]any{"hourly": 0, "daily": 0, "weekly": 0, "monthly": 0, "last": 0, "everything": true}
