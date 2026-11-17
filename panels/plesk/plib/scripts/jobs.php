@@ -21,7 +21,10 @@ declare(strict_types=1);
  * RootArgs (Command::jobsArgs()).
  *
  * What it does and answers is JobsScript::run():
- * `list` prints {"jobs": [record...]}; `get` prints {"record"}. `add`,
+ * `list` prints {"jobs": [record...], "members"}; `get` prints {"record",
+ * "members"}: `members` is the subscriptions in each of those jobs now and
+ * those that left it (JobMembersView::read(), reading job-members.json and
+ * jobs-copied.json in Paths::STATE_DIR and writing nothing). `add`,
  * `set`, `turn-off` and `turn-on` store the job and then write the
  * configuration again (ConfigFiles::writeSaved()), so the core runs the
  * job as saved: {"ok": true, "message", "record"}, the message "Job
@@ -47,6 +50,7 @@ use Noiz\Relical\ConfigFiles;
 use Noiz\Relical\DestinationStore;
 use Noiz\Relical\Installer;
 use Noiz\Relical\InstallRunner;
+use Noiz\Relical\JobMembersView;
 use Noiz\Relical\JobsScript;
 use Noiz\Relical\LocalProbe;
 use Noiz\Relical\Paths;
@@ -86,7 +90,7 @@ $jobsTimer = static function (): void {
     (new InstallRunner($log, STDERR, ''))->run($installer->jobsUnitActions(Units::renderAll(Units::loadTemplates(__DIR__ . '/../resources/systemd'), Settings::fromPlesk()->backupTime(), Paths::rootScript())));
 };
 
-[$code, $answer] = JobsScript::run($args, BackupJobStore::fromPlesk(), static fn (): array => array_map(static fn (array $d): string => $d['id'], DestinationStore::fromPlesk()->all()), [ConfigFiles::class, 'writeSaved'], $jobsTimer);
+[$code, $answer] = JobsScript::run($args, BackupJobStore::fromPlesk(), static fn (): array => array_map(static fn (array $d): string => $d['id'], DestinationStore::fromPlesk()->all()), [ConfigFiles::class, 'writeSaved'], $jobsTimer, static fn (array $ids): array => JobMembersView::read($ids, Paths::JOB_MEMBERS, Paths::JOB_COPIES));
 if ($code !== 0) {
     ScriptIO::fail($answer['error'], $code);
 }

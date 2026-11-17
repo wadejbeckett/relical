@@ -285,6 +285,51 @@ final class BackupJobsView
     public const DELETE = 'Delete';
     /** The grey line under Name on a saved job's page (SCREENS-3 7b). */
     public const FIXED_LINE = 'Back up, Subscriptions, Keep and Destination cannot be changed yet: a change there would leave earlier backups outside this job\'s Keep, and the list that keeps them safe is not built yet. To change them, use Duplicate, change the new job, then turn this one off. This job\'s backups stay restorable.';
+    /** The line under Name of a job that may have an Except: every choice but "Only these subscriptions" (SCREENS-4 5c). */
+    public const FIXED_LINE_EXCEPT = 'Back up, Subscriptions, Except, Keep and Destination cannot be changed yet: a change there would leave earlier backups outside this job\'s Keep, and the list that keeps them safe is not built yet. To change them, use Duplicate, change the new job, then turn this one off. This job\'s backups stay restorable.';
+
+    // ----- a saved job's Subscriptions and Except (SCREENS-4 5a) -----
+    /** The value of a choice that lists items: its radio's words, ": ", then the items' words. */
+    public const SAVED_ITEMS = '%s: %s';
+    /** Items Plesk no longer has, named last (5a): one, several. */
+    public const GONE_ITEMS = [
+        'plans' => ['1 service plan no longer in Plesk', '%d service plans no longer in Plesk'],
+        'clients' => ['1 customer or reseller no longer in Plesk', '%d customers or resellers no longer in Plesk'],
+        'subscriptions' => ['1 subscription no longer in Plesk', '%d subscriptions no longer in Plesk'],
+    ];
+    /** A saved job's Except with no subscription. */
+    public const EXCEPT_NONE = 'None';
+
+    // ----- the Jobs list's Subscriptions cell (SCREENS-4 6a) -----
+    public const CELL_SERVER = 'The whole server';
+    public const CELL_SWITCHED_ON = 'Relical switched on';
+    public const CELL_PLAN = 'Service plan %s';
+    public const CELL_PLANS = '%d service plans';
+    public const CELL_CUSTOMER = 'Customer %s';
+    public const CELL_RESELLER = 'Reseller %s';
+    public const CELL_RESELLERS_CUSTOMER = 'Customer %s of reseller %s';
+    public const CELL_CLIENTS = '%d customers or resellers';
+    public const CELL_SUBSCRIPTIONS = '%d subscriptions';
+    /** The cell's grey second line with an Except: one, several. */
+    public const CELL_EXCEPT_ONE = 'Except %s';
+    public const CELL_EXCEPT = 'Except %d subscriptions';
+
+    // ----- the subscriptions in this job, and those no longer in it (SCREENS-4 5b) -----
+    public const MEMBERS_HEADING = 'Subscriptions in this job';
+    public const MEMBERS_NONE = 'No subscription is in this job now.';
+    public const MEMBERS_NONE_SWITCHED_ON = ' Subscriptions join it when Relical is switched on for them.';
+    public const MEMBERS_COLUMNS = ['Subscription', 'Last backup by this job', ''];
+    public const MEMBERS_RESTORE = 'Restore';
+    public const MEMBERS_MISSED = 'Missing at the check of %s. It leaves this job if it is still missing at a check an hour or more later.';
+    /** At most this many rows in each list of 5b, as under Show them (3b). */
+    public const MEMBERS_ROWS = 100;
+    public const LEAVERS_HEADING = 'No longer in this job';
+    public const LEAVERS_LINE = 'These subscriptions were backed up by this job and are no longer in it. Their backups in this job are kept as they are: nothing thins or removes them, and they can still be restored.';
+    public const LEAVER_GONE = 'No longer in Plesk.';
+    /** The Restore cell of a subscription Plesk no longer has: the restore pages open by subscription id. */
+    public const NO_RESTORE = '–';
+    /** The reason when a job has no list yet and none could be worked out while the page was drawn. */
+    public const MEMBERS_NOT_YET = 'the list of this job is worked out at its next check';
 
     // ----- Run this job (SCREENS-3 6e) -----
     public const RUNS_LABEL = 'Run this job';
@@ -400,6 +445,7 @@ final class BackupJobsView
         'Warning' => 'warn',
         'Failed' => 'fail',
         'Running' => 'info',
+        'Locked' => 'info',
     ];
 
     // ----- the list -----
@@ -412,13 +458,14 @@ final class BackupJobsView
      * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results results()
      * @param array{known: bool, running: bool, jobs: list<string>, message: string} $locks locks()
      * @param callable(string): string     $url          the page of a job id
+     * @param ?array{error: string, jobs: array<string, ?array<string, mixed>>} $members the subscriptions in each job (JobMembersView::fromAnswer() of jobs.php list); a job it does not know has no count
      * @param ?DateTimeImmutable           $now          the server's clock, for "today" and "this year" in Last run and Next run (now when null)
-     * @return list<array{name: string, url: string, backs_up: array{text: string, line: string}, covers: string, destination: string, runs: string, keep: string, last_run: array{word: string, class: string, time: string, reason: string}, next_run: array{word: string, class: string, text: string}, running: bool}> `running`: the job's own run holds its lock
+     * @param array<string, mixed>         $words        the words of the items the jobs name (CoverageWords::read())
+     * @return list<array{name: string, url: string, backs_up: array{text: string, line: string}, covers: array{lead: string, tail: string, except: string}, destination: string, runs: string, keep: string, last_run: array{word: string, class: string, time: string, reason: string}, next_run: array{word: string, class: string, text: string}, running: bool}> `running`: the job's own run holds its lock
      */
-    public static function rows(array $records, array $destinations, array $results, array $locks, callable $url, DateTimeZone $zone, ?int $subscriptions = null, ?DateTimeImmutable $now = null): array
+    public static function rows(array $records, array $destinations, array $results, array $locks, callable $url, DateTimeZone $zone, ?array $members = null, ?DateTimeImmutable $now = null, array $words = []): array
     {
         $now ??= new DateTimeImmutable('now');
-        $covers = $subscriptions === null || $subscriptions < 0 ? self::COVERS : sprintf('%s (%d)', self::COVERS, $subscriptions);
         usort($records, static fn (array $a, array $b): int => strnatcasecmp((string) $a['name'], (string) $b['name']) ?: strcmp((string) $a['id'], (string) $b['id']));
         $rows = [];
         foreach ($records as $record) {
@@ -427,7 +474,7 @@ final class BackupJobsView
                 'name' => (string) $record['name'],
                 'url' => $url($id),
                 'backs_up' => self::backsUpCell($record),
-                'covers' => $covers,
+                'covers' => self::coversCell($record, $members['jobs'][$id] ?? null, $words),
                 'destination' => self::destinationName($record, $destinations),
                 'runs' => self::runsText($record['runs'] ?? null),
                 'keep' => self::keepColumn($record['keep']),
@@ -690,46 +737,402 @@ final class BackupJobsView
     }
 
     /**
-     * The saved job as text (SCREENS-3 7b): Back up, Subscriptions, Backup
+     * The saved job as text (SCREENS-3 7b, SCREENS-4 5a): Back up,
+     * Subscriptions, Except (not for "Only these subscriptions"), Backup
      * type and Destination, each its own row with its own id, because Run
      * this job and Keep stand between them (section 6's order). Leave out
      * log files is no row here: it is the live tick of More options.
      *
+     * Subscriptions is the radio's words, with the items' words of a
+     * choice that lists items (savedCovers()); the line under it is the
+     * number of subscriptions in the job now, from its list ($members),
+     * "0 subscriptions" in amber for "Subscriptions that have Relical
+     * switched on" (`warn`, with "How to switch Relical on"), or 3b's
+     * sentence with $reason when the list is not known. Except names its
+     * subscriptions or "None"; its line counts those it leaves out, said
+     * only where the page knows it: under "The whole server" every
+     * Except subscription Plesk still has is left out.
+     *
      * @param array<string, mixed>  $record
      * @param array<string, string> $destinations destination id => name
-     * @return list<array{id: string, label: string, value: string, lines: list<string>}>
+     * @param ?array{count: int, subscriptions: list<array<string, mixed>>, left: list<array<string, mixed>>} $members the job's list (JobMembersView), null when unknown
+     * @param array{plans?: array<string, string>, clients?: array<string, array{type: string, login: string, reseller: ?string}>, subscriptions?: array<string, string>} $words CoverageWords::read()
+     * @param string $reason why the list is unknown (3b's {reason})
+     * @return list<array{id: string, label: string, value: string, lines: list<string>, warn: bool}>
      */
-    public static function savedRows(array $record, array $destinations, ?int $subscriptions): array
+    public static function savedRows(array $record, array $destinations, ?array $members, array $words = [], string $reason = ''): array
     {
         $whole = ($record['whole_subscription'] ?? false) === true;
-        $count = self::subscriptionCount($subscriptions);
-
-        return [
+        $kind = self::kindOf($record);
+        $words = self::words($words);
+        $count = $members === null ? null : $members['count'];
+        $rows = [
             [
                 'id' => 'relical-job-saved',
                 'label' => self::BACK_UP,
                 'value' => self::backUpText($record),
                 'lines' => $whole ? self::WHOLE_HELP : [],
+                'warn' => false,
             ],
             [
                 'id' => 'relical-job-saved-subscriptions',
                 'label' => self::SUBSCRIPTIONS,
-                'value' => self::COVERS,
-                'lines' => $count === '' ? [] : [$count],
-            ],
-            [
-                'id' => 'relical-job-type',
-                'label' => 'Backup type',
-                'value' => self::BACKUP_TYPE,
-                'lines' => [self::BACKUP_TYPE_HELP],
-            ],
-            [
-                'id' => 'relical-job-saved-destination',
-                'label' => 'Destination',
-                'value' => self::destinationName($record, $destinations),
-                'lines' => [],
+                'value' => self::savedCovers($record, $words),
+                'lines' => [$count === null ? self::countFailed($kind, $reason !== '' ? $reason : self::MEMBERS_NOT_YET) : self::subscriptionCount($count)],
+                'warn' => $count === 0 && $kind === 'switched_on',
             ],
         ];
+        if ($kind !== 'subscriptions') {
+            $except = self::guidsOf($record['except'] ?? []);
+            $leftOut = $kind === 'server' ? count(array_filter($except, static fn (string $guid): bool => isset($words['subscriptions'][$guid]))) : 0;
+            $rows[] = [
+                'id' => 'relical-job-saved-except',
+                'label' => self::EXCEPT,
+                'value' => $except === [] ? self::EXCEPT_NONE : self::itemsText('subscriptions', $except, $words),
+                'lines' => $leftOut > 0 ? [$leftOut === 1 ? self::EXCEPT_LEFT_OUT_ONE : sprintf(self::EXCEPT_LEFT_OUT, $leftOut)] : [],
+                'warn' => false,
+            ];
+        }
+        $rows[] = [
+            'id' => 'relical-job-type',
+            'label' => 'Backup type',
+            'value' => self::BACKUP_TYPE,
+            'lines' => [self::BACKUP_TYPE_HELP],
+            'warn' => false,
+        ];
+        $rows[] = [
+            'id' => 'relical-job-saved-destination',
+            'label' => 'Destination',
+            'value' => self::destinationName($record, $destinations),
+            'lines' => [],
+            'warn' => false,
+        ];
+
+        return $rows;
+    }
+
+    /**
+     * The line under Name (SCREENS-4 5c): with Except for every choice but
+     * "Only these subscriptions", which keeps the slice 3 line.
+     *
+     * @param array<string, mixed> $record
+     */
+    public static function fixedLine(array $record): string
+    {
+        return self::kindOf($record) === 'subscriptions' ? self::FIXED_LINE : self::FIXED_LINE_EXCEPT;
+    }
+
+    /**
+     * A saved job's Subscriptions in words (SCREENS-4 5a): the radio's
+     * words; for a choice that lists items, ": " and the items' words of
+     * 3c by name, joined by ", ", the items Plesk no longer has counted
+     * last ("1 service plan no longer in Plesk").
+     *
+     * @param array<string, mixed> $record
+     * @param array<string, mixed> $words  CoverageWords::read()
+     */
+    public static function savedCovers(array $record, array $words): string
+    {
+        $kind = self::kindOf($record);
+        $mode = self::COVERS_MODES[$kind] ?? self::COVERS;
+        if (!isset(self::GONE_ITEMS[$kind])) {
+            return $mode;
+        }
+
+        return sprintf(self::SAVED_ITEMS, $mode, self::itemsText($kind, self::guidsOf($record['covers']['items'] ?? []), self::words($words)));
+    }
+
+    /**
+     * The Jobs list's Subscriptions cell (SCREENS-4 6a), in two parts so
+     * the count in brackets stays with the word before it (V6): `lead`,
+     * the words before the last one, may break; `tail`, the last word with
+     * " ({n})", never breaks (a cell without a count that is a number and
+     * its unit, "2 subscriptions", is all tail). `except` is the grey
+     * second line, "Except {name}" or "Except {k} subscriptions", '' with
+     * no Except. {n} is the number of subscriptions in the job's list now
+     * ($members); without it the words stand without " ({n})". "Only these
+     * subscriptions" has no count.
+     *
+     * @param array<string, mixed> $record
+     * @param ?array{count: int} $members the job's list (JobMembersView), null when unknown
+     * @param array<string, mixed> $words CoverageWords::read()
+     * @return array{lead: string, tail: string, except: string}
+     */
+    public static function coversCell(array $record, ?array $members, array $words): array
+    {
+        $kind = self::kindOf($record);
+        $words = self::words($words);
+        $items = self::guidsOf($record['covers']['items'] ?? []);
+        $one = count($items) === 1 ? $items[0] : null;
+        $text = match ($kind) {
+            'switched_on' => self::CELL_SWITCHED_ON,
+            'plans' => $one === null ? sprintf(self::CELL_PLANS, count($items)) : (isset($words['plans'][$one]) ? sprintf(self::CELL_PLAN, $words['plans'][$one]) : self::GONE_ITEMS['plans'][0]),
+            'clients' => $one === null ? sprintf(self::CELL_CLIENTS, count($items)) : self::clientCell($words['clients'][$one] ?? null),
+            'subscriptions' => $one === null ? sprintf(self::CELL_SUBSCRIPTIONS, count($items)) : ($words['subscriptions'][$one] ?? self::GONE_ITEMS['subscriptions'][0]),
+            default => self::CELL_SERVER,
+        };
+        $count = $kind === 'subscriptions' || $members === null ? null : $members['count'];
+        $parts = explode(' ', $text);
+        $tail = (string) array_pop($parts);
+        if ($count !== null) {
+            $tail .= sprintf(' (%d)', $count);
+        } elseif (count($parts) === 1 && ctype_digit($parts[0])) {
+            $tail = array_pop($parts) . ' ' . $tail;
+        }
+        $except = $kind === 'subscriptions' ? [] : self::guidsOf($record['except'] ?? []);
+        $line = '';
+        if (count($except) === 1) {
+            $line = sprintf(self::CELL_EXCEPT_ONE, $words['subscriptions'][$except[0]] ?? self::GONE_ITEMS['subscriptions'][0]);
+        } elseif ($except !== []) {
+            $line = sprintf(self::CELL_EXCEPT, count($except));
+        }
+
+        return ['lead' => implode(' ', $parts), 'tail' => $tail, 'except' => $line];
+    }
+
+    /**
+     * "Subscriptions in this job" (SCREENS-4 5b): the job's list now, by
+     * name, at most MEMBERS_ROWS rows. Each row: the name; for
+     * "Subscriptions that have Relical switched on" whether the switch is
+     * set on the subscription itself (`locked`: the pill Locked and its
+     * line); the line of a subscription missing at one check (it stays in
+     * until a check an hour later misses it too, rule 4); Last backup by
+     * this job (lastBackupBy()); the Restore link of the subscription for
+     * this job ('' when Plesk does not list it). `failed` is the sentence
+     * when the list is not known, `none` when it holds none; `more` the
+     * line past MEMBERS_ROWS; `total` the foot, counting every one.
+     *
+     * @param array<string, mixed> $record
+     * @param ?array{count: int, subscriptions: list<array{name: string, locked: ?bool, missed: ?string}>} $members the job's list, null when unknown
+     * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results results()
+     * @param callable(string): ?string $restore the restore page of a subscription name for this job, null when Plesk does not list it, '' when Plesk cannot say
+     * @return array{failed: string, none: string, rows: list<array{name: string, locked: bool, missed: string, last: array{word: string, class: string, time: string, reason: string}, restore: string}>, more: string, total: string}
+     */
+    public static function members(array $record, ?array $members, array $results, DateTimeZone $zone, DateTimeImmutable $now, callable $restore, string $reason = ''): array
+    {
+        $out = ['failed' => '', 'none' => '', 'rows' => [], 'more' => '', 'total' => ''];
+        if ($members === null) {
+            $out['failed'] = sprintf(self::LIST_FAILED, $reason !== '' ? $reason : self::MEMBERS_NOT_YET);
+
+            return $out;
+        }
+        $kind = self::kindOf($record);
+        if ($members['count'] === 0 || $members['subscriptions'] === []) {
+            $out['none'] = self::MEMBERS_NONE . ($kind === 'switched_on' ? self::MEMBERS_NONE_SWITCHED_ON : '');
+
+            return $out;
+        }
+        foreach (array_slice($members['subscriptions'], 0, self::MEMBERS_ROWS) as $member) {
+            $missed = is_string($member['missed'] ?? null) ? self::listTimeOf($member['missed'], $zone, $now) : '';
+            $out['rows'][] = [
+                'name' => (string) $member['name'],
+                'locked' => $kind === 'switched_on' && ($member['locked'] ?? null) === true,
+                'missed' => $missed !== '' ? sprintf(self::MEMBERS_MISSED, $missed) : '',
+                'last' => self::lastBackupBy((string) $record['id'], (string) $member['name'], $results, $zone, $now),
+                'restore' => (string) ($restore((string) $member['name']) ?? ''),
+            ];
+        }
+        [$out['more'], $out['total']] = self::listFoot($members['count']);
+
+        return $out;
+    }
+
+    /**
+     * "No longer in this job" (SCREENS-4 5b): the subscriptions this job
+     * backed up (jobs-copied.json) that are not in its list now, by name,
+     * at most MEMBERS_ROWS rows, each with the time this job last backed it
+     * up in the list form, and its Restore link; `gone` for one Plesk no
+     * longer lists ($restore gives null), whose Restore cell is NO_RESTORE
+     * ($restore gives '' when Plesk cannot say: no link, and not gone).
+     * No rows when none
+     * left or the list is not known: the heading is then not shown.
+     *
+     * @param ?array{left: list<array{name: string, time: string}>} $members
+     * @param callable(string): ?string $restore
+     * @return array{rows: list<array{name: string, gone: bool, time: string, restore: string}>, more: string, total: string}
+     */
+    public static function leavers(?array $members, DateTimeZone $zone, DateTimeImmutable $now, callable $restore): array
+    {
+        $left = $members['left'] ?? [];
+        if ($left === []) {
+            return ['rows' => [], 'more' => '', 'total' => ''];
+        }
+        $rows = [];
+        foreach (array_slice($left, 0, self::MEMBERS_ROWS) as $leaver) {
+            $url = $restore((string) $leaver['name']);
+            $rows[] = ['name' => (string) $leaver['name'], 'gone' => $url === null, 'time' => self::listTimeOf((string) $leaver['time'], $zone, $now), 'restore' => $url ?? ''];
+        }
+        [$more, $total] = self::listFoot(count($left));
+
+        return ['rows' => $rows, 'more' => $more, 'total' => $total];
+    }
+
+    /**
+     * Last backup by this job of one subscription (SCREENS-4 5b), as
+     * Overview's Last backup for this job alone: from the job's last
+     * results for the subscription (one per part), "OK {time}" when none
+     * failed, else "Failed {time}" with the first failed one's reason
+     * (failureReason(), so a re-created subscription reads as 5d says),
+     * "Not backed up" before its first backup; times in the list form.
+     * Nothing when the report cannot be read.
+     *
+     * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results
+     * @return array{word: string, class: string, time: string, reason: string}
+     */
+    public static function lastBackupBy(string $jobId, string $subscription, array $results, DateTimeZone $zone, DateTimeImmutable $now): array
+    {
+        if (!$results['available']) {
+            return ['word' => '', 'class' => '', 'time' => '', 'reason' => ''];
+        }
+        $newest = null;
+        $failed = null;
+        foreach ($results['jobs'][$jobId]['rows'] ?? [] as $row) {
+            if (!is_array($row) || ($row['subscription'] ?? null) !== $subscription) {
+                continue;
+            }
+            if (($row['ok'] ?? false) !== true) {
+                $failed ??= $row;
+            }
+            try {
+                $time = is_string($row['time'] ?? null) ? new DateTimeImmutable($row['time']) : null;
+            } catch (Throwable $e) {
+                $time = null;
+            }
+            if ($time !== null && ($newest === null || $time > $newest)) {
+                $newest = $time;
+            }
+        }
+        if ($newest === null) {
+            return self::pill(Overview::NOT_BACKED_UP) + ['time' => '', 'reason' => ''];
+        }
+        $time = self::listTime($newest->setTimezone($zone), $now);
+
+        return $failed === null
+            ? self::pill('OK') + ['time' => $time, 'reason' => '']
+            : self::pill('Failed') + ['time' => $time, 'reason' => self::failureReason($failed)];
+    }
+
+    /**
+     * A job's list from coverage.php's `list` answer, for a job that has
+     * no list yet (saved, not yet checked by an inventory): what its
+     * choice takes now, as `count` and the rows coverage.php gives (at
+     * most 100), none left. With the reason (3b's {reason}) when the
+     * answer is not that.
+     *
+     * @param array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $result
+     * @return array{members: ?array{count: int, subscriptions: list<array{guid: string, name: string, locked: ?bool, missed: ?string}>, left: list<array{name: string, time: string}>}, reason: string}
+     */
+    public static function coverageMembers(array $result): array
+    {
+        $data = $result['data'];
+        if ($result['code'] !== 0 || $result['timed_out'] || !is_array($data) || array_key_exists('error', $data) || !is_int($data['total'] ?? null) || !is_array($data['rows'] ?? null)) {
+            $error = !$result['timed_out'] && is_array($data) && is_string($data['error'] ?? null) ? $data['error'] : RootScripts::error($result);
+
+            return ['members' => null, 'reason' => self::coverageReason($error !== '' ? $error : 'the answer of coverage.php could not be read')];
+        }
+        $subscriptions = [];
+        foreach ($data['rows'] as $row) {
+            if (is_array($row) && is_string($row['name'] ?? null)) {
+                $subscriptions[] = ['guid' => '', 'name' => $row['name'], 'locked' => is_bool($row['locked'] ?? null) ? $row['locked'] : null, 'missed' => null];
+            }
+        }
+
+        return ['members' => ['count' => $data['total'], 'subscriptions' => $subscriptions, 'left' => []], 'reason' => ''];
+    }
+
+    /**
+     * coverage.php's arguments for the list of what a saved job's choice
+     * takes now: `list <kind>` with its items and its Except.
+     *
+     * @param array<string, mixed> $record
+     * @return list<string>
+     */
+    public static function coverageListArgs(array $record): array
+    {
+        $kind = self::kindOf($record);
+        $flag = ['plans' => '--plan', 'clients' => '--client', 'subscriptions' => '--subscription'][$kind] ?? '';
+        $args = ['list', $kind];
+        foreach ($flag === '' ? [] : self::guidsOf($record['covers']['items'] ?? []) as $guid) {
+            array_push($args, $flag, $guid);
+        }
+        foreach ($kind === 'subscriptions' ? [] : self::guidsOf($record['except'] ?? []) as $guid) {
+            array_push($args, '--except', $guid);
+        }
+        Command::coverageArgs($args);
+
+        return $args;
+    }
+
+    /** @return array{0: string, 1: string} the line past MEMBERS_ROWS ('' up to it) and the foot */
+    private static function listFoot(int $count): array
+    {
+        $more = $count - self::MEMBERS_ROWS;
+
+        return [$more <= 0 ? '' : ($more === 1 ? self::LIST_MORE_ONE : sprintf(self::LIST_MORE, $more)), DestinationsView::itemsTotal($count)];
+    }
+
+    /**
+     * The words of a choice's items (or Except's, $kind subscriptions):
+     * those Plesk has, by name, joined by ", ", then the count of those it
+     * no longer has.
+     *
+     * @param list<string>          $guids
+     * @param array<string, mixed>  $words
+     */
+    private static function itemsText(string $kind, array $guids, array $words): string
+    {
+        $known = [];
+        $gone = 0;
+        foreach ($guids as $guid) {
+            $word = CoverageWords::itemWords($words, $kind, $guid);
+            if ($word === null) {
+                $gone++;
+            } else {
+                $known[] = $word;
+            }
+        }
+        usort($known, 'strnatcasecmp');
+        if ($gone > 0) {
+            $known[] = $gone === 1 ? self::GONE_ITEMS[$kind][0] : sprintf(self::GONE_ITEMS[$kind][1], $gone);
+        }
+
+        return implode(', ', $known);
+    }
+
+    /** @param ?array{type: string, login: string, reseller: ?string} $client */
+    private static function clientCell(?array $client): string
+    {
+        if ($client === null) {
+            return self::GONE_ITEMS['clients'][0];
+        }
+        if ($client['type'] === 'reseller') {
+            return sprintf(self::CELL_RESELLER, $client['login']);
+        }
+
+        return $client['reseller'] === null ? sprintf(self::CELL_CUSTOMER, $client['login']) : sprintf(self::CELL_RESELLERS_CUSTOMER, $client['login'], $client['reseller']);
+    }
+
+    /** @param array<string, mixed> $record */
+    private static function kindOf(array $record): string
+    {
+        $kind = is_array($record['covers'] ?? null) ? (string) ($record['covers']['kind'] ?? 'server') : 'server';
+
+        return isset(self::COVERS_MODES[$kind]) ? $kind : 'server';
+    }
+
+    /** @return list<string> */
+    private static function guidsOf(mixed $list): array
+    {
+        return is_array($list) ? array_values(array_map(static fn ($guid): string => strtolower((string) $guid), $list)) : [];
+    }
+
+    /**
+     * @param array<string, mixed> $words
+     * @return array{plans: array<string, string>, clients: array<string, array{type: string, login: string, reseller: ?string}>, subscriptions: array<string, string>}
+     */
+    private static function words(array $words): array
+    {
+        return ['plans' => (array) ($words['plans'] ?? []), 'clients' => (array) ($words['clients'] ?? []), 'subscriptions' => (array) ($words['subscriptions'] ?? [])];
     }
 
     /**
@@ -1106,6 +1509,7 @@ final class BackupJobsView
         '#relical-job-fixed',
         '#relical-job-saved',
         '#relical-job-saved-subscriptions',
+        '#relical-job-saved-except',
         '#relical-job-runs',
         '#relical-job-type',
         '#relical-job-saved-keep',

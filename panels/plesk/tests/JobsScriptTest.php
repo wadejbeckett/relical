@@ -29,6 +29,8 @@ final class JobsScriptTest extends TestCase
     /** @var list<array{writes: int, jobs: int}> what was there at each install of the jobs timer */
     private array $timerInstalls = [];
     private ?string $timerFails = null;
+    /** @var list<list<string>> the job ids each read of the members was asked for */
+    private array $memberReads = [];
 
     protected function setUp(): void
     {
@@ -85,7 +87,28 @@ final class JobsScriptTest extends TestCase
             if ($this->timerFails !== null) {
                 throw new RuntimeException($this->timerFails);
             }
+        }, function (array $ids): array {
+            $this->memberReads[] = $ids;
+
+            return self::members($ids);
         });
+    }
+
+    /**
+     * What the members read gives in these tests: every job unknown but
+     * j1, which holds example.test.
+     *
+     * @param list<string> $ids
+     * @return array{error: string, jobs: array<string, mixed>}
+     */
+    private static function members(array $ids): array
+    {
+        $jobs = [];
+        foreach ($ids as $id) {
+            $jobs[$id] = $id === 'j1' ? ['count' => 1, 'subscriptions' => [['guid' => '6f1c2d3e-0000-4000-8000-000000000001', 'name' => 'example.test', 'locked' => false, 'missed' => null]], 'left' => []] : null;
+        }
+
+        return ['error' => '', 'jobs' => $jobs];
     }
 
     /** @param array<string, mixed> $form */
@@ -104,13 +127,59 @@ final class JobsScriptTest extends TestCase
 
     public function testListAndGet(): void
     {
-        self::assertSame([0, ['jobs' => []]], $this->jobs(['list']));
+        self::assertSame([0, ['jobs' => [], 'members' => ['error' => '', 'jobs' => []]]], $this->jobs(['list']));
         $record = $this->addJob();
 
-        self::assertSame([0, ['jobs' => [$record]]], $this->jobs(['list']));
-        self::assertSame([0, ['record' => $record]], $this->jobs(['get', 'j1']));
+        self::assertSame([0, ['jobs' => [$record], 'members' => self::members(['j1'])]], $this->jobs(['list']));
+        self::assertSame([0, ['record' => $record, 'members' => self::members(['j1'])]], $this->jobs(['get', 'j1']));
         self::assertSame([2, ['error' => 'refused: there is no job j9']], $this->jobs(['get', 'j9']));
         self::assertSame(1, $this->writes, 'only the save wrote the configuration');
+        self::assertSame([[], ['j1'], ['j1']], $this->memberReads, 'list asks for every record, get for its job; a job that is not there is not read');
+    }
+
+    /**
+     * S4-E5b: list and get answer the subscriptions in each job beside the
+     * records (SCREENS-4 5a, 5b, 6a); the records are as before, and no
+     * save, Turn off or Turn on reads the members.
+     */
+    public function testListAndGetAnswerTheMembersBesideTheRecords(): void
+    {
+        $this->addJob();
+        $this->jobs(['add', 'admin', self::json(['name' => 'Second'] + BackupJobStoreTest::FORM)]);
+        $this->jobs(['turn-off', 'j2', 'admin', '{"rev":1}']);
+        $this->memberReads = [];
+
+        [$code, $list] = $this->jobs(['list']);
+        self::assertSame(0, $code);
+        self::assertSame(['jobs', 'members'], array_keys($list));
+        self::assertSame(['j2', 'j1'], array_column($list['jobs'], 'id'), 'by name, as before');
+        self::assertSame(['j2', 'j1'], $this->memberReads[0]);
+        self::assertSame(['error' => '', 'jobs' => ['j2' => null, 'j1' => self::members(['j1'])['jobs']['j1']]], $list['members']);
+
+        [$code, $get] = $this->jobs(['get', 'j2']);
+        self::assertSame([0, ['record', 'members'], 'Second'], [$code, array_keys($get), $get['record']['name']]);
+        self::assertSame(['error' => '', 'jobs' => ['j2' => null]], $get['members']);
+        self::assertCount(2, $this->memberReads, 'only list and get read them');
+    }
+
+    /**
+     * Every page that reads jobs.php list or get reads `data.jobs` and
+     * `data.record` as before, and the members beside them through
+     * JobMembersView::fromAnswer (SCREENS-4 5a, 5b, 6a, 8a).
+     */
+    public function testThePagesReadTheRecordsAsBeforeAndTheMembersBesideThem(): void
+    {
+        $jobs = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
+        $index = (string) file_get_contents(__DIR__ . '/../plib/controllers/IndexController.php');
+
+        self::assertSame(1, substr_count($jobs, "RootScripts::run('jobs.php', ['list']"), 'one read of the list: listed()');
+        self::assertSame(2, substr_count($jobs, "RootScripts::run('jobs.php', ['get', \$id]"), 'recordAndMembers() for the pages, savedRecord() for the saved Keep of jobs/next-runs');
+        self::assertStringContainsString("is_array(\$result['data']['jobs'] ?? null)", $jobs);
+        self::assertStringContainsString("is_array(\$result['data']['record'] ?? null)", $jobs);
+        self::assertSame(2, substr_count($jobs, "JobMembersView::fromAnswer(\$result['data'], "));
+        self::assertSame(1, substr_count($index, "RootScripts::run('jobs.php', ['list']"));
+        self::assertStringContainsString("is_array(\$jobs['data']['jobs'] ?? null)", $index);
+        self::assertStringContainsString("JobMembersView::fromAnswer(\$jobs['data'], ", $index);
     }
 
     public function testASavedJobWritesTheConfigurationAndAnswersOk(): void
@@ -182,7 +251,7 @@ final class JobsScriptTest extends TestCase
             'keep' => 'Keep at least one backup: set one line above 0.',
         ], $out['errors']);
         self::assertSame(implode(' ', $out['errors']), $out['message']);
-        self::assertSame([0, ['jobs' => []]], $this->jobs(['list']));
+        self::assertSame([], $this->jobs(['list'])[1]['jobs']);
         self::assertSame(0, $this->writes);
 
         $this->addJob();

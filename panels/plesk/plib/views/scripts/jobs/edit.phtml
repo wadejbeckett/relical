@@ -13,7 +13,13 @@
  * log files can change (BackupJobRules::changeable()): Back up,
  * Subscriptions, Backup type, Keep and Destination are text, each its own
  * row, so no change leaves earlier backups outside the job's Keep, and
- * the grey line under Name says so. The saved Keep is one line per row
+ * the grey line under Name says so (with Except for every choice but
+ * "Only these subscriptions", SCREENS-4 5c). Subscriptions and Except are
+ * in words with the number of subscriptions in the job now (5a; "0
+ * subscriptions" in amber with "How to switch Relical on" for a job of
+ * the subscriptions that have Relical switched on). Below the form stand
+ * "Subscriptions in this job" and "No longer in this job" (5b,
+ * _members.phtml). The saved Keep is one line per row
  * above 0 (or "Keep every backup"), then the result line, which follows
  * the Runs as the page holds them (jobs/next-runs with the job's id, so
  * the saved Keep is counted). When Run this job is changed to Hourly on a
@@ -75,10 +81,10 @@ $keep = $this->savedKeep;
 
 <?php echo $form; ?>
 <div id="relical-job" data-config="<?php echo $e(json_encode($this->jobScript, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
-    <p class="relical-muted" id="relical-job-fixed"><?php echo $e(BackupJobsView::FIXED_LINE); ?></p>
+    <p class="relical-muted" id="relical-job-fixed"><?php echo $e($this->fixedLine); ?></p>
     <?php foreach ($this->savedRows as $row): ?>
     <div class="relical-dest-rows relical-job-plain" id="<?php echo $e($row['id']); ?>">
-        <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php foreach ($row['lines'] as $line): ?><span class="relical-hint hint"><?php echo $e($line); ?></span><?php endforeach; ?></div></div>
+        <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php foreach ($row['lines'] as $line): ?><?php if ($row['warn']): ?><div class="relical-hint hint" id="relical-job-saved-count"><span class="relical-pill relical-pill-warn"><?php echo $e($line); ?></span><?php $relicalSwitchShown = true; include __DIR__ . '/_switch-help.phtml'; ?></div><?php else: ?><span class="relical-hint hint"><?php echo $e($line); ?></span><?php endif; ?><?php endforeach; ?></div></div>
     </div>
     <?php endforeach; ?>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-saved-keep">
@@ -150,6 +156,7 @@ $keep = $this->savedKeep;
     });
 })();
 </script>
+<?php include __DIR__ . '/_members.phtml'; ?>
 <?php
 // A field's refusal goes when the field changes (SCREENS-4 V8); Keep is text on this page.
 $relicalTogether = [];

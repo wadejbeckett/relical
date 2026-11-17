@@ -5,7 +5,9 @@ declare(strict_types=1);
 use Noiz\Relical\BackupJobRules;
 use Noiz\Relical\BackupJobsView;
 use Noiz\Relical\Command;
+use Noiz\Relical\CoverageWords;
 use Noiz\Relical\DestinationsView;
+use Noiz\Relical\JobMembersView;
 use Noiz\Relical\Overview;
 use Noiz\Relical\RootScripts;
 use Noiz\Relical\RunAllJobs;
@@ -44,6 +46,9 @@ class JobsController extends pm_Controller_Action
     /** The count of subscriptions this request read (false: not read yet; null: Plesk could not say). */
     private static int|null|false $subscriptionCount = false;
 
+    /** @var array<string, int>|false|null the subscriptions' ids by name this request read (false: not read yet; null: Plesk could not say) */
+    private static array|false|null $subscriptionIds = false;
+
     public function init()
     {
         parent::init();
@@ -67,7 +72,10 @@ class JobsController extends pm_Controller_Action
      * `return` = jobs, so runAllAction comes back here. While any listed
      * job's own run holds its lock the page reloads itself
      * (BackupJobsView::listRefreshSeconds(), from the rows and their one
-     * read of the locks).
+     * read of the locks). The Subscriptions cell names each job's choice
+     * with the number of subscriptions in it now, from jobs.php list's
+     * members (no other root call), and the words of the items the jobs
+     * name, read from Plesk here (CoverageWords; SCREENS-4 6a).
      */
     public function indexAction()
     {
@@ -91,18 +99,19 @@ class JobsController extends pm_Controller_Action
         $destinations = $read['names'];
         $this->view->destinationsError = $read['error'];
         $this->view->hasDestination = $read['error'] !== '' || $read['names'] !== [];
-        $jobs = $this->records();
-        if (is_string($jobs)) {
-            $this->view->error = $jobs;
+        $listed = $this->listed();
+        if (is_string($listed)) {
+            $this->view->error = $listed;
             return;
         }
+        $jobs = $listed['jobs'];
         if ($jobs === []) {
             return;
         }
         $this->view->tokenForm = $this->runAllForm();
         $results = $this->results();
         $this->view->resultsMessage = $results['message'];
-        $this->view->rows = BackupJobsView::rows($jobs, $destinations, $results, $this->locks(), [$this, 'jobUrl'], self::zone(), self::subscriptionCount(), new DateTimeImmutable('now'));
+        $this->view->rows = BackupJobsView::rows($jobs, $destinations, $results, $this->locks(), [$this, 'jobUrl'], self::zone(), $listed['members'], new DateTimeImmutable('now'), self::words($jobs));
         $this->view->refreshSeconds = BackupJobsView::listRefreshSeconds($this->view->rows);
     }
 
@@ -175,11 +184,18 @@ class JobsController extends pm_Controller_Action
      * off or Turn on, Duplicate), and its form, in which the name and the
      * Runs can change (Save keeps it on this page). Its Next runs line and
      * result line are worked out for the Runs it holds and the saved Keep.
+     * Its Subscriptions and Except are in words (the items' words read
+     * from Plesk here, CoverageWords) with the number of subscriptions in
+     * it now, and below the form stand "Subscriptions in this job" and "No
+     * longer in this job" (SCREENS-4 5a, 5b), from jobs.php get's members.
+     * Only a job that has no list yet, and is not running, makes one more
+     * root call: coverage.php list for its choice, which reads Plesk and
+     * writes nothing.
      */
     public function editAction()
     {
         $id = $this->jobIdParam((string) $this->getRequest()->getParam('id'));
-        $record = $this->record($id);
+        [$record, $members] = $this->recordAndMembers($id);
         $form = $this->form(BackupJobsView::withPostedMinutes(BackupJobsView::jobFields($record), $this->getRequest()->isPost() ? $this->getRequest()->getPost() : []));
         if ($this->getRequest()->isPost()) {
             $post = $this->getRequest()->getPost();
@@ -200,7 +216,28 @@ class JobsController extends pm_Controller_Action
         $this->view->zone = self::zoneLine();
         $this->view->facts = $facts;
         $this->view->resultsMessage = $results['message'];
-        $this->view->savedRows = BackupJobsView::savedRows($record, $destinations, self::subscriptionCount());
+        $inJob = $members['jobs'][$id] ?? null;
+        $reason = $members['error'];
+        if ($inJob === null && $reason === '' && !$facts['running']) {
+            $read = BackupJobsView::coverageMembers(RootScripts::run('coverage.php', BackupJobsView::coverageListArgs($record), Overview::TIMEOUT));
+            [$inJob, $reason] = [$read['members'], $read['reason']];
+        }
+        $now = new DateTimeImmutable('now');
+        // A subscription Plesk does not list has no link (null); when Plesk
+        // cannot list them, no row gets a link and none is said to be gone ('').
+        $restore = static function (string $name) use ($id): ?string {
+            $ids = self::subscriptionIds();
+            if ($ids === null) {
+                return '';
+            }
+            $domain = $ids[$name] ?? null;
+
+            return $domain === null ? null : pm_Context::getActionUrl('restore', 'index') . '?' . http_build_query(['dom_id' => $domain, 'job' => $id], '', '&', PHP_QUERY_RFC3986);
+        };
+        $this->view->fixedLine = BackupJobsView::fixedLine($record);
+        $this->view->savedRows = BackupJobsView::savedRows($record, $destinations, $inJob, self::words([$record]), $reason);
+        $this->view->members = BackupJobsView::members($record, $inJob, $results, self::zone(), $now, $restore, $reason);
+        $this->view->leavers = BackupJobsView::leavers($inJob, self::zone(), $now, $restore);
         $this->view->savedKeep = BackupJobsView::savedKeep($record);
         $this->view->jobScript = BackupJobsView::jobScript($record);
         // A job that is off says its next runs are those once it is turned on (SCREENS-4 C17).
@@ -673,23 +710,49 @@ class JobsController extends pm_Controller_Action
      */
     private function records(): array|string
     {
+        $listed = $this->listed();
+
+        return is_string($listed) ? $listed : $listed['jobs'];
+    }
+
+    /**
+     * jobs.php list: every job record with the subscriptions in each job
+     * now (JobMembersView::fromAnswer()), or the message why the records
+     * could not be read.
+     *
+     * @return array{jobs: list<array<string, mixed>>, members: array{error: string, jobs: array<string, ?array<string, mixed>>}}|string
+     */
+    private function listed(): array|string
+    {
         $result = RootScripts::run('jobs.php', ['list'], self::SCRIPT_TIMEOUT);
         if ($result['code'] !== 0 || !is_array($result['data']['jobs'] ?? null)) {
             return 'The jobs could not be read: ' . RootScripts::error($result);
         }
+        $jobs = array_values(array_filter($result['data']['jobs'], 'is_array'));
 
-        return array_values(array_filter($result['data']['jobs'], 'is_array'));
+        return ['jobs' => $jobs, 'members' => JobMembersView::fromAnswer($result['data'], array_map(static fn (array $job): string => (string) $job['id'], $jobs))];
     }
 
     /** @return array<string, mixed> one job's record; a page error when there is none */
     private function record(string $id): array
+    {
+        return $this->recordAndMembers($id)[0];
+    }
+
+    /**
+     * jobs.php get: one job's record, a page error when there is none, and
+     * the subscriptions in it now (JobMembersView::fromAnswer()).
+     *
+     * @return array{0: array<string, mixed>, 1: array{error: string, jobs: array<string, ?array<string, mixed>>}}
+     */
+    private function recordAndMembers(string $id): array
     {
         $result = RootScripts::run('jobs.php', ['get', $id], self::SCRIPT_TIMEOUT);
         if ($result['code'] !== 0 || !is_array($result['data']['record'] ?? null)) {
             throw new pm_Exception('The job could not be read: ' . RootScripts::error($result));
         }
 
-        return $result['data']['record'];
+        return [$result['data']['record'], JobMembersView::fromAnswer($result['data'], [(string) $result['data']['record']['id']])];
     }
 
     /** One job's record, or null when it cannot be read (jobs/next-runs answers that). */
@@ -773,6 +836,47 @@ class JobsController extends pm_Controller_Action
         }
 
         return self::$subscriptionCount;
+    }
+
+    /**
+     * The subscriptions' ids by name, for the Restore links of a job's
+     * lists (the restore pages open by subscription id); null when Plesk
+     * cannot list them. Read once per request.
+     *
+     * @return ?array<string, int>
+     */
+    private static function subscriptionIds(): ?array
+    {
+        if (self::$subscriptionIds === false) {
+            try {
+                $ids = [];
+                foreach (pm_Domain::getAllDomains(true) as $domain) {
+                    $ids[(string) $domain->getName()] = (int) $domain->getId();
+                }
+                self::$subscriptionIds = $ids;
+            } catch (Throwable $e) {
+                self::$subscriptionIds = null;
+            }
+        }
+
+        return self::$subscriptionIds;
+    }
+
+    /**
+     * The words of the items the shown jobs name, read from Plesk in this
+     * request (CoverageWords); none when Plesk cannot be asked, and every
+     * item then reads as no longer in Plesk.
+     *
+     * @param list<array<string, mixed>> $records
+     * @return array<string, mixed>
+     */
+    private static function words(array $records): array
+    {
+        try {
+            return (new CoverageWords())->read($records);
+        } catch (Throwable $e) {
+            return [];
+        }
     }
 
     private function jobIdParam(string $id): string

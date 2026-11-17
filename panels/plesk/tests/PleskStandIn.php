@@ -329,6 +329,28 @@ final class PleskStandIn
 
             return self::packet('webspace', $results);
         }
+        if (str_starts_with($request, '<webspace><get><filter><guid>')) {
+            // By GUID with gen_info alone (CoverageWords, task S4-E5b): the
+            // name of each subscription a job names; a GUID no webspace
+            // has answers "not found".
+            foreach ($ids('guid') as $guid) {
+                $found = null;
+                foreach ($this->webspaces as $id => $w) {
+                    if (strtolower((string) $w['guid']) === strtolower($guid)) {
+                        $found = $id;
+                    }
+                }
+                if ($found === null) {
+                    $results .= '<result><status>error</status><errcode>1013</errcode><errtext>Webspace does not exist</errtext><filter-guid>' . $guid . '</filter-guid></result>';
+                    continue;
+                }
+                $w = $this->webspaces[$found];
+                $results .= '<result><status>ok</status><filter-guid>' . $guid . '</filter-guid><id>' . $found . '</id><data><gen_info><name>' . $w['name'] . '</name><ascii-name>' . $w['name'] . '</ascii-name>'
+                    . '<status>' . $w['status'] . '</status><htype>vrt_hst</htype><guid>' . $w['guid'] . '</guid></gen_info></data></result>';
+            }
+
+            return self::packet('webspace', $results);
+        }
         if (str_starts_with($request, '<webspace><get>')) {
             foreach ($ids('id') as $id) {
                 $w = $this->webspaces[(int) $id] ?? null;
@@ -414,9 +436,14 @@ final class PleskStandIn
             if (!str_ends_with($request, '<dataset><gen_info/></dataset></get></customer>')) {
                 throw new RuntimeException('the stand-in does not know the customer request ' . $request);
             }
-            foreach ($all ? array_map('strval', array_keys($this->customers)) : $ids('id') as $id) {
-                $c = $this->customers[(int) $id] ?? null;
-                $answer = $all ? null : ($this->customerAnswers[(int) $id] ?? null);
+            // By GUID (CoverageWords, task S4-E5b): each GUID is the id of
+            // the customer that has it, or, for none, the GUID itself, which
+            // answers "not found".
+            $byGuid = fn (string $guid): string => (string) (array_search(strtolower($guid), array_map(static fn (array $c): string => strtolower($c['guid']), $this->customers), true) ?: $guid);
+            $asked = $all ? array_map('strval', array_keys($this->customers)) : ($ids('guid') !== [] ? array_map($byGuid, $ids('guid')) : $ids('id'));
+            foreach ($asked as $id) {
+                $c = ctype_digit((string) $id) ? ($this->customers[(int) $id] ?? null) : null;
+                $answer = $all || !ctype_digit((string) $id) ? null : ($this->customerAnswers[(int) $id] ?? null);
                 if ($answer === 'missing') {
                     continue;
                 }

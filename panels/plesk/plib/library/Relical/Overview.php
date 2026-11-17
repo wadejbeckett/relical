@@ -333,16 +333,18 @@ final class Overview
      * @param list<array<string, mixed>> $records jobs.php list
      * @param array{available: bool, message: string, jobs: array<string, array<string, mixed>>} $results BackupJobsView::results()
      * @param callable(int): string $restoreUrl the restore pages of a subscription id
+     * @param ?array{error: string, jobs: array<string, ?array{subscriptions: list<array{name: string}>}>} $members the
+     *        subscriptions in each job now (JobMembersView::fromAnswer() of jobs.php list); covers() reads them
      * @return list<array{name: string, last_backup: array{word: string, class: string, time: string}, jobs: string, restore_url: string}>
      */
-    public static function subscriptionRows(array $subscriptions, array $records, array $results, callable $restoreUrl, \DateTimeZone $zone, ?\DateTimeImmutable $now = null): array
+    public static function subscriptionRows(array $subscriptions, array $records, array $results, callable $restoreUrl, \DateTimeZone $zone, ?\DateTimeImmutable $now = null, ?array $members = null): array
     {
         $now ??= new \DateTimeImmutable('now');
         $results = self::readable($results);
         usort($subscriptions, static fn (array $a, array $b): int => strnatcasecmp($a['name'], $b['name']) ?: $a['id'] <=> $b['id']);
         $rows = [];
         foreach ($subscriptions as $subscription) {
-            $covering = array_values(array_filter($records, static fn (array $record): bool => self::covers($record, $subscription['name'])));
+            $covering = array_values(array_filter($records, static fn (array $record): bool => self::covers($record, $subscription['name'], $members)));
             usort($covering, static fn (array $a, array $b): int => strnatcasecmp((string) $a['name'], (string) $b['name']));
             $names = array_map([self::class, 'jobName'], $covering);
             $rows[] = [
@@ -357,15 +359,35 @@ final class Overview
     }
 
     /**
-     * Whether job $record covers $subscription. This version builds one
-     * Covers, the whole server (BackupJobRules refuses any other in a
-     * record); anything else covers nothing here.
+     * Whether job $record holds $subscription now (SCREENS-4 8a, third
+     * row), as the inventory gives a subscription its jobs: a job of the
+     * whole server with no Except holds every subscription, whatever its
+     * list; any other job holds the subscriptions its list in
+     * job-members.json names ($members, by name). A job whose list is not
+     * known holds none, but a job of the whole server holds every one
+     * when no list is known at all ($members null, or a job the answer
+     * does not know): never fewer than before the lists existed.
      *
      * @param array<string, mixed> $record
+     * @param ?array{error: string, jobs: array<string, ?array{subscriptions: list<array{name: string}>}>} $members
      */
-    public static function covers(array $record, string $subscription): bool
+    public static function covers(array $record, string $subscription, ?array $members = null): bool
     {
-        return is_array($record['covers'] ?? null) && ($record['covers']['kind'] ?? null) === 'server';
+        $kind = is_array($record['covers'] ?? null) ? ($record['covers']['kind'] ?? null) : null;
+        $list = $members['jobs'][(string) $record['id']] ?? null;
+        if ($kind === 'server' && (($record['except'] ?? []) === [] || $list === null)) {
+            return true;
+        }
+        if ($list === null) {
+            return false;
+        }
+        foreach ($list['subscriptions'] as $member) {
+            if (($member['name'] ?? null) === $subscription) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

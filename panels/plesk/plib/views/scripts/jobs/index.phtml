@@ -7,7 +7,10 @@
  * token (read from a pm_Form_Simple rendered only for it, never echoed)
  * and `return` = jobs, so the action comes back here; the page echoes no
  * Plesk form. Backs up may have a grey second line; Next run is the next
- * run's time, "–", or the pill Off. Destinations that cannot be read show
+ * run's time, "–", or the pill Off. Subscriptions names the job's choice
+ * with the number of subscriptions in it now, the count in brackets kept
+ * with the word before it, and a grey second line for Except (SCREENS-4
+ * 6a). Destinations that cannot be read show
  * the built error line above the list, and Add a job stays. While any
  * listed job's own run holds its lock the list reloads itself every
  * REFRESH_SECONDS, as a saved job's page does; not when nothing runs.
@@ -87,7 +90,7 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
         <tr>
             <td class="relical-nowrap"><a href="<?php echo $e($row['url']); ?>"><?php echo $e($row['name']); ?></a></td>
             <td><?php echo $e($row['backs_up']['text']); ?><?php if ($row['backs_up']['line'] !== ''): ?><br><span class="relical-muted"><?php echo $e($row['backs_up']['line']); ?></span><?php endif; ?></td>
-            <td><?php echo $e($row['covers']); ?></td>
+            <td><?php $covers = $row['covers']; ?><?php if ($covers['lead'] !== ''): ?><?php echo $e($covers['lead']); ?> <?php endif; ?><span class="relical-nowrap"><?php echo $e($covers['tail']); ?></span><?php if ($covers['except'] !== ''): ?><br><span class="relical-muted"><?php echo $e($covers['except']); ?></span><?php endif; ?></td>
             <td class="relical-nowrap"><?php echo $e($row['destination']); ?></td>
             <td><?php foreach (BackupJobsView::runsParts($row['runs']) as $i => $part): ?><?php echo $i === 0 ? $e($part) : ' <span class="relical-nowrap">' . $e($part) . '</span>'; ?><?php endforeach; ?></td>
             <td><?php echo implode(' · ', array_map(static fn (string $part): string => '<span class="relical-nowrap">' . $e($part) . '</span>', explode(' · ', $row['keep']))); ?></td>

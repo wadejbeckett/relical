@@ -26,16 +26,23 @@ final class JobsScript
      * @param callable(): void         $writeConfig    writes config.json again (ConfigFiles::writeSaved)
      * @param callable(): void         $jobsTimer      installs and starts the jobs timer
      *                                                 (Installer::jobsUnitActions run as root)
+     * @param callable(list<string>): array<string, mixed> $members the subscriptions in the jobs of these
+     *                                                 ids (JobMembersView::read(), which only reads), for
+     *                                                 `list` and `get` alone (SCREENS-4 5a, 5b, 6a)
      * @return array{0: int, 1: array<string, mixed>} the exit code and the JSON answer
      */
-    public static function run(array $args, BackupJobStore $store, callable $destinationIds, callable $writeConfig, callable $jobsTimer): array
+    public static function run(array $args, BackupJobStore $store, callable $destinationIds, callable $writeConfig, callable $jobsTimer, callable $members): array
     {
         try {
             switch ($args[0]) {
                 case 'list':
-                    return [0, ['jobs' => $store->all()]];
+                    $jobs = $store->all();
+
+                    return [0, ['jobs' => $jobs, 'members' => $members(array_map(static fn (array $job): string => (string) $job['id'], $jobs))]];
                 case 'get':
-                    return [0, ['record' => $store->require($args[1])]];
+                    $record = $store->require($args[1]);
+
+                    return [0, ['record' => $record, 'members' => $members([(string) $record['id']])]];
                 case 'add':
                     $record = $store->add($args[1], BackupJobRules::addPayload($args[2]), $destinationIds());
                     $message = sprintf('Job %s saved', $record['name']);

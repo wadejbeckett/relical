@@ -1,0 +1,74 @@
+<?php
+/**
+ * A saved job's two lists below its form (SCREENS-4 5b), markup of our
+ * own, never posted: "Subscriptions in this job" (the job's list now, by
+ * name, with Last backup by this job and the Restore link of the
+ * subscription for this job; "Locked" and its line for a switch set on
+ * the subscription itself; the line of one missing at a check) and, only
+ * while one or more subscriptions left the job, "No longer in this job",
+ * whose backups stay as they are (rules 4 and 5). At most
+ * BackupJobsView::MEMBERS_ROWS rows each, then a grey line, and the foot
+ * counting every one. Nothing on this page removes anything.
+ *
+ * @var pm_View $this
+ */
+use Noiz\Relical\BackupJobsView;
+
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$relicalMembers = $this->members;
+$relicalLeavers = $this->leavers;
+?>
+<div id="relical-job-lists">
+<h3><?php echo $e(BackupJobsView::MEMBERS_HEADING); ?></h3>
+<div id="relical-job-members">
+<?php if ($relicalMembers['failed'] !== ''): ?>
+<p class="relical-muted"><?php echo $e($relicalMembers['failed']); ?></p>
+<?php elseif ($relicalMembers['none'] !== ''): ?>
+<p><?php echo $e($relicalMembers['none']); ?></p>
+<?php else: ?>
+<div class="relical-list">
+<table class="relical-table">
+    <thead>
+        <tr><?php foreach (BackupJobsView::MEMBERS_COLUMNS as $column): ?><th><?php echo $e($column); ?></th><?php endforeach; ?></tr>
+    </thead>
+    <tbody>
+        <?php foreach ($relicalMembers['rows'] as $row): ?>
+        <?php $last = $row['last']; ?>
+        <tr>
+            <td><span class="relical-nowrap"><?php echo $e($row['name']); ?></span><?php if ($row['locked']): ?> <span class="relical-pill relical-pill-info"><?php echo $e(BackupJobsView::LIST_LOCKED); ?></span><br><span class="relical-muted"><?php echo $e(BackupJobsView::LIST_LOCKED_LINE); ?></span><?php endif; ?><?php if ($row['missed'] !== ''): ?><br><span class="relical-muted"><?php echo $e($row['missed']); ?></span><?php endif; ?></td>
+            <td><?php if ($last['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-nowrap"><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?></span><?php endif; ?><?php if ($last['reason'] !== ''): ?><br><span class="relical-muted"><?php echo $e($last['reason']); ?></span><?php endif; ?></td>
+            <td><?php if ($row['restore'] !== ''): ?><a href="<?php echo $e($row['restore']); ?>"><?php echo $e(BackupJobsView::MEMBERS_RESTORE); ?></a><?php else: ?><?php echo $e(BackupJobsView::NO_RESTORE); ?><?php endif; ?></td>
+        </tr>
+        <?php endforeach; ?>
+    </tbody>
+</table>
+</div>
+<?php if ($relicalMembers['more'] !== ''): ?><p class="relical-muted"><?php echo $e($relicalMembers['more']); ?></p><?php endif; ?>
+<p class="relical-muted"><?php echo $e($relicalMembers['total']); ?></p>
+<?php endif; ?>
+</div>
+<?php if ($relicalLeavers['rows'] !== []): ?>
+<h3><?php echo $e(BackupJobsView::LEAVERS_HEADING); ?></h3>
+<div id="relical-job-leavers">
+<p class="relical-hint hint"><?php echo $e(BackupJobsView::LEAVERS_LINE); ?></p>
+<div class="relical-list">
+<table class="relical-table">
+    <thead>
+        <tr><?php foreach (BackupJobsView::MEMBERS_COLUMNS as $column): ?><th><?php echo $e($column); ?></th><?php endforeach; ?></tr>
+    </thead>
+    <tbody>
+        <?php foreach ($relicalLeavers['rows'] as $row): ?>
+        <tr>
+            <td><span class="relical-nowrap"><?php echo $e($row['name']); ?></span><?php if ($row['gone']): ?><br><span class="relical-muted"><?php echo $e(BackupJobsView::LEAVER_GONE); ?></span><?php endif; ?></td>
+            <td class="relical-nowrap"><?php echo $row['time'] === '' ? '&ndash;' : $e($row['time']); ?></td>
+            <td><?php if ($row['restore'] !== ''): ?><a href="<?php echo $e($row['restore']); ?>"><?php echo $e(BackupJobsView::MEMBERS_RESTORE); ?></a><?php else: ?><?php echo $e(BackupJobsView::NO_RESTORE); ?><?php endif; ?></td>
+        </tr>
+        <?php endforeach; ?>
+    </tbody>
+</table>
+</div>
+<?php if ($relicalLeavers['more'] !== ''): ?><p class="relical-muted"><?php echo $e($relicalLeavers['more']); ?></p><?php endif; ?>
+<p class="relical-muted"><?php echo $e($relicalLeavers['total']); ?></p>
+</div>
+<?php endif; ?>
+</div>

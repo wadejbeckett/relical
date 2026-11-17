@@ -275,17 +275,69 @@ final class BackupJobsViewTest extends TestCase
         ]);
     }
 
-    private static function edit(array $record, array $results, array $locks): string
+    /**
+     * The subscriptions in a job as jobs.php reads them (JobMembersView):
+     * by default example.test alone, in the list, never missed.
+     *
+     * @param list<array{0: string, 1?: ?bool, 2?: ?string}> $names name, locked, missed
+     * @param list<array{0: string, 1: string}> $left name, time
+     * @return array{count: int, subscriptions: list<array<string, mixed>>, left: list<array{name: string, time: string}>}
+     */
+    private static function inJob(array $names = [['example.test']], array $left = [], ?int $count = null): array
+    {
+        $subscriptions = [];
+        foreach ($names as $i => $n) {
+            $subscriptions[] = ['guid' => sprintf('6f1c2d3e-0000-4000-8000-%012d', $i + 1), 'name' => $n[0], 'locked' => $n[1] ?? false, 'missed' => $n[2] ?? null];
+        }
+
+        return ['count' => $count ?? count($subscriptions), 'subscriptions' => $subscriptions, 'left' => array_map(static fn (array $l): array => ['name' => $l[0], 'time' => $l[1]], $left)];
+    }
+
+    /**
+     * The members part of jobs.php list as the Jobs list reads it: each
+     * job id with its count of subscriptions (none listed by name).
+     *
+     * @param array<string, ?int> $counts job id => count, null for a job without a list yet
+     * @return array{error: string, jobs: array<string, ?array<string, mixed>>}
+     */
+    private static function listed(array $counts, string $error = ''): array
+    {
+        $jobs = [];
+        foreach ($counts as $id => $count) {
+            $jobs[$id] = $count === null ? null : ['count' => $count, 'subscriptions' => [], 'left' => []];
+        }
+
+        return ['error' => $error, 'jobs' => $jobs];
+    }
+
+    /** The restore page of a subscription for job j1, as the controller gives it; none for a subscription Plesk does not list. */
+    public static function restoreUrl(string $name): ?string
+    {
+        $ids = ['example.test' => 3, 'a.example.test' => 4, 'shop.example.test' => 5];
+
+        return isset($ids[$name]) ? '/restore/index?dom_id=' . $ids[$name] . '&job=j1' : null;
+    }
+
+    /**
+     * @param ?array<string, mixed> $members the job's list (inJob()); null when unknown
+     * @param array<string, mixed>  $words   CoverageWords::read()
+     */
+    private static function edit(array $record, array $results, array $locks, ?array $members = null, array $words = [], string $reason = '', bool $known = true): string
     {
         $facts = BackupJobsView::facts($record, $results, $locks, self::zone());
         $fields = BackupJobsView::jobFields($record);
+        $members = $known ? ($members ?? self::inJob()) : null;
+        $now = new DateTimeImmutable('2026-11-12T10:20:00Z');
 
         return self::render(self::VIEWS . 'edit.phtml', [
             'hasLogsTick' => in_array('leave_out_logs', BackupJobRules::changeable($record), true),
             'zone' => 'Server time: SAST (UTC+2)',
             'facts' => $facts,
             'resultsMessage' => $results['message'],
-            'savedRows' => BackupJobsView::savedRows($record, self::DESTINATIONS, 334),
+            'fixedLine' => BackupJobsView::fixedLine($record),
+            'members' => BackupJobsView::members($record, $members, $results, self::zone(), $now, [self::class, 'restoreUrl'], $reason),
+            'leavers' => BackupJobsView::leavers($members, self::zone(), $now, [self::class, 'restoreUrl']),
+            'savedRows' => BackupJobsView::savedRows($record, self::DESTINATIONS, $members, $words, $reason),
             'savedKeep' => BackupJobsView::savedKeep($record),
             'jobScript' => BackupJobsView::jobScript($record),
             'forecast' => self::forecast(self::values($fields), (array) $record['keep'], $record['enabled'] !== true),
@@ -355,7 +407,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('<th>Name</th><th>Backs up</th><th>Subscriptions</th><th>Destination</th><th>Runs</th><th>Keeps</th><th class="relical-list-last-run">Last run</th><th class="relical-list-next-run">Next run</th>', $html);
         // SCREENS-4 V5 and V6: Last run in the list form; a name, a pill with its time and each Keep part whole.
         self::assertMatchesRegularExpression(
-            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Website backup</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server</td>\s*<td class="relical-nowrap">Backup server</td>\s*<td>Daily <span class="relical-nowrap">at 01:00</span></td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*'
+            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Website backup</a></td>\s*<td>Website files and databases</td>\s*<td>The whole <span class="relical-nowrap">server</span></td>\s*<td class="relical-nowrap">Backup server</td>\s*<td>Daily <span class="relical-nowrap">at 01:00</span></td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*'
             . '<td class="relical-list-last-run"><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> today 04:00</span></td>\s*<td class="relical-list-next-run relical-nowrap">–</td>#u',
             $html
         );
@@ -379,7 +431,7 @@ final class BackupJobsViewTest extends TestCase
         $daily = self::record(['id' => 'j3'] + self::wholeJob());
         $hourly = self::releaseThree('job-record-release-3-hourly.json', 'j1');
         $archive = self::releaseThree('job-record-release-3-archive.json', 'j2');
-        $rows = BackupJobsView::rows([$hourly, $archive, $daily], ['d1' => 'Lab SFTP server'], self::runsResults(), self::locks(), [self::class, 'jobUrl'], self::zone(), 1, self::now());
+        $rows = BackupJobsView::rows([$hourly, $archive, $daily], ['d1' => 'Lab SFTP server'], self::runsResults(), self::locks(), [self::class, 'jobUrl'], self::zone(), self::listed(['j1' => 1, 'j2' => 1, 'j3' => 1]), self::now());
 
         self::assertSame(['Daily backup', 'Hourly sites', 'Site archive'], array_column($rows, 'name'));
         self::assertSame([
@@ -387,7 +439,7 @@ final class BackupJobsViewTest extends TestCase
             ['text' => 'Website files and databases', 'line' => ''],
             ['text' => 'Website files and databases', 'line' => ''],
         ], array_column($rows, 'backs_up'));
-        self::assertSame(['The whole server (1)', 'The whole server (1)', 'The whole server (1)'], array_column($rows, 'covers'));
+        self::assertSame(array_fill(0, 3, ['lead' => 'The whole', 'tail' => 'server (1)', 'except' => '']), array_column($rows, 'covers'));
         self::assertSame(['Lab SFTP server', 'Lab SFTP server', 'Lab SFTP server'], array_column($rows, 'destination'));
         self::assertSame(['Daily at 01:00', 'Hourly, every hour at minute 0', 'Daily at 01:00'], array_column($rows, 'runs'));
         self::assertSame(['14 days · 8 weeks · 12 months', '24 hours · 7 days', 'Every backup'], array_column($rows, 'keep'));
@@ -399,12 +451,12 @@ final class BackupJobsViewTest extends TestCase
 
         $html = self::index($rows);
         self::assertMatchesRegularExpression(
-            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j3">Daily backup</a></td>\s*<td>The whole subscription</td>\s*<td>The whole server \(1\)</td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
+            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j3">Daily backup</a></td>\s*<td>The whole subscription</td>\s*<td>The whole <span class="relical-nowrap">server \(1\)</span></td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
             . '<td>Daily <span class="relical-nowrap">at 01:00</span></td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*<td class="relical-list-last-run">&ndash;</td>\s*<td class="relical-list-next-run relical-nowrap">Thu 12 Nov 01:00</td>#u',
             $html
         );
         self::assertMatchesRegularExpression(
-            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Hourly sites</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server \(1\)</td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
+            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Hourly sites</a></td>\s*<td>Website files and databases</td>\s*<td>The whole <span class="relical-nowrap">server \(1\)</span></td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
             . '<td>Hourly, every hour <span class="relical-nowrap">at minute 0</span></td>\s*<td><span class="relical-nowrap">24 hours</span> · <span class="relical-nowrap">7 days</span></td>\s*<td class="relical-list-last-run">&ndash;</td>\s*<td class="relical-list-next-run relical-nowrap">Thu 12 Nov 12:15</td>#u',
             $html
         );
@@ -1562,6 +1614,7 @@ final class BackupJobsViewTest extends TestCase
         foreach ([
             ['relical-job-saved', 'Back up', 'Only these parts: Website files, Databases'],
             ['relical-job-saved-subscriptions', 'Subscriptions', 'The whole server'],
+            ['relical-job-saved-except', 'Except', 'None'],
             ['relical-job-type', 'Backup type', 'Incremental'],
             ['relical-job-saved-destination', 'Destination', 'Backup server'],
         ] as [$id, $label, $value]) {
@@ -1570,7 +1623,9 @@ final class BackupJobsViewTest extends TestCase
         }
         self::assertStringContainsString('<span class="relical-label">Keep</span><div><span class="relical-saved-line">One backup a day for the last 14 days</span><span class="relical-saved-line">One backup a week for the last 8 weeks</span><span class="relical-saved-line">One backup a month for the last 12 months</span>'
             . '<span class="relical-hint hint" id="relical-keep-result" aria-live="polite">After a year of daily runs this keeps 29 backups; the oldest is about 10 months old. The newest backup always stays.</span>', $html);
-        self::assertStringContainsString('<span class="relical-hint hint">334 subscriptions</span>', $html);
+        // The number of subscriptions in the job now, from its list (SCREENS-4 5a).
+        self::assertStringContainsString('<span class="relical-label">Subscriptions</span><div><span>The whole server</span><span class="relical-hint hint">1 subscription</span></div>', $html);
+        self::assertStringContainsString('<span class="relical-label">Except</span><div><span>None</span></div>', $html);
         self::assertStringContainsString('<span class="relical-label relical-label-live">Run this job</span>', $html);
         self::assertStringContainsString('Next runs: Fri 13 Nov 01:00 · Sat 14 Nov 01:00 · Sun 15 Nov 01:00.', $html);
         self::assertStringNotContainsString('A run stores what it finds.', $html);
@@ -1579,8 +1634,8 @@ final class BackupJobsViewTest extends TestCase
         // J5's hint, hidden until the select changes; the saved Runs and Keep for it.
         self::assertStringContainsString('<span class="relical-hint hint" id="relical-runs-j5" hidden>' . self::escaped(BackupJobRules::HOURLY_NOT_KEPT) . '</span>', $html);
         self::assertSame(['every' => 'daily', 'everything' => false, 'hourly' => 0, 'message' => BackupJobRules::HOURLY_NOT_KEPT], PageMarkup::config($html, 'relical-job')['j5']);
-        // The line that says what cannot be changed yet, under Name.
-        self::assertStringContainsString('<p class="relical-muted" id="relical-job-fixed">' . self::escaped(BackupJobsView::FIXED_LINE) . '</p>', $html);
+        // The line that says what cannot be changed yet, under Name, with Except (SCREENS-4 5c).
+        self::assertStringContainsString('<p class="relical-muted" id="relical-job-fixed">' . self::escaped(BackupJobsView::FIXED_LINE_EXCEPT) . '</p>', $html);
         // Delete is shown disabled with its grey note (7a).
         self::assertStringContainsString('<span class="relical-button" aria-disabled="true" id="relical-job-delete">Delete</span> <span class="relical-not-available">Not available yet</span>', $html);
         // Leave out log files is the live tick of More options, not a text row.
@@ -1710,7 +1765,7 @@ final class BackupJobsViewTest extends TestCase
         }
         $html = self::edit(self::job(), self::fixtureResults(), self::locks());
         self::assertSame(
-            ['job_name', '#relical-job-fixed', '#relical-job-saved', '#relical-job-saved-subscriptions', '#relical-job-runs', '#relical-job-type', '#relical-job-saved-keep', '#relical-job-saved-destination', '#relical-job-more'],
+            ['job_name', '#relical-job-fixed', '#relical-job-saved', '#relical-job-saved-subscriptions', '#relical-job-saved-except', '#relical-job-runs', '#relical-job-type', '#relical-job-saved-keep', '#relical-job-saved-destination', '#relical-job-more'],
             PageMarkup::config($html, 'relical-job')['order']
         );
         $script = PageMarkup::script($html, 'relical-job');
@@ -2093,7 +2148,7 @@ final class BackupJobsViewTest extends TestCase
     public function testNoJobsScreenSaysTheWordCover(): void
     {
         $pages = [
-            'the Jobs list' => self::index(BackupJobsView::rows([self::wholeJob(), self::job()], self::DESTINATIONS, self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone(), 334)),
+            'the Jobs list' => self::index(BackupJobsView::rows([self::wholeJob(), self::job()], self::DESTINATIONS, self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone(), self::listed(['j1' => 334]))),
             'Add a job' => self::add(),
             'Add a job after Duplicate' => self::add(self::DESTINATIONS, [], 334, self::fixtureRecords()[0]),
             'a saved job\'s page' => self::edit(self::wholeJob(), self::fixtureResults(), self::locks()),
@@ -3221,7 +3276,7 @@ final class BackupJobsViewTest extends TestCase
         $release4 = BackupJobRules::decode((string) file_get_contents(__DIR__ . '/fixtures/job-record-release-4-whole.json'), 'j4');
         self::assertSame(['text' => 'The whole subscription', 'line' => ''], BackupJobsView::backsUpCell($release4));
         self::assertFalse(defined(BackupJobsView::class . '::WHOLE_NOT_BUILT'));
-        $html = self::index(BackupJobsView::rows([$release4], self::DESTINATIONS, self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone(), 1, self::now()));
+        $html = self::index(BackupJobsView::rows([$release4], self::DESTINATIONS, self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone(), self::listed(['j4' => 1]), self::now()));
         self::assertStringNotContainsString('Plesk configuration is not available yet', $html);
         self::assertStringNotContainsString('not available', $html);
     }
@@ -3589,4 +3644,359 @@ final class BackupJobsViewTest extends TestCase
     }
 
     // S4-E5b
+
+    private const P1 = '7d1e0000-0000-4000-8000-000000000001';
+    private const P2 = '7d1e0000-0000-4000-8000-000000000002';
+    private const C1 = 'c9280000-0000-4000-8000-000000000001';
+    private const C2 = 'c9280000-0000-4000-8000-000000000002';
+    private const C3 = 'c9280000-0000-4000-8000-000000000003';
+    private const S1 = '6f1c2d3e-0000-4000-8000-000000000001';
+    private const S2 = '6f1c2d3e-0000-4000-8000-000000000002';
+    private const S3 = '6f1c2d3e-0000-4000-8000-000000000003';
+    private const GONE_GUID = '6f1c2d3e-0000-4000-8000-0000000000ff';
+
+    /**
+     * A saved job of one Subscriptions choice, read back as jobs.php gives it.
+     *
+     * @param list<string> $items
+     * @param list<string> $except
+     */
+    private static function choice(string $kind, array $items = [], array $except = []): array
+    {
+        $record = self::job();
+        $record['covers'] = ['kind' => $kind, 'items' => $items];
+        $record['except'] = $except;
+
+        return self::record($record);
+    }
+
+    /** The words CoverageWords gives for the GUIDs above; GONE_GUID and the second plan have none. */
+    private static function itemWords(): array
+    {
+        return [
+            'plans' => [self::P1 => 'Default Domain'],
+            'clients' => [
+                self::C1 => ['type' => 'customer', 'login' => 'cust1', 'reseller' => null],
+                self::C2 => ['type' => 'reseller', 'login' => 'Webco', 'reseller' => null],
+                self::C3 => ['type' => 'customer', 'login' => 'cust2', 'reseller' => 'Webco'],
+            ],
+            'subscriptions' => [self::S1 => 'example.test', self::S2 => 'shop.example.test', self::S3 => 'a.example.test'],
+        ];
+    }
+
+    /** @return iterable<string, array{0: string, 1: list<string>, 2: list<string>, 3: ?int, 4: string, 5: string, 6: string}> */
+    public static function subscriptionsCells(): iterable
+    {
+        yield 'the whole server' => ['server', [], [], 1, 'The whole', 'server (1)', ''];
+        yield 'the whole server without a count' => ['server', [], [], null, 'The whole', 'server', ''];
+        yield 'switched on' => ['switched_on', [], [], 1, 'Relical switched', 'on (1)', ''];
+        yield 'switched on, none' => ['switched_on', [], [], 0, 'Relical switched', 'on (0)', ''];
+        yield 'switched on without a count' => ['switched_on', [], [], null, 'Relical switched', 'on', ''];
+        yield 'one service plan' => ['plans', [self::P1], [], 1, 'Service plan Default', 'Domain (1)', ''];
+        yield 'two service plans' => ['plans', [self::P1, self::P2], [], 4, '2 service', 'plans (4)', ''];
+        yield 'a service plan no longer in Plesk' => ['plans', [self::P2], [], 0, '1 service plan no longer in', 'Plesk (0)', ''];
+        yield 'a customer' => ['clients', [self::C1], [], 2, 'Customer', 'cust1 (2)', ''];
+        yield 'a reseller' => ['clients', [self::C2], [], 3, 'Reseller', 'Webco (3)', ''];
+        yield 'a reseller\'s customer' => ['clients', [self::C3], [], 1, 'Customer cust2 of reseller', 'Webco (1)', ''];
+        yield 'three customers or resellers' => ['clients', [self::C1, self::C2, self::C3], [], 3, '3 customers or', 'resellers (3)', ''];
+        yield 'three customers or resellers without a count' => ['clients', [self::C1, self::C2, self::C3], [], null, '3 customers or', 'resellers', ''];
+        yield 'one subscription, never a count' => ['subscriptions', [self::S1], [], 1, '', 'example.test', ''];
+        yield 'two subscriptions, never a count' => ['subscriptions', [self::S1, self::S2], [], 2, '', '2 subscriptions', ''];
+        yield 'Except one' => ['server', [], [self::S2], 2, 'The whole', 'server (2)', 'Except shop.example.test'];
+        yield 'Except one no longer in Plesk' => ['switched_on', [], [self::GONE_GUID], 1, 'Relical switched', 'on (1)', 'Except 1 subscription no longer in Plesk'];
+        yield 'Except several' => ['plans', [self::P1], [self::S1, self::S2], 0, 'Service plan Default', 'Domain (0)', 'Except 2 subscriptions'];
+    }
+
+    /**
+     * SCREENS-4 6a and 0a-ter: the Jobs list's Subscriptions cell names
+     * the choice with the number in the job now; the count in brackets
+     * stays with the word before it (V6), "(0)" in plain text; a grey
+     * second line for Except; without a list the words without " ({n})".
+     *
+     * @dataProvider subscriptionsCells
+     * @param list<string> $items
+     * @param list<string> $except
+     */
+    public function testTheSubscriptionsCellOfEachChoice(string $kind, array $items, array $except, ?int $count, string $lead, string $tail, string $line): void
+    {
+        $record = self::choice($kind, $items, $except);
+        $members = self::listed(['j1' => $count]);
+        $rows = BackupJobsView::rows([$record], self::DESTINATIONS, self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone(), $members, self::now(), self::itemWords());
+
+        self::assertSame(['lead' => $lead, 'tail' => $tail, 'except' => $line], $rows[0]['covers']);
+        $html = self::index($rows);
+        $cell = ($lead === '' ? '' : self::escaped($lead) . ' ') . '<span class="relical-nowrap">' . self::escaped($tail) . '</span>'
+            . ($line === '' ? '' : '<br><span class="relical-muted">' . self::escaped($line) . '</span>');
+        self::assertStringContainsString('<td>' . $cell . '</td>', $html);
+        self::assertStringNotContainsString('relical-pill', $cell, '"(0)" is plain text');
+    }
+
+    /** The cell's words, letter for letter, for the list's examples (SCREENS-4 6a) and every kind. */
+    public function testTheSubscriptionsCellReadsAsTheSheetSays(): void
+    {
+        $words = static function (array $cell): string {
+            return trim($cell['lead'] . ' ' . $cell['tail']);
+        };
+        $cell = static fn (string $kind, array $items, ?int $count): array => BackupJobsView::coversCell(self::choice($kind, $items), $count === null ? null : ['count' => $count], self::itemWords());
+        self::assertSame('The whole server (1)', $words($cell('server', [], 1)));
+        self::assertSame('Relical switched on (1)', $words($cell('switched_on', [], 1)));
+        self::assertSame('Relical switched on (0)', $words($cell('switched_on', [], 0)));
+        self::assertSame('Service plan Default Domain (1)', $words($cell('plans', [self::P1], 1)));
+        self::assertSame('Customer cust1 (1)', $words($cell('clients', [self::C1], 1)));
+        self::assertSame('Reseller Webco (1)', $words($cell('clients', [self::C2], 1)));
+        self::assertSame('Customer cust2 of reseller Webco (1)', $words($cell('clients', [self::C3], 1)));
+        self::assertSame('example.test', $words($cell('subscriptions', [self::S1], 1)));
+        self::assertSame('2 subscriptions', $words($cell('subscriptions', [self::S1, self::S2], 2)));
+    }
+
+    /** @return iterable<string, array{0: string, 1: list<string>, 2: string}> */
+    public static function savedChoices(): iterable
+    {
+        yield 'the whole server' => ['server', [], 'The whole server'];
+        yield 'switched on' => ['switched_on', [], 'Subscriptions that have Relical switched on'];
+        yield 'service plans, one gone, named last' => ['plans', [self::P2, self::P1], 'Subscriptions on these service plans: Default Domain, 1 service plan no longer in Plesk'];
+        yield 'customers or resellers, by name' => ['clients', [self::C3, self::C2, self::C1], 'Subscriptions of these customers or resellers: cust1, cust2 (customer of reseller Webco), Webco (reseller)'];
+        yield 'two customers gone' => ['clients', ['c9280000-0000-4000-8000-0000000000f1', 'c9280000-0000-4000-8000-0000000000f2'], 'Subscriptions of these customers or resellers: 2 customers or resellers no longer in Plesk'];
+        yield 'only these subscriptions' => ['subscriptions', [self::S2, self::GONE_GUID, self::S1], 'Only these subscriptions: example.test, shop.example.test, 1 subscription no longer in Plesk'];
+    }
+
+    /**
+     * SCREENS-4 5a: Subscriptions in words with the items' words by name,
+     * those Plesk no longer has counted last; Except "None" or names, not
+     * shown for "Only these subscriptions"; the count line.
+     *
+     * @dataProvider savedChoices
+     * @param list<string> $items
+     */
+    public function testASavedJobsSubscriptionsAndExceptInWords(string $kind, array $items, string $value): void
+    {
+        $record = self::choice($kind, $items, $kind === 'subscriptions' ? [] : [self::S2, self::S3]);
+        $rows = array_column(BackupJobsView::savedRows($record, self::DESTINATIONS, self::inJob([['example.test'], ['b.example.test']]), self::itemWords()), null, 'id');
+
+        self::assertSame($value, $rows['relical-job-saved-subscriptions']['value']);
+        self::assertSame(['2 subscriptions'], $rows['relical-job-saved-subscriptions']['lines']);
+        self::assertFalse($rows['relical-job-saved-subscriptions']['warn']);
+        if ($kind === 'subscriptions') {
+            self::assertArrayNotHasKey('relical-job-saved-except', $rows);
+        } else {
+            self::assertSame(['label' => 'Except', 'value' => 'a.example.test, shop.example.test'], ['label' => $rows['relical-job-saved-except']['label'], 'value' => $rows['relical-job-saved-except']['value']]);
+            // Left out: said where the page knows it, under the whole server.
+            self::assertSame($kind === 'server' ? ['2 left out'] : [], $rows['relical-job-saved-except']['lines']);
+        }
+        $html = self::edit($record, self::fixtureResults(), self::locks(), self::inJob([['example.test'], ['b.example.test']]), self::itemWords());
+        self::assertStringContainsString('id="relical-job-saved-subscriptions">' . "\n" . '        <div class="relical-row"><span class="relical-label">Subscriptions</span><div><span>' . self::escaped($value) . '</span><span class="relical-hint hint">2 subscriptions</span></div></div>', $html);
+        self::assertSame($kind !== 'subscriptions', str_contains($html, 'id="relical-job-saved-except"'));
+        self::assertSame([], PageMarkup::duplicateIds($html));
+    }
+
+    public function testExceptReadsNoneOneLeftOutAndTheCountLineSaysOneOrNone(): void
+    {
+        $rows = static fn (array $record, ?array $members): array => array_column(BackupJobsView::savedRows($record, self::DESTINATIONS, $members, self::itemWords()), null, 'id');
+
+        $none = $rows(self::choice('server'), self::inJob());
+        self::assertSame(['None', []], [$none['relical-job-saved-except']['value'], $none['relical-job-saved-except']['lines']]);
+        self::assertSame(['1 subscription'], $none['relical-job-saved-subscriptions']['lines']);
+        $one = $rows(self::choice('server', [], [self::S2, self::GONE_GUID]), self::inJob([]));
+        self::assertSame(['shop.example.test, 1 subscription no longer in Plesk', ['1 left out']], [$one['relical-job-saved-except']['value'], $one['relical-job-saved-except']['lines']]);
+        self::assertSame(['0 subscriptions'], $one['relical-job-saved-subscriptions']['lines']);
+        self::assertFalse($one['relical-job-saved-subscriptions']['warn'], 'amber only for switched on');
+
+        // A list that is not known: 3b's sentence with the reason.
+        $unknown = $rows(self::choice('plans', [self::P1]), null);
+        self::assertSame([BackupJobsView::countFailed('plans', BackupJobsView::MEMBERS_NOT_YET)], $unknown['relical-job-saved-subscriptions']['lines']);
+        $why = array_column(BackupJobsView::savedRows(self::choice('switched_on'), self::DESTINATIONS, null, [], '/var/lib/relical/job-members.json cannot be read (it is not valid JSON)'), null, 'id');
+        self::assertSame(['The number of subscriptions could not be worked out now: /var/lib/relical/job-members.json cannot be read (it is not valid JSON). The job still takes every subscription that has Relical switched on.'], $why['relical-job-saved-subscriptions']['lines']);
+    }
+
+    /** SCREENS-4 5a and 0b: "0 subscriptions" in amber with "How to switch Relical on" for a switched-on job. */
+    public function testASwitchedOnJobWithNoneShowsTheAmberCountAndHowToSwitchItOn(): void
+    {
+        $record = self::choice('switched_on');
+        $html = self::edit($record, self::fixtureResults(), self::locks(), self::inJob([]));
+
+        self::assertStringContainsString('<span>Subscriptions that have Relical switched on</span><div class="relical-hint hint" id="relical-job-saved-count"><span class="relical-pill relical-pill-warn">0 subscriptions</span>', $html);
+        self::assertStringContainsString('<button type="button" class="relical-link" id="relical-switch-how" aria-expanded="false" aria-controls="relical-switch-help">', $html);
+        foreach (BackupJobsView::SWITCH_HELP as $paragraph) {
+            self::assertStringContainsString('<p>' . self::escaped($paragraph) . '</p>', $html);
+        }
+        self::assertSame([], PageMarkup::idsLookedUpBeforeTheyStand($html));
+        self::assertSame([], PageMarkup::duplicateIds($html));
+
+        $one = self::edit($record, self::fixtureResults(), self::locks(), self::inJob());
+        self::assertStringNotContainsString('<span class="relical-pill relical-pill-warn">', $one);
+        self::assertStringNotContainsString('id="relical-switch-how"', $one);
+        self::assertStringContainsString('<span class="relical-hint hint">1 subscription</span>', $one);
+    }
+
+    /** SCREENS-4 5c: the line under Name names Except for every choice but "Only these subscriptions". */
+    public function testTheLineUnderNameNamesExceptButForOnlyTheseSubscriptions(): void
+    {
+        self::assertSame('Back up, Subscriptions, Except, Keep and Destination cannot be changed yet: a change there would leave earlier backups outside this job\'s Keep, and the list that keeps them safe is not built yet. To change them, use Duplicate, change the new job, then turn this one off. This job\'s backups stay restorable.', BackupJobsView::FIXED_LINE_EXCEPT);
+        self::assertSame('Back up, Subscriptions, Keep and Destination cannot be changed yet: a change there would leave earlier backups outside this job\'s Keep, and the list that keeps them safe is not built yet. To change them, use Duplicate, change the new job, then turn this one off. This job\'s backups stay restorable.', BackupJobsView::FIXED_LINE);
+        foreach (['server' => [], 'switched_on' => [], 'plans' => [self::P1], 'clients' => [self::C1]] as $kind => $items) {
+            self::assertSame(BackupJobsView::FIXED_LINE_EXCEPT, BackupJobsView::fixedLine(self::choice($kind, $items)), $kind);
+        }
+        self::assertSame(BackupJobsView::FIXED_LINE, BackupJobsView::fixedLine(self::choice('subscriptions', [self::S1])));
+        $html = self::edit(self::choice('subscriptions', [self::S1]), self::fixtureResults(), self::locks());
+        self::assertStringContainsString('<p class="relical-muted" id="relical-job-fixed">' . self::escaped(BackupJobsView::FIXED_LINE) . '</p>', $html);
+    }
+
+    /** A report whose j1 has the given result rows. */
+    private static function jobReport(array $rows): array
+    {
+        $failed = count(array_filter($rows, static fn (array $r): bool => $r['ok'] === false));
+
+        return BackupJobsView::results(0, (string) json_encode(['jobs' => [[
+            'job' => 'j1', 'name' => 'Website backup', 'subscriptions' => count($rows), 'ok' => $failed === 0, 'failed' => $failed,
+            'last_run' => '2026-11-12T02:00:04Z', 'last_success' => $failed === 0 ? '2026-11-12T02:00:04Z' : null, 'warning' => '', 'rows' => $rows,
+        ]]]), false);
+    }
+
+    /**
+     * SCREENS-4 5b: "Subscriptions in this job", by name, with Last backup
+     * by this job (as Overview's, for this job alone, in the list form),
+     * the Restore link to the built route, and the line of one missing at
+     * a check.
+     */
+    public function testTheSubscriptionsInThisJob(): void
+    {
+        $results = self::jobReport([
+            ['subscription' => 'example.test', 'unit' => 'files', 'ok' => true, 'time' => '2026-11-12T02:00:02Z', 'error' => ''],
+            ['subscription' => 'example.test', 'unit' => 'db:example_wp', 'ok' => true, 'time' => '2026-11-12T02:00:04Z', 'error' => ''],
+            ['subscription' => 'shop.example.test', 'unit' => 'files', 'ok' => false, 'time' => '2026-11-11T02:00:03Z', 'error' => 'restic: exit 1'],
+        ]);
+        $members = self::inJob([['a.example.test'], ['example.test', false, '2026-11-12T09:00:00Z'], ['shop.example.test'], ['gone.example.test']]);
+        $html = self::edit(self::choice('server'), $results, self::locks(), $members);
+
+        self::assertStringContainsString('<div id="relical-job-lists">' . "\n" . '<h3>Subscriptions in this job</h3>' . "\n" . '<div id="relical-job-members">', $html);
+        self::assertStringContainsString('<tr><th>Subscription</th><th>Last backup by this job</th><th></th></tr>', $html);
+        self::assertMatchesRegularExpression('#<td><span class="relical-nowrap">a.example.test</span></td>\s*<td><span class="relical-nowrap"><span class="relical-pill relical-pill-off">Not backed up</span></span></td>\s*<td><a href="/restore/index\?dom_id=4&amp;job=j1">Restore</a></td>#', $html);
+        self::assertMatchesRegularExpression('#<td><span class="relical-nowrap">example.test</span><br><span class="relical-muted">Missing at the check of today 11:00. It leaves this job if it is still missing at a check an hour or more later.</span></td>\s*'
+            . '<td><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> today 04:00</span></td>\s*<td><a href="/restore/index\?dom_id=3&amp;job=j1">Restore</a></td>#', $html);
+        self::assertMatchesRegularExpression('#<td><span class="relical-nowrap">shop.example.test</span></td>\s*<td><span class="relical-nowrap"><span class="relical-pill relical-pill-fail">Failed</span> Wed 11 Nov 04:00</span><br><span class="relical-muted">shop.example.test files: restic: exit 1</span></td>#', $html);
+        self::assertMatchesRegularExpression('#<td><span class="relical-nowrap">gone.example.test</span></td>\s*<td>.*?</td>\s*<td>–</td>#', $html);
+        self::assertStringContainsString('<p class="relical-muted">4 items total</p>', $html);
+        // By name, as the list gives them.
+        self::assertLessThan(strpos($html, '>example.test<'), strpos($html, '>a.example.test<'));
+        self::assertLessThan(strpos($html, '>shop.example.test<'), strpos($html, '>example.test<'));
+        // Below the form, after More options; not posted.
+        self::assertGreaterThan(strpos($html, 'id="relical-job-more-box"'), strpos($html, 'id="relical-job-members"'));
+        self::assertGreaterThan(strpos($html, '</form>'), strpos($html, 'id="relical-job-members"'));
+        self::assertStringNotContainsString('No longer in this job', $html, 'no leaver, no heading');
+        self::assertSame([], PageMarkup::duplicateIds($html));
+
+        self::assertSame(['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => 'today 04:00', 'reason' => ''], BackupJobsView::lastBackupBy('j1', 'example.test', $results, self::zone(), new DateTimeImmutable('2026-11-12T10:20:00Z')));
+        self::assertSame(['word' => '', 'class' => '', 'time' => '', 'reason' => ''], BackupJobsView::lastBackupBy('j1', 'example.test', BackupJobsView::results(1, 'not json', false), self::zone(), new DateTimeImmutable('2026-11-12T10:20:00Z')));
+        self::assertSame('Not backed up', BackupJobsView::lastBackupBy('j2', 'example.test', $results, self::zone(), new DateTimeImmutable('2026-11-12T10:20:00Z'))['word'], 'another job\'s backups are not this job\'s');
+    }
+
+    public function testNoSubscriptionInTheJobSaysSoAndASwitchedOnJobSaysHowOnesJoin(): void
+    {
+        $server = self::edit(self::choice('server'), self::fixtureResults(), self::locks(), self::inJob([]));
+        self::assertStringContainsString('<div id="relical-job-members">' . "\n" . '<p>No subscription is in this job now.</p>', $server);
+        $switched = self::edit(self::choice('switched_on'), self::fixtureResults(), self::locks(), self::inJob([]));
+        self::assertStringContainsString('<p>No subscription is in this job now. Subscriptions join it when Relical is switched on for them.</p>', $switched);
+        self::assertStringNotContainsString('<table class="relical-table">' . "\n" . '    <thead>' . "\n" . '        <tr><th>Subscription</th>', $switched);
+    }
+
+    public function testAListThatIsNotKnownSaysWhy(): void
+    {
+        $html = self::edit(self::choice('plans', [self::P1]), self::fixtureResults(), self::locks(), null, [], 'the subscriptions could not be read from Plesk: busy', false);
+        self::assertStringContainsString('<p class="relical-muted">The list could not be worked out now: the subscriptions could not be read from Plesk: busy.</p>', $html);
+        self::assertStringContainsString('The number of subscriptions could not be worked out now: the subscriptions could not be read from Plesk: busy. The job still takes the subscriptions on these service plans.', $html);
+        self::assertStringNotContainsString('No longer in this job', $html);
+    }
+
+    /** At most 100 rows, then 3b's grey line; the foot counts every one. */
+    public function testTheListStopsAtAHundredRows(): void
+    {
+        $names = [];
+        for ($i = 1; $i <= 102; $i++) {
+            $names[] = [sprintf('s%03d.example.test', $i)];
+        }
+        $members = BackupJobsView::members(self::choice('server'), self::inJob($names), self::fixtureResults(), self::zone(), self::now(), [self::class, 'restoreUrl']);
+        self::assertCount(100, $members['rows']);
+        self::assertSame(['2 more are not shown.', '102 items total'], [$members['more'], $members['total']]);
+        $one = BackupJobsView::members(self::choice('server'), self::inJob(array_slice($names, 0, 101)), self::fixtureResults(), self::zone(), self::now(), [self::class, 'restoreUrl']);
+        self::assertSame(['1 more is not shown.', '101 items total'], [$one['more'], $one['total']]);
+        $hundred = BackupJobsView::members(self::choice('server'), self::inJob(array_slice($names, 0, 100)), self::fixtureResults(), self::zone(), self::now(), [self::class, 'restoreUrl']);
+        self::assertSame(['', '100 items total'], [$hundred['more'], $hundred['total']]);
+        $html = self::edit(self::choice('server'), self::fixtureResults(), self::locks(), self::inJob($names));
+        self::assertStringContainsString('<p class="relical-muted">2 more are not shown.</p><p class="relical-muted">102 items total</p>', $html);
+        self::assertStringNotContainsString('s101.example.test', $html);
+
+        $left = [];
+        for ($i = 1; $i <= 101; $i++) {
+            $left[] = [sprintf('l%03d.example.test', $i), '2026-11-10T01:00:00Z'];
+        }
+        $leavers = BackupJobsView::leavers(self::inJob([], $left), self::zone(), self::now(), [self::class, 'restoreUrl']);
+        self::assertCount(100, $leavers['rows']);
+        self::assertSame(['1 more is not shown.', '101 items total'], [$leavers['more'], $leavers['total']]);
+    }
+
+    /**
+     * SCREENS-4 5b: "No longer in this job", only while one left: its line,
+     * its rows from jobs-copied.json with the time this job last backed
+     * each up, "No longer in Plesk." and "–" for a deleted one.
+     */
+    public function testTheSubscriptionsNoLongerInThisJob(): void
+    {
+        $members = self::inJob([['example.test']], [['old.example.test', '2026-11-09T01:00:12Z'], ['shop.example.test', '2026-11-12T01:00:09Z']]);
+        $html = self::edit(self::choice('switched_on'), self::fixtureResults(), self::locks(), $members);
+
+        self::assertStringContainsString('<h3>No longer in this job</h3>' . "\n" . '<div id="relical-job-leavers">' . "\n" . '<p class="relical-hint hint">These subscriptions were backed up by this job and are no longer in it. Their backups in this job are kept as they are: nothing thins or removes them, and they can still be restored.</p>', $html);
+        self::assertMatchesRegularExpression('#<td><span class="relical-nowrap">old.example.test</span><br><span class="relical-muted">No longer in Plesk.</span></td>\s*<td class="relical-nowrap">Mon 9 Nov 03:00</td>\s*<td>–</td>#', $html);
+        self::assertMatchesRegularExpression('#<td><span class="relical-nowrap">shop.example.test</span></td>\s*<td class="relical-nowrap">today 03:00</td>\s*<td><a href="/restore/index\?dom_id=5&amp;job=j1">Restore</a></td>#', $html);
+        self::assertSame(2, substr_count($html, '<tr><th>Subscription</th><th>Last backup by this job</th><th></th></tr>'));
+        self::assertGreaterThan(strpos($html, 'id="relical-job-members"'), strpos($html, 'id="relical-job-leavers"'));
+        self::assertStringContainsString('<p class="relical-muted">2 items total</p>' . "\n" . '</div>' . "\n" . '</div>', $html);
+        self::assertSame([], PageMarkup::duplicateIds($html));
+
+        // Plesk could not list the subscriptions: no link, and none said to be gone.
+        $unsure = BackupJobsView::leavers($members, self::zone(), self::now(), static fn (string $name): ?string => '');
+        self::assertSame([[false, ''], [false, '']], array_map(static fn (array $r): array => [$r['gone'], $r['restore']], $unsure['rows']));
+
+        self::assertSame(['rows' => [], 'more' => '', 'total' => ''], BackupJobsView::leavers(null, self::zone(), self::now(), [self::class, 'restoreUrl']));
+        self::assertSame(['rows' => [], 'more' => '', 'total' => ''], BackupJobsView::leavers(self::inJob(), self::zone(), self::now(), [self::class, 'restoreUrl']));
+    }
+
+    /** SCREENS-4 5d in 5b: a subscription the core refused as re-created reads as S4-C5's sentence, through its helper. */
+    public function testARecreatedSubscriptionInTheListReadsAsItsSentence(): void
+    {
+        $results = self::jobReport([['subscription' => 'example.test', 'unit' => 'files', 'ok' => false, 'time' => '2026-11-12T02:00:04Z', 'error' => self::CORE_OTHER_ID]]);
+        $html = self::edit(self::choice('server'), $results, self::locks(), self::inJob());
+
+        self::assertStringContainsString('<span class="relical-pill relical-pill-fail">Failed</span> today 04:00</span><br><span class="relical-muted">example.test: This repository belongs to an earlier subscription of the same name.</span>', $html);
+        self::assertStringNotContainsString('belongs to subscription id', $html);
+    }
+
+    /** SCREENS-4 5b and 3b: in a switched-on job, a switch set on the subscription itself reads "Locked" with its line. */
+    public function testALockedSubscriptionOfASwitchedOnJob(): void
+    {
+        $members = self::inJob([['example.test', true], ['shop.example.test', false], ['a.example.test', null]]);
+        $html = self::edit(self::choice('switched_on'), self::fixtureResults(), self::locks(), $members);
+
+        self::assertSame(1, substr_count($html, '<span class="relical-pill relical-pill-info">Locked</span>'));
+        self::assertStringContainsString('<span class="relical-nowrap">example.test</span> <span class="relical-pill relical-pill-info">Locked</span><br><span class="relical-muted">' . self::escaped(BackupJobsView::LIST_LOCKED_LINE) . '</span>', $html);
+        self::assertSame(['word' => 'Locked', 'class' => 'relical-pill-info'], BackupJobsView::pill('Locked'));
+        $server = self::edit(self::choice('server'), self::fixtureResults(), self::locks(), $members);
+        self::assertStringNotContainsString('>Locked<', $server, 'only a switched-on job says it');
+    }
+
+    /** A job without a list yet: the page asks coverage.php list once for its choice, and reads its answer as the list. */
+    public function testAJobWithoutAListTakesWhatItsChoiceTakesNow(): void
+    {
+        self::assertSame(['list', 'plans', '--plan', self::P1, '--plan', self::P2, '--except', self::S1], BackupJobsView::coverageListArgs(self::choice('plans', [self::P1, self::P2], [self::S1])));
+        self::assertSame(['list', 'subscriptions', '--subscription', self::S1], BackupJobsView::coverageListArgs(self::choice('subscriptions', [self::S1])));
+        self::assertSame(['list', 'switched_on'], BackupJobsView::coverageListArgs(self::choice('switched_on')));
+
+        $data = ['kind' => 'switched_on', 'rows' => [['id' => 3, 'name' => 'example.test', 'owner' => 'cust1', 'plan' => 'Default Domain', 'locked' => true]], 'total' => 1];
+        $read = BackupJobsView::coverageMembers(['code' => 0, 'data' => $data, 'stdout' => (string) json_encode($data), 'stderr' => '', 'timed_out' => false]);
+        self::assertSame(['members' => ['count' => 1, 'subscriptions' => [['guid' => '', 'name' => 'example.test', 'locked' => true, 'missed' => null]], 'left' => []], 'reason' => ''], $read);
+
+        $failed = BackupJobsView::coverageMembers(['code' => 1, 'data' => ['error' => 'the subscriptions could not be read from Plesk: Busy.'], 'stdout' => '', 'stderr' => '', 'timed_out' => false]);
+        self::assertSame(['members' => null, 'reason' => 'the subscriptions could not be read from Plesk: Busy'], $failed);
+        $late = BackupJobsView::coverageMembers(['code' => 1, 'data' => null, 'stdout' => '', 'stderr' => '', 'timed_out' => true]);
+        self::assertSame(['members' => null, 'reason' => 'the server did not finish in time'], $late);
+    }
 }

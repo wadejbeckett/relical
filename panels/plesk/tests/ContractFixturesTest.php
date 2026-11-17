@@ -9,6 +9,7 @@ use Noiz\Relical\BackupJobsView;
 use Noiz\Relical\Command;
 use Noiz\Relical\CoreRules;
 use Noiz\Relical\CoverageRead;
+use Noiz\Relical\JobMembersView;
 use Noiz\Relical\JobsScript;
 use Noiz\Relical\Overview;
 use Noiz\Relical\PleskSource;
@@ -875,5 +876,32 @@ final class ContractFixturesTest extends TestCase
         self::assertStringContainsString('"' . CoverageRead::CUSTOM . '"', $section);
         self::assertStringContainsString('"the subscriptions could not be read from Plesk: <why>"', $section);
         self::assertStringContainsString("ScriptIO::fail('the subscriptions could not be read from Plesk: '", (string) file_get_contents(__DIR__ . '/../plib/scripts/coverage.php'));
+    }
+
+    /**
+     * "The subscriptions in a job on the job page" (slice 4, S4-E5b) names
+     * the answers of jobs.php list and get, the members' shape (its
+     * example reads back as the pages read it), the sources, the reason
+     * of an answer without members, the restore route and the chunk.
+     */
+    public function testTheMembersSectionNamesWhatTheCodeDoes(): void
+    {
+        $section = self::section('### The subscriptions in a job on the job page', '### A subscription\'s Plesk configuration on the restore page');
+
+        self::assertStringContainsString('`list` prints `{"jobs": [record...], "members"}` and `get <id>` prints `{"record", "members"}`', $section);
+        self::assertStringContainsString('`members` is `{"error", "jobs"}`', $section);
+        self::assertStringContainsString('`' . \Noiz\Relical\Paths::JOB_MEMBERS . '`', $section);
+        self::assertStringContainsString('`' . \Noiz\Relical\Paths::JOB_COPIES . '`', $section);
+        self::assertStringContainsString('"' . JobMembersView::NO_MEMBERS . '"', $section);
+        self::assertStringContainsString('"' . sprintf(BackupJobsView::LIST_FAILED, '{reason}') . '"', $section);
+        self::assertStringContainsString('up to ' . PleskSource::CHUNK . ' GUIDs', $section);
+        self::assertStringContainsString('`restore/index?dom_id={id}&job={job id}`', $section);
+        self::assertStringContainsString('`coverage.php list <kind>`', $section);
+        self::assertStringContainsString('(from slice 4 each with `"members"` beside it: "The subscriptions in a job on the job page")', self::section('### 4.6b Backup job records (0.4.0, slice 1)', '### 4.6c One configuration input (0.4.0, slice 1)'));
+
+        self::assertSame(1, preg_match('/```json\n(.*?)\n```/s', $section, $m));
+        $members = json_decode($m[1], true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame($members, JobMembersView::fromAnswer(['members' => $members], ['j1', 'j2']));
+        self::assertSame(count($members['jobs']['j1']['subscriptions']), $members['jobs']['j1']['count']);
     }
 }

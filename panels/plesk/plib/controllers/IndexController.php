@@ -19,6 +19,7 @@ use Noiz\Relical\DomainSettings;
 use Noiz\Relical\EffectiveSettings;
 use Noiz\Relical\EscrowUpload;
 use Noiz\Relical\HostKey;
+use Noiz\Relical\JobMembersView;
 use Noiz\Relical\JobStartLog;
 use Noiz\Relical\Overview;
 use Noiz\Relical\Paths;
@@ -117,6 +118,8 @@ class IndexController extends pm_Controller_Action
             return;
         }
         $records = array_values(array_filter($jobs['data']['jobs'], 'is_array'));
+        // The subscriptions in each job now, read with the records (SCREENS-4 8a, third row).
+        $members = JobMembersView::fromAnswer($jobs['data'], array_map(static fn (array $record): string => (string) $record['id'], $records));
         $destinations = RootScripts::run('destinations.php', ['list'], self::SCRIPT_TIMEOUT);
         if ($destinations['code'] !== 0 || !is_array($destinations['data']['destinations'] ?? null)) {
             $this->view->destinationsError = 'The destinations could not be read: ' . RootScripts::error($destinations);
@@ -148,7 +151,8 @@ class IndexController extends pm_Controller_Action
             $results,
             static fn (int $id): string => pm_Context::getActionUrl('restore', 'index') . '?' . http_build_query(['dom_id' => $id], '', '&', PHP_QUERY_RFC3986),
             self::zone(),
-            new DateTimeImmutable('now')
+            new DateTimeImmutable('now'),
+            $members
         );
     }
 

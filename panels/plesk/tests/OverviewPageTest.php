@@ -318,6 +318,56 @@ final class OverviewPageTest extends TestCase
         self::assertSame('', $out[0]['jobs']);
     }
 
+    /**
+     * SCREENS-4 8a third row (S4-E5b): the Jobs column names only the jobs
+     * whose list holds the subscription now, from jobs.php list's members,
+     * and Last backup reads only those jobs; a job of the whole server with
+     * no Except still names every subscription, list or none.
+     */
+    public function testTheJobsColumnAndLastBackupFollowTheJobsLists(): void
+    {
+        $switched = self::job('j2', 'Switched on backup');
+        $switched['covers'] = ['kind' => 'switched_on', 'items' => []];
+        $plans = self::job('j3', 'Plan backup');
+        $plans['covers'] = ['kind' => 'plans', 'items' => ['7d1e0000-0000-4000-8000-000000000001']];
+        $members = ['error' => '', 'jobs' => [
+            'j1' => ['count' => 0, 'subscriptions' => [], 'left' => []],
+            'j2' => ['count' => 1, 'subscriptions' => [['guid' => '6f1c2d3e-0000-4000-8000-000000000001', 'name' => 'example.test', 'locked' => false, 'missed' => null]], 'left' => [['name' => 'other.example.test', 'time' => '2026-11-10T01:00:00Z']]],
+            'j3' => null,
+        ]];
+        $results = self::results([
+            ['job' => 'j1', 'ok' => false, 'failed' => 1, 'last_run' => '2026-11-11T03:01:00Z', 'last_success' => null, 'warning' => '', 'rows' => [self::row('files', false, '2026-11-11T03:01:00Z'), self::row('files', true, '2026-11-11T03:01:00Z', 'other.example.test')]],
+            ['job' => 'j2', 'ok' => true, 'failed' => 0, 'last_run' => '2026-11-11T02:00:00Z', 'last_success' => '2026-11-11T02:00:00Z', 'warning' => '', 'rows' => [self::row('files', true, '2026-11-11T02:00:00Z')]],
+        ]);
+        $subscriptions = [['id' => 1, 'name' => 'example.test'], ['id' => 2, 'name' => 'other.example.test']];
+
+        $out = Overview::subscriptionRows($subscriptions, [self::job(), $switched, $plans], $results, [self::class, 'restoreUrl'], self::utc(), self::now(), $members);
+
+        // example.test: held by the switched-on job and, as every subscription, by the whole server's job.
+        self::assertSame('Switched on backup, Website backup', $out[0]['jobs']);
+        self::assertSame(['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => 'today 02:00'], $out[0]['last_backup']);
+        // other.example.test left the switched-on job: named only under the whole server's job.
+        self::assertSame('Website backup', $out[1]['jobs']);
+        self::assertSame(['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => 'today 03:01'], $out[1]['last_backup']);
+
+        // Held only by a switched-on job: named under it, its Last backup that job's.
+        $only = Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [$switched], $results, [self::class, 'restoreUrl'], self::utc(), self::now(), $members);
+        self::assertSame('Switched on backup', $only[0]['jobs']);
+        self::assertSame(['word' => 'OK', 'class' => 'relical-pill-ok', 'time' => 'today 02:00'], $only[0]['last_backup']);
+        // A job that is off keeps S4-V1b's ", off".
+        $switched['enabled'] = false;
+        self::assertSame('Switched on backup, off', Overview::subscriptionRows([['id' => 1, 'name' => 'example.test']], [$switched], $results, [self::class, 'restoreUrl'], self::utc(), self::now(), $members)[0]['jobs']);
+        // A job without a list yet (j3) holds no subscription; nor does a list that names it not.
+        $none = Overview::subscriptionRows([['id' => 2, 'name' => 'other.example.test']], [$plans], $results, [self::class, 'restoreUrl'], self::utc(), self::now(), $members);
+        self::assertSame(['', 'Not backed up'], [$none[0]['jobs'], $none[0]['last_backup']['word']]);
+        // A whole-server job with an Except follows its list.
+        $except = self::job('j1');
+        $except['except'] = ['6f1c2d3e-0000-4000-8000-000000000002'];
+        self::assertSame('', Overview::subscriptionRows([['id' => 2, 'name' => 'other.example.test']], [$except], $results, [self::class, 'restoreUrl'], self::utc(), self::now(), $members)[0]['jobs']);
+        // Without the members (an answer that has none) a whole-server job still names every subscription.
+        self::assertSame('Website backup', Overview::subscriptionRows([['id' => 2, 'name' => 'other.example.test']], [self::job()], $results, [self::class, 'restoreUrl'], self::utc(), self::now(), ['error' => 'x', 'jobs' => ['j1' => null]])[0]['jobs']);
+    }
+
     public function testWithoutAReportTheLastBackupIsUnknown(): void
     {
         $out = Overview::subscriptionRows([['id' => 3, 'name' => 'example.test']], [self::job()], BackupJobsView::results(1, 'not json', false), [self::class, 'restoreUrl'], self::utc(), self::now());
