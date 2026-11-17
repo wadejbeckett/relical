@@ -122,7 +122,8 @@ final class PleskSource
     public const FACT_OWNERS = 'owners';
     private const FACTS = [self::FACT_SWITCH, self::FACT_PLANS, self::FACT_OWNERS];
 
-    private const CHUNK = 200;
+    /** How many ids one bulk request names at most. */
+    public const CHUNK = 200;
     private const NOT_FOUND = '1013';
 
     /**
@@ -179,9 +180,6 @@ final class PleskSource
         if ($unknownFacts !== []) {
             throw new InvalidArgumentException(sprintf('PleskSource cannot read the fact "%s"', (string) reset($unknownFacts)));
         }
-        $readSwitch = in_array(self::FACT_SWITCH, $facts, true);
-        $readPlans = in_array(self::FACT_PLANS, $facts, true);
-        $readOwners = in_array(self::FACT_OWNERS, $facts, true);
         $this->resellerList = null;
         $planItems = $scope !== Coverage::SCOPE_ALL;
         $webspaces = [];
@@ -206,38 +204,24 @@ final class PleskSource
         }
         $broken = array_diff_key($broken, $webspaces);
 
-        // gen_info, owner, plans and the subscription's own items. The
-        // webspaces left out above whose id is known are read too, with
-        // their domains below, only so that their entries can name their
-        // GUIDs and block no other domain's hold.
+        // gen_info, owner, plans and the subscription's own items, then
+        // the plans and the owners (readSubscriptions()). The webspaces
+        // left out above whose id is known are read too, with their
+        // domains below, only so that their entries can name their GUIDs
+        // and block no other domain's hold.
         $leftOut = [];
-        $brokenInfo = [];
-        [$results, $failed] = $this->bulk(array_merge(array_keys($webspaces), array_keys($broken)), static fn (array $ids): string => '<webspace><get><filter>'
-            . implode('', array_map(static fn ($id): string => '<id>' . (int) $id . '</id>', $ids))
-            . '</filter><dataset><gen_info/><subscriptions/>' . ($planItems ? '<plan-items/>' : '') . ($readSwitch ? '<permissions/>' : '') . '</dataset></get></webspace>', '//webspace/get/result');
-        $info = [];
-        foreach ($results as $result) {
-            $id = (int) ($result->id ?? 0) ?: (int) $result->{'filter-id'};
-            if (isset($broken[$id])) {
-                if ((string) $result->status === 'ok') {
-                    $brokenInfo[$id] = self::webspaceInfo($result->data, $planItems);
-                }
+        $read = $this->readSubscriptions(array_keys($webspaces), $facts, $planItems, array_keys($broken));
+        $brokenInfo = $read['info_only'];
+        $info = $read['info'];
+        $failed = $read['failed'];
+        foreach ($read['errors'] as $id => [$code, $text]) {
+            if ($code === self::NOT_FOUND) {
+                // Deleted since getAllDomains(): it is gone, not unread.
+                $this->notes[] = $unreadable[] = Inventory::skip($webspaces[$id]['name'], sprintf('left out of the backup: Plesk no longer lists the webspace (%s)', $text));
+                $leftOut[$id] = true;
                 continue;
             }
-            if (!isset($webspaces[$id])) {
-                continue;
-            }
-            if ((string) $result->status !== 'ok') {
-                if ((string) $result->errcode === self::NOT_FOUND) {
-                    // Deleted since getAllDomains(): it is gone, not unread.
-                    $this->notes[] = $unreadable[] = Inventory::skip($webspaces[$id]['name'], sprintf('left out of the backup: Plesk no longer lists the webspace (%s)', trim((string) $result->errtext)));
-                    $leftOut[$id] = true;
-                    continue;
-                }
-                $failed[$id] = trim((string) $result->errtext);
-                continue;
-            }
-            $info[$id] = self::webspaceInfo($result->data, $planItems);
+            $failed[$id] = $text;
         }
         foreach (array_keys($webspaces) as $id) {
             if (!isset($info[$id]) && !isset($leftOut[$id])) {
@@ -251,9 +235,8 @@ final class PleskSource
             return [];
         }
 
-        [$plans, $plansUnread] = $planItems || $readPlans ? $this->plans($info, $readPlans) : [null, []];
-        $owners = $this->owners($info);
-        $ownerFacts = $readOwners ? $this->ownerFacts($info, $owners) : [];
+        $plans = $read['plans'];
+        $plansUnread = $read['plans_unread'];
 
         // Every domain of every webspace: the main domain from the webspace
         // read, the others from the site reads.
@@ -323,25 +306,16 @@ final class PleskSource
             if (!isset($mainStatus[$id])) {
                 $this->notes[] = Inventory::skip($webspace['name'], sprintf('Plesk did not report the status of the domain%s; its email archiving is frozen until it does', isset($mainFailed[$id]) ? ' (' . $mainFailed[$id] . ')' : ''));
             }
-            $owner = $owners[$i['owner_key']] ?? ['owner' => null, 'error' => 'Plesk gave neither owner-id nor owner-login'];
+            $fact = $read['facts'][$id];
             $webspaces[$id] = $webspace + [
                 'guid' => $i['guid'],
                 'status' => $i['status'],
-                'owner' => $owner['owner'],
-                'owner_error' => $owner['error'],
+                'owner' => $fact['owner'],
+                'owner_error' => $fact['owner_error'],
                 'domains' => $domains,
             ];
             $webspaces[$id]['plan_items'] = $items;
-            if ($readSwitch) {
-                $webspaces[$id] += ['switch' => $i['switch'], 'switch_error' => $i['switch_error'], 'locked' => $i['locked']];
-            }
-            if ($readPlans && $plans !== null) {
-                [$mainPlan, $mainPlanError] = self::mainPlan($i['plan_guids'], $plans, $plansUnread);
-                $webspaces[$id] += ['plan_guids' => $i['plan_guids'], 'main_plan' => $mainPlan, 'main_plan_error' => $mainPlanError];
-            }
-            if ($readOwners) {
-                $webspaces[$id] += $ownerFacts[$id];
-            }
+            $webspaces[$id] += $fact[self::FACT_SWITCH] + $fact[self::FACT_PLANS] + $fact[self::FACT_OWNERS];
         }
         $this->noneRead($webspaces, $unreadable);
         if ($webspaces === []) {
@@ -381,6 +355,101 @@ final class PleskSource
         }
 
         return array_values($webspaces);
+    }
+
+    /**
+     * The subscriptions' own reads, and nothing else: the batched
+     * webspace get (gen_info, subscriptions, and plan-items with
+     * $planItems, permissions with FACT_SWITCH), then, when at least one
+     * webspace answered, the plan reads (plans(): with $planItems or
+     * FACT_PLANS) and the owners' reads (owners(), and ownerFacts() with
+     * FACT_OWNERS). No site, mail or database read. webspaces() reads
+     * through it, and so does the live count of Add a job
+     * (CoverageRead), so both read Plesk the same way.
+     *
+     * Returned, by webspace id: `info` (webspaceInfo()) of each id of
+     * $ids Plesk answered ok; `info_only` the same for the ids of
+     * $infoOnly, which are asked in the same requests and used for
+     * nothing else; `errors` [errcode, errtext] of each id of $ids Plesk
+     * answered with an error result, in the order of the answer;
+     * `failed` why, for each id whose request failed even alone; `plans`
+     * the plan index (null when not read) and `plans_unread` (plan GUID
+     * => why); and `facts` for each id of `info`: `owner` and
+     * `owner_error`, then, keyed by the fact, the keys webspaces() adds
+     * for each fact asked ([] for a fact not asked).
+     *
+     * @param list<int>    $ids      the webspaces read
+     * @param list<string> $facts    self::FACT_*
+     * @param list<int>    $infoOnly webspaces asked only for their info
+     * @return array{info: array<int, array<string, mixed>>, info_only: array<int, array<string, mixed>>, errors: array<int, array{0: string, 1: string}>, failed: array<int|string, string>, plans: ?PlanIndex, plans_unread: array<string, string>, facts: array<int, array<string, mixed>>}
+     */
+    public function readSubscriptions(array $ids, array $facts = [], bool $planItems = false, array $infoOnly = []): array
+    {
+        $unknownFacts = array_diff($facts, self::FACTS);
+        if ($unknownFacts !== []) {
+            throw new InvalidArgumentException(sprintf('PleskSource cannot read the fact "%s"', (string) reset($unknownFacts)));
+        }
+        $readSwitch = in_array(self::FACT_SWITCH, $facts, true);
+        $readPlans = in_array(self::FACT_PLANS, $facts, true);
+        $readOwners = in_array(self::FACT_OWNERS, $facts, true);
+        $this->resellerList = null;
+        $out = ['info' => [], 'info_only' => [], 'errors' => [], 'failed' => [], 'plans' => null, 'plans_unread' => [], 'facts' => []];
+        $main = array_fill_keys($ids, true);
+        $only = array_diff_key(array_fill_keys($infoOnly, true), $main);
+        if ($main === [] && $only === []) {
+            return $out;
+        }
+        [$results, $out['failed']] = $this->bulk(array_merge($ids, array_keys($only)), static fn (array $chunk): string => '<webspace><get><filter>'
+            . implode('', array_map(static fn ($id): string => '<id>' . (int) $id . '</id>', $chunk))
+            . '</filter><dataset><gen_info/><subscriptions/>' . ($planItems ? '<plan-items/>' : '') . ($readSwitch ? '<permissions/>' : '') . '</dataset></get></webspace>', '//webspace/get/result');
+        foreach ($results as $result) {
+            $id = (int) ($result->id ?? 0) ?: (int) $result->{'filter-id'};
+            if (isset($only[$id])) {
+                if ((string) $result->status === 'ok') {
+                    $out['info_only'][$id] = self::webspaceInfo($result->data, $planItems);
+                }
+                continue;
+            }
+            if (!isset($main[$id])) {
+                continue;
+            }
+            if ((string) $result->status !== 'ok') {
+                $out['errors'][$id] = [(string) $result->errcode, trim((string) $result->errtext)];
+                continue;
+            }
+            $out['info'][$id] = self::webspaceInfo($result->data, $planItems);
+        }
+        $info = $out['info'];
+        if ($info === []) {
+            return $out;
+        }
+
+        [$out['plans'], $out['plans_unread']] = $planItems || $readPlans ? $this->plans($info, $readPlans) : [null, []];
+        $owners = $this->owners($info);
+        $ownerFacts = $readOwners ? $this->ownerFacts($info, $owners) : [];
+        foreach ($info as $id => $i) {
+            $owner = $owners[$i['owner_key']] ?? ['owner' => null, 'error' => 'Plesk gave neither owner-id nor owner-login'];
+            $fact = [
+                'owner' => $owner['owner'],
+                'owner_error' => $owner['error'],
+                self::FACT_SWITCH => [],
+                self::FACT_PLANS => [],
+                self::FACT_OWNERS => [],
+            ];
+            if ($readSwitch) {
+                $fact[self::FACT_SWITCH] = ['switch' => $i['switch'], 'switch_error' => $i['switch_error'], 'locked' => $i['locked']];
+            }
+            if ($readPlans && $out['plans'] !== null) {
+                [$mainPlan, $mainPlanError] = self::mainPlan($i['plan_guids'], $out['plans'], $out['plans_unread']);
+                $fact[self::FACT_PLANS] = ['plan_guids' => $i['plan_guids'], 'main_plan' => $mainPlan, 'main_plan_error' => $mainPlanError];
+            }
+            if ($readOwners) {
+                $fact[self::FACT_OWNERS] = $ownerFacts[$id];
+            }
+            $out['facts'][$id] = $fact;
+        }
+
+        return $out;
     }
 
     /**

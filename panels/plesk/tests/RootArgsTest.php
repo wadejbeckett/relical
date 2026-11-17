@@ -85,6 +85,12 @@ final class RootArgsTest extends TestCase
 
         $files = Command::rootArgv('restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12', '--path', 'httpdocs/Bücher']);
         self::assertPrintableAscii($files);
+
+        // coverage.php: one lower-case GUID per argument, never encoded.
+        $coverage = ['count', 'plans', '--plan', '7d1eb050-d9e7-11f1-9a94-063fd813c4b4', '--client', 'c5c5c5c5-0000-4000-8000-000000000005', '--subscription', '00000001-0000-4000-8000-000000000001', '--except', '00000002-0000-4000-8000-000000000002'];
+        $argv = Command::rootArgv('coverage.php', $coverage);
+        self::assertPrintableAscii($argv);
+        self::assertSame(array_merge(Paths::rootCommand(), ['coverage.php'], $coverage), $argv);
     }
 
     /** @return iterable<string, array{string}> */

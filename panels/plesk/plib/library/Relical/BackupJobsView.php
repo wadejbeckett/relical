@@ -253,6 +253,25 @@ final class BackupJobsView
     /** How long the page waits for the core's next-runs. */
     public const NEXT_RUNS_TIMEOUT = 10.0;
 
+    // ----- The live count of Add a job: jobs/coverage (SCREENS-4 3b, 3c; task S4-E4a) -----
+    /** The posted field naming coverage.php's operation: count, list or choices. */
+    public const COVERAGE_OP = 'op';
+    /** The posted field naming the Subscriptions choice counted or listed (and Except's choice). */
+    public const COVERAGE_KIND = 'kind';
+    /** The posted field naming the picker whose items are asked. */
+    public const COVERAGE_PICKER = 'picker';
+    /**
+     * The four hidden elements of Add a job jobs/coverage reads, each the
+     * GUIDs of its chips joined by ",", and the coverage.php flag each
+     * GUID is handed with.
+     */
+    public const COVERAGE_LISTS = [
+        'job_covers_plans' => '--plan',
+        'job_covers_clients' => '--client',
+        'job_covers_subscriptions' => '--subscription',
+        'job_except' => '--except',
+    ];
+
     // ----- Keep (SCREENS-3 6g) -----
     /** The words before each Keep box. */
     public const KEEP_LABELS = [
@@ -1694,6 +1713,110 @@ final class BackupJobsView
         }
 
         return ['ok' => true, 'seq' => $seq] + array_diff_key($forecast, ['ok' => true, 'message' => true]);
+    }
+
+    /**
+     * jobs/coverage (POST only): the live count, list or picker items of
+     * Add a job, as JSON (SCREENS-4 3b, 3c). Nothing runs unless Plesk's
+     * form, with its forgery token, is valid ($formValid). The posted
+     * `op`, `kind` and `picker` and the four lists of COVERAGE_LISTS
+     * become coverage.php's arguments, one GUID an argument
+     * (Command::coverageArgs()); a post no page sends (a list that is not
+     * lower-case GUIDs joined by ",", an operation, kind or picker the
+     * script does not take) is refused and runs nothing, never filtered.
+     * $run runs coverage.php as root (the controller gives it
+     * Overview::TIMEOUT). `seq` comes back as posted, so the page uses
+     * only the answer to its latest request.
+     *
+     * Answers {ok: true, seq, ...coverage.php's answer} or {ok: false,
+     * seq, reason}: `reason` NEXT_RUNS_REFUSED for a refused token, else
+     * the error with "refused: " and its end stop taken off and its first
+     * letter small; the page composes the sentence.
+     *
+     * @param callable(string): mixed $value the posted value of a field
+     * @param callable(list<string>): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $run
+     * @return array<string, mixed>
+     */
+    public static function coverage(bool $formValid, callable $value, callable $run): array
+    {
+        $seq = $value('seq');
+        $seq = is_string($seq) && preg_match('/^[0-9]{1,9}$/D', $seq) === 1 ? (int) $seq : 0;
+        if (!$formValid) {
+            return ['ok' => false, 'seq' => $seq, 'reason' => self::NEXT_RUNS_REFUSED];
+        }
+        try {
+            $args = self::coverageArgs($value);
+        } catch (InvalidArgumentException $e) {
+            return ['ok' => false, 'seq' => $seq, 'reason' => self::coverageReason($e->getMessage())];
+        }
+        $result = $run($args);
+        if ($result['code'] === 0 && !$result['timed_out']) {
+            $data = $result['data'];
+            if (!is_array($data) || array_key_exists('error', $data)) {
+                return ['ok' => false, 'seq' => $seq, 'reason' => 'the answer of coverage.php could not be read'];
+            }
+
+            return ['ok' => true, 'seq' => $seq] + $data;
+        }
+
+        return ['ok' => false, 'seq' => $seq, 'reason' => self::coverageReason(RootScripts::error($result))];
+    }
+
+    /**
+     * coverage.php's arguments from the post.
+     *
+     * @param callable(string): mixed $value
+     * @return list<string>
+     * @throws InvalidArgumentException naming what was refused
+     */
+    private static function coverageArgs(callable $value): array
+    {
+        $text = static function (string $element) use ($value): ?string {
+            $v = $value($element);
+
+            return is_string($v) && $v !== '' ? $v : null;
+        };
+        $op = $text(self::COVERAGE_OP);
+        $args = $op === null ? [] : [$op];
+        if ($op === 'choices') {
+            $picker = $text(self::COVERAGE_PICKER);
+            if ($picker !== null) {
+                $args[] = $picker;
+            }
+        }
+        if ($op !== null && ($op !== 'choices' || end($args) === 'except')) {
+            $kind = $text(self::COVERAGE_KIND);
+            if ($kind !== null) {
+                $args[] = $kind;
+            }
+        }
+        foreach (self::COVERAGE_LISTS as $element => $flag) {
+            $list = $value($element);
+            if ($list === null || $list === '') {
+                continue;
+            }
+            $guids = is_string($list) ? explode(',', $list) : [];
+            if ($guids === [] || array_filter($guids, static fn (string $g): bool => !CoreRules::validGuid($g)) !== []) {
+                throw new InvalidArgumentException(sprintf('%s must be GUIDs in lower case joined by ","', $element));
+            }
+            foreach ($guids as $guid) {
+                array_push($args, $flag, $guid);
+            }
+        }
+        Command::coverageArgs($args);
+
+        return $args;
+    }
+
+    /** An error as the reason of 3b: without "refused: " and its end stop, its first letter small. */
+    private static function coverageReason(string $error): string
+    {
+        $error = trim($error);
+        if (str_starts_with($error, 'refused: ')) {
+            $error = substr($error, strlen('refused: '));
+        }
+
+        return lcfirst(rtrim($error, '.'));
     }
 
     /**

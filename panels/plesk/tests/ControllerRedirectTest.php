@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Noiz\Relical\Tests;
 
+use Noiz\Relical\Overview;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -89,7 +90,7 @@ final class ControllerRedirectTest extends TestCase
                 self::assertStringNotContainsString('RootScripts::start', $body, $action . ' starts nothing on a GET');
                 continue;
             }
-            if ($action === 'nextRuns') {
+            if ($action === 'nextRuns' || $action === 'coverage') {
                 continue;
             }
             $posts[] = $action;
@@ -159,6 +160,40 @@ final class ControllerRedirectTest extends TestCase
             self::assertSame(1, substr_count($a[1], 'BackupJobsView::forecast('), $action . ': one call of next-runs per page');
             self::assertStringContainsString('BackupJobsView::withPostedMinutes(', $a[1], $action);
         }
+    }
+
+    /**
+     * jobs/coverage (SCREENS-4 3b, 3c; task S4-E4a): a GET goes to the
+     * Jobs list before anything runs; a POST is decided by
+     * BackupJobsView::coverage(), handed Plesk's form's own answer (its
+     * forgery token, a form that holds nothing else), which runs
+     * coverage.php as root with the page limit Overview::TIMEOUT (21 s);
+     * it starts nothing and stores nothing, and answers JSON.
+     */
+    public function testCoverageIsPostOnlyAndRunsTheScriptOnlyThroughTheView(): void
+    {
+        $source = (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php');
+        self::assertSame(1, preg_match('/public function coverageAction\(\)\s*\{(.*?)\n    \}/s', $source, $m));
+        $body = $m[1];
+
+        self::assertMatchesRegularExpression("/^\s*\\\$request = \\\$this->getRequest\(\);\s*if \(!\\\$request->isPost\(\)\) \{\s*\\\$this->_helper->viewRenderer->setNoRender\(true\);\s*\\\$this->_redirect\(pm_Context::getActionUrl\('jobs', 'index'\), \['prependBase' => false\]\);\s*return;\s*\}/", $body);
+        $get = (int) strpos($body, 'return;');
+        foreach (['BackupJobsView::coverage(', 'coverageForm()', 'RootScripts::run('] as $call) {
+            $at = strpos($body, $call);
+            self::assertTrue($at !== false && $at > $get, $call . ' comes after the GET has gone');
+        }
+        self::assertMatchesRegularExpression(
+            '/\$post = \$request->getPost\(\);\s*\$answer = BackupJobsView::coverage\(\s*\$this->coverageForm\(\)->isValid\(\$post\),\s*static fn \(string \$element\): mixed => \$post\[\$element\] \?\? null,\s*static fn \(array \$args\): array => RootScripts::run\(\'coverage\.php\', \$args, Overview::TIMEOUT\)\s*\);\s*\$this->_helper->json\(\$answer\);\s*$/s',
+            $body
+        );
+        self::assertSame(1, substr_count($body, 'isValid'), 'no second check of the form');
+        foreach (['jobsPhp', 'startBackupJob', 'savedRecord', '_status'] as $absent) {
+            self::assertStringNotContainsString($absent, $body, $absent);
+        }
+        self::assertSame(21.0, Overview::TIMEOUT);
+        self::assertMatchesRegularExpression("/private function coverageForm\(\): pm_Form_Simple\s*\{\s*\\\$form = new pm_Form_Simple\(\);\s*\\\$form->setAction\(pm_Context::getActionUrl\('jobs', 'coverage'\)\);\s*\\\$form->addControlButtons\(\[[^\]]*\]\);\s*return \\\$form;\s*\}/", $source, 'only the forgery token is checked');
+        // The action stands after jobs/next-runs.
+        self::assertLessThan(strpos($source, 'public function coverageAction()'), strpos($source, 'public function nextRunsAction()'));
     }
 
     /**

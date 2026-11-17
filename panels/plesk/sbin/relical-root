@@ -26,7 +26,7 @@ case "$script" in
     restore-running.php|restore-read.php|cache-clear.php|run-all.php|inventory.php|\
     post-install.php|pre-uninstall.php|notify.php|subscription-settings.php|\
     archive-job.php|archive-read.php|escrow-run.php|control.php|usage.php|\
-    destinations.php|jobs.php|job-run.php)
+    destinations.php|jobs.php|job-run.php|coverage.php)
         shift
         ;;
     *)
