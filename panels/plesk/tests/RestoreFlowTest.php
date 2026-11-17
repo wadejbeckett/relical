@@ -36,7 +36,43 @@ final class RestoreFlowTest extends TestCase
     public function testEveryActionShowsTheNotCoveredPageWithoutCoverage(): void
     {
         foreach (array_keys(RestoreFlow::ACTIONS) as $action) {
-            self::assertSame(RestoreFlow::NOT_COVERED, RestoreFlow::gate(self::access(false, true, []), $action), $action);
+            $expected = $action === 'config' ? RestoreFlow::DENY : RestoreFlow::NOT_COVERED;
+            self::assertSame($expected, RestoreFlow::gate(self::access(false, true, []), $action), $action);
+        }
+    }
+
+    /**
+     * Rule 26: a subscription's Plesk configuration is the administrator's
+     * only (SCREENS-4 7). restore/config is "Permission denied" for a
+     * customer with any plan, or none, and for a foreign domain; an
+     * administrator proceeds, whatever the plan.
+     */
+    public function testThePleskConfigurationIsTheAdministratorsOnly(): void
+    {
+        self::assertSame('panel-config', RestoreFlow::ACTIONS['config']);
+        foreach ([[], ['relical-web'], ['relical-mail'], ['relical-mail', 'relical-web']] as $plan) {
+            foreach ([true, false] as $hosting) {
+                $label = implode(',', $plan) . ($hosting ? '' : ' without hosting');
+                self::assertSame(RestoreFlow::DENY, RestoreFlow::gate(self::access(false, true, $plan, $hosting), 'config'), 'customer ' . $label);
+                self::assertSame(RestoreFlow::PROCEED, RestoreFlow::gate(self::access(true, false, $plan, $hosting), 'config'), 'administrator ' . $label);
+            }
+        }
+        self::assertSame(RestoreFlow::DENY, RestoreFlow::gate(self::access(false, false), 'config'), 'a foreign domain');
+    }
+
+    /**
+     * restore/config reads the job list as the other reading pages do;
+     * a subscription that left a job and is in no other still finds that
+     * job (rule 5; SCREENS-4 8b), so it does not get the plain page.
+     */
+    public function testAJobASubscriptionLeftIsFoundAndTheConfigActionReadsTheList(): void
+    {
+        $left = [['id' => 'j2', 'name' => 'Switched on backup', 'sources' => ['panel-config', 'mail', 'files', 'db'], 'left' => true]];
+        foreach (['index', 'config'] as $action) {
+            $calls = [];
+            $out = RestoreFlow::backups(self::access(true, false, []), $action, false, self::recorder($calls, $left), 60.0);
+            self::assertSame(['decision' => RestoreFlow::PROCEED, 'jobs' => ['j2' => ['name' => 'Switched on backup', 'sources' => ['panel-config', 'mail', 'files', 'db'], 'left' => true]], 'error' => ''], $out, $action);
+            self::assertSame([['restore-read.php', ['jobs', 'example.test']]], $calls, $action);
         }
     }
 

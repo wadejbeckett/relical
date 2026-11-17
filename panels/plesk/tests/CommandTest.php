@@ -1189,6 +1189,9 @@ final class CommandTest extends TestCase
         yield 'restore-run check of a database of a job' => ['restore-run.php', ['--check', self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'db', '--database', 'example_wp', '--snapshot', 'abcdef12', '--job', 'j1']];
         yield 'restore-run check' => ['restore-run.php', ['--check', self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12']];
         yield 'restore-run check by an administrator' => ['restore-run.php', ['--check', self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12']];
+        // SCREENS-4 7: an administrator saves a subscription's Plesk configuration of a job as a file.
+        yield 'restore-run Plesk configuration of a job by an administrator' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', 'abcdef12', '--job', 'j1']];
+        yield 'restore-run check of Plesk configuration of a job by an administrator' => ['restore-run.php', ['--check', self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', 'abcdef12', '--job', 'j1']];
         yield 'cache-clear all' => ['cache-clear.php', []];
         yield 'cache-clear one' => ['cache-clear.php', ['example.test']];
         yield 'subscription-settings get' => ['subscription-settings.php', ['get', '17']];
@@ -1349,6 +1352,13 @@ final class CommandTest extends TestCase
         yield 'restore-run a backup' => ['restore-run.php', [self::RESTORE_ID, 'backup', '--subscription', 'example.test']];
         yield 'restore-run the panel configuration' => ['restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', '_server', '--unit', 'panel-config']];
         yield 'restore-run in _server' => ['restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', '_server', '--unit', 'files']];
+        yield 'restore-run Plesk configuration of a job by a customer' => ['restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', 'abcdef12', '--job', 'j1']];
+        yield 'restore-run check of Plesk configuration of a job by a customer' => ['restore-run.php', ['--check', self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', 'abcdef12', '--job', 'j1']];
+        yield 'restore-run Plesk configuration without a job by an administrator' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', 'abcdef12']];
+        yield 'restore-run the server\'s Plesk configuration of a job by an administrator' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', '_server', '--unit', 'panel-config', '--snapshot', 'abcdef12', '--job', 'j1']];
+        yield 'restore-run the server\'s Plesk configuration by an administrator' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', '_server', '--unit', 'panel-config']];
+        yield 'restore-run the server\'s Plesk configuration of a point by an administrator' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', '_server', '--unit', 'panel-config', '--snapshot', 'abcdef12']];
+        yield 'restore-run in _server by an administrator' => ['restore-run.php', [self::RESTORE_ID, '--admin', 'restore', '--subscription', '_server', '--unit', 'files']];
         yield 'restore-run without a unit' => ['restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--domain', 'example.test', '--mailbox', 'info']];
         yield 'restore-run a refused flag' => ['restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'files', '--database', 'x']];
         yield 'restore-run an option as a value' => ['restore-run.php', [self::RESTORE_ID, 'restore', '--subscription', 'example.test', '--unit', 'files', '--path', '-x']];
@@ -1595,6 +1605,51 @@ final class CommandTest extends TestCase
             array_merge(self::PREFIX, ['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--job', 'j1']),
             self::argv(['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--job', 'j1'])
         );
+    }
+
+    /**
+     * An administrator's restore (restore-run.php with --admin): what a
+     * customer may restore, and a subscription's Plesk configuration from
+     * a job (rule 26; SCREENS-4 7); never `_server`, never the Plesk
+     * configuration without a job, and nothing that is not a restore.
+     */
+    public function testAnAdministratorsRestoreAddsAJobsPleskConfiguration(): void
+    {
+        $config = ['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', 'abcdef12', '--job', 'j1'];
+        self::assertSame($config, Command::adminRestore($config));
+        foreach ([
+            ['restore', '--subscription', 'example.test', '--unit', 'files', '--snapshot', 'abcdef12', '--path', 'httpdocs'],
+            ['restore', '--subscription', 'example.test', '--unit', 'db', '--database', 'example_wp', '--snapshot', 'abcdef12', '--job', 'j1'],
+            ['restore', '--subscription', 'example.test', '--unit', 'mail', '--domain', 'example.test', '--mailbox', 'info', '--snapshot', 'abcdef12'],
+        ] as $args) {
+            self::assertSame(Command::customerRestore($args), Command::adminRestore($args));
+        }
+        $refused = [
+            'without a job' => [['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', 'abcdef12'], 'the panel-config unit of a subscription is read from a job only; give --job'],
+            'of the server with a job' => [['restore', '--subscription', '_server', '--unit', 'panel-config', '--snapshot', 'abcdef12', '--job', 'j1'], null],
+            'of the server' => [['restore', '--subscription', '_server', '--unit', 'panel-config'], null],
+            'of the server with a point and no job' => [['restore', '--subscription', '_server', '--unit', 'panel-config', '--snapshot', 'abcdef12'], 'domain must be a lower-case domain name'],
+            'files of the server' => [['restore', '--subscription', '_server', '--unit', 'files'], null],
+            'a backup' => [['backup', '--subscription', 'example.test', '--unit', 'panel-config'], 'only a restore can be started here'],
+            'a flag the restore does not take' => [['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--job', 'j1', '--path', 'x'], null],
+        ];
+        foreach ($refused as $name => [$args, $message]) {
+            try {
+                Command::adminRestore($args);
+                self::fail($name . ': accepted');
+            } catch (InvalidArgumentException $e) {
+                if ($message !== null) {
+                    self::assertSame($message, $e->getMessage(), $name);
+                }
+            }
+        }
+        // Customers are refused as before.
+        try {
+            Command::customerRestore($config);
+            self::fail('a customer\'s Plesk configuration restore was accepted');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame('unit must be one of mail, files, db', $e->getMessage());
+        }
     }
 
     /**

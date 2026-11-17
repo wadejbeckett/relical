@@ -10,8 +10,19 @@
  * no line of its own: the paragraph under it names the job (SCREENS-4
  * C18). Without a job the page is the 0.3.0 page.
  *
+ * With a job chosen that backs up Plesk configuration (an
+ * administrator's: RestoreRequest::showsConfig()), the section "Plesk
+ * configuration" stands first, before Mail (SCREENS-4 7): its restore
+ * points, "Save as a file" in a form of our own markup that posts Plesk's
+ * forgery token (taken from a pm_Form_Simple rendered for it and never
+ * drawn) to restore/config, and "Put it back in Plesk", not available
+ * yet. Without `config` (null) nothing of it is drawn.
+ *
  * @var pm_View $this
  */
+use Noiz\Relical\BackupJobsView;
+use Noiz\Relical\NotAvailable;
+
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 echo $this->render('restore/_style.phtml');
 $points = $this->points;
@@ -68,6 +79,53 @@ $points = $this->points;
 <p class="relical-error"><?php echo $e($this->error); ?></p>
 <?php else: ?>
 
+<?php $config = $this->config ?? null; ?>
+<?php if (is_array($config)): ?>
+<?php echo $this->render('index/_not-available-style.phtml'); ?>
+<style type="text/css">
+#relical-config > form > .relical-config-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
+#relical-config > form > .relical-config-row > .relical-label { min-width: 120px; }
+#relical-config > form > .relical-config-row > .btn.action { padding: 6px 12px; font: inherit; vertical-align: baseline; margin: 0; }
+#relical-config > form > .relical-config-row > .relical-hint { display: block; flex-basis: 100%; margin-top: 0; max-width: 500px; font-size: 12px; }
+</style>
+<div id="relical-config">
+<h3 class="relical-section">Plesk configuration</h3>
+<?php if ($config['points'] === []): ?>
+<p class="relical-muted">No Plesk configuration backups yet.</p>
+<?php else: ?>
+<p>
+    <?php echo $e(count($config['points'])); ?> restore point<?php echo count($config['points']) === 1 ? '' : 's'; ?>,
+    the latest from <?php echo $e($config['points'][0]['fact']); ?>.
+</p>
+<form method="post" action="<?php echo $e($config['action']); ?>" id="relical-config-form">
+    <input type="hidden" name="forgery_protection_token" value="<?php echo $e(BackupJobsView::formToken((string) $config['form'])); ?>">
+    <div class="relical-config-row">
+        <label class="relical-label" for="relical-config-backup">Restore point</label>
+        <select id="relical-config-backup" name="snapshot">
+<?php foreach ($config['points'] as $i => $point): ?>
+            <option value="<?php echo $e($point['id']); ?>"<?php echo $i === 0 ? ' selected' : ''; ?>><?php echo $e($point['fact']); ?></option>
+<?php endforeach; ?>
+        </select>
+    </div>
+    <div class="relical-config-row">
+        <button type="submit" class="btn action" id="relical-config-save">Save as a file</button>
+        <span class="relical-hint hint">Relical writes this subscription's Plesk configuration from the chosen restore point into a file on this server. Nothing is applied: the live configuration stays as it is.</span>
+    </div>
+    <div class="relical-config-row">
+        <?php echo NotAvailable::button('Put it back in Plesk', 'relical-config-apply'); ?>
+    </div>
+</form>
+<script type="text/javascript">
+(function () {
+    // Plesk's forgery token, from the page where the form gave none.
+    var meta = document.querySelector('meta[name="forgery_protection_token"]');
+    var token = document.querySelector('#relical-config-form input[name="forgery_protection_token"]');
+    if (token && token.value === '' && meta) { token.value = meta.getAttribute('content'); }
+})();
+</script>
+<?php endif; ?>
+</div>
+<?php endif; ?>
 <?php if (in_array('mail', $this->features, true)): ?>
 <h3 class="relical-section">Mail</h3>
 <?php if ($points['mail'] === []): ?>

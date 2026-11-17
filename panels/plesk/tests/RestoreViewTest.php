@@ -415,6 +415,152 @@ final class RestoreViewTest extends TestCase
         self::assertStringContainsString('a&lt;b&gt;.test', $escaped);
     }
 
+    private const CONFIG_NEW = 'ffffffff00000000000000000000000000000000000000000000000000000004';
+    private const CONFIG_OLD = 'cccccccc00000000000000000000000000000000000000000000000000000003';
+
+    /**
+     * The Plesk configuration section as RestoreController sets it
+     * (RestoreRequest::showsConfig()): the job's restore points of the
+     * Plesk configuration, the form's action and the form whose token it
+     * posts.
+     *
+     * @param list<array<string, string>> $points
+     * @return array<string, mixed>
+     */
+    private static function configSection(array $points): array
+    {
+        return ['config' => [
+            'points' => $points,
+            'action' => '/modules/relical/index.php/restore/config?dom_id=17&job=j1',
+            'form' => PageMarkup::pleskForm(''),
+        ]];
+    }
+
+    /** @return list<array<string, string>> */
+    private static function configPoints(): array
+    {
+        return [
+            ['id' => self::CONFIG_NEW, 'short' => 'ffffffff', 'time' => '2026-10-27T23:05:00+00:00', 'label' => '2026-10-27 23:05', 'fact' => '27 Oct 2026 23:05', 'database' => ''],
+            ['id' => self::CONFIG_OLD, 'short' => 'cccccccc', 'time' => '2026-10-20T23:05:00+00:00', 'label' => '2026-10-20 23:05', 'fact' => '20 Oct 2026 23:05', 'database' => ''],
+        ];
+    }
+
+    /**
+     * SCREENS-4 7: with a job chosen that backs up Plesk configuration,
+     * the section "Plesk configuration" stands first, before Mail: the
+     * count line in the built Mail line's words, the restore points newest
+     * first in the fact form, "Save as a file" (Plesk's main button), the
+     * helper line and "Put it back in Plesk", not available yet. Our own
+     * form, with Plesk's token, posting to restore/config; no Plesk form
+     * on the page.
+     */
+    public function testThePleskConfigurationSectionStandsFirst(): void
+    {
+        $case = self::cases()['index'];
+        $jobs = ['j1' => ['name' => 'Daily backup', 'sources' => ['panel-config', 'mail', 'files', 'db']]];
+        $html = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob('j1', true, $jobs), self::configSection(self::configPoints())));
+
+        self::assertStringContainsString('<div id="relical-config">', $html);
+        self::assertStringContainsString('<h3 class="relical-section">Plesk configuration</h3>', $html);
+        self::assertLessThan(strpos($html, '<h3 class="relical-section">Mail</h3>'), strpos($html, '<h3 class="relical-section">Plesk configuration</h3>'), 'first, before Mail');
+        $section = substr($html, (int) strpos($html, '<div id="relical-config">'), (int) strpos($html, '<h3 class="relical-section">Mail</h3>') - (int) strpos($html, '<div id="relical-config">'));
+        $text = self::words($section);
+        self::assertStringContainsString('Plesk configuration 2 restore points, the latest from 27 Oct 2026 23:05.', $text);
+        self::assertStringContainsString('<form method="post" action="/modules/relical/index.php/restore/config?dom_id=17&amp;job=j1" id="relical-config-form">', $section);
+        self::assertStringContainsString('<input type="hidden" name="forgery_protection_token" value="' . PageMarkup::TOKEN . '">', $section);
+        self::assertStringContainsString('<label class="relical-label" for="relical-config-backup">Restore point</label>', $section);
+        preg_match_all('#<option value="([0-9a-f]+)"( selected)?>([^<]*)</option>#', $section, $m, PREG_SET_ORDER);
+        self::assertSame([self::CONFIG_NEW, self::CONFIG_OLD], array_column($m, 1), 'newest first');
+        self::assertSame(['27 Oct 2026 23:05', '20 Oct 2026 23:05'], array_column($m, 3), 'the fact form');
+        self::assertSame(' selected', $m[0][2], 'the newest chosen');
+        self::assertStringContainsString('<select id="relical-config-backup" name="snapshot">', $section);
+        self::assertStringContainsString('<button type="submit" class="btn action" id="relical-config-save">Save as a file</button>', $section);
+        self::assertStringContainsString('<span class="relical-hint hint">Relical writes this subscription\'s Plesk configuration from the chosen restore point into a file on this server. Nothing is applied: the live configuration stays as it is.</span>', $section);
+        self::assertStringContainsString(\Noiz\Relical\NotAvailable::button('Put it back in Plesk', 'relical-config-apply'), $section);
+        self::assertStringContainsString('Put it back in Plesk Not available yet', $text);
+        self::assertLessThan(strpos($section, 'relical-config-apply'), strpos($section, 'relical-config-save'));
+        self::assertLessThan(strpos($section, 'relical-config-apply'), strpos($section, 'Relical writes'));
+
+        self::assertSame([], PageMarkup::duplicateIds($html));
+        self::assertStringNotContainsString('btn-send', $html, 'the token form is never drawn');
+        self::assertSame(2, substr_count($html, '<form'), 'the Job choice and our own Save as a file');
+        $script = strpos($html, '<script', (int) strpos($html, 'id="relical-config-form"'));
+        self::assertIsInt($script);
+        self::assertGreaterThan(strpos($html, '</form>', (int) strpos($html, 'id="relical-config-form"')), $script, 'the token script stands after the form');
+        self::assertStringContainsString('relical-not-available', $html);
+        self::assertStringContainsString('.relical-not-available {', $html, 'the style of the grey note is on the page');
+    }
+
+    /** No restore point yet: the built empty pattern, nothing to save. */
+    public function testThePleskConfigurationSectionWithoutBackups(): void
+    {
+        $case = self::cases()['index'];
+        $jobs = ['j1' => ['name' => 'Daily backup', 'sources' => ['panel-config', 'mail', 'files', 'db']]];
+        $html = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob('j1', false, $jobs), self::configSection([])));
+
+        self::assertStringContainsString('<h3 class="relical-section">Plesk configuration</h3>' . "\n" . '<p class="relical-muted">No Plesk configuration backups yet.</p>', $html);
+        foreach (['relical-config-form', 'relical-config-save', 'relical-config-backup', 'restore point,', 'restore points,'] as $absent) {
+            self::assertStringNotContainsString($absent, substr($html, 0, (int) strpos($html, 'Mail</h3>')), $absent);
+        }
+
+        $one = self::render(self::VIEWS, 'index', array_merge($case['vars'], self::withJob('j1', false, $jobs), self::configSection([self::configPoints()[1]])));
+        self::assertStringContainsString('Plesk configuration 1 restore point, the latest from 20 Oct 2026 23:05.', self::words($one));
+    }
+
+    /**
+     * Without the section (a customer, the copies without a job, a job
+     * that does not back up Plesk configuration: the controller sets
+     * `config` null) the page is as before byte for byte; a page whose
+     * backups cannot be read shows its error and no section.
+     */
+    public function testWithoutTheSectionThePageIsAsBefore(): void
+    {
+        foreach (['index', 'index-empty', 'index-error'] as $name) {
+            $case = self::cases()[$name];
+            $golden = (string) file_get_contents(self::GOLDEN . $name . '.html');
+            self::assertSame($golden, self::render(self::VIEWS, 'index', $case['vars'] + ['config' => null]), $name);
+        }
+        $error = self::cases()['index-error'];
+        $html = self::render(self::VIEWS, 'index', array_merge($error['vars'], self::withJob('j1'), self::configSection(self::configPoints())));
+        self::assertStringNotContainsString('Plesk configuration', $html);
+    }
+
+    /**
+     * SCREENS-4 7: a done Save as a file shows the built line and the four
+     * paragraphs, letter for letter; the command in code style. A failed
+     * one shows the built line.
+     */
+    public function testTheStatusPageOfAPleskConfigurationFile(): void
+    {
+        $file = '/var/lib/relical/restore/panel-config-2026-10-20-cccccccc.tar';
+        $record = [
+            'subscription' => 'example.test', 'unit' => 'panel-config', 'state' => 'done',
+            'request' => ['snapshot' => self::CONFIG_OLD, 'job' => 'j1'],
+            'result' => ['subscription' => 'example.test', 'unit' => 'panel-config', 'snapshot' => self::CONFIG_OLD, 'restored_to' => $file, 'bytes' => 81920, 'note' => 'x'],
+        ];
+        $view = \Noiz\Relical\RestoreRecord::view($record, 'example.test', null, 0, true);
+        $vars = [
+            'id' => '20261116120000-0123456789abcdef01234567', 'refreshUrl' => '', 'refreshSeconds' => 5,
+            'backUrl' => '/modules/relical/index.php/restore/index?dom_id=17&job=j1', 'readError' => '',
+            'configFile' => \Noiz\Relical\RestoreRecord::configFile($view, 'example.test', [['id' => self::CONFIG_OLD, 'short' => 'cccccccc', 'fact' => '20 Oct 2026 23:05']]),
+        ];
+        $html = self::render(self::VIEWS, 'status', ['restore' => $view] + $vars);
+        $text = self::words($html);
+        self::assertStringContainsString('The restore has finished. Nothing live was changed. '
+            . 'The Plesk configuration of example.test from the restore point of 20 Oct 2026 23:05 is in the file ' . $file . ' on this server, readable only by root. Nothing was applied. '
+            . 'To put it back, use Plesk\'s own tool as root: PLESK_BACKUP_PASSWORD=$(cat /etc/relical/keys/example.test.key) plesk bin pleskrestore --restore ' . $file . ' -level domains -filter list:example.test -configuration-only '
+            . 'Plesk\'s own restore may not bring back a site\'s own PHP settings; check them afterwards. '
+            . 'Delete the file afterwards: it holds the subscription\'s settings and, encrypted, its passwords.', $text);
+        self::assertStringContainsString('<code>PLESK_BACKUP_PASSWORD=$(cat /etc/relical/keys/example.test.key) plesk bin pleskrestore --restore ' . $file . ' -level domains -filter list:example.test -configuration-only</code>', $html);
+        self::assertStringNotContainsString('home directory', $html);
+        self::assertSame(4, substr_count($html, '<p id="relical-config-'), 'four paragraphs');
+
+        $failed = \Noiz\Relical\RestoreRecord::view(['subscription' => 'example.test', 'unit' => 'panel-config', 'state' => 'failed', 'request' => [], 'error' => 'snapshot cccccccc not found'], 'example.test', null, 0, true);
+        $html = self::render(self::VIEWS, 'status', ['restore' => $failed] + $vars);
+        self::assertStringContainsString('<p class="relical-error"><strong>The restore did not complete.</strong> snapshot cccccccc not found</p>', $html);
+        self::assertStringNotContainsString('pleskrestore', $html);
+    }
+
     /**
      * The status page's reload, Reload now and Back to the backups are the
      * URLs the controller builds, with the job a restore was started from
