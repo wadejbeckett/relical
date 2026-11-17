@@ -144,8 +144,8 @@ $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES 
         <?php $last = $row['last_backup']; ?>
         <tr>
             <td class="relical-nowrap"><?php echo $e($row['name']); ?></td>
-            <td><?php if ($last['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-nowrap"><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?></span><?php endif; ?></td>
-            <td class="relical-nowrap"><?php echo $row['jobs'] === '' ? '&ndash;' : $e($row['jobs']); ?></td>
+            <td><?php if ($last['word'] === ''): ?><?php echo $e(BackupJobsView::NO_VALUE); ?><?php else: ?><span class="relical-nowrap"><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?></span><?php endif; ?></td>
+            <td class="relical-nowrap"><?php echo $e($row['jobs'] === '' ? BackupJobsView::NO_VALUE : $row['jobs']); ?></td>
             <td><a href="<?php echo $e($row['restore_url']); ?>"><?php echo $e(Overview::RESTORE); ?></a></td>
         </tr>
         <?php endforeach; ?>

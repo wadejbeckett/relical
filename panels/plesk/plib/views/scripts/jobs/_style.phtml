@@ -169,10 +169,30 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 #relical-switch-how { display: inline; margin: 0 0 0 8px; white-space: nowrap; }
 #relical-job-more-box[hidden] { display: none; }
 #relical-job-leave-out { display: block; width: 100%; max-width: 420px; margin: 4px 0 0; }
-#relical-job-fixed { margin: 6px 0 14px; }
+#relical-job-fixed { margin: 6px 0 14px; max-width: 716px; }
+/* SCREENS-4 X13: the fact block is the form's own width in every state,
+   716 px: the 216 px label column (.relical-facts td:first-child, so the
+   values start at the field column, V12) and Plesk's 500 px field. Fixed
+   layout, so no Status, time or reason widens it; a long word breaks. */
+#relical-job-facts { width: 716px; max-width: 100%; table-layout: fixed; }
+#relical-job-facts td { overflow-wrap: anywhere; }
+/* SCREENS-4 X8: the count and "· {k} missing at the last check" never break apart. */
+#relical-job-saved-subscriptions .relical-hint.relical-nowrap { white-space: nowrap; }
 /* A saved job's lists below its form (SCREENS-4 5b), each under its heading. */
 #relical-job-lists > h3 { margin: 24px 0 6px; }
 #relical-job-leavers > .relical-hint { margin: 0 0 6px; }
+/* SCREENS-4 X7: a grey line under a name (Locked's, Missing at the check
+   of ..., No longer in Plesk.) is the built relical-muted, at most the
+   helper's 500 px and wrapping; measured on 17 November, one such line
+   moved "Last backup by this job" from x 621 to x 1137. Both lists give
+   that column the Jobs list's Last run width (16em, worked out below
+   from Open Sans: the widest pill with the widest time) and the Restore
+   column 4em ("Restore" is 3.60em in Open Sans regular: R 0.627, e
+   0.561, s 0.479, t 0.361, o 0.601, r 0.408, e 0.561), so both columns
+   start at the same x in both lists, whatever stands in the first. */
+#relical-job-lists .relical-table td > .relical-muted { display: inline-block; max-width: 500px; white-space: normal; }
+#relical-job-lists .relical-table > tbody > tr > td:nth-child(2) { width: 16em; }
+#relical-job-lists .relical-table > tbody > tr > td:nth-child(3) { width: 4em; }
 /* The Jobs list (SCREENS-4 V6a): Last run and Next run keep their widths
    through a reload, each as wide as its own widest cell and no wider.
    Worked out from the advance widths of Open Sans, Plesk's font (the

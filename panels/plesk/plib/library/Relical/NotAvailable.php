@@ -38,6 +38,9 @@ final class NotAvailable
     /** The class of the grey note after a disabled button. */
     public const NOTE_CLASS = 'relical-not-available';
 
+    /** The class of the span that holds a disabled button and its grey note. */
+    public const GREYED_CLASS = 'relical-greyed';
+
     /** "S3-compatible storage (not yet available)". */
     public static function label(string $label): string
     {
@@ -46,7 +49,10 @@ final class NotAvailable
 
     /**
      * A disabled button of our own markup: a span with its text (never
-     * empty), then the grey note on the same line. $note is NOTE for a part
+     * empty), then the grey note on the same line, the two in one span of
+     * GREYED_CLASS, so the note stands 12 px after the button whatever
+     * holds the pair (SCREENS-4 X12; the rule is in
+     * _not-available-style.phtml). $note is NOTE for a part
      * that is not built, or the reason a built button cannot be used yet
      * ("Add a destination first"). An empty $note prints no note: a row
      * whose pill says "Not available yet" already says it once (SCREENS-4
@@ -57,6 +63,6 @@ final class NotAvailable
         $e = static fn (string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $button = sprintf('<span class="relical-button" aria-disabled="true" id="%s">%s</span>', $e($id), $e($text));
 
-        return $note === '' ? $button : sprintf('%s <span class="%s">%s</span>', $button, self::NOTE_CLASS, $e($note));
+        return $note === '' ? $button : sprintf('<span class="%s">%s <span class="%s">%s</span></span>', self::GREYED_CLASS, $button, self::NOTE_CLASS, $e($note));
     }
 }

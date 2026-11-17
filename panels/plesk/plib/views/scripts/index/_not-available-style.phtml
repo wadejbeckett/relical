@@ -5,7 +5,18 @@
  * button, a disabled button of our own markup (a span with
  * aria-disabled="true", or a button with disabled) that looks greyed and
  * takes no pointer, and the grey pill relical-pill-off ("Off", "Not done",
- * "Not available yet"). A disabled option, radio, tick or field is greyed
+ * "Not available yet").
+ *
+ * SCREENS-4 X12: one gap, 12 px, between a disabled button and its grey
+ * note. Measured on 17 November 2026 the gap was 3.6 px on Overview (a
+ * space), 8 px on the restore page (a flex gap) and 11.6 px on a job's
+ * page (the toolbar's 8 px margin and a space). The pair stands in one
+ * span (NotAvailable::button) that is a flex box of its own: the space
+ * between the two takes no width there, the button keeps no margin, and
+ * the box's column gap is the 12 px. Where the pair is too narrow for
+ * one line (Overview's step column where subgrid is not known) the note
+ * wraps under the button at its x, 4 px lower. On a toolbar the pair
+ * keeps the 8 px after it that a button there has. A disabled option, radio, tick or field is greyed
  * by the browser and Plesk; its label carries NotAvailable::SUFFIX.
  */
 ?>
@@ -13,4 +24,7 @@
 .relical-not-available { color: #999; }
 .relical-button[aria-disabled="true"], .relical-button[aria-disabled="true"]:hover, .relical-button:disabled, .relical-button:disabled:hover { background: #f4f4f4; border-color: #ddd; color: #aaa; cursor: default; pointer-events: none; }
 .relical-pill-off { background: #eee; color: #666; }
+.relical-greyed { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.relical-greyed > .relical-button[aria-disabled="true"] { margin: 0; }
+.relical-toolbar > .relical-greyed { margin-right: 8px; }
 </style>

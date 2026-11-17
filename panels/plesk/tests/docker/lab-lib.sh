@@ -467,7 +467,7 @@ if ($check eq "tabs") {
     my @want = (
         ["relical-step-destinations", 1, "Destinations", "Where backups are stored: another server, a storage service or a disk you mounted.",
             ["link", "Add a destination", "relical-step-add-destination", "$M/index/destination-add", $none], $none ? undef : $line[0]],
-        ["relical-step-jobs", 2, "Jobs", "What is backed up and when. A new job opens with the usual settings: every subscription, every night, and one backup a month for the last 12 months.",
+        ["relical-step-jobs", 2, "Jobs", "What is backed up and when. A new job opens with the usual settings: every subscription, every night, with one backup a day kept for 14 days, one a week for 8 weeks and one a month for 12 months.",
             $none ? ["off", "Add a job", "relical-step-add-job", "Add a destination first"] : ["link", "Add a job", "relical-step-add-job", "$M/jobs/add", $state eq "dest"], $state eq "both" ? $line[1] : undef],
         ["relical-step-recovery", 3, "Recovery", "A key you keep off this server, so that a lost server can be rebuilt on a new one.",
             ["off", "Set up recovery", "relical-step-recovery-button", ""], undef],
@@ -523,7 +523,7 @@ if ($check eq "tabs") {
         my ($p) = substr($block, $end) =~ m{^<p id="relical-recover-lost">(.*?)</p>}s;
         print "no rule before the recover line\n" unless $steps =~ m{<hr\b[^>]*>\s*$};
         print "the recover line reads \"" . text($p // "") . "\", not \"Is this a new server that replaces a lost one? Recover a lost server Not available yet\"\n"
-            unless ($p // "") =~ m{^Is this a new server that replaces a lost one\? <span class="relical-button" aria-disabled="true" id="relical-recover-lost-button">Recover a lost server</span> <span class="relical-not-available">Not available yet</span>$};
+            unless ($p // "") =~ m{^Is this a new server that replaces a lost one\? (<span class="relical-greyed">)?<span class="relical-button" aria-disabled="true" id="relical-recover-lost-button">Recover a lost server</span> <span class="relical-not-available">Not available yet</span>(?(1)</span>)$};
     }
 } elsif ($check eq "notyet") {
     my $m = bare($c);

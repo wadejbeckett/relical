@@ -15,6 +15,13 @@
  * listed job's own run holds its lock the list reloads itself every
  * REFRESH_SECONDS, as a saved job's page does; not when nothing runs.
  *
+ * With no destination the greyed Add a job carries no note: the empty
+ * list's sentence says "Add a destination first." with its link
+ * (SCREENS-4 X15). A job with no result to show says why in its Last run
+ * cell, grey (X1); Keeps keeps each " ·" with the part before it, so a
+ * line never starts with it (X5); an empty cell is BackupJobsView's one
+ * mark for none (X2).
+ *
  * The list stands in its own box, which scrolls sideways when the list is
  * wider than the page; no column is dropped (SCREENS-4 V6b). A name, a
  * pill with its time and Next run never break inside, and Keeps breaks
@@ -43,7 +50,7 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
 <?php if ($this->hasDestination): ?>
     <a class="btn action" id="<?php echo $e(BackupJobsView::ADD_JOB_ID); ?>" href="<?php echo $e($this->addUrl); ?>"><?php echo $e(BackupJobsView::ADD_JOB); ?></a>
 <?php else: ?>
-    <?php echo NotAvailable::button(BackupJobsView::ADD_JOB, BackupJobsView::ADD_JOB_ID, BackupJobsView::ADD_FIRST); ?>
+    <?php echo NotAvailable::button(BackupJobsView::ADD_JOB, BackupJobsView::ADD_JOB_ID, ''); ?>
 <?php endif; ?>
 <?php if ($this->rows !== []): ?>
 <form method="post" action="<?php echo $e($this->runAllUrl); ?>" id="relical-run-all-form" class="relical-run-now">
@@ -93,8 +100,8 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
             <td><?php $covers = $row['covers']; ?><?php if ($covers['head'] !== ''): ?><span class="relical-nowrap"><?php echo $e($covers['head']); ?></span> <?php endif; ?><?php if ($covers['lead'] !== ''): ?><?php echo $e($covers['lead']); ?> <?php endif; ?><span class="relical-nowrap"><?php echo $e($covers['tail']); ?></span><?php if ($covers['except'] !== ''): ?><br><span class="relical-muted"><?php echo $e($covers['except']); ?></span><?php endif; ?></td>
             <td class="relical-nowrap"><?php echo $e($row['destination']); ?></td>
             <td><?php foreach (BackupJobsView::runsParts($row['runs']) as $i => $part): ?><?php echo $i === 0 ? $e($part) : ' <span class="relical-nowrap">' . $e($part) . '</span>'; ?><?php endforeach; ?></td>
-            <td><?php echo implode(' · ', array_map(static fn (string $part): string => '<span class="relical-nowrap">' . $e($part) . '</span>', explode(' · ', $row['keep']))); ?></td>
-            <td class="relical-list-last-run"><?php $last = $row['last_run']; ?><?php if ($last['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-nowrap"><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?></span><?php endif; ?><?php if ($last['reason'] !== ''): ?><br><span class="relical-muted"><?php echo $e($last['reason']); ?></span><?php endif; ?></td>
+            <td><?php $keeps = explode(' · ', $row['keep']); ?><?php echo implode(' ', array_map(static fn (int $i): string => '<span class="relical-nowrap">' . $e($keeps[$i]) . ($i < count($keeps) - 1 ? ' ·' : '') . '</span>', array_keys($keeps))); ?></td>
+            <td class="relical-list-last-run"><?php $last = $row['last_run']; ?><?php if ($last['word'] === '' && $last['none'] !== ''): ?><span class="relical-muted relical-nowrap"><?php echo $e($last['none']); ?></span><?php elseif ($last['word'] === ''): ?><?php echo $e(BackupJobsView::NO_VALUE); ?><?php else: ?><span class="relical-nowrap"><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?></span><?php endif; ?><?php if ($last['reason'] !== ''): ?><br><span class="relical-muted"><?php echo $e($last['reason']); ?></span><?php endif; ?></td>
             <td class="relical-list-next-run relical-nowrap"><?php $next = $row['next_run']; ?><?php if ($next['word'] !== ''): ?><span class="relical-pill <?php echo $e($next['class']); ?>"><?php echo $e($next['word']); ?></span><?php else: ?><?php echo $e($next['text']); ?><?php endif; ?></td>
         </tr>
         <?php endforeach; ?>

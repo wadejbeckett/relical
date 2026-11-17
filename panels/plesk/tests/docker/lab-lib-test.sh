@@ -590,7 +590,7 @@ setup() {
     local s1 s2 b1 b2 p1 p2
     case $1 in
         none) b1='btn action' p1='relical-pill-off">Not done' p2='relical-pill-off">Not done'
-            b2='<span class="relical-button" aria-disabled="true" id="relical-step-add-job">Add a job</span> <span class="relical-not-available">Add a destination first</span>' ;;
+            b2='<span class="relical-greyed"><span class="relical-button" aria-disabled="true" id="relical-step-add-job">Add a job</span> <span class="relical-not-available">Add a destination first</span></span>' ;;
         dest) b1='relical-button' p1='relical-pill-ok">Done' p2='relical-pill-off">Not done' s1="<div class=\"relical-muted\" id=\"relical-step-destinations-done\">$2</div>"
             b2='<a href="/modules/relical/index.php/jobs/add" class="btn action" id="relical-step-add-job">Add a job</a>' ;;
         both) b1='relical-button' p1='relical-pill-ok">Done' p2='relical-pill-ok">Done' s1="<div class=\"relical-muted\" id=\"relical-step-destinations-done\">$2</div>" s2="<div class=\"relical-muted\" id=\"relical-step-jobs-done\">$3</div>"
@@ -613,7 +613,7 @@ setup() {
     <span class="relical-step-number">2</span>
     <div class="relical-step-main">
         <div class="relical-step-name">Jobs</div>
-        <div class="relical-step-text">What is backed up and when. A new job opens with the usual settings: every subscription, every night, and one backup a month for the last 12 months.</div>
+        <div class="relical-step-text">What is backed up and when. A new job opens with the usual settings: every subscription, every night, with one backup a day kept for 14 days, one a week for 8 weeks and one a month for 12 months.</div>
         ${s2:-}
     </div>
     <div class="relical-step-action">$b2</div>
@@ -629,7 +629,7 @@ setup() {
     <div class="relical-step-state"><span class="relical-pill relical-pill-off">Not available yet</span></div>
 </div>
 <hr class="relical-rule">
-<p id="relical-recover-lost">Is this a new server that replaces a lost one? <span class="relical-button" aria-disabled="true" id="relical-recover-lost-button">Recover a lost server</span> <span class="relical-not-available">Not available yet</span></p>
+<p id="relical-recover-lost">Is this a new server that replaces a lost one? <span class="relical-greyed"><span class="relical-button" aria-disabled="true" id="relical-recover-lost-button">Recover a lost server</span> <span class="relical-not-available">Not available yet</span></span></p>
 </div>
 EOH
 }
@@ -668,7 +668,7 @@ bad_steps() { # bad_steps <sed script> <reason> [<state>]
 bad_steps 's#<h3>Set up backups in three steps</h3>#<h3>Set up backups</h3>#' 'does not start with the heading "Set up backups in three steps"'
 bad_steps 's#id="relical-step-recovery"#id="relical-step-keys"#' 'the step rows are "relical-step-destinations relical-step-jobs relical-step-keys"'
 bad_steps 's#a disk you mounted\.#a disk outside this server.#' 'step relical-step-destinations reads "Where backups are stored: another server, a storage service or a disk outside this server."'
-bad_steps 's#and one backup a month for the last 12 months\.#and backups kept for a year.#' 'step relical-step-jobs reads'
+bad_steps 's#and one a month for 12 months\.#and backups kept for a year.#' 'step relical-step-jobs reads'
 bad_steps 's#<span class="relical-not-available">Add a destination first</span>##' 'step relical-step-jobs has no disabled Add a job (#relical-step-add-job) with the grey "Add a destination first" after it'
 bad_steps 's#<span class="relical-button" aria-disabled="true" id="relical-step-add-job">Add a job</span>#<a href="/modules/relical/index.php/jobs/add" id="relical-step-add-job">Add a job</a>#' 'step relical-step-jobs: Add a job is a link, not disabled'
 bad_steps 's#relical-pill-off">Not available yet#relical-pill-off">Not set up#' 'step relical-step-recovery shows the pill "Not set up" (relical-pill-off), not "Not available yet" (relical-pill-off)'

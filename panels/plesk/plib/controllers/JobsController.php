@@ -212,19 +212,21 @@ class JobsController extends pm_Controller_Action
         }
         $destinations = $this->destinationNames();
         $results = $this->results();
-        $facts = BackupJobsView::facts($record, $results, $this->locks(), self::zone());
+        $locks = $this->locks();
+        $inJob = $members['jobs'][$id] ?? null;
+        $reason = $members['error'];
+        if ($inJob === null && $reason === '' && BackupJobsView::busy($id, $locks) === null) {
+            $read = BackupJobsView::coverageMembers(RootScripts::run('coverage.php', BackupJobsView::coverageListArgs($record), Overview::TIMEOUT));
+            [$inJob, $reason] = [$read['members'], $read['reason']];
+        }
+        // Status says why a job has no result from the list the page holds (SCREENS-4 X1).
+        $facts = BackupJobsView::facts($record, $results, $locks, self::zone(), $inJob);
 
         // The name holds no "<" or ">" (BackupJobRules), so it is safe whether Plesk escapes the title or not.
         $this->view->pageTitle = (string) $record['name'];
         $this->view->zone = self::zoneLine();
         $this->view->facts = $facts;
         $this->view->resultsMessage = $results['message'];
-        $inJob = $members['jobs'][$id] ?? null;
-        $reason = $members['error'];
-        if ($inJob === null && $reason === '' && !$facts['running']) {
-            $read = BackupJobsView::coverageMembers(RootScripts::run('coverage.php', BackupJobsView::coverageListArgs($record), Overview::TIMEOUT));
-            [$inJob, $reason] = [$read['members'], $read['reason']];
-        }
         $now = new DateTimeImmutable('now');
         // A subscription Plesk does not list has no link (null); when Plesk
         // cannot list them, no row gets a link and none is said to be gone ('').

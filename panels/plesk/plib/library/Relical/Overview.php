@@ -33,7 +33,7 @@ final class Overview
     public const STEP_DESTINATIONS_TEXT = 'Where backups are stored: another server, a storage service or a disk you mounted.';
     public const ADD_DESTINATION = 'Add a destination';
     public const STEP_JOBS = 'Jobs';
-    public const STEP_JOBS_TEXT = 'What is backed up and when. A new job opens with the usual settings: every subscription, every night, and one backup a month for the last 12 months.';
+    public const STEP_JOBS_TEXT = 'What is backed up and when. A new job opens with the usual settings: every subscription, every night, with one backup a day kept for 14 days, one a week for 8 weeks and one a month for 12 months.';
     public const ADD_JOB = 'Add a job';
     public const ADD_DESTINATION_FIRST = 'Add a destination first';
     public const STEP_RECOVERY = 'Recovery';

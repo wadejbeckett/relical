@@ -533,11 +533,11 @@ final class VisualRulesTest extends TestCase
         // V6: a name, a date with its time, a number with its unit and a pill never break inside.
         self::assertSame('white-space: nowrap;', $rules['.relical-list .relical-nowrap, .relical-list .relical-pill'] ?? null);
 
-        // The Jobs list: Name and Destination whole; Keeps breaks only after " · "; Last run's pill with its time; Next run whole.
+        // The Jobs list: Name and Destination whole; Keeps breaks only after " ·", which stays with the part before it (X5); Last run's pill with its time; Next run whole.
         $jobs = $lists['jobs'];
         self::assertStringContainsString('<td class="relical-nowrap"><a href="/jobs/edit?id=j1">Website backup</a></td>', $jobs);
         self::assertStringContainsString('<td class="relical-nowrap">Backup server</td>', $jobs);
-        self::assertStringContainsString('<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>', $jobs);
+        self::assertStringContainsString('<td><span class="relical-nowrap">14 days ·</span> <span class="relical-nowrap">8 weeks ·</span> <span class="relical-nowrap">12 months</span></td>', $jobs);
         self::assertStringContainsString('<td class="relical-list-last-run"><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> Fri 13 Nov 14:40</span></td>', $jobs);
         self::assertMatchesRegularExpression('#<td class="relical-list-next-run relical-nowrap">[^<]*</td>\s*</tr>#', $jobs);
         // V6a: Last run and Next run each have a width of their own (S4-V2).
@@ -604,8 +604,8 @@ final class VisualRulesTest extends TestCase
     public function testADisabledButtonWithAnEmptyNotePrintsNoNote(): void
     {
         self::assertSame('<span class="relical-button" aria-disabled="true" id="x">Set up recovery</span>', NotAvailable::button('Set up recovery', 'x', ''));
-        self::assertSame('<span class="relical-button" aria-disabled="true" id="x">Add a job</span> <span class="relical-not-available">Add a destination first</span>', NotAvailable::button('Add a job', 'x', 'Add a destination first'));
-        self::assertSame('<span class="relical-button" aria-disabled="true" id="x">Recover a lost server</span> <span class="relical-not-available">Not available yet</span>', NotAvailable::button('Recover a lost server', 'x'));
+        self::assertSame('<span class="relical-greyed"><span class="relical-button" aria-disabled="true" id="x">Add a job</span> <span class="relical-not-available">Add a destination first</span></span>', NotAvailable::button('Add a job', 'x', 'Add a destination first'));
+        self::assertSame('<span class="relical-greyed"><span class="relical-button" aria-disabled="true" id="x">Recover a lost server</span> <span class="relical-not-available">Not available yet</span></span>', NotAvailable::button('Recover a lost server', 'x'));
         $steps = Overview::setupSteps([], [], self::zone());
         self::assertSame(['', 'Add a destination first', ''], array_column($steps, 'note'));
         self::assertSame(NotAvailable::NOTE, $steps[2]['pill']);
@@ -707,7 +707,7 @@ final class VisualRulesTest extends TestCase
 
         $offPage = self::call(BackupJobsViewTest::class, 'edit', $off, $results, $locks);
         self::assertStringContainsString('<span class="relical-hint hint" id="relical-next-runs" aria-live="polite">Next runs once it is turned on: ' . self::SLOTS . '.</span>', $offPage);
-        self::assertStringContainsString('<tr><td>Next run</td><td>—</td></tr>', $offPage, 'the fact stays the dash');
+        self::assertStringContainsString('<tr><td>Next run</td><td>–</td></tr>', $offPage, 'the fact stays the dash, one mark for none (SCREENS-4 X2)');
         $onPage = self::call(BackupJobsViewTest::class, 'edit', $on, $results, $locks);
         self::assertStringContainsString('<span class="relical-hint hint" id="relical-next-runs" aria-live="polite">Next runs: ' . self::SLOTS . '.</span>', $onPage);
         self::assertStringNotContainsString('once it is turned on', $onPage);
@@ -734,7 +734,7 @@ final class VisualRulesTest extends TestCase
         self::assertSame('color: #777; width: 216px; box-sizing: border-box; padding-right: 16px;', self::rules('index/_destination-style.phtml')['.relical-facts td:first-child'] ?? null);
         $saved = self::destinationPages()['a saved destination'];
         self::assertStringContainsString('<table class="relical-table relical-facts">', $saved);
-        self::assertStringContainsString('<table class="relical-table relical-facts">', self::jobPage(['files', 'db']));
+        self::assertStringContainsString('<table class="relical-table relical-facts" id="relical-job-facts">', self::jobPage(['files', 'db']));
     }
 
     // ----- S4-V1c: (9) the restore pages' job row -----
@@ -1189,5 +1189,83 @@ final class VisualRulesTest extends TestCase
             . "if (more > 0) { box.appendChild(grey(more === 1 ? words.matchMoreOne : number(words.matchMore, more))); }",
             $script
         );
+    }
+
+    // ----- S4-V5a: after the look at the finished screens (SCREENS-4 0a-quinquies) -----
+
+    /**
+     * X7: the grey line under a subscription's name is at most 500 px and
+     * wraps (the built relical-muted, given the helper's width); both
+     * lists of a job's page give "Last backup by this job" the Jobs list's
+     * Last run width and the Restore column one width, so both columns
+     * start at the same x in both lists and in every state.
+     */
+    public function testTheJobPagesTwoListsHaveFixedColumns(): void
+    {
+        $rules = self::rules('jobs/_style.phtml');
+        self::assertSame('display: inline-block; max-width: 500px; white-space: normal;', $rules['#relical-job-lists .relical-table td > .relical-muted'] ?? null);
+        // The Jobs list's Last run width, worked out there from Open Sans: the widest pill with the widest time.
+        self::assertSame('width: 16em;', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(2)'] ?? null);
+        self::assertSame($rules['#relical-jobs-table .relical-list-last-run'] ?? '', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(2)']);
+        // "Restore" in Open Sans regular: 3.60em; the dash narrower.
+        self::assertSame('width: 4em;', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(3)'] ?? null);
+        // Both lists draw the same three columns inside #relical-job-lists.
+        $members = self::call(BackupJobsViewTest::class, 'inJob', [['example.test', false, '2026-11-12T09:00:00Z']], [['shop.example.test', '2026-11-12T01:00:09Z']]);
+        $page = self::call(BackupJobsViewTest::class, 'edit', self::job(['files', 'db']), self::call(BackupJobsViewTest::class, 'fixtureResults'), self::call(BackupJobsViewTest::class, 'locks'), $members);
+        $x = self::xpath($page);
+        self::assertSame(2, $x->query('//div[@id="relical-job-lists"]//table[contains(concat(" ", @class, " "), " relical-table ")]')->length);
+        foreach ($x->query('//div[@id="relical-job-lists"]//table/tbody/tr') as $row) {
+            self::assertSame(3, $x->query('./td', $row)->length);
+        }
+        self::assertSame(1, $x->query('//div[@id="relical-job-members"]//td/span[@class="relical-muted"][starts-with(., "Missing at the check of")]')->length);
+    }
+
+    /** X12: one gap, 12 px, after every greyed button of ours that carries a grey note, whatever holds it. */
+    public function testTheGreyNoteStandsTwelvePixelsAfterItsGreyedButton(): void
+    {
+        self::assertSame('<span class="relical-greyed"><span class="relical-button" aria-disabled="true" id="x">Delete</span> <span class="relical-not-available">Not available yet</span></span>', NotAvailable::button('Delete', 'x'));
+        $rules = self::rules('index/_not-available-style.phtml');
+        // The pair is one flex box: the space between them takes no width, the button no margin; the gap is the box's 12 px.
+        self::assertSame('display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px;', $rules['.relical-greyed'] ?? null);
+        self::assertSame('margin: 0;', $rules['.relical-greyed > .relical-button[aria-disabled="true"]'] ?? null);
+        self::assertSame('margin-right: 8px;', $rules['.relical-toolbar > .relical-greyed'] ?? null);
+        // No rule of ours gives the note a margin or padding of its own.
+        foreach (['index/_not-available-style.phtml', 'index/_destination-style.phtml', 'jobs/_style.phtml', 'index/index.phtml', 'restore/index.phtml', 'restore/_style.phtml'] as $file) {
+            foreach (self::rules($file) as $selector => $body) {
+                if (str_contains($selector, 'relical-not-available')) {
+                    self::assertDoesNotMatchRegularExpression('/(^|;)\s*(margin|padding)/', $body, $file . ': ' . $selector);
+                }
+            }
+        }
+        // The three pages the walk measured, and a destination's page: each note stands in its pair.
+        $jobs = ['j1' => ['name' => 'Daily backup', 'sources' => ['panel-config', 'mail', 'files', 'db']]];
+        $config = array_merge(RestoreViewTest::cases()['index']['vars'], self::call(RestoreViewTest::class, 'withJob', 'j1', true, $jobs), self::call(RestoreViewTest::class, 'configSection', self::call(RestoreViewTest::class, 'configPoints')));
+        $pages = [
+            'Overview' => self::call(OverviewPageTest::class, 'render', self::call(OverviewPageTest::class, 'noJob', [])),
+            'a job\'s page' => self::jobPage(['files', 'db']),
+            'a saved destination' => self::destinationPages()['a saved destination'],
+            'the restore page' => RestoreViewTest::render(RestoreViewTest::VIEWS, 'index', $config),
+        ];
+        foreach ($pages as $page => $html) {
+            // Every grey note after a greyed button stands in its pair.
+            self::assertGreaterThan(0, substr_count($html, '</span> <span class="relical-not-available">'), $page);
+            self::assertSame(substr_count($html, '</span> <span class="relical-not-available">'), substr_count($html, '<span class="relical-greyed"><span class="relical-button" aria-disabled="true"'), $page);
+            self::assertDoesNotMatchRegularExpression('#(?<!<span class="relical-greyed">)<span class="relical-button" aria-disabled="true" id="[^"]*">[^<]*</span> <span class="relical-not-available">#', $html, $page);
+            self::assertStringContainsString('.relical-greyed { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }', $html, $page);
+        }
+    }
+
+    /** X13, X14: the fact block and the line under Name are the form's own width, 716 px (the 216 px label column and 500 px). */
+    public function testTheFactBlockAndTheLineUnderNameHaveTheFormsWidth(): void
+    {
+        $rules = self::rules('jobs/_style.phtml');
+        self::assertSame('width: 716px; max-width: 100%; table-layout: fixed;', $rules['#relical-job-facts'] ?? null);
+        self::assertSame('overflow-wrap: anywhere;', $rules['#relical-job-facts td'] ?? null);
+        self::assertSame('margin: 6px 0 14px; max-width: 716px;', $rules['#relical-job-fixed'] ?? null);
+        // The label column stays the form's, so the values start at the field column (V12).
+        self::assertSame('color: #777; width: 216px; box-sizing: border-box; padding-right: 16px;', self::rules('index/_destination-style.phtml')['.relical-facts td:first-child'] ?? null);
+        $page = self::jobPage(['files', 'db']);
+        self::assertStringContainsString('<table class="relical-table relical-facts" id="relical-job-facts">', $page);
+        self::assertStringContainsString('<p class="relical-muted" id="relical-job-fixed">', $page);
     }
 }

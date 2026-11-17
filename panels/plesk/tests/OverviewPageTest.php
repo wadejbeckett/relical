@@ -462,7 +462,11 @@ final class OverviewPageTest extends TestCase
         self::assertSame('Set up backups in three steps', Overview::SETUP_HEADING);
         self::assertSame(['Destinations', 'Jobs', 'Recovery'], [Overview::STEP_DESTINATIONS, Overview::STEP_JOBS, Overview::STEP_RECOVERY]);
         self::assertSame('Where backups are stored: another server, a storage service or a disk you mounted.', Overview::STEP_DESTINATIONS_TEXT);
-        self::assertSame('What is backed up and when. A new job opens with the usual settings: every subscription, every night, and one backup a month for the last 12 months.', Overview::STEP_JOBS_TEXT);
+        self::assertSame('What is backed up and when. A new job opens with the usual settings: every subscription, every night, with one backup a day kept for 14 days, one a week for 8 weeks and one a month for 12 months.', Overview::STEP_JOBS_TEXT);
+        // SCREENS-4 X11: the three numbers are the Keep a new job opens with.
+        preg_match_all('/[0-9]+/', Overview::STEP_JOBS_TEXT, $m);
+        self::assertSame([BackupJobRules::DEFAULT_KEEP['daily'], BackupJobRules::DEFAULT_KEEP['weekly'], BackupJobRules::DEFAULT_KEEP['monthly']], array_map('intval', $m[0]));
+        self::assertSame(0, BackupJobRules::DEFAULT_KEEP['hourly'] + BackupJobRules::DEFAULT_KEEP['yearly'] + BackupJobRules::DEFAULT_KEEP['last'], 'no other line of Keep for the sentence to name');
         self::assertSame('A key you keep off this server, so that a lost server can be rebuilt on a new one.', Overview::STEP_RECOVERY_TEXT);
         self::assertSame(['Add a destination', 'Add a job', 'Set up recovery'], [Overview::ADD_DESTINATION, Overview::ADD_JOB, Overview::SET_UP_RECOVERY]);
         self::assertSame('Add a destination first', Overview::ADD_DESTINATION_FIRST);
@@ -545,8 +549,9 @@ final class OverviewPageTest extends TestCase
 
         $two = self::stepRow($html, 'relical-step-jobs');
         self::assertStringContainsString('<span class="relical-step-number">2</span>', $two);
-        self::assertStringContainsString('<div class="relical-step-text">What is backed up and when. A new job opens with the usual settings: every subscription, every night, and one backup a month for the last 12 months.</div>', $two);
-        self::assertStringContainsString('<span class="relical-button" aria-disabled="true" id="relical-step-add-job">Add a job</span> <span class="relical-not-available">Add a destination first</span>', $two);
+        self::assertStringContainsString('<div class="relical-step-text">What is backed up and when. A new job opens with the usual settings: every subscription, every night, with one backup a day kept for 14 days, one a week for 8 weeks and one a month for 12 months.</div>', $two);
+        // Overview's step 2 keeps its note (SCREENS-4 X15), 12 px after the button (X12).
+        self::assertStringContainsString('<span class="relical-greyed"><span class="relical-button" aria-disabled="true" id="relical-step-add-job">Add a job</span> <span class="relical-not-available">Add a destination first</span></span>', $two);
         self::assertStringNotContainsString('<a ', $two, 'a disabled button links nowhere');
         self::assertStringContainsString('<span class="relical-pill relical-pill-off">Not done</span>', $two);
 
@@ -558,7 +563,7 @@ final class OverviewPageTest extends TestCase
         self::assertStringNotContainsString('relical-not-available', $three, 'the pill says it once');
         self::assertStringContainsString('<span class="relical-pill relical-pill-off">Not available yet</span>', $three);
 
-        self::assertMatchesRegularExpression('#<hr class="relical-rule">\s*<p id="relical-recover-lost">Is this a new server that replaces a lost one\? <span class="relical-button" aria-disabled="true" id="relical-recover-lost-button">Recover a lost server</span> <span class="relical-not-available">Not available yet</span></p>\s*</div>#', $html);
+        self::assertMatchesRegularExpression('#<hr class="relical-rule">\s*<p id="relical-recover-lost">Is this a new server that replaces a lost one\? <span class="relical-greyed"><span class="relical-button" aria-disabled="true" id="relical-recover-lost-button">Recover a lost server</span> <span class="relical-not-available">Not available yet</span></span></p>\s*</div>#', $html);
         self::assertLessThan(strpos($html, 'id="relical-recover-lost"'), strpos($html, 'id="relical-step-recovery"'));
 
         self::assertStringNotContainsString('class="relical-tile', $html, 'no tiles');

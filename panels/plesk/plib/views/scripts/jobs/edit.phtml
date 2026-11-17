@@ -2,6 +2,8 @@
 /**
  * The page of one job (SCREENS-3 section 7): the facts (Status with its
  * pill, last run or the time it was turned off, reason and the Log;
+ * with no result, the sentence that says why, SCREENS-4 X1; a " ·" stays
+ * with the words before it, X5;
  * Newest good backup; Next run), the toolbar Run now · Turn off (Turn on
  * while the job is off) · Duplicate · Delete (not available yet), and the
  * form of Add a job with this job's values. The job's form is the page's
@@ -47,11 +49,11 @@ $keep = $this->savedKeep;
 <?php endif; ?>
 <div class="relical-zone"><span><?php echo $e($this->zone); ?></span></div>
 
-<table class="relical-table relical-facts">
+<table class="relical-table relical-facts" id="relical-job-facts">
     <tbody>
         <tr>
             <td>Status</td>
-            <td><?php if ($status['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-pill <?php echo $e($status['class']); ?>"><?php echo $e($status['word']); ?></span><?php if ($status['text'] !== ''): ?> <?php echo $e($status['text']); ?><?php endif; ?><?php endif; ?><?php if ($status['reason'] !== ''): ?> &middot; <?php echo $e($status['reason']); ?><?php endif; ?> &middot; <a href="<?php echo $e($this->logUrl); ?>"><?php echo $e(BackupJobsView::LOG); ?></a></td>
+            <td><?php if ($status['word'] === '' && $status['none'] !== ''): ?><?php echo $e($status['none']); ?><?php elseif ($status['word'] === ''): ?><?php echo $e(BackupJobsView::NO_VALUE); ?><?php else: ?><span class="relical-pill <?php echo $e($status['class']); ?>"><?php echo $e($status['word']); ?></span><?php if ($status['text'] !== ''): ?> <?php echo $e($status['text']); ?><?php endif; ?><?php endif; ?><?php if ($status['reason'] !== ''): ?>&nbsp;&middot; <?php echo $e($status['reason']); ?><?php endif; ?>&nbsp;&middot; <a href="<?php echo $e($this->logUrl); ?>"><?php echo $e(BackupJobsView::LOG); ?></a></td>
         </tr>
         <tr><td>Newest good backup</td><td><?php echo $e($facts['newest_good']); ?></td></tr>
         <tr><td>Next run</td><td><?php echo $e($facts['next_run']); ?></td></tr>
@@ -84,7 +86,7 @@ $keep = $this->savedKeep;
     <p class="relical-muted" id="relical-job-fixed"><?php echo $e($this->fixedLine); ?></p>
     <?php foreach ($this->savedRows as $row): ?>
     <div class="relical-dest-rows relical-job-plain" id="<?php echo $e($row['id']); ?>">
-        <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php foreach ($row['lines'] as $line): ?><?php if ($row['warn']): ?><div class="relical-hint hint" id="relical-job-saved-count"><span class="relical-pill relical-pill-warn"><?php echo $e($line); ?></span><?php $relicalSwitchShown = true; include __DIR__ . '/_switch-help.phtml'; ?></div><?php else: ?><span class="relical-hint hint"><?php echo $e($line); ?></span><?php endif; ?><?php endforeach; ?></div></div>
+        <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php foreach ($row['lines'] as $line): ?><?php if ($row['warn']): ?><div class="relical-hint hint" id="relical-job-saved-count"><span class="relical-pill relical-pill-warn"><?php echo $e($line); ?></span><?php $relicalSwitchShown = true; include __DIR__ . '/_switch-help.phtml'; ?></div><?php else: ?><span class="relical-hint hint<?php echo $row['nowrap'] ? ' relical-nowrap' : ''; ?>"><?php echo $e($line); ?></span><?php endif; ?><?php endforeach; ?></div></div>
     </div>
     <?php endforeach; ?>
     <div class="relical-dest-rows relical-job-plain" id="relical-job-saved-keep">
