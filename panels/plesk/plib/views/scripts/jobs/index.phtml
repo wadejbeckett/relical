@@ -15,9 +15,10 @@
  * listed job's own run holds its lock the list reloads itself every
  * REFRESH_SECONDS, as a saved job's page does; not when nothing runs.
  *
- * With no destination the greyed Add a job carries no note: the empty
- * list's sentence says "Add a destination first." with its link
- * (SCREENS-4 X15). A job with no result to show says why in its Last run
+ * With no destination and no job the greyed Add a job carries no note:
+ * the empty list's sentence says "Add a destination first." with its link
+ * (SCREENS-4 X15). When the jobs cannot be read, or jobs are listed, no
+ * such sentence is drawn and the button keeps its note. A job with no result to show says why in its Last run
  * cell, grey (X1); Keeps keeps each " ·" with the part before it, so a
  * line never starts with it (X5); an empty cell is BackupJobsView's one
  * mark for none (X2).
@@ -50,7 +51,7 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
 <?php if ($this->hasDestination): ?>
     <a class="btn action" id="<?php echo $e(BackupJobsView::ADD_JOB_ID); ?>" href="<?php echo $e($this->addUrl); ?>"><?php echo $e(BackupJobsView::ADD_JOB); ?></a>
 <?php else: ?>
-    <?php echo NotAvailable::button(BackupJobsView::ADD_JOB, BackupJobsView::ADD_JOB_ID, ''); ?>
+    <?php echo NotAvailable::button(BackupJobsView::ADD_JOB, BackupJobsView::ADD_JOB_ID, $this->error === '' && $this->rows === [] ? '' : BackupJobsView::ADD_FIRST); ?>
 <?php endif; ?>
 <?php if ($this->rows !== []): ?>
 <form method="post" action="<?php echo $e($this->runAllUrl); ?>" id="relical-run-all-form" class="relical-run-now">

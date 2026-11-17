@@ -4249,6 +4249,24 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('<a href="/index/destination-add">Add a destination</a> first.', $none);
     }
 
+    /**
+     * X15's condition: the note is left out only where the empty list's
+     * sentence says it. When the jobs cannot be read, or jobs are listed,
+     * with no destination, the greyed Add a job keeps its reason.
+     */
+    public function testTheGreyedAddAJobKeepsItsReasonWhenNoEmptySentenceSaysIt(): void
+    {
+        $greyed = '<span class="relical-greyed"><span class="relical-button" aria-disabled="true" id="relical-add-job">Add a job</span> <span class="relical-not-available">Add a destination first</span></span>';
+
+        $unread = self::index([], 'The jobs could not be read: jobs: the job record j1.json cannot be read', '', false);
+        self::assertStringContainsString($greyed, $unread);
+        self::assertStringNotContainsString('Add a destination</a> first.', $unread);
+
+        $listed = self::index(BackupJobsView::rows([self::job()], [], self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone()), '', '', false);
+        self::assertStringContainsString($greyed, $listed);
+        self::assertSame(1, substr_count($listed, 'Add a destination first'));
+    }
+
     /** X16: the helper under the Databases tick ends with a full stop. */
     public function testTheDatabasesHelperEndsWithAFullStop(): void
     {
