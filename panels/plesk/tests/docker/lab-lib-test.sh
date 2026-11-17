@@ -1126,10 +1126,18 @@ same_but_missed() {
 mkdir -p "$L1/s1" "$L1/s2"
 cp "$FIX_MEMBERS" "$L1/s1/job-members.json"
 sed 's/"missed": null/"missed": "2026-03-01T00:10:00Z"/' "$FIX_MEMBERS" > "$L1/s2/job-members.json"
+# The copies get a group of the tester's other than the primary one, so a
+# new file that inv_back did not give the old owner would show up: it
+# would carry the primary group.
+l1_group=
+for g in $(id -G); do [ "$g" = "$(id -g)" ] || { l1_group=$g; break; }; done
+[ -n "$l1_group" ] || fail "the tester belongs to no group but the primary one, so inv_back's kept owner cannot be checked"
 for d in s1 s2; do
+    chgrp "$l1_group" "$L1/$d/job-members.json"
     chmod 0640 "$L1/$d/job-members.json"
     cp "$L1/$d/job-members.json" "$L1/$d/before.json"
     owner=$(stat -c %u:%g "$L1/$d/job-members.json")
+    [ "$owner" = "$(id -u):$l1_group" ] || fail "the copy on $d did not take the group $l1_group: $owner"
     ib "$L1/$d/job-members.json" || fail "inv_back failed on $d: $(cat "$L1/out.txt" "$L1/err.txt")"
     n=$(grep -c '"missed": "' "$L1/$d/before.json")
     [ "$(cat "$L1/out.txt")" = "Relical's inventory state is set back one hour: $n times moved." ] || fail "inv_back printed '$(cat "$L1/out.txt")' on $d"
@@ -1167,6 +1175,37 @@ l1_let_go
 wait "$setter" || fail "inv_back failed after the lock was let go: $(cat "$L1/out.txt" "$L1/err.txt")"
 diff <(shifted "$L1/s3/before.json" 3600) <(jq -S . "$L1/s3/job-members.json") > /dev/null || fail "inv_back did not move the times after the lock was let go"
 pass "inv_back waits for the lock file job-members.lock while another process holds it, and moves the times only after that process lets go"
+
+# The lock is held from the read to the rename. The state file is a FIFO,
+# so inv_back stops inside its read with the lock taken. While it waits
+# there, a stand-in for an inventory asks for the lock; then the text, in
+# the shape JobMembers writes and long enough that working it through
+# takes a while, goes into the FIFO. The stand-in must get the lock only
+# after the set-back file has replaced the FIFO: had inv_back let go
+# after its read, the stand-in would find the FIFO still in place.
+mkdir -p "$L1/s6"
+jq --indent 4 '.jobs.j1.members = ([range(4000)] | map({key: ("6f1c2d3e-0000-4000-8000-" + ("00000000000" + tostring)[-12:]), value: {name: ("site" + tostring + ".example.test"), locked: false, missed: "2026-11-16T10:00:00Z"}}) | from_entries)' "$FIX_MEMBERS" > "$L1/s6/text.json"
+mkfifo -m 0640 "$L1/s6/job-members.json"
+ib "$L1/s6/job-members.json" &
+setter=$!
+for _ in $(seq 100); do flock -n "$L1/s6/job-members.lock" true 2>/dev/null || break; sleep 0.1; done
+if flock -n "$L1/s6/job-members.lock" true 2>/dev/null; then
+    kill "$setter" 2>/dev/null; timeout 5 cat "$L1/s6/job-members.json" > /dev/null 2>&1; wait "$setter" || true
+    fail "inv_back did not hold job-members.lock while it read the state file"
+fi
+timeout 30 perl -e 'use Fcntl qw(:flock); open(my $L, ">>", $ARGV[0]) or die "$!\n"; open(my $W, ">", $ARGV[2]) or die "$!\n"; close $W; flock($L, LOCK_EX) or die "$!\n"; print((-p $ARGV[1]) ? "fifo\n" : "file\n");' \
+    "$L1/s6/job-members.lock" "$L1/s6/job-members.json" "$L1/s6/asking" > "$L1/s6/seen.txt" 2>&1 &
+asker=$!
+for _ in $(seq 100); do [ -e "$L1/s6/asking" ] && break; sleep 0.1; done
+sleep 0.5
+timeout 30 sh -c 'cat "$1" > "$2"' _ "$L1/s6/text.json" "$L1/s6/job-members.json" || { kill "$setter" "$asker" 2>/dev/null; fail "inv_back did not read the state file"; }
+wait "$setter" || { wait "$asker" || true; fail "inv_back failed on the state file it read: $(cat "$L1/out.txt" "$L1/err.txt")"; }
+wait "$asker" || fail "the stand-in for the inventory did not get the lock: $(cat "$L1/s6/seen.txt")"
+[ "$(cat "$L1/s6/seen.txt")" = file ] || fail "the stand-in for the inventory got the lock before inv_back had saved the state: it saw '$(cat "$L1/s6/seen.txt")'"
+[ "$(cat "$L1/out.txt")" = "Relical's inventory state is set back one hour: 4000 times moved." ] || fail "inv_back printed '$(cat "$L1/out.txt")' on the FIFO"
+diff <(shifted "$L1/s6/text.json" 3600) <(jq -S . "$L1/s6/job-members.json") > /dev/null || fail "inv_back did not move the times it read from the FIFO"
+flock -n "$L1/s6/job-members.lock" true || fail "job-members.lock was still held after inv_back ended"
+pass "inv_back holds job-members.lock from the read of the state file to the rename of the new one"
 
 mkdir -p "$L1/s4"
 ib "$L1/s4/job-members.json" || fail "inv_back without a state file failed: $(cat "$L1/out.txt" "$L1/err.txt")"
