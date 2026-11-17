@@ -1,0 +1,532 @@
+<?php
+/**
+ * Add a job's Subscriptions row (SCREENS-4 3a to 3e), markup of our own
+ * included by _form-tools.phtml after the page's one Plesk form, with its
+ * own script after it.
+ *
+ * The radios are Plesk's element job_covers; the script moves them into
+ * the row, each choice's box under its radio and each choice's line after
+ * the radio's words: the count and "Show them" (grey, joined by " · ",
+ * V9 keeps them together) and, for the three choices that take chips,
+ * the button that opens the picker. The count of The whole server is
+ * written into the page (the built count); every other count reads
+ * "Counting…" until jobs/coverage (S4-E4a) answers. "Show them" opens
+ * the list of that choice under its helper; "Hide them" closes it. A
+ * picker has a search box (no name: never posted), its matches (at most
+ * MATCH_LIMIT) and its chips; the chips are written into the four hidden
+ * elements of the form (job_covers_plans, job_covers_clients,
+ * job_covers_subscriptions, job_except) as GUIDs joined by "," each time
+ * one is added or removed, and rebuilt from them as the page opens (a
+ * refused Save, Duplicate). Except is greyed and job_except emptied while
+ * "Only these subscriptions" is chosen; its chips stay. "How to switch
+ * Relical on" (_switch-help.phtml) follows the amber "0 subscriptions" of
+ * the switched-on line.
+ *
+ * Every request carries a `seq` the page raises; an older answer is
+ * dropped. An answer that is not JSON, or none within COVERAGE_WAIT_MS,
+ * reads as NEXT_RUNS_UNREACHABLE. A chip added or removed takes Plesk's
+ * field error of job_covers away (V8; a radio's change does through
+ * _refusals.phtml). Every word the script writes comes from
+ * BackupJobsView::subscriptionsScript().
+ *
+ * Without the script the rows stand below the form, the counts other than
+ * The whole server's are not shown, the pickers are not used and the four
+ * hidden elements post empty, so "The whole server" saves as built
+ * (layout rule 12).
+ *
+ * @var pm_View $this
+ */
+use Noiz\Relical\BackupJobsView;
+
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$relicalIds = BackupJobsView::subscriptionIds();
+$relicalBoxes = BackupJobsView::coversBoxes();
+$relicalUrl = isset($this->coverageUrl) ? (string) $this->coverageUrl : '';
+$relicalCount = (string) $this->subscriptions;
+// The built count of The whole server: "0 subscriptions" has no Show them; no count, no Show them.
+$relicalShown = $relicalCount !== '' && $relicalCount !== BackupJobsView::subscriptionCount(0);
+$relicalLine = static function (string $kind, string $count, bool $shown) use ($e, $relicalIds): string {
+    $id = $relicalIds['kinds'][$kind];
+
+    return sprintf(
+        '<span class="relical-count-line hint" id="%s"><span class="relical-count" id="%s">%s</span><span class="relical-count-sep"%s>%s</span><button type="button" class="relical-show-them" id="%s" aria-expanded="false" aria-controls="%s"%s>%s</button></span>',
+        $e($id['countLine']),
+        $e($id['count']),
+        $e($count),
+        $shown ? '' : ' hidden',
+        $e(BackupJobsView::COUNT_SEPARATOR),
+        $e($id['show']),
+        $e($id['list']),
+        $shown ? '' : ' hidden',
+        $e(BackupJobsView::SHOW_THEM)
+    );
+};
+$relicalPicker = static function (string $picker) use ($e, $relicalIds): string {
+    $id = $relicalIds['pickers'][$picker];
+    $placeholder = BackupJobsView::PICKER_SEARCH[$picker];
+
+    return sprintf(
+        '<div class="relical-picker" id="%s"><input type="text" class="relical-picker-search" id="%s" placeholder="%s" aria-label="%s" autocomplete="off"><div class="relical-picker-matches" id="%s" aria-live="polite"></div><div class="relical-chips" id="%s"></div></div>',
+        $e($id['box']),
+        $e($id['search']),
+        $e($placeholder),
+        $e($placeholder),
+        $e($id['matches']),
+        $e($id['chips'])
+    );
+};
+$relicalList = static fn (string $kind): string => sprintf('<div class="relical-job-list" id="%s" aria-live="polite" hidden></div>', $e($relicalIds['kinds'][$kind]['list']));
+?>
+<div class="relical-dest-rows relical-job-plain" id="relical-job-subscriptions" data-config="<?php echo $e(json_encode(BackupJobsView::subscriptionsScript($relicalUrl), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
+    <div class="relical-row"><span class="relical-label relical-label-live"><?php echo $e(BackupJobsView::SUBSCRIPTIONS); ?> *</span><div>
+        <div id="relical-job-covers-choice"></div>
+        <?php echo $relicalLine('server', $relicalCount, $relicalShown); ?>
+        <div class="relical-sub-option" id="<?php echo $e($relicalBoxes['server']); ?>">
+            <span class="relical-hint hint" id="<?php echo $e($relicalIds['kinds']['server']['help']); ?>"><?php echo $e($this->subscriptionsHelp); ?></span>
+            <?php echo $relicalList('server'); ?>
+        </div>
+        <?php echo $relicalLine('switched_on', '', false); ?>
+        <div class="relical-sub-option" id="<?php echo $e($relicalBoxes['switched_on']); ?>">
+            <span class="relical-hint hint" id="<?php echo $e($relicalIds['kinds']['switched_on']['help']); ?>"><?php echo $e(BackupJobsView::COVERS_HELP['switched_on']); ?></span>
+            <?php include __DIR__ . '/_switch-help.phtml'; ?>
+            <?php echo $relicalList('switched_on'); ?>
+        </div>
+        <?php foreach (BackupJobsView::COVERS_CHOOSE as $relicalKind => $relicalWords): ?>
+        <span class="relical-radio-line" id="<?php echo $e($relicalIds['kinds'][$relicalKind]['line']); ?>"><button type="button" class="relical-button" id="<?php echo $e($relicalIds['pickers'][$relicalKind]['button']); ?>" aria-expanded="false" aria-controls="<?php echo $e($relicalIds['pickers'][$relicalKind]['box']); ?>"><?php echo $e($relicalWords); ?></button><?php echo $relicalLine($relicalKind, '', false); ?></span>
+        <div class="relical-sub-option" id="<?php echo $e($relicalBoxes[$relicalKind]); ?>">
+            <?php echo $relicalPicker($relicalKind); ?>
+            <span class="relical-hint hint" id="<?php echo $e($relicalIds['kinds'][$relicalKind]['help']); ?>" hidden></span>
+            <?php echo $relicalList($relicalKind); ?>
+        </div>
+        <?php endforeach; ?>
+        <div id="<?php echo $e($relicalIds['except']['line']); ?>">
+            <span class="relical-except-word"><?php echo $e(BackupJobsView::EXCEPT); ?></span>
+            <button type="button" class="relical-button" id="<?php echo $e($relicalIds['pickers']['except']['button']); ?>" aria-expanded="false" aria-controls="<?php echo $e($relicalIds['pickers']['except']['box']); ?>"><?php echo $e(BackupJobsView::EXCEPT_BUTTON); ?></button><span class="relical-count-line hint" id="relical-job-except-count-line"><span class="relical-count" id="<?php echo $e($relicalIds['except']['count']); ?>"></span></span>
+            <span class="relical-hint hint" id="<?php echo $e($relicalIds['except']['help']); ?>"><?php echo $e(BackupJobsView::EXCEPT_HELP); ?></span>
+            <?php echo $relicalPicker('except'); ?>
+        </div>
+    </div></div>
+</div>
+<script type="text/javascript">
+(function () {
+    var row = document.getElementById('relical-job-subscriptions');
+    if (!row) { return; }
+    var cfg = JSON.parse(row.getAttribute('data-config'));
+    var ids = cfg.ids;
+    var words = cfg.words;
+    var kinds = Object.keys(ids.kinds);
+    var pickers = Object.keys(ids.pickers);
+    function byId(id) { return document.getElementById(id); }
+    function radio(value) { return document.querySelector('input[type="radio"][name="' + cfg.covers + '"][value="' + value + '"]'); }
+    function list(picker) { return document.querySelector('input[name="' + cfg.lists[picker] + '"]'); }
+    // "%d" is a number, "%s" each value in turn.
+    function number(template, n) { return template.split('%d').join(String(n)); }
+    function says(template) { var parts = template.split('%s'); var out = parts[0]; for (var i = 1; i < parts.length; i++) { out += (arguments[i] === undefined ? '' : arguments[i]) + parts[i]; } return out; }
+    function count(n) { return n === 1 ? words.one : number(words.many, n); }
+    function grey(text) { var span = document.createElement('span'); span.className = 'relical-hint hint'; span.textContent = text; return span; }
+
+    // The radios in their row, each choice's box under its radio (Plesk
+    // draws a radio as .indent-box > input + .indent-box-content > label)
+    // and each choice's line after its words (SCREENS-4 3a, C15).
+    var coversInput = document.querySelector('[name="' + cfg.covers + '"]');
+    var coversRow = coversInput && coversInput.closest ? coversInput.closest('.form-row') : null;
+    var choice = byId(cfg.choice);
+    if (coversRow && choice) { choice.appendChild(coversRow); }
+    kinds.forEach(function (kind) {
+        var input = radio(kind);
+        var box = input && input.closest ? input.closest('.indent-box') : null;
+        var node = byId(cfg.boxes[kind]);
+        if (box && node) { box.appendChild(node); }
+        var label = box ? box.querySelector('label') : null;
+        var line = byId(ids.kinds[kind].line);
+        if (label && line && label.parentNode) { label.parentNode.insertBefore(line, label.nextSibling); }
+    });
+    // How to switch Relical on stands after the switched-on count, its box under the helper.
+    var how = byId(ids.switch.how);
+    var howBox = byId(ids.switch.box);
+    var onLine = byId(ids.kinds.switched_on.countLine);
+    var onHelp = byId(ids.kinds.switched_on.help);
+    if (how && onLine) { onLine.appendChild(how); }
+    if (howBox && onHelp && onHelp.parentNode) { onHelp.parentNode.insertBefore(howBox, onHelp.nextSibling); }
+
+    function chosenKind() { var input = document.querySelector('input[type="radio"][name="' + cfg.covers + '"]:checked'); return input ? input.value : 'server'; }
+    function takesChips(kind) { return kind !== 'except' && pickers.indexOf(kind) >= 0; }
+    function exceptUnused() { return chosenKind() === 'subscriptions'; }
+
+    // The chips of each picker, rebuilt from the hidden elements.
+    var chips = {};
+    var items = {};
+    var opened = {};
+    var gone = {};
+    pickers.forEach(function (picker) {
+        chips[picker] = [];
+        items[picker] = null;
+        opened[picker] = false;
+        gone[picker] = {};
+        var input = list(picker);
+        (input ? input.value.split(',') : []).forEach(function (guid) {
+            guid = guid.trim();
+            if (guid !== '' && !chips[picker].some(function (chip) { return chip.guid === guid; })) { chips[picker].push({guid: guid, words: ''}); }
+        });
+    });
+    function chosen(picker, guid) { return chips[picker].some(function (chip) { return chip.guid === guid; }); }
+    function write(picker) {
+        var input = list(picker);
+        if (!input) { return; }
+        input.value = picker === 'except' && exceptUnused() ? '' : chips[picker].map(function (chip) { return chip.guid; }).join(',');
+    }
+    // A chip added or removed takes Plesk's field error of job_covers away (SCREENS-4 V8, 3f).
+    function clearRefusal() {
+        if (!coversRow) { return; }
+        Array.prototype.forEach.call(coversRow.querySelectorAll('.field-errors'), function (span) { if (span.closest('.form-row') !== coversRow) { return; } span.innerHTML = ''; span.style.display = 'none'; });
+        coversRow.classList.remove('error');
+    }
+
+    // jobs/coverage: one POST with Plesk's forgery token, the four lists and a raised seq.
+    var seq = 0;
+    function token() {
+        var input = document.querySelector('form input[name="forgery_protection_token"]:not([value=""])');
+        var meta = document.querySelector('meta[name="forgery_protection_token"]');
+        return input ? input.value : (meta ? meta.getAttribute('content') : '');
+    }
+    function ask(fields, done) {
+        seq += 1;
+        var mine = seq;
+        var parts = ['forgery_protection_token=' + encodeURIComponent(token()), 'seq=' + mine];
+        Object.keys(fields).forEach(function (name) { parts.push(encodeURIComponent(cfg.post[name]) + '=' + encodeURIComponent(fields[name])); });
+        pickers.forEach(function (picker) { var input = list(picker); if (input && input.value !== '') { parts.push(encodeURIComponent(cfg.lists[picker]) + '=' + encodeURIComponent(input.value)); } });
+        var request = new XMLHttpRequest();
+        var ended = false;
+        function end() {
+            if (ended) { return; }
+            ended = true;
+            var answer = null;
+            try { answer = JSON.parse(request.responseText); } catch (err) { answer = null; }
+            if (!answer || typeof answer !== 'object') { answer = {ok: false, reason: words.unreachable}; }
+            if (typeof answer.seq === 'number' && answer.seq !== mine) { return; }
+            if (answer.ok !== true && (typeof answer.reason !== 'string' || answer.reason === '')) { answer.reason = words.unreachable; }
+            done(answer, mine);
+        }
+        request.open('POST', cfg.url, true);
+        request.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+        request.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+        request.timeout = cfg.wait;
+        request.onreadystatechange = function () { if (request.readyState === 4) { end(); } };
+        request.ontimeout = end;
+        request.send(parts.join('&'));
+        return mine;
+    }
+
+    // A choice's count (3b): "Counting…", a number, none, or none with
+    // the helper's second sentence when it could not be had.
+    function setCount(kind, state, reason) {
+        var id = ids.kinds[kind];
+        var line = byId(id.countLine);
+        var node = byId(id.count);
+        var sep = line ? line.querySelector('.relical-count-sep') : null;
+        var show = byId(id.show);
+        var help = byId(id.help);
+        var text = state === 'counting' ? words.counting : (typeof state === 'number' ? count(state) : '');
+        var listed = typeof state === 'number' && state > 0;
+        var zero = state === 0;
+        if (node) {
+            node.textContent = text;
+            node.className = 'relical-count' + (zero && kind === 'switched_on' ? ' ' + cfg.pills.zero : '');
+        }
+        if (sep) { sep.hidden = !listed; }
+        if (show) { show.hidden = !listed; }
+        if (state !== 'counting' && !listed) { closeList(kind); }
+        if (help) {
+            var base = cfg.help[kind] || '';
+            var extra = typeof reason === 'string' ? says(words.failed, reason, words.what[kind]) : '';
+            help.textContent = base + (base !== '' && extra !== '' ? ' ' : '') + extra;
+            help.hidden = help.textContent === '';
+        }
+        if (kind === 'switched_on' && how) {
+            how.hidden = !zero;
+            if (!zero && howBox) { howBox.hidden = true; how.setAttribute('aria-expanded', 'false'); }
+        }
+    }
+    // Except's count (3d): "{n} left out", once it has chips.
+    function setExcept(state) {
+        var node = byId(ids.except.count);
+        if (!node) { return; }
+        if (chips.except.length === 0 || exceptUnused()) { node.textContent = ''; return; }
+        node.textContent = state === 'counting' ? words.counting : (typeof state === 'number' ? (state === 1 ? words.leftOutOne : number(words.leftOut, state)) : '');
+    }
+
+    // The counts every change touches read "Counting…" until the answer.
+    var countSeq = 0;
+    function askCount(touched, withExcept) {
+        if (!cfg.url) { return; }
+        touched.forEach(function (kind) { if (!takesChips(kind) || chips[kind].length > 0) { setCount(kind, 'counting'); } });
+        if (withExcept) { setExcept('counting'); }
+        countSeq = ask({op: 'count', kind: chosenKind()}, function (answer, mine) {
+            if (mine !== countSeq) { return; }
+            if (answer.ok !== true) {
+                touched.forEach(function (kind) { if (!takesChips(kind) || chips[kind].length > 0) { setCount(kind, null, answer.reason); } });
+                if (withExcept) { setExcept(null); }
+                return;
+            }
+            var counts = answer.counts || {};
+            kinds.forEach(function (kind) {
+                var n = takesChips(kind) && chips[kind].length === 0 ? null : counts[kind];
+                setCount(kind, typeof n === 'number' ? n : null);
+            });
+            setExcept(typeof answer.except === 'number' ? answer.except : null);
+            var unknown = answer.unknown || {};
+            pickers.forEach(function (picker) {
+                gone[picker] = {};
+                (Array.isArray(unknown[picker]) ? unknown[picker] : []).forEach(function (guid) { gone[picker][guid] = true; });
+                drawChips(picker);
+            });
+        });
+        // An open list follows the change.
+        kinds.forEach(function (kind) { var box = byId(ids.kinds[kind].list); if (box && !box.hidden) { askList(kind); } });
+    }
+
+    // Show them: the list of one choice under its helper (3b).
+    var listSeq = {};
+    function closeList(kind) {
+        var box = byId(ids.kinds[kind].list);
+        var show = byId(ids.kinds[kind].show);
+        listSeq[kind] = 0;
+        if (box) { box.hidden = true; box.textContent = ''; }
+        if (show) { show.textContent = words.show; show.setAttribute('aria-expanded', 'false'); }
+    }
+    function askList(kind) {
+        var box = byId(ids.kinds[kind].list);
+        if (!box || !cfg.url) { return; }
+        box.hidden = false;
+        box.textContent = '';
+        box.appendChild(grey(words.counting));
+        listSeq[kind] = ask({op: 'list', kind: kind}, function (answer, mine) {
+            if (listSeq[kind] !== mine) { return; }
+            drawList(kind, box, answer);
+        });
+    }
+    function drawList(kind, box, answer) {
+        box.textContent = '';
+        if (answer.ok !== true || !Array.isArray(answer.rows)) {
+            box.appendChild(grey(says(words.listFailed, answer.ok === true ? words.unreachable : answer.reason)));
+            return;
+        }
+        var table = document.createElement('table');
+        table.className = 'relical-table';
+        var head = table.createTHead().insertRow();
+        words.columns.forEach(function (column) { var th = document.createElement('th'); th.textContent = column; head.appendChild(th); });
+        var body = table.createTBody();
+        answer.rows.forEach(function (entry) {
+            var tr = body.insertRow();
+            var cell = tr.insertCell();
+            var name = document.createElement('span');
+            name.className = 'relical-nowrap';
+            name.textContent = typeof entry.name === 'string' ? entry.name : '';
+            cell.appendChild(name);
+            if (kind === 'switched_on' && entry.locked === true) {
+                var pill = document.createElement('span');
+                pill.className = cfg.pills.locked;
+                pill.textContent = words.locked;
+                cell.appendChild(document.createTextNode(' '));
+                cell.appendChild(pill);
+                cell.appendChild(grey(words.lockedLine));
+            }
+            tr.insertCell().textContent = typeof entry.owner === 'string' ? entry.owner : '';
+            tr.insertCell().textContent = typeof entry.plan === 'string' ? entry.plan : '';
+        });
+        box.appendChild(table);
+        var total = typeof answer.total === 'number' ? answer.total : answer.rows.length;
+        var more = total - answer.rows.length;
+        if (more > 0) { box.appendChild(grey(more === 1 ? words.moreOne : number(words.more, more))); }
+        box.appendChild(grey(total === 1 ? words.totalOne : number(words.total, total)));
+    }
+    kinds.forEach(function (kind) {
+        var show = byId(ids.kinds[kind].show);
+        if (!show) { return; }
+        show.addEventListener('click', function () {
+            var box = byId(ids.kinds[kind].list);
+            if (box && !box.hidden) { closeList(kind); return; }
+            show.textContent = words.hide;
+            show.setAttribute('aria-expanded', 'true');
+            askList(kind);
+        });
+    });
+
+    // The pickers (3c). Their items are asked once, when the picker first
+    // opens; Except's (the subscriptions the choice takes now) after
+    // every change the count follows.
+    var itemsSeq = {};
+    function askItems(picker, again) {
+        if (!cfg.url || (items[picker] !== null && !again) || (picker === 'except' && exceptUnused())) { return; }
+        items[picker] = 'asking';
+        drawMatches(picker);
+        var fields = {op: 'choices', picker: picker};
+        if (picker === 'except') { fields.kind = chosenKind(); }
+        itemsSeq[picker] = ask(fields, function (answer, mine) {
+            if (itemsSeq[picker] !== mine) { return; }
+            items[picker] = answer.ok === true && Array.isArray(answer.items) ? answer.items : {failed: answer.ok === true ? words.unreachable : answer.reason};
+            if (Array.isArray(items[picker])) { learn(picker, items[picker]); }
+            drawMatches(picker);
+            pickers.forEach(drawChips);
+        });
+    }
+    // The words of chips rebuilt from GUIDs: a picker's items name its own
+    // chips; the subscriptions' items name Except's too.
+    function learn(picker, found) {
+        var named = picker === 'subscriptions' ? ['subscriptions', 'except'] : [picker];
+        named.forEach(function (each) { chips[each].forEach(function (chip) { found.forEach(function (item) { if (item.guid === chip.guid) { chip.words = item.words; } }); }); });
+    }
+    function search(picker) { var input = byId(ids.pickers[picker].search); return input ? input.value.trim() : ''; }
+    function matches(picker) {
+        var text = search(picker).toLowerCase();
+        return Array.isArray(items[picker]) ? items[picker].filter(function (item) { return !chosen(picker, item.guid) && String(item.words).toLowerCase().indexOf(text) >= 0; }) : [];
+    }
+    function drawMatches(picker) {
+        var box = byId(ids.pickers[picker].matches);
+        if (!box) { return; }
+        box.textContent = '';
+        var found = items[picker];
+        if (found === 'asking') { box.appendChild(grey(words.counting)); return; }
+        if (found && !Array.isArray(found) && typeof found === 'object') { box.appendChild(grey(says(words.listFailed, found.failed))); return; }
+        if (!Array.isArray(found)) { return; }
+        var shown = matches(picker);
+        if (shown.length === 0) {
+            if (search(picker) !== '') { box.appendChild(grey(says(words.matchNone, search(picker)))); }
+            return;
+        }
+        shown.slice(0, cfg.matchLimit).forEach(function (item) {
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'relical-match';
+            button.textContent = item.words;
+            button.addEventListener('click', function () { add(picker, item); });
+            box.appendChild(button);
+        });
+        var more = shown.length - cfg.matchLimit;
+        if (more > 0) { box.appendChild(grey(more === 1 ? words.matchMoreOne : number(words.matchMore, more))); }
+    }
+    function drawChips(picker) {
+        var box = byId(ids.pickers[picker].chips);
+        if (!box) { return; }
+        box.textContent = '';
+        var off = picker === 'except' && exceptUnused();
+        chips[picker].forEach(function (chip) {
+            var text = gone[picker][chip.guid] ? words.gone : (chip.words !== '' ? chip.words : chip.guid);
+            var span = document.createElement('span');
+            span.className = 'relical-chip';
+            var label = document.createElement('span');
+            label.textContent = text;
+            span.appendChild(label);
+            if (picker === 'except' && !gone.except[chip.guid] && Array.isArray(items.except) && !items.except.some(function (item) { return item.guid === chip.guid; })) {
+                var note = document.createElement('span');
+                note.className = cfg.greyed;
+                note.textContent = words.notInChoice;
+                span.appendChild(note);
+            }
+            var remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'relical-chip-remove';
+            remove.textContent = words.cross;
+            remove.setAttribute('aria-label', says(words.remove, text));
+            remove.disabled = off;
+            remove.addEventListener('click', function () { take(picker, chip.guid); });
+            span.appendChild(remove);
+            box.appendChild(span);
+        });
+        showPicker(picker);
+    }
+    // A picker shows while it is open and while it has chips; its search box and matches only while open.
+    function showPicker(picker) {
+        var id = ids.pickers[picker];
+        var box = byId(id.box);
+        var input = byId(id.search);
+        var found = byId(id.matches);
+        var button = byId(id.button);
+        if (box) { box.hidden = !opened[picker] && chips[picker].length === 0; }
+        if (input) { input.hidden = !opened[picker]; }
+        if (found) { found.hidden = !opened[picker]; }
+        if (button) { button.setAttribute('aria-expanded', opened[picker] ? 'true' : 'false'); }
+    }
+    function changed(picker) {
+        write(picker);
+        clearRefusal();
+        drawChips(picker);
+        drawMatches(picker);
+        if (picker === 'except') {
+            askCount(kinds.filter(function (kind) { return kind !== 'subscriptions'; }), true);
+        } else {
+            askCount([picker], picker === chosenKind());
+            if (picker === chosenKind()) { exceptFollows(); }
+        }
+    }
+    // Except's items follow the choice: asked again while Except is open
+    // or has chips, else forgotten so its next opening asks.
+    function exceptFollows() {
+        if (opened.except || chips.except.length > 0) { askItems('except', true); } else { items.except = null; }
+    }
+    function add(picker, item) {
+        if (chosen(picker, item.guid)) { return; }
+        chips[picker].push({guid: item.guid, words: item.words});
+        changed(picker);
+    }
+    function take(picker, guid) {
+        chips[picker] = chips[picker].filter(function (chip) { return chip.guid !== guid; });
+        changed(picker);
+    }
+    pickers.forEach(function (picker) {
+        var id = ids.pickers[picker];
+        var button = byId(id.button);
+        var input = byId(id.search);
+        if (button) {
+            button.addEventListener('click', function () {
+                if (picker === 'except' && exceptUnused()) { return; }
+                opened[picker] = !opened[picker];
+                showPicker(picker);
+                if (opened[picker]) { askItems(picker, false); if (input) { input.focus(); } }
+            });
+        }
+        if (input) {
+            input.addEventListener('input', function () { drawMatches(picker); });
+            // Enter adds the first match and never sends the form.
+            input.addEventListener('keydown', function (event) {
+                if (event.key !== 'Enter' && event.keyCode !== 13) { return; }
+                event.preventDefault();
+                event.stopPropagation();
+                var first = matches(picker)[0];
+                if (first) { add(picker, first); }
+            });
+        }
+    });
+
+    // Except is greyed, and job_except empty, while "Only these
+    // subscriptions" is chosen; its chips stay in the page (3a, 3d).
+    function showKind() {
+        var off = exceptUnused();
+        var line = byId(ids.except.line);
+        var button = byId(ids.pickers.except.button);
+        var help = byId(ids.except.help);
+        if (line) { line.classList.toggle(cfg.greyed, off); }
+        if (button) { button.disabled = off; }
+        if (help) { help.textContent = off ? words.exceptNotUsed : words.exceptHelp; }
+        if (off) { opened.except = false; }
+        write('except');
+        drawChips('except');
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('input[type="radio"][name="' + cfg.covers + '"]'), function (input) {
+        input.addEventListener('change', function () {
+            showKind();
+            clearRefusal();
+            askCount([], true);
+            exceptFollows();
+        });
+    });
+
+    showKind();
+    pickers.forEach(function (picker) { write(picker); drawChips(picker); });
+    // The words of the chips a refused Save or Duplicate sent back.
+    ['plans', 'clients', 'subscriptions'].forEach(function (picker) { if (chips[picker].length > 0) { askItems(picker, false); } });
+    if (chips.except.length > 0) { askItems('subscriptions', false); askItems('except', false); }
+    // The count of The whole server is in the page; every other reads "Counting…" until the first answer.
+    askCount(kinds.filter(function (kind) { return kind !== 'server'; }), chips.except.length > 0);
+})();
+</script>

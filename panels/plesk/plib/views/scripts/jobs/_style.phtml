@@ -57,6 +57,13 @@
  * phrase still takes a line of its own under it (V9). The count of The
  * whole server and its Show them stand on the radio's line and stay
  * together (C15). The Log files tick has no indent of its own (C16).
+ *
+ * SCREENS-4 3a to 3e (task S4-E4b): each Subscriptions choice's line
+ * stays on the radio's line and does not break; Show them is a link of
+ * the hint's grey; the chips are bordered in the text's own colour, which reads in
+ * both themes; "How to switch Relical on" is a link-button as More options
+ * is. A [hidden] node of the row is hidden by the row's id, so Plesk's
+ * display rules for buttons and boxes do not show it.
  */
 include __DIR__ . '/../index/_destination-style.phtml';
 include __DIR__ . '/../index/_not-available-style.phtml';
@@ -107,13 +114,35 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 #relical-job-except { margin: 6px 0 0; }
 /* SCREENS-4 C15: the count of The whole server and Show them stand on the radio's line, as a hint, and stay together. */
 #relical-job-count-line { display: inline; margin: 0 0 0 8px; white-space: nowrap; }
+/* SCREENS-4 3a to 3e: every choice's line (its count and Show them, the button of a picker), the lists, the pickers, the chips and "How to switch Relical on". By id: the row stands inside Plesk's form. */
+#relical-job-count-line-switched-on, #relical-job-line-plans, #relical-job-line-clients, #relical-job-line-subscriptions, #relical-job-count-line-plans, #relical-job-count-line-clients, #relical-job-count-line-subscriptions, #relical-job-except-count-line { display: inline; margin: 0 0 0 8px; white-space: nowrap; }
+#relical-job-subscriptions .relical-show-them { display: inline; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+#relical-job-subscriptions .relical-job-list { margin: 4px 0 6px; }
+#relical-job-subscriptions .relical-job-list > .relical-table { margin: 0 0 4px; }
+#relical-job-subscriptions .relical-nowrap { white-space: nowrap; }
+#relical-job-subscriptions .relical-picker { margin: 4px 0 6px; }
+#relical-job-subscriptions .relical-picker-search { width: 20em; max-width: 100%; }
+#relical-job-subscriptions .relical-picker-matches { max-width: 500px; max-height: 16em; overflow-y: auto; margin: 2px 0 0; }
+#relical-job-subscriptions .relical-match { display: block; margin: 0; padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+#relical-job-subscriptions .relical-match:hover, #relical-job-subscriptions .relical-match:focus { text-decoration: underline; }
+#relical-job-subscriptions .relical-chips { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 4px 0 0; }
+#relical-job-subscriptions .relical-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 2px 1px 8px; border: 1px solid currentColor; border-radius: 12px; white-space: nowrap; }
+#relical-job-subscriptions .relical-chip-remove { margin: 0; padding: 0 6px; border: 0; background: none; color: inherit; font: inherit; line-height: 1; cursor: pointer; }
+#relical-job-subscriptions .relical-chip-remove:disabled { cursor: default; opacity: 0.5; }
+#relical-job-except > .relical-button { margin: 0 0 0 8px; }
+/* After the row's other rules, which it outranks or equals: a hidden node of the row stays hidden. */
+#relical-job-subscriptions [hidden], #relical-switch-how[hidden], #relical-switch-help[hidden] { display: none; }
+#relical-switch-help { max-width: 500px; margin: 6px 0; }
+#relical-switch-help > p { margin: 0 0 6px; }
 #job_sources-form-row, #job_covers-form-row { margin: 0; padding: 0; border: 0; }
 #job_sources-form-row > .field-name, #job_covers-form-row > .field-name { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 #job_sources-form-row > .field-value, #job_covers-form-row > .field-value { margin: 0; padding: 0; width: auto; float: none; }
 /* More options: the same link-button and box as a destination's page. */
-#relical-job-more { display: block; margin: 8px 0; padding: 0; border: 0; background: none; color: #1f8fbd; cursor: pointer; font: inherit; }
-#relical-job-more .relical-more-arrow { display: inline-block; }
-#relical-job-more[aria-expanded="true"] .relical-more-arrow { display: inline-block; transform: rotate(90deg); }
+#relical-job-more, #relical-switch-how { display: block; margin: 8px 0; padding: 0; border: 0; background: none; color: #1f8fbd; cursor: pointer; font: inherit; }
+#relical-job-more .relical-more-arrow, #relical-switch-how .relical-more-arrow { display: inline-block; }
+#relical-job-more[aria-expanded="true"] .relical-more-arrow, #relical-switch-how[aria-expanded="true"] .relical-more-arrow { display: inline-block; transform: rotate(90deg); }
+/* "How to switch Relical on" stands on the switched-on line, after the count (SCREENS-4 3e). */
+#relical-switch-how { display: inline; margin: 0 0 0 8px; white-space: nowrap; }
 #relical-job-more-box[hidden] { display: none; }
 #relical-job-leave-out { display: block; width: 100%; max-width: 420px; margin: 4px 0 0; }
 #relical-job-fixed { margin: 6px 0 14px; }

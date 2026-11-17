@@ -827,27 +827,27 @@ final class VisualRulesTest extends TestCase
     public function testTheCountAndShowThemStandOnTheRadiosLine(): void
     {
         $html = self::call(BackupJobsViewTest::class, 'add');
+        // SCREENS-4 3a, 3b (S4-E4b): the built count, then " · " and a live Show them.
         self::assertStringContainsString(
-            '<span class="relical-count-line hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count">334 subscriptions</span> · '
-            . '<span class="relical-not-available" aria-disabled="true" id="relical-job-show-them">Show them (not yet available)</span></span>',
+            '<span class="relical-count-line hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count">334 subscriptions</span><span class="relical-count-sep"> · </span>'
+            . '<button type="button" class="relical-show-them" id="relical-job-show-them" aria-expanded="false" aria-controls="relical-job-list-server">Show them</button></span>',
             $html
         );
         // The helper stays under the radio, after the line.
-        self::assertMatchesRegularExpression('#id="relical-job-count-line">.*?</span></span>\s*<span class="relical-hint hint">Every subscription\. New ones are included as they are created\.</span>#s', $html);
-        // A count that cannot be read: Show them alone, no separator.
+        self::assertMatchesRegularExpression('#id="relical-job-count-line">.*?</button></span>\s*<div class="relical-sub-option" id="relical-job-covers-server">\s*<span class="relical-hint hint" id="relical-job-help-server">Every subscription\. New ones are included as they are created\.</span>#s', $html);
+        // A count that cannot be read: no count and no Show them (3b).
         self::assertStringContainsString(
-            '<span class="relical-count-line hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count"></span>'
-            . '<span class="relical-not-available" aria-disabled="true" id="relical-job-show-them">Show them (not yet available)</span></span>',
+            '<span class="relical-count-line hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count"></span><span class="relical-count-sep" hidden> · </span>'
+            . '<button type="button" class="relical-show-them" id="relical-job-show-them" aria-expanded="false" aria-controls="relical-job-list-server" hidden>Show them</button></span>',
             self::call(BackupJobsViewTest::class, 'add', ['d1' => 'Backup server'], [], null)
         );
-        // The script puts the line after the radio's label.
+        // The script puts each choice's line after its radio's label.
         self::assertStringContainsString(
-            "var countLine = document.getElementById(cfg.covers.countLine); var serverRadio = radio(cfg.names.covers, 'server'); "
-            . "var serverLabel = serverRadio && serverRadio.closest ? serverRadio.closest('.indent-box') : null; serverLabel = serverLabel ? serverLabel.querySelector('label') : null; "
-            . "if (countLine && serverLabel && serverLabel.parentNode) { serverLabel.parentNode.insertBefore(countLine, serverLabel.nextSibling); }",
-            PageMarkup::script($html, 'relical-job')
+            "var label = box ? box.querySelector('label') : null; var line = byId(ids.kinds[kind].line); "
+            . "if (label && line && label.parentNode) { label.parentNode.insertBefore(line, label.nextSibling); }",
+            PageMarkup::script($html, 'relical-job-subscriptions')
         );
-        self::assertSame('relical-job-count-line', PageMarkup::config($html, 'relical-job')['covers']['countLine']);
+        self::assertSame('relical-job-count-line', PageMarkup::config($html, 'relical-job-subscriptions')['ids']['kinds']['server']['line']);
         $rules = self::rules('jobs/_style.phtml');
         self::assertSame('display: inline; margin: 0 0 0 8px; white-space: nowrap;', $rules['#relical-job-count-line'] ?? null);
         // C16: the Log files tick stands at the field column; the Keep boxes keep the indent of a box under a radio.

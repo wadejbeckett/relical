@@ -3,8 +3,8 @@
  * The rows of Add a job that are not fields of Plesk's form (SCREENS-3
  * 6a), included after the form: the boxes that stand under the Back up
  * radios (the two helper lines of "The whole subscription"; the ticks and
- * their helper under "Only these parts:"), the Subscriptions row with its
- * radios, its greyed buttons and the Except line, the Backup type row as
+ * their helper under "Only these parts:"), the Subscriptions row
+ * (_subscriptions.phtml, with its own script), the Backup type row as
  * plain text, the Run this job row (_runs.phtml), the Keep row (6g: the
  * two radios, the six sentences with the words after each box, the
  * helper and the result line, rendered for the values the page opens
@@ -19,9 +19,9 @@
  * it would no longer be posted. It sets the rows in SCREENS-3 6a's order
  * (BackupJobsView::FORM_ORDER) inside the form, puts the Keep radios and
  * the six Keep boxes of Plesk's form into the Keep row, each box followed
- * by its words ("days"), the Back up ticks under "Only these parts:" and
- * the Subscriptions radios into their row (they stay Plesk's fields, so
- * their names and refusals are as built), greys the ticks unless "Only
+ * by its words ("days"), the Back up ticks under "Only these parts:"
+ * (they stay Plesk's fields, so their names and refusals are as built),
+ * greys the ticks unless "Only
  * these parts:" is chosen, shows the Log files tick only while Website
  * files is part of the job, opens and closes More options, and adds "Save
  * and run now" before Plesk's Save, in Plesk's primary style, with Save
@@ -39,20 +39,14 @@
  * Keep row is shown and posted as typed, the ticks are live, and the page
  * still works (layout rule 12), without "Save and run now".
  *
- * SCREENS-4 C15: the count of The whole server and "Show them" (greyed
- * until S4-E4 makes it live) stand on that radio's line, after its words,
- * grey as a hint, separated by " · "; the radio's helper stays under it.
  * After the script, _refusals.phtml takes a field's refusal away when the
  * field changes, the Keep radios and boxes as one (V7, V8).
  *
  * @var pm_View $this
  */
 use Noiz\Relical\BackupJobsView;
-use Noiz\Relical\NotAvailable;
 
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-$greyed = static fn (string $label): string => $e(NotAvailable::label($label));
-$coversBoxes = BackupJobsView::coversBoxes();
 ?>
 <div id="relical-job" data-config="<?php echo $e(json_encode(BackupJobsView::formScript(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)); ?>">
     <div class="relical-sub-option" id="relical-job-whole">
@@ -63,28 +57,7 @@ $coversBoxes = BackupJobsView::coversBoxes();
     <div class="relical-sub-option" id="relical-job-parts">
         <span class="relical-hint hint" id="relical-job-parts-help"><?php echo $e(BackupJobsView::PARTS_HELP); ?></span>
     </div>
-    <div class="relical-dest-rows relical-job-plain" id="relical-job-subscriptions">
-        <div class="relical-row"><span class="relical-label relical-label-live"><?php echo $e(BackupJobsView::SUBSCRIPTIONS); ?> *</span><div>
-            <div id="relical-job-covers-choice"></div>
-            <div class="relical-sub-option" id="<?php echo $e($coversBoxes['server']); ?>">
-                <span class="relical-count-line hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count"><?php echo $e($this->subscriptions); ?></span><?php echo (string) $this->subscriptions !== '' ? ' · ' : ''; ?><span class="relical-not-available" aria-disabled="true" id="relical-job-show-them"><?php echo $greyed(BackupJobsView::COVERS_BUTTONS['server']); ?></span></span>
-                <span class="relical-hint hint"><?php echo $e($this->subscriptionsHelp); ?></span>
-            </div>
-            <div class="relical-sub-option" id="<?php echo $e($coversBoxes['switched_on']); ?>">
-                <span class="relical-hint hint"><?php echo $e(BackupJobsView::COVERS_HELP['switched_on']); ?></span>
-            </div>
-            <?php foreach (['plans', 'clients', 'subscriptions'] as $choice): ?>
-            <div class="relical-sub-option" id="<?php echo $e($coversBoxes[$choice]); ?>">
-                <span class="relical-button" aria-disabled="true" id="relical-job-choose-<?php echo $e($choice); ?>"><?php echo $e(BackupJobsView::COVERS_BUTTONS[$choice]); ?></span>
-            </div>
-            <?php endforeach; ?>
-            <div id="relical-job-except">
-                <span class="relical-not-available"><?php echo $e(BackupJobsView::EXCEPT); ?></span>
-                <span class="relical-button" aria-disabled="true" id="relical-job-except-button"><?php echo $e(BackupJobsView::EXCEPT_BUTTON); ?></span><span class="relical-not-available"><?php echo $e(NotAvailable::SUFFIX); ?></span>
-                <span class="relical-hint hint"><?php echo $e(BackupJobsView::EXCEPT_HELP); ?></span>
-            </div>
-        </div></div>
-    </div>
+    <?php include __DIR__ . '/_subscriptions.phtml'; ?>
     <?php foreach ($this->plainRows as $row): ?>
     <div class="relical-dest-rows relical-job-plain" id="<?php echo $e($row['id']); ?>">
         <div class="relical-row"><span class="relical-label"><?php echo $e($row['label']); ?></span><div><span><?php echo $e($row['value']); ?></span><?php if ($row['hint'] !== ''): ?><span class="relical-hint hint"><?php echo $e($row['hint']); ?></span><?php endif; ?></div></div>
@@ -235,23 +208,6 @@ $coversBoxes = BackupJobsView::coversBoxes();
             tick.disabled = true;
         });
     }
-
-    // Subscriptions: the radios in their row, each greyed choice's button
-    // and helper under it; the count of The whole server and Show them on
-    // that radio's line, after its words (SCREENS-4 C15).
-    var coversRow = rowOf(cfg.names.covers);
-    var coversChoice = document.getElementById(cfg.covers.box);
-    if (coversRow && coversChoice) { coversChoice.appendChild(coversRow); }
-    Object.keys(cfg.covers.boxes).forEach(function (value) {
-        var node = document.getElementById(cfg.covers.boxes[value]);
-        var input = radio(cfg.names.covers, value);
-        if (node && input) { under(node, input); }
-    });
-    var countLine = document.getElementById(cfg.covers.countLine);
-    var serverRadio = radio(cfg.names.covers, 'server');
-    var serverLabel = serverRadio && serverRadio.closest ? serverRadio.closest('.indent-box') : null;
-    serverLabel = serverLabel ? serverLabel.querySelector('label') : null;
-    if (countLine && serverLabel && serverLabel.parentNode) { serverLabel.parentNode.insertBefore(countLine, serverLabel.nextSibling); }
 
     // The Log files tick in More options, shown only while Website files is
     // part of the job: always with the whole subscription, else while its
