@@ -30,17 +30,37 @@ use Throwable;
  *    names one (as PleskSource::choices() reads a customer's reseller);
  *  - subscriptions (the chosen ones and Except's): <webspace><get> with a
  *    <guid> filter per subscription and gen_info: its name.
- * A GUID Plesk does not answer ok has no words, and the screens count it
- * as no longer in Plesk. A request that fails gives no words for the
- * GUIDs it asked; nothing is retried and nothing is written.
+ * A GUID a request that worked does not answer ok has no words, and the
+ * screens count it as no longer in Plesk. A request that fails is no
+ * answer about its GUIDs: they are `unread`, and the screens say they
+ * could not be read now, never that they are gone. So is a plan the
+ * administrator's read does not answer when the reseller list, or a
+ * reseller's read, fails, when the retry is not made (the pages that
+ * reload every few seconds while a job runs) or when it stops at
+ * RESELLER_RETRY resellers; and an account no customer read names when
+ * the reseller list fails. Nothing is retried and nothing is written.
  */
 final class CoverageWords
 {
+    /**
+     * At most this many resellers are asked again for the plans the
+     * administrator's read does not answer, per read(): a plan no longer in
+     * Plesk is never named by any, and every page draw would otherwise ask
+     * every reseller (the root inventory asks them all, once per run).
+     */
+    public const RESELLER_RETRY = 25;
+
     /** @var callable(string): mixed */
     private $rpc;
 
     /** @var ?list<array{id: string, login: string, guid: string}> the reseller list of this read() */
     private ?array $resellers = null;
+
+    /** Whether the reseller list of this read() could not be read. */
+    private bool $resellersFailed = false;
+
+    /** @var array{plans: array<string, true>, clients: array<string, true>, subscriptions: array<string, true>} GUIDs no request answered about, this read() */
+    private array $unread = ['plans' => [], 'clients' => [], 'subscriptions' => []];
 
     /** @param ?callable(string): mixed $rpc one API-RPC request (pm_ApiRpc; replaceable in tests) */
     public function __construct(?callable $rpc = null)
@@ -52,13 +72,51 @@ final class CoverageWords
      * The words of every GUID $records name.
      *
      * @param list<array<string, mixed>> $records job records (jobs.php list or get)
-     * @return array{plans: array<string, string>, clients: array<string, array{type: string, login: string, reseller: ?string}>, subscriptions: array<string, string>}
+     * @param bool $resellerRetry whether the plans the administrator's read does not answer are asked of the resellers (false on a page that reloads while a job runs)
+     * @return array{plans: array<string, string>, clients: array<string, array{type: string, login: string, reseller: ?string}>, subscriptions: array<string, string>, unread: array{plans: list<string>, clients: list<string>, subscriptions: list<string>}}
      *         plans: GUID => "Default Domain" or "Basic (reseller Webco)"; clients: GUID => the
-     *         account; subscriptions: GUID => name. Only GUIDs Plesk answered.
+     *         account; subscriptions: GUID => name. Only GUIDs Plesk answered. unread: by kind,
+     *         the GUIDs no request answered about (a request failed, or was not made).
      */
-    public function read(array $records): array
+    public function read(array $records, bool $resellerRetry = true): array
     {
         $this->resellers = null;
+        $this->resellersFailed = false;
+        $this->unread = ['plans' => [], 'clients' => [], 'subscriptions' => []];
+        $want = self::wanted($records);
+        $out = [
+            'plans' => $want['plans'] === [] ? [] : $this->plans($want['plans'], $resellerRetry),
+            'clients' => $want['clients'] === [] ? [] : $this->clients($want['clients']),
+            'subscriptions' => $want['subscriptions'] === [] ? [] : $this->subscriptions($want['subscriptions']),
+        ];
+        $out['unread'] = [];
+        foreach ($want as $kind => $guids) {
+            $out['unread'][$kind] = array_values(array_filter($guids, fn (string $guid): bool => isset($this->unread[$kind][$guid])));
+        }
+
+        return $out;
+    }
+
+    /**
+     * read()'s answer when Plesk cannot be asked at all: no words, and
+     * every GUID $records name unread.
+     *
+     * @param list<array<string, mixed>> $records
+     * @return array{plans: array<string, string>, clients: array<string, array{type: string, login: string, reseller: ?string}>, subscriptions: array<string, string>, unread: array{plans: list<string>, clients: list<string>, subscriptions: list<string>}}
+     */
+    public static function nothingRead(array $records): array
+    {
+        return ['plans' => [], 'clients' => [], 'subscriptions' => [], 'unread' => self::wanted($records)];
+    }
+
+    /**
+     * The GUIDs $records name, by kind, lower case, each once, in the order named.
+     *
+     * @param list<array<string, mixed>> $records
+     * @return array{plans: list<string>, clients: list<string>, subscriptions: list<string>}
+     */
+    private static function wanted(array $records): array
+    {
         $want = ['plans' => [], 'clients' => [], 'subscriptions' => []];
         foreach ($records as $record) {
             $kind = is_array($record['covers'] ?? null) ? (string) ($record['covers']['kind'] ?? '') : '';
@@ -71,13 +129,8 @@ final class CoverageWords
                 $want['subscriptions'][strtolower((string) $guid)] = true;
             }
         }
-        $guids = static fn (string $kind): array => array_map('strval', array_keys($want[$kind]));
 
-        return [
-            'plans' => $want['plans'] === [] ? [] : $this->plans($guids('plans')),
-            'clients' => $want['clients'] === [] ? [] : $this->clients($guids('clients')),
-            'subscriptions' => $want['subscriptions'] === [] ? [] : $this->subscriptions($guids('subscriptions')),
-        ];
+        return array_map(static fn (array $guids): array => array_map('strval', array_keys($guids)), $want);
     }
 
     /**
@@ -115,27 +168,48 @@ final class CoverageWords
      * @param list<string> $guids
      * @return array<string, string>
      */
-    private function plans(array $guids): array
+    private function plans(array $guids, bool $resellerRetry): array
     {
         $words = [];
-        $this->eachResult($guids, static fn (array $chunk): string => '<service-plan><get><filter>' . self::guidFilter($chunk) . '</filter></get></service-plan>', '//service-plan/get/result', static function (SimpleXMLElement $result) use (&$words): void {
+        $failed = $this->eachResult($guids, static fn (array $chunk): string => '<service-plan><get><filter>' . self::guidFilter($chunk) . '</filter></get></service-plan>', '//service-plan/get/result', static function (SimpleXMLElement $result) use (&$words): void {
             $name = trim((string) $result->name);
             if ($name !== '') {
                 $words[strtolower(trim((string) $result->guid))] = $name;
             }
         });
-        $unread = array_values(array_filter($guids, static fn (string $guid): bool => !isset($words[$guid])));
+        $this->markUnread('plans', $failed);
+        $unanswered = static function () use (&$words, $guids, $failed): array {
+            return array_values(array_filter($guids, static fn (string $guid): bool => !isset($words[$guid]) && !in_array($guid, $failed, true)));
+        };
+        $unread = $unanswered();
         if ($unread === []) {
             return self::only($words, $guids);
         }
-        foreach ($this->resellers() as $reseller) {
-            $this->eachResult($unread, static fn (array $chunk): string => '<service-plan><get><filter>' . self::guidFilter($chunk) . '</filter><owner-id>' . (int) $reseller['id'] . '</owner-id></get></service-plan>', '//service-plan/get/result', static function (SimpleXMLElement $result) use (&$words, $reseller): void {
+        $resellers = $resellerRetry ? $this->resellers() : [];
+        if (!$resellerRetry || $this->resellersFailed) {
+            $this->markUnread('plans', $unread);
+
+            return self::only($words, $guids);
+        }
+        foreach ($resellers as $i => $reseller) {
+            if ($i >= self::RESELLER_RETRY) {
+                // Not every reseller was asked: an unanswered plan may be another's.
+                $this->markUnread('plans', $unread);
+                break;
+            }
+            $missed = $this->eachResult($unread, static fn (array $chunk): string => '<service-plan><get><filter>' . self::guidFilter($chunk) . '</filter><owner-id>' . (int) $reseller['id'] . '</owner-id></get></service-plan>', '//service-plan/get/result', static function (SimpleXMLElement $result) use (&$words, $reseller): void {
                 $name = trim((string) $result->name);
                 $guid = strtolower(trim((string) $result->guid));
                 if ($name !== '' && !isset($words[$guid])) {
                     $words[$guid] = sprintf('%s (reseller %s)', $name, $reseller['login']);
                 }
             });
+            // A plan this reseller could not be asked about may be its own.
+            $this->markUnread('plans', $missed);
+            $unread = array_values(array_filter($unanswered(), fn (string $guid): bool => !isset($this->unread['plans'][$guid])));
+            if ($unread === []) {
+                break;
+            }
         }
 
         return self::only($words, $guids);
@@ -171,7 +245,7 @@ final class CoverageWords
                 $customers[] = $guid;
             }
         }
-        $this->eachResult($customers, static fn (array $chunk): string => '<customer><get><filter>' . self::guidFilter($chunk) . '</filter><dataset><gen_info/></dataset></get></customer>', '//customer/get/result', static function (SimpleXMLElement $result) use (&$out, $byId, $byLogin, $byGuid): void {
+        $failed = $this->eachResult($customers, static fn (array $chunk): string => '<customer><get><filter>' . self::guidFilter($chunk) . '</filter><dataset><gen_info/></dataset></get></customer>', '//customer/get/result', static function (SimpleXMLElement $result) use (&$out, $byId, $byLogin, $byGuid): void {
             $gen = $result->data->gen_info;
             $guid = strtolower(trim((string) ($gen->guid ?? '')));
             $login = trim((string) ($gen->login ?? ''));
@@ -184,6 +258,11 @@ final class CoverageWords
                 ?? null;
             $out[$guid] = ['type' => 'customer', 'login' => $login, 'reseller' => $reseller === null ? null : $reseller['login']];
         });
+        $this->markUnread('clients', $failed);
+        if ($this->resellersFailed) {
+            // Without the reseller list, an account no customer read names may be a reseller.
+            $this->markUnread('clients', array_values(array_filter($customers, static fn (string $guid): bool => !isset($out[$guid]))));
+        }
 
         return self::only($out, $guids);
     }
@@ -195,7 +274,7 @@ final class CoverageWords
     private function subscriptions(array $guids): array
     {
         $words = [];
-        $this->eachResult($guids, static fn (array $chunk): string => '<webspace><get><filter>' . self::guidFilter($chunk) . '</filter><dataset><gen_info/></dataset></get></webspace>', '//webspace/get/result', static function (SimpleXMLElement $result) use (&$words): void {
+        $failed = $this->eachResult($guids, static fn (array $chunk): string => '<webspace><get><filter>' . self::guidFilter($chunk) . '</filter><dataset><gen_info/></dataset></get></webspace>', '//webspace/get/result', static function (SimpleXMLElement $result) use (&$words): void {
             $gen = $result->data->gen_info;
             $name = trim((string) ($gen->name ?? ''));
             $guid = strtolower(trim((string) ($gen->guid ?? '')));
@@ -203,14 +282,15 @@ final class CoverageWords
                 $words[$guid] = $name;
             }
         });
+        $this->markUnread('subscriptions', $failed);
 
         return self::only($words, $guids);
     }
 
     /**
      * Every reseller (the administrator's list read), once per read(); none
-     * when the list cannot be read (a reseller's plan or account then has
-     * no words).
+     * when the list cannot be read (resellersFailed: a plan or account
+     * that may be a reseller's is then unread).
      *
      * @return list<array{id: string, login: string, guid: string}>
      */
@@ -223,6 +303,8 @@ final class CoverageWords
         try {
             $results = $this->call('<reseller><get><filter><all/></filter><dataset><gen-info/></dataset></get></reseller>')->xpath('//reseller/get/result') ?: [];
         } catch (Throwable $e) {
+            $this->resellersFailed = true;
+
             return $this->resellers;
         }
         foreach ($results as $result) {
@@ -239,18 +321,21 @@ final class CoverageWords
 
     /**
      * Runs one request per CHUNK GUIDs and hands each ok result to $each;
-     * a request that fails is passed over (its GUIDs get no words).
+     * a request that fails is passed over, and its GUIDs are returned.
      *
      * @param list<string>                      $guids
      * @param callable(list<string>): string     $request
      * @param callable(SimpleXMLElement): void   $each
+     * @return list<string> the GUIDs of the requests that failed
      */
-    private function eachResult(array $guids, callable $request, string $path, callable $each): void
+    private function eachResult(array $guids, callable $request, string $path, callable $each): array
     {
+        $failed = [];
         foreach (array_chunk($guids, PleskSource::CHUNK) as $chunk) {
             try {
                 $results = $this->call($request($chunk))->xpath($path) ?: [];
             } catch (Throwable $e) {
+                array_push($failed, ...$chunk);
                 continue;
             }
             foreach ($results as $result) {
@@ -258,6 +343,16 @@ final class CoverageWords
                     $each($result);
                 }
             }
+        }
+
+        return $failed;
+    }
+
+    /** @param list<string> $guids */
+    private function markUnread(string $kind, array $guids): void
+    {
+        foreach ($guids as $guid) {
+            $this->unread[$kind][$guid] = true;
         }
     }
 

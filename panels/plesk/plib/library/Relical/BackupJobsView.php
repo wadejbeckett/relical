@@ -297,6 +297,16 @@ final class BackupJobsView
         'clients' => ['1 customer or reseller no longer in Plesk', '%d customers or resellers no longer in Plesk'],
         'subscriptions' => ['1 subscription no longer in Plesk', '%d subscriptions no longer in Plesk'],
     ];
+    /**
+     * Items Plesk was not asked about, or did not answer about, while the
+     * page was drawn (CoverageWords `unread`), named after the gone ones:
+     * never said to be gone (sheet silent; 3b's "could not be ... now").
+     */
+    public const UNREAD_ITEMS = [
+        'plans' => ['1 service plan that could not be read from Plesk now', '%d service plans that could not be read from Plesk now'],
+        'clients' => ['1 customer or reseller that could not be read from Plesk now', '%d customers or resellers that could not be read from Plesk now'],
+        'subscriptions' => ['1 subscription that could not be read from Plesk now', '%d subscriptions that could not be read from Plesk now'],
+    ];
     /** A saved job's Except with no subscription. */
     public const EXCEPT_NONE = 'None';
 
@@ -784,7 +794,9 @@ final class BackupJobsView
         ];
         if ($kind !== 'subscriptions') {
             $except = self::guidsOf($record['except'] ?? []);
-            $leftOut = $kind === 'server' ? count(array_filter($except, static fn (string $guid): bool => isset($words['subscriptions'][$guid]))) : 0;
+            // Said only where the page knows it: none of Except's subscriptions unread.
+            $known = array_diff($except, array_keys($words['unread']['subscriptions'])) === $except;
+            $leftOut = $kind === 'server' && $known ? count(array_filter($except, static fn (string $guid): bool => isset($words['subscriptions'][$guid]))) : 0;
             $rows[] = [
                 'id' => 'relical-job-saved-except',
                 'label' => self::EXCEPT,
@@ -843,20 +855,22 @@ final class BackupJobsView
     }
 
     /**
-     * The Jobs list's Subscriptions cell (SCREENS-4 6a), in two parts so
-     * the count in brackets stays with the word before it (V6): `lead`,
-     * the words before the last one, may break; `tail`, the last word with
-     * " ({n})", never breaks (a cell without a count that is a number and
-     * its unit, "2 subscriptions", is all tail). `except` is the grey
-     * second line, "Except {name}" or "Except {k} subscriptions", '' with
-     * no Except. {n} is the number of subscriptions in the job's list now
-     * ($members); without it the words stand without " ({n})". "Only these
-     * subscriptions" has no count.
+     * The Jobs list's Subscriptions cell (SCREENS-4 6a), in three parts so
+     * no number stands apart from its unit and the count in brackets stays
+     * with the word before it (V6): `head`, a leading number with its unit
+     * ("1 service plan" of "1 service plan no longer in Plesk"), never
+     * breaks; `lead`, the words after it but the last, may break; `tail`,
+     * the last word with " ({n})", never breaks. Words that are only a
+     * number and its unit ("2 service plans") are all tail. `except` is the
+     * grey second line, "Except {name}" or "Except {k} subscriptions", ''
+     * with no Except. {n} is the number of subscriptions in the job's list
+     * now ($members); without it the words stand without " ({n})". "Only
+     * these subscriptions" has no count.
      *
      * @param array<string, mixed> $record
      * @param ?array{count: int} $members the job's list (JobMembersView), null when unknown
      * @param array<string, mixed> $words CoverageWords::read()
-     * @return array{lead: string, tail: string, except: string}
+     * @return array{head: string, lead: string, tail: string, except: string}
      */
     public static function coversCell(array $record, ?array $members, array $words): array
     {
@@ -866,28 +880,33 @@ final class BackupJobsView
         $one = count($items) === 1 ? $items[0] : null;
         $text = match ($kind) {
             'switched_on' => self::CELL_SWITCHED_ON,
-            'plans' => $one === null ? sprintf(self::CELL_PLANS, count($items)) : (isset($words['plans'][$one]) ? sprintf(self::CELL_PLAN, $words['plans'][$one]) : self::GONE_ITEMS['plans'][0]),
-            'clients' => $one === null ? sprintf(self::CELL_CLIENTS, count($items)) : self::clientCell($words['clients'][$one] ?? null),
-            'subscriptions' => $one === null ? sprintf(self::CELL_SUBSCRIPTIONS, count($items)) : ($words['subscriptions'][$one] ?? self::GONE_ITEMS['subscriptions'][0]),
+            'plans' => $one === null ? sprintf(self::CELL_PLANS, count($items)) : (isset($words['plans'][$one]) ? sprintf(self::CELL_PLAN, $words['plans'][$one]) : self::missingOne('plans', $one, $words)),
+            'clients' => $one === null ? sprintf(self::CELL_CLIENTS, count($items)) : (isset($words['clients'][$one]) ? self::clientCell($words['clients'][$one]) : self::missingOne('clients', $one, $words)),
+            'subscriptions' => $one === null ? sprintf(self::CELL_SUBSCRIPTIONS, count($items)) : ($words['subscriptions'][$one] ?? self::missingOne('subscriptions', $one, $words)),
             default => self::CELL_SERVER,
         };
         $count = $kind === 'subscriptions' || $members === null ? null : $members['count'];
-        $parts = explode(' ', $text);
+        $head = '';
+        if (preg_match('/^([0-9]+ (?:service plans?|customers? or resellers?|subscriptions?))(?: (.+))?$/D', $text, $m) === 1) {
+            [$head, $text] = [$m[1], $m[2] ?? ''];
+        }
+        $parts = $text === '' ? [] : explode(' ', $text);
         $tail = (string) array_pop($parts);
+        if ($tail === '') {
+            [$head, $tail] = ['', $head];
+        }
         if ($count !== null) {
             $tail .= sprintf(' (%d)', $count);
-        } elseif (count($parts) === 1 && ctype_digit($parts[0])) {
-            $tail = array_pop($parts) . ' ' . $tail;
         }
         $except = $kind === 'subscriptions' ? [] : self::guidsOf($record['except'] ?? []);
         $line = '';
         if (count($except) === 1) {
-            $line = sprintf(self::CELL_EXCEPT_ONE, $words['subscriptions'][$except[0]] ?? self::GONE_ITEMS['subscriptions'][0]);
+            $line = sprintf(self::CELL_EXCEPT_ONE, $words['subscriptions'][$except[0]] ?? self::missingOne('subscriptions', $except[0], $words));
         } elseif ($except !== []) {
             $line = sprintf(self::CELL_EXCEPT, count($except));
         }
 
-        return ['lead' => implode(' ', $parts), 'tail' => $tail, 'except' => $line];
+        return ['head' => $head, 'lead' => implode(' ', $parts), 'tail' => $tail, 'except' => $line];
     }
 
     /**
@@ -1083,28 +1102,41 @@ final class BackupJobsView
     {
         $known = [];
         $gone = 0;
+        $unread = 0;
         foreach ($guids as $guid) {
             $word = CoverageWords::itemWords($words, $kind, $guid);
-            if ($word === null) {
-                $gone++;
-            } else {
+            if ($word !== null) {
                 $known[] = $word;
+            } elseif (isset($words['unread'][$kind][$guid])) {
+                $unread++;
+            } else {
+                $gone++;
             }
         }
         usort($known, 'strnatcasecmp');
         if ($gone > 0) {
             $known[] = $gone === 1 ? self::GONE_ITEMS[$kind][0] : sprintf(self::GONE_ITEMS[$kind][1], $gone);
         }
+        if ($unread > 0) {
+            $known[] = $unread === 1 ? self::UNREAD_ITEMS[$kind][0] : sprintf(self::UNREAD_ITEMS[$kind][1], $unread);
+        }
 
         return implode(', ', $known);
     }
 
-    /** @param ?array{type: string, login: string, reseller: ?string} $client */
-    private static function clientCell(?array $client): string
+    /**
+     * The words of one item without words: unread, or no longer in Plesk.
+     *
+     * @param array{unread: array<string, array<string, true>>} $words words()
+     */
+    private static function missingOne(string $kind, string $guid, array $words): string
     {
-        if ($client === null) {
-            return self::GONE_ITEMS['clients'][0];
-        }
+        return isset($words['unread'][$kind][$guid]) ? self::UNREAD_ITEMS[$kind][0] : self::GONE_ITEMS[$kind][0];
+    }
+
+    /** @param array{type: string, login: string, reseller: ?string} $client */
+    private static function clientCell(array $client): string
+    {
         if ($client['type'] === 'reseller') {
             return sprintf(self::CELL_RESELLER, $client['login']);
         }
@@ -1127,12 +1159,19 @@ final class BackupJobsView
     }
 
     /**
+     * CoverageWords::read() with every key, `unread` as GUID sets.
+     *
      * @param array<string, mixed> $words
-     * @return array{plans: array<string, string>, clients: array<string, array{type: string, login: string, reseller: ?string}>, subscriptions: array<string, string>}
+     * @return array{plans: array<string, string>, clients: array<string, array{type: string, login: string, reseller: ?string}>, subscriptions: array<string, string>, unread: array{plans: array<string, true>, clients: array<string, true>, subscriptions: array<string, true>}}
      */
     private static function words(array $words): array
     {
-        return ['plans' => (array) ($words['plans'] ?? []), 'clients' => (array) ($words['clients'] ?? []), 'subscriptions' => (array) ($words['subscriptions'] ?? [])];
+        $unread = [];
+        foreach (['plans', 'clients', 'subscriptions'] as $kind) {
+            $unread[$kind] = array_fill_keys(array_map(static fn ($guid): string => strtolower((string) $guid), (array) ($words['unread'][$kind] ?? [])), true);
+        }
+
+        return ['plans' => (array) ($words['plans'] ?? []), 'clients' => (array) ($words['clients'] ?? []), 'subscriptions' => (array) ($words['subscriptions'] ?? []), 'unread' => $unread];
     }
 
     /**

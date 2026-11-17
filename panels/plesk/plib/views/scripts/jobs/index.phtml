@@ -90,7 +90,7 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
         <tr>
             <td class="relical-nowrap"><a href="<?php echo $e($row['url']); ?>"><?php echo $e($row['name']); ?></a></td>
             <td><?php echo $e($row['backs_up']['text']); ?><?php if ($row['backs_up']['line'] !== ''): ?><br><span class="relical-muted"><?php echo $e($row['backs_up']['line']); ?></span><?php endif; ?></td>
-            <td><?php $covers = $row['covers']; ?><?php if ($covers['lead'] !== ''): ?><?php echo $e($covers['lead']); ?> <?php endif; ?><span class="relical-nowrap"><?php echo $e($covers['tail']); ?></span><?php if ($covers['except'] !== ''): ?><br><span class="relical-muted"><?php echo $e($covers['except']); ?></span><?php endif; ?></td>
+            <td><?php $covers = $row['covers']; ?><?php if ($covers['head'] !== ''): ?><span class="relical-nowrap"><?php echo $e($covers['head']); ?></span> <?php endif; ?><?php if ($covers['lead'] !== ''): ?><?php echo $e($covers['lead']); ?> <?php endif; ?><span class="relical-nowrap"><?php echo $e($covers['tail']); ?></span><?php if ($covers['except'] !== ''): ?><br><span class="relical-muted"><?php echo $e($covers['except']); ?></span><?php endif; ?></td>
             <td class="relical-nowrap"><?php echo $e($row['destination']); ?></td>
             <td><?php foreach (BackupJobsView::runsParts($row['runs']) as $i => $part): ?><?php echo $i === 0 ? $e($part) : ' <span class="relical-nowrap">' . $e($part) . '</span>'; ?><?php endforeach; ?></td>
             <td><?php echo implode(' · ', array_map(static fn (string $part): string => '<span class="relical-nowrap">' . $e($part) . '</span>', explode(' · ', $row['keep']))); ?></td>

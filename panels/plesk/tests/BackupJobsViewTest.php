@@ -439,7 +439,7 @@ final class BackupJobsViewTest extends TestCase
             ['text' => 'Website files and databases', 'line' => ''],
             ['text' => 'Website files and databases', 'line' => ''],
         ], array_column($rows, 'backs_up'));
-        self::assertSame(array_fill(0, 3, ['lead' => 'The whole', 'tail' => 'server (1)', 'except' => '']), array_column($rows, 'covers'));
+        self::assertSame(array_fill(0, 3, ['head' => '', 'lead' => 'The whole', 'tail' => 'server (1)', 'except' => '']), array_column($rows, 'covers'));
         self::assertSame(['Lab SFTP server', 'Lab SFTP server', 'Lab SFTP server'], array_column($rows, 'destination'));
         self::assertSame(['Daily at 01:00', 'Hourly, every hour at minute 0', 'Daily at 01:00'], array_column($rows, 'runs'));
         self::assertSame(['14 days · 8 weeks · 12 months', '24 hours · 7 days', 'Every backup'], array_column($rows, 'keep'));
@@ -3684,27 +3684,30 @@ final class BackupJobsViewTest extends TestCase
         ];
     }
 
-    /** @return iterable<string, array{0: string, 1: list<string>, 2: list<string>, 3: ?int, 4: string, 5: string, 6: string}> */
+    /** @return iterable<string, array{0: string, 1: list<string>, 2: list<string>, 3: ?int, 4: string, 5: string, 6: string, 7: string}> */
     public static function subscriptionsCells(): iterable
     {
-        yield 'the whole server' => ['server', [], [], 1, 'The whole', 'server (1)', ''];
-        yield 'the whole server without a count' => ['server', [], [], null, 'The whole', 'server', ''];
-        yield 'switched on' => ['switched_on', [], [], 1, 'Relical switched', 'on (1)', ''];
-        yield 'switched on, none' => ['switched_on', [], [], 0, 'Relical switched', 'on (0)', ''];
-        yield 'switched on without a count' => ['switched_on', [], [], null, 'Relical switched', 'on', ''];
-        yield 'one service plan' => ['plans', [self::P1], [], 1, 'Service plan Default', 'Domain (1)', ''];
-        yield 'two service plans' => ['plans', [self::P1, self::P2], [], 4, '2 service', 'plans (4)', ''];
-        yield 'a service plan no longer in Plesk' => ['plans', [self::P2], [], 0, '1 service plan no longer in', 'Plesk (0)', ''];
-        yield 'a customer' => ['clients', [self::C1], [], 2, 'Customer', 'cust1 (2)', ''];
-        yield 'a reseller' => ['clients', [self::C2], [], 3, 'Reseller', 'Webco (3)', ''];
-        yield 'a reseller\'s customer' => ['clients', [self::C3], [], 1, 'Customer cust2 of reseller', 'Webco (1)', ''];
-        yield 'three customers or resellers' => ['clients', [self::C1, self::C2, self::C3], [], 3, '3 customers or', 'resellers (3)', ''];
-        yield 'three customers or resellers without a count' => ['clients', [self::C1, self::C2, self::C3], [], null, '3 customers or', 'resellers', ''];
-        yield 'one subscription, never a count' => ['subscriptions', [self::S1], [], 1, '', 'example.test', ''];
-        yield 'two subscriptions, never a count' => ['subscriptions', [self::S1, self::S2], [], 2, '', '2 subscriptions', ''];
-        yield 'Except one' => ['server', [], [self::S2], 2, 'The whole', 'server (2)', 'Except shop.example.test'];
-        yield 'Except one no longer in Plesk' => ['switched_on', [], [self::GONE_GUID], 1, 'Relical switched', 'on (1)', 'Except 1 subscription no longer in Plesk'];
-        yield 'Except several' => ['plans', [self::P1], [self::S1, self::S2], 0, 'Service plan Default', 'Domain (0)', 'Except 2 subscriptions'];
+        yield 'the whole server' => ['server', [], [], 1, '', 'The whole', 'server (1)', ''];
+        yield 'the whole server without a count' => ['server', [], [], null, '', 'The whole', 'server', ''];
+        yield 'switched on' => ['switched_on', [], [], 1, '', 'Relical switched', 'on (1)', ''];
+        yield 'switched on, none' => ['switched_on', [], [], 0, '', 'Relical switched', 'on (0)', ''];
+        yield 'switched on without a count' => ['switched_on', [], [], null, '', 'Relical switched', 'on', ''];
+        yield 'one service plan' => ['plans', [self::P1], [], 1, '', 'Service plan Default', 'Domain (1)', ''];
+        yield 'two service plans' => ['plans', [self::P1, self::P2], [], 4, '', '', '2 service plans (4)', ''];
+        yield 'a service plan no longer in Plesk' => ['plans', [self::P2], [], 0, '1 service plan', 'no longer in', 'Plesk (0)', ''];
+        yield 'a customer' => ['clients', [self::C1], [], 2, '', 'Customer', 'cust1 (2)', ''];
+        yield 'a reseller' => ['clients', [self::C2], [], 3, '', 'Reseller', 'Webco (3)', ''];
+        yield 'a reseller\'s customer' => ['clients', [self::C3], [], 1, '', 'Customer cust2 of reseller', 'Webco (1)', ''];
+        yield 'three customers or resellers' => ['clients', [self::C1, self::C2, self::C3], [], 3, '', '', '3 customers or resellers (3)', ''];
+        yield 'three customers or resellers without a count' => ['clients', [self::C1, self::C2, self::C3], [], null, '', '', '3 customers or resellers', ''];
+        yield 'one subscription, never a count' => ['subscriptions', [self::S1], [], 1, '', '', 'example.test', ''];
+        yield 'two subscriptions, never a count' => ['subscriptions', [self::S1, self::S2], [], 2, '', '', '2 subscriptions', ''];
+        yield 'Except one' => ['server', [], [self::S2], 2, '', 'The whole', 'server (2)', 'Except shop.example.test'];
+        yield 'Except one no longer in Plesk' => ['switched_on', [], [self::GONE_GUID], 1, '', 'Relical switched', 'on (1)', 'Except 1 subscription no longer in Plesk'];
+        yield 'two service plans without a count' => ['plans', [self::P1, self::P2], [], null, '', '', '2 service plans', ''];
+        yield 'a customer or reseller no longer in Plesk' => ['clients', ['c9280000-0000-4000-8000-0000000000f1'], [], 2, '1 customer or reseller', 'no longer in', 'Plesk (2)', ''];
+        yield 'a subscription no longer in Plesk' => ['subscriptions', [self::GONE_GUID], [], 1, '1 subscription', 'no longer in', 'Plesk', ''];
+        yield 'Except several' => ['plans', [self::P1], [self::S1, self::S2], 0, '', 'Service plan Default', 'Domain (0)', 'Except 2 subscriptions'];
     }
 
     /**
@@ -3717,25 +3720,56 @@ final class BackupJobsViewTest extends TestCase
      * @param list<string> $items
      * @param list<string> $except
      */
-    public function testTheSubscriptionsCellOfEachChoice(string $kind, array $items, array $except, ?int $count, string $lead, string $tail, string $line): void
+    public function testTheSubscriptionsCellOfEachChoice(string $kind, array $items, array $except, ?int $count, string $head, string $lead, string $tail, string $line): void
     {
         $record = self::choice($kind, $items, $except);
         $members = self::listed(['j1' => $count]);
         $rows = BackupJobsView::rows([$record], self::DESTINATIONS, self::fixtureResults(), self::locks(), [self::class, 'jobUrl'], self::zone(), $members, self::now(), self::itemWords());
 
-        self::assertSame(['lead' => $lead, 'tail' => $tail, 'except' => $line], $rows[0]['covers']);
+        self::assertSame(['head' => $head, 'lead' => $lead, 'tail' => $tail, 'except' => $line], $rows[0]['covers']);
+        // A number never stands apart from its unit (V6): it is in a part that never breaks.
+        self::assertDoesNotMatchRegularExpression('/^[0-9]/', $lead);
         $html = self::index($rows);
-        $cell = ($lead === '' ? '' : self::escaped($lead) . ' ') . '<span class="relical-nowrap">' . self::escaped($tail) . '</span>'
+        $cell = ($head === '' ? '' : '<span class="relical-nowrap">' . self::escaped($head) . '</span> ')
+            . ($lead === '' ? '' : self::escaped($lead) . ' ') . '<span class="relical-nowrap">' . self::escaped($tail) . '</span>'
             . ($line === '' ? '' : '<br><span class="relical-muted">' . self::escaped($line) . '</span>');
         self::assertStringContainsString('<td>' . $cell . '</td>', $html);
         self::assertStringNotContainsString('relical-pill', $cell, '"(0)" is plain text');
+    }
+
+    /**
+     * An item no request answered about (a request that failed, or a
+     * reseller not asked) is not said to be gone: the pages say it could
+     * not be read from Plesk now, counted after the gone ones; with one
+     * Except subscription unread, Except's "left out" line is not said.
+     */
+    public function testAnItemPleskWasNotAskedAboutIsNotSaidToBeGone(): void
+    {
+        $words = self::itemWords();
+        $words['unread'] = ['plans' => [self::P2], 'clients' => ['c9280000-0000-4000-8000-0000000000f1'], 'subscriptions' => [self::GONE_GUID]];
+
+        self::assertSame(['head' => '1 service plan', 'lead' => 'that could not be read from Plesk', 'tail' => 'now (3)', 'except' => ''], BackupJobsView::coversCell(self::choice('plans', [self::P2]), ['count' => 3], $words));
+        self::assertSame(['head' => '1 customer or reseller', 'lead' => 'that could not be read from Plesk', 'tail' => 'now (3)', 'except' => ''], BackupJobsView::coversCell(self::choice('clients', ['c9280000-0000-4000-8000-0000000000f1']), ['count' => 3], $words));
+        self::assertSame('1 subscription that could not be read from Plesk now', implode(' ', array_filter(array_slice(BackupJobsView::coversCell(self::choice('subscriptions', [self::GONE_GUID]), null, $words), 0, 3))));
+        self::assertSame('Except 1 subscription that could not be read from Plesk now', BackupJobsView::coversCell(self::choice('server', [], [self::GONE_GUID]), ['count' => 1], $words)['except']);
+
+        self::assertSame('Subscriptions on these service plans: Default Domain, 1 service plan no longer in Plesk', BackupJobsView::savedCovers(self::choice('plans', [self::P1, 'deadbeef-0000-4000-8000-000000000001']), $words));
+        self::assertSame('Subscriptions on these service plans: Default Domain, 1 service plan no longer in Plesk, 1 service plan that could not be read from Plesk now', BackupJobsView::savedCovers(self::choice('plans', [self::P2, self::P1, 'deadbeef-0000-4000-8000-000000000001']), $words));
+        $words['unread']['plans'][] = 'deadbeef-0000-4000-8000-000000000001';
+        self::assertSame('Subscriptions on these service plans: Default Domain, 2 service plans that could not be read from Plesk now', BackupJobsView::savedCovers(self::choice('plans', [self::P2, self::P1, 'deadbeef-0000-4000-8000-000000000001']), $words));
+
+        $rows = array_column(BackupJobsView::savedRows(self::choice('server', [], [self::S2, self::GONE_GUID]), self::DESTINATIONS, self::inJob([]), $words), null, 'id');
+        self::assertSame(['shop.example.test, 1 subscription that could not be read from Plesk now', []], [$rows['relical-job-saved-except']['value'], $rows['relical-job-saved-except']['lines']]);
+
+        // Words read before "unread" was kept (no key) still count an unanswered item as gone.
+        self::assertSame('Subscriptions on these service plans: 1 service plan no longer in Plesk', BackupJobsView::savedCovers(self::choice('plans', [self::P2]), self::itemWords()));
     }
 
     /** The cell's words, letter for letter, for the list's examples (SCREENS-4 6a) and every kind. */
     public function testTheSubscriptionsCellReadsAsTheSheetSays(): void
     {
         $words = static function (array $cell): string {
-            return trim($cell['lead'] . ' ' . $cell['tail']);
+            return implode(' ', array_filter([$cell['head'], $cell['lead'], $cell['tail']], static fn (string $part): bool => $part !== ''));
         };
         $cell = static fn (string $kind, array $items, ?int $count): array => BackupJobsView::coversCell(self::choice($kind, $items), $count === null ? null : ['count' => $count], self::itemWords());
         self::assertSame('The whole server (1)', $words($cell('server', [], 1)));

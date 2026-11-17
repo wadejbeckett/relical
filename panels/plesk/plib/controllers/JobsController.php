@@ -111,7 +111,10 @@ class JobsController extends pm_Controller_Action
         $this->view->tokenForm = $this->runAllForm();
         $results = $this->results();
         $this->view->resultsMessage = $results['message'];
-        $this->view->rows = BackupJobsView::rows($jobs, $destinations, $results, $this->locks(), [$this, 'jobUrl'], self::zone(), $listed['members'], new DateTimeImmutable('now'), self::words($jobs));
+        $locks = $this->locks();
+        // While a listed job runs the list reloads every few seconds: no reseller is asked again then (CoverageWords).
+        $running = array_filter($jobs, static fn (array $job): bool => BackupJobsView::busy((string) ($job['id'] ?? ''), $locks) !== null) !== [];
+        $this->view->rows = BackupJobsView::rows($jobs, $destinations, $results, $locks, [$this, 'jobUrl'], self::zone(), $listed['members'], new DateTimeImmutable('now'), self::words($jobs, !$running));
         $this->view->refreshSeconds = BackupJobsView::listRefreshSeconds($this->view->rows);
     }
 
@@ -235,7 +238,7 @@ class JobsController extends pm_Controller_Action
             return $domain === null ? null : pm_Context::getActionUrl('restore', 'index') . '?' . http_build_query(['dom_id' => $domain, 'job' => $id], '', '&', PHP_QUERY_RFC3986);
         };
         $this->view->fixedLine = BackupJobsView::fixedLine($record);
-        $this->view->savedRows = BackupJobsView::savedRows($record, $destinations, $inJob, self::words([$record]), $reason);
+        $this->view->savedRows = BackupJobsView::savedRows($record, $destinations, $inJob, self::words([$record], $facts['refresh_seconds'] === 0), $reason);
         $this->view->members = BackupJobsView::members($record, $inJob, $results, self::zone(), $now, $restore, $reason);
         $this->view->leavers = BackupJobsView::leavers($inJob, self::zone(), $now, $restore);
         $this->view->savedKeep = BackupJobsView::savedKeep($record);
@@ -865,17 +868,19 @@ class JobsController extends pm_Controller_Action
     /**
      * The words of the items the shown jobs name, read from Plesk in this
      * request (CoverageWords); none when Plesk cannot be asked, and every
-     * item then reads as no longer in Plesk.
+     * item then reads as could not be read now, never as gone. Without
+     * $resellerRetry (the page reloads while a job runs) no reseller is
+     * asked about a plan the administrator's read does not name.
      *
      * @param list<array<string, mixed>> $records
      * @return array<string, mixed>
      */
-    private static function words(array $records): array
+    private static function words(array $records, bool $resellerRetry): array
     {
         try {
-            return (new CoverageWords())->read($records);
+            return (new CoverageWords())->read($records, $resellerRetry);
         } catch (Throwable $e) {
-            return [];
+            return CoverageWords::nothingRead($records);
         }
     }
 

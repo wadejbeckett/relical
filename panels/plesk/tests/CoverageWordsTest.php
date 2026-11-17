@@ -52,9 +52,10 @@ final class CoverageWordsTest extends TestCase
     {
         $read = $this->words()->read([self::job('server'), self::job('switched_on')]);
 
-        self::assertSame(['plans' => [], 'clients' => [], 'subscriptions' => []], $read);
+        $none = ['plans' => [], 'clients' => [], 'subscriptions' => [], 'unread' => ['plans' => [], 'clients' => [], 'subscriptions' => []]];
+        self::assertSame($none, $read);
         self::assertSame([], $this->plesk->requests);
-        self::assertSame(['plans' => [], 'clients' => [], 'subscriptions' => []], $this->words()->read([]));
+        self::assertSame($none, $this->words()->read([]));
         self::assertSame([], $this->plesk->requests);
     }
 
@@ -103,15 +104,112 @@ final class CoverageWordsTest extends TestCase
         self::assertSame(['<webspace><get><filter><guid>' . $this->guid(2) . '</guid></filter><dataset><gen_info/></dataset></get></webspace>'], $this->plesk->requests);
     }
 
-    /** A read that fails gives no words for its kind (the screens then count those items as no longer in Plesk); the other kinds keep theirs. */
-    public function testAFailedReadGivesNoWordsForItsKindOnly(): void
+    /**
+     * A read that fails gives no words for its kind, and its GUIDs are
+     * unread, not gone: a failed request is no answer about them (the
+     * screens say they could not be read now). The other kinds keep
+     * theirs, and a GUID a read that worked does not answer is gone.
+     */
+    public function testAFailedReadLeavesItsGuidsUnreadNotGone(): void
     {
         $this->plesk->fail = static fn (string $request): ?string => str_starts_with($request, '<webspace>') ? 'Plesk is busy' : null;
 
-        $read = $this->words()->read([self::job('plans', [PleskStandIn::PLAN]), self::job('subscriptions', [$this->guid(1)])]);
+        $read = $this->words()->read([self::job('plans', [PleskStandIn::PLAN, self::GONE_PLAN]), self::job('subscriptions', [$this->guid(1)])]);
 
         self::assertSame([PleskStandIn::PLAN => 'Default Domain'], $read['plans']);
         self::assertSame([], $read['subscriptions']);
+        self::assertSame(['plans' => [], 'clients' => [], 'subscriptions' => [$this->guid(1)]], $read['unread'], 'GONE_PLAN was read and not answered: gone');
+    }
+
+    /** Without the reseller list, a plan or account the administrator's read does not name may be a reseller's: unread. */
+    public function testAFailedResellerListLeavesUnansweredPlansAndAccountsUnread(): void
+    {
+        $this->plesk->fail = static fn (string $request): ?string => str_starts_with($request, '<reseller>') ? 'Plesk is busy' : null;
+
+        $read = $this->words()->read([
+            self::job('plans', [PleskStandIn::PLAN, self::BASIC]),
+            self::job('clients', ['c5c5c5c5-0000-4000-8000-000000000005', PleskStandIn::resellerGuid(9)]),
+        ]);
+
+        self::assertSame([PleskStandIn::PLAN => 'Default Domain'], $read['plans']);
+        self::assertSame(['c5c5c5c5-0000-4000-8000-000000000005' => ['type' => 'customer', 'login' => 'cust1', 'reseller' => null]], $read['clients']);
+        self::assertSame(['plans' => [self::BASIC], 'clients' => [PleskStandIn::resellerGuid(9)], 'subscriptions' => []], $read['unread']);
+    }
+
+    /** A reseller's plan read that fails leaves the plans still unanswered unread: they may be that reseller's. */
+    public function testAFailedResellerPlanReadLeavesThePlansUnread(): void
+    {
+        $this->plesk->fail = static fn (string $request): ?string => str_contains($request, '<owner-id>9</owner-id>') ? 'Plesk is busy' : null;
+
+        $read = $this->words()->read([self::job('plans', [PleskStandIn::PLAN, self::BASIC])]);
+
+        self::assertSame([PleskStandIn::PLAN => 'Default Domain'], $read['plans']);
+        self::assertSame([self::BASIC], $read['unread']['plans']);
+    }
+
+    /**
+     * The pages that reload every few seconds while a job runs ask no
+     * reseller again: a plan the administrator's read does not name is
+     * unread there, and one request is made.
+     */
+    public function testWithoutTheResellerRetryAnUnansweredPlanIsUnread(): void
+    {
+        $read = $this->words()->read([self::job('plans', [PleskStandIn::PLAN, self::BASIC, self::GONE_PLAN])], false);
+
+        self::assertSame([PleskStandIn::PLAN => 'Default Domain'], $read['plans']);
+        self::assertSame([self::BASIC, self::GONE_PLAN], $read['unread']['plans']);
+        self::assertSame(1, $this->plesk->count('service-plan'));
+        self::assertSame(0, $this->plesk->count('reseller'));
+    }
+
+    /** The reseller retry stops at the first reseller that names every plan still unanswered. */
+    public function testTheResellerRetryStopsWhenEveryPlanIsNamed(): void
+    {
+        $this->plesk->resellers = [
+            9 => ['login' => 'res1', 'plans' => [self::BASIC => []]],
+            10 => ['login' => 'res2', 'plans' => []],
+            11 => ['login' => 'res3', 'plans' => []],
+        ];
+
+        $read = $this->words()->read([self::job('plans', [self::BASIC])]);
+
+        self::assertSame([self::BASIC => 'Basic (reseller res1)'], $read['plans']);
+        self::assertSame([], $read['unread']['plans']);
+        self::assertSame(2, $this->plesk->count('service-plan'), 'the administrator\'s read and res1\'s only');
+    }
+
+    /**
+     * A plan no reseller names is asked of at most RESELLER_RETRY resellers
+     * per read: past them it is unread (not said to be gone); with fewer
+     * resellers, every one asked and none naming it, it is gone.
+     */
+    public function testTheResellerRetryAsksAtMostSomanyResellers(): void
+    {
+        $resellers = [];
+        for ($id = 20; $id < 20 + CoverageWords::RESELLER_RETRY + 1; $id++) {
+            $resellers[$id] = ['login' => 'res' . $id, 'plans' => []];
+        }
+        $this->plesk->resellers = $resellers;
+
+        $read = $this->words()->read([self::job('plans', [self::GONE_PLAN])]);
+
+        self::assertSame([], $read['plans']);
+        self::assertSame([self::GONE_PLAN], $read['unread']['plans']);
+        self::assertSame(1 + CoverageWords::RESELLER_RETRY, $this->plesk->count('service-plan'));
+
+        array_pop($this->plesk->resellers);
+        $this->plesk->requests = [];
+        $read = $this->words()->read([self::job('plans', [self::GONE_PLAN])]);
+        self::assertSame([], $read['unread']['plans'], 'every reseller answered: gone');
+    }
+
+    /** When Plesk cannot be asked at all, every GUID the jobs name is unread. */
+    public function testNothingReadLeavesEveryGuidUnread(): void
+    {
+        self::assertSame(
+            ['plans' => [], 'clients' => [], 'subscriptions' => [], 'unread' => ['plans' => [self::BASIC], 'clients' => [], 'subscriptions' => [self::GONE, $this->guid(1)]]],
+            CoverageWords::nothingRead([self::job('plans', [strtoupper(self::BASIC)], [self::GONE]), self::job('server', [], [$this->guid(1), self::GONE])]),
+        );
     }
 
     public function testManyGuidsAreAskedInChunks(): void
