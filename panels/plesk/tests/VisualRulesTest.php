@@ -1338,9 +1338,12 @@ final class VisualRulesTest extends TestCase
     /**
      * X7: the grey line under a subscription's name is at most 500 px and
      * wraps (the built relical-muted, given the helper's width); both
-     * lists of a job's page give "Last backup by this job" the Jobs list's
-     * Last run width and the Restore column one width, so both columns
-     * start at the same x in both lists and in every state.
+     * lists of a job's page share one rule per column on
+     * #relical-job-lists in jobs/_style.phtml: since S4-V7 the first
+     * column is 500 px (518 with its padding) and the second 16em, and
+     * the Restore column has no width and takes the rest of the list's
+     * width, so the last two columns start at the same x in both lists
+     * and in every state.
      */
     public function testTheJobPagesTwoListsHaveFixedColumns(): void
     {

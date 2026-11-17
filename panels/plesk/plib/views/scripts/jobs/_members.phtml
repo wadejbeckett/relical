@@ -9,10 +9,13 @@
  * whose backups stay as they are (rules 4 and 5). At most
  * BackupJobsView::MEMBERS_ROWS rows each, then a grey line, and the foot
  * counting every one. Nothing on this page removes anything. The grey
- * line under a name is at most 500 px wide, and both lists give their
- * second and third columns one width each, so those columns stand at
- * the same x in both lists and in every state (SCREENS-4 X7,
- * jobs/_style.phtml); one leaver takes the singular sentence (X9).
+ * line under a name is at most 500 px wide. Both lists share the
+ * column rules on #relical-job-lists in jobs/_style.phtml: the first
+ * column is 500 px (518 with its padding), the second 16em, and the
+ * Restore column has no width and takes the rest of the list's width,
+ * so the last two columns stand at the same x in both lists and in
+ * every state (SCREENS-4 X7, S4-V7); one leaver takes the singular
+ * sentence (X9).
  *
  * @var pm_View $this
  */
