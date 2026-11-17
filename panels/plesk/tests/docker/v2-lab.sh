@@ -26,11 +26,15 @@
 #               job there (the destination's record keeps "preset", the
 #               job has no Runs and runs only by Run now); install PREV_ZIP
 #               (the release before ZIP) in place and add two jobs there as
-#               the owner's slice 2 lab has them, each run once; then
-#               install ZIP and check that every destination and job record
-#               is byte for byte as before, config.json's job entries, each
-#               job's snapshots and the restic forget command lines are as
-#               before, the pages read the old records, the release 1
+#               the owner's slice 2 lab has them, each run once (from SLICE
+#               4 also a third, a whole-subscription job of that release);
+#               then install ZIP and check that every destination and job
+#               record is byte for byte as before, config.json's job
+#               entries, each job's snapshots and the restic forget command
+#               lines are as before (from SLICE 4 the whole-subscription
+#               job's entry gains Plesk configuration, and its first run
+#               after the upgrade backs it up), the pages read the old
+#               records, the release 1
 #               destination still lists, opens, tests, backs up and loses
 #               "preset" at its next save, and one elapse of the jobs
 #               timer starts nothing for the job without Runs
@@ -60,9 +64,11 @@
 #                  has it (required for the upgrade part)
 #   NEXT_ZIP=<path> a throwaway package of the same version with the
 #                  release raised by one and every stamp of it changed,
-#                  built from a scratch copy of the commit; the regression
-#                  part's step 6 installs it over ZIP. Without it, step 6
-#                  installs ZIP with only meta.xml's release raised.
+#                  built from a scratch copy of the commit (for slice 4's
+#                  release 5, a release 6 kept out of the packages folder
+#                  and deleted after the run); the regression part's step
+#                  6 installs it over ZIP. Without it, step 6 installs ZIP
+#                  with only meta.xml's release raised.
 #   NAME=<prefix>  the lab's name (default relical-v2-<SLICE>); containers
 #                  and the network are <prefix>-reg-* in the regression
 #                  part, <prefix>-up-* in the upgrade part and <prefix>-*
@@ -341,6 +347,9 @@ regression() {
     listed db | grep -q "^$DB1" || fail "0.3.0 does not list its own db backup $DB1"
     listed mail | grep -q "^$MAIL1" || fail "0.3.0 does not list its own mail backup $MAIL1"
     KEPT030=$(kept030)
+    # Slice 4 (regression_4): example.test's lock, its sync with its plans
+    # and its 0.3.0 plan-items, which the upgrade must leave as they are.
+    if [ "$SLICE" -ge 4 ]; then SYNC030=$(sync_state example.test); fi
     ok "0.3.0 backed up mail $MAIL1, files $FILES1, db $DB1 and the Plesk configuration"
 
     say "regression 5. upgrade to $PKG_VERSION-$PKG_RELEASE"
@@ -2832,6 +2841,583 @@ regression_3() {
     KEPT030=$(kept030)
 }
 
+# ---------------------------------------------------------------------------
+# Slice 4: which subscriptions a job takes, the switch Backup with Relical,
+# and Plesk configuration in a job (plan rev2, slice 4; SCREENS-4.md, cited
+# by section; S4-CONFIG-ROUTE.md). Every word a check compares is copied
+# from SCREENS-4.md.
+
+# The permission Plesk draws as "Backup with Relical" (SCREENS-4 section 2).
+SWITCH=relical_backup
+# PanelConfigAtOnce (S4-L0.json, verdict (a); S4-CONFIG-ROUTE.md section 3,
+# step 4): at most this many Plesk configuration calls hold a slot at once.
+PANEL_CONFIG_AT_ONCE=4
+# The core's staging folder (contract 0.4.0, "Plesk configuration in a
+# job") and the folder Plesk stages a piped dump in (S4-CONFIG-ROUTE.md
+# section 13).
+STAGING=/var/lib/relical/staging
+PSA_TMP=/opt/psa/tmp
+
+# plan_switch_off <what>: `plesk bin service_plan --info 'Default Domain'`
+# shows Backup with Relical, and shows it off (SCREENS-4 section 2: off on
+# every plan that exists or is made; rule 8). Plesk's own words for the
+# line are kept in $WORK/plan-info.txt.
+plan_switch_off() {
+    local line
+    px "plesk bin service_plan --info 'Default Domain'" > "$WORK/plan-info.txt" 2>&1 || fail "$1: plesk bin service_plan --info 'Default Domain': $(head -c 600 "$WORK/plan-info.txt")"
+    line=$(grep -F 'Backup with Relical' "$WORK/plan-info.txt") || fail "$1: service_plan --info 'Default Domain' does not show Backup with Relical: $(grep -i relical "$WORK/plan-info.txt" | tr '\n' ';')"
+    [ "$(grep -c . <<<"$line")" = 1 ] && [[ $line =~ ^[[:space:]]*Backup\ with\ Relical:?[[:space:]]+(false|Off|off|No|no)[[:space:]]*$ ]] \
+        || fail "$1: service_plan --info 'Default Domain' shows Backup with Relical as '$line', not off"
+    printf '%s' "$line"
+}
+
+# sync_state <subscription>: what Plesk says of the subscription's lock and
+# its sync with its plans (webspace get, subscriptions/subscription/locked
+# and synchronized) and the plan-items of its entry in the inventory as
+# the core reads it (inventory.php through relical-root), one line each
+# (finding F6 safety-and-screens: registering relical_backup must neither
+# lock a subscription nor put it out of sync, since PleskSource marks such
+# a subscription customised, which changes the 0.3.0 plan-items scope).
+sync_state() {
+    local out
+    lab_word subscription "$1"
+    xmlapi sync-state "<webspace><get><filter><name>$1</name></filter><dataset><subscriptions/></dataset></get></webspace>"
+    xml_status "$WORK/xml-sync-state-response.xml"
+    out=$(perl -0777 -ne '
+        my @l = m{<locked>([^<]*)</locked>}sg; my @s = m{<synchronized>([^<]*)</synchronized>}sg;
+        if (@l == 1 && @s == 1) { print "locked=$l[0] synchronized=$s[0]"; exit 0; }
+        print "locked " . join(",", @l) . ", synchronized " . join(",", @s); exit 1;
+    ' "$WORK/xml-sync-state-response.xml") || fail "sync_state: Plesk gives $1 $out, not one locked and one synchronized"
+    printf '%s\n' "$out"
+    px '/opt/psa/admin/sbin/modules/relical/relical-root inventory.php' > "$WORK/inventory-sync.json" || fail "inventory.php: $(head -c 600 "$WORK/inventory-sync.json")"
+    jq -er --arg s "$1" '[.subscriptions[] | select(.name == $s)] | if length == 1 then "plan_items=\(.[0].plan_items | tojson)" else error("not one entry") end' "$WORK/inventory-sync.json" \
+        || fail "the inventory has no one entry of $1: $(jq -c '[.subscriptions[].name]' "$WORK/inventory-sync.json")"
+}
+
+# cov_ask <Add a job page> count|list <kind> | choices <picker> |
+# choices except:<kind>, [plans|clients|subscriptions|except=<GUIDs>]...:
+# posts jobs/coverage as Add a job's script posts it (SCREENS-4 3b, 3c;
+# contract 0.4.0, "jobs/coverage and coverage.php"): op, kind or picker,
+# seq and the four hidden elements, each empty unless given; prints the
+# answer, which must be ok with the seq posted.
+COV_SEQ=100
+cov_ask() {
+    local page=$1 op=$2 what=$3 f out lists=(job_covers_plans= job_covers_clients= job_covers_subscriptions= job_except=) req=()
+    shift 3
+    for f in "$@"; do
+        case ${f%%=*} in
+            plans | clients | subscriptions) lists=("${lists[@]/#job_covers_${f%%=*}=/job_covers_$f}") ;;
+            except) lists=("${lists[@]/#job_except=/job_except=${f#*=}}") ;;
+            *) fail "cov_ask: unknown list '$f'" ;;
+        esac
+    done
+    COV_SEQ=$((COV_SEQ + 1))
+    case $op:$what in
+        count:* | list:*) req=("op=$op" "kind=$what") ;;
+        choices:except:*) req=(op=choices picker=except "kind=${what#except:}") ;;
+        choices:*) req=(op=choices "picker=$what") ;;
+        *) fail "cov_ask: unknown request $op $what" ;;
+    esac
+    out=$(postForm admin "$M/jobs/coverage" "$page" "${req[@]}" "seq=$COV_SEQ" "${lists[@]}")
+    jq -e --argjson s "$COV_SEQ" '.ok == true and .seq == $s' <<<"$out" >/dev/null || fail "jobs/coverage $op $what $*: $(head -c 600 <<<"$out")"
+    printf '%s' "$out"
+}
+
+# job_add_refused <Add a job page> <message> <field=value>...: Save on Add
+# a job with the fields given (the four hidden elements empty unless
+# given, Back up The whole subscription, the page's other values) is
+# refused with exactly <message> under the radios (job_covers, SCREENS-4
+# 3f), with no redirect, and stores nothing.
+job_add_refused() {
+    local page=$1 msg=$2 out n0 cfg0
+    shift 2
+    n0=$(px 'ls /etc/relical/jobs' | grep -c '\.json$')
+    cfg0=$(px 'sha256sum < /etc/relical/config.json')
+    runs_post daily 01:00
+    out=$(postForm admin "$M/jobs/add" "$page" 'job_name=Refused job' job_back_up=whole job_leave_out_logs=1 job_destination=d1 "${RUNS_POST[@]}" \
+        job_keep_mode=table job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_yearly=0 job_keep_last=0 \
+        job_covers_plans= job_covers_clients= job_covers_subscriptions= job_except= "$@")
+    jq -e --arg m "$msg" '.formMessages.job_covers == [$m] and (.redirect // null) == null' <<<"$out" >/dev/null \
+        || fail "Save on Add a job with $* was not refused under the radios with '$msg' alone: $(head -c 600 <<<"$out")"
+    [ "$(px 'ls /etc/relical/jobs' | grep -c '\.json$')" = "$n0" ] && [ "$(px 'sha256sum < /etc/relical/config.json')" = "$cfg0" ] \
+        || fail "the refused Save ($*) stored a job or changed config.json"
+}
+
+# psa_tmp: the names in Plesk's /opt/psa/tmp, with their type, sorted.
+psa_tmp() { px "find $PSA_TMP -mindepth 1 -maxdepth 1 -printf '%y %f\n' | LC_ALL=C sort"; }
+# leftovers <psa_tmp before> <what>: around a job run that took Plesk
+# configuration, /opt/psa/tmp holds the same names as before and Relical's
+# staging folder is empty (S4-CONFIG-ROUTE.md section 13: no dump outlives
+# its call, in Plesk's folder or in Relical's).
+leftovers() {
+    local now staged
+    now=$(psa_tmp)
+    [ "$now" = "$1" ] || fail "$2: $PSA_TMP holds other files than before the run: $(diff <(echo "$1") <(echo "$now") | grep '^[<>]' | tr '\n' ';')"
+    staged=$(px "find $STAGING -mindepth 1 -printf '%y %m %u %s %P\n'") || fail "$2: $STAGING cannot be listed"
+    [ -z "$staged" ] || fail "$2: $STAGING is not empty after the run: $(tr '\n' ';' <<<"$staged")"
+}
+
+# server_snaps: the ids of the _server repository's snapshots, sorted, or
+# the core's answer when it lists none (contract 4.6: _server is the 0.3.0
+# configuration backup, which no job touches).
+server_snaps() {
+    local out
+    out=$(px "$R snapshots --subscription _server" 2>&1) || true
+    jq -r '.[].id' <<<"$out" 2>/dev/null | LC_ALL=C sort || printf '%s\n' "$out"
+}
+# a_records: the A records of relicaltest.example.test as Plesk lists them.
+a_records() { px 'plesk bin dns --info example.test' | grep -E '(^|[[:space:]])relicaltest(\.example\.test\.?)?[[:space:]]' | grep -E '[[:space:]]A[[:space:]]' || true; }
+
+# job_ran <job>: presses Run now on the job's page and waits until the run
+# log holds the start of that run (backup --job <job>, after the press)
+# and the run has ended: its unit (relical-job-<job>.service, which
+# systemd forgets once it ends) is not running and the job's lock is
+# free. For a run that records no result of example.test, which job_wait
+# waits for.
+job_ran() {
+    local mark state end=$((SECONDS + RUN_BUDGET))
+    mark=$(log_mark)
+    press_run_now "$1"
+    until log_since "$mark" | jq -se --arg j "$1" 'any(.[]; .event == "start" and .command == "backup" and (.args[-2:] == ["--job", $j]))' >/dev/null 2>&1 \
+        && state=$(px "systemctl show -p ActiveState --value relical-job-$1.service 2>/dev/null || true") && [ "$state" != active ] && [ "$state" != activating ] && [ "$state" != deactivating ] \
+        && px "flock -n /var/lib/relical/locks/job-$1.lock true"; do
+        [ $SECONDS -lt $end ] || fail "the run of $1 did not start and end in $RUN_BUDGET seconds: $(log_since "$mark" | tail -n 5)"
+        sleep 3
+    done
+}
+
+# members_text <job page>: the text of "Subscriptions in this job" and of
+# "No longer in this job" (SCREENS-4 5b), "|" between the two.
+members_text() { printf '%s|%s' "$(page box "$1" relical-job-members)" "$(page box "$1" relical-job-leavers)"; }
+
+slice_4() {
+    login admin admin
+    jd=$(job_id 'Daily backup')
+    slice_4_switch
+    slice_4_owner
+    slice_4_addon
+    slice_4_switched_job
+    slice_4_slots
+    slice_4_leaver
+    slice_4_choices
+    slice_4_config_file
+    slice_4_off
+    slice_4_recreated
+    screen_require jobs/add jobs/edit jobs/index restore/index restore/status index/index
+}
+
+slice_4_switch() {
+    local line
+    say "slice 4.1 the switch Backup with Relical is off on Default Domain"
+    line=$(plan_switch_off "a plan that existed before the install")
+    ok "service_plan --info 'Default Domain' shows '$(tr -s ' ' <<<"$line" | sed 's/^ //')': the switch is off on a plan that existed before the install (SCREENS-4 section 2; rule 8)"
+}
+
+slice_4_owner() {
+    local t out guid0 guid1
+    say "slice 4.2 example.test to the customer cust1; Daily backup after it"
+    guid0=$(px "plesk db -Ne \"select guid from domains where name='example.test'\"")
+    sub_owner example.test cust1
+    guid1=$(px "plesk db -Ne \"select guid from domains where name='example.test'\"")
+    [ -n "$guid0" ] && [ "$guid1" = "$guid0" ] || fail "the change of owner changed example.test's GUID ('$guid0', now '$guid1')"
+    [ "$(get admin "$M/jobs/add" "$WORK/s4-add-owner.html")" = 200 ] || fail "Add a job"
+    out=$(cov_ask "$WORK/s4-add-owner.html" list server)
+    jq -e '.total == 1 and .rows[0].name == "example.test" and .rows[0].owner == "cust1" and .rows[0].plan == "Default Domain"' <<<"$out" >/dev/null \
+        || fail "Show them of The whole server after the change of owner: $out"
+    t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    press_run_now "$jd"
+    job_wait "$jd" "$t" "$RUN_BUDGET" files db:example_wp mail panel-config
+    ok "example.test given to cust1 (plesk bin subscription --change-owner; its GUID unchanged), listed by Show them of The whole server as example.test | cust1 | Default Domain; Run now of Daily backup ($jd) after it: mail, files, example_wp and Plesk configuration OK (the owner check passes)"
+}
+
+slice_4_addon() {
+    local out v
+    say "slice 4.3 the add-on plan Backup switches Relical on for example.test"
+    addon_make Backup
+    plan_permission addon Backup "$SWITCH" true
+    sub_unlock_sync example.test
+    addon_attach example.test Backup
+    v=$(sub_permission example.test "$SWITCH")
+    [ "$v" = true ] || fail "example.test with the add-on plan Backup reads ext_permission_relical_$SWITCH '$v', not true"
+    [ "$(get admin "$M/jobs/add" "$WORK/s4-add-on.html")" = 200 ] || fail "Add a job"
+    out=$(cov_ask "$WORK/s4-add-on.html" count switched_on)
+    jq -e '.counts.switched_on == 1 and .switched_on_all == 1 and .counts.server == 1 and .skipped == []' <<<"$out" >/dev/null \
+        || fail "the count of 'Subscriptions that have Relical switched on' is not 1: $out"
+    out=$(cov_ask "$WORK/s4-add-on.html" list switched_on)
+    jq -e '.total == 1 and (.rows | length) == 1 and .rows[0].name == "example.test" and .rows[0].owner == "cust1" and .rows[0].plan == "Default Domain" and .rows[0].locked == false' <<<"$out" >/dev/null \
+        || fail "Show them of 'Subscriptions that have Relical switched on': $out"
+    ok "add-on plan Backup made with Backup with Relical ticked (service_plan_addon -ext_permission_relical_$SWITCH true), example.test unlocked and synced, Backup attached (webspace add-subscription): Plesk gives example.test the switch true; Add a job's count request (jobs/coverage op=count kind=switched_on) answers 1 subscription (switched_on_all 1), and Show them lists example.test | cust1 | Default Domain, not Locked"
+}
+
+slice_4_switched_job() {
+    local t s0 tmp0 out snaps cfgsnap secs wall start row
+    say "slice 4.4 Save and run now: Switched on backup, the whole subscription of the subscriptions that have Relical switched on"
+    [ "$(get admin "$M/jobs/add" "$WORK/s4-add-js.html")" = 200 ] || fail "Add a job"
+    s0=$(server_snaps)
+    tmp0=$(psa_tmp)
+    runs_post daily 01:00
+    t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    start=$SECONDS
+    out=$(postForm admin "$M/jobs/add" "$WORK/s4-add-js.html" 'job_name=Switched on backup' job_back_up=whole job_covers=switched_on \
+        job_covers_plans= job_covers_clients= job_covers_subscriptions= job_except= job_leave_out_logs=1 job_destination=d1 "${RUNS_POST[@]}" \
+        job_keep_mode=table job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_yearly=0 job_keep_last=0 job_run_now=1)
+    js=$(job_id 'Switched on backup')
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$js"'"' <<<"$out" || fail "Save and run now of Switched on backup did not lead to its page: $(head -c 600 <<<"$out")"
+    msg_page admin "$M/jobs/edit?id=$js" "$WORK/s4-js-j2.html" 'Job Switched on backup saved. Switched on backup started. This page shows when it has finished.' "J2 on the page of $js after Save and run now"
+    job_wait "$js" "$t" "$RUN_BUDGET" files db:example_wp mail panel-config
+    wall=$((SECONDS - start))
+    cfg_job "$js" | jq -e '.sources == ["files", "db", "mail", "panel-config"] and .covers == {"kind": "switched_on", "items": []} and .except == []' >/dev/null \
+        || fail "config.json's entry of Switched on backup: $(cfg_job "$js")"
+    snaps=$(px "$R snapshots --subscription example.test --job $js")
+    cfgsnap=$(jq -c '[.[] | select(.tags | index("panel-config"))]' <<<"$snaps")
+    jq -e --arg j "job:$js" 'length == 1 and (.[0].tags | sort) == ([$j, "panel-config", "relical-job"] | sort) and .[0].paths == ["/panel-config-example.test.tar"]' <<<"$cfgsnap" >/dev/null \
+        || fail "example.test's snapshots of $js hold no one Plesk configuration snapshot tagged panel-config, job:$js and relical-job with the one path /panel-config-example.test.tar: $(jq -c '[.[] | {id: .id[:8], tags, paths}]' <<<"$snaps")"
+    cfgsnap=$(jq -r '.[0].id' <<<"$cfgsnap")
+    repo_ids | grep -qx "$cfgsnap" || fail "the Plesk configuration snapshot ${cfgsnap:0:8} is not in example.test's repository at the SFTP container"
+    px "$R ls --subscription example.test --snapshot $cfgsnap --job $js" > "$WORK/s4-ls-config.json" || fail "relical ls of ${cfgsnap:0:8}: $(head -c 600 "$WORK/s4-ls-config.json")"
+    jq -e '.path == "/" and ([.entries[] | "\(.name):\(.type)"] == ["panel-config-example.test.tar:file"])' "$WORK/s4-ls-config.json" >/dev/null \
+        || fail "relical ls of ${cfgsnap:0:8} does not list the one file /panel-config-example.test.tar: $(head -c 800 "$WORK/s4-ls-config.json")"
+    [ "$(server_snaps)" = "$s0" ] || fail "the run of $js changed the _server repository: before $(tr '\n' ' ' <<<"$s0"), after $(server_snaps | tr '\n' ' ')"
+    leftovers "$tmp0" "the run of $js"
+    secs=$(px "$R status --job $js" | jq -r '.["example.test"]["panel-config"].backup.seconds')
+    [[ $secs =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "the Plesk configuration result of $js has no seconds: $(px "$R status --job $js")"
+    RUN_TIMES="the whole run of $js (Save and run now to its last result) ${wall} s; its Plesk configuration result ${secs} s (the restic backup of the dump, as the core counts it)"
+    printf 'note: %s\n' "$RUN_TIMES"
+    [ "$(get admin "$M/jobs/edit?id=$js" "$WORK/s4-js.html")" = 200 ] || fail "the page of $js"
+    fix_check members "$WORK/s4-js.html" switched_on
+    [ "$(page box "$WORK/s4-js.html" relical-job-saved-subscriptions)" = 'Subscriptions Subscriptions that have Relical switched on 1 subscription' ] \
+        || fail "Subscriptions on the page of $js reads '$(page box "$WORK/s4-js.html" relical-job-saved-subscriptions)'"
+    [ "$(page box "$WORK/s4-js.html" relical-job-saved-except)" = 'Except None' ] || fail "Except on the page of $js reads '$(page box "$WORK/s4-js.html" relical-job-saved-except)'"
+    row=$(members_text "$WORK/s4-js.html")
+    [[ $row =~ ^Subscription\ Last\ backup\ by\ this\ job\ example\.test\ OK\ (today\ [0-9]{2}:[0-9]{2}|[A-Z][a-z]{2}\ [0-9]{1,2}\ [A-Z][a-z]{2}\ [0-9]{2}:[0-9]{2})\ Restore\ 1\ item\ total\|$ ]] \
+        || fail "Subscriptions in this job on the page of $js reads '$row' (and No longer in this job must not be shown)"
+    [ "$(get admin "$M/jobs/index" "$WORK/s4-jobs-js.html")" = 200 ] || fail "the Jobs tab"
+    fix_check jobcells "$WORK/s4-jobs-js.html" 'Switched on backup|The whole subscription|Relical switched on (1)'
+    px '/opt/psa/admin/sbin/modules/relical/relical-root inventory.php' > "$WORK/s4-inventory-js.json" || fail "inventory.php: $(head -c 600 "$WORK/s4-inventory-js.json")"
+    jt "$WORK/s4-inventory-js.json" '[.subscriptions[] | select(.name == "example.test") | .jobs[].id] | index("'"$js"'") != null' \
+        || fail "the inventory does not give example.test the job $js: $(jq -c '[.subscriptions[] | {name, jobs}]' "$WORK/s4-inventory-js.json")"
+    ok "Switched on backup ($js) saved by Save and run now with J2; config.json: sources files, db, mail, panel-config, covers switched_on, Except none; its run backed up mail, files, example_wp and Plesk configuration: one snapshot ${cfgsnap:0:8} tagged panel-config, job:$js and relical-job whose one file is /panel-config-example.test.tar (relical ls), in example.test's repository at the SFTP container; the _server snapshots the same before and after ($(grep -c . <<<"$s0") lines); $PSA_TMP holds the same names and $STAGING is empty after the run; $RUN_TIMES; its page: 'Subscriptions that have Relical switched on' with '1 subscription', Except 'None', 'Subscriptions in this job' with example.test OK, no 'No longer in this job' (5a, 5b); the Jobs list 'Relical switched on (1)' (6a); the inventory gives example.test the job $js"
+}
+
+slice_4_slots() {
+    local t page out held max=0 n=0 j
+    say "slice 4.5 two whole-subscription jobs started together: the Plesk configuration slots"
+    jobs_idle "$RUN_BUDGET"
+    [ "$(get admin "$M/jobs/index" "$WORK/s4-jobs-all.html")" = 200 ] || fail "the Jobs tab"
+    t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    out=$(postForm admin "$M/jobs/run-all" "$WORK/s4-jobs-all.html" return=jobs)
+    grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Run all jobs now from the Jobs tab: $(head -c 600 <<<"$out")"
+    msg_page admin "$M/jobs/index" "$WORK/s4-jobs-all-run.html" 'Started: ' "Started on the Jobs tab after Run all jobs now"
+    # Every 2 seconds, how many slot lock files a call holds (flock -n
+    # cannot take them), until no job runs.
+    while :; do
+        held=$(px 'n=0; for l in /var/lib/relical/locks/panel-config-*.lock; do [ -e "$l" ] || continue; flock -n "$l" true || n=$((n + 1)); done; echo $n')
+        n=$((n + 1))
+        [ "$held" -le "$max" ] || max=$held
+        [ "$held" -le "$PANEL_CONFIG_AT_ONCE" ] || fail "$held Plesk configuration slots are held at once, more than PanelConfigAtOnce $PANEL_CONFIG_AT_ONCE"
+        if px 'systemctl list-units --no-legend --state=active,activating,deactivating "relical-job-*.service" | grep -q . && exit 1
+                for l in /var/lib/relical/locks/job-*.lock; do [ -e "$l" ] || continue; flock -n "$l" true || exit 1; done'; then break; fi
+        [ "$n" -lt $((RUN_BUDGET / 2)) ] || fail "the jobs Run all jobs now started did not end in $RUN_BUDGET seconds"
+        sleep 2
+    done
+    for j in "$jd" "$js"; do
+        px "$R status --job $j" | jq -e --arg t "$t" --arg j "$j" '.["example.test"]["panel-config"].backup | .ok == true and .time >= $t and .job == $j' >/dev/null \
+            || fail "the Plesk configuration result of $j after Run all jobs now: $(px "$R status --job $j" | jq -c '.["example.test"]["panel-config"]')"
+    done
+    SLOT_READING="$n readings 2 s apart while the jobs ran; at most $max of the slots panel-config-<n>.lock held at once (PanelConfigAtOnce $PANEL_CONFIG_AT_ONCE)"
+    printf 'note: %s\n' "$SLOT_READING"
+    ok "Run all jobs now from the Jobs tab started every job; Daily backup ($jd) and Switched on backup ($js) each backed up Plesk configuration OK; $SLOT_READING"
+}
+
+slice_4_leaver() {
+    local v out t1 t2 a1 files1 f1 line forget1 sw0 page want
+    say "slice 4.6 the leaver: the add-on plan removed, example.test leaves Switched on backup and keeps its backups"
+    sub_unlock_sync example.test
+    addon_detach example.test Backup
+    v=$(sub_permission example.test "$SWITCH")
+    [ "$v" = false ] || fail "example.test without the add-on plan Backup reads ext_permission_relical_$SWITCH '$v', not false"
+    [ "$(get admin "$M/jobs/add" "$WORK/s4-add-off.html")" = 200 ] || fail "Add a job"
+    out=$(cov_ask "$WORK/s4-add-off.html" count switched_on)
+    jq -e '.counts.switched_on == 0 and .switched_on_all == 0' <<<"$out" >/dev/null || fail "the count of 'Subscriptions that have Relical switched on' without the add-on plan: $out"
+    # The page's script shows the button after the amber count (3e).
+    grep -q '<button type="button" class="relical-link" id="relical-switch-how"' "$WORK/s4-add-off.html" && [ "$(page box "$WORK/s4-add-off.html" relical-switch-how)" = '› How to switch Relical on' ] \
+        || fail "Add a job has no button 'How to switch Relical on' (#relical-switch-how): '$(page box "$WORK/s4-add-off.html" relical-switch-how)'"
+    want='Relical is switched on for a subscription by the permission "Backup with Relical" on its service plan or on one of its add-on plans. It is off on every plan until you tick it.'
+    want+=' 1. In Plesk, open Service Plans and press "Add an Add-on". Name the add-on plan, for example "Backup". On its Permissions tab tick "Backup with Relical", at the foot of the list, and press OK.'
+    want+=' 2. Add that add-on plan to a subscription: Subscriptions, tick the subscription, Change Plan, choose "add" beside the add-on plan, then OK. Your billing system can add and remove it for you when a customer buys or cancels backups.'
+    want+=' 3. Or open a service plan in Service Plans, tick "Backup with Relical" on its Permissions tab and press Update & Sync: every subscription on that plan is then switched on.'
+    want+=' 4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until you press "Unlock & sync" in the Account box at the side of its page in Plesk.'
+    [ "$(page box "$WORK/s4-add-off.html" relical-switch-help)" = "$want" ] || fail "the box of How to switch Relical on (#relical-switch-help) reads '$(page box "$WORK/s4-add-off.html" relical-switch-help)'"
+    far_runs
+    add_job 'Switched on spare' whole 0/14/8/12/0 d1 switched_on
+    sw0=$JOB_ID
+    page_status "$WORK/jobs-after-add.html" | grep -qxF $'warning\tJob Switched on spare saved. No subscription has Relical switched on yet, so it backs up nothing until one has.' \
+        || fail "Save of a switched-on job while none has Relical switched on did not say J15 as a warning: $(page_status "$WORK/jobs-after-add.html" | tr '\n' ';')"
+    ok "add-on plan Backup removed from example.test (unlocked and synced first; webspace remove-subscription): the switch reads false; the count of Subscriptions that have Relical switched on is 0 (switched_on_all 0), the page holds 'How to switch Relical on' and its box with 3e's four steps; Save of 'Switched on spare' ($sw0) said J15 as a warning"
+
+    say "slice 4.6.1 Run now: example.test is missing at the check, still in the job"
+    printf 'note: before the first run without the switch, the snapshot files of example.test at the SFTP container: %s; of %s: %s\n' "$(repo_ids | wc -l)" "$js" "$(snaps_of "$js" | wc -l)"
+    t1=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    press_run_now "$js"
+    job_wait "$js" "$t1" "$RUN_BUDGET" files db:example_wp mail panel-config
+    [ "$(get admin "$M/jobs/edit?id=$js" "$WORK/s4-js-missed.html")" = 200 ] || fail "the page of $js"
+    line=$(members_text "$WORK/s4-js-missed.html")
+    [[ $line =~ ^Subscription\ Last\ backup\ by\ this\ job\ example\.test\ Missing\ at\ the\ check\ of\ ([^.]+)\.\ It\ leaves\ this\ job\ if\ it\ is\ still\ missing\ at\ a\ check\ an\ hour\ or\ more\ later\.\ OK\ .*\ Restore\ 1\ item\ total\|$ ]] \
+        || fail "Subscriptions in this job after the first run without the switch reads '$line'"
+    # What the job holds of example.test once this run's own Keep has
+    # thinned it (example.test is still a member): from here nothing may
+    # remove or add one of these.
+    a1=$(snaps_of "$js")
+    files1=$(repo_ids)
+    forget1=$(px "$R status --job $js" | jq -r '.["example.test"].repository.forget.time')
+    ok "Run now of $js: example.test is still in the job, with 'Missing at the check of ${BASH_REMATCH[1]}. It leaves this job if it is still missing at a check an hour or more later.' (5b); kept: its $(wc -l <<<"$a1") snapshots of $js and the $(wc -l <<<"$files1") snapshot files at the SFTP container"
+
+    say "slice 4.6.2 the inventory state set back an hour; Run now again: example.test has left the job"
+    jobs_idle "$RUN_BUDGET"
+    line=$(inv_back_cmd "$P") || exit 1
+    out=$(timeout 120 bash -c "$line" 2>&1) || fail "the set-back of the inventory state did not work in 120 s: $out"
+    [[ $out =~ ^Relical\'s\ inventory\ state\ is\ set\ back\ one\ hour:\ ([1-9][0-9]*)\ times\ moved\.$ ]] || fail "the set-back printed '$out'"
+    t2=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    job_ran "$js"
+    [ "$(get admin "$M/jobs/edit?id=$js" "$WORK/s4-js-left.html")" = 200 ] || fail "the page of $js"
+    line=$(members_text "$WORK/s4-js-left.html")
+    [[ $line =~ ^No\ subscription\ is\ in\ this\ job\ now\.\ Subscriptions\ join\ it\ when\ Relical\ is\ switched\ on\ for\ them\.\|This\ subscription\ was\ backed\ up\ by\ this\ job\ and\ is\ no\ longer\ in\ it\.\ Its\ backups\ in\ this\ job\ are\ kept\ as\ they\ are:\ nothing\ thins\ or\ removes\ them,\ and\ they\ can\ still\ be\ restored\.\ Subscription\ Last\ backup\ by\ this\ job\ example\.test\ (today\ [0-9]{2}:[0-9]{2}|[A-Z][a-z]{2}\ [0-9]{1,2}\ [A-Z][a-z]{2}\ [0-9]{2}:[0-9]{2})\ Restore\ 1\ item\ total$ ]] \
+        || fail "the lists on the page of $js after example.test left read '$line'"
+    grep -qF "href=\"$M/restore/index?dom_id=$DOM&amp;job=$js\">Restore</a>" "$WORK/s4-js-left.html" || fail "No longer in this job has no Restore link to restore/index?dom_id=$DOM&job=$js"
+    [ "$(get admin "$M/jobs/index" "$WORK/s4-jobs-left.html")" = 200 ] || fail "the Jobs tab"
+    fix_check jobcells "$WORK/s4-jobs-left.html" 'Switched on backup|The whole subscription|Relical switched on (0)'
+    px "$R status --job $js" | jq -e --arg f "$forget1" --arg t "$t2" '.["example.test"] as $s | ([$s | .. | objects | select(has("time") and .time >= $t)] | length == 0) and ($s.repository.forget.time == $f)' >/dev/null \
+        || fail "the run of $js after example.test left recorded a result or a forget for it: $(px "$R status --job $js" | jq -c '.["example.test"]')"
+    [ "$(snaps_of "$js")" = "$a1" ] || fail "the run of $js after example.test left added or removed a snapshot of it: before $(tr '\n' ' ' <<<"$a1"), after $(snaps_of "$js" | tr '\n' ' ')"
+    f1=$(repo_ids)
+    for v in $a1; do grep -qx "$v" <<<"$f1" || fail "the snapshot file ${v:0:8} of $js is gone from the SFTP container"; done
+    ok "the set-back printed '$out'; Run now of $js again: 'Subscriptions in this job' reads 'No subscription is in this job now. Subscriptions join it when Relical is switched on for them.' and 'No longer in this job' lists example.test with its last backup and Restore (5b); the Jobs list 'Relical switched on (0)' (6a); the run recorded nothing for example.test and made no forget for it (its forget still $forget1); the job's $(wc -l <<<"$a1") snapshots of example.test are the same, id for id, each still a file at the SFTP container"
+
+    say "slice 4.6.3 the restore page offers the job example.test left"
+    page="$M/restore/index?dom_id=$DOM&job=$js"
+    [ "$(get admin "$page" "$WORK/s4-r-left.html")" = 200 ] || fail "the restore page of example.test with $js"
+    page options "$WORK/s4-r-left.html" job | tr ';' '\n' | sed 's/^ //' | grep -qxF "$js=Switched on backup (example.test has left this job)" \
+        || fail "the restore page's job choice does not name '$js=Switched on backup (example.test has left this job)': $(page options "$WORK/s4-r-left.html" job)"
+    [ "$(page select "$WORK/s4-r-left.html" job)" = "$js" ] || fail "the restore page with job=$js does not have it chosen"
+    perl -0ne 'my $c = $_; my @w = map { index($c, qq{<h3 class="relical-section">$_</h3>}) } ("Plesk configuration", "Mail", "Website files", "Databases"); exit((grep { $_ < 0 } @w) || join(",", @w) ne join(",", sort { $a <=> $b } @w) ? 1 : 0)' "$WORK/s4-r-left.html" \
+        || fail "the restore page of $js does not show Plesk configuration, Mail, Website files and Databases in that order"
+    fix_check config "$WORK/s4-r-left.html"
+    sub_unlock_sync example.test
+    addon_attach example.test Backup
+    v=$(sub_permission example.test "$SWITCH")
+    [ "$v" = true ] || fail "example.test with Backup attached again reads '$v', not true"
+    ok "restore/index of example.test offers 'Switched on backup (example.test has left this job)', chosen, with the sections Plesk configuration, Mail, Website files and Databases (8b, 7); Backup attached to example.test again: the switch true"
+}
+
+slice_4_choices() {
+    local plan client sub out t jp
+    say "slice 4.7 the other Subscriptions choices: counts, pickers and refusals"
+    [ "$(get admin "$M/jobs/add" "$WORK/s4-add-choices.html")" = 200 ] || fail "Add a job"
+    plan=$(coverage_guids "$WORK/s4-add-choices.html" plans 'Default Domain') || exit 1
+    client=$(coverage_guids "$WORK/s4-add-choices.html" clients cust1) || exit 1
+    sub=$(coverage_guids "$WORK/s4-add-choices.html" subscriptions example.test) || exit 1
+    out=$(cov_ask "$WORK/s4-add-choices.html" count plans "plans=$plan")
+    jq -e '.counts.plans == 1 and .unknown.plans == []' <<<"$out" >/dev/null || fail "the count of Subscriptions on these service plans (Default Domain): $out"
+    out=$(cov_ask "$WORK/s4-add-choices.html" count clients "clients=$client")
+    jq -e '.counts.clients == 1 and .unknown.clients == []' <<<"$out" >/dev/null || fail "the count of Subscriptions of these customers or resellers (cust1): $out"
+    out=$(cov_ask "$WORK/s4-add-choices.html" count subscriptions "subscriptions=$sub")
+    jq -e '.counts.subscriptions == 1 and .unknown.subscriptions == []' <<<"$out" >/dev/null || fail "the count of Only these subscriptions (example.test): $out"
+    out=$(cov_ask "$WORK/s4-add-choices.html" count server "except=$sub")
+    jq -e '.counts.server == 0 and .except == 1' <<<"$out" >/dev/null || fail "the count of The whole server with Except example.test: $out, not 0 with 1 left out"
+    out=$(cov_ask "$WORK/s4-add-choices.html" choices clients)
+    jq -e '[.items[].words] == ["cust1"]' <<<"$out" >/dev/null || fail "the picker of customers or resellers offers $(jq -c '[.items[].words]' <<<"$out"), not cust1 alone"
+    job_add_refused "$WORK/s4-add-choices.html" 'Choose at least one service plan.' job_covers=plans
+    job_add_refused "$WORK/s4-add-choices.html" 'Except leaves no subscription in this job. Take at least one subscription out of Except.' job_covers=server "job_except=$sub"
+    far_runs
+    add_job 'Plan backup' files,db 0/14/8/12/0 d1 'plans:Default Domain'
+    jp=$JOB_ID
+    cfg_job "$jp" | jq -e --arg p "$plan" '.sources == ["files", "db"] and .covers == {"kind": "plans", "items": [$p]} and .except == []' >/dev/null || fail "config.json's entry of Plan backup: $(cfg_job "$jp")"
+    t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    press_run_now "$jp"
+    job_wait "$jp" "$t" "$RUN_BUDGET" files db:example_wp
+    [ "$(get admin "$M/jobs/index" "$WORK/s4-jobs-plan.html")" = 200 ] || fail "the Jobs tab"
+    fix_check jobcells "$WORK/s4-jobs-plan.html" 'Plan backup|Website files and databases|Service plan Default Domain (1)'
+    ok "jobs/coverage counts 1 for the plan Default Domain, 1 for cust1, 1 for Only these example.test, and 0 for The whole server with Except example.test, which leaves 1 out (3b, 3d); the picker of customers or resellers offers cust1 and no reseller; Save of the plans choice with no chip refused under the radios with 'Choose at least one service plan.', and of The whole server with Except example.test with 'Except leaves no subscription in this job. Take at least one subscription out of Except.' (3f), neither storing anything; Plan backup ($jp, Website files and Databases, the plan Default Domain) saved and run once: the Jobs list 'Plan backup | Website files and databases | Service plan Default Domain (1)' (6a)"
+    JP=$jp
+}
+
+slice_4_config_file() {
+    local t page points snap label fact action token hdr loc id rec path dns php_after cmd info code want l cust
+    say "slice 4.8 Plesk configuration saved as a file and put back with Plesk's own tool"
+    px "printf 'memory_limit=256M\n' > /root/s4-php-256.ini && plesk bin subscription --update-php-settings example.test -settings /root/s4-php-256.ini >/dev/null" || fail "setting memory_limit 256M"
+    px 'plesk bin dns --add example.test -a relicaltest -ip 192.0.2.10 >/dev/null' || fail "adding the A record relicaltest 192.0.2.10"
+    t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    press_run_now "$jd"
+    job_wait "$jd" "$t" "$RUN_BUDGET" files db:example_wp mail panel-config
+    px "printf 'memory_limit=512M\n' > /root/s4-php-512.ini && plesk bin subscription --update-php-settings example.test -settings /root/s4-php-512.ini >/dev/null" || fail "setting memory_limit 512M"
+    px 'plesk bin dns --del example.test -a relicaltest -ip 192.0.2.10 >/dev/null && plesk bin dns --add example.test -a relicaltest -ip 192.0.2.20 >/dev/null' || fail "changing the A record to 192.0.2.20"
+    px "plesk bin mail --update alice@example.test -passwd 'Al1ce-Pass-new2' >/dev/null" || fail "changing alice's password"
+    px "doveadm auth test alice@example.test 'Al1ce-Pass-new2' >/dev/null 2>&1" && ! px "doveadm auth test alice@example.test 'Al1ce-Pass-x' >/dev/null 2>&1" || fail "alice's new password does not take"
+    dns=$(a_records)
+    [[ $dns == *192.0.2.20* && $dns != *192.0.2.10* ]] || fail "the A record of relicaltest after the change: '$dns'"
+    page="$M/restore/index?dom_id=$DOM&job=$jd"
+    [ "$(get admin "$page" "$WORK/s4-r-config.html")" = 200 ] || fail "the restore page of example.test with Daily backup"
+    fix_check config "$WORK/s4-r-config.html"
+    snap=$(page select "$WORK/s4-r-config.html" snapshot)
+    label=$(page options "$WORK/s4-r-config.html" snapshot | sed 's/; .*//; s/^[^=]*=//')
+    [ "$snap" = "$(px "$R snapshots --subscription example.test --job $jd" | jq -r '[.[] | select(.tags | index("panel-config"))] | sort_by(.time) | last | .id')" ] \
+        || fail "the restore point chosen first is not Daily backup's newest Plesk configuration snapshot"
+    # The status page names the restore point in the fact form ("17 Nov
+    # 2026 18:30", SCREENS-4 section 7), in the server's zone.
+    fact=$(px "LC_ALL=C date -d '$(px "$R snapshots --subscription example.test --job $jd" | jq -r --arg s "$snap" '.[] | select(.id == $s) | .time')' '+%-d %b %Y %H:%M'")
+    # Save as a file posts the section's own form as a browser does (no
+    # XMLHttpRequest): its action, its forgery token and the chosen point.
+    action=$(perl -0ne 'print $1 if m{<form method="post" action="([^"]*)" id="relical-config-form">}' "$WORK/s4-r-config.html" | sed 's/&amp;/\&/g')
+    token=$(perl -0ne 'print $1 if m{id="relical-config-form">\s*<input type="hidden" name="forgery_protection_token" value="([0-9a-f]{32})">}' "$WORK/s4-r-config.html")
+    # The section's script copies the page's token into an empty field.
+    [ -n "$token" ] || token=$(page_token "$WORK/s4-r-config.html")
+    [ "$action" = "$M/restore/config?dom_id=$DOM&job=$jd" ] && [ -n "$token" ] || fail "Save as a file posts to '$action' with the token '$token'"
+    l=$(plog_lines)
+    hdr=$(curl -sk -b "$COOKIES/admin" -c "$COOKIES/admin" -o "$WORK/s4-config-post.html" -D - --data-urlencode "forgery_protection_token=$token" --data-urlencode "snapshot=$snap" "$BASE$action")
+    plog_screen "$l" "POST $action"
+    code=$(head -n 1 <<<"$hdr" | awk '{print $2}')
+    loc=$(grep -i '^location:' <<<"$hdr" | sed 's/^[Ll]ocation: *//; s/\r$//')
+    [[ $code =~ ^30[1237]$ && ${loc#"$BASE"} =~ ^$M/restore/status\?dom_id=$DOM\&id=([0-9]{14}-[0-9a-f]{24})\&job=$jd$ ]] || fail "Save as a file answered $code to '$loc', not a redirect to its status page"
+    id=${BASH_REMATCH[1]}
+    timeout 300 bash -c "until docker exec $P su -s /bin/sh psaadm -c '$RR restore-result.php $id' | grep -q '\"state\":\"\(done\|failed\)\"'; do sleep 3; done" || fail "Save as a file did not finish: $(asPanel "restore-result.php $id")"
+    asPanel "restore-result.php $id" > "$WORK/s4-config-result.json"
+    jt "$WORK/s4-config-result.json" '.record.state == "done" and .record.request.job == "'"$jd"'"' || fail "Save as a file: $(cat "$WORK/s4-config-result.json")"
+    path=$(jq -r '.record.result.restored_to' "$WORK/s4-config-result.json")
+    [[ $path =~ ^/var/lib/relical/restore/panel-config-[0-9]{4}-[0-9]{2}-[0-9]{2}-${snap:0:8}\.tar$ ]] || fail "Save as a file wrote '$path'"
+    [ "$(px "stat -c %a:%U:%F '$path'")" = '600:root:regular file' ] || fail "$path is $(px "stat -c %a:%U:%F '$path'"), not a regular file 0600 root"
+    [ "$(get admin "${loc#"$BASE"}" "$WORK/s4-config-status.html")" = 200 ] || fail "the status page of Save as a file"
+    for want in 'The restore has finished. Nothing live was changed.' \
+        "The Plesk configuration of example.test from the restore point of $fact is in the file $path on this server, readable only by root. Nothing was applied." \
+        "To put it back, use Plesk's own tool as root: PLESK_BACKUP_PASSWORD=\$(cat /etc/relical/keys/example.test.key) plesk bin pleskrestore --restore $path -level domains -filter list:example.test -configuration-only" \
+        "Plesk's own restore may not bring back a site's own PHP settings; check them afterwards." \
+        'Delete the file afterwards: it holds the subscription'"'"'s settings and, encrypted, its passwords.'; do
+        page text "$WORK/s4-config-status.html" | grep -qF -- "$want" || fail "the status page of Save as a file does not say '$want': $(page text "$WORK/s4-config-status.html" | head -c 1200)"
+    done
+    info=$(px "cd /var/lib/relical/restore && PLESK_BACKUP_PASSWORD=\$(cat /etc/relical/keys/example.test.key) plesk bin pleskrestore --info '$path'" 2>&1) || fail "pleskrestore --info $path: $info"
+    grep -qF 'example.test' <<<"$info" && grep -qiE 'domain' <<<"$info" || fail "pleskrestore --info does not read $path as the domain example.test: $(head -c 800 <<<"$info")"
+    # The screen's line, as written, run as root from the restore folder.
+    cmd=$(page text "$WORK/s4-config-status.html" | grep -oF "PLESK_BACKUP_PASSWORD=\$(cat /etc/relical/keys/example.test.key) plesk bin pleskrestore --restore $path -level domains -filter list:example.test -configuration-only")
+    px "cd /var/lib/relical/restore && $cmd" > "$WORK/s4-pleskrestore.txt" 2>&1 || fail "the line of the status page did not put the configuration back: $(tail -c 1500 "$WORK/s4-pleskrestore.txt")"
+    dns=$(a_records)
+    [[ $dns == *192.0.2.10* && $dns != *192.0.2.20* ]] || fail "after pleskrestore the A record of relicaltest is '$dns', not 192.0.2.10 again"
+    px "doveadm auth test alice@example.test 'Al1ce-Pass-x' >/dev/null 2>&1" || fail "after pleskrestore alice's old password does not authenticate"
+    php_after="subscription --show-php-settings '$(px 'plesk bin subscription --show-php-settings example.test' | sed -n 's/^memory_limit = //p' | head -n 1)'"
+    php_after+=", site --show-php-settings '$(px 'plesk bin site --show-php-settings example.test' | sed -n 's/^memory_limit = //p' | head -n 1)'"
+    php_after+=", the site's php.ini '$(px 'sed -n "s/^memory_limit = //p" /var/www/vhosts/system/example.test/etc/php.ini' | head -n 1)'"
+    PHP_AFTER="memory_limit after the put-back, as found: $php_after (256M when backed up, 512M before the put-back; S3-L1 found a site's own PHP settings come back only in part)"
+    printf 'note: %s\n' "$PHP_AFTER"
+    px "rm -f '$path'"
+    # As cust1, who owns example.test now, the same post is refused.
+    login cust1 cust
+    # Plesk's forgery token is the session's: read from cust1's own home.
+    curl -sk -L -b "$COOKIES/cust" -c "$COOKIES/cust" -o "$WORK/s4-cust-home.html" "$BASE/smb/"
+    token=$(page_token "$WORK/s4-cust-home.html")
+    [ -n "$token" ] || fail "cust1's home page carries no forgery token"
+    cust=$(px 'ls /var/lib/relical/restore | LC_ALL=C sort')
+    l=$(plog_lines)
+    curl -sk -L -b "$COOKIES/cust" -c "$COOKIES/cust" -o "$WORK/s4-config-cust.html" --data-urlencode "forgery_protection_token=$token" --data-urlencode "snapshot=$snap" "$BASE$action"
+    REFUSAL=1 plog_screen "$l" "POST $action (cust1)" "$WORK/s4-config-cust.html"
+    grep -q 'Permission denied' "$WORK/s4-config-cust.html" || fail "Save as a file posted as cust1 was not refused with Permission denied: $(perl -e "$PAGE_PL" text "$WORK/s4-config-cust.html" 2>/dev/null | head -c 600)"
+    [ "$(px 'ls /var/lib/relical/restore | LC_ALL=C sort')" = "$cust" ] || fail "Save as a file posted as cust1 wrote a file"
+    ok "with the A record relicaltest 192.0.2.10 and memory_limit 256M, Daily backup ran; then the record went to 192.0.2.20, memory_limit to 512M and alice's password changed; restore/index with Daily backup shows section 7 (first, its newest restore point chosen, which the select names '$label'); Save as a file, posted as its form posts, led to the status page, which says section 7's four paragraphs with $path and /etc/relical/keys/example.test.key; the file is 0600 root, pleskrestore --info reads it as example.test; the page's line run as root from /var/lib/relical/restore put the A record back to 192.0.2.10 and alice's old password authenticates; $PHP_AFTER; the file removed; the same post as cust1 ended on Permission denied and wrote nothing"
+}
+
+slice_4_off() {
+    local n k d note
+    say "slice 4.9 Overview with a job that is off"
+    switch_job "$JP" off
+    n=$(px 'cat /etc/relical/config.json' | jq '.jobs | length')
+    k=$(px 'cat /etc/relical/config.json' | jq '[.jobs[] | select(.enabled == false)] | length')
+    d=$(px 'ls /etc/relical/destinations' | grep -c '\.json$')
+    [ "$k" -ge 1 ] || fail "no job is off after Turn off of $JP"
+    [ "$(get admin "$M" "$WORK/s4-overview-off.html")" = 200 ] || fail "Overview"
+    fix_check steps "$WORK/s4-overview-off.html" "both|$d destinations|$n jobs, $k off"
+    note=$(perl -0ne 'my ($c) = m{<template\s+id="gen-id-[^"]*"\s*>(.*?)</template>}s; print $1 if defined $c && $c =~ m{<div class="relical-tile-note">(.*?)</div>}s' "$WORK/s4-overview-off.html" | sed 's/<[^>]*>//g')
+    [[ " · $note" == *" · $k off · "* ]] || fail "the Jobs tile's notes read '$note', without '$k off'"
+    ok "Plan backup ($JP) turned off: Overview's step 2 reads '$n jobs, $k off' and the Jobs tile's notes '$note' (8a)"
+}
+
+slice_4_recreated() {
+    local f0 k0 p0 b0 t id2 st row s
+    say "slice 4.10 a re-created subscription: refused, its earlier backups left as they are"
+    case $LAB in relical-v2-demo*) fail "the re-created subscription is never made in the owner's lab $LAB" ;; esac
+    jobs_idle "$RUN_BUDGET"
+    f0=$(docker exec "$SFTP" sh -c "find $SREPO -path '*/snapshots/*' -type f" | LC_ALL=C sort)
+    k0=$(px 'cd /etc/relical/keys && ls -l --time-style=+ . && sha256sum example.test.key example.test.id')
+    p0=$(px 'if [ -f /var/log/plesk/PMM/pmmcli.log ]; then wc -l < /var/log/plesk/PMM/pmmcli.log; else echo 0; fi')
+    b0=$(px 'ls -d /var/log/plesk/PMM/backup-* 2>/dev/null | LC_ALL=C sort')
+    px 'plesk bin subscription --remove example.test >/dev/null' || fail "removing example.test"
+    s=$(px "plesk bin ipmanage --ip_list | awk 'NR==2 {split(\$3, a, \":\"); split(a[2], b, \"/\"); print b[1]}'")
+    px "plesk bin subscription --create example.test -owner cust1 -service-plan 'Default Domain' -ip $s -login exampleuser -passwd 'Ex4mple-Pass-1' >/dev/null" || fail "creating example.test again"
+    px "plesk bin subscription --update example.test -shell /opt/psa/bin/chrootsh >/dev/null"
+    px "plesk bin mail --create alice@example.test -passwd 'Al1ce-Pass-x' -mailbox true >/dev/null"
+    px "plesk bin database --create example_wp -domain example.test -type mysql >/dev/null"
+    id2=$(px "plesk db -Ne \"select id from domains where name='example.test'\"")
+    [ -n "$id2" ] && [ "$id2" != "$DOM" ] || fail "the re-created example.test has the id '$id2', the old one's ($DOM)"
+    t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    job_ran "$jd"
+    st=$(px "$R status --job $jd" | jq -c --arg t "$t" '.["example.test"] | [to_entries[] | .key as $u | .value | to_entries[] | select(.value.time >= $t) | {u: $u, a: .key, ok: .value.ok, e: .value.error}]')
+    jq -e 'length > 0 and all(.[]; .a == "backup" and .ok == false and (.e | test("belongs to subscription id|but no owner file, so it may belong to an earlier subscription of the same name")))' <<<"$st" >/dev/null \
+        || fail "the run of $jd after the re-creation recorded for example.test something else than the owner check's refusal: $st"
+    jq -e 'map(.u) | index("panel-config") != null' <<<"$st" >/dev/null || fail "the run of $jd recorded no refused Plesk configuration of example.test: $st"
+    [ "$(px 'if [ -f /var/log/plesk/PMM/pmmcli.log ]; then wc -l < /var/log/plesk/PMM/pmmcli.log; else echo 0; fi')" = "$p0" ] \
+        && [ "$(px 'ls -d /var/log/plesk/PMM/backup-* 2>/dev/null | LC_ALL=C sort')" = "$b0" ] || fail "the run of $jd made a pleskbackup call for the re-created example.test (pmmcli.log or the PMM backup logs grew)"
+    [ "$(docker exec "$SFTP" sh -c "find $SREPO -path '*/snapshots/*' -type f" | LC_ALL=C sort)" = "$f0" ] || fail "a snapshot file at the SFTP container changed after the re-creation"
+    [ "$(px 'cd /etc/relical/keys && ls -l --time-style=+ . && sha256sum example.test.key example.test.id')" = "$k0" ] || fail "the keys folder or example.test's key or owner file changed after the re-creation"
+    s='example.test: This repository belongs to an earlier subscription of the same name.'
+    [ "$(get admin "$M/jobs/edit?id=$jd" "$WORK/s4-jd-recreated.html")" = 200 ] || fail "the page of $jd"
+    page text "$WORK/s4-jd-recreated.html" | grep -qF " · $s" || fail "the Status fact of $jd does not give the reason '$s': $(page text "$WORK/s4-jd-recreated.html" | grep -o 'Status [^|]\{0,200\}' | head -n 1)"
+    [ "$(get admin "$M/jobs/index" "$WORK/s4-jobs-recreated.html")" = 200 ] || fail "the Jobs tab"
+    row=$(list_row "$WORK/s4-jobs-recreated.html" 'Daily backup')
+    [[ $row == *"Failed "*" / $s |"* ]] || fail "the Jobs list's row of Daily backup does not give '$s' under its Last run: '$row'"
+    DOM=$id2
+    ok "example.test removed and made again (owner cust1, id $id2, was the old id): Run now of Daily backup ($jd) recorded for it only the owner check's refusal ($(jq -r 'map(.u) | join(", ")' <<<"$st")), no forget, no pleskbackup call (pmmcli.log $p0 lines before and after, no new PMM backup log); the job's page says '$s' as its Status reason and the Jobs list under Last run (5d); the $(grep -c . <<<"$f0") snapshot files at the SFTP container and the keys folder (example.test.key and .id) are as before"
+}
+
+# regression_4: on the server upgraded from 0.3.0, after regression_3
+# (Whole site there, the whole subscription to the 0.3.0 repository):
+# the switch is off on Default Domain; Whole site now takes Plesk
+# configuration into example.test's 0.3.0 repository and leaves _server
+# alone; the 0.3.0 night keeps every job copy, that one among them, and its
+# own configuration backup runs as before; example.test's lock, sync and
+# 0.3.0 plan-items are what they were before the upgrade.
+regression_4() {
+    local line jw t s0 snaps cfgsnap shown jobs
+    say "regression 5.4.1. the switch is off on Default Domain after the upgrade from 0.3.0"
+    line=$(plan_switch_off "after the upgrade from 0.3.0")
+    ok "service_plan --info 'Default Domain' shows '$(tr -s ' ' <<<"$line" | sed 's/^ //')' after the upgrade from 0.3.0"
+
+    say "regression 5.4.2. Whole site takes Plesk configuration into the 0.3.0 repository"
+    login admin admin
+    jw=$(job_id 'Whole site')
+    s0=$(server_snaps)
+    t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+    press_run_now "$jw"
+    job_wait "$jw" "$t" "$RUN_BUDGET" files db:example_wp mail panel-config
+    snaps=$(px "$R snapshots --subscription example.test --job $jw")
+    cfgsnap=$(jq -r --arg j "job:$jw" --arg t "$t" '[.[] | select((.tags | index("panel-config")) and .time >= $t)] | if length == 1 and ((.[0].tags | sort) == ([$j, "panel-config", "relical-job"] | sort)) and .[0].paths == ["/panel-config-example.test.tar"] then .[0].id else empty end' <<<"$snaps")
+    [ -n "$cfgsnap" ] || fail "the run of $jw left no one Plesk configuration snapshot tagged panel-config, job:$jw and relical-job with the one path /panel-config-example.test.tar: $(jq -c '[.[] | {id: .id[:8], time, tags, paths}]' <<<"$snaps")"
+    repo_ids | grep -qx "$cfgsnap" || fail "the Plesk configuration snapshot ${cfgsnap:0:8} of $jw is not in example.test's 0.3.0 repository at the SFTP container"
+    [ "$(server_snaps)" = "$s0" ] || fail "the run of $jw changed the _server repository: before $(tr '\n' ' ' <<<"$s0"), after $(server_snaps | tr '\n' ' ')"
+    ok "Run now of Whole site ($jw): its Plesk configuration snapshot ${cfgsnap:0:8} (panel-config, job:$jw, relical-job; the one path /panel-config-example.test.tar) stands in example.test's 0.3.0 repository at the SFTP container; the _server snapshots the same before and after"
+
+    say "regression 5.4.3. the 0.3.0 night keeps every job copy, Plesk configuration among them"
+    jobs=$(px 'cat /etc/relical/config.json' | jq -r '[.jobs[].id] | join(" ")')
+    NIGHT_JOBS=$jobs night030 reg4
+    snaps_of "$jw" | grep -qx "$cfgsnap" || fail "the 0.3.0 night removed the Plesk configuration copy ${cfgsnap:0:8} of $jw"
+    shown=$(shown_last030 example.test)
+    settings_check "after the night with Plesk configuration in a job" "$shown" reg4
+    ok "with every job's copies there ($jobs): $NIGHT_NOTE; the copy ${cfgsnap:0:8} kept; index/settings still shows the 0.3.0 settings and the Plesk configuration panel-config OK"
+
+    say "regression 5.4.4. example.test's lock, sync and 0.3.0 plan-items as before the upgrade"
+    [ -n "${SYNC030:-}" ] || fail "the state of example.test before the upgrade from 0.3.0 was not kept"
+    [ "$(sync_state example.test)" = "$SYNC030" ] || fail "example.test's lock, sync or 0.3.0 plan-items changed across the upgrade: before $(tr '\n' ' ' <<<"$SYNC030"), after $(sync_state example.test | tr '\n' ' ')"
+    ok "example.test reads $(tr '\n' ' ' <<<"$SYNC030")before the upgrade from 0.3.0 and after it (webspace get; inventory.php's plan_items): registering $SWITCH neither locked it nor put it out of sync"
+
+    # The next release must keep the new copies too.
+    KEPT030=$(kept030)
+}
+
 # upgrade: one server through every release (the owner's labs were
 # upgraded in place the same way). The slice 1 package (FIRST_ZIP, release
 # 1) with a destination and its job, which has no Runs and runs only by
@@ -2844,7 +3430,7 @@ regression_3() {
 # next save (contract 0.4.0, destination records; task S2-F4), and one
 # elapse of the jobs timer starts nothing for the job without Runs.
 upgrade() {
-    local before mark e r out page rev rec jh ja j f prev_rel lines0 lines1 snaps0 snaps1 cfg0 cfg1 row
+    local before mark e r out page rev rec jh ja jw j f t prev_rel lines0 lines1 snaps0 snaps1 cfg0 cfg1 row sync0 jobs_up
     prev_rel=$((PKG_RELEASE - 1))
     lab_names "$NAME-up" "$NAME"
     say "upgrade 1. containers, Plesk and data"
@@ -2889,7 +3475,25 @@ upgrade() {
     cfg_job "$jh" | jq -e '.runs == {"every": "hours", "hours": 1, "minute": 0, "at": "", "weekday": "", "month_day": ""} and .keep == {"hourly": 24, "daily": 7, "weekly": 0, "monthly": 0, "last": 0, "everything": false}' >/dev/null \
         || fail "$PREV_NAME's Hourly sites: $(cfg_job "$jh")"
     cfg_job "$ja" | jq -e '.runs.every == "daily" and .runs.at == "01:00" and .keep.everything == true' >/dev/null || fail "$PREV_NAME's Site archive: $(cfg_job "$ja")"
-    ok "$PREV_NAME installed in place over the slice 1 package; d1's record (with \"preset\") and j1 unchanged by it; Hourly sites ($jh, every hour at minute 0, Keep 24 hours and 7 days) and Site archive ($ja, daily at 01:00, Keep every backup) added over HTTP as the owner's slice 2 lab has them, each run once by Run now"
+    jobs_up="Hourly sites ($jh, every hour at minute 0, Keep 24 hours and 7 days) and Site archive ($ja, daily at 01:00, Keep every backup)"
+    # From slice 4: a whole-subscription job of the release before
+    # (release 4's form posts job_covers=server), which takes Plesk
+    # configuration from its first run after the upgrade (rule 22).
+    jw=
+    if [ "$SLICE" -ge 4 ]; then
+        far_runs
+        add_job 'Whole site' whole 0/14/8/12/0 d1
+        jw=$JOB_ID
+        t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+        press_run_now "$jw"
+        job_wait "$jw" "$t" "$RUN_BUDGET" files db:example_wp mail
+        cfg_job "$jw" | jq -e '.sources == ["files", "db", "mail"]' >/dev/null || fail "$PREV_NAME's Whole site: $(cfg_job "$jw")"
+        px "cat /etc/relical/jobs/$jw.json" | jq -e '.whole_subscription == true and .sources == ["files", "db", "mail"]' >/dev/null || fail "the record of $PREV_NAME's Whole site: $(px "cat /etc/relical/jobs/$jw.json")"
+        [ "$(snaps_of "$jw" | wc -l)" -ge 3 ] && [ "$(px "$R snapshots --subscription example.test --job $jw" | count panel-config)" = 0 ] \
+            || fail "$PREV_NAME's Whole site did not back up mail, files and example_wp without Plesk configuration: $(px "$R snapshots --subscription example.test --job $jw" | jq -c '[.[] | {id: .id[:8], tags}]')"
+        jobs_up+=" and Whole site ($jw, the whole subscription of the whole server, sources files, db, mail as $PREV_NAME saves it)"
+    fi
+    ok "$PREV_NAME installed in place over the slice 1 package; d1's record (with \"preset\") and j1 unchanged by it; $jobs_up added over HTTP as the owner's slice 2 lab has them, each run once by Run now"
 
     say "upgrade 5. what the earlier releases wrote, before $PKG_VERSION-$PKG_RELEASE"
     # Hourly sites runs by itself at every full hour: what is kept and
@@ -2901,7 +3505,8 @@ upgrade() {
         || fail "the records to keep: $(tr '\n' ' ' < "$WORK/records-before.txt")"
     cfg0=$(px 'cat /etc/relical/config.json' | jq -S .jobs)
     lines0=$(for j in j1 "$jh"; do forget_line "$j"; done)
-    snaps0=$(for j in j1 "$jh" "$ja"; do printf '%s: %s\n' "$j" "$(snaps_of "$j" | tr '\n' ' ')"; done)
+    snaps0=$(for j in j1 "$jh" "$ja" $jw; do printf '%s: %s\n' "$j" "$(snaps_of "$j" | tr '\n' ' ')"; done)
+    if [ -n "$jw" ]; then sync0=$(sync_state example.test); fi
     ok "kept: $(wc -l < "$WORK/records-before.txt") record files ($(sed 's#^\./##' "$WORK/records-before.txt" | paste -sd' ' -)), config.json's $(jq length <<<"$cfg0") job entries, each job's snapshot ids, and the restic forget command lines of j1 and Hourly sites"
 
     say "upgrade 6. upgrade to $PKG_VERSION-$PKG_RELEASE"
@@ -2913,14 +3518,25 @@ upgrade() {
         px "cmp /root/records-before/$f /etc/relical/$f" || fail "the upgrade changed the record $f: $(px "cat /etc/relical/$f")"
     done < "$WORK/records-before.txt"
     cfg1=$(px 'cat /etc/relical/config.json' | jq -S .jobs)
-    [ "$cfg1" = "$cfg0" ] || fail "the upgrade changed config.json's job entries: $(diff <(echo "$cfg0") <(echo "$cfg1"))"
+    if [ -n "$jw" ]; then
+        # The installer renders config.json again: a whole-subscription
+        # record of release 4 now lists Plesk configuration last (rule 22;
+        # contract 0.4.0, "Job records: Subscriptions and Except"), and
+        # nothing else of any entry changes.
+        jq -e --arg w "$jw" '[.[] | select(.id == $w)] | length == 1 and .[0].sources == ["files", "db", "mail"]' <<<"$cfg0" >/dev/null || fail "config.json's entry of $jw before the upgrade: $(jq -c --arg w "$jw" '.[] | select(.id == $w)' <<<"$cfg0")"
+        [ "$cfg1" = "$(jq -S --arg w "$jw" 'map(if .id == $w then .sources += ["panel-config"] else . end)' <<<"$cfg0")" ] \
+            || fail "the upgrade changed config.json's job entries otherwise than adding panel-config last to the sources of $jw: $(diff <(echo "$cfg0") <(echo "$cfg1"))"
+        [ "$(sync_state example.test)" = "$sync0" ] || fail "the upgrade changed example.test's lock, sync or 0.3.0 plan-items: before $(tr '\n' ' ' <<<"$sync0"), after $(sync_state example.test | tr '\n' ' ')"
+    else
+        [ "$cfg1" = "$cfg0" ] || fail "the upgrade changed config.json's job entries: $(diff <(echo "$cfg0") <(echo "$cfg1"))"
+    fi
     login admin admin
     jobs_timer_installed "the upgrade from the release before"
     lines1=$(for j in j1 "$jh"; do forget_line "$j"; done)
     [ "$lines1" = "$lines0" ] || fail "the restic forget command lines changed: before $lines0, after $lines1"
-    snaps1=$(for j in j1 "$jh" "$ja"; do printf '%s: %s\n' "$j" "$(snaps_of "$j" | tr '\n' ' ')"; done)
+    snaps1=$(for j in j1 "$jh" "$ja" $jw; do printf '%s: %s\n' "$j" "$(snaps_of "$j" | tr '\n' ' ')"; done)
     [ "$snaps1" = "$snaps0" ] || fail "the snapshots of the jobs changed: before $snaps0, after $snaps1"
-    ok "after the upgrade every record is byte for byte as before (cmp of $(wc -l < "$WORK/records-before.txt") files: d1 with \"preset\", j1 without Runs, Hourly sites, Site archive), config.json's job entries are as before (no key added or changed), the restic forget command lines of j1 and Hourly sites are the same ('$(forget_tail "$(head -n 1 <<<"$lines1")")'; '$(forget_tail "$(tail -n 1 <<<"$lines1")")'), each job's snapshots the same; the jobs timer as the package has it"
+    ok "after the upgrade every record is byte for byte as before (cmp of $(wc -l < "$WORK/records-before.txt") files: d1 with \"preset\", j1 without Runs, Hourly sites, Site archive$([ -z "$jw" ] || printf ', Whole site')), config.json's job entries are as before ($(if [ -n "$jw" ]; then printf "but for panel-config added last to the sources of Whole site; example.test's %s and its plan-items the same" "$(head -n 1 <<<"$sync0")"; else printf 'no key added or changed'; fi)), the restic forget command lines of j1 and Hourly sites are the same ('$(forget_tail "$(head -n 1 <<<"$lines1")")'; '$(forget_tail "$(tail -n 1 <<<"$lines1")")'), each job's snapshots the same; the jobs timer as the package has it"
 
     say "upgrade 6.1. the pages read the earlier releases' jobs"
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-up.html")" = 200 ] || fail "the Jobs tab after the upgrade"
@@ -2939,6 +3555,27 @@ upgrade() {
     [ "$(page select "$WORK/job-up-j1.html" job_runs_every)" = none ] || fail "the page of j1 does not open on 'Only when I press Run now'"
     [ "$(px 'cat /etc/relical/jobs/j1.json')" = "$(px 'cat /root/records-before/jobs/j1.json')" ] || fail "opening the pages rewrote j1"
     ok "the Jobs list reads j1 'Only when I press Run now' (Keeps '14 days · 8 weeks · 12 months'), Hourly sites 'Hourly, every hour at minute 0' ('24 hours · 7 days') and Site archive 'Every backup'; each job's page shows its Keep as text, j1's Run this job opens on Only when I press Run now; nothing rewritten"
+
+    if [ -n "$jw" ]; then
+        say "upgrade 6.1.1. the release before's whole-subscription job takes Plesk configuration"
+        row=$(list_row "$WORK/jobs-up.html" 'Whole site')
+        [ "$(cut -d'|' -f2 <<<"$row")" = ' The whole subscription ' ] || fail "the Jobs list's Backs up of Whole site: '$row'"
+        [ "$(get admin "$M/jobs/edit?id=$jw" "$WORK/job-up-$jw.html")" = 200 ] || fail "the page of $jw after the upgrade"
+        fix_check members "$WORK/job-up-$jw.html" server
+        [ "$(page box "$WORK/job-up-$jw.html" relical-job-saved)" = "Back up The whole subscription Website files, databases, mail and Plesk configuration of each subscription." ] \
+            || fail "Back up on the page of $jw reads '$(page box "$WORK/job-up-$jw.html" relical-job-saved)'"
+        [ "$(page box "$WORK/job-up-$jw.html" relical-job-saved-except)" = 'Except None' ] || fail "Except on the page of $jw reads '$(page box "$WORK/job-up-$jw.html" relical-job-saved-except)'"
+        before=$(px "$R snapshots --subscription example.test --job $jw" | count panel-config)
+        [ "$before" = 0 ] || fail "Whole site holds $before Plesk configuration snapshots before its first run after the upgrade"
+        t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
+        press_run_now "$jw"
+        job_wait "$jw" "$t" "$RUN_BUDGET" files db:example_wp mail panel-config
+        out=$(px "$R snapshots --subscription example.test --job $jw")
+        jq -e --arg j "job:$jw" '[.[] | select(.tags | index("panel-config"))] | length == 1 and ((.[0].tags | sort) == ([$j, "panel-config", "relical-job"] | sort)) and .[0].paths == ["/panel-config-example.test.tar"]' <<<"$out" >/dev/null \
+            || fail "Run now of $jw after the upgrade did not make one Plesk configuration snapshot: $(jq -c '[.[] | {id: .id[:8], tags, paths}]' <<<"$out")"
+        px "cmp /root/records-before/jobs/$jw.json /etc/relical/jobs/$jw.json" || fail "opening the pages or the run of $jw rewrote its record: $(px "cat /etc/relical/jobs/$jw.json")"
+        ok "Whole site ($jw, saved by $PREV_NAME) reads 'The whole subscription' in the Jobs list (6a) and on its page 'Website files, databases, mail and Plesk configuration of each subscription.', Except 'None', with Subscriptions in this job; Run now after the upgrade made one Plesk configuration snapshot (panel-config, job:$jw, relical-job; the one path /panel-config-example.test.tar); its record is still byte for byte as $PREV_NAME wrote it"
+    fi
 
     say "upgrade 6.2. the slice 1 destination after the upgrade"
     before=$(snaps_of j1)
