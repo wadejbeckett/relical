@@ -40,8 +40,17 @@ final class Command
         'restore-read.php', 'cache-clear.php', 'run-all.php',
         'subscription-settings.php', 'archive-job.php', 'archive-read.php',
         'escrow-run.php', 'control.php', 'usage.php', 'destinations.php',
-        'jobs.php', 'job-run.php',
+        'jobs.php', 'job-run.php', 'coverage.php',
     ];
+
+    /** coverage.php's operations (Command::coverageArgs()). */
+    public const COVERAGE_OPERATIONS = ['count', 'list', 'choices'];
+    /** The kinds coverage.php counts and lists: the radios of Add a job (BackupJobsView::COVERS_MODES). */
+    public const COVERAGE_KINDS = ['server', 'switched_on', 'plans', 'clients', 'subscriptions'];
+    /** The pickers coverage.php gives the items of; `except` takes a kind after it. */
+    public const COVERAGE_PICKERS = ['plans', 'clients', 'subscriptions', 'except'];
+    /** coverage.php's flags, each with one GUID, and the list each fills. */
+    public const COVERAGE_FLAGS = ['--plan' => 'plans', '--client' => 'clients', '--subscription' => 'subscriptions', '--except' => 'except'];
 
     /**
      * jobs.php's operations and what each takes after the operation
@@ -381,7 +390,8 @@ final class Command
      * (ArchiveJob::parseArgs), archive-read.php a read
      * (ArchiveRead::parseArgs), control.php a call of the control
      * interface (ApiCall::fromArgs), usage.php at most a subscription id
-     * and a domain id, every other script none.
+     * and a domain id, coverage.php a count, list or choices with its
+     * GUIDs (see coverageArgs()), every other script none.
      *
      * @param list<string> $args the arguments after the script name
      * @return list<string> the arguments, unchanged
@@ -495,6 +505,9 @@ final class Command
                         throw new InvalidArgumentException('usage.php takes Plesk ids (digits, no leading zero)');
                     }
                 }
+                return $args;
+            case 'coverage.php':
+                self::coverageArgs($args);
                 return $args;
             case 'cache-clear.php':
                 if (count($args) > 1) {
@@ -1038,6 +1051,71 @@ final class Command
         }
 
         return $args;
+    }
+
+    /**
+     * coverage.php's arguments (task S4-E4a), as their parts:
+     *
+     *     count <kind> [flags]
+     *     list <kind> [flags]
+     *     choices plans|clients|subscriptions [flags]
+     *     choices except <kind> [flags]
+     *
+     * <kind> one of COVERAGE_KINDS; the flags COVERAGE_FLAGS, in any
+     * order and any number of times, each followed by one GUID in lower
+     * case (CoreRules::GUID; no comma, so one GUID per argument, and
+     * every argument is short printable ASCII that RootArgs never
+     * encodes). A GUID given twice is kept once, in the order first
+     * given.
+     *
+     * @param list<string> $args
+     * @return array{op: string, kind: string, picker: string, plans: list<string>, clients: list<string>, subscriptions: list<string>, except: list<string>}
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function coverageArgs(array $args): array
+    {
+        $args = array_values(array_map('strval', $args));
+        $op = $args[0] ?? '';
+        if (!in_array($op, self::COVERAGE_OPERATIONS, true)) {
+            throw new InvalidArgumentException('coverage.php takes count <kind>, list <kind> or choices <picker>' . ($args === [] ? '' : sprintf(', not "%s"', self::printable($op))));
+        }
+        $out = ['op' => $op, 'kind' => '', 'picker' => '', 'plans' => [], 'clients' => [], 'subscriptions' => [], 'except' => []];
+        $at = 1;
+        if ($op === 'choices') {
+            $picker = $args[1] ?? null;
+            if (!in_array($picker, self::COVERAGE_PICKERS, true)) {
+                throw new InvalidArgumentException('coverage.php choices takes a picker: ' . implode(', ', self::COVERAGE_PICKERS) . ($picker === null ? '' : sprintf(', not "%s"', self::printable($picker))));
+            }
+            $out['picker'] = $picker;
+            $at = 2;
+        }
+        if ($op !== 'choices' || $out['picker'] === 'except') {
+            $kind = $args[$at] ?? null;
+            if (!in_array($kind, self::COVERAGE_KINDS, true)) {
+                throw new InvalidArgumentException(sprintf('coverage.php %s takes a kind: ', $op === 'choices' ? 'choices except' : $op) . implode(', ', self::COVERAGE_KINDS) . ($kind === null ? '' : sprintf(', not "%s"', self::printable($kind))));
+            }
+            $out['kind'] = $kind;
+            $at++;
+        }
+        for ($i = $at; $i < count($args); $i += 2) {
+            $flag = $args[$i];
+            $list = self::COVERAGE_FLAGS[$flag] ?? null;
+            if ($list === null) {
+                throw new InvalidArgumentException(sprintf('coverage.php does not take "%s"; it takes %s and %s', self::printable($flag), implode(', ', array_slice(array_keys(self::COVERAGE_FLAGS), 0, -1)), array_key_last(self::COVERAGE_FLAGS)));
+            }
+            if (!isset($args[$i + 1])) {
+                throw new InvalidArgumentException($flag . ' takes a GUID');
+            }
+            $guid = $args[$i + 1];
+            if (!CoreRules::validGuid($guid)) {
+                throw new InvalidArgumentException(sprintf('%s takes a GUID in lower case, not "%s"', $flag, self::printable($guid)));
+            }
+            if (!in_array($guid, $out[$list], true)) {
+                $out[$list][] = $guid;
+            }
+        }
+
+        return $out;
     }
 
     /**

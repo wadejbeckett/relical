@@ -2572,6 +2572,125 @@ final class BackupJobsViewTest extends TestCase
 
     // S4-E4a
 
+    private const COV_G1 = 'c5c5c5c5-0000-4000-8000-000000000005';
+    private const COV_G2 = '7d1eb050-d9e7-11f1-9a94-063fd813c4b4';
+    private const COV_G3 = '00000002-0000-4000-8000-000000000002';
+
+    /**
+     * jobs/coverage's decision (task S4-E4a) with a stand-in for
+     * coverage.php: the posted fields, the arguments it ran with (null
+     * when it ran nothing) and the answer.
+     *
+     * @param array<string, mixed> $post
+     * @param ?array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $result
+     * @return array{0: array<string, mixed>, 1: ?list<list<string>>}
+     */
+    private static function coverage(bool $formValid, array $post, ?array $result = null): array
+    {
+        $ran = [];
+        $answer = BackupJobsView::coverage(
+            $formValid,
+            static fn (string $element): mixed => $post[$element] ?? null,
+            static function (array $args) use (&$ran, $result): array {
+                $ran[] = $args;
+
+                return $result ?? ['code' => 0, 'data' => ['counts' => ['server' => 7]], 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+            }
+        );
+
+        return [$answer, $ran === [] ? null : $ran];
+    }
+
+    public function testCoverageRunsNothingWhenPleskRefusesTheToken(): void
+    {
+        [$answer, $ran] = self::coverage(false, ['seq' => '7', 'op' => 'count', 'kind' => 'server']);
+
+        self::assertNull($ran);
+        self::assertSame(['ok' => false, 'seq' => 7, 'reason' => 'the page has expired; open it again'], $answer);
+        self::assertSame(BackupJobsView::NEXT_RUNS_REFUSED, $answer['reason']);
+    }
+
+    public function testCoverageHandsThePostedChipsToTheScriptOneGuidAnArgument(): void
+    {
+        [$answer, $ran] = self::coverage(true, [
+            'seq' => '12',
+            'op' => 'count',
+            'kind' => 'plans',
+            'job_covers_plans' => self::COV_G1 . ',' . self::COV_G2,
+            'job_covers_clients' => '',
+            'job_covers_subscriptions' => self::COV_G3,
+            'job_except' => self::COV_G2,
+        ]);
+
+        self::assertSame([['count', 'plans', '--plan', self::COV_G1, '--plan', self::COV_G2, '--subscription', self::COV_G3, '--except', self::COV_G2]], $ran);
+        self::assertSame(['ok' => true, 'seq' => 12, 'counts' => ['server' => 7]], $answer);
+        self::assertSame(['job_covers_plans' => '--plan', 'job_covers_clients' => '--client', 'job_covers_subscriptions' => '--subscription', 'job_except' => '--except'], BackupJobsView::COVERAGE_LISTS);
+
+        [, $ran] = self::coverage(true, ['seq' => '1', 'op' => 'list', 'kind' => 'switched_on']);
+        self::assertSame([['list', 'switched_on']], $ran);
+        [, $ran] = self::coverage(true, ['seq' => '1', 'op' => 'choices', 'picker' => 'plans', 'kind' => 'server']);
+        self::assertSame([['choices', 'plans']], $ran);
+        [, $ran] = self::coverage(true, ['seq' => '1', 'op' => 'choices', 'picker' => 'except', 'kind' => 'clients', 'job_covers_clients' => self::COV_G1]);
+        self::assertSame([['choices', 'except', 'clients', '--client', self::COV_G1]], $ran);
+    }
+
+    public function testCoverageEchoesSeqAsPosted(): void
+    {
+        self::assertSame(4, self::coverage(true, ['seq' => '4', 'op' => 'count', 'kind' => 'server'])[0]['seq']);
+        self::assertSame(0, self::coverage(true, ['seq' => 'x', 'op' => 'count', 'kind' => 'server'])[0]['seq']);
+        self::assertSame(0, self::coverage(false, ['op' => 'count'])[0]['seq']);
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, string}> */
+    public static function refusedCoveragePosts(): iterable
+    {
+        yield 'no operation' => [[], 'coverage.php takes count <kind>, list <kind> or choices <picker>'];
+        yield 'an unknown kind' => [['op' => 'count', 'kind' => 'plan_item'], 'coverage.php count takes a kind: server, switched_on, plans, clients, subscriptions, not "plan_item"'];
+        yield 'a kind that is not text' => [['op' => 'list', 'kind' => ['server']], 'coverage.php list takes a kind: server, switched_on, plans, clients, subscriptions'];
+        yield 'an unknown picker' => [['op' => 'choices', 'picker' => 'domains'], 'coverage.php choices takes a picker: plans, clients, subscriptions, except, not "domains"'];
+        yield 'a GUID with a capital' => [['op' => 'count', 'kind' => 'plans', 'job_covers_plans' => strtoupper(self::COV_G1)], 'job_covers_plans must be GUIDs in lower case joined by ","'];
+        yield 'a list with an empty GUID' => [['op' => 'count', 'kind' => 'plans', 'job_except' => self::COV_G1 . ','], 'job_except must be GUIDs in lower case joined by ","'];
+        yield 'a list that is not text' => [['op' => 'count', 'kind' => 'clients', 'job_covers_clients' => [self::COV_G1]], 'job_covers_clients must be GUIDs in lower case joined by ","'];
+        yield 'an option in a list' => [['op' => 'count', 'kind' => 'server', 'job_covers_subscriptions' => '--all'], 'job_covers_subscriptions must be GUIDs in lower case joined by ","'];
+    }
+
+    /**
+     * A post no page sends is refused, never filtered: nothing runs.
+     *
+     * @dataProvider refusedCoveragePosts
+     * @param array<string, mixed> $post
+     */
+    public function testCoverageRefusesAPostNoPageSends(array $post, string $reason): void
+    {
+        [$answer, $ran] = self::coverage(true, ['seq' => '3'] + $post);
+
+        self::assertNull($ran);
+        self::assertSame(['ok' => false, 'seq' => 3, 'reason' => $reason], $answer);
+    }
+
+    /** @return iterable<string, array{array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool}, string}> */
+    public static function failedCoverageRuns(): iterable
+    {
+        yield 'no answer within 21 seconds' => [['code' => -1, 'data' => null, 'stdout' => '', 'stderr' => '', 'timed_out' => true], 'the server did not finish in time'];
+        yield 'refused by the script' => [['code' => 2, 'data' => ['error' => 'refused: --plan takes a GUID in lower case, not "x".'], 'stdout' => '', 'stderr' => '', 'timed_out' => false], '--plan takes a GUID in lower case, not "x"'];
+        yield 'Plesk could not be read' => [['code' => 1, 'data' => ['error' => 'The subscriptions could not be read from Plesk: Plesk API-RPC error: busy.'], 'stdout' => '', 'stderr' => '', 'timed_out' => false], 'the subscriptions could not be read from Plesk: Plesk API-RPC error: busy'];
+        yield 'relical-root missing' => [['code' => -1, 'data' => null, 'stdout' => '', 'stderr' => 'Cannot start the process', 'timed_out' => false], 'cannot start the process'];
+        yield 'an answer that is not JSON' => [['code' => 0, 'data' => null, 'stdout' => 'Warning', 'stderr' => '', 'timed_out' => false], 'the answer of coverage.php could not be read'];
+        yield 'an answer with an error' => [['code' => 0, 'data' => ['error' => 'odd'], 'stdout' => '', 'stderr' => '', 'timed_out' => false], 'the answer of coverage.php could not be read'];
+    }
+
+    /**
+     * @dataProvider failedCoverageRuns
+     * @param array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $result
+     */
+    public function testCoverageThatFailsAnswersWithTheReason(array $result, string $reason): void
+    {
+        [$answer, $ran] = self::coverage(true, ['seq' => '9', 'op' => 'count', 'kind' => 'server'], $result);
+
+        self::assertSame([['count', 'server']], $ran);
+        self::assertSame(['ok' => false, 'seq' => 9, 'reason' => $reason], $answer);
+    }
+
     // S4-E4b
 
     // S4-E5a

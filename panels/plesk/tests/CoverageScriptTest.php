@@ -1,0 +1,217 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Noiz\Relical\Tests;
+
+use Noiz\Relical\Command;
+use Noiz\Relical\CoverageRead;
+use Noiz\Relical\Process;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * What coverage.php answers (CoverageRead::answer, task S4-E4a): the
+ * counts of every choice after Except, the list behind "Show them" and
+ * the items of the pickers, over the server of CoverageReadTest::server();
+ * and that the script refuses before it reads anything and writes
+ * nothing.
+ */
+final class CoverageScriptTest extends TestCase
+{
+    /** A GUID Plesk does not have. */
+    private const GONE = 'deadbeef-0000-4000-8000-00000000dead';
+
+    /** @return array<string, mixed> */
+    private static function answer(string ...$args): array
+    {
+        return CoverageRead::answer(Command::coverageArgs($args), CoverageReadTest::reader(CoverageReadTest::server()));
+    }
+
+    private static function g(int $id): string
+    {
+        return CoverageReadTest::guid($id);
+    }
+
+    public function testEachChoiceCountsWhatItTakesNow(): void
+    {
+        $webco = PleskStandIn::resellerGuid(CoverageReadTest::WEBCO);
+        $answer = self::answer(
+            'count', 'server',
+            '--plan', CoverageReadTest::BASIC,
+            '--client', $webco,
+            '--subscription', self::g(2), '--subscription', self::g(3)
+        );
+
+        self::assertSame(['server' => 7, 'switched_on' => 3, 'plans' => 1, 'clients' => 2, 'subscriptions' => 2], $answer['counts']);
+        self::assertSame(0, $answer['except']);
+        self::assertSame(['plans' => [], 'clients' => [], 'subscriptions' => [], 'except' => []], $answer['unknown']);
+        self::assertSame([], $answer['skipped']);
+
+        // Default Domain takes example.test alone; cust1 takes example.test.
+        $answer = self::answer('count', 'plans', '--plan', PleskStandIn::PLAN, '--client', 'c5c5c5c5-0000-4000-8000-000000000005');
+        self::assertSame(1, $answer['counts']['plans']);
+        self::assertSame(1, $answer['counts']['clients']);
+        self::assertNull($answer['counts']['subscriptions']);
+
+        // With no chip, a choice that needs them has no count.
+        $answer = self::answer('count', 'server');
+        self::assertSame(['server' => 7, 'switched_on' => 3, 'plans' => null, 'clients' => null, 'subscriptions' => null], $answer['counts']);
+    }
+
+    public function testExceptTakesOutOfEveryChoiceButOnlyTheseSubscriptions(): void
+    {
+        $answer = self::answer('count', 'server', '--except', self::g(2), '--subscription', self::g(2), '--subscription', self::g(3));
+        self::assertSame(['server' => 6, 'switched_on' => 2, 'plans' => null, 'clients' => null, 'subscriptions' => 2], $answer['counts']);
+        self::assertSame(1, $answer['except']);
+
+        self::assertSame(1, self::answer('count', 'switched_on', '--except', self::g(2))['except']);
+        // a.example.test is not on Hosting Plus: Except takes nothing out of it.
+        self::assertSame(0, self::answer('count', 'plans', '--plan', CoverageReadTest::PLUS, '--except', self::g(2))['except']);
+        self::assertSame(0, self::answer('count', 'subscriptions', '--subscription', self::g(2), '--except', self::g(2))['except']);
+    }
+
+    public function testAGuidPleskNoLongerHasIsUnknownAndCountsNothing(): void
+    {
+        $answer = self::answer('count', 'server', '--plan', self::GONE, '--client', self::GONE, '--subscription', self::GONE, '--except', self::GONE);
+
+        self::assertSame(['plans' => [self::GONE], 'clients' => [self::GONE], 'subscriptions' => [self::GONE], 'except' => [self::GONE]], $answer['unknown']);
+        self::assertSame(['server' => 7, 'switched_on' => 3, 'plans' => 0, 'clients' => 0, 'subscriptions' => 0], $answer['counts']);
+        self::assertSame(0, $answer['except']);
+        // An add-on plan is never a choice of the service plans.
+        self::assertSame([PleskStandIn::ADDON], self::answer('count', 'plans', '--plan', PleskStandIn::ADDON)['unknown']['plans']);
+    }
+
+    public function testTheSuspendedSubscriptionIsCountedLikeTheRest(): void
+    {
+        $answer = self::answer('count', 'subscriptions', '--subscription', self::g(7));
+        self::assertSame(1, $answer['counts']['subscriptions']);
+        self::assertContains('f.example.test', array_column(self::answer('list', 'server')['rows'], 'name'));
+    }
+
+    public function testTheListIsByNameWithTheWordsOfTheScreens(): void
+    {
+        $answer = self::answer('list', 'server');
+
+        self::assertSame('server', $answer['kind']);
+        self::assertSame(7, $answer['total']);
+        self::assertSame([
+            ['id' => 6, 'name' => 'e.example.test', 'owner' => 'cust2 (customer of reseller Webco)', 'plan' => 'Pro (reseller Webco)', 'locked' => false],
+            ['id' => 1, 'name' => 'example.test', 'owner' => 'cust1', 'plan' => 'Default Domain', 'locked' => false],
+        ], array_slice($answer['rows'], 4, 2));
+        self::assertSame(['a.example.test', 'b.example.test', 'c.example.test', 'd.example.test', 'e.example.test', 'example.test', 'f.example.test'], array_column($answer['rows'], 'name'));
+        self::assertSame(['Administrator', 'Administrator', 'Administrator', 'Webco (reseller)'], array_column(array_slice($answer['rows'], 0, 4), 'owner'));
+        self::assertSame('(Custom)', $answer['rows'][6]['plan']);
+
+        $on = self::answer('list', 'switched_on', '--except', self::g(3));
+        self::assertSame(['a.example.test', 'c.example.test'], array_column($on['rows'], 'name'));
+        self::assertSame([false, true], array_column($on['rows'], 'locked'));
+        self::assertSame(2, $on['total']);
+
+        $webco = self::answer('list', 'clients', '--client', PleskStandIn::resellerGuid(CoverageReadTest::WEBCO));
+        self::assertSame(['d.example.test', 'e.example.test'], array_column($webco['rows'], 'name'));
+
+        self::assertSame(['kind' => 'plans', 'rows' => [], 'total' => 0], self::answer('list', 'plans'));
+    }
+
+    public function testTheListStopsAtAHundredRowsAndTheTotalCountsAll(): void
+    {
+        $plesk = new PleskStandIn();
+        for ($id = 1; $id <= 150; $id++) {
+            $plesk->add($id, ['name' => sprintf('s%03d.example.test', 151 - $id)]);
+        }
+        $answer = CoverageRead::answer(Command::coverageArgs(['list', 'server']), CoverageReadTest::reader($plesk));
+
+        self::assertSame(150, $answer['total']);
+        self::assertCount(CoverageRead::LIST_ROWS, $answer['rows']);
+        self::assertSame(100, CoverageRead::LIST_ROWS);
+        self::assertSame('s001.example.test', $answer['rows'][0]['name']);
+        self::assertSame('s100.example.test', $answer['rows'][99]['name']);
+    }
+
+    public function testThePickersOfferTheirItemsWithTheirWords(): void
+    {
+        $webco = PleskStandIn::resellerGuid(CoverageReadTest::WEBCO);
+        self::assertSame([
+            'picker' => 'plans',
+            'items' => [
+                ['guid' => CoverageReadTest::BASIC, 'words' => 'Basic (reseller Webco)'],
+                ['guid' => PleskStandIn::PLAN, 'words' => 'Default Domain'],
+                ['guid' => CoverageReadTest::PLUS, 'words' => 'Hosting Plus'],
+                ['guid' => CoverageReadTest::PRO, 'words' => 'Pro (reseller Webco)'],
+                ['guid' => CoverageReadTest::UNLIMITED, 'words' => 'Unlimited'],
+            ],
+            'total' => 5,
+        ], self::answer('choices', 'plans'));
+
+        self::assertSame([
+            'picker' => 'clients',
+            'items' => [
+                ['guid' => 'c5c5c5c5-0000-4000-8000-000000000005', 'words' => 'cust1'],
+                ['guid' => 'c6c6c6c6-0000-4000-8000-000000000006', 'words' => 'cust2 (customer of reseller Webco)'],
+                ['guid' => $webco, 'words' => 'Webco (reseller)'],
+            ],
+            'total' => 3,
+        ], self::answer('choices', 'clients'));
+
+        $subscriptions = self::answer('choices', 'subscriptions');
+        self::assertSame(7, $subscriptions['total']);
+        self::assertSame(['guid' => self::g(2), 'words' => 'a.example.test'], $subscriptions['items'][0]);
+        self::assertSame(['guid' => self::g(1), 'words' => 'example.test'], $subscriptions['items'][5]);
+    }
+
+    public function testThePlanAndClientPickersReadNoSubscription(): void
+    {
+        $plesk = CoverageReadTest::server();
+        CoverageRead::answer(Command::coverageArgs(['choices', 'plans']), CoverageReadTest::reader($plesk));
+        CoverageRead::answer(Command::coverageArgs(['choices', 'clients']), CoverageReadTest::reader($plesk));
+
+        self::assertSame(0, $plesk->count('webspace'));
+        self::assertSame([], $plesk->lookups);
+    }
+
+    public function testExceptOffersWhatTheChoiceTakesBeforeExcept(): void
+    {
+        $answer = self::answer('choices', 'except', 'switched_on', '--except', self::g(2));
+        self::assertSame('except', $answer['picker']);
+        self::assertSame([
+            ['guid' => self::g(2), 'words' => 'a.example.test'],
+            ['guid' => self::g(3), 'words' => 'b.example.test'],
+            ['guid' => self::g(4), 'words' => 'c.example.test'],
+        ], $answer['items']);
+        self::assertSame(3, $answer['total']);
+
+        $plans = self::answer('choices', 'except', 'plans', '--plan', CoverageReadTest::UNLIMITED);
+        self::assertSame(['a.example.test', 'c.example.test'], array_column($plans['items'], 'words'));
+    }
+
+    /**
+     * The script checks its arguments first (exit 2 as the panel user,
+     * before anything is read or root is asked for), reads Plesk through
+     * CoverageRead, and writes, locks and runs nothing.
+     */
+    public function testTheScriptRefusesFirstAndWritesNothing(): void
+    {
+        $script = (string) file_get_contents(__DIR__ . '/../plib/scripts/coverage.php');
+        $args = strpos($script, "Command::scriptArgs('coverage.php', RootArgs::decode(array_slice(\$argv, 1)))");
+        $root = strpos($script, "ScriptIO::requireRoot('coverage.php')");
+        $read = strpos($script, 'CoverageRead::answer(');
+        self::assertNotFalse($args);
+        self::assertNotFalse($root);
+        self::assertNotFalse($read);
+        self::assertLessThan($root, $args);
+        self::assertLessThan($read, $root);
+        foreach (['file_put_contents', 'RootFile', 'flock', 'RunLocks', 'Process::', 'unlink', 'rename(', 'mkdir', 'restic', "'cli.php'"] as $absent) {
+            self::assertStringNotContainsString($absent, $script, $absent);
+        }
+        $library = (string) file_get_contents(__DIR__ . '/../plib/library/Relical/CoverageRead.php');
+        foreach (['file_put_contents', 'RootFile', 'flock', 'Process::', 'unlink', 'mkdir'] as $absent) {
+            self::assertStringNotContainsString($absent, $library, $absent);
+        }
+
+        foreach ([[], ['count', 'plan_item'], ['count', 'server', '--all']] as $refused) {
+            $result = Process::capture(array_merge([PHP_BINARY, __DIR__ . '/../plib/scripts/coverage.php'], $refused), 10);
+            self::assertSame(2, $result['code'], implode(' ', $refused));
+            self::assertStringStartsWith('{"error":"refused: coverage.php ', $result['stdout']);
+        }
+    }
+}
