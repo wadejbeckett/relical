@@ -681,6 +681,40 @@ api() {
         < "$WORK/api-$name-response.xml" > "$WORK/api-$name.json"
 }
 
+# xml_send: posts the packet on stdin to Plesk's agent.php inside the
+# container as the administrator, as api does, and writes Plesk's answer
+# to stdout. The one place the XML API's transport runs (a test stands
+# it in).
+xml_send() {
+    docker exec -i -e H1="HTTP_AUTH_LOGIN: admin" -e H2="HTTP_AUTH_PASSWD: $ADMIN_PASS" "$P" sh -c 'curl -sk -H "$H1" -H "$H2" -H "Content-Type: text/xml" --data-binary @- https://127.0.0.1:8443/enterprise/control/agent.php'
+}
+
+# xmlapi <name> <packet body>: one call of Plesk's own XML API with the
+# body as given (the calls a billing system makes), not wrapped in
+# Relical's extension call as api's are. The request and the answer are
+# kept as $WORK/xml-<name>-request.xml and $WORK/xml-<name>-response.xml.
+xmlapi() {
+    printf '<packet>%s</packet>' "$2" > "$WORK/xml-$1-request.xml"
+    xml_send < "$WORK/xml-$1-request.xml" > "$WORK/xml-$1-response.xml" || fail "the XML API call $1 could not be made (request $WORK/xml-$1-request.xml)"
+}
+
+# xml_status <answer file>: succeeds when the answer holds at least one
+# <result> and the status of every result is ok; else fails the run
+# naming each errcode and errtext of the answer.
+xml_status() {
+    local out
+    out=$(perl -0777 -ne '
+        my @r = m{<result>(.*?)</result>}sg;
+        my $bad = !@r;
+        for (@r) { my ($s) = m{<status>(.*?)</status>}s; $bad = 1 unless defined $s && $s eq "ok"; }
+        exit 0 unless $bad;
+        my @e;
+        while (m{<errcode>(.*?)</errcode>\s*<errtext>(.*?)</errtext>}sg) { push @e, "errcode $1: $2"; }
+        print @e ? join("; ", @e) : @r ? "a result is not ok" : "no result";
+        exit 1;
+    ' "$1") || fail "the XML API answer $(basename "$1") is not ok: ${out:-it could not be read}"
+}
+
 # ---------------------------------------------------------------------------
 # Boot, test data and install.
 
@@ -1055,4 +1089,215 @@ fact_try() {
     if [ "$got" = refused ] && [ -n "${4:-}" ] && ! grep -qF -- "$4" <<<"$out"; then
         fail "$1 was refused, but not for the reason TEST-PLAN.md records ('$4'): $out"
     fi
+}
+
+# ---------------------------------------------------------------------------
+# Plans, add-on plans and the switch (slice 4).
+#
+# What an administrator and a billing system do to a subscription's
+# permissions: a service plan, an add-on plan, a Relical permission ticked
+# on either, the add-on plan attached to and removed from a subscription,
+# a subscription locked and then unlocked and synced, a subscription given
+# to another customer. Making plans and ticking permissions use plesk bin
+# (docs/research/2026-11-12-interface-billing.md:217-223); attaching,
+# removing and reading the switch use the XML API, the calls a billing
+# system makes. A permission is the extension's key (relical_restore,
+# relical_backup); Plesk names it ext_permission_relical_<key>. Every
+# helper fails the run on any error and prints nothing else, apart from
+# addon_guid and sub_permission, which print what they read.
+
+# lab_word <what> <value>: fails unless <value> is a plain name (ASCII
+# letters, digits, space, dot, dash and underscore), which goes into a px
+# string or an XML packet as it is. The classes are spelt out: a range
+# such as a-z can take accented letters in some locales.
+lab_word() {
+    [[ $2 =~ ^[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\ ._-]+$ ]] || fail "$1 '$2' is not a plain name (letters, digits, space, dot, dash and underscore)"
+}
+# lab_perm <permission> [<value>]: fails unless <permission> is an
+# extension key (lower-case letters, digits, underscore) and <value>, when
+# given, true or false.
+lab_perm() {
+    [[ $1 =~ ^[abcdefghijklmnopqrstuvwxyz0123456789_]+$ ]] || fail "permission '$1' is not an extension key (lower-case letters, digits and underscore)"
+    [ $# -lt 2 ] || [ "$2" = true ] || [ "$2" = false ] || fail "the value '$2' of permission $1 is not true or false"
+}
+# lab_bin <command>: runs a plesk bin command in the Plesk container,
+# fails the run with Plesk's output when it fails, prints nothing.
+lab_bin() {
+    local out
+    out=$(px "$1" 2>&1) || fail "$1: $(tr '\n' ' ' <<<"$out")"
+}
+
+# plan_make <name>: a service plan of the administrator.
+plan_make() {
+    lab_word "service plan" "$1"
+    lab_bin "plesk bin service_plan --create '$1'"
+}
+# addon_make <name>: an add-on plan of the administrator.
+addon_make() {
+    lab_word "add-on plan" "$1"
+    lab_bin "plesk bin service_plan_addon --create '$1'"
+}
+# plan_permission plan|addon <name> <permission> true|false: ticks or
+# clears a Relical permission on a service plan or an add-on plan.
+plan_permission() {
+    local util
+    case $1 in
+        plan) util=service_plan ;;
+        addon) util=service_plan_addon ;;
+        *) fail "plan_permission: '$1' is not plan or addon" ;;
+    esac
+    lab_word "$1" "$2"
+    lab_perm "$3" "$4"
+    lab_bin "plesk bin $util -u '$2' -ext_permission_relical_$3 $4"
+}
+# addon_guid <name>: prints the GUID of the one add-on plan of that name;
+# fails when there is none or more than one.
+addon_guid() {
+    local out
+    lab_word "add-on plan" "$1"
+    xmlapi addon-guid "<service-plan-addon><get><filter><name>$1</name></filter></get></service-plan-addon>"
+    out=$(perl -0777 -ne '
+        my (@g, @e);
+        for my $r (m{<result>(.*?)</result>}sg) {
+            my ($s) = $r =~ m{<status>(.*?)</status>}s;
+            if (defined $s && $s eq "ok") { my ($g) = $r =~ m{<guid>([^<]+)</guid>}; push @g, $g if defined $g; }
+        }
+        while (m{<errcode>(.*?)</errcode>\s*<errtext>(.*?)</errtext>}sg) { push @e, "errcode $1: $2"; }
+        if (@g == 1) { print $g[0]; exit 0; }
+        print @g ? scalar(@g) . " add-on plans (" . join(", ", @g) . ")" : "none" . (@e ? " (" . join("; ", @e) . ")" : "");
+        exit 1;
+    ' "$WORK/xml-addon-guid-response.xml") || fail "addon_guid: Plesk gives the add-on plan '$1' $out, not one GUID"
+    printf '%s\n' "$out"
+}
+# addon_attach <subscription> <add-on plan>: attaches the add-on plan to
+# the subscription, as a billing system does.
+addon_attach() {
+    local guid
+    lab_word subscription "$1"
+    guid=$(addon_guid "$2") || exit 1
+    xmlapi addon-attach "<webspace><add-subscription><filter><name>$1</name></filter><plan-guid>$guid</plan-guid></add-subscription></webspace>"
+    xml_status "$WORK/xml-addon-attach-response.xml"
+}
+# addon_detach <subscription> <add-on plan>: removes the add-on plan from
+# the subscription.
+addon_detach() {
+    local guid
+    lab_word subscription "$1"
+    guid=$(addon_guid "$2") || exit 1
+    xmlapi addon-detach "<webspace><remove-subscription><filter><name>$1</name></filter><plan-guid>$guid</plan-guid></remove-subscription></webspace>"
+    xml_status "$WORK/xml-addon-detach-response.xml"
+}
+# sub_permission <subscription> <permission>: prints true or false, the
+# value Plesk gives the subscription for the permission (its plans'
+# value, or its own when it is locked), read with webspace get.
+sub_permission() {
+    local out
+    lab_word subscription "$1"
+    lab_perm "$2"
+    xmlapi sub-permission "<webspace><get><filter><name>$1</name></filter><dataset><permissions/></dataset></get></webspace>"
+    xml_status "$WORK/xml-sub-permission-response.xml"
+    out=$(perl -0777 -ne '
+        my $p = "ext_permission_relical_" . $ARGV[0];
+        my @v = m{<permission>\s*<name>\Q$p\E</name>\s*<value>([^<]*)</value>\s*</permission>}sg;
+        if (@v == 1 && $v[0] =~ /\A(?:true|false)\z/) { print $v[0]; exit 0; }
+        print @v ? "the values " . join(", ", @v) : "no such permission";
+        exit 1;
+    ' "$WORK/xml-sub-permission-response.xml" "$2") || fail "sub_permission: Plesk gives $1 $out for ext_permission_relical_$2"
+    printf '%s\n' "$out"
+}
+# sub_lock <subscription> <permission> true|false: sets the subscription's
+# own value, which locks it (Plesk then no longer follows its plans).
+sub_lock() {
+    lab_word subscription "$1"
+    lab_perm "$2" "$3"
+    lab_bin "plesk bin subscription_settings --update '$1' -ext_permission_relical_$2 $3"
+}
+# sub_unlock_sync <subscription>: unlocks the subscription and syncs it
+# with its plans again.
+sub_unlock_sync() {
+    lab_word subscription "$1"
+    lab_bin "plesk bin subscription --unlock-subscription '$1'"
+    lab_bin "plesk bin subscription --sync-subscription '$1'"
+}
+# sub_owner <subscription> <login>: gives the subscription to another
+# customer (or back to admin). Its GUID does not change.
+sub_owner() {
+    lab_word subscription "$1"
+    lab_word login "$2"
+    lab_bin "plesk bin subscription --change-owner '$1' -owner '$2'"
+}
+
+# The inventory state the extension keeps (contract 0.4.0, "Which
+# subscriptions a job takes: job-members.json"): each job's list, with
+# the time each member was first missed. A member leaves a job only when
+# two inventories at least an hour apart miss it (rule 4).
+INV_STATE=/var/lib/relical/job-members.json
+# INV_BACK_PL: the program that sets the state back an hour. It takes the
+# exclusive flock of job-members.lock beside the file, as the inventory
+# does, and holds it from the read to the rename; reads the file strictly
+# as JobMembers writes it (four-space indented, exactly version, jobs,
+# members, name, locked and missed); moves every missed time 3600 s back
+# in the same form; writes a temporary file beside it and renames it over
+# the old one with the old mode and owner. Only modules perl-base ships
+# (strict, warnings, POSIX, Fcntl), no comment and no single quote: it
+# is pasted as one line inside single quotes.
+INV_BACK_PL='use strict; use warnings; use POSIX qw(strftime mktime tzset); use Fcntl qw(:flock O_RDWR O_CREAT O_WRONLY O_EXCL O_NOFOLLOW);
+my $f = shift @ARGV;
+sub unchanged { print "The inventory state was not changed: $_[0].\n"; exit 1; }
+sub none_yet { print "Relical has no inventory state yet: nothing to set back.\n"; exit 0; }
+unchanged("no state file was named") unless defined $f && length $f;
+unchanged("$f is a symbolic link") if -l $f;
+none_yet() unless -e $f;
+(my $d = $f) =~ s{/[^/]*\z}{};
+$d = "." if $d eq $f;
+$d = "/" if $d eq "";
+my $lk = "$d/job-members.lock";
+sysopen(my $L, $lk, O_RDWR | O_CREAT | O_NOFOLLOW, 0600) or unchanged("the lock file $lk cannot be opened ($!)");
+flock($L, LOCK_EX) or unchanged("the lock file $lk cannot be locked ($!)");
+unchanged("$f is a symbolic link") if -l $f;
+none_yet() unless -e $f;
+my @st = stat $f;
+unchanged("$f cannot be read ($!)") unless @st;
+open(my $F, "<", $f) or unchanged("$f cannot be read ($!)");
+my $t = do { local $/; <$F> };
+close $F;
+unchanged("$f cannot be read") unless defined $t;
+my $str = qr/"(?:[^"\\\x00-\x1f]|\\["\\\/bfnrt]|\\u[0-9a-fA-F]{4})*"/;
+my $mem = qr/ {16}"[0-9a-f][0-9a-f-]{7,63}": \{\n {20}"name": $str,\n {20}"locked": (?:true|false|null),\n {20}"missed": (?:null|"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")\n {16}\}/;
+my $mems = qr/(?:\{\}|\{\n$mem(?:,\n$mem)*\n {12}\})/;
+my $job = qr/ {8}"j[a-z0-9-]{1,31}": \{\n {12}"members": $mems\n {8}\}/;
+my $jobs = qr/(?:\{\}|\{\n$job(?:,\n$job)*\n {4}\})/;
+$t =~ /\A\{\n {4}"version": 1,\n {4}"jobs": $jobs\n\}\n\z/ or unchanged("$f is not the shape Relical writes (version 1, jobs, members with name, locked and missed)");
+$ENV{TZ} = "UTC";
+tzset();
+my $n = 0;
+$t =~ s{^( {20}"missed": ")([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(Z")$}{my ($pre, $y, $mo, $dd, $h, $mi, $s, $z) = ($1, $2, $3, $4, $5, $6, $7, $8); my $was = "$y-$mo-${dd}T$h:$mi:${s}Z"; my $e = mktime($s, $mi, $h, $dd, $mo - 1, $y - 1900); unchanged("the time $was in $f is not a real UTC time") unless defined $e && strftime("%Y-%m-%dT%H:%M:%SZ", gmtime $e) eq $was; $n++; $pre . strftime("%Y-%m-%dT%H:%M:%S", gmtime($e - 3600)) . $z}gme;
+if ($n > 0) {
+my $tmp = "$f.inv-back.$$";
+sysopen(my $T, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or unchanged("$tmp cannot be made ($!)");
+unless ((print {$T} $t) && close($T) && chown($st[4], $st[5], $tmp) && chmod($st[2] & 07777, $tmp) && rename($tmp, $f)) { my $why = "$!"; unlink $tmp; unchanged("$f cannot be saved ($why)"); }
+}
+print "Relical\x27s inventory state is set back one hour: $n times moved.\n";'
+
+# inv_back_cmd <Plesk container>: prints the one line a person pastes on
+# the workstation to set the lab's inventory state back an hour, so a
+# subscription that left a job can be seen leave without waiting:
+#   docker exec <container> perl -e '<INV_BACK_PL>' <INV_STATE>
+# It prints "Relical's inventory state is set back one hour: <n> times
+# moved." when it worked, "Relical has no inventory state yet: nothing
+# to set back." without a state file, and "The inventory state was not
+# changed: <reason>." (exit 1) when the file is not what the extension
+# writes. Only a lab's Plesk container (relical-v2-*-plesk) is taken.
+inv_back_cmd() {
+    [[ $1 =~ ^relical-v2-[abcdefghijklmnopqrstuvwxyz0123456789-]+-plesk$ ]] || fail "inv_back_cmd: '$1' is not a lab's Plesk container (relical-v2-<name>-plesk)"
+    [[ $INV_STATE =~ ^/[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._-]+$ ]] || fail "inv_back_cmd: the state file '$INV_STATE' is not a plain path"
+    printf "docker exec %s perl -e '%s' %s\n" "$1" "$(printf '%s' "$INV_BACK_PL" | tr '\n' ' ')" "$INV_STATE"
+}
+# inv_back: runs the very line inv_back_cmd prints for the lab's Plesk
+# container $P, prints its line, and fails the run when it did not work.
+inv_back() {
+    local line out
+    line=$(inv_back_cmd "$P") || exit 1
+    out=$(eval "$line" 2>&1) || fail "inv_back: $out"
+    printf '%s\n' "$out"
 }
