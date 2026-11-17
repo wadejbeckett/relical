@@ -191,13 +191,22 @@ include __DIR__ . '/../index/_not-available-style.phtml';
    that column one width, 16em: the widest pill with the widest time of
    any year in Open Sans (the "Warning" pill 4.60em, a space 0.26em,
    "Mon 28 May 2027 23:59" 11.11em: 15.96em; the units are worked out
-   under the Jobs list below), and the Restore
-   column 4em ("Restore" is 3.60em in Open Sans regular: R 0.627, e
-   0.561, s 0.479, t 0.361, o 0.601, r 0.408, e 0.561), so both columns
-   start at the same x in both lists, whatever stands in the first. */
+   under the Jobs list below).
+   S4-V7: the Subscription column is as wide as the grey line it may hold
+   and no wider, so a name and its last backup stand side by side:
+   500 px, the helper's width (V4) and the grey line's max-width, plus
+   the cell's 18 px of right padding (.relical-table td of the shared
+   style), 518 px. The Restore column has no width and takes the rest of
+   the list, which stays the page's width (V6), its link at the column's
+   left edge. At
+   1440 px the three columns start at x 248, 766 (248 + 518) and 1008
+   (766 + 242, the second column's 16em at 14 px and its padding) in both
+   lists and in every state. In a narrower window the browser may make
+   the first column narrower than 500 px (a cell's width is not its least
+   width) and the grey line wraps; the page never scrolls sideways. */
 #relical-job-lists .relical-table td > .relical-muted { display: inline-block; max-width: 500px; white-space: normal; }
+#relical-job-lists .relical-table > tbody > tr > td:nth-child(1) { width: 500px; }
 #relical-job-lists .relical-table > tbody > tr > td:nth-child(2) { width: 16em; }
-#relical-job-lists .relical-table > tbody > tr > td:nth-child(3) { width: 4em; }
 /* The Jobs list (SCREENS-4 V6a): Last run and Next run keep their widths
    through a reload, each as wide as its own widest cell with a date of
    this year and no wider (S4-V6). Worked out from the advance widths of

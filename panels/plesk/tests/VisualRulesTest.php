@@ -1351,8 +1351,8 @@ final class VisualRulesTest extends TestCase
         // Jobs list's Last run width, which reserves only for a date of this year.
         self::assertSame('width: 16em;', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(2)'] ?? null);
         self::assertNotSame($rules['#relical-jobs-table .relical-list-last-run'] ?? '', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(2)']);
-        // "Restore" in Open Sans regular: 3.60em; the dash narrower.
-        self::assertSame('width: 4em;', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(3)'] ?? null);
+        // S4-V7: the Restore column has no width of its own; it takes the rest of the list's width (see the test below).
+        self::assertArrayNotHasKey('#relical-job-lists .relical-table > tbody > tr > td:nth-child(3)', $rules);
         // Both lists draw the same three columns inside #relical-job-lists.
         $members = self::call(BackupJobsViewTest::class, 'inJob', [['example.test', false, '2026-11-12T09:00:00Z']], [['shop.example.test', '2026-11-12T01:00:09Z']]);
         $page = self::call(BackupJobsViewTest::class, 'edit', self::job(['files', 'db']), self::call(BackupJobsViewTest::class, 'fixtureResults'), self::call(BackupJobsViewTest::class, 'locks'), $members);
@@ -1362,6 +1362,50 @@ final class VisualRulesTest extends TestCase
             self::assertSame(3, $x->query('./td', $row)->length);
         }
         self::assertSame(1, $x->query('//div[@id="relical-job-members"]//td/span[@class="relical-muted"][starts-with(., "Missing at the check of")]')->length);
+    }
+
+    /**
+     * S4-V7: a subscription's name and its last backup stand side by
+     * side. The Subscription column is as wide as the grey line it may
+     * hold, the helper's 500 px (V4), and no wider; with the cell's 18 px
+     * of right padding it is 518 px, so at 1440 px the three columns start
+     * at x 248, 766 and 1008 in both lists and in every state. The Restore
+     * column has no width: it takes the rest of the list's width, which
+     * stays the page's (V6). Both lists share the same three rules: no rule
+     * sizes a column of one list alone.
+     */
+    public function testTheJobPagesSubscriptionColumnIsTheGreyLinesWidth(): void
+    {
+        $rules = self::rules('jobs/_style.phtml');
+        // The first column: the grey line's own width, the same number as its max-width.
+        self::assertSame('width: 500px;', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(1)'] ?? null);
+        self::assertStringContainsString('max-width: 500px;', $rules['#relical-job-lists .relical-table td > .relical-muted'] ?? '');
+        self::assertSame('display: block; margin-top: 4px; max-width: 500px; font-size: 12px;', self::rules('index/_destination-style.phtml')['.relical-hint'] ?? null);
+        // The 18 px of right padding that makes the column 518 px.
+        self::assertSame('padding: 8px 18px 8px 0; border-bottom: 1px solid #ececec; vertical-align: top;', self::rules('index/_destination-style.phtml')['.relical-table td'] ?? null);
+        // The second keeps S4-V5a's width; the third has none and takes the rest.
+        self::assertSame('width: 16em;', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(2)'] ?? null);
+        self::assertArrayNotHasKey('#relical-job-lists .relical-table > tbody > tr > td:nth-child(3)', $rules);
+        // The lists stay as wide as the page.
+        self::assertSame('width: 100%; margin: 0;', self::rules('index/_destination-style.phtml')['.relical-list > .relical-table'] ?? null);
+        // Every rule that sizes a column of a job page's list is one of the shared ones, set on #relical-job-lists.
+        $sizing = [];
+        foreach ($rules as $selector => $body) {
+            if (preg_match('/#relical-job-(?:lists|members|leavers)\b/', $selector) === 1 && preg_match('/(^|;)\s*(?:min-|max-)?width\s*:/', $body) === 1 && str_contains($selector, 'td')) {
+                $sizing[$selector] = $body;
+            }
+        }
+        self::assertSame([
+            '#relical-job-lists .relical-table td > .relical-muted' => 'display: inline-block; max-width: 500px; white-space: normal;',
+            '#relical-job-lists .relical-table > tbody > tr > td:nth-child(1)' => 'width: 500px;',
+            '#relical-job-lists .relical-table > tbody > tr > td:nth-child(2)' => 'width: 16em;',
+        ], $sizing);
+        // Both lists are inside #relical-job-lists, so the shared rules reach both.
+        $members = self::call(BackupJobsViewTest::class, 'inJob', [['example.test', false, '2026-11-12T09:00:00Z']], [['shop.example.test', '2026-11-12T01:00:09Z']]);
+        $page = self::call(BackupJobsViewTest::class, 'edit', self::job(['files', 'db']), self::call(BackupJobsViewTest::class, 'fixtureResults'), self::call(BackupJobsViewTest::class, 'locks'), $members);
+        $x = self::xpath($page);
+        self::assertSame(1, $x->query('//div[@id="relical-job-lists"]/div[@id="relical-job-members"]//table[contains(concat(" ", @class, " "), " relical-table ")]')->length);
+        self::assertSame(1, $x->query('//div[@id="relical-job-lists"]/div[@id="relical-job-leavers"]//table[contains(concat(" ", @class, " "), " relical-table ")]')->length);
     }
 
     /** X12: one gap, 12 px, after every greyed button of ours that carries a grey note, whatever holds it. */
