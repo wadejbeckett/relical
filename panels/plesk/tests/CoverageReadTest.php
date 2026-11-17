@@ -170,6 +170,34 @@ final class CoverageReadTest extends TestCase
     }
 
     /**
+     * When every webspace Plesk lists fails, the read fails: it never
+     * answers as though the server had no subscription (the page would
+     * then show "0 subscriptions" although nothing was read). Webspaces
+     * Plesk no longer lists (1013) are gone, and a server of only those
+     * has none.
+     */
+    public function testWhenNoWebspaceIsReportedTheReadFails(): void
+    {
+        $plesk = self::server();
+        foreach (array_keys($plesk->webspaces) as $id) {
+            $plesk->webspaces[$id]['error'] = ['1001', 'Internal error'];
+        }
+
+        try {
+            self::reader($plesk)->read();
+            self::fail('a read of no webspace answered');
+        } catch (\RuntimeException $e) {
+            self::assertSame('Plesk could not report any subscription (7 tried); the first: example.test Plesk could not report it (Internal error)', $e->getMessage());
+        }
+
+        $gone = self::server();
+        foreach (array_keys($gone->webspaces) as $id) {
+            $gone->webspaces[$id]['error'] = ['1013', 'Webspace does not exist'];
+        }
+        self::assertSame(['subscriptions' => [], 'skipped' => []], self::reader($gone)->read());
+    }
+
+    /**
      * A fact Plesk did not report leaves its words null (the page then
      * shows no words for that cell); the subscription is still read.
      */

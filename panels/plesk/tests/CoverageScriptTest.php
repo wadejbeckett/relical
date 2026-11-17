@@ -81,6 +81,53 @@ final class CoverageScriptTest extends TestCase
         self::assertSame([PleskStandIn::ADDON], self::answer('count', 'plans', '--plan', PleskStandIn::ADDON)['unknown']['plans']);
     }
 
+    /**
+     * A GUID of a webspace Plesk could not report now is not named as no
+     * longer in Plesk (S4-E5a refuses such a GUID at Save): unknown names
+     * subscriptions only when every webspace was read, and the webspace
+     * is named in skipped instead.
+     */
+    public function testAGuidOfAWebspacePleskCouldNotReportIsNotUnknown(): void
+    {
+        $plesk = CoverageReadTest::server();
+        $plesk->webspaces[3]['error'] = ['1001', 'Internal error'];
+        $args = Command::coverageArgs(['count', 'server', '--subscription', self::g(3), '--subscription', self::g(2), '--except', self::g(3)]);
+
+        $answer = CoverageRead::answer($args, CoverageReadTest::reader($plesk));
+
+        self::assertSame(['plans' => [], 'clients' => [], 'subscriptions' => [], 'except' => []], $answer['unknown']);
+        self::assertSame([['name' => 'b.example.test', 'reason' => 'Plesk could not report it (Internal error)']], $answer['skipped']);
+        self::assertSame(1, $answer['counts']['subscriptions']);
+        self::assertSame(6, $answer['counts']['server']);
+    }
+
+    /**
+     * When every webspace fails, coverage.php answers no count: answer()
+     * throws, and the script turns that into exit 1 with "the
+     * subscriptions could not be read from Plesk: ...".
+     */
+    public function testWhenNoWebspaceIsReportedThereIsNoAnswer(): void
+    {
+        foreach ([['count', 'server'], ['count', 'switched_on'], ['list', 'server'], ['choices', 'subscriptions'], ['choices', 'except', 'server']] as $args) {
+            $plesk = CoverageReadTest::server();
+            foreach (array_keys($plesk->webspaces) as $id) {
+                $plesk->webspaces[$id]['error'] = ['1001', 'Internal error'];
+            }
+            try {
+                CoverageRead::answer(Command::coverageArgs($args), CoverageReadTest::reader($plesk));
+                self::fail(implode(' ', $args) . ' answered with nothing read');
+            } catch (\RuntimeException $e) {
+                self::assertStringStartsWith('Plesk could not report any subscription (7 tried)', $e->getMessage(), implode(' ', $args));
+            }
+        }
+
+        $script = (string) file_get_contents(__DIR__ . '/../plib/scripts/coverage.php');
+        self::assertMatchesRegularExpression(
+            '/\$answer = CoverageRead::answer\(\$args, CoverageRead::fromPlesk\(\)\);\s*\} catch \(Throwable \$e\) \{\s*ScriptIO::fail\(\'the subscriptions could not be read from Plesk: \' \. trim\(\$e->getMessage\(\)\), 1\);/',
+            $script
+        );
+    }
+
     public function testTheSuspendedSubscriptionIsCountedLikeTheRest(): void
     {
         $answer = self::answer('count', 'subscriptions', '--subscription', self::g(7));
