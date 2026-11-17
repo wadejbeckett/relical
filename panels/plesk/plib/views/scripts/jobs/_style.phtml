@@ -188,8 +188,10 @@ include __DIR__ . '/../index/_not-available-style.phtml';
    of ..., No longer in Plesk.) is the built relical-muted, at most the
    helper's 500 px and wrapping; measured on 17 November, one such line
    moved "Last backup by this job" from x 621 to x 1137. Both lists give
-   that column the Jobs list's Last run width (16em, worked out below
-   from Open Sans: the widest pill with the widest time) and the Restore
+   that column one width, 16em: the widest pill with the widest time of
+   any year in Open Sans (the "Warning" pill 4.60em, a space 0.26em,
+   "Mon 28 May 2027 23:59" 11.11em: 15.96em; the units are worked out
+   under the Jobs list below), and the Restore
    column 4em ("Restore" is 3.60em in Open Sans regular: R 0.627, e
    0.561, s 0.479, t 0.361, o 0.601, r 0.408, e 0.561), so both columns
    start at the same x in both lists, whatever stands in the first. */
@@ -197,16 +199,28 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 #relical-job-lists .relical-table > tbody > tr > td:nth-child(2) { width: 16em; }
 #relical-job-lists .relical-table > tbody > tr > td:nth-child(3) { width: 4em; }
 /* The Jobs list (SCREENS-4 V6a): Last run and Next run keep their widths
-   through a reload, each as wide as its own widest cell and no wider.
-   Worked out from the advance widths of Open Sans, Plesk's font (the
-   regular and the 600 face Plesk serves), in em of the cell's size: the
-   widest time is "Mon 28 May 2027 23:59", 11.11em (the digits all one
-   width; Mon and May the widest day and month); the widest pill is
+   through a reload, each as wide as its own widest cell with a date of
+   this year and no wider (S4-V6). Worked out from the advance widths of
+   Open Sans, Plesk's font (the regular and the 600 face Plesk serves),
+   in em of the cell's size; kerning only narrows them. A time of this
+   year in the list form has no year: the widest is "Mon 28 May 23:59",
+   8.56em (the digits all one width, 0.57em; Mon and May the widest day
+   and month), wider than "today 23:59", 5.44em. The widest pill is
    "Warning", 4.60em (the word in 600 at 0.85em, 3.45em, and 8 px of
-   padding on each side at 14 px); a space 0.26em. Last run holds the
-   pill, a space and a time: 15.96em, so 16em. Next run holds a time, a
-   dash or the pill "Off" (2.43em), never a pill with a time: 11.11em, so
-   11.2em. */
-#relical-jobs-table .relical-list-last-run { width: 16em; }
-#relical-jobs-table .relical-list-next-run { width: 11.2em; }
+   padding on each side at 14 px), then the pill of a job that is
+   running, 4.55em; a space 0.26em. Last run holds a pill with a time
+   ("Warning" and the widest time: 13.41em), the pill of a run in
+   progress alone, "Not backed up yet" (8.48em) or "No
+   subscription" (7.37em): 13.41em, so 13.5em (189 px at 14 px). Next run
+   holds a time, a dash (0.50em) or the pill "Off" (2.43em): 8.56em, so
+   8.6em (120 px). A date of another year ("Mon 28 May 2027 23:59",
+   11.11em) is rare there and widens its column on that page only.
+   Keeps breaks only after " ·" and holds two parts on a line: its least
+   width is the widest line of two parts of a default Keep, a daily
+   job's "14 days · 8 weeks ·" (8.60em) and a new hourly job's "24 hours
+   · 14 days ·" (8.98em) and "8 weeks · 12 months" (9.51em): 9.6em (134
+   px), so "14 days · 8 weeks ·" / "12 months" is two lines. */
+#relical-jobs-table .relical-list-last-run { width: 13.5em; }
+#relical-jobs-table .relical-list-next-run { width: 8.6em; }
+#relical-jobs-table > tbody > tr > td:nth-child(6) { min-width: 9.6em; }
 </style>

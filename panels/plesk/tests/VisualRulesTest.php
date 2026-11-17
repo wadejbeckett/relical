@@ -1033,10 +1033,121 @@ final class VisualRulesTest extends TestCase
 
         $rules = self::rules('jobs/_style.phtml');
         self::assertArrayNotHasKey('#relical-jobs-table .relical-list-when', $rules);
-        // Worked out from Open Sans (Plesk's font) at the cell's size: the widest time, "Mon 28 May 2027 23:59", 11.11em;
-        // the "Warning" pill 4.60em (its word 600 at 0.85em and 8 px on each side); a space 0.26em.
-        self::assertSame('width: 16em;', $rules['#relical-jobs-table .relical-list-last-run'] ?? null);
-        self::assertSame('width: 11.2em;', $rules['#relical-jobs-table .relical-list-next-run'] ?? null);
+        // S4-V6: each reserves for its widest cell with a date of this year (worked out in the next test).
+        self::assertSame('width: 13.5em;', $rules['#relical-jobs-table .relical-list-last-run'] ?? null);
+        self::assertSame('width: 8.6em;', $rules['#relical-jobs-table .relical-list-next-run'] ?? null);
+    }
+
+    // ----- S4-V6: the Jobs list's widths after the look of 17 November -----
+
+    /**
+     * Advance widths of Open Sans, Plesk's font, in em of the cell's size
+     * (the regular face; a pill's word in the 600 face at 0.85em with 8 px
+     * of padding on each side at 14 px). Kerning only narrows these.
+     */
+    private const OPEN_SANS = [
+        'space' => 0.2598,
+        // The widest time of this year in the list form: the digits are all one width, Mon and May the widest day and month.
+        'Mon 28 May 23:59' => 8.5596,
+        'today 23:59' => 5.4429,
+        'Mon 28 May 2027 23:59' => 11.1064,
+        'pill Warning' => 4.5952,
+        'pill Running' => 4.5541,
+        'pill Failed' => 3.5816,
+        'pill OK' => 2.3552,
+        'pill Off' => 2.4286,
+        BackupJobsView::LAST_RUN_NOT_YET => 8.4785,
+        BackupJobsView::LAST_RUN_NO_SUBSCRIPTION => 7.3721,
+        BackupJobsView::NO_VALUE => 0.5,
+        // Two parts of a Keep on one line: a part before another keeps its " ·"; the last part has none.
+        '14 days · 8 weeks ·' => 8.5981,
+        '24 hours · 14 days ·' => 8.9849,
+        '8 weeks · 12 months' => 9.5141,
+    ];
+
+    /** @return float the width a rule gives, in em */
+    private static function em(string $declaration, string $property): float
+    {
+        self::assertMatchesRegularExpression('/^' . $property . ': (\d+(?:\.\d+)?)em;$/', $declaration);
+        preg_match('/(\d+(?:\.\d+)?)em/', $declaration, $m);
+
+        return (float) $m[1];
+    }
+
+    /**
+     * Last run and Next run are fixed widths (width, the same on the
+     * header and every cell), each as wide as its widest cell with a date
+     * of this year, so neither column moves when "Running" turns into
+     * "OK today 12:07" or "Warning Mon 28 May 23:59" at a reload; a date of
+     * another year widens its column on that page (accepted, SCREENS-4 V6a).
+     */
+    public function testTheJobsListsTimeColumnsReserveForADateOfThisYear(): void
+    {
+        $rules = self::rules('jobs/_style.phtml');
+        $w = self::OPEN_SANS;
+        $last = self::em($rules['#relical-jobs-table .relical-list-last-run'] ?? '', 'width');
+        $next = self::em($rules['#relical-jobs-table .relical-list-next-run'] ?? '', 'width');
+
+        $lastCells = [
+            'Warning with a time' => $w['pill Warning'] + $w['space'] + $w['Mon 28 May 23:59'],
+            'Failed with a time' => $w['pill Failed'] + $w['space'] + $w['Mon 28 May 23:59'],
+            'OK today' => $w['pill OK'] + $w['space'] + $w['today 23:59'],
+            'Running' => $w['pill Running'],
+            'Not backed up yet' => $w[BackupJobsView::LAST_RUN_NOT_YET],
+            'No subscription' => $w[BackupJobsView::LAST_RUN_NO_SUBSCRIPTION],
+        ];
+        foreach ($lastCells as $cell => $width) {
+            self::assertGreaterThanOrEqual($width, $last, 'Last run holds ' . $cell);
+        }
+        self::assertLessThan(max($lastCells) + 0.1, $last, 'Last run is no wider than its widest cell of this year');
+        self::assertLessThan($w['pill Warning'] + $w['space'] + $w['Mon 28 May 2027 23:59'], $last, 'a date of another year is not reserved for');
+
+        $nextCells = ['a time' => $w['Mon 28 May 23:59'], 'Off' => $w['pill Off'], 'the dash' => $w[BackupJobsView::NO_VALUE]];
+        foreach ($nextCells as $cell => $width) {
+            self::assertGreaterThanOrEqual($width, $next, 'Next run holds ' . $cell);
+        }
+        self::assertLessThan(max($nextCells) + 0.1, $next, 'Next run is no wider than its widest cell of this year');
+
+        // S4-V2's widths for a date of another year are gone from the Jobs list.
+        foreach (['#relical-jobs-table .relical-list-last-run', '#relical-jobs-table .relical-list-next-run'] as $selector) {
+            self::assertStringNotContainsString('16em', $rules[$selector] ?? '');
+            self::assertStringNotContainsString('11.2em', $rules[$selector] ?? '');
+        }
+        $jobsRules = array_filter($rules, static fn (string $selector): bool => str_contains($selector, '#relical-jobs-table'), ARRAY_FILTER_USE_KEY);
+        self::assertSame([], array_filter($jobsRules, static fn (string $body): bool => str_contains($body, ' 16em') || str_contains($body, ' 11.2em')));
+
+        // The header and every cell carry the class, so the width is the column's in every state.
+        $jobs = self::lists()['jobs'];
+        self::assertStringContainsString('<th class="relical-list-last-run">Last run</th><th class="relical-list-next-run">Next run</th>', $jobs);
+        $x = self::xpath($jobs);
+        foreach ($x->query('//table[@id="relical-jobs-table"]/tbody/tr') as $row) {
+            self::assertSame(1, $x->query('./td[7][@class="relical-list-last-run"]', $row)->length);
+            self::assertSame(1, $x->query('./td[8][contains(concat(" ", @class, " "), " relical-list-next-run ")]', $row)->length);
+        }
+    }
+
+    /**
+     * The Keeps cell holds two parts of a Keep on a line: its column's
+     * least width holds the widest line of two of the default Keeps, a
+     * daily job's "14 days · 8 weeks ·" / "12 months" and a new hourly
+     * job's "24 hours · 14 days ·" / "8 weeks · 12 months".
+     */
+    public function testTheKeepsColumnHoldsTwoPartsOnALine(): void
+    {
+        self::assertSame(5, array_search('Keeps', BackupJobsView::COLUMNS, true), 'Keeps is the sixth column');
+        $rules = self::rules('jobs/_style.phtml');
+        $least = self::em($rules['#relical-jobs-table > tbody > tr > td:nth-child(6)'] ?? '', 'min-width');
+        $w = self::OPEN_SANS;
+        foreach (['14 days · 8 weeks ·', '24 hours · 14 days ·', '8 weeks · 12 months'] as $line) {
+            self::assertGreaterThanOrEqual($w[$line], $least, 'Keeps holds "' . $line . '" on one line');
+        }
+        self::assertLessThan(max($w['14 days · 8 weeks ·'], $w['24 hours · 14 days ·'], $w['8 weeks · 12 months']) + 0.1, $least, 'and no more');
+
+        // The cell itself is unchanged: it still breaks only after " ·".
+        $x = self::xpath(self::lists()['jobs']);
+        $cell = $x->query('//table[@id="relical-jobs-table"]/tbody/tr[1]/td[6]')->item(0);
+        self::assertInstanceOf(DOMElement::class, $cell);
+        self::assertSame('14 days · 8 weeks · 12 months', $cell->textContent);
     }
 
     /** (5) C16: the Log files tick stands at the field column; Plesk's .form-row::after no longer takes a flex gap before it. */
@@ -1235,9 +1346,11 @@ final class VisualRulesTest extends TestCase
     {
         $rules = self::rules('jobs/_style.phtml');
         self::assertSame('display: inline-block; max-width: 500px; white-space: normal;', $rules['#relical-job-lists .relical-table td > .relical-muted'] ?? null);
-        // The Jobs list's Last run width, worked out there from Open Sans: the widest pill with the widest time.
+        // S4-V5a's width, the widest pill with the widest time of any year (Open Sans: "Warning" 4.60em, a space 0.26em,
+        // "Mon 28 May 2027 23:59" 11.11em). One rule for both lists, so they stay equal; since S4-V6 it is no longer the
+        // Jobs list's Last run width, which reserves only for a date of this year.
         self::assertSame('width: 16em;', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(2)'] ?? null);
-        self::assertSame($rules['#relical-jobs-table .relical-list-last-run'] ?? '', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(2)']);
+        self::assertNotSame($rules['#relical-jobs-table .relical-list-last-run'] ?? '', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(2)']);
         // "Restore" in Open Sans regular: 3.60em; the dash narrower.
         self::assertSame('width: 4em;', $rules['#relical-job-lists .relical-table > tbody > tr > td:nth-child(3)'] ?? null);
         // Both lists draw the same three columns inside #relical-job-lists.
