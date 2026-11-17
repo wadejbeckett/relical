@@ -5,8 +5,13 @@ declare(strict_types=1);
 namespace Noiz\Relical\Tests;
 
 use Noiz\Relical\BackupJobRules;
+use Noiz\Relical\BackupJobsView;
 use Noiz\Relical\Command;
+use Noiz\Relical\CoreRules;
+use Noiz\Relical\CoverageRead;
 use Noiz\Relical\JobsScript;
+use Noiz\Relical\Overview;
+use Noiz\Relical\PleskSource;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -811,5 +816,37 @@ final class ContractFixturesTest extends TestCase
         self::assertStringContainsString('"' . BackupJobRules::HOURLY_NOT_KEPT . '"', $section);
         self::assertStringContainsString('from 0 to ' . BackupJobRules::KEEP_MAX . '.', $section);
         self::assertStringContainsString('"' . BackupJobRules::KEEP_ZERO . '"', self::section('### 4.6b Backup job records (0.4.0, slice 1)', '### 4.6c One configuration input (0.4.0, slice 1)'));
+    }
+
+    /**
+     * "jobs/coverage and coverage.php" (slice 4, task S4-E4a) names
+     * coverage.php's operations, kinds, pickers and flags, the elements
+     * jobs/coverage reads, its limit and its words as the code has them.
+     */
+    public function testTheCoverageSectionNamesWhatTheCodeDoes(): void
+    {
+        $section = self::section('### jobs/coverage and coverage.php', '### Job records: Subscriptions and Except');
+
+        foreach (Command::COVERAGE_OPERATIONS as $op) {
+            self::assertStringContainsString('coverage.php ' . $op . ' ', $section, $op);
+        }
+        self::assertStringContainsString('`<kind>` is one of `' . implode('`, `', Command::COVERAGE_KINDS) . '`', $section);
+        self::assertStringContainsString('coverage.php choices ' . implode('|', array_slice(Command::COVERAGE_PICKERS, 0, 3)) . ' [flags]', $section);
+        self::assertStringContainsString('coverage.php choices except <kind> [flags]', $section);
+        self::assertStringContainsString('The flags `' . implode('`, `', array_slice(array_keys(Command::COVERAGE_FLAGS), 0, 3)) . '` and `' . array_key_last(Command::COVERAGE_FLAGS) . '`', $section);
+        self::assertStringContainsString('`' . implode('`, `', array_slice(array_keys(BackupJobsView::COVERAGE_LISTS), 0, 3)) . '` and `' . array_key_last(BackupJobsView::COVERAGE_LISTS) . '`', $section);
+        self::assertStringContainsString('handed on as `' . implode('`, `', array_slice(array_values(BackupJobsView::COVERAGE_LISTS), 0, 3)) . '` and `' . BackupJobsView::COVERAGE_LISTS['job_except'] . '`', $section);
+        foreach ([BackupJobsView::COVERAGE_OP, BackupJobsView::COVERAGE_KIND, BackupJobsView::COVERAGE_PICKER, 'seq'] as $field) {
+            self::assertStringContainsString('`' . $field . '`', $section, $field);
+        }
+        self::assertStringContainsString('`' . trim(CoreRules::GUID, '/D') . '`', $section);
+        self::assertStringContainsString('the page limit of ' . (int) Overview::TIMEOUT . ' seconds (`Overview::TIMEOUT`)', $section);
+        self::assertStringContainsString('at most ' . CoverageRead::LIST_ROWS . ' rows', $section);
+        self::assertStringContainsString('one request per ' . PleskSource::CHUNK . ' subscriptions', $section);
+        self::assertStringContainsString('"' . BackupJobsView::NEXT_RUNS_REFUSED . '"', $section);
+        self::assertStringContainsString('"' . CoverageRead::ADMINISTRATOR . '"', $section);
+        self::assertStringContainsString('"' . CoverageRead::CUSTOM . '"', $section);
+        self::assertStringContainsString('"the subscriptions could not be read from Plesk: <why>"', $section);
+        self::assertStringContainsString("ScriptIO::fail('the subscriptions could not be read from Plesk: '", (string) file_get_contents(__DIR__ . '/../plib/scripts/coverage.php'));
     }
 }

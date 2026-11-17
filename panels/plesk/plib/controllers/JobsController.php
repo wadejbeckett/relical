@@ -247,6 +247,32 @@ class JobsController extends pm_Controller_Action
     }
 
     /**
+     * jobs/coverage (POST only; SCREENS-4 3b, 3c): the live count of Add a
+     * job, the list of "Show them" and the items of the pickers.
+     * BackupJobsView::coverage() decides from the posted fields, with
+     * Plesk's form's own answer about its forgery token, and runs
+     * coverage.php as root within the page limit Overview::TIMEOUT. It
+     * reads Plesk, and starts, writes and stores nothing. A GET only goes
+     * to the Jobs list and runs nothing.
+     */
+    public function coverageAction()
+    {
+        $request = $this->getRequest();
+        if (!$request->isPost()) {
+            $this->_helper->viewRenderer->setNoRender(true);
+            $this->_redirect(pm_Context::getActionUrl('jobs', 'index'), ['prependBase' => false]);
+            return;
+        }
+        $post = $request->getPost();
+        $answer = BackupJobsView::coverage(
+            $this->coverageForm()->isValid($post),
+            static fn (string $element): mixed => $post[$element] ?? null,
+            static fn (array $args): array => RootScripts::run('coverage.php', $args, Overview::TIMEOUT)
+        );
+        $this->_helper->json($answer);
+    }
+
+    /**
      * Run now (POST only): BackupJobsView::runNow() decides. With Plesk's
      * form token valid and no run holding the job's own lock,
      * job-run.php starts the job's backup as root in its own transient
@@ -465,6 +491,25 @@ class JobsController extends pm_Controller_Action
     {
         $form = new pm_Form_Simple();
         $form->setAction(pm_Context::getActionUrl('jobs', 'next-runs'));
+        $form->addControlButtons([
+            'sendTitle' => 'Save',
+            'cancelLink' => pm_Context::getActionUrl('jobs', 'index'),
+            'cancelHidden' => true,
+            'hideLegend' => true,
+        ]);
+
+        return $form;
+    }
+
+    /**
+     * The form of jobs/coverage as Plesk checks it: only its forgery
+     * token. The page's script posts it; this form is only validated,
+     * never drawn.
+     */
+    private function coverageForm(): pm_Form_Simple
+    {
+        $form = new pm_Form_Simple();
+        $form->setAction(pm_Context::getActionUrl('jobs', 'coverage'));
         $form->addControlButtons([
             'sendTitle' => 'Save',
             'cancelLink' => pm_Context::getActionUrl('jobs', 'index'),

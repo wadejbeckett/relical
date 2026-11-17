@@ -539,4 +539,115 @@ final class ConfigWriterTest extends TestCase
             }
         }
     }
+
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function inputsWithJobs(): iterable
+    {
+        yield 'one destination and one job' => [ConfigWriter::input(self::unsavedSettings(), [self::destinationRecord()], [self::jobRecord()])];
+        yield 'a folder and one job' => [ConfigWriter::input(self::unsavedSettings(), [self::folderRecord()], [self::jobRecord()])];
+        yield 'three jobs with Runs' => [ConfigWriter::input(self::unsavedSettings(), [self::destinationRecord()], self::runsJobRecords())];
+        yield 'the 0.3.0 settings with records and a job' => [ConfigWriter::input(self::input(['limit_upload_kib' => 20480]), [self::destinationRecord()], [self::jobRecord()])];
+    }
+
+    /**
+     * Every configuration with jobs takes its inventory from
+     * inventory_command and has no static subscriptions list: only under
+     * inventory_command does the core refuse a key without an owner file,
+     * so a job never backs up into, or thins, the repository of an earlier
+     * subscription of the same name (contract, "A re-created subscription
+     * in a job").
+     *
+     * @dataProvider inputsWithJobs
+     * @param array<string, mixed> $input
+     */
+    public function testEveryConfigurationWithJobsTakesTheInventoryFromTheCommand(array $input): void
+    {
+        $config = ConfigWriter::render($input, 'host.example.test');
+
+        self::assertArrayHasKey('jobs', $config);
+        self::assertNotSame([], $config['jobs']);
+        self::assertSame(Paths::inventoryCommand(), $config['inventory_command']);
+        self::assertNotSame([], Paths::inventoryCommand());
+        self::assertArrayNotHasKey('subscriptions', $config);
+    }
+
+    /**
+     * config.json is written in one place only, ConfigFiles::write, and
+     * only with ConfigWriter::render's output: every call under plib that
+     * writes, renames, copies or links a file is found, and the one whose
+     * target is Paths::CONFIG (or a literal config.json) is that one.
+     */
+    public function testOnlyConfigFilesWritesTheConfigurationAndOnlyWhatConfigWriterRenders(): void
+    {
+        // Function => the index of the argument that names the file written.
+        $writers = [
+            'file_put_contents' => 0, 'fopen' => 0, 'touch' => 0, 'tempnam' => 0, 'rename' => 1, 'copy' => 1, 'link' => 1, 'symlink' => 1,
+            'RootFile::write' => 0, 'RootFile::writeNew' => 0, 'RootFile::install' => 1,
+            'Action::writeFile' => 0, 'Action::rename' => 1, 'Action::copyOnce' => 1, 'Action::installBinary' => 1,
+        ];
+        $root = dirname(__DIR__) . '/plib';
+        $found = [];
+        $writes = 0;
+        $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
+        foreach ($files as $file) {
+            if (!$file->isFile() || !in_array($file->getExtension(), ['php', 'phtml'], true)) {
+                continue;
+            }
+            $tokens = array_values(array_filter(
+                token_get_all((string) file_get_contents($file->getPathname())),
+                static fn ($t): bool => !is_array($t) || !in_array($t[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)
+            ));
+            $text = static fn ($t): string => is_array($t) ? $t[1] : $t;
+            for ($i = 0, $n = count($tokens); $i < $n; $i++) {
+                $name = $text($tokens[$i]);
+                if (isset($tokens[$i + 2]) && $text($tokens[$i + 1]) === '::') {
+                    $name .= '::' . $text($tokens[$i + 2]);
+                    $open = $i + 3;
+                } else {
+                    $open = $i + 1;
+                    if (in_array($text($tokens[$i - 1] ?? ''), ['->', '::', 'function'], true)) {
+                        continue;
+                    }
+                }
+                if (!isset($writers[$name]) || !isset($tokens[$open]) || $text($tokens[$open]) !== '(') {
+                    continue;
+                }
+                $writes++;
+                // The arguments at depth 1.
+                $args = [''];
+                $depth = 0;
+                for ($j = $open; $j < $n; $j++) {
+                    $t = $text($tokens[$j]);
+                    if ($t === '(' || $t === '[') {
+                        $depth++;
+                        if ($depth === 1) {
+                            continue;
+                        }
+                    } elseif ($t === ')' || $t === ']') {
+                        $depth--;
+                        if ($depth === 0) {
+                            break;
+                        }
+                    } elseif ($t === ',' && $depth === 1) {
+                        $args[] = '';
+                        continue;
+                    }
+                    $args[count($args) - 1] .= $t;
+                }
+                $target = $args[$writers[$name]] ?? '';
+                if ($target === 'Paths::CONFIG' || str_contains($target, 'config.json')) {
+                    $found[] = substr($file->getPathname(), strlen($root) + 1) . ': ' . $name . '(' . implode(', ', $args) . ')';
+                }
+            }
+        }
+
+        self::assertGreaterThan(10, $writes, 'the scan finds the writes under plib');
+        self::assertSame(['library/Relical/ConfigFiles.php: RootFile::write(Paths::CONFIG, ConfigWriter::toJson($config))'], $found);
+
+        $source = (string) file_get_contents($root . '/library/Relical/ConfigFiles.php');
+        self::assertSame(1, preg_match('/public static function write\(array \$input, string \$serverId\): void\s*\{(.*?)\n    \}/s', $source, $m));
+        self::assertSame(1, substr_count($m[1], '$config ='));
+        self::assertStringContainsString('$config = ConfigWriter::render($input, $serverId);', $m[1]);
+        self::assertLessThan(strpos($m[1], 'RootFile::write(Paths::CONFIG'), strpos($m[1], '$config = ConfigWriter::render('));
+    }
 }

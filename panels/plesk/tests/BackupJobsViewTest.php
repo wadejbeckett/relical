@@ -2570,7 +2570,203 @@ final class BackupJobsViewTest extends TestCase
 
     // S4-C5
 
+    /** The core's refusal of a repository recorded as another id's (keys.go:141-143). */
+    private const CORE_OTHER_ID = 'the repository for example.test belongs to subscription id "17" (recorded in /etc/relical/keys/example.test.id), but the inventory gives id "42": '
+        . 'the name was reused or another subscription was renamed onto it. To start a new repository for this subscription, move /etc/relical/keys/example.test.key, '
+        . '/etc/relical/keys/example.test.id and the repository itself aside; relical never deletes them';
+
+    /** The core's refusal of a key without an owner file under inventory_command (run.go:456-457). */
+    private const CORE_NO_OWNER = 'the repository for example.test has a key (/etc/relical/keys/example.test.key) but no owner file, so it may belong to an earlier subscription of the same name: '
+        . 'if it is this subscription\'s (id "42"), run relical adopt --subscription example.test once to record the id';
+
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function recreatedRows(): iterable
+    {
+        $row = ['subscription' => 'example.test', 'ok' => false, 'time' => '2026-11-11T02:00:04Z'];
+        yield 'another id, website files' => [$row + ['unit' => 'files', 'error' => self::CORE_OTHER_ID]];
+        yield 'another id, a database' => [$row + ['unit' => 'db:example_wp', 'error' => self::CORE_OTHER_ID]];
+        yield 'no owner file, website files' => [$row + ['unit' => 'files', 'error' => self::CORE_NO_OWNER]];
+        yield 'another id, the forget' => [$row + ['unit' => 'repository', 'error' => self::CORE_OTHER_ID]];
+        yield 'no owner file, the forget without a unit' => [$row + ['error' => self::CORE_NO_OWNER]];
+    }
+
+    /**
+     * SCREENS-4 5d: when the first failed row is the core's refusal of a
+     * re-created subscription, the Jobs list's Last run and the job page's
+     * Status give "{subscription}: " and the sentence, without the unit and
+     * without the core's text.
+     *
+     * @dataProvider recreatedRows
+     * @param array<string, mixed> $failed
+     */
+    public function testARecreatedSubscriptionIsNamedInPlainWords(array $failed): void
+    {
+        $results = BackupJobsView::results(0, (string) json_encode(['jobs' => [[
+            'job' => 'j1', 'name' => 'Website backup', 'subscriptions' => 2, 'ok' => false, 'failed' => 2,
+            'last_run' => '2026-11-11T02:00:04Z', 'last_success' => null, 'warning' => 'no good backup yet',
+            'rows' => [
+                ['subscription' => 'other.example.test', 'unit' => 'files', 'ok' => true, 'time' => '2026-11-11T02:00:02Z', 'error' => ''],
+                $failed,
+                ['subscription' => 'third.example.test', 'unit' => 'files', 'ok' => false, 'time' => '2026-11-11T02:00:05Z', 'error' => 'restic: unable to open repository'],
+            ],
+        ]]]), false);
+        $want = 'example.test: This repository belongs to an earlier subscription of the same name.';
+
+        self::assertSame('example.test: ' . BackupJobsView::RECREATED_SENTENCE, $want);
+        self::assertSame($want, BackupJobsView::failureReason($failed));
+        $lastRun = BackupJobsView::rows([self::job()], self::DESTINATIONS, $results, self::locks(), [self::class, 'jobUrl'], self::zone(), null, self::now())[0]['last_run'];
+        self::assertSame(['word' => 'Failed', 'class' => 'relical-pill-fail', 'time' => 'today 04:00', 'reason' => $want], $lastRun);
+        self::assertSame($want, BackupJobsView::facts(self::job(), $results, self::locks(), self::zone())['status']['reason']);
+    }
+
+    /**
+     * The page knows the refusal by the core's two fragments, and every
+     * other failure keeps the built reason; the first failed row decides.
+     */
+    public function testOnlyTheCoresTwoRefusalsAreNamedAsARecreatedSubscription(): void
+    {
+        self::assertSame('belongs to subscription id', BackupJobsView::RECREATED_OTHER_ID);
+        self::assertSame('but no owner file, so it may belong to an earlier subscription of the same name', BackupJobsView::RECREATED_NO_OWNER);
+        self::assertStringContainsString(BackupJobsView::RECREATED_OTHER_ID, self::CORE_OTHER_ID);
+        self::assertStringContainsString(BackupJobsView::RECREATED_NO_OWNER, self::CORE_NO_OWNER);
+
+        self::assertSame('example.test db:example_wp: mysqldump: access denied', BackupJobsView::failureReason(['subscription' => 'example.test', 'unit' => 'db:example_wp', 'ok' => false, 'error' => 'mysqldump: access denied']));
+        self::assertSame('example.test files: failed', BackupJobsView::failureReason(['subscription' => 'example.test', 'unit' => 'files', 'ok' => false, 'error' => '']));
+        self::assertSame('restic: exit 1', BackupJobsView::failureReason(['ok' => false, 'error' => 'restic: exit 1']));
+        self::assertSame(BackupJobsView::RECREATED_SENTENCE, BackupJobsView::failureReason(['ok' => false, 'error' => self::CORE_OTHER_ID]));
+
+        $report = static fn (array $rows): array => BackupJobsView::results(0, (string) json_encode(['jobs' => [[
+            'job' => 'j1', 'name' => 'Website backup', 'subscriptions' => 2, 'ok' => false, 'failed' => count($rows),
+            'last_run' => '2026-11-11T02:00:04Z', 'last_success' => null, 'warning' => 'no good backup yet', 'rows' => $rows,
+        ]]]), false);
+        $reason = static fn (array $results): string => BackupJobsView::facts(self::job(), $results, self::locks(), self::zone())['status']['reason'];
+        $dump = ['subscription' => 'example.test', 'unit' => 'db:example_wp', 'ok' => false, 'time' => '2026-11-11T02:00:04Z', 'error' => 'mysqldump: access denied'];
+        $recreated = ['subscription' => 'other.example.test', 'unit' => 'files', 'ok' => false, 'time' => '2026-11-11T02:00:05Z', 'error' => str_replace('example.test', 'other.example.test', self::CORE_OTHER_ID)];
+
+        self::assertSame('example.test db:example_wp: mysqldump: access denied', $reason($report([$dump, $recreated])));
+        self::assertSame('other.example.test: This repository belongs to an earlier subscription of the same name.', $reason($report([$recreated, $dump])));
+    }
+
     // S4-E4a
+
+    private const COV_G1 = 'c5c5c5c5-0000-4000-8000-000000000005';
+    private const COV_G2 = '7d1eb050-d9e7-11f1-9a94-063fd813c4b4';
+    private const COV_G3 = '00000002-0000-4000-8000-000000000002';
+
+    /**
+     * jobs/coverage's decision (task S4-E4a) with a stand-in for
+     * coverage.php: the posted fields, the arguments it ran with (null
+     * when it ran nothing) and the answer.
+     *
+     * @param array<string, mixed> $post
+     * @param ?array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $result
+     * @return array{0: array<string, mixed>, 1: ?list<list<string>>}
+     */
+    private static function coverage(bool $formValid, array $post, ?array $result = null): array
+    {
+        $ran = [];
+        $answer = BackupJobsView::coverage(
+            $formValid,
+            static fn (string $element): mixed => $post[$element] ?? null,
+            static function (array $args) use (&$ran, $result): array {
+                $ran[] = $args;
+
+                return $result ?? ['code' => 0, 'data' => ['counts' => ['server' => 7]], 'stdout' => '', 'stderr' => '', 'timed_out' => false];
+            }
+        );
+
+        return [$answer, $ran === [] ? null : $ran];
+    }
+
+    public function testCoverageRunsNothingWhenPleskRefusesTheToken(): void
+    {
+        [$answer, $ran] = self::coverage(false, ['seq' => '7', 'op' => 'count', 'kind' => 'server']);
+
+        self::assertNull($ran);
+        self::assertSame(['ok' => false, 'seq' => 7, 'reason' => 'the page has expired; open it again'], $answer);
+        self::assertSame(BackupJobsView::NEXT_RUNS_REFUSED, $answer['reason']);
+    }
+
+    public function testCoverageHandsThePostedChipsToTheScriptOneGuidAnArgument(): void
+    {
+        [$answer, $ran] = self::coverage(true, [
+            'seq' => '12',
+            'op' => 'count',
+            'kind' => 'plans',
+            'job_covers_plans' => self::COV_G1 . ',' . self::COV_G2,
+            'job_covers_clients' => '',
+            'job_covers_subscriptions' => self::COV_G3,
+            'job_except' => self::COV_G2,
+        ]);
+
+        self::assertSame([['count', 'plans', '--plan', self::COV_G1, '--plan', self::COV_G2, '--subscription', self::COV_G3, '--except', self::COV_G2]], $ran);
+        self::assertSame(['ok' => true, 'seq' => 12, 'counts' => ['server' => 7]], $answer);
+        self::assertSame(['job_covers_plans' => '--plan', 'job_covers_clients' => '--client', 'job_covers_subscriptions' => '--subscription', 'job_except' => '--except'], BackupJobsView::COVERAGE_LISTS);
+
+        [, $ran] = self::coverage(true, ['seq' => '1', 'op' => 'list', 'kind' => 'switched_on']);
+        self::assertSame([['list', 'switched_on']], $ran);
+        [, $ran] = self::coverage(true, ['seq' => '1', 'op' => 'choices', 'picker' => 'plans', 'kind' => 'server']);
+        self::assertSame([['choices', 'plans']], $ran);
+        [, $ran] = self::coverage(true, ['seq' => '1', 'op' => 'choices', 'picker' => 'except', 'kind' => 'clients', 'job_covers_clients' => self::COV_G1]);
+        self::assertSame([['choices', 'except', 'clients', '--client', self::COV_G1]], $ran);
+    }
+
+    public function testCoverageEchoesSeqAsPosted(): void
+    {
+        self::assertSame(4, self::coverage(true, ['seq' => '4', 'op' => 'count', 'kind' => 'server'])[0]['seq']);
+        self::assertSame(0, self::coverage(true, ['seq' => 'x', 'op' => 'count', 'kind' => 'server'])[0]['seq']);
+        self::assertSame(0, self::coverage(false, ['op' => 'count'])[0]['seq']);
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, string}> */
+    public static function refusedCoveragePosts(): iterable
+    {
+        yield 'no operation' => [[], 'coverage.php takes count <kind>, list <kind> or choices <picker>'];
+        yield 'an unknown kind' => [['op' => 'count', 'kind' => 'plan_item'], 'coverage.php count takes a kind: server, switched_on, plans, clients, subscriptions, not "plan_item"'];
+        yield 'a kind that is not text' => [['op' => 'list', 'kind' => ['server']], 'coverage.php list takes a kind: server, switched_on, plans, clients, subscriptions'];
+        yield 'an unknown picker' => [['op' => 'choices', 'picker' => 'domains'], 'coverage.php choices takes a picker: plans, clients, subscriptions, except, not "domains"'];
+        yield 'a GUID with a capital' => [['op' => 'count', 'kind' => 'plans', 'job_covers_plans' => strtoupper(self::COV_G1)], 'job_covers_plans must be GUIDs in lower case joined by ","'];
+        yield 'a list with an empty GUID' => [['op' => 'count', 'kind' => 'plans', 'job_except' => self::COV_G1 . ','], 'job_except must be GUIDs in lower case joined by ","'];
+        yield 'a list that is not text' => [['op' => 'count', 'kind' => 'clients', 'job_covers_clients' => [self::COV_G1]], 'job_covers_clients must be GUIDs in lower case joined by ","'];
+        yield 'an option in a list' => [['op' => 'count', 'kind' => 'server', 'job_covers_subscriptions' => '--all'], 'job_covers_subscriptions must be GUIDs in lower case joined by ","'];
+    }
+
+    /**
+     * A post no page sends is refused, never filtered: nothing runs.
+     *
+     * @dataProvider refusedCoveragePosts
+     * @param array<string, mixed> $post
+     */
+    public function testCoverageRefusesAPostNoPageSends(array $post, string $reason): void
+    {
+        [$answer, $ran] = self::coverage(true, ['seq' => '3'] + $post);
+
+        self::assertNull($ran);
+        self::assertSame(['ok' => false, 'seq' => 3, 'reason' => $reason], $answer);
+    }
+
+    /** @return iterable<string, array{array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool}, string}> */
+    public static function failedCoverageRuns(): iterable
+    {
+        yield 'no answer within 21 seconds' => [['code' => -1, 'data' => null, 'stdout' => '', 'stderr' => '', 'timed_out' => true], 'the server did not finish in time'];
+        yield 'refused by the script' => [['code' => 2, 'data' => ['error' => 'refused: --plan takes a GUID in lower case, not "x".'], 'stdout' => '', 'stderr' => '', 'timed_out' => false], '--plan takes a GUID in lower case, not "x"'];
+        yield 'Plesk could not be read' => [['code' => 1, 'data' => ['error' => 'The subscriptions could not be read from Plesk: Plesk API-RPC error: busy.'], 'stdout' => '', 'stderr' => '', 'timed_out' => false], 'the subscriptions could not be read from Plesk: Plesk API-RPC error: busy'];
+        yield 'relical-root missing' => [['code' => -1, 'data' => null, 'stdout' => '', 'stderr' => 'Cannot start the process', 'timed_out' => false], 'cannot start the process'];
+        yield 'an answer that is not JSON' => [['code' => 0, 'data' => null, 'stdout' => 'Warning', 'stderr' => '', 'timed_out' => false], 'the answer of coverage.php could not be read'];
+        yield 'an answer with an error' => [['code' => 0, 'data' => ['error' => 'odd'], 'stdout' => '', 'stderr' => '', 'timed_out' => false], 'the answer of coverage.php could not be read'];
+    }
+
+    /**
+     * @dataProvider failedCoverageRuns
+     * @param array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $result
+     */
+    public function testCoverageThatFailsAnswersWithTheReason(array $result, string $reason): void
+    {
+        [$answer, $ran] = self::coverage(true, ['seq' => '9', 'op' => 'count', 'kind' => 'server'], $result);
+
+        self::assertSame([['count', 'server']], $ran);
+        self::assertSame(['ok' => false, 'seq' => 9, 'reason' => $reason], $answer);
+    }
 
     // S4-E4b
 

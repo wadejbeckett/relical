@@ -1209,6 +1209,15 @@ final class CommandTest extends TestCase
         yield 'restore-run archive of a run with dates' => ['restore-run.php', [self::RESTORE_ID, 'archive-restore', '--subscription', 'example.test', '--domain', 'shop.example.test', '--from', '12', '--into', 'alice@example.test', '--as-at', 'r20261106T030500Z-3fa8c2', '--since', '1790812800', '--before', '1793404800', '--request', self::RESTORE_ID]];
         yield 'restore-run archive check' => ['restore-run.php', array_merge(['--check', self::RESTORE_ID], self::archiveRestore())];
         yield 'restore-run archive by an administrator over the quota' => ['restore-run.php', array_merge([self::RESTORE_ID, '--admin'], self::archiveRestore(['--ignore-quota']))];
+        yield 'coverage count server' => ['coverage.php', ['count', 'server']];
+        yield 'coverage count switched on with an Except' => ['coverage.php', ['count', 'switched_on', '--except', self::COVERAGE_G1]];
+        yield 'coverage count plans with every list' => ['coverage.php', ['count', 'plans', '--plan', self::COVERAGE_G1, '--plan', self::COVERAGE_G2, '--client', self::COVERAGE_G2, '--subscription', self::COVERAGE_G1, '--except', self::COVERAGE_G2]];
+        yield 'coverage list clients' => ['coverage.php', ['list', 'clients', '--client', self::COVERAGE_G1]];
+        yield 'coverage list subscriptions' => ['coverage.php', ['list', 'subscriptions', '--subscription', self::COVERAGE_G1]];
+        yield 'coverage choices plans' => ['coverage.php', ['choices', 'plans']];
+        yield 'coverage choices clients' => ['coverage.php', ['choices', 'clients']];
+        yield 'coverage choices subscriptions' => ['coverage.php', ['choices', 'subscriptions']];
+        yield 'coverage choices except of plans' => ['coverage.php', ['choices', 'except', 'plans', '--plan', self::COVERAGE_G1, '--except', self::COVERAGE_G2]];
     }
 
     /** @return list<string> */
@@ -1222,6 +1231,10 @@ final class CommandTest extends TestCase
     private const CALL = '{"op":"617263686976652d676574","ops":1,"fields":[["737562736372697074696f6e5f6964","3137"]],"more":false,"caller_admin":true,"caller_login":"61646d696e","source_address":"3139322e302e322e3130"}';
 
     private const JOB_ID = 'j20261106T091200Z-3fa8c2';
+
+    /** Two GUIDs as Plesk prints them, for coverage.php's flags. */
+    private const COVERAGE_G1 = 'c5c5c5c5-0000-4000-8000-000000000005';
+    private const COVERAGE_G2 = '7d1eb050-d9e7-11f1-9a94-063fd813c4b4';
 
     /**
      * @dataProvider allowedScripts
@@ -1257,6 +1270,18 @@ final class CommandTest extends TestCase
         yield 'hostkey trust for two destinations' => ['hostkey.php', ['trust', self::FINGERPRINT, 'd1', 'd2']];
         yield 'probe of a host' => ['probe.php', ['backup.example.test']];
         yield 'probe of two destinations' => ['probe.php', ['d1', 'd2']];
+        yield 'coverage without an operation' => ['coverage.php', []];
+        yield 'coverage of an unknown operation' => ['coverage.php', ['sum', 'server']];
+        yield 'coverage count without a kind' => ['coverage.php', ['count']];
+        yield 'coverage count of an unknown kind' => ['coverage.php', ['count', 'plan_item']];
+        yield 'coverage choices of an unknown picker' => ['coverage.php', ['choices', 'domains']];
+        yield 'coverage choices except without a kind' => ['coverage.php', ['choices', 'except']];
+        yield 'coverage a flag without its GUID' => ['coverage.php', ['count', 'plans', '--plan']];
+        yield 'coverage a GUID with a capital' => ['coverage.php', ['count', 'plans', '--plan', 'C5C5C5C5-0000-4000-8000-000000000005']];
+        yield 'coverage two GUIDs joined by a comma' => ['coverage.php', ['count', 'plans', '--plan', self::COVERAGE_G1 . ',' . self::COVERAGE_G2]];
+        yield 'coverage another flag' => ['coverage.php', ['count', 'server', '--all']];
+        yield 'coverage a flag as a GUID' => ['coverage.php', ['count', 'plans', '--plan', '--except']];
+        yield 'coverage a word where a flag goes' => ['coverage.php', ['count', 'server', self::COVERAGE_G1]];
         yield 'jobs without an operation' => ['jobs.php', []];
         yield 'jobs delete' => ['jobs.php', ['delete', 'j1']];
         yield 'jobs run' => ['jobs.php', ['run', 'j1']];
@@ -1543,6 +1568,69 @@ final class CommandTest extends TestCase
         } catch (InvalidArgumentException $e) {
             self::assertStringContainsString('restore-read.php takes', $e->getMessage());
         }
+    }
+
+    /**
+     * coverage.php's refusals each name what was refused (task S4-E4a),
+     * and the script refuses them as the panel user, before it reads
+     * anything or asks for root.
+     *
+     * @return iterable<string, array{list<string>, string}>
+     */
+    public static function coverageRefusals(): iterable
+    {
+        yield 'no operation' => [[], 'coverage.php takes count <kind>, list <kind> or choices <picker>'];
+        yield 'an unknown operation' => [['sum'], 'coverage.php takes count <kind>, list <kind> or choices <picker>, not "sum"'];
+        yield 'no kind' => [['count'], 'coverage.php count takes a kind: server, switched_on, plans, clients, subscriptions'];
+        yield 'an unknown kind' => [['list', 'plan_item'], 'coverage.php list takes a kind: server, switched_on, plans, clients, subscriptions, not "plan_item"'];
+        yield 'an unknown picker' => [['choices', 'domains'], 'coverage.php choices takes a picker: plans, clients, subscriptions, except, not "domains"'];
+        yield 'except without its kind' => [['choices', 'except'], 'coverage.php choices except takes a kind: server, switched_on, plans, clients, subscriptions'];
+        yield 'a flag without its GUID' => [['count', 'plans', '--plan'], '--plan takes a GUID'];
+        yield 'a flag followed by a flag' => [['count', 'plans', '--client', '--plan'], '--client takes a GUID in lower case, not "--plan"'];
+        yield 'a capital' => [['count', 'plans', '--plan', 'C5C5C5C5-0000-4000-8000-000000000005'], '--plan takes a GUID in lower case, not "C5C5C5C5-0000-4000-8000-000000000005"'];
+        yield 'a comma' => [['count', 'plans', '--except', self::COVERAGE_G1 . ',' . self::COVERAGE_G2], '--except takes a GUID in lower case, not "' . self::COVERAGE_G1 . ',' . self::COVERAGE_G2 . '"'];
+        yield 'another flag' => [['count', 'server', '--all'], 'coverage.php does not take "--all"; it takes --plan, --client, --subscription and --except'];
+    }
+
+    /**
+     * @dataProvider coverageRefusals
+     * @param list<string> $args
+     */
+    public function testCoverageArgumentsAreRefusedNamingWhat(array $args, string $message): void
+    {
+        try {
+            Command::scriptArgs('coverage.php', $args);
+            self::fail('accepted');
+        } catch (InvalidArgumentException $e) {
+            self::assertSame($message, $e->getMessage());
+        }
+    }
+
+    public function testCoverageArgumentsReadAsTheirParts(): void
+    {
+        self::assertSame(
+            ['op' => 'count', 'kind' => 'plans', 'picker' => '', 'plans' => [self::COVERAGE_G1, self::COVERAGE_G2], 'clients' => [], 'subscriptions' => [self::COVERAGE_G2], 'except' => [self::COVERAGE_G1]],
+            Command::coverageArgs(['count', 'plans', '--plan', self::COVERAGE_G1, '--except', self::COVERAGE_G1, '--plan', self::COVERAGE_G2, '--subscription', self::COVERAGE_G2, '--plan', self::COVERAGE_G1])
+        );
+        self::assertSame(
+            ['op' => 'choices', 'kind' => 'clients', 'picker' => 'except', 'plans' => [], 'clients' => [self::COVERAGE_G1], 'subscriptions' => [], 'except' => []],
+            Command::coverageArgs(['choices', 'except', 'clients', '--client', self::COVERAGE_G1])
+        );
+        self::assertSame(
+            ['op' => 'choices', 'kind' => '', 'picker' => 'plans', 'plans' => [], 'clients' => [], 'subscriptions' => [], 'except' => []],
+            Command::coverageArgs(['choices', 'plans'])
+        );
+        // The kinds are the radios of Add a job.
+        self::assertSame(array_keys(\Noiz\Relical\BackupJobsView::COVERS_MODES), Command::COVERAGE_KINDS);
+
+        $script = (string) file_get_contents(__DIR__ . '/../plib/scripts/coverage.php');
+        self::assertLessThan(
+            strpos($script, "ScriptIO::requireRoot('coverage.php')"),
+            strpos($script, "Command::scriptArgs('coverage.php', RootArgs::decode(array_slice(\$argv, 1)))")
+        );
+        $result = Process::capture([PHP_BINARY, __DIR__ . '/../plib/scripts/coverage.php', 'count', 'plans', '--plan', 'C5'], 10);
+        self::assertSame(2, $result['code']);
+        self::assertSame('{"error":"refused: --plan takes a GUID in lower case, not \"C5\""}' . "\n", $result['stdout']);
     }
 
     public function testEveryScriptOfTheScreensHasItsOwnArgumentRule(): void
