@@ -2,10 +2,14 @@
   "example.test": {
     "db:example_wp": {
       "backup": {"subscription": "example.test", "unit": "db", "database": "example_wp", "action": "backup", "time": "2026-11-11T02:00:04Z", "ok": true,
+        "snapshot": "5e8f0c2d4b6a19377e1c3f5a7b9d0e2f4c6a8b0d1e3f5a7c9b1d3e5f7a9c0b2d", "data_added": 2048, "seconds": 0.8, "job": "j1"},
+      "good": {"subscription": "example.test", "unit": "db", "database": "example_wp", "action": "backup", "time": "2026-11-11T02:00:04Z", "ok": true,
         "snapshot": "5e8f0c2d4b6a19377e1c3f5a7b9d0e2f4c6a8b0d1e3f5a7c9b1d3e5f7a9c0b2d", "data_added": 2048, "seconds": 0.8, "job": "j1"}
     },
     "files": {
       "backup": {"subscription": "example.test", "unit": "files", "action": "backup", "time": "2026-11-11T02:00:00Z", "ok": true,
+        "snapshot": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "files_new": 3, "data_added": 1024, "seconds": 1.5, "job": "j1"},
+      "good": {"subscription": "example.test", "unit": "files", "action": "backup", "time": "2026-11-11T02:00:00Z", "ok": true,
         "snapshot": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "files_new": 3, "data_added": 1024, "seconds": 1.5, "job": "j1"}
     },
     "repository": {

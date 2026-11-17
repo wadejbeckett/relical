@@ -407,9 +407,11 @@ func ReadJobCopies(stateDir string) (JobCopies, error) {
 	return c, nil
 }
 
-// recordJobs merges results of job runs into state-jobs.json, and adds
-// every backup that made a snapshot to jobs-copied.json first (written
-// only when it changes). The caller holds state.lock.
+// recordJobs merges results of job runs into state-jobs.json, keeping
+// the newest good backup of each subscription and unit key under
+// GoodAction (keepGood), and adds every backup that made a snapshot to
+// jobs-copied.json first (written only when it changes). The caller
+// holds state.lock.
 func (e Env) recordJobs(results []Result) error {
 	copies, err := ReadJobCopies(e.Cfg.StateDir)
 	if err != nil {
@@ -447,6 +449,7 @@ func (e Env) recordJobs(results []Result) error {
 		}
 		js[id].merge(rs)
 	}
+	keepGood(js, results)
 	return writeAtomic(e.Cfg.StateDir, JobStateFile, js)
 }
 

@@ -128,11 +128,13 @@ func TestBuildJobReport(t *testing.T) {
 			Rows: []ReportJobRow{
 				{Subscription: "example.test", Unit: "db:example_wp", OK: false, Time: "2026-11-11T03:00:00Z", Error: "mysqldump: exit 2"},
 				{Subscription: "example.test", Unit: "files", OK: true, Time: "2026-11-11T02:00:00Z"},
-			}},
+			},
+			Parts: []ReportJobPart{{Part: "files", OK: 1}, {Part: "db", Failed: 1}}},
 		{Job: "j2", Name: "Other", Enabled: true, OK: true, Subscriptions: 1, LastRun: s("2026-11-08T02:00:00Z"), LastSuccess: s("2026-11-08T02:00:00Z"),
 			Rows:    []ReportJobRow{{Subscription: "other.example.test", Unit: "files", OK: true, Time: "2026-11-08T02:00:00Z"}},
+			Parts:   []ReportJobPart{{Part: "files", OK: 1}},
 			Warning: "the newest good backup (2026-11-08T02:00:00Z) is older than 48 hours"},
-		{Job: "j3", Name: "Not run yet", Rows: []ReportJobRow{}, Warning: "never run"},
+		{Job: "j3", Name: "Not run yet", Rows: []ReportJobRow{}, Parts: []ReportJobPart{}, Warning: "never run"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		a, _ := json.MarshalIndent(got, "", " ")

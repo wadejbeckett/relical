@@ -78,7 +78,22 @@ type ReportJob struct {
 	LastRun     *string        `json:"last_run"`
 	LastSuccess *string        `json:"last_success"`
 	Rows        []ReportJobRow `json:"rows"`
-	Warning     string         `json:"warning"`
+	// Parts counts the rows per part (PartOf their unit), in the order
+	// panel-config, mail, files, db, only parts with a row; never nil.
+	// A repository row is in no part.
+	Parts   []ReportJobPart `json:"parts"`
+	Warning string          `json:"warning"`
+}
+
+// ReportJobPart is what a job's rows of one part add up to: OK rows,
+// rows that failed and rows not tried for time (a failed row whose
+// error is PanelConfigNotTriedTime, which Failed leaves out; the job's
+// own Failed counts it).
+type ReportJobPart struct {
+	Part         string `json:"part"`
+	OK           int    `json:"ok"`
+	Failed       int    `json:"failed"`
+	NotTriedTime int    `json:"not_tried_time"`
 }
 
 // ReportJobRow is the last backup of one subscription's unit by a job
@@ -179,7 +194,7 @@ func BuildJobReport(jobs []config.Job, js JobState, jsErr error, inv *inventory.
 // rows, what they add up to and its warning.
 func jobResults(j config.Job, js JobState, jsErr error, inv *inventory.Inventory, now time.Time) ReportJob {
 	ts := func(t time.Time) *string { s := t.UTC().Format(time.RFC3339); return &s }
-	rj := ReportJob{Job: j.ID, Name: j.Name, Rows: []ReportJobRow{}}
+	rj := ReportJob{Job: j.ID, Name: j.Name, Rows: []ReportJobRow{}, Parts: []ReportJobPart{}}
 	if jsErr != nil {
 		rj.Warning = fmt.Sprintf("the results of job runs cannot be read: %v", jsErr)
 		return rj
@@ -195,6 +210,7 @@ func jobResults(j config.Job, js JobState, jsErr error, inv *inventory.Inventory
 	}
 	sort.Strings(subs)
 	var last, good time.Time
+	parts := map[string]*ReportJobPart{}
 	for _, sub := range subs {
 		keys := make([]string, 0, len(st[sub]))
 		for k := range st[sub] {
@@ -209,6 +225,19 @@ func jobResults(j config.Job, js JobState, jsErr error, inv *inventory.Inventory
 			}
 			hasRow = true
 			rj.Rows = append(rj.Rows, ReportJobRow{Subscription: sub, Unit: k, OK: r.OK, Time: *ts(r.Time), Error: r.Error})
+			if p := PartOf(k); p != "" {
+				if parts[p] == nil {
+					parts[p] = &ReportJobPart{Part: p}
+				}
+				switch {
+				case r.OK:
+					parts[p].OK++
+				case r.Error == PanelConfigNotTriedTime:
+					parts[p].NotTriedTime++
+				default:
+					parts[p].Failed++
+				}
+			}
 			if r.Time.After(last) {
 				last = r.Time
 			}
@@ -220,6 +249,11 @@ func jobResults(j config.Job, js JobState, jsErr error, inv *inventory.Inventory
 		}
 		if hasRow {
 			rj.Subscriptions++
+		}
+	}
+	for _, p := range partOrder {
+		if parts[p] != nil {
+			rj.Parts = append(rj.Parts, *parts[p])
 		}
 	}
 	rj.OK = len(rj.Rows) > 0 && rj.Failed == 0

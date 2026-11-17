@@ -13,10 +13,10 @@
   "critical": [],
   "jobs": [
     {"job": "j1", "name": "Hourly sites", "enabled": true, "next_run": "2026-11-12T11:15:00Z", "next_run_local": "2026-11-12T12:15:00+01:00",
-     "ok": false, "subscriptions": 0, "failed": 0, "last_run": null, "last_success": null, "rows": [], "warning": "never run"},
+     "ok": false, "subscriptions": 0, "failed": 0, "last_run": null, "last_success": null, "rows": [], "parts": [], "warning": "never run"},
     {"job": "j2", "name": "Weekly sites", "enabled": false, "next_run": null, "next_run_local": null,
-     "ok": false, "subscriptions": 0, "failed": 0, "last_run": null, "last_success": null, "rows": [], "warning": "never run"},
+     "ok": false, "subscriptions": 0, "failed": 0, "last_run": null, "last_success": null, "rows": [], "parts": [], "warning": "never run"},
     {"job": "j3", "name": "Site archive", "enabled": true, "next_run": "2026-11-12T00:00:00Z", "next_run_local": "2026-11-12T01:00:00+01:00",
-     "ok": false, "subscriptions": 0, "failed": 0, "last_run": null, "last_success": null, "rows": [], "warning": "never run"}
+     "ok": false, "subscriptions": 0, "failed": 0, "last_run": null, "last_success": null, "rows": [], "parts": [], "warning": "never run"}
   ]
 }
