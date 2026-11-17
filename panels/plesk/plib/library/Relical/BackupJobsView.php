@@ -222,6 +222,12 @@ final class BackupJobsView
     public const CHIP_CROSS = '×';
     /** How long the page waits for jobs/coverage before it gives NEXT_RUNS_UNREACHABLE as the reason, in milliseconds. */
     public const COVERAGE_WAIT_MS = 25000;
+    /**
+     * How long the page waits after a chip or a choice changes before it
+     * asks jobs/coverage, in milliseconds: a burst of clicks sends one
+     * count, each request of which reads every webspace as root.
+     */
+    public const COVERAGE_SETTLE_MS = 300;
     public const EXCEPT = 'Except';
     public const EXCEPT_BUTTON = 'Choose subscriptions';
     public const EXCEPT_HELP = 'Left out of this job although the choice above includes them.';
@@ -1601,6 +1607,7 @@ final class BackupJobsView
             'boxes' => self::coversBoxes(),
             'help' => self::COVERS_HELP,
             'wait' => self::COVERAGE_WAIT_MS,
+            'settle' => self::COVERAGE_SETTLE_MS,
             'matchLimit' => self::MATCH_LIMIT,
             'greyed' => NotAvailable::NOTE_CLASS,
             'pills' => ['zero' => 'relical-pill relical-pill-warn', 'locked' => 'relical-pill relical-pill-info'],

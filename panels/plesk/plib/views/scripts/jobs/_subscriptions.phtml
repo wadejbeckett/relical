@@ -22,8 +22,10 @@
  * Relical on" (_switch-help.phtml) follows the amber "0 subscriptions" of
  * the switched-on line.
  *
- * Every request carries a `seq` the page raises; an older answer is
- * dropped. An answer that is not JSON, or none within COVERAGE_WAIT_MS,
+ * A change asks jobs/coverage once the changes have settled for
+ * COVERAGE_SETTLE_MS, so a burst of clicks sends one count, and a newer
+ * request aborts the one it supersedes. Every request carries a `seq` the
+ * page raises; an older answer is dropped. An answer that is not JSON, or none within COVERAGE_WAIT_MS,
  * reads as NEXT_RUNS_UNREACHABLE. A chip added or removed takes Plesk's
  * field error of job_covers away (V8; a radio's change does through
  * _refusals.phtml). Every word the script writes comes from
@@ -189,7 +191,12 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
         var meta = document.querySelector('meta[name="forgery_protection_token"]');
         return input ? input.value : (meta ? meta.getAttribute('content') : '');
     }
-    function ask(fields, done) {
+    // One request out per slot (the count, each list, each picker's
+    // items): a newer one aborts the one it supersedes, whose answer is
+    // then never read.
+    var out = {};
+    function ask(fields, done, slot) {
+        if (out[slot]) { out[slot](); }
         seq += 1;
         var mine = seq;
         var parts = ['forgery_protection_token=' + encodeURIComponent(token()), 'seq=' + mine];
@@ -197,9 +204,11 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
         pickers.forEach(function (picker) { var input = list(picker); if (input && input.value !== '') { parts.push(encodeURIComponent(cfg.lists[picker]) + '=' + encodeURIComponent(input.value)); } });
         var request = new XMLHttpRequest();
         var ended = false;
+        out[slot] = function () { ended = true; out[slot] = null; request.abort(); };
         function end() {
             if (ended) { return; }
             ended = true;
+            out[slot] = null;
             var answer = null;
             try { answer = JSON.parse(request.responseText); } catch (err) { answer = null; }
             if (!answer || typeof answer !== 'object') { answer = {ok: false, reason: words.unreachable}; }
@@ -255,16 +264,23 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
         node.textContent = state === 'counting' ? words.counting : (typeof state === 'number' ? (state === 1 ? words.leftOutOne : number(words.leftOut, state)) : '');
     }
 
-    // The counts every change touches read "Counting…" until the answer.
+    // The counts every change touches read "Counting…" until the answer;
+    // a choice that needs chips and has none shows no count and no
+    // failure sentence, only its button (3b).
+    function empty(kind) { return takesChips(kind) && chips[kind].length === 0; }
+    function marks(touched, withExcept) {
+        touched.forEach(function (kind) { setCount(kind, empty(kind) ? null : 'counting'); });
+        if (withExcept) { setExcept('counting'); }
+    }
     var countSeq = 0;
     function askCount(touched, withExcept) {
         if (!cfg.url) { return; }
-        touched.forEach(function (kind) { if (!takesChips(kind) || chips[kind].length > 0) { setCount(kind, 'counting'); } });
-        if (withExcept) { setExcept('counting'); }
+        marks(touched, withExcept);
         countSeq = ask({op: 'count', kind: chosenKind()}, function (answer, mine) {
             if (mine !== countSeq) { return; }
             if (answer.ok !== true) {
-                touched.forEach(function (kind) { if (!takesChips(kind) || chips[kind].length > 0) { setCount(kind, null, answer.reason); } });
+                // A choice that needs chips and has none shows only its button (3b).
+                touched.forEach(function (kind) { setCount(kind, null, empty(kind) ? undefined : answer.reason); });
                 if (withExcept) { setExcept(null); }
                 return;
             }
@@ -280,7 +296,7 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
                 (Array.isArray(unknown[picker]) ? unknown[picker] : []).forEach(function (guid) { gone[picker][guid] = true; });
                 drawChips(picker);
             });
-        });
+        }, 'count');
         // An open list follows the change.
         kinds.forEach(function (kind) { var box = byId(ids.kinds[kind].list); if (box && !box.hidden) { askList(kind); } });
     }
@@ -291,6 +307,7 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
         var box = byId(ids.kinds[kind].list);
         var show = byId(ids.kinds[kind].show);
         listSeq[kind] = 0;
+        if (out['list-' + kind]) { out['list-' + kind](); }
         if (box) { box.hidden = true; box.textContent = ''; }
         if (show) { show.textContent = words.show; show.setAttribute('aria-expanded', 'false'); }
     }
@@ -303,7 +320,7 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
         listSeq[kind] = ask({op: 'list', kind: kind}, function (answer, mine) {
             if (listSeq[kind] !== mine) { return; }
             drawList(kind, box, answer);
-        });
+        }, 'list-' + kind);
     }
     function drawList(kind, box, answer) {
         box.textContent = '';
@@ -368,7 +385,7 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
             if (Array.isArray(items[picker])) { learn(picker, items[picker]); }
             drawMatches(picker);
             pickers.forEach(drawChips);
-        });
+        }, 'items-' + picker);
     }
     // The words of chips rebuilt from GUIDs: a picker's items name its own
     // chips; the subscriptions' items name Except's too.
@@ -447,16 +464,36 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
         if (found) { found.hidden = !opened[picker]; }
         if (button) { button.setAttribute('aria-expanded', opened[picker] ? 'true' : 'false'); }
     }
+    // A change asks once the changes have settled for cfg.settle: a burst
+    // of chips or radio clicks sends one count, one Except-items and one
+    // request per open list. The counts it touches read "Counting…" at once.
+    var pending = null;
+    var timer = null;
+    function soon(touched, withExcept, follows) {
+        if (!cfg.url) { return; }
+        marks(touched, withExcept);
+        if (!pending) { pending = {touched: [], withExcept: false, follows: false}; }
+        touched.forEach(function (kind) { if (pending.touched.indexOf(kind) < 0) { pending.touched.push(kind); } });
+        pending.withExcept = pending.withExcept || withExcept;
+        pending.follows = pending.follows || follows;
+        if (timer) { window.clearTimeout(timer); }
+        timer = window.setTimeout(function () {
+            var due = pending;
+            pending = null;
+            timer = null;
+            askCount(due.touched, due.withExcept);
+            if (due.follows) { exceptFollows(); }
+        }, cfg.settle);
+    }
     function changed(picker) {
         write(picker);
         clearRefusal();
         drawChips(picker);
         drawMatches(picker);
         if (picker === 'except') {
-            askCount(kinds.filter(function (kind) { return kind !== 'subscriptions'; }), true);
+            soon(kinds.filter(function (kind) { return kind !== 'subscriptions'; }), true, false);
         } else {
-            askCount([picker], picker === chosenKind());
-            if (picker === chosenKind()) { exceptFollows(); }
+            soon([picker], picker === chosenKind(), picker === chosenKind());
         }
     }
     // Except's items follow the choice: asked again while Except is open
@@ -516,8 +553,7 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
         input.addEventListener('change', function () {
             showKind();
             clearRefusal();
-            askCount([], true);
-            exceptFollows();
+            soon([], true, true);
         });
     });
 

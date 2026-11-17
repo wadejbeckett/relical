@@ -2791,10 +2791,20 @@ final class BackupJobsViewTest extends TestCase
     {
         $start = strpos($html, '<div class="relical-dest-rows relical-job-plain" id="relical-job-subscriptions"');
         self::assertNotFalse($start, 'the row is on the page');
-        $end = strpos($html, '<script', $start);
+        // The row ends at its own script, the one that reads the row: the
+        // script of _switch-help.phtml stands inside the row, before the
+        // pickers and Except, and is taken out rather than cut at.
+        $reads = strpos($html, "document.getElementById('relical-job-subscriptions')", $start);
+        self::assertNotFalse($reads, 'the row has its script');
+        $end = strrpos(substr($html, 0, $reads), '<script');
         self::assertNotFalse($end);
+        self::assertGreaterThan($start, $end);
+        $row = (string) preg_replace('#<script\b.*?</script>#s', '', substr($html, $start, $end - $start));
+        foreach (['relical-job-except', 'relical-job-picker-except', 'relical-job-picker-plans', 'relical-job-picker-clients', 'relical-job-picker-subscriptions'] as $id) {
+            self::assertStringContainsString('id="' . $id . '"', $row, 'the cut row holds #' . $id);
+        }
 
-        return substr($html, $start, $end - $start);
+        return $row;
     }
 
     /**
@@ -2991,6 +3001,7 @@ final class BackupJobsViewTest extends TestCase
         self::assertSame('How to switch Relical on', BackupJobsView::SWITCH_HOW);
         $cfg = BackupJobsView::subscriptionsScript('/jobs/coverage');
         self::assertSame(25000, $cfg['wait']);
+        self::assertSame(300, $cfg['settle']);
         self::assertSame(50, $cfg['matchLimit']);
         self::assertSame(['op' => 'op', 'kind' => 'kind', 'picker' => 'picker'], $cfg['post']);
         self::assertSame('relical-pill relical-pill-warn', $cfg['pills']['zero']);
@@ -3004,7 +3015,7 @@ final class BackupJobsViewTest extends TestCase
         }
     }
 
-    /** The row's script: one request a change, the newest answer only, 25 s, Enter adds and never sends, chips written and refusals taken away. */
+    /** The row's script: one request a burst of changes, the newest answer only, 25 s, Enter adds and never sends, chips written and refusals taken away. */
     public function testTheSubscriptionsScriptAsksTheServerAndKeepsTheNewestAnswer(): void
     {
         $script = PageMarkup::script(self::add(), 'relical-job-subscriptions');
@@ -3033,6 +3044,15 @@ final class BackupJobsViewTest extends TestCase
             "if (kind === 'switched_on' && how) { how.hidden = !zero;",
             // The chips are rebuilt from the hidden elements as the page opens.
             "(input ? input.value.split(',') : []).forEach(function (guid) {",
+            // A burst of changes asks once, cfg.settle after the last; a newer request aborts the one it supersedes.
+            "if (timer) { window.clearTimeout(timer); } timer = window.setTimeout(function () {",
+            "}, cfg.settle);",
+            "function ask(fields, done, slot) { if (out[slot]) { out[slot](); }",
+            "out[slot] = function () { ended = true; out[slot] = null; request.abort(); };",
+            "}, 'count');",
+            // A choice that needs chips and has none shows no count and no failure sentence (3b).
+            "touched.forEach(function (kind) { setCount(kind, empty(kind) ? null : 'counting'); });",
+            "touched.forEach(function (kind) { setCount(kind, null, empty(kind) ? undefined : answer.reason); });",
         ] as $part) {
             self::assertStringContainsString($part, $script);
         }
