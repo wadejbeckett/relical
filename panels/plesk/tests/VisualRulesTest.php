@@ -817,7 +817,7 @@ final class VisualRulesTest extends TestCase
         $html = self::call(BackupJobsViewTest::class, 'add');
         // SCREENS-4 3a, 3b (S4-E4b): the built count, then " · " and a live Show them.
         self::assertStringContainsString(
-            '<span class="relical-count-line hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count">334 subscriptions</span><span class="relical-count-sep"> · </span>'
+            '<span class="relical-count-line relical-hint hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count">334 subscriptions</span><span class="relical-count-sep"> · </span>'
             . '<button type="button" class="relical-show-them" id="relical-job-show-them" aria-expanded="false" aria-controls="relical-job-list-server">Show them</button></span>',
             $html
         );
@@ -825,7 +825,7 @@ final class VisualRulesTest extends TestCase
         self::assertMatchesRegularExpression('#id="relical-job-count-line">.*?</button></span>\s*<div class="relical-sub-option" id="relical-job-covers-server">\s*<span class="relical-hint hint" id="relical-job-help-server">Every subscription\. New ones are included as they are created\.</span>#s', $html);
         // A count that cannot be read: no count and no Show them (3b).
         self::assertStringContainsString(
-            '<span class="relical-count-line hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count"></span><span class="relical-count-sep" hidden> · </span>'
+            '<span class="relical-count-line relical-hint hint" id="relical-job-count-line"><span class="relical-count" id="relical-job-count"></span><span class="relical-count-sep" hidden> · </span>'
             . '<button type="button" class="relical-show-them" id="relical-job-show-them" aria-expanded="false" aria-controls="relical-job-list-server" hidden>Show them</button></span>',
             self::call(BackupJobsViewTest::class, 'add', ['d1' => 'Backup server'], [], null)
         );
@@ -1048,5 +1048,146 @@ final class VisualRulesTest extends TestCase
         foreach (['Add a job' => self::call(BackupJobsViewTest::class, 'add'), 'a job\'s page' => self::jobPage(['files', 'db'])] as $page => $html) {
             self::assertStringContainsString("\n#relical-job-logs .form-row::after { content: none; display: none; }\n", $html, $page);
         }
+    }
+
+    // ----- S4-V3: the Subscriptions row after the look in the browser (17 November 2026) -----
+
+    /** The selector of a Subscriptions radio by its value, inside our row. */
+    private static function coversRadio(string $value): string
+    {
+        return '#relical-job-subscriptions .indent-box > input[name="job_covers"][value="' . $value . '"]';
+    }
+
+    /** The selector of that radio's label: Plesk draws .indent-box > input + .indent-box-content > label. */
+    private static function coversLabel(string $value): string
+    {
+        return self::coversRadio($value) . ' + .indent-box-content > label';
+    }
+
+    /** (1) SCREENS-4 3a, V9: on a line that holds a button, the radio and the label's first line of words share a centre. */
+    public function testTheRadioOfALineThatHoldsAButtonIsLevelWithItsWords(): void
+    {
+        $rules = self::rules('jobs/_style.phtml');
+        $buttons = ['plans', 'clients', 'subscriptions'];
+        // The label is a box as high as the button (7 + 20 + 7 = 34 px), its words on its centre line;
+        // its first line is 34 px high whether the button stands beside it or wraps under it.
+        $labels = implode(', ', array_map([self::class, 'coversLabel'], $buttons));
+        self::assertSame('display: inline-block; padding: 7px 0; line-height: 20px;', $rules[$labels] ?? null);
+        // The radio (20 px) stands 7 px lower: its centre 7 + 10 = 17 px, the words' 7 + 20 / 2 = 17 px.
+        $radios = implode(', ', array_map([self::class, 'coversRadio'], $buttons));
+        self::assertSame('margin-top: 7px;', $rules[$radios] ?? null);
+        // The two lines without a button keep Plesk's radio and label.
+        foreach ($rules as $selector => $body) {
+            foreach (['server', 'switched_on'] as $value) {
+                if (str_contains($selector, '[value="' . $value . '"]')) {
+                    self::assertDoesNotMatchRegularExpression('/(^|;)\s*(display|padding|line-height|margin-top|margin)\s*:/', $body, $selector);
+                }
+            }
+        }
+        // The button stays 34 px: padding 6 px and a 1 px border round a 20 px line.
+        self::assertStringContainsString('padding: 6px 12px; border: 1px solid #c0c0c0;', self::rules('index/_destination-style.phtml')['.relical-button'] ?? '');
+        // The page carries the rules; the selectors name the radios by the element's name and values
+        // (Plesk draws each as .indent-box > input + .indent-box-content > label, the stand-in form does not).
+        $html = self::call(BackupJobsViewTest::class, 'add');
+        self::assertStringContainsString("\n" . $labels . ' { display: inline-block; padding: 7px 0; line-height: 20px; }' . "\n", $html);
+        self::assertStringContainsString("\n" . $radios . ' { margin-top: 7px; }' . "\n", $html);
+        self::assertSame('job_covers', BackupJobsView::ELEMENTS['covers']);
+        self::assertSame($buttons, array_keys(BackupJobsView::COVERS_CHOOSE));
+        $x = self::xpath($html);
+        foreach (['server', 'switched_on', 'plans', 'clients', 'subscriptions'] as $value) {
+            self::assertSame(1, $x->query('//input[@type="radio"][@name="job_covers"][@value="' . $value . '"]')->length, $value);
+        }
+    }
+
+    /** (2) V4: Except's count takes the counts' 12 px from the class they take it from, not from a size rule of its own. */
+    public function testExceptsCountIsTheSizeOfTheOtherCounts(): void
+    {
+        $html = self::call(BackupJobsViewTest::class, 'add');
+        $x = self::xpath($html);
+        $lines = ['relical-job-count-line', 'relical-job-count-line-switched-on', 'relical-job-count-line-plans', 'relical-job-count-line-clients', 'relical-job-count-line-subscriptions', 'relical-job-except-count-line'];
+        foreach ($lines as $id) {
+            $line = $x->query('//*[@id="' . $id . '"]')->item(0);
+            self::assertInstanceOf(DOMElement::class, $line, $id);
+            // Our helper line's class (.relical-hint: 12 px wherever it stands) and Plesk's hint.
+            self::assertSame(['relical-count-line', 'relical-hint', 'hint'], self::classes($line), $id);
+            self::assertSame(1, $x->query('./*[' . self::hasClass('relical-count') . ']', $line)->length, $id);
+        }
+        self::assertSame('relical-job-except-count-line', $x->query('//*[@id="relical-job-except-count"]')->item(0)->parentNode->getAttribute('id'));
+        self::assertSame('display: block; margin-top: 4px; max-width: 500px; font-size: 12px;', self::rules('index/_destination-style.phtml')['.relical-hint'] ?? null);
+        // No rule of the row sizes a count or its line: the size is the class's.
+        foreach (self::rules('jobs/_style.phtml') as $selector => $body) {
+            if (preg_match('/relical-count|except-count|count-line/', $selector) === 1) {
+                self::assertDoesNotMatchRegularExpression('/(^|;)\s*(font-size|font)\s*:/', $body, $selector);
+                // The id rules keep the line inline and set its margin, so the class's block and top margin do not reach it.
+                if (str_contains($selector, 'count-line')) {
+                    self::assertMatchesRegularExpression('/(^|;)\s*display: inline;/', $body, $selector);
+                    self::assertMatchesRegularExpression('/(^|;)\s*margin: /', $body, $selector);
+                }
+            }
+        }
+    }
+
+    /** (3) What wraps under a label starts at the label's left edge; the 8 px beside the label are the label's own. */
+    public function testWhatWrapsUnderALabelStartsAtTheLabelsEdge(): void
+    {
+        $rules = self::rules('jobs/_style.phtml');
+        // The line after each label has no left margin of its own.
+        self::assertSame('display: inline; margin: 0; white-space: nowrap;', $rules['#relical-job-count-line-switched-on, #relical-job-line-plans, #relical-job-line-clients, #relical-job-line-subscriptions'] ?? null);
+        // The 8 px between a label and what follows it on its line: a right margin of the label.
+        $labels = implode(', ', array_map([self::class, 'coversLabel'], ['switched_on', 'plans', 'clients', 'subscriptions']));
+        self::assertSame('margin-right: 8px;', $rules[$labels] ?? null);
+        // Inside a line, the count after a button keeps its 8 px; Except's count after its button too.
+        self::assertSame('display: inline; margin: 0 0 0 8px; white-space: nowrap;', $rules['#relical-job-count-line-plans, #relical-job-count-line-clients, #relical-job-count-line-subscriptions, #relical-job-except-count-line'] ?? null);
+        // No other rule gives one of the four lines a left margin.
+        foreach ($rules as $selector => $body) {
+            foreach (['#relical-job-count-line-switched-on', '#relical-job-line-plans', '#relical-job-line-clients', '#relical-job-line-subscriptions'] as $id) {
+                if (preg_match('/' . preg_quote($id, '/') . '(?![\w-])/', $selector) === 1 && $body !== 'display: inline; margin: 0; white-space: nowrap;') {
+                    self::assertDoesNotMatchRegularExpression('/(^|;)\s*margin(-left)?\s*:/', $body, $selector);
+                }
+            }
+        }
+        // The whole server's line stays as S4-V1c measured it (C15).
+        self::assertSame('display: inline; margin: 0 0 0 8px; white-space: nowrap;', $rules['#relical-job-count-line'] ?? null);
+        $html = self::call(BackupJobsViewTest::class, 'add');
+        self::assertStringContainsString("\n" . $labels . ' { margin-right: 8px; }' . "\n", $html);
+    }
+
+    /** (4) The matches of a picker are a list to pick from: one bordered box as wide as the search box, a row each, Plesk's colours. */
+    public function testThePickersMatchesAreAListToPickFrom(): void
+    {
+        $rules = self::rules('jobs/_style.phtml');
+        // The search box: 20em, 280 px at Plesk's 14 px; the list as wide, right under it.
+        self::assertSame('width: 20em; max-width: 100%;', $rules['#relical-job-subscriptions .relical-picker-search'] ?? null);
+        self::assertSame('margin: 0;', $rules['#relical-job-subscriptions .relical-picker-matches'] ?? null);
+        // The border of Plesk's text input (--pul-color-border-subtle, #b5b5b5 in the light theme).
+        self::assertSame(
+            'width: 20em; max-width: 100%; box-sizing: border-box; max-height: 16em; overflow-y: auto; margin: 0; border: 1px solid var(--pul-input--border-color, var(--pul-color-border-subtle));',
+            $rules['#relical-job-subscriptions .relical-match-list'] ?? null
+        );
+        // Each match a row as wide as the box, never underlined.
+        self::assertSame(
+            'display: block; width: 100%; margin: 0; padding: 4px 8px; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer;',
+            $rules['#relical-job-subscriptions .relical-match'] ?? null
+        );
+        // The row under the mouse and the row with the keyboard's focus: the backgrounds of Plesk's own menu items.
+        self::assertSame('background-color: var(--pul-menu--bg-color-hover, var(--pul-color-bg-secondary-subtler-hover)); text-decoration: none;', $rules['#relical-job-subscriptions .relical-match:hover'] ?? null);
+        self::assertSame('background-color: var(--pul-menu--active-bg-color, var(--pul-color-bg-secondary-subtler-pressed)); text-decoration: none;', $rules['#relical-job-subscriptions .relical-match:focus'] ?? null);
+        self::assertArrayNotHasKey('#relical-job-subscriptions .relical-match:hover, #relical-job-subscriptions .relical-match:focus', $rules);
+        foreach ($rules as $selector => $body) {
+            if (str_contains($selector, 'relical-match')) {
+                self::assertDoesNotMatchRegularExpression('/#[0-9a-fA-F]{3,8}\b|(?:rgb|hsl)a?\(|underline/', $body, $selector);
+            }
+        }
+        // The script draws the box only round at least one match; the grey lines stay outside it.
+        $script = PageMarkup::script(self::call(BackupJobsViewTest::class, 'add'), 'relical-job-subscriptions');
+        self::assertStringContainsString(
+            "if (shown.length === 0) { if (search(picker) !== '') { box.appendChild(grey(says(words.matchNone, search(picker)))); } return; } "
+            . "var rows = document.createElement('div'); rows.className = 'relical-match-list'; "
+            . "shown.slice(0, cfg.matchLimit).forEach(function (item) { var button = document.createElement('button'); button.type = 'button'; button.className = 'relical-match'; "
+            . "button.textContent = item.words; button.addEventListener('click', function () { add(picker, item); }); rows.appendChild(button); }); "
+            . "box.appendChild(rows); var more = shown.length - cfg.matchLimit; "
+            . "if (more > 0) { box.appendChild(grey(more === 1 ? words.matchMoreOne : number(words.matchMore, more))); }",
+            $script
+        );
     }
 }

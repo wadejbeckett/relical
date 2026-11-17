@@ -2863,7 +2863,7 @@ final class BackupJobsViewTest extends TestCase
         }
         // Each choice's line stands in a grey hint line (V4).
         foreach (['relical-job-count-line', 'relical-job-count-line-switched-on', 'relical-job-count-line-plans', 'relical-job-count-line-clients', 'relical-job-count-line-subscriptions'] as $id) {
-            self::assertSame('relical-count-line hint', $node($id)->getAttribute('class'), $id);
+            self::assertSame('relical-count-line relical-hint hint', $node($id)->getAttribute('class'), $id);
         }
 
         // The pickers: the button that opens each, its search box (never posted) and its chips.
