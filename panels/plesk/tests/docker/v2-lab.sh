@@ -2690,8 +2690,11 @@ EOS
     [ "$(page box "$WORK/s3-jd.html" relical-job-fixed)" = "Back up, Subscriptions, Except, Keep and Destination cannot be changed yet: a change there would leave earlier backups outside this job's Keep, and the list that keeps them safe is not built yet. To change them, use Duplicate, change the new job, then turn this one off. This job's backups stay restorable." ] \
         || fail "the page of Daily backup lacks the line #relical-job-fixed"
     # A field is a control of that name; the page's shared style names
-    # input[name="job_covers"] in its selectors since slice 4.
-    for f in job_back_up job_covers job_destination job_keep_daily job_keep_mode; do
+    # input[name="job_covers"] in its selectors since slice 4. Slice 4
+    # adds Except to what cannot change, and Add a job's four hidden
+    # elements would post a new Except or coverage list from here.
+    for f in job_back_up job_covers job_destination job_keep_daily job_keep_mode \
+        job_except job_covers_plans job_covers_clients job_covers_subscriptions; do
         ! F=$f perl -0ne 'exit(m{<(?:input|select|textarea)\b[^>]*\sname="\Q$ENV{F}\E(?:\[\])?"}s ? 0 : 1)' "$WORK/s3-jd.html" || fail "the page of Daily backup has the field $f, which cannot change"
     done
     cfg0=$(px 'sha256sum < /etc/relical/config.json')
