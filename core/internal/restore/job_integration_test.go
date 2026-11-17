@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/wadejbeckett/relical/core/internal/config"
+	"github.com/wadejbeckett/relical/core/internal/inventory"
 	"github.com/wadejbeckett/relical/core/internal/job"
+	"github.com/wadejbeckett/relical/core/internal/testutil"
 )
 
 // TestRealRestoreByJob writes, with the real restic, four copies of a
@@ -101,5 +103,67 @@ func TestRealRestoreByJob(t *testing.T) {
 		if _, err := RunFiles(ctx, c.env, FilesRequest{Subscription: sub.Name, Snapshot: other[:8]}); err == nil || !strings.Contains(err.Error(), "not found") {
 			t.Errorf("%s: %v", other[:8], err)
 		}
+	}
+}
+
+// TestRealPanelConfigRestoreByJob makes, with the real restic and job
+// j1's configuration phase, two configuration copies of example.test
+// from a stand-in for Plesk's command that writes known bytes, then
+// restores them through restore --unit panel-config --job j1: latest
+// holds exactly the second call's bytes, the first by its id the first
+// call's, each in a file of mode 0600.
+func TestRealPanelConfigRestoreByJob(t *testing.T) {
+	bin := os.Getenv("RELICAL_RESTIC")
+	if bin == "" {
+		t.Skip("RELICAL_RESTIC not set (run make tools, then make integration)")
+	}
+	ctx := context.Background()
+	e, _, _ := webSetup(t)
+	e.Cfg.ResticBin = bin
+	e.ExtraEnv = nil
+	repo := t.TempDir()
+	e.Cfg.Destinations["d"] = config.Destination{Repository: repo + "/{subscription}", Prune: "local"}
+	e.Cfg.Jobs = []config.Job{{ID: "j1", Name: "Plesk configuration", Sources: []string{job.PanelConfigTag}, Destination: "d"}}
+	e.Inv.Subscriptions[0].Jobs = []inventory.SubscriptionJob{{ID: "j1"}}
+	content := filepath.Join(t.TempDir(), "content")
+	standIn := testutil.FakeCommand(t, "plesk", `out=
+while [ $# -gt 0 ]; do [ "$1" = -output-file ] && out=$2; shift; done
+cat "`+content+`" > "$out"`)
+	e.Inv.Server.SubscriptionConfigCommand = []string{standIn, "bin", "pleskbackup", "--domains-name", "{subscription}", "-output-file", "{output}"}
+	jc, _ := e.Cfg.Job("j1")
+	e.Job = &jc
+
+	calls := []string{"first call\x00\x01\xff configuration\n", "second call\x00\x02\xfe configuration\n"}
+	var ids []string
+	for _, c := range calls {
+		if err := os.WriteFile(content, []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rs := e.BackupJob(ctx)
+		if len(rs) != 1 || !rs[0].OK || rs[0].Unit != job.PanelConfigTag || rs[0].Snapshot == "" {
+			t.Fatalf("%+v", rs)
+		}
+		ids = append(ids, rs[0].Snapshot)
+	}
+	for _, c := range []struct{ snapshot, want, id string }{{"latest", calls[1], ids[1]}, {ids[0][:8], calls[0], ids[0]}} {
+		res, err := RunPanelConfig(ctx, e, PanelConfigRequest{Subscription: "example.test", Snapshot: c.snapshot})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Snapshot != c.id || !strings.HasSuffix(res.RestoredTo, "-"+c.id[:8]+".tar") {
+			t.Errorf("%s: %+v", c.snapshot, res)
+		}
+		b, err := os.ReadFile(res.RestoredTo)
+		if err != nil || string(b) != c.want || res.Bytes != int64(len(c.want)) {
+			t.Errorf("%s: file holds %q (%d bytes) %v, want %q", c.snapshot, b, res.Bytes, err, c.want)
+		}
+		if fi, err := os.Stat(res.RestoredTo); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v", c.snapshot, fi, err)
+		}
+	}
+	// Without the job the subscription's configuration is refused.
+	e.Job = nil
+	if _, err := RunPanelConfig(ctx, e, PanelConfigRequest{Subscription: "example.test", Snapshot: "latest"}); err == nil || !strings.Contains(err.Error(), "give --job") {
+		t.Errorf("without --job: %v", err)
 	}
 }

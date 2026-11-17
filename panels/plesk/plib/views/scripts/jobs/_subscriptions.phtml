@@ -51,7 +51,7 @@ $relicalLine = static function (string $kind, string $count, bool $shown) use ($
     $id = $relicalIds['kinds'][$kind];
 
     return sprintf(
-        '<span class="relical-count-line hint" id="%s"><span class="relical-count" id="%s">%s</span><span class="relical-count-sep"%s>%s</span><button type="button" class="relical-show-them" id="%s" aria-expanded="false" aria-controls="%s"%s>%s</button></span>',
+        '<span class="relical-count-line relical-hint hint" id="%s"><span class="relical-count" id="%s">%s</span><span class="relical-count-sep"%s>%s</span><button type="button" class="relical-show-them" id="%s" aria-expanded="false" aria-controls="%s"%s>%s</button></span>',
         $e($id['countLine']),
         $e($id['count']),
         $e($count),
@@ -103,7 +103,7 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
         <?php endforeach; ?>
         <div id="<?php echo $e($relicalIds['except']['line']); ?>">
             <span class="relical-except-word"><?php echo $e(BackupJobsView::EXCEPT); ?></span>
-            <button type="button" class="relical-button" id="<?php echo $e($relicalIds['pickers']['except']['button']); ?>" aria-expanded="false" aria-controls="<?php echo $e($relicalIds['pickers']['except']['box']); ?>"><?php echo $e(BackupJobsView::EXCEPT_BUTTON); ?></button><span class="relical-count-line hint" id="relical-job-except-count-line"><span class="relical-count" id="<?php echo $e($relicalIds['except']['count']); ?>"></span></span>
+            <button type="button" class="relical-button" id="<?php echo $e($relicalIds['pickers']['except']['button']); ?>" aria-expanded="false" aria-controls="<?php echo $e($relicalIds['pickers']['except']['box']); ?>"><?php echo $e(BackupJobsView::EXCEPT_BUTTON); ?></button><span class="relical-count-line relical-hint hint" id="relical-job-except-count-line"><span class="relical-count" id="<?php echo $e($relicalIds['except']['count']); ?>"></span></span>
             <span class="relical-hint hint" id="<?php echo $e($relicalIds['except']['help']); ?>"><?php echo $e(BackupJobsView::EXCEPT_HELP); ?></span>
             <?php echo $relicalPicker('except'); ?>
         </div>
@@ -411,14 +411,17 @@ $relicalList = static fn (string $kind): string => sprintf('<div class="relical-
             if (search(picker) !== '') { box.appendChild(grey(says(words.matchNone, search(picker)))); }
             return;
         }
+        var rows = document.createElement('div');
+        rows.className = 'relical-match-list';
         shown.slice(0, cfg.matchLimit).forEach(function (item) {
             var button = document.createElement('button');
             button.type = 'button';
             button.className = 'relical-match';
             button.textContent = item.words;
             button.addEventListener('click', function () { add(picker, item); });
-            box.appendChild(button);
+            rows.appendChild(button);
         });
+        box.appendChild(rows);
         var more = shown.length - cfg.matchLimit;
         if (more > 0) { box.appendChild(grey(more === 1 ? words.matchMoreOne : number(words.matchMore, more))); }
     }

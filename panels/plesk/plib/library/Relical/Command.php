@@ -269,7 +269,7 @@ final class Command
                 }
                 $out = self::target($flags);
                 $unit = self::optional($flags, 'unit', [self::class, 'unit']);
-                self::unitFitsTarget($flags, $unit);
+                self::unitFitsTarget('backup', $flags, $unit);
                 $out = array_merge($out, self::emit('unit', $unit));
                 if (array_key_exists('no-forget', $flags)) {
                     // As the core: retention is only applied after backup --all.
@@ -308,7 +308,7 @@ final class Command
             case 'snapshots':
                 $out = self::emit('subscription', self::required($flags, 'subscription', [self::class, 'subscription']));
                 $unit = self::optional($flags, 'unit', [self::class, 'unit']);
-                self::unitFitsTarget($flags, $unit);
+                self::unitFitsTarget('snapshots', $flags, $unit);
                 $out = array_merge($out, self::emit('unit', $unit), self::jobFlag($flags));
                 self::only($flags, ['subscription', 'unit', 'job']);
                 break;
@@ -1468,18 +1468,32 @@ final class Command
     }
 
     /**
-     * `_server` holds only the panel configuration, and the panel
-     * configuration lives only in `_server`.
+     * `_server` holds only the panel configuration. A backup of the panel
+     * configuration is `_server`'s only (a subscription's is made by a
+     * job's run). snapshots and restore read a subscription's
+     * panel-config only from a job (--job), and restore never reads
+     * `_server`'s from a job, as the core refuses it (task S4-C2).
      *
      * @param array<string, string|true> $flags
      */
-    private static function unitFitsTarget(array $flags, ?string $unit): void
+    private static function unitFitsTarget(string $command, array $flags, ?string $unit): void
     {
         if ($unit === null || !isset($flags['subscription'])) {
             return;
         }
         $isServer = $flags['subscription'] === Paths::SERVER_REPO;
-        if ($isServer !== ($unit === 'panel-config')) {
+        $isPanelConfig = $unit === 'panel-config';
+        $hasJob = array_key_exists('job', $flags);
+        if ($isServer && $isPanelConfig && $hasJob && $command === 'restore') {
+            throw new InvalidArgumentException('the server\'s panel configuration is not a job\'s');
+        }
+        if (!$isServer && $isPanelConfig && $command !== 'backup') {
+            if (!$hasJob) {
+                throw new InvalidArgumentException('the panel-config unit of a subscription is read from a job only; give --job');
+            }
+            return;
+        }
+        if ($isServer !== $isPanelConfig) {
             throw new InvalidArgumentException('the panel-config unit belongs to the _server subscription only');
         }
     }
@@ -1492,7 +1506,7 @@ final class Command
     {
         $subscription = self::required($flags, 'subscription', [self::class, 'subscription']);
         $unit = self::required($flags, 'unit', [self::class, 'unit']);
-        self::unitFitsTarget($flags, $unit);
+        self::unitFitsTarget('restore', $flags, $unit);
 
         $out = array_merge(self::emit('subscription', $subscription), self::emit('unit', $unit));
         $job = self::jobFlag($flags);

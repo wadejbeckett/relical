@@ -68,6 +68,15 @@
  * both themes; "How to switch Relical on" is a link-button as More options
  * is. A [hidden] node of the row is hidden by the row's id, so Plesk's
  * display rules for buttons and boxes do not show it.
+ *
+ * Measured in Chromium on 17 November 2026 (task S4-V3): on a line that
+ * holds a button the radio stood 6.5 px above its words; Except's count
+ * was 14 px where the other counts, Plesk's .form-row .hint, are 12 px;
+ * what wrapped under a label started 8 px right of it; the matches of a
+ * picker read as plain text. The radios and labels are named by the
+ * element's name and value, the count lines all carry .relical-hint, and
+ * the matches stand in a box the script draws round them, in the colours
+ * of Plesk's text input and menu items (Plesk's own variables).
  */
 include __DIR__ . '/../index/_destination-style.phtml';
 include __DIR__ . '/../index/_not-available-style.phtml';
@@ -121,16 +130,25 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 /* SCREENS-4 C15: the count of The whole server and Show them stand on the radio's line, as a hint, and stay together. */
 #relical-job-count-line { display: inline; margin: 0 0 0 8px; white-space: nowrap; }
 /* SCREENS-4 3a to 3e: every choice's line (its count and Show them, the button of a picker), the lists, the pickers, the chips and "How to switch Relical on". By id: the row stands inside Plesk's form. */
-#relical-job-count-line-switched-on, #relical-job-line-plans, #relical-job-line-clients, #relical-job-line-subscriptions, #relical-job-count-line-plans, #relical-job-count-line-clients, #relical-job-count-line-subscriptions, #relical-job-except-count-line { display: inline; margin: 0 0 0 8px; white-space: nowrap; }
+/* S4-V3 (3): the 8 px between a label and its line are the label's, so a line that wraps starts at the label's left edge; a count after a button keeps its 8 px. */
+#relical-job-count-line-switched-on, #relical-job-line-plans, #relical-job-line-clients, #relical-job-line-subscriptions { display: inline; margin: 0; white-space: nowrap; }
+#relical-job-count-line-plans, #relical-job-count-line-clients, #relical-job-count-line-subscriptions, #relical-job-except-count-line { display: inline; margin: 0 0 0 8px; white-space: nowrap; }
+#relical-job-subscriptions .indent-box > input[name="job_covers"][value="switched_on"] + .indent-box-content > label, #relical-job-subscriptions .indent-box > input[name="job_covers"][value="plans"] + .indent-box-content > label, #relical-job-subscriptions .indent-box > input[name="job_covers"][value="clients"] + .indent-box-content > label, #relical-job-subscriptions .indent-box > input[name="job_covers"][value="subscriptions"] + .indent-box-content > label { margin-right: 8px; }
+/* S4-V3 (1): on the three lines that hold a button (34 px), the label is a box as high (7 + 20 + 7 px) with its words on its centre line, and the radio (20 px) stands 7 px lower: radio and words share a centre, 17 px below the line's top, with the button beside the label or wrapped under it. */
+#relical-job-subscriptions .indent-box > input[name="job_covers"][value="plans"] + .indent-box-content > label, #relical-job-subscriptions .indent-box > input[name="job_covers"][value="clients"] + .indent-box-content > label, #relical-job-subscriptions .indent-box > input[name="job_covers"][value="subscriptions"] + .indent-box-content > label { display: inline-block; padding: 7px 0; line-height: 20px; }
+#relical-job-subscriptions .indent-box > input[name="job_covers"][value="plans"], #relical-job-subscriptions .indent-box > input[name="job_covers"][value="clients"], #relical-job-subscriptions .indent-box > input[name="job_covers"][value="subscriptions"] { margin-top: 7px; }
 #relical-job-subscriptions .relical-show-them { display: inline; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
 #relical-job-subscriptions .relical-job-list { margin: 4px 0 6px; }
 #relical-job-subscriptions .relical-job-list > .relical-table { margin: 0 0 4px; }
 #relical-job-subscriptions .relical-nowrap { white-space: nowrap; }
 #relical-job-subscriptions .relical-picker { margin: 4px 0 6px; }
 #relical-job-subscriptions .relical-picker-search { width: 20em; max-width: 100%; }
-#relical-job-subscriptions .relical-picker-matches { max-width: 500px; max-height: 16em; overflow-y: auto; margin: 2px 0 0; }
-#relical-job-subscriptions .relical-match { display: block; margin: 0; padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-#relical-job-subscriptions .relical-match:hover, #relical-job-subscriptions .relical-match:focus { text-decoration: underline; }
+/* S4-V3 (4): the matches are a list to pick from, drawn only round at least one match: the border of Plesk's text input (#b5b5b5 in the light theme), a row each, and the backgrounds of Plesk's menu items under the mouse and with the focus. */
+#relical-job-subscriptions .relical-picker-matches { margin: 0; }
+#relical-job-subscriptions .relical-match-list { width: 20em; max-width: 100%; box-sizing: border-box; max-height: 16em; overflow-y: auto; margin: 0; border: 1px solid var(--pul-input--border-color, var(--pul-color-border-subtle)); }
+#relical-job-subscriptions .relical-match { display: block; width: 100%; margin: 0; padding: 4px 8px; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+#relical-job-subscriptions .relical-match:hover { background-color: var(--pul-menu--bg-color-hover, var(--pul-color-bg-secondary-subtler-hover)); text-decoration: none; }
+#relical-job-subscriptions .relical-match:focus { background-color: var(--pul-menu--active-bg-color, var(--pul-color-bg-secondary-subtler-pressed)); text-decoration: none; }
 #relical-job-subscriptions .relical-chips { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 4px 0 0; }
 #relical-job-subscriptions .relical-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 2px 1px 8px; border: 1px solid currentColor; border-radius: 12px; white-space: nowrap; }
 #relical-job-subscriptions .relical-chip-remove { margin: 0; padding: 0 6px; border: 0; background: none; color: inherit; font: inherit; line-height: 1; cursor: pointer; }
