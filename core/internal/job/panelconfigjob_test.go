@@ -230,6 +230,48 @@ exec "`+dump+`" "$@"`)
 	}
 }
 
+// (e) The command's environment is built from scratch: it starts with
+// PATH and PLESK_BACKUP_PASSWORD and nothing else, whatever relical's own
+// environment holds. /proc/$$/environ is what the command was started
+// with, before its shell adds anything.
+func TestPanelConfigJobCommandEnvironment(t *testing.T) {
+	t.Setenv("RELICAL_TEST_OUTER", "must-not-reach-the-panel")
+	f := pcSetup(t, writeCfg, "panel-config")
+	f.e.Inv.Server.SubscriptionConfigCommand[0] = testutil.FakeCommand(t, "plesk", `tr '\0' '\n' < /proc/$$/environ > "`+f.dir+`/command-env"
+`+standInArgs+writeCfg)
+	rs := f.e.BackupJob(context.Background())
+	if len(rs) != 1 || !rs[0].OK {
+		t.Fatalf("%+v", rs)
+	}
+	var names []string
+	for _, l := range strings.Split(strings.TrimSpace(f.read("command-env")), "\n") {
+		names = append(names, strings.SplitN(l, "=", 2)[0])
+	}
+	sort.Strings(names)
+	if strings.Join(names, " ") != "PATH PLESK_BACKUP_PASSWORD" {
+		t.Errorf("the command started with %v", names)
+	}
+	if !strings.Contains(f.read("command-env"), "PATH="+os.Getenv("PATH")+"\n") {
+		t.Errorf("PATH is not relical's own:\n%s", f.read("command-env"))
+	}
+}
+
+// (l) A stop before the phase: once the run's context has ended no
+// panel-config result is written, even with no usable command (which
+// would otherwise fail every subscription at once).
+func TestPanelConfigJobNoPhaseAfterAStop(t *testing.T) {
+	f := pcSetup(t, writeCfg, "files", "panel-config")
+	f.e.Inv.Server = nil
+	subsFor(&f.e, 3, "j1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.e.Progress = func([]Result) { cancel() }
+	rs := f.e.BackupJob(ctx)
+	if len(rs) == 0 || len(panelResults(rs)) != 0 {
+		t.Fatalf("%+v", rs)
+	}
+}
+
 // (e) A command that prints the key and fails: the result's error, the
 // state file and the run log hold *** and never the key; no snapshot.
 func TestPanelConfigJobKeyRedacted(t *testing.T) {
@@ -590,6 +632,38 @@ func TestPanelConfigJobCallLimit(t *testing.T) {
 	}
 	if strings.Contains(f.log(), "--stdin ") || len(phaseFiles(t, f.e)) != 0 {
 		t.Errorf("backed up or left a file:\n%s\n%v", f.log(), phaseFiles(t, f.e))
+	}
+}
+
+// (k) The limit covers the backup of the file as well as the command: a
+// restic that hangs on its --stdin backup after the command has finished
+// is stopped once the call has run PanelConfigCallLimit, with the
+// limit's message, no snapshot and no staging file left. The run's own
+// context ends far later, so only the limit can stop it in time.
+func TestPanelConfigJobCallLimitCoversTheBackup(t *testing.T) {
+	f := pcSetup(t, writeCfg, "panel-config")
+	real := f.e.Cfg.ResticBin
+	f.e.Cfg.ResticBin = testutil.FakeCommand(t, "restic", `case " $* " in *" --stdin "*)
+  echo started > "`+f.dir+`/backup-started"; exec sleep 600 ;;
+esac
+exec "`+real+`" "$@"`)
+	setPanelConfigVars(t, 4, 0, 8*time.Hour, 16*time.Hour, time.Second, 10*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	rs := f.e.BackupJob(ctx)
+	took := time.Since(start)
+	if f.read("backup-started") == "" {
+		t.Fatalf("the backup never started: %+v", rs)
+	}
+	if len(rs) != 1 || rs[0].OK || rs[0].Snapshot != "" || !strings.HasPrefix(rs[0].Error, "Plesk configuration: the backup ran longer than 1s and was stopped: ") {
+		t.Fatalf("%+v", rs)
+	}
+	if took > 15*time.Second {
+		t.Errorf("took %v", took)
+	}
+	if len(phaseFiles(t, f.e)) != 0 {
+		t.Errorf("left %v", phaseFiles(t, f.e))
 	}
 }
 
