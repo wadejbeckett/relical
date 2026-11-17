@@ -16,10 +16,15 @@
 # them, and those of slice 3 (the six tabs, the set-up steps, the pages
 # not built yet, Add a destination, the two lists' columns, no word
 # cover, and screen_nocover) on fixtures shaped as release 3 and release
-# 4 draw them; and the helpers of slice 4 for plans, add-on plans and the
-# switch (plan_make, addon_make, plan_permission, addon_guid,
-# addon_attach, addon_detach, sub_permission, sub_lock, sub_unlock_sync,
-# sub_owner, with xmlapi and xml_status) with px and xml_send stood in
+# 4 draw them, and those of slice 4 (the main buttons, the live labels,
+# Plesk's hint, the list times, the Subscriptions row, Back up's four
+# parts, the Plesk configuration section of the restore page, a saved
+# job's Except and list, and the Jobs list's cells) on fixtures shaped as
+# release 4 and release 5 draw them; and the helpers of slice 4 for
+# plans, add-on plans and the switch (plan_make, addon_make,
+# plan_permission, addon_guid, addon_attach, addon_detach,
+# sub_permission, sub_lock, sub_unlock_sync, sub_owner, with xmlapi and
+# xml_status) with px and xml_send stood in
 # and Plesk's answers canned, and the inventory state set back an hour
 # (inv_back_cmd, inv_back) with docker stood in by the workstation's
 # perl on copies of the extension's fixture of job-members.json. It uses
@@ -950,6 +955,274 @@ if (fix_check tabs "$WORK/fix-overview-r2.html") > "$WORK/fix-check.txt" 2>&1; t
 grep -qF 'fix-overview-r2.html fails the check tabs: the tabs read' "$WORK/fix-check.txt" || fail "fix_check does not name the page and the fault: $(cat "$WORK/fix-check.txt")"
 (fix_check tabs "$WORK/fix-overview.html") || fail "fix_check failed a passing page"
 pass "fix_check fails the run naming the page, the check and the fault, and passes a passing page"
+
+# The screens slice 4 changed (FIX_PL: mainbtn, labels, hint, listdate,
+# subs, parts, config, members, jobcells), on fixture pages shaped as the
+# release 4 package (relical-0.4.0-S3-F4-85cdd8c) and release 5 (slice 4,
+# SCREENS-4.md) draw them: each check fails on release 4's page, naming
+# the fault, and passes on release 5's.
+# s4 <name> <release 5 markup> <release 4 markup>: both pages, with the tabs.
+s4() {
+    # shellcheck disable=SC2086
+    { tabs $SIX; printf '%s' "$2"; } | page "$WORK/s4-$1.html"
+    # shellcheck disable=SC2086
+    { tabs $SIX; printf '%s' "$3"; } | page "$WORK/s4-$1-r4.html"
+}
+# bad <check> <name> <sed script> <reason> [<arg>]: release 5's page with
+# one fault, which the check names.
+bad() {
+    sed "$3" "$WORK/s4-$2.html" > "$WORK/s4-$2-bad.html"
+    fix_fails "$1" "$WORK/s4-$2-bad.html" "$4" "${5:-}"
+}
+
+# mainbtn: the main buttons of V3a carry "btn action"; no relical-primary.
+R5_DESTS='<div class="relical-toolbar"><a class="btn action" id="relical-add-destination" href="/modules/relical/index.php/index/destination-add">Add a destination</a></div>'
+R5_JOBS='<div class="relical-toolbar"><a class="btn action" id="relical-add-job" href="/modules/relical/index.php/jobs/add">Add a job</a>
+<form method="post" action="/modules/relical/index.php/jobs/run-all" id="relical-run-all-form" class="relical-run-now"><input type="hidden" name="forgery_protection_token" value="0123"><input type="hidden" name="return" value="jobs"><button type="submit" class="relical-button" id="relical-run-all">Run all jobs now</button></form></div>'
+R5_RUNALL='<div class="relical-toolbar"><form method="post" action="/modules/relical/index.php/jobs/run-all" id="relical-run-all-form" class="relical-run-now"><input type="hidden" name="forgery_protection_token" value="0123"><input type="hidden" name="return" value="overview"><button type="submit" class="btn action" id="relical-run-all">Run all jobs now</button></form></div>'
+s4 dests "$R5_DESTS" "${R5_DESTS/btn action/relical-button relical-primary}"
+s4 jobs "$R5_JOBS" "${R5_JOBS/btn action/relical-button relical-primary}"
+s4 overview "$(setup both 'Lab SFTP, test OK 16 Nov 2026 07:34' 'Daily backup')$R5_RUNALL" \
+    "$(setup both 'Lab SFTP, test OK 16 Nov 2026 07:34' 'Daily backup' | sed 's/class="relical-button" id="relical-step-add/class="relical-button relical-primary" id="relical-step-add/')${R5_RUNALL/btn action/relical-button relical-primary}"
+fix_passes mainbtn "$WORK/s4-dests.html" destinations
+fix_passes mainbtn "$WORK/s4-jobs.html" jobs
+fix_passes mainbtn "$WORK/s4-overview.html" overview
+out=$(fix mainbtn "$WORK/s4-dests-r4.html" destinations)
+for r in 'Add a destination (#relical-add-destination) does not carry Plesk'"'"'s classes "btn action" (its class is "relical-button relical-primary")' 'an element carries the class relical-primary (relical-add-destination)'; do
+    grep -qF -- "$r" <<<"$out" || fail "the mainbtn check of release 4's Destinations does not say '$r': $out"
+done
+fix_fails mainbtn "$WORK/s4-jobs-r4.html" 'Add a job (#relical-add-job) does not carry Plesk'"'"'s classes "btn action"' jobs
+out=$(fix mainbtn "$WORK/s4-overview-r4.html" overview)
+for r in 'Run all jobs now (#relical-run-all) does not carry' 'relical-primary (relical-run-all)' 'relical-primary (relical-step-add-destination)'; do
+    grep -qF -- "$r" <<<"$out" || fail "the mainbtn check of release 4's Overview does not say '$r': $out"
+done
+fix_fails mainbtn "$WORK/s4-jobs.html" 'no main button Add a destination (#relical-add-destination)' destinations
+bad mainbtn jobs 's#>Add a job</a>#>New job</a>#' '#relical-add-job reads "New job", not "Add a job"' jobs
+bad mainbtn jobs 's#class="btn action" id="relical-add-job"#class="btn" id="relical-add-job"#' 'does not carry Plesk' jobs
+bad mainbtn jobs 's#class="relical-button" id="relical-run-all"#class="relical-button relical-primary" id="relical-run-all"#' 'carries the class relical-primary (relical-run-all)' jobs
+if (fix mainbtn "$WORK/s4-jobs.html" recovery) >/dev/null 2>&1; then fail "the mainbtn check took the page 'recovery'"; fi
+pass "the mainbtn check passes release 5's Add a destination, Add a job and Run all jobs now on Overview in Plesk's 'btn action' and fails release 4's relical-primary on each page (and on Overview's step), a page without the button, other words, a class without action, and relical-primary on any element"
+
+# labels: the rows of V1a carry relical-label-live; the others stay grey.
+lab() { # lab <class> <text>: a label of our own row
+    printf '<div class="relical-row"><span class="%s">%s</span><div><span>x</span></div></div>' "$1" "$2"
+}
+L=relical-label LL='relical-label relical-label-live'
+s4 destadd "$(lab "$LL" 'Sign in with')<div class=\"relical-row\"><label class=\"$LL\" for=\"relical-public-key\">This server&#039;s key</label><div></div></div>$(lab "$LL" Test)$(lab "$LL" 'Belongs to')$(lab "$L" 'Use only to restore from')" \
+    "$(lab "$L" 'Sign in with')<div class=\"relical-row\"><label class=\"$L\" for=\"relical-public-key\">This server&#039;s key</label><div></div></div>$(lab "$L" Test)$(lab "$L" 'Belongs to')$(lab "$L" 'Use only to restore from')"
+GREYED_MORE="$(lab 'relical-label relical-not-available' 'Warn me (not yet available)')$(lab 'relical-label relical-not-available' 'Customers (not yet available)')"
+s4 jobadd-labels "$(lab "$LL" 'Subscriptions *')$(lab "$L" 'Backup type')$(lab "$LL" Keep)$(lab "$LL" 'Run this job')$(lab "$LL" 'Leave out')$GREYED_MORE" \
+    "$(lab "$L" 'Subscriptions *')$(lab "$L" 'Backup type')$(lab "$L" Keep)$(lab "$L" 'Run this job')$(lab "$L" 'Leave out')$GREYED_MORE"
+SAVED_TEXT="$(lab "$L" 'Back up')$(lab "$L" Subscriptions)$(lab "$L" Except)$(lab "$L" 'Backup type')$(lab "$L" Destination)$(lab "$L" Keep)"
+s4 jobedit-labels "$SAVED_TEXT$(lab "$LL" 'Run this job')$(lab "$LL" 'Leave out')$GREYED_MORE" "$SAVED_TEXT$(lab "$L" 'Run this job')$(lab "$L" 'Leave out')$GREYED_MORE"
+fix_passes labels "$WORK/s4-destadd.html" destadd
+fix_passes labels "$WORK/s4-jobadd-labels.html" jobadd
+fix_passes labels "$WORK/s4-jobedit-labels.html" jobedit
+out=$(fix labels "$WORK/s4-destadd-r4.html" destadd)
+for w in 'Sign in with' "This server's key" Test 'Belongs to'; do
+    grep -qF "the label \"$w\" is grey (relical-label without relical-label-live)" <<<"$out" || fail "the labels check of release 4's Add a destination does not name '$w': $out"
+done
+out=$(fix labels "$WORK/s4-jobadd-labels-r4.html" jobadd)
+for w in 'Subscriptions *' 'Run this job' Keep 'Leave out'; do grep -qF "the label \"$w\" is grey" <<<"$out" || fail "the labels check of release 4's Add a job does not name '$w': $out"; done
+fix_fails labels "$WORK/s4-jobedit-labels-r4.html" 'the label "Run this job" is grey' jobedit
+# A saved job without Website files shows no Leave out tick: its label stays grey.
+sed 's#<span class="relical-label relical-label-live">Leave out</span>#<span class="relical-label">Leave out</span>#' "$WORK/s4-jobedit-labels.html" > "$WORK/s4-jobedit-nofiles.html"
+fix_passes labels "$WORK/s4-jobedit-nofiles.html" jobedit-nofiles
+fix_fails labels "$WORK/s4-jobedit-labels.html" 'the label "Leave out" carries relical-label-live, though its row has no control to use now' jobedit-nofiles
+bad labels jobadd-labels 's#<span class="relical-label">Backup type</span>#<span class="relical-label relical-label-live">Backup type</span>#' 'the label "Backup type" carries relical-label-live' jobadd
+bad labels jobadd-labels 's#relical-label relical-not-available">Warn me#relical-label relical-label-live">Warn me#' 'the label "Warn me (not yet available)" carries relical-label-live' jobadd
+bad labels jobedit-labels 's#<span class="relical-label">Except</span>#<span class="relical-label relical-label-live">Except</span>#' 'the label "Except" carries relical-label-live' jobedit
+bad labels destadd 's#>Test</span>#>Check</span>#' 'no label "Test" of our own markup' destadd
+if (fix labels "$WORK/s4-destadd.html" destination) >/dev/null 2>&1; then fail "the labels check took the page 'destination'"; fi
+pass "the labels check passes release 5's labels (Add a destination: Sign in with, This server's key, Test, Belongs to; Add a job: Subscriptions, Run this job, Keep, Leave out; a job's page: Run this job, and Leave out only with Website files) and fails release 4's grey labels, a text row or a greyed row of More options that carries relical-label-live, and a missing label"
+
+# hint: every helper and result line of ours carries Plesk's hint.
+HINT_R5='<span class="relical-hint hint">Every subscription. New ones are included as they are created.</span>
+<span class="relical-hint hint" id="relical-runs-zone">Time zone: UTC, the server&#039;s.</span>
+<span class="relical-hint hint" id="relical-next-runs" aria-live="polite">Next runs: today 01:00</span>
+<div><span class="relical-hint hint" id="relical-keep-help">Days, weeks, months and years without a backup are not counted.</span></div>
+<span class="relical-hint hint" id="relical-keep-result" aria-live="polite">After a year of daily runs this keeps 30 backups.</span>
+<span class="relical-result relical-hint hint" id="relical-test-result" role="status"></span>
+<span id="job_sources-hint" class="hint">MySQL and MariaDB databases on this server.</span>'
+s4 hint "$HINT_R5" "$(sed 's/relical-hint hint/relical-hint/g' <<<"$HINT_R5")"
+fix_passes hint "$WORK/s4-hint.html"
+out=$(fix hint "$WORK/s4-hint-r4.html")
+for r in 'without Plesk'"'"'s hint: "Every subscription. New ones are included' '#relical-runs-zone' '#relical-next-runs' 'the line #relical-keep-result does not carry both relical-hint and hint' '#relical-test-result'; do
+    grep -qF -- "$r" <<<"$out" || fail "the hint check of release 4's lines does not say '$r': $out"
+done
+bad hint hint 's#class="relical-hint hint" id="relical-next-runs"#class="hint" id="relical-next-runs"#' 'the line #relical-next-runs does not carry both relical-hint and hint'
+bad hint hint 's#class="relical-hint hint">Every#class="relical-hint relical-muted">Every#' 'a helper line carries relical-hint without Plesk'
+pass "the hint check passes release 5's helper and result lines (relical-hint with Plesk's hint; Plesk's own hint alone) and fails release 4's relical-hint without hint, naming each line, and a result line with hint but not relical-hint"
+
+# listdate: list times in Last run, Last test, Last backup and the tile.
+Y=$(date -u +%Y)
+cells() { # cells <column> <time>...: a relical-table with Name and <column>, one row per time
+    local r= t n=0
+    for t in "${@:2}"; do n=$((n + 1)); r+="<tr><td>row $n</td><td><span class=\"relical-nowrap\"><span class=\"relical-pill relical-pill-ok\">OK</span> $t</span></td></tr>"; done
+    printf '<table class="relical-table">\n    <thead>\n        <tr><th>Name</th><th>%s</th></tr>\n    </thead>\n    <tbody>%s</tbody>\n</table>' "$1" "$r"
+}
+s4 dates-jobs "$(cells 'Last run' 'today 14:40' 'Fri 13 Nov 14:40' "Fri 1 Jan $((Y + 1)) 14:40")" "$(cells 'Last run' "16 Nov $Y 14:40" "13 Nov $Y 14:40")"
+s4 dates-dests "$(cells 'Last test' 'today 07:34')" "$(cells 'Last test' "16 Nov $Y 07:34")"
+TILE='<div class="relical-tile-note">1 off · last run <span title="16 Nov '$Y' 14:00">%s</span></div>'
+# shellcheck disable=SC2059
+s4 dates-overview "$(printf "$TILE" 'Mon 16 Nov 14:00')$(cells 'Last backup' 'Mon 16 Nov 14:00')" "$(printf "$TILE" "16 Nov $Y 14:00")$(cells 'Last backup' "16 Nov $Y 14:00")"
+fix_passes listdate "$WORK/s4-dates-jobs.html" jobs
+fix_passes listdate "$WORK/s4-dates-dests.html" destinations
+fix_passes listdate "$WORK/s4-dates-overview.html" overview
+out=$(fix listdate "$WORK/s4-dates-jobs-r4.html" jobs)
+for r in "Last run of row 1 reads \"16 Nov $Y 14:40\" in the fact form" "Last run of row 2 reads \"13 Nov $Y 14:40\""; do grep -qF -- "$r" <<<"$out" || fail "the listdate check of release 4's Jobs list does not say '$r': $out"; done
+fix_fails listdate "$WORK/s4-dates-dests-r4.html" "Last test of row 1 reads \"16 Nov $Y 07:34\" in the fact form" destinations
+out=$(fix listdate "$WORK/s4-dates-overview-r4.html" overview)
+for r in "the Jobs tile reads \"16 Nov $Y 14:00\" in the fact form" "Last backup of row 1 reads \"16 Nov $Y 14:00\" in the fact form"; do grep -qF -- "$r" <<<"$out" || fail "the listdate check of release 4's Overview does not say '$r': $out"; done
+bad listdate dates-jobs "s#Fri 13 Nov 14:40#Fri 13 Nov $Y 14:40#" "Last run of row 2 reads \"Fri 13 Nov $Y 14:40\": a date of this year with its year" jobs
+fix_fails listdate "$WORK/s4-dates-dests.html" 'no list with the column Last run' jobs
+pass "the listdate check passes release 5's list times ('today 14:40', 'Fri 13 Nov 14:40', another year's date with its year) in the Jobs list's Last run, the Destinations list's Last test, Overview's Last backup and the Jobs tile (its title keeps the fact form), and fails release 4's fact form in each, this year's date with its year, and a page without the column"
+
+# subs: Add a job's Subscriptions row with every choice live.
+radio() { # radio <name> <value> <words> [checked|disabled]...: a Plesk radio as pm_Form draws it
+    local a=
+    case " ${*:4} " in *' checked '*) a+=' checked="checked"' ;; esac
+    case " ${*:4} " in *' disabled '*) a+=' disabled="disabled"' ;; esac
+    printf '<div class="indent-box">\n<input type="radio"\n value="%s"\n id="%s-%s"\n class="radio"\n name="%s"%s />\n<div class="indent-box-content">\n<label for="%s-%s">\n %s </label>\n</div>\n</div>\n' "$2" "$1" "$2" "$1" "$a" "$1" "$2" "$3"
+}
+count_line() { # count_line <kind id part> [<count>]
+    local c=relical-job-count s=relical-job-show-them l=relical-job-count-line
+    [ "$1" = server ] || { c=$c-$1 s=$s-$1 l=$l-$1; }
+    printf '<span class="relical-count-line relical-hint hint" id="%s"><span class="relical-count" id="%s">%s</span><span class="relical-count-sep" hidden> · </span><button type="button" class="relical-show-them" id="%s" aria-expanded="false" aria-controls="relical-job-list-%s" hidden>Show them</button></span>' "$l" "$c" "${2:-}" "$s" "$1"
+}
+picker() { # picker <picker> <placeholder>
+    printf '<div class="relical-picker" id="relical-job-picker-%s"><input type="text" class="relical-picker-search" id="relical-job-search-%s" placeholder="%s" aria-label="%s" autocomplete="off"><div class="relical-picker-matches" id="relical-job-matches-%s" aria-live="polite"></div><div class="relical-chips" id="relical-job-chips-%s"></div></div>' "$1" "$1" "$2" "$2" "$1" "$1"
+}
+choose() { # choose <kind> <words> <placeholder>
+    printf '<span class="relical-radio-line" id="relical-job-line-%s"><button type="button" class="relical-button" id="relical-job-choose-%s" aria-expanded="false" aria-controls="relical-job-picker-%s">%s</button>%s</span><div class="relical-sub-option" id="relical-job-covers-%s">%s<span class="relical-hint hint" id="relical-job-help-%s" hidden></span></div>' "$1" "$1" "$1" "$2" "$(count_line "$1")" "$1" "$(picker "$1" "$3")" "$1"
+}
+COVERS_R5="<div class=\"form-row\" id=\"job_covers-form-row\"><div class=\"field-name\"><label for=\"job_covers\"></label></div><div class=\"field-value\"><div class=\"text-value\">$(radio job_covers server 'The whole server' checked)$(radio job_covers switched_on 'Subscriptions that have Relical switched on')$(radio job_covers plans 'Subscriptions on these service plans')$(radio job_covers clients 'Subscriptions of these customers or resellers')$(radio job_covers subscriptions 'Only these subscriptions')</div></div></div>"
+HIDDEN_R5='<input type="hidden" name="job_covers_plans" value="" id="job_covers_plans"><input type="hidden" name="job_covers_clients" value="" id="job_covers_clients"><input type="hidden" name="job_covers_subscriptions" value="" id="job_covers_subscriptions"><input type="hidden" name="job_except" value="" id="job_except">'
+ROW_R5="<div class=\"relical-dest-rows relical-job-plain\" id=\"relical-job-subscriptions\" data-config=\"{}\"><div class=\"relical-row\"><span class=\"relical-label relical-label-live\">Subscriptions *</span><div><div id=\"relical-job-covers-choice\"></div>$(count_line server '1 subscription')<div class=\"relical-sub-option\" id=\"relical-job-covers-server\"><span class=\"relical-hint hint\" id=\"relical-job-help-server\">Every subscription. New ones are included as they are created.</span></div>$(count_line switched-on)<div class=\"relical-sub-option\" id=\"relical-job-covers-switched-on\"><span class=\"relical-hint hint\">Switched on by their service plan or an add-on plan, for example from your billing system.</span></div>$(choose plans 'Choose service plans' 'Search service plans')$(choose clients Choose 'Search customers and resellers')$(choose subscriptions 'Choose subscriptions' 'Search subscriptions')<div id=\"relical-job-except\"><span class=\"relical-except-word\">Except</span> <button type=\"button\" class=\"relical-button\" id=\"relical-job-except-button\" aria-expanded=\"false\" aria-controls=\"relical-job-picker-except\">Choose subscriptions</button><span class=\"relical-count-line relical-hint hint\" id=\"relical-job-except-count-line\"><span class=\"relical-count\" id=\"relical-job-except-count\"></span></span> <span class=\"relical-hint hint\" id=\"relical-job-except-help\">Left out of this job although the choice above includes them.</span>$(picker except 'Search subscriptions')</div></div></div></div>"
+COVERS_R4="<div class=\"form-row\" id=\"job_covers-form-row\"><div class=\"field-name\"><label for=\"job_covers\"></label></div><div class=\"field-value\"><div class=\"text-value\">$(radio job_covers server 'The whole server' checked)$(radio job_covers switched_on 'Subscriptions that have Relical switched on (not yet available)' disabled)$(radio job_covers plans 'Subscriptions on these service plans (not yet available)' disabled)$(radio job_covers clients 'Subscriptions of these customers or resellers (not yet available)' disabled)$(radio job_covers subscriptions 'Only these subscriptions (not yet available)' disabled)</div></div></div>"
+ROW_R4='<div class="relical-dest-rows relical-job-plain" id="relical-job-subscriptions"><div class="relical-row"><span class="relical-label">Subscriptions *</span><div><div id="relical-job-covers-choice"></div><div class="relical-sub-option" id="relical-job-covers-server"><span class="relical-count" id="relical-job-count">1 subscription</span> <span class="relical-button" aria-disabled="true" id="relical-job-show-them">Show them (not yet available)</span> <span class="relical-hint">Every subscription. New ones are included as they are created.</span></div><div class="relical-sub-option" id="relical-job-covers-switched-on"><span class="relical-hint">Switched on by their service plan or an add-on plan, for example from your billing system.</span></div><div class="relical-sub-option" id="relical-job-covers-plans"><span class="relical-button" aria-disabled="true" id="relical-job-choose-plans">Choose service plans</span></div><div class="relical-sub-option" id="relical-job-covers-clients"><span class="relical-button" aria-disabled="true" id="relical-job-choose-clients">Choose</span></div><div class="relical-sub-option" id="relical-job-covers-subscriptions"><span class="relical-button" aria-disabled="true" id="relical-job-choose-subscriptions">Choose subscriptions</span></div><div id="relical-job-except"><span class="relical-not-available">Except</span> <span class="relical-button" aria-disabled="true" id="relical-job-except-button">Choose subscriptions</span><span class="relical-not-available"> (not yet available)</span> <span class="relical-hint">Left out of this job although the choice above includes them.</span></div></div></div></div>'
+s4 subs "$(plesk_form "$COVERS_R5$HIDDEN_R5")$ROW_R5" "$(plesk_form "$COVERS_R4")$ROW_R4"
+fix_passes subs "$WORK/s4-subs.html"
+out=$(fix subs "$WORK/s4-subs-r4.html")
+for r in 'Subscriptions offers "server=The whole server (chosen); switched_on=Subscriptions that have Relical switched on (not yet available) (disabled);' \
+    'the Subscriptions row says "(not yet available)"' 'the Subscriptions row has a greyed control' 'no #relical-job-count-switched-on in the Subscriptions row' 'no #relical-job-picker-except' \
+    'no button "Choose service plans" (#relical-job-choose-plans)' 'no button "Choose subscriptions" (#relical-job-except-button)' 'no hidden element job_covers_plans of the form' 'no hidden element job_except of the form'; do
+    grep -qF -- "$r" <<<"$out" || fail "the subs check of release 4's Add a job does not say '$r': $out"
+done
+bad subs subs 's#value="switched_on"#value="switched_on" disabled="disabled"#' 'switched_on=Subscriptions that have Relical switched on (disabled)'
+bad subs subs 's# checked="checked"##' 'server=The whole server; switched_on'
+bad subs subs 's#<button type="button" class="relical-button" id="relical-job-choose-clients"#<button type="submit" class="relical-button" id="relical-job-choose-clients"#' '#relical-job-choose-clients is not type="button"'
+bad subs subs 's#id="relical-job-except-button" aria-expanded#id="relical-job-except-button" aria-disabled="true" aria-expanded#' '#relical-job-except-button is greyed'
+bad subs subs 's#<input type="hidden" name="job_except" value="" id="job_except">##' 'no hidden element job_except of the form'
+bad subs subs 's#Left out of this job although#Not in this job although#' 'the Except line reads'
+bad subs subs 's#id="relical-job-count-plans"#id="relical-job-count-plan"#' 'no #relical-job-count-plans in the Subscriptions row'
+pass "the subs check passes release 5's Subscriptions row (the five choices live in order, The whole server chosen; every count, Show them and picker id of 3a; the three Choose buttons and Except's live, type=button; the Except line; the four hidden elements of 3c) and fails release 4's greyed choices with '(not yet available)', its greyed buttons and Except, and release 5's page with one of them changed"
+
+# parts: Back up's four ticks live and ticked on a blank job.
+tick() { # tick <value> <words> [checked] [disabled]
+    local a=
+    case " ${*:3} " in *' checked '*) a+=' checked="checked"' ;; esac
+    case " ${*:3} " in *' disabled '*) a+=' disabled="disabled"' ;; esac
+    printf '<label><input type="checkbox" name="job_sources[]" id="job_sources-%s" value="%s"%s> %s</label>' "$1" "$1" "$a" "$2"
+}
+BACKUP_RADIOS="<div class=\"form-row\" id=\"job_back_up-form-row\"><div class=\"field-name\"><label for=\"job_back_up\">Back up <span class=\"required\">*</span></label></div><div class=\"field-value\"><div class=\"text-value\">$(radio job_back_up whole 'The whole subscription' checked)$(radio job_back_up parts 'Only these parts:')</div></div></div>"
+TICKS_R5="<div id='job_sources-form-row' class='form-row'><div class='field-value'><div class='text-value'><div class='checkbox-group'>$(tick panel-config 'Plesk configuration' checked)$(tick mail Mail checked)$(tick files 'Website files' checked)$(tick db Databases checked)</div></div></div></div>"
+TICKS_R4="<div id='job_sources-form-row' class='form-row'><div class='field-value'><div class='text-value'><div class='checkbox-group'>$(tick panel-config 'Plesk configuration (not yet available)' disabled)$(tick mail Mail checked)$(tick files 'Website files' checked)$(tick db Databases checked)</div></div></div></div>"
+WHOLE_R5='<div class="relical-sub-option" id="relical-job-whole"><span class="relical-hint hint">Website files, databases, mail and Plesk configuration of each subscription.</span></div>'
+WHOLE_R4='<div class="relical-sub-option" id="relical-job-whole"><span class="relical-hint">Website files, databases, mail and Plesk configuration of each subscription.</span> <span class="relical-hint">Plesk configuration is not available yet; until it is, the job backs up the other three.</span></div>'
+s4 parts "$(plesk_form "$BACKUP_RADIOS$TICKS_R5")$WHOLE_R5" "$(plesk_form "$BACKUP_RADIOS$TICKS_R4")$WHOLE_R4"
+fix_passes parts "$WORK/s4-parts.html"
+out=$(fix parts "$WORK/s4-parts-r4.html")
+for r in 'Back up'"'"'s ticks are "panel-config=Plesk configuration (not yet available) (disabled); mail=Mail (ticked); files=Website files (ticked); db=Databases (ticked)"' 'the page says "Plesk configuration is not available yet"'; do
+    grep -qF -- "$r" <<<"$out" || fail "the parts check of release 4's Add a job does not say '$r': $out"
+done
+bad parts parts 's#id="job_sources-db" value="db" checked="checked"#id="job_sources-db" value="db"#' 'db=Databases", not'
+bad parts parts 's#id="job_sources-mail" value="mail" checked="checked"#id="job_sources-mail" value="mail" checked="checked" disabled="disabled"#' 'mail=Mail (ticked) (disabled)'
+bad parts parts 's#value="whole"#value="whole-x"#' 'Back up does not open on "The whole subscription"'
+pass "the parts check passes release 5's four ticks (Plesk configuration, Mail, Website files, Databases), live and ticked under The whole subscription, and fails release 4's greyed Plesk configuration with its line 'Plesk configuration is not available yet', a tick unticked or greyed, and Back up opening elsewhere"
+
+# config: the administrator's restore page with a job that takes Plesk configuration.
+SECTIONS='<h3 class="relical-section">Mail</h3><p>1 restore point, the latest from 2026-11-17 12:07.</p><a href="#">Restore mail</a>
+<h3 class="relical-section">Website files</h3><p>1 restore point, the latest from 2026-11-17 12:07.</p>
+<h3 class="relical-section">Databases</h3><p>1 restore point, the latest from 2026-11-17 12:07.</p>'
+CONFIG_R5='<div id="relical-config">
+<h3 class="relical-section">Plesk configuration</h3>
+<p>
+    2 restore points,
+    the latest from 2026-11-17 12:08.
+</p>
+<form method="post" action="/modules/relical/index.php/restore/config?dom_id=1&amp;job=j1" id="relical-config-form">
+    <input type="hidden" name="forgery_protection_token" value="0123">
+    <div class="relical-config-row">
+        <label class="relical-label" for="relical-config-backup">Restore point</label>
+        <select id="relical-config-backup" name="snapshot">
+            <option value="0a1b2c3d" selected>2026-11-17 12:08</option>
+            <option value="4e5f6a7b">2026-11-16 01:04</option>
+        </select>
+    </div>
+    <div class="relical-config-stack">
+        <button type="submit" class="btn action" id="relical-config-save">Save as a file</button>
+        <span class="relical-hint hint">Relical writes this subscription'"'"'s Plesk configuration from the chosen restore point into a file on this server. Nothing is applied: the live configuration stays as it is.</span>
+    </div>
+    <div class="relical-config-row">
+        <span class="relical-greyed"><span class="relical-button" aria-disabled="true" id="relical-config-apply">Put it back in Plesk</span> <span class="relical-not-available">Not available yet</span></span>
+    </div>
+</form>
+</div>'
+s4 config "<p>These are the backups of the job <strong>Daily backup</strong>.</p>$CONFIG_R5$SECTIONS" "<p>These are the backups of the job <strong>Daily backup</strong>.</p>$SECTIONS"
+fix_passes config "$WORK/s4-config.html"
+fix_fails config "$WORK/s4-config-r4.html" 'no Plesk configuration section (#relical-config)'
+# The section after Mail (as release 4 would have put a fourth section).
+{ tabs Overview Destinations Jobs Recovery Settings Log; printf '%s%s' "$SECTIONS" "$CONFIG_R5"; } | page "$WORK/s4-config-late.html"
+fix_fails config "$WORK/s4-config-late.html" 'the section Mail stands before Plesk configuration'
+bad config config 's#<h3 class="relical-section">Plesk configuration</h3>#<h3 class="relical-section">Configuration</h3>#' 'does not start with the heading "Plesk configuration"'
+bad config config 's#    2 restore points,#    3 restore points,#' 'the line counts 3 restore points, but the select offers 2'
+bad config config 's#the latest from 2026-11-17 12:08\.#the latest from 17 Nov 2026 12:08.#' 'the line'"'"'s latest "17 Nov 2026 12:08" is not the first restore point "2026-11-17 12:08"'
+bad config config 's#value="0a1b2c3d" selected#value="0a1b2c3d"#' 'does not open on the newest restore point'
+bad config config 's#class="btn action" id="relical-config-save"#class="relical-button" id="relical-config-save"#' 'Save as a file does not carry Plesk'
+bad config config 's#restore/config?dom_id#restore/index?dom_id#' 'the section'"'"'s form does not post to restore/config'
+bad config config 's#<span class="relical-button" aria-disabled="true" id="relical-config-apply">#<span class="relical-button" id="relical-config-apply">#' 'Put it back in Plesk (#relical-config-apply) is not disabled'
+bad config config 's#Nothing is applied: the live#Nothing is changed: the live#' 'the section has no helper'
+bad config config 's#for="relical-config-backup">Restore point#for="relical-config-backup">Backup#' 'is not labelled "Restore point"'
+pass "the config check passes release 5's Plesk configuration section (first, before Mail; its line, Restore point select newest first, Save as a file in 'btn action' posting to restore/config, the helper, Put it back in Plesk greyed with 'Not available yet') and fails release 4's page without it, the section after Mail, and release 5's with one part changed"
+
+# members: a saved job's Except, its list of subscriptions and the line under Name.
+FIXED_TAIL=' cannot be changed yet: a change there would leave earlier backups outside this job&#039;s Keep, and the list that keeps them safe is not built yet. To change them, use Duplicate, change the new job, then turn this one off. This job&#039;s backups stay restorable.'
+SAVED_SUBS='<div class="relical-dest-rows relical-job-plain" id="relical-job-saved-subscriptions"><div class="relical-row"><span class="relical-label">Subscriptions</span><div><span>The whole server</span><span class="relical-hint hint">1 subscription</span></div></div></div>'
+SAVED_EXCEPT='<div class="relical-dest-rows relical-job-plain" id="relical-job-saved-except"><div class="relical-row"><span class="relical-label">Except</span><div><span>None</span></div></div></div>'
+MEMBERS='<div id="relical-job-lists"><h3>Subscriptions in this job</h3><div id="relical-job-members"><div class="relical-list"><table class="relical-table"><thead><tr><th>Subscription</th><th>Last backup by this job</th><th></th></tr></thead><tbody><tr><td><span class="relical-nowrap">example.test</span></td><td>OK today 14:00</td><td><a href="/modules/relical/index.php/restore/index?dom_id=1&amp;job=j1">Restore</a></td></tr></tbody></table></div><p class="relical-muted">1 item total</p></div></div>'
+s4 members "$SAVED_SUBS$SAVED_EXCEPT<p class=\"relical-muted\" id=\"relical-job-fixed\">Back up, Subscriptions, Except, Keep and Destination$FIXED_TAIL</p>$MEMBERS" \
+    "$SAVED_SUBS<p class=\"relical-muted\" id=\"relical-job-fixed\">Back up, Subscriptions, Keep and Destination$FIXED_TAIL</p>"
+fix_passes members "$WORK/s4-members.html" server
+fix_passes members "$WORK/s4-members.html" switched_on
+out=$(fix members "$WORK/s4-members-r4.html" server)
+for r in 'no row Except (#relical-job-saved-except)' 'no box Subscriptions in this job (#relical-job-members)' 'the line under Name reads "Back up, Subscriptions, Keep and Destination cannot'; do
+    grep -qF -- "$r" <<<"$out" || fail "the members check of release 4's job page does not say '$r': $out"
+done
+# Only these subscriptions: no Except row, the slice 3 line under Name.
+sed "s#$SAVED_EXCEPT##; s#Subscriptions, Except, Keep#Subscriptions, Keep#" "$WORK/s4-members.html" > "$WORK/s4-members-only.html"
+fix_passes members "$WORK/s4-members-only.html" subscriptions
+fix_fails members "$WORK/s4-members.html" 'the page has a row Except, which Only these subscriptions does not use' subscriptions
+fix_fails members "$WORK/s4-members-only.html" 'no row Except (#relical-job-saved-except)' plans
+bad members members 's#<h3>Subscriptions in this job</h3>#<h3>Members</h3>#' 'has not the heading "Subscriptions in this job" before it' server
+if (fix members "$WORK/s4-members.html" plan_item) >/dev/null 2>&1; then fail "the members check took the choice 'plan_item'"; fi
+pass "the members check passes release 5's job page (Subscriptions and Except as text, 'Subscriptions in this job' with its box, the line under Name with Except; for Only these subscriptions no Except and the slice 3 line) and fails release 4's page without Except, without the list and with the slice 3 line, and each choice read as the other"
+
+# jobcells: the Jobs list's Backs up and Subscriptions cells of 6a.
+ROW_CELLS='<table id="relical-jobs-table" class="relical-table"><thead><tr><th>Name</th><th>Backs up</th><th>Subscriptions</th><th>Destination</th></tr></thead><tbody>
+<tr><td class="relical-nowrap"><a href="/modules/relical/index.php/jobs/edit?id=j1">Daily backup</a></td><td>%s</td><td>%s</td><td class="relical-nowrap">Lab SFTP</td></tr>
+<tr><td class="relical-nowrap"><a href="/modules/relical/index.php/jobs/edit?id=j2">Plan backup</a></td><td>Website files and databases</td><td>Service plan <span class="relical-nowrap">Default Domain (1)</span><br><span class="relical-muted">Except example.test</span></td><td>Lab SFTP</td></tr></tbody></table>'
+# shellcheck disable=SC2059
+s4 cells "$(printf "$ROW_CELLS" 'The whole subscription' 'The whole <span class="relical-nowrap">server (1)</span>')" \
+    "$(printf "$ROW_CELLS" 'The whole subscription<br><span class="relical-muted">Plesk configuration is not available yet.</span>' 'The whole server (1)')"
+fix_passes jobcells "$WORK/s4-cells.html" 'Daily backup|The whole subscription|The whole server (1)'
+fix_passes jobcells "$WORK/s4-cells.html" 'Plan backup|Website files and databases|Service plan Default Domain (1) / Except example.test'
+fix_fails jobcells "$WORK/s4-cells-r4.html" 'the Backs up of Daily backup reads "The whole subscription / Plesk configuration is not available yet.", not "The whole subscription"' 'Daily backup|The whole subscription|The whole server (1)'
+fix_fails jobcells "$WORK/s4-cells.html" 'the Subscriptions of Daily backup reads "The whole server (1)", not "Relical switched on (1)"' 'Daily backup|The whole subscription|Relical switched on (1)'
+fix_fails jobcells "$WORK/s4-cells.html" 'the Jobs list has no row Weekly backup' 'Weekly backup|The whole subscription|The whole server (1)'
+fix_fails jobcells "$WORK/fix-nolist.html" 'no Jobs list with the columns Backs up and Subscriptions' 'Daily backup|x|y'
+if (fix jobcells "$WORK/s4-cells.html" 'Daily backup') >/dev/null 2>&1; then fail "the jobcells check took an argument without its cells"; fi
+pass "the jobcells check reads a row's Backs up and Subscriptions cells (a line break as ' / ', the grey Except line among them) and fails release 4's 'Plesk configuration is not available yet.' under The whole subscription, other words, a row that is not there and a page without the list"
 
 # Plans, add-on plans and the switch (slice 4), and the inventory state
 # set back an hour. px and xml_send are stood in for in a subshell, as

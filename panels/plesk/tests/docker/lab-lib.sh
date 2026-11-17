@@ -415,6 +415,64 @@ screen_nocover() {
 #             so there is nothing to restore here." with a link to the
 #             Jobs tab, and the whole body says neither "every night" nor
 #             "config.json"
+# And the screens slice 4 changed (task S4-L2a; SCREENS-4.md, each check
+# failing on the pages of release 4):
+#   mainbtn   <arg> destinations, jobs or overview: that page's main button
+#             (Add a destination #relical-add-destination, Add a job
+#             #relical-add-job, Run all jobs now #relical-run-all) reads
+#             its words and carries Plesk's classes "btn action", and no
+#             element of the extension's content carries relical-primary
+#             (SCREENS-4 V3, V3a, C3)
+#   labels    <arg> destadd, jobadd, jobedit or jobedit-nofiles (a saved
+#             job without Website files, which shows no Leave out tick):
+#             the labels of our own rows that carry relical-label-live are
+#             exactly V1a's for that page (Sign in with, This server's key,
+#             Test, Belongs to; Subscriptions *, Run this job, Keep, Leave
+#             out; Run this job and Leave out; Run this job); every other
+#             label of ours stays grey (SCREENS-4 V1, V1a, C1)
+#   hint      every element of our own markup with relical-hint also
+#             carries Plesk's hint, and the result and helper lines
+#             #relical-host-key, #relical-test-result, #relical-probe-result,
+#             #relical-next-runs, #relical-runs-zone, #relical-keep-result
+#             and #relical-keep-help carry both (SCREENS-4 V4, C4)
+#   listdate  <arg> jobs, destinations or overview: each time in the Jobs
+#             list's Last run, the Destinations list's Last test, or
+#             Overview's Last backup and its Jobs tile is in S3's list form
+#             ("today 14:40", "Fri 13 Nov 14:40", "Fri 1 Jan 2027 14:40"):
+#             never the fact form "16 Nov 2026 14:40" (no weekday), and a
+#             date of this year without its year (SCREENS-4 V5, C5)
+#   subs      Add a job's Subscriptions row (SCREENS-4 3a to 3d): the
+#             radios job_covers offer the five choices live, in order, with
+#             their words and The whole server chosen; nothing in the row is
+#             greyed or says "(not yet available)"; every count, Show them
+#             and picker id of 3a is there; Choose service plans, Choose,
+#             Choose subscriptions and Except's Choose subscriptions are
+#             live buttons of type button; the Except line has its helper;
+#             the form has the four hidden elements of 3c (job_covers_plans,
+#             job_covers_clients, job_covers_subscriptions, job_except)
+#   parts     Add a job's Back up row (SCREENS-4 section 4, 0c strings 7 to
+#             9): the ticks Plesk configuration, Mail, Website files and
+#             Databases, all live and ticked, under The whole subscription,
+#             and no line "Plesk configuration is not available yet"
+#   config    the administrator's restore page with a job that takes Plesk
+#             configuration (SCREENS-4 section 7): #relical-config first,
+#             before Mail, with its heading, the line "{n} restore points,
+#             the latest from {time}." naming the first restore point, the
+#             select relical-config-backup labelled Restore point and opened
+#             on the newest, Save as a file (#relical-config-save) in "btn
+#             action" in a form that posts to restore/config, the helper
+#             with hint, and Put it back in Plesk (#relical-config-apply)
+#             disabled with "Not available yet" after it
+#   members   <arg> the saved job's Subscriptions choice (server,
+#             switched_on, plans, clients or subscriptions): its page has
+#             #relical-job-saved-subscriptions, #relical-job-saved-except
+#             labelled Except (none for subscriptions, SCREENS-4 5a), the
+#             box #relical-job-members under the heading "Subscriptions in
+#             this job" (5b), and #relical-job-fixed reads 5c's sentence
+#             for its choice
+#   jobcells  <arg> "<name>|<Backs up>|<Subscriptions>": the Jobs list's
+#             row of <name> has those Backs up and Subscriptions cells, a
+#             line break read as " / " (SCREENS-4 6a)
 FIX_PL='
 use strict;
 use warnings;
@@ -440,6 +498,57 @@ sub choices { my ($s) = @_; my @l; push @l, [attrs($1), text($2)] while $s =~ m{
 # columns <markup>: the column names of the first relical-table, or undef.
 sub columns { my ($s) = @_; my ($h) = $s =~ m{<table\b[^>]*\sclass="relical-table"[^>]*>\s*<thead>\s*<tr>(.*?)</tr>}s; return undef unless defined $h; return [map { text($_) } $h =~ m{<th\b[^>]*>(.*?)</th>}gs]; }
 sub config { my ($s, $id) = @_; my ($cfg) = $s =~ m{<div\b[^>]*\sid="\Q$id\E"[^>]*\sdata-config="([^"]*)"}; return defined $cfg ? eval { decode_json(unesc($cfg)) } : undef; }
+# element <markup> <id>: [the open tag, the inner markup] of the element
+# with that id, up to the closing tag that balances its opening one, or
+# undef.
+sub element {
+    my ($s, $id) = @_;
+    return undef unless $s =~ m{(<(\w+)\b[^>]*\sid="\Q$id\E"[^>]*>)}g;
+    my ($open, $tag, $start, $depth) = ($1, $2, $+[0], 1);
+    return [$open, ""] if $tag =~ /^(input|img|br|hr|meta|link)$/i;
+    while ($s =~ m{<(/?)\Q$tag\E\b[^>]*?(/?)>}g) {
+        next if $2 eq "/";
+        $depth += $1 eq "/" ? -1 : 1;
+        return [$open, substr($s, $start, $-[0] - $start)] if $depth == 0;
+    }
+    return undef;
+}
+# has_class <open tag> <class>: the tag carries that class.
+sub has_class { my ($t, $k) = @_; return (" " . (attrs($t)->{class} // "") . " ") =~ /\s\Q$k\E\s/ ? 1 : 0; }
+# list_cells <markup> <column>: for the first relical-table with that
+# column, each body row as [the text of its cells, a line break read as " / "],
+# and the index of the column; or undef.
+sub list_cells {
+    my ($s, $col) = @_;
+    while ($s =~ m{<table\b[^>]*\sclass="relical-table"[^>]*>(.*?)</table>}gs) {
+        my $t = $1;
+        my ($h) = $t =~ m{<thead>\s*<tr>(.*?)</tr>}s;
+        next unless defined $h;
+        my @cols = map { text($_) } $h =~ m{<th\b[^>]*>(.*?)</th>}gs;
+        my ($i) = grep { $cols[$_] eq $col } 0 .. $#cols;
+        next unless defined $i;
+        my ($b) = $t =~ m{<tbody>(.*?)</tbody>}s;
+        $b //= "";
+        my @rows;
+        while ($b =~ m{<tr\b[^>]*>(.*?)</tr>}gs) { push @rows, [map { my $x = $_; $x =~ s{<br\s*/?>}{ / }g; text($x) } $1 =~ m{<td\b[^>]*>(.*?)</td>}gs]; }
+        return [$i, \@rows];
+    }
+    return undef;
+}
+# SCREENS-4 V1a: the labels of our own rows that carry relical-label-live
+# (a row whose control can be used now), per page; every other label of
+# ours on the page stays grey.
+my %LIVE = (
+    destadd => ["Sign in with", "This server\x27s key", "Test", "Belongs to"],
+    jobadd => ["Subscriptions *", "Run this job", "Keep", "Leave out"],
+    jobedit => ["Run this job", "Leave out"],
+    "jobedit-nofiles" => ["Run this job"],
+);
+# SCREENS-4 V4: the result and helper lines of our own markup that carry
+# the class hint of Plesk beside relical-hint wherever they stand.
+my @HINT_IDS = ("relical-host-key", "relical-test-result", "relical-probe-result", "relical-next-runs", "relical-runs-zone", "relical-keep-result", "relical-keep-help");
+# SCREENS-4 5c: the line under Name of a saved job.
+my $FIXED = " cannot be changed yet: a change there would leave earlier backups outside this job\x27s Keep, and the list that keeps them safe is not built yet. To change them, use Duplicate, change the new job, then turn this one off. This job\x27s backups stay restorable.";
 my $M = "/modules/relical/index.php";
 if ($check eq "tabs") {
     my ($js) = $html =~ m{new Jsw\.bar\.Tabs\((.*?)</script>}s;
@@ -649,6 +758,197 @@ if ($check eq "tabs") {
     print "the page does not read \"$want\"\n" if index($c, $want) < 0;
     print "the page has no link to the Jobs tab\n" unless $c =~ m{<a href="/modules/relical/index\.php/jobs(/index)?">Jobs</a>};
     for my $w ("every night", "config.json") { print "the page says \"$w\"\n" if index($html, $w) >= 0; }
+} elsif ($check eq "mainbtn") {
+    my %want = (destinations => ["relical-add-destination", "Add a destination"], jobs => ["relical-add-job", "Add a job"], overview => ["relical-run-all", "Run all jobs now"]);
+    die "mainbtn: the page is destinations, jobs or overview, not \"" . ($arg // "") . "\"\n" unless defined $arg && exists $want{$arg};
+    my ($id, $words) = @{ $want{$arg} };
+    my $m = bare($c);
+    my $b = element($m, $id);
+    if (!defined $b || $b->[0] !~ /^<(a|button)\b/) { print "no main button $words (#$id)\n"; }
+    else {
+        print "#$id reads \"" . text($b->[1]) . "\", not \"$words\"\n" if text($b->[1]) ne $words;
+        print "$words (#$id) does not carry Plesk\x27s classes \"btn action\" (its class is \"" . (attrs($b->[0])->{class} // "") . "\")\n" unless has_class($b->[0], "btn") && has_class($b->[0], "action");
+    }
+    my %seen;
+    while ($m =~ /(<([a-zA-Z][\w-]*)\b[^>]*>)/g) {
+        my ($t, $tag) = ($1, $2);
+        next unless has_class($t, "relical-primary");
+        my $who = attrs($t)->{id} // $tag;
+        print "an element carries the class relical-primary ($who)\n" unless $seen{$who}++;
+    }
+} elsif ($check eq "labels") {
+    die "labels: the page is " . join(", ", sort keys %LIVE) . ", not \"" . ($arg // "") . "\"\n" unless defined $arg && exists $LIVE{$arg};
+    my %want = map { $_ => 1 } @{ $LIVE{$arg} };
+    my (%live, %grey);
+    my $m = bare($c);
+    while ($m =~ m{(<(span|label)\b[^>]*>)(.*?)</\2\s*>}gs) {
+        my ($t, $inner) = ($1, $3);
+        next unless has_class($t, "relical-label");
+        (has_class($t, "relical-label-live") ? \%live : \%grey)->{text($inner)} = 1;
+    }
+    for my $w (@{ $LIVE{$arg} }) {
+        if ($grey{$w}) { print "the label \"$w\" is grey (relical-label without relical-label-live), though its row can be used now\n"; }
+        elsif (!$live{$w}) { print "no label \"$w\" of our own markup\n"; }
+    }
+    print "the label \"$_\" carries relical-label-live, though its row has no control to use now\n" for sort grep { !$want{$_} } keys %live;
+} elsif ($check eq "hint") {
+    my $m = bare($c);
+    my %seen;
+    while ($m =~ /(<([a-zA-Z][\w-]*)\b[^>]*>)/g) {
+        my ($t, $end) = ($1, pos($m));
+        my $id = attrs($t)->{id};
+        if (has_class($t, "relical-hint") && !has_class($t, "hint")) {
+            my ($at) = substr($m, $end) =~ /^([^<]*)/;
+            $at = text($at // "");
+            my $who = defined $id ? "#$id" : "\"" . substr($at, 0, 60) . "\"";
+            print "a helper line carries relical-hint without Plesk\x27s hint: $who\n" unless $seen{$who}++;
+        }
+        if (defined $id && grep { $_ eq $id } @HINT_IDS) {
+            print "the line #$id does not carry both relical-hint and hint\n" unless has_class($t, "relical-hint") && has_class($t, "hint");
+        }
+    }
+} elsif ($check eq "listdate") {
+    my %col = (jobs => "Last run", destinations => "Last test", overview => "Last backup");
+    die "listdate: the page is jobs, destinations or overview, not \"" . ($arg // "") . "\"\n" unless defined $arg && exists $col{$arg};
+    my $m = bare($c);
+    my @cells;
+    my $l = list_cells($m, $col{$arg});
+    if (!defined $l) { print "no list with the column $col{$arg}\n"; }
+    else { push @cells, map { ["$col{$arg} of " . ($_->[0] // ""), $_->[$l->[0]] // ""] } @{ $l->[1] }; }
+    if ($arg eq "overview") {
+        while ($m =~ m{<div class="relical-tile-note">(.*?)</div>}gs) { push @cells, ["the Jobs tile", text($1)]; }
+    }
+    my $year = (gmtime)[5] + 1900;
+    my $mon = qr/Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec/;
+    for my $cell (@cells) {
+        my ($who, $s) = @$cell;
+        while ($s =~ /(?:\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\b([0-9]{1,2}) ($mon)(?: ([0-9]{4}))? ([0-9]{2}:[0-9]{2})\b/g) {
+            my ($wd, $y, $all) = ($1, $4, $&);
+            if (!defined $wd) { print "$who reads \"$all\" in the fact form, not the list form (\"today 14:40\", \"Fri 13 Nov 14:40\")\n"; }
+            elsif (defined $y && $y == $year) { print "$who reads \"$all\": a date of this year with its year\n"; }
+        }
+    }
+} elsif ($check eq "subs") {
+    my $m = bare($c);
+    my @want = (["server", "The whole server"], ["switched_on", "Subscriptions that have Relical switched on"], ["plans", "Subscriptions on these service plans"],
+        ["clients", "Subscriptions of these customers or resellers"], ["subscriptions", "Only these subscriptions"]);
+    my @got;
+    while ($m =~ /<input\b([^>]*)>/g) {
+        my $a = attrs($1);
+        next unless ($a->{name} // "") eq "job_covers" && ($a->{type} // "") eq "radio";
+        my $v = $a->{value} // "";
+        my ($l) = $m =~ m{<label\b[^>]*\sfor="job_covers-\Q$v\E"[^>]*>(.*?)</label>}s;
+        push @got, ($v . "=" . text($l // "") . (exists $a->{checked} ? " (chosen)" : "") . (exists $a->{disabled} ? " (disabled)" : ""));
+    }
+    my $exp = join("; ", map { "$_->[0]=$_->[1]" . ($_->[0] eq "server" ? " (chosen)" : "") } @want);
+    print "Subscriptions offers \"" . join("; ", @got) . "\", not \"$exp\"\n" if join("; ", @got) ne $exp;
+    my $row = element($m, "relical-job-subscriptions");
+    if (!defined $row) { print "no Subscriptions row (#relical-job-subscriptions)\n"; }
+    else {
+        print "the Subscriptions row says \"(not yet available)\"\n" if index(text($row->[1]), "(not yet available)") >= 0;
+        print "the Subscriptions row has a greyed control (aria-disabled or disabled)\n" if $row->[1] =~ /\saria-disabled="true"|<(?:input|button|select)\b[^>]*\sdisabled\b/;
+    }
+    for my $id (qw(relical-job-count relical-job-count-switched-on relical-job-count-plans relical-job-count-clients relical-job-count-subscriptions
+        relical-job-show-them relical-job-show-them-switched-on relical-job-show-them-plans relical-job-show-them-clients relical-job-show-them-subscriptions
+        relical-job-picker-plans relical-job-picker-clients relical-job-picker-subscriptions relical-job-picker-except relical-job-except-count)) {
+        print "no #$id in the Subscriptions row\n" unless defined $row && defined element($row->[1], $id);
+    }
+    for my $b (["relical-job-choose-plans", "Choose service plans"], ["relical-job-choose-clients", "Choose"], ["relical-job-choose-subscriptions", "Choose subscriptions"], ["relical-job-except-button", "Choose subscriptions"]) {
+        my $e = defined $row ? element($row->[1], $b->[0]) : undef;
+        if (!defined $e || $e->[0] !~ /^<button\b/) { print "no button \"$b->[1]\" (#$b->[0])\n"; next; }
+        print "#$b->[0] reads \"" . text($e->[1]) . "\", not \"$b->[1]\"\n" if text($e->[1]) ne $b->[1];
+        print "#$b->[0] is not type=\"button\"\n" unless (attrs($e->[0])->{type} // "") eq "button";
+        print "#$b->[0] is greyed\n" if exists attrs($e->[0])->{disabled} || (attrs($e->[0])->{"aria-disabled"} // "") eq "true";
+    }
+    my $ex = defined $row ? element($row->[1], "relical-job-except") : undef;
+    if (!defined $ex) { print "no Except line (#relical-job-except)\n"; }
+    else {
+        my $t = text($ex->[1]);
+        print "the Except line reads \"$t\", not \"Except Choose subscriptions ... Left out of this job although the choice above includes them.\"\n"
+            unless $t =~ /^Except Choose subscriptions\b/ && index($t, "Left out of this job although the choice above includes them.") >= 0;
+    }
+    for my $n ("job_covers_plans", "job_covers_clients", "job_covers_subscriptions", "job_except") {
+        print "no hidden element $n of the form\n" unless $m =~ /<input\b(?=[^>]*\stype="hidden")(?=[^>]*\sname="\Q$n\E")[^>]*>/;
+    }
+} elsif ($check eq "parts") {
+    my $m = bare($c);
+    my @t;
+    while ($m =~ m{<label\b[^>]*>\s*<input\b([^>]*)>(.*?)</label>}gs) {
+        my ($a, $w) = (attrs($1), text($2));
+        next unless ($a->{name} // "") eq "job_sources[]";
+        push @t, ($a->{value} // "") . "=$w" . (exists $a->{checked} ? " (ticked)" : "") . (exists $a->{disabled} ? " (disabled)" : "");
+    }
+    my $exp = "panel-config=Plesk configuration (ticked); mail=Mail (ticked); files=Website files (ticked); db=Databases (ticked)";
+    print "Back up\x27s ticks are \"" . join("; ", @t) . "\", not \"$exp\"\n" if join("; ", @t) ne $exp;
+    my %back = map { my $a = attrs($_); ($a->{value} // "") => exists $a->{checked} } grep { /\sname="job_back_up"/ && /\stype="radio"/ } $m =~ /<input\b([^>]*)>/g;
+    print "Back up does not open on \"The whole subscription\"\n" unless $back{whole};
+    print "the page says \"Plesk configuration is not available yet\"\n" if index(text($m), "Plesk configuration is not available yet") >= 0;
+} elsif ($check eq "config") {
+    my $m = bare($c);
+    my $box = element($m, "relical-config");
+    if (!defined $box) { print "no Plesk configuration section (#relical-config)\n"; exit 0; }
+    my $in = $box->[1];
+    print "the section #relical-config does not start with the heading \"Plesk configuration\"\n" unless $in =~ m{^\s*<h3 class="relical-section">Plesk configuration</h3>};
+    my $at = index($m, "id=\"relical-config\"");
+    for my $h ("Mail", "Website files", "Databases") {
+        my $p = index($m, "<h3 class=\"relical-section\">$h</h3>");
+        print "the section $h stands before Plesk configuration\n" if $p >= 0 && $p < $at;
+    }
+    print "the page has no section Mail after Plesk configuration\n" if index($m, "<h3 class=\"relical-section\">Mail</h3>") < 0;
+    my ($line) = $in =~ m{</h3>\s*<p>(.*?)</p>}s;
+    my @o;
+    my ($sel, $opts) = $in =~ m{(<select\b[^>]*\sid="relical-config-backup"[^>]*>)(.*?)</select>}s;
+    push @o, [attrs($1), text($2)] while defined $opts && $opts =~ m{<option\b([^>]*)>(.*?)</option>}gs;
+    if (!defined $line || text($line) !~ /^(1 restore point|[0-9]+ restore points), the latest from (.+)\.$/) { print "the section\x27s line reads \"" . text($line // "") . "\", not \"{n} restore points, the latest from {time}.\"\n"; }
+    else {
+        my ($n, $latest) = ($1, $2);
+        print "the line counts $n, but the select offers " . scalar(@o) . "\n" if @o && ($n =~ /^([0-9]+)/)[0] != @o;
+        print "the line\x27s latest \"$latest\" is not the first restore point \"$o[0][1]\"\n" if @o && $o[0][1] ne $latest;
+    }
+    if (!defined $sel) { print "no select relical-config-backup\n"; }
+    else {
+        print "the select relical-config-backup offers no restore point\n" unless @o;
+        print "the select relical-config-backup does not open on the newest restore point\n" if @o && !exists $o[0][0]{selected};
+        print "the select relical-config-backup is not labelled \"Restore point\"\n" unless $in =~ m{<label\b[^>]*\sfor="relical-config-backup"[^>]*>Restore point</label>};
+    }
+    my ($form) = $in =~ m{(<form\b[^>]*>)}s;
+    print "the section\x27s form does not post to restore/config\n" unless defined $form && (attrs($form)->{method} // "") =~ /^post$/i && (attrs($form)->{action} // "") =~ m{/restore/config(\?|$)};
+    my $save = element($in, "relical-config-save");
+    if (!defined $save) { print "no button Save as a file (#relical-config-save)\n"; }
+    else {
+        print "#relical-config-save reads \"" . text($save->[1]) . "\", not \"Save as a file\"\n" if text($save->[1]) ne "Save as a file";
+        print "Save as a file does not carry Plesk\x27s classes \"btn action\"\n" unless has_class($save->[0], "btn") && has_class($save->[0], "action");
+    }
+    my $help = "Relical writes this subscription\x27s Plesk configuration from the chosen restore point into a file on this server. Nothing is applied: the live configuration stays as it is.";
+    print "the section has no helper \"$help\" with Plesk\x27s hint\n" unless $in =~ m{<span class="relical-hint hint">\s*\Q$help\E\s*</span>} || (grep { index(text($_), $help) >= 0 } $in =~ m{<span class="[^"]*\bhint\b[^"]*">(.*?)</span>}gs);
+    print "Put it back in Plesk (#relical-config-apply) is not disabled with the grey \"Not available yet\" after it\n"
+        unless $in =~ m{<span class="relical-button" aria-disabled="true" id="relical-config-apply">Put it back in Plesk</span> <span class="relical-not-available">Not available yet</span>};
+} elsif ($check eq "members") {
+    my %kinds = map { $_ => 1 } qw(server switched_on plans clients subscriptions);
+    die "members: the choice is server, switched_on, plans, clients or subscriptions, not \"" . ($arg // "") . "\"\n" unless defined $arg && $kinds{$arg};
+    my $m = bare($c);
+    print "no row Subscriptions (#relical-job-saved-subscriptions)\n" unless defined element($m, "relical-job-saved-subscriptions");
+    my $ex = element($m, "relical-job-saved-except");
+    if ($arg eq "subscriptions") { print "the page has a row Except, which Only these subscriptions does not use\n" if defined $ex; }
+    elsif (!defined $ex) { print "no row Except (#relical-job-saved-except)\n"; }
+    elsif ($ex->[1] !~ m{<span class="relical-label">Except</span>}) { print "the row #relical-job-saved-except is not labelled \"Except\"\n"; }
+    my $mb = element($m, "relical-job-members");
+    if (!defined $mb) { print "no box Subscriptions in this job (#relical-job-members)\n"; }
+    else { print "the box #relical-job-members has not the heading \"Subscriptions in this job\" before it\n" unless $m =~ m{<h3>Subscriptions in this job</h3>\s*<div id="relical-job-members">}; }
+    my $f = element($m, "relical-job-fixed");
+    my $want = "Back up, Subscriptions, " . ($arg eq "subscriptions" ? "" : "Except, ") . "Keep and Destination$FIXED";
+    if (!defined $f) { print "no line under Name (#relical-job-fixed)\n"; }
+    elsif (text($f->[1]) ne $want) { print "the line under Name reads \"" . text($f->[1]) . "\", not \"$want\"\n"; }
+} elsif ($check eq "jobcells") {
+    my ($name, $back, $subs) = split /\|/, ($arg // ""), -1;
+    die "jobcells: the argument is <name>|<Backs up>|<Subscriptions>, not \"" . ($arg // "") . "\"\n" unless defined $subs;
+    my $l = list_cells(bare($c), "Backs up");
+    my $s = list_cells(bare($c), "Subscriptions");
+    if (!defined $l || !defined $s) { print "no Jobs list with the columns Backs up and Subscriptions\n"; exit 0; }
+    my ($row) = grep { ($_->[0] // "") eq $name } @{ $l->[1] };
+    if (!defined $row) { print "the Jobs list has no row $name\n"; exit 0; }
+    print "the Backs up of $name reads \"" . ($row->[$l->[0]] // "") . "\", not \"$back\"\n" if ($row->[$l->[0]] // "") ne $back;
+    print "the Subscriptions of $name reads \"" . ($row->[$s->[0]] // "") . "\", not \"$subs\"\n" if ($row->[$s->[0]] // "") ne $subs;
 } else {
     die "unknown check $check\n";
 }

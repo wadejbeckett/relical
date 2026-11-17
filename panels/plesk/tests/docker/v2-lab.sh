@@ -1194,38 +1194,99 @@ runs_post() {
         "job_runs_at_hour=${at%:*}" "job_runs_at_minute=${at#*:}")
 }
 
-# add_job <name> <sources> <keep> <destination>: Add a job over HTTP with
-# the Runs of RUNS_POST, as a browser posts the form (SCREENS-3 6c to 6i).
-# <sources> is comma separated: whole (Back up "The whole subscription",
-# whose parts the server takes, so no part is posted), or the parts mail,
+# coverage_guids <page> <picker> <words> [<field>=<value>...]: the GUIDs
+# of the items <words> (comma separated, each an item's words exactly as
+# the picker shows them: "Default Domain", "cust1", "example.test"), in
+# that order and joined by ",", as Add a job's script takes them from its
+# picker: from jobs/coverage's choices (SCREENS-4 3b, 3c), posted with the
+# page's forgery token; never from Plesk directly. <picker> is plans,
+# clients, subscriptions, or except <kind> (Except offers what <kind>
+# takes now with the fields given, the chosen choice's list among them).
+coverage_guids() {
+    local page=$1 picker=$2 words=$3 out guid w guids= f=(op=choices seq=1)
+    shift 3
+    case $picker in
+        plans | clients | subscriptions) f+=("picker=$picker") ;;
+        except) f+=(picker=except "kind=$1"); shift ;;
+        *) fail "coverage_guids: unknown picker $picker" ;;
+    esac
+    out=$(postForm admin "$M/jobs/coverage" "$page" "${f[@]}" "$@")
+    jq -e '.ok == true and (.items | type) == "array"' <<<"$out" >/dev/null || fail "jobs/coverage gave no choices for $picker: $(head -c 600 <<<"$out")"
+    IFS=, read -r -a w <<<"$words"
+    for words in "${w[@]}"; do
+        guid=$(jq -r --arg w "$words" '[.items[] | select(.words == $w) | .guid] | if length == 1 then .[0] else empty end' <<<"$out")
+        [[ $guid =~ ^[0-9a-f][0-9a-f-]{7,63}$ ]] || fail "the picker $picker offers no one item '$words': $(jq -c '[.items[].words]' <<<"$out")"
+        guids+=${guids:+,}$guid
+    done
+    printf '%s' "$guids"
+}
+
+# add_job <name> <sources> <keep> <destination> [<subscriptions> [<except>]]:
+# Add a job over HTTP with the Runs of RUNS_POST, as a browser posts the
+# form (SCREENS-3 6c to 6i, SCREENS-4 3a to 3f). <sources> is comma
+# separated: whole (Back up "The whole subscription", whose parts the
+# server takes, so no part is posted), or the parts panel-config, mail,
 # files and db (Back up "Only these parts:"); leave ticks Leave out "Log
-# files". Subscriptions is "The whole server". <keep> is everything (Keep
-# every backup: the six boxes are greyed and post nothing) or
-# H/D/W/M/L[/Y], the hours, days, weeks, months and newest counts and the
-# years, 0 when left out. Save, not Save and run now. Sets JOB_ID.
-# A form of release 3 or before (it has the one time field job_runs_at) is
-# posted as that release's page posts it: the parts files and db only, the
-# time as HH:MM, and with Keep every backup the table's counts as the page
-# held them; no Back up, Subscriptions or years.
+# files". <subscriptions> is the Subscriptions choice: server (The whole
+# server, the default), switched_on, or plans:<plan,...>,
+# clients:<customer or reseller,...> or subscriptions:<name,...>, each
+# item in its picker's words; <except> the names of the subscriptions
+# Except leaves out, comma separated. The page posts job_covers and the
+# four hidden lists of SCREENS-4 3c as its script writes them: the chosen
+# choice's GUIDs, the other three empty, and Except's GUIDs (none with
+# "Only these subscriptions", whose script empties it). <keep> is
+# everything (Keep every backup: the six boxes are greyed and post
+# nothing) or H/D/W/M/L[/Y], the hours, days, weeks, months and newest
+# counts and the years, 0 when left out. Save, not Save and run now. Sets
+# JOB_ID.
+# A form of release 4 (no hidden element job_except) is posted as release
+# 4 posts it: job_covers=server and no list, and only the whole server
+# and no Except can be asked of it. A form of release 3 or before (it has
+# the one time field job_runs_at) is posted as that release's page posts
+# it: the parts files and db only, the time as HH:MM, and with Keep every
+# backup the table's counts as the page held them; no Back up,
+# Subscriptions or years.
 add_job() {
-    local name=$1 src=$2 keep=$3 dest=$4 out h d w m l y part parts=() old=0 r runs=()
+    local name=$1 src=$2 keep=$3 dest=$4 subs=${5:-server} except=${6:-} out h d w m l y part parts=() old=0 r runs=() kind items= lists=()
     local f=(job_name="$name")
     [ "$(get admin "$M/jobs/add" "$WORK/job-add-s2.html")" = 200 ] || fail "Add a job"
-    if grep -q 'name="job_runs_at"' "$WORK/job-add-s2.html"; then old=1; fi
-    for part in mail files db; do
+    if grep -q 'name="job_runs_at"' "$WORK/job-add-s2.html"; then old=1; elif ! grep -q 'name="job_except"' "$WORK/job-add-s2.html"; then old=4; fi
+    kind=${subs%%:*}
+    case $subs in
+        server | switched_on) ;;
+        plans:?* | clients:?* | subscriptions:?*) items=${subs#*:} ;;
+        *) fail "add_job: Subscriptions '$subs' is not server, switched_on, plans:<...>, clients:<...> or subscriptions:<...>" ;;
+    esac
+    [ "$old" = 0 ] || [ "$subs$except" = server ] || fail "add_job: the form of release $([ "$old" = 1 ] && echo '3 or before' || echo 4) offers only the whole server, not '$subs' with Except '$except'"
+    [ -z "$except" ] || [ "$kind" != subscriptions ] || fail "add_job: Except is not used with Only these subscriptions"
+    for part in panel-config mail files db; do
         case ,$src, in *,$part,*) parts+=("job_sources[]=$part") ;; esac
     done
     if [ "$old" = 1 ]; then
-        case ,$src, in *,whole,* | *,mail,*) fail "add_job: the form of release 3 or before has no '$src'" ;; esac
+        case ,$src, in *,whole,* | *,mail,* | *,panel-config,*) fail "add_job: the form of release 3 or before has no '$src'" ;; esac
         f+=("${parts[@]}")
     else
+        [ "$old" = 0 ] || case ,$src, in *,panel-config,*) fail "add_job: the form of release 4 has no Plesk configuration to tick" ;; esac
         case ,$src, in
             *,whole,*)
                 [ "${#parts[@]}" = 0 ] || fail "add_job: '$src' names parts beside whole"
                 f+=(job_back_up=whole) ;;
             *) f+=(job_back_up=parts "${parts[@]}") ;;
         esac
-        f+=(job_covers=server)
+        f+=("job_covers=$kind")
+    fi
+    if [ "$old" = 0 ]; then
+        lists=(job_covers_plans= job_covers_clients= job_covers_subscriptions=)
+        # coverage_guids fails in its command substitution: the message is
+        # printed there, and the run stops here.
+        if [ -n "$items" ]; then
+            r=$(coverage_guids "$WORK/job-add-s2.html" "$kind" "$items") || exit 1
+            lists=("${lists[@]/#job_covers_$kind=/job_covers_$kind=$r}")
+        fi
+        r=
+        if [ -n "$except" ]; then r=$(coverage_guids "$WORK/job-add-s2.html" except "$except" "$kind" "${lists[@]}") || exit 1; fi
+        lists+=("job_except=$r")
+        f+=("${lists[@]}")
     fi
     case ,$src, in *,leave,*) f+=(job_leave_out_logs=1) ;; *) f+=(job_leave_out_logs=0) ;; esac
     if [ "$old" = 1 ]; then
@@ -1880,11 +1941,16 @@ my $radio = sub {
 };
 $radio->("job_back_up", "whole");
 my %src = map { $_->{value} => $_ } inputs("job_sources[]");
-same("the ticks of Back up", join(",", map { $_->{value} . ($_->{checked} ? "+" : "") . ($_->{disabled} ? "(disabled)" : "") } inputs("job_sources[]")), "panel-config(disabled),mail+,files+,db+");
-$radio->("job_covers", "server", "switched_on", "plans", "clients", "subscriptions");
+# SCREENS-4 section 4: the four parts live and ticked on a blank job.
+same("the ticks of Back up", join(",", map { $_->{value} . ($_->{checked} ? "+" : "") . ($_->{disabled} ? "(disabled)" : "") } inputs("job_sources[]")), "panel-config+,mail+,files+,db+");
+# SCREENS-4 3a: the five choices live, The whole server chosen.
+$radio->("job_covers", "server");
+same("the choices of Subscriptions", join(",", map { $_->{value} . ($_->{disabled} ? "(disabled)" : "") } inputs("job_covers")), "server,switched_on,plans,clients,subscriptions");
 same("the count of The whole server", box("relical-job-count"), "1 subscription");
+# SCREENS-4 3d: Except live, with its helper.
 my $except = element($c, "relical-job-except");
-fault("Except is not a disabled \"Choose subscriptions\" with \"(not yet available)\"") unless defined $except && $except =~ m{aria-disabled="true"[^>]*>Choose subscriptions</span>} && text($except) =~ /^Except Choose subscriptions \(not yet available\) /;
+fault("Except is not a live \"Choose subscriptions\" button with its helper") unless defined $except && $except =~ m{<button type="button" class="relical-button" id="relical-job-except-button"[^>]*>Choose subscriptions</button>}
+    && $except !~ /aria-disabled|not yet available/ && text($except) =~ /^Except Choose subscriptions Left out of this job although the choice above includes them\.$/;
 same("the choices of Run this job", join(", ", map { "$_->{value}=$_->{text}" } options("job_runs_every")), "daily=Daily, hours=Hourly, weekly=Weekly, monthly=Monthly, none=Only when I press Run now");
 my %runs = (job_runs_every => "daily", job_runs_at_hour => "01", job_runs_at_minute => "00", job_runs_hours => "6", job_runs_minute => "0", job_runs_weekday => "sunday", job_runs_month_day => "1");
 same("$_", chosen($_), $runs{$_}) for sort keys %runs;
@@ -2264,11 +2330,11 @@ EOS
     [ "$jd" = j1 ] || fail "the first job is $jd, not j1"
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$jd"'"' <<<"$out" || fail "Save and run now of Daily backup did not lead to its page: $(head -c 600 <<<"$out")"
     msg_page admin "$M/jobs/edit?id=$jd" "$WORK/hold-jd.html" 'Job Daily backup saved. Daily backup started. This page shows when it has finished.' "J2 on the page of $jd after Save and run now"
-    job_wait "$jd" "$t" "$RUN_BUDGET" files db:example_wp mail
-    cfg_job "$jd" | jq -e '.sources == ["files", "db", "mail"] and (has("whole_subscription") | not) and .runs.every == "daily" and .runs.at == "01:00" and .enabled == true
+    job_wait "$jd" "$t" "$RUN_BUDGET" files db:example_wp mail panel-config
+    cfg_job "$jd" | jq -e '.sources == ["files", "db", "mail", "panel-config"] and (has("whole_subscription") | not) and .runs.every == "daily" and .runs.at == "01:00" and .enabled == true
         and .keep == {"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "last": 0, "everything": false}' >/dev/null \
         || fail "config.json's entry of Daily backup: $(cfg_job "$jd")"
-    px "cat /etc/relical/jobs/$jd.json" | jq -e '.whole_subscription == true and .sources == ["files", "db", "mail"]' >/dev/null || fail "the record of Daily backup: $(px "cat /etc/relical/jobs/$jd.json")"
+    px "cat /etc/relical/jobs/$jd.json" | jq -e '.whole_subscription == true and .sources == ["files", "db", "mail", "panel-config"]' >/dev/null || fail "the record of Daily backup: $(px "cat /etc/relical/jobs/$jd.json")"
     [ "$(px 'ls /etc/relical/jobs /etc/relical/destinations' | grep -c '\.json$')" = 2 ] || fail "the lab holds other records than d1 and j1: $(px 'ls -l /etc/relical/jobs /etc/relical/destinations')"
 
     [ "$(get admin "$M" "$WORK/overview-hold-3.html")" = 200 ] || fail "Overview"
@@ -2279,7 +2345,7 @@ EOS
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-hold-3.html")" = 200 ] || fail "the Jobs tab"
     fix_check jobslist "$WORK/jobs-hold-3.html"
     out=$(list_row "$WORK/jobs-hold-3.html" 'Daily backup')
-    want="Daily backup | The whole subscription / Plesk configuration is not available yet. | The whole server (1) | Lab SFTP | Daily at 01:00 | 14 days · 8 weeks · 12 months | OK "
+    want="Daily backup | The whole subscription | The whole server (1) | Lab SFTP | Daily at 01:00 | 14 days · 8 weeks · 12 months | OK "
     [[ $out == "$want"* ]] && [[ ${out#"$want"} =~ ^(today\ [0-9]{2}:[0-9]{2}|[A-Z][a-z]{2}\ [0-9]{1,2}\ [A-Z][a-z]{2}(\ [0-9]{4})?\ [0-9]{2}:[0-9]{2})\ \|\ (.*)$ ]] && [ "${BASH_REMATCH[3]}" = "$(list_time "$(next_daily 01:00 1)")" ] \
         || fail "the Jobs list's row of Daily backup reads '$out', not '$want<time> | $(list_time "$(next_daily 01:00 1)")'"
     [ "$(get admin "$M/restore/index?dom_id=$DOM&job=$jd" "$WORK/restore-hold-3.html")" = 200 ] || fail "the restore points of Daily backup"
@@ -2310,7 +2376,7 @@ EOS
         "Webmail (Roundcube) for alice@example.test answers only at the name webmail.example.test, which the workstation does not" \
         "resolve, so it does not open from the browser here; after a mail restore, its status page names the new folder of the mailbox" \
         "and counts the messages restored.")
-    ok "Lab SFTP saved as d1 and Daily backup ($jd) saved with Add a job's own values by Save and run now over HTTP, its first run OK (mail, files, example_wp); its record keeps whole_subscription, config.json does not; Overview: Done, Done, Not available yet ('Lab SFTP, test OK <time>', 'Daily backup') with '1 OK · 0 failed'; the Jobs list '$out'; the restore page of Daily backup has its Mail section; Test connection of relical2 and relical3 OK, each left empty, nothing saved; the jobs timer as installed, no drop-in"
+    ok "Lab SFTP saved as d1 and Daily backup ($jd) saved with Add a job's own values by Save and run now over HTTP, its first run OK (mail, files, example_wp, Plesk configuration); its record keeps whole_subscription, config.json does not; Overview: Done, Done, Not available yet ('Lab SFTP, test OK <time>', 'Daily backup') with '1 OK · 0 failed'; the Jobs list '$out'; the restore page of Daily backup has its Mail section; Test connection of relical2 and relical3 OK, each left empty, nothing saved; the jobs timer as installed, no drop-in"
 }
 
 slice_3() {
@@ -2327,6 +2393,9 @@ slice_3() {
     k=$(px 'cat /etc/relical/config.json' | jq '[.jobs[] | select(.enabled == false)] | length')
     # SCREENS-4 8a: step 2's line counts the jobs that are off.
     if [ "$k" = 0 ]; then fix_check steps "$WORK/s3-overview.html" "both|Lab SFTP, test OK {time}|$n jobs"; else fix_check steps "$WORK/s3-overview.html" "both|Lab SFTP, test OK {time}|$n jobs, $k off"; fi
+    # SCREENS-4 V3 and V5: Run all jobs now in Plesk's blue; list times.
+    fix_check mainbtn "$WORK/s3-overview.html" overview
+    fix_check listdate "$WORK/s3-overview.html" overview
     # SCREENS-3 1c: the set-up block, the Jobs tile, Run all jobs now, the
     # Subscriptions table and the 0.3.0 link, in that order.
     perl -0ne 'my ($c) = m{<template\s+id="gen-id-[^"]*"\s*>(.*?)</template>}s; my @at = map { index($c, $_) } (q{<div id="relical-setup">}, q{class="relical-tile-value"}, q{id="relical-run-all"}, q{<th>Subscription</th>}, q{<a href="/modules/relical/index.php/index/settings">0.3.0 settings, status and email archiving</a>}); exit((grep { $_ < 0 } @at) || join(",", @at) ne join(",", sort { $a <=> $b } @at) ? 1 : 0)' "$WORK/s3-overview.html" \
@@ -2336,13 +2405,18 @@ slice_3() {
         fix_check tabs "$WORK/s3-$page.html"
         fix_check notyet "$WORK/s3-$page.html"
     done
-    ok "Overview with Lab SFTP and $n jobs: the six tabs; 'Set up backups in three steps' with Destinations Done ('Lab SFTP, test OK <time>'), Jobs Done ('$n jobs', with ', $k off' when $k of them are off), Recovery Not available yet and the recover line; then the Jobs tile, Run all jobs now, the Subscriptions table and the 0.3.0 link (SCREENS-3 1c); Recovery, Settings and Log each only 'Not available yet in this version.'"
+    ok "Overview with Lab SFTP and $n jobs: the six tabs; 'Set up backups in three steps' with Destinations Done ('Lab SFTP, test OK <time>'), Jobs Done ('$n jobs', with ', $k off' when $k of them are off), Recovery Not available yet and the recover line; then the Jobs tile, Run all jobs now ('btn action'), the Subscriptions table and the 0.3.0 link (SCREENS-3 1c), its times in the list form (SCREENS-4 V3, V5); Recovery, Settings and Log each only 'Not available yet in this version.'"
 
     say "slice 3.2 Add a destination and the Destinations list"
     [ "$(get admin "$M/index/destination-add" "$WORK/s3-dest-add.html")" = 200 ] || fail "Add a destination"
     fix_check destform "$WORK/s3-dest-add.html"
+    # SCREENS-4 V1a and V4: the live rows' labels; Plesk's hint on every line.
+    fix_check labels "$WORK/s3-dest-add.html" destadd
+    fix_check hint "$WORK/s3-dest-add.html"
     [ "$(get admin "$M/index/destinations" "$WORK/s3-dests.html")" = 200 ] || fail "the Destinations tab"
     fix_check destlist "$WORK/s3-dests.html"
+    fix_check mainbtn "$WORK/s3-dests.html" destinations
+    fix_check listdate "$WORK/s3-dests.html" destinations
     out=$(list_row "$WORK/s3-dests.html" 'Lab SFTP')
     [[ $out =~ ^Lab\ SFTP\ \|\ SFTP\ server\ \|\ u000000-sub1@sftp\.example\.test,\ port\ 2222,\ folder\ relical\ \|\ OK\ (today\ [0-9]{2}:[0-9]{2}|[A-Z][a-z]{2}\ [0-9]{1,2}\ [A-Z][a-z]{2}(\ [0-9]{4})?\ [0-9]{2}:[0-9]{2})$ ]] \
         || fail "the Destinations list's row of Lab SFTP reads '$out'"
@@ -2352,9 +2426,10 @@ slice_3() {
     host_row_rules "$WORK/s3-dest-add.html"
     [ "$(get admin "$M/index/destination?id=d1" "$WORK/s3-d1-row.html")" = 200 ] || fail "the page of d1"
     host_row_rules "$WORK/s3-d1-row.html"
+    fix_check hint "$WORK/s3-d1-row.html"
     scan_closed "$WORK/s3-dest-add.html"
     dest_taken "$WORK/s3-dest-add.html" "$(host_fp "$SFTP")"
-    ok "Add a destination as SCREENS-3 4a and 4b draw it (the six Destination types, four greyed; Port and Check host key in the Host row; Sign in with; More options); the Destinations list has Name, Destination type, Where, Last test and the row '$out'; Add a destination and the page of d1 hold the Host row's rules (a flex line, Port's row with no ::before or ::after, the error lines and the host key line under it); Check host key of port 2223 says 'sftp.example.test gave no ED25519 host key on port 2223. ... then press Check host key again.'; Save with the taken name Lab SFTP was refused under Name, stored nothing, and the Destinations tab after it shows no error box"
+    ok "Add a destination as SCREENS-3 4a and 4b draw it (the six Destination types, four greyed; Port and Check host key in the Host row; Sign in with; More options), with SCREENS-4's live labels and Plesk's hint on its lines (V1a, V4); Add a destination in 'btn action' and Last test in the list form (V3, V5); the Destinations list has Name, Destination type, Where, Last test and the row '$out'; Add a destination and the page of d1 hold the Host row's rules (a flex line, Port's row with no ::before or ::after, the error lines and the host key line under it); Check host key of port 2223 says 'sftp.example.test gave no ED25519 host key on port 2223. ... then press Check host key again.'; Save with the taken name Lab SFTP was refused under Name, stored nothing, and the Destinations tab after it shows no error box"
 
     say "slice 3.3 Test connection leaves the folder as it was"
     # A decoy named as a test file, with content of its own, beside
@@ -2428,6 +2503,11 @@ slice_3() {
     for n in 1 2 3; do slots+=("$(list_time "$(next_daily 01:00 "$n")")"); done
     out=$(NAME='Daily backup' DESTINATIONS=several NEXT_RUNS="Next runs: ${slots[0]} · ${slots[1]} · ${slots[2]}." perl -e "$JOB_ADD_PL" "$WORK/s3-job-add.html")
     [ -z "$out" ] || fail "Add a job does not open with the usual settings: $(tr '\n' ';' <<<"$out")"
+    # SCREENS-4 3a to 3d, section 4, V1a and V4.
+    fix_check subs "$WORK/s3-job-add.html"
+    fix_check parts "$WORK/s3-job-add.html"
+    fix_check labels "$WORK/s3-job-add.html" jobadd
+    fix_check hint "$WORK/s3-job-add.html"
     runs_post daily 01:00
     postForm admin "$M/jobs/next-runs" "$WORK/s3-job-add.html" "${RUNS_POST[@]}" job_keep_mode=table job_keep_hourly=0 job_keep_daily=14 job_keep_weekly=8 job_keep_monthly=12 job_keep_yearly=0 job_keep_last=0 seq=7 > "$WORK/s3-next-runs.json"
     jq -e --arg a "${slots[0]}" --arg b "${slots[1]}" --arg c "${slots[2]}" '.ok == true and .seq == 7 and .slots == [$a, $b, $c] and .kept >= 28 and .kept <= 31 and .never == false' "$WORK/s3-next-runs.json" >/dev/null \
@@ -2438,7 +2518,7 @@ slice_3() {
     jq -e '.ok == true and .seq == 8 and .slots == [] and .never == true and .next_runs == ""' "$WORK/s3-next-runs-none.json" >/dev/null \
         || fail "jobs/next-runs with Only when I press Run now: $(cat "$WORK/s3-next-runs-none.json")"
     result_script_after "$WORK/s3-job-add.html"
-    ok "the script that fills the result line stands after #relical-keep-result (offsets $(cat "$WORK/s3-result-script.txt")); Add a job opens as SCREENS-3 6b to 6i: Name 'Daily backup', The whole subscription (Plesk configuration greyed, Mail, Website files, Databases ticked), The whole server with '1 subscription' (the other four and Except greyed), Daily at 01 : 00 with 'Next runs: ${slots[0]} · ${slots[1]} · ${slots[2]}.', Backup type Incremental, Keep these 0, 14, 8, 12, 0 years, 0, 'Choose a destination' first; jobs/next-runs of those values: ok, those three slots, $kept backups kept; with Only when I press Run now: no slots, never"
+    ok "the script that fills the result line stands after #relical-keep-result (offsets $(cat "$WORK/s3-result-script.txt")); Add a job opens as SCREENS-3 6b to 6i and SCREENS-4 3a to 4: Name 'Daily backup', The whole subscription (Plesk configuration, Mail, Website files, Databases ticked, all live), The whole server with '1 subscription' (the other four, their pickers and Except live; the four hidden lists), Daily at 01 : 00 with 'Next runs: ${slots[0]} · ${slots[1]} · ${slots[2]}.', Backup type Incremental, Keep these 0, 14, 8, 12, 0 years, 0, 'Choose a destination' first; jobs/next-runs of those values: ok, those three slots, $kept backups kept; with Only when I press Run now: no slots, never"
 
     say "slice 3.6 Save and run now: Daily backup, the whole subscription"
     # alice gets more messages and folders before the job's first run
@@ -2465,14 +2545,14 @@ EOS
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/edit?id='"$jd"'"' <<<"$out" || fail "Save and run now of Daily backup did not lead to its page: $(head -c 600 <<<"$out")"
     msg_page admin "$M/jobs/edit?id=$jd" "$WORK/s3-jd.html" 'Job Daily backup saved. Daily backup started. This page shows when it has finished.' "J2 on the page of $jd after Save and run now"
     list_refresh_running "$jd"
-    job_wait "$jd" "$t" "$RUN_BUDGET" files db:example_wp mail
-    cfg_job "$jd" | jq -e '.sources == ["files", "db", "mail"] and (has("whole_subscription") | not) and .runs.every == "daily" and .runs.at == "01:00"
+    job_wait "$jd" "$t" "$RUN_BUDGET" files db:example_wp mail panel-config
+    cfg_job "$jd" | jq -e '.sources == ["files", "db", "mail", "panel-config"] and (has("whole_subscription") | not) and .runs.every == "daily" and .runs.at == "01:00"
         and .keep == {"hourly": 0, "daily": 14, "weekly": 8, "monthly": 12, "last": 0, "everything": false}' >/dev/null \
         || fail "config.json's entry of Daily backup: $(cfg_job "$jd")"
-    px "cat /etc/relical/jobs/$jd.json" | jq -e '.whole_subscription == true and .sources == ["files", "db", "mail"]' >/dev/null || fail "the record of Daily backup: $(px "cat /etc/relical/jobs/$jd.json")"
+    px "cat /etc/relical/jobs/$jd.json" | jq -e '.whole_subscription == true and .sources == ["files", "db", "mail", "panel-config"]' >/dev/null || fail "the record of Daily backup: $(px "cat /etc/relical/jobs/$jd.json")"
     [ "$(get admin "$M/jobs/add" "$WORK/s3-job-add-2.html")" = 200 ] || fail "Add a job"
     [ "$(form_value "$WORK/s3-job-add-2.html" job_name)" = 'Daily backup 2' ] || fail "Add a job with Daily backup saved opens with the Name '$(form_value "$WORK/s3-job-add-2.html" job_name)', not 'Daily backup 2'"
-    ok "Daily backup ($jd) saved by Save and run now: its page with 'Job Daily backup saved. Daily backup started. This page shows when it has finished.'; while its run held its lock the Jobs list reloaded itself every 5 seconds and showed it Running; the run backed up mail, files and example_wp; its record keeps whole_subscription true with sources files, db, mail, and config.json's entry lists files, db, mail with no whole_subscription key; Add a job now opens as 'Daily backup 2'"
+    ok "Daily backup ($jd) saved by Save and run now: its page with 'Job Daily backup saved. Daily backup started. This page shows when it has finished.'; while its run held its lock the Jobs list reloaded itself every 5 seconds and showed it Running; the run backed up mail, files, example_wp and Plesk configuration; its record keeps whole_subscription true with sources files, db, mail, panel-config, and config.json's entry lists files, db, mail, panel-config with no whole_subscription key; Add a job now opens as 'Daily backup 2'"
 
     say "slice 3.7 job mail survives the 0.3.0 forget and another job's"
     for n in 1 2 3; do
@@ -2492,8 +2572,8 @@ EOS
     px "$R snapshots --subscription example.test --job $jd" > "$WORK/s3-dA.json"
     px "$R snapshots --subscription example.test --job $jm" > "$WORK/s3-mA.json"
     plain_snaps > "$WORK/s3-pA.json"
-    [ "$(count mail < "$WORK/s3-dA.json")" = 3 ] && [ "$(count files < "$WORK/s3-dA.json")" = 3 ] && [ "$(count db:example_wp < "$WORK/s3-dA.json")" = 3 ] && [ "$(jq length "$WORK/s3-dA.json")" = 9 ] \
-        || fail "Daily backup does not hold three copies of mail, files and example_wp: $(jq -c '[.[] | {id: .id[:8], tags}]' "$WORK/s3-dA.json")"
+    [ "$(count mail < "$WORK/s3-dA.json")" = 3 ] && [ "$(count files < "$WORK/s3-dA.json")" = 3 ] && [ "$(count db:example_wp < "$WORK/s3-dA.json")" = 3 ] && [ "$(count panel-config < "$WORK/s3-dA.json")" = 3 ] && [ "$(jq length "$WORK/s3-dA.json")" = 12 ] \
+        || fail "Daily backup does not hold three copies of mail, files, example_wp and Plesk configuration: $(jq -c '[.[] | {id: .id[:8], tags}]' "$WORK/s3-dA.json")"
     [ "$(jq length "$WORK/s3-mA.json")" = 1 ] && [ "$(count mail < "$WORK/s3-mA.json")" = 1 ] || fail "Mail only does not hold one mail copy: $(jq -c '[.[] | {id: .id[:8], tags}]' "$WORK/s3-mA.json")"
     for j in "$jd" "$jm"; do
         jq -e --arg t "job:$j" '[.[] | select(.tags | index("mail"))] | length > 0 and all(.[]; (.tags | index($t)) and (.tags | index("relical-job")))' "$WORK/s3-$([ "$j" = "$jd" ] && echo d || echo m)A.json" >/dev/null \
@@ -2515,10 +2595,12 @@ EOS
     [ "$(plain_snaps | ids)" = "$pB" ] || fail "forget --job $jd removed a 0.3.0 copy: $(diff <(echo "$pB") <(plain_snaps | ids))"
     [ "$(snaps_of "$jm")" = "$mA" ] || fail "forget --job $jd removed the copy of Mail only"
     [ "$(snaps_of "$jd")" = "$(retained030 "$WORK/s3-dA.json")" ] || fail "forget --job $jd (Keep 14/8/12) did not keep the oldest and newest copy of each of its parts: $(px "$R snapshots --subscription example.test --job $jd" | jq -c '[.[] | {id: .id[:8], time, tags}]')"
-    ok "Daily backup's three copies of mail, files and example_wp and Mail only's ($jm) one mail copy each carry job:<id> and relical-job; forget --all kept all ten and thinned the $(jq length "$WORK/s3-pA.json") 0.3.0 copies to $(jq length "$WORK/s3-pB.json"), the oldest and newest of each unit (mail among them); forget --job $jd removed no 0.3.0 copy and not Mail only's, and thinned Daily backup to the oldest and newest copy of each part (Keep 14/8/12)"
+    ok "Daily backup's three copies of mail, files, example_wp and Plesk configuration and Mail only's ($jm) one mail copy each carry job:<id> and relical-job; forget --all kept all thirteen and thinned the $(jq length "$WORK/s3-pA.json") 0.3.0 copies to $(jq length "$WORK/s3-pB.json"), the oldest and newest of each unit (mail among them); forget --job $jd removed no 0.3.0 copy and not Mail only's, and thinned Daily backup to the oldest and newest copy of each part (Keep 14/8/12)"
 
     say "slice 3.8 a mailbox restored from the job into a new folder"
     [ "$(get admin "$M/restore/index?dom_id=$DOM&job=$jd" "$WORK/s3-r-idx.html")" = 200 ] || fail "the restore points of Daily backup"
+    # SCREENS-4 section 7: Plesk configuration first, before Mail.
+    fix_check config "$WORK/s3-r-idx.html"
     page text "$WORK/s3-r-idx.html" | grep -qF "These are the backups of the job Daily backup. A restore puts a copy of the backed-up data beside the live data: mail goes into a new folder in the mailbox, website files and databases into a new folder in the subscription's home directory. Nothing live is overwritten or changed, so you can compare the copy and take what you need from it." \
         || fail "the restore points of Daily backup do not say SCREENS-3 section 9's paragraph"
     grep -q '<h3 class="relical-section">Mail</h3>' "$WORK/s3-r-idx.html" && grep -q '>Restore mail</a>' "$WORK/s3-r-idx.html" || fail "the restore points of Daily backup have no Mail section with Restore mail"
@@ -2545,7 +2627,7 @@ EOS
     [ "$(grep -F "$T." <<<"$counts1" | awk -F'\t' '$2 != "-"' | LC_ALL=C sort)" = "$want" ] || fail "the restored folders and counts differ: want $(tr '\n' ';' <<<"$want"), got $(grep -F "$T." <<<"$counts1" | tr '\n' ';')"
     sum=$(awk -F'\t' '$2 != "-" { s += $2 } END { print s + 0 }' <<<"$counts0")
     jt "$WORK/s3-r-mail-result.json" ".record.result.messages == $sum" || fail "the mail restore counts $(jq .record.result.messages "$WORK/s3-r-mail-result.json") messages, not alice's $sum"
-    ok "restore/index with Daily backup shows section 9's paragraph and the Mail section; restore/mail shows 'These are the backups of the job Daily backup.' and offers the job's mail copies, not 0.3.0's; alice@example.test restored from ${snap0:0:8} (no folder) into '$T' on Plesk's Dovecot $(px 'dovecot --version' | cut -d' ' -f1): all $sum messages, each folder under its name with its count ($(sed "s/^$T\.//; s/\t/ /" <<<"$want" | paste -sd, - | sed 's/,/, /g')), alice's other folders unchanged; the restore form led to its status page with job=$jd, which ($st when first read) reloads, Reload now and Back to the backups with the job, and Back names Daily backup"
+    ok "restore/index with Daily backup shows section 9's paragraph, the Plesk configuration section first (SCREENS-4 section 7) and the Mail section; restore/mail shows 'These are the backups of the job Daily backup.' and offers the job's mail copies, not 0.3.0's; alice@example.test restored from ${snap0:0:8} (no folder) into '$T' on Plesk's Dovecot $(px 'dovecot --version' | cut -d' ' -f1): all $sum messages, each folder under its name with its count ($(sed "s/^$T\.//; s/\t/ /" <<<"$want" | paste -sd, - | sed 's/,/, /g')), alice's other folders unchanged; the restore form led to its status page with job=$jd, which ($st when first read) reloads, Reload now and Back to the backups with the job, and Back names Daily backup"
 
     say "slice 3.8.1 website files and a database restored from the job: the status page keeps the job"
     # The fix pass (check 5; finding 10): a restore's status page and Back
@@ -2588,17 +2670,24 @@ EOS
 
     say "slice 3.10 the saved job's page"
     [ "$(get admin "$M/jobs/edit?id=$jd" "$WORK/s3-jd.html")" = 200 ] || fail "the page of Daily backup"
-    [ "$(page box "$WORK/s3-jd.html" relical-job-saved)" = "Back up The whole subscription Website files, databases, mail and Plesk configuration of each subscription. Plesk configuration is not available yet; until it is, the job backs up the other three." ] \
+    # SCREENS-4 5a to 5c, V1a and V4.
+    fix_check members "$WORK/s3-jd.html" server
+    fix_check labels "$WORK/s3-jd.html" jobedit
+    fix_check hint "$WORK/s3-jd.html"
+    [ "$(page box "$WORK/s3-jd.html" relical-job-saved)" = "Back up The whole subscription Website files, databases, mail and Plesk configuration of each subscription." ] \
         || fail "Back up on the page of Daily backup reads '$(page box "$WORK/s3-jd.html" relical-job-saved)'"
     [ "$(page box "$WORK/s3-jd.html" relical-job-saved-subscriptions)" = 'Subscriptions The whole server 1 subscription' ] || fail "Subscriptions on the page of Daily backup reads '$(page box "$WORK/s3-jd.html" relical-job-saved-subscriptions)'"
+    [ "$(page box "$WORK/s3-jd.html" relical-job-saved-except)" = 'Except None' ] || fail "Except on the page of Daily backup reads '$(page box "$WORK/s3-jd.html" relical-job-saved-except)'"
     [[ $(page box "$WORK/s3-jd.html" relical-job-saved-keep) =~ ^Keep\ One\ backup\ a\ day\ for\ the\ last\ 14\ days\ One\ backup\ a\ week\ for\ the\ last\ 8\ weeks\ One\ backup\ a\ month\ for\ the\ last\ 12\ months\ After\ a\ year\ of\ daily\ runs\ this\ keeps\ [0-9]+\ backups ]] \
         || fail "Keep on the page of Daily backup reads '$(page box "$WORK/s3-jd.html" relical-job-saved-keep)'"
     [ "$(page box "$WORK/s3-jd.html" relical-job-saved-destination)" = 'Destination Lab SFTP' ] || fail "Destination on the page of Daily backup reads '$(page box "$WORK/s3-jd.html" relical-job-saved-destination)'"
     grep -qF '<span class="relical-button" aria-disabled="true" id="relical-job-delete">Delete</span> <span class="relical-not-available">Not available yet</span>' "$WORK/s3-jd.html" || fail "Delete on the page of Daily backup is not disabled with 'Not available yet'"
-    [ "$(page box "$WORK/s3-jd.html" relical-job-fixed)" = "Back up, Subscriptions, Keep and Destination cannot be changed yet: a change there would leave earlier backups outside this job's Keep, and the list that keeps them safe is not built yet. To change them, use Duplicate, change the new job, then turn this one off. This job's backups stay restorable." ] \
+    [ "$(page box "$WORK/s3-jd.html" relical-job-fixed)" = "Back up, Subscriptions, Except, Keep and Destination cannot be changed yet: a change there would leave earlier backups outside this job's Keep, and the list that keeps them safe is not built yet. To change them, use Duplicate, change the new job, then turn this one off. This job's backups stay restorable." ] \
         || fail "the page of Daily backup lacks the line #relical-job-fixed"
+    # A field is a control of that name; the page's shared style names
+    # input[name="job_covers"] in its selectors since slice 4.
     for f in job_back_up job_covers job_destination job_keep_daily job_keep_mode; do
-        ! grep -q "name=\"$f\"" "$WORK/s3-jd.html" || fail "the page of Daily backup has the field $f, which cannot change"
+        ! F=$f perl -0ne 'exit(m{<(?:input|select|textarea)\b[^>]*\sname="\Q$ENV{F}\E(?:\[\])?"}s ? 0 : 1)' "$WORK/s3-jd.html" || fail "the page of Daily backup has the field $f, which cannot change"
     done
     cfg0=$(px 'sha256sum < /etc/relical/config.json')
     saved=$(px "sha256sum < /etc/relical/jobs/$jd.json")
@@ -2624,13 +2713,18 @@ EOS
     [ "$(px 'sha256sum < /etc/relical/config.json')" = "$cfg0" ] && [ "$(px "sha256sum < /etc/relical/jobs/$jd.json")" = "$saved" ] || fail "the refused stale Save changed config.json or the record of $jd"
     [ "$(get admin "$M/jobs/index" "$WORK/s3-jobs-after-stale.html")" = 200 ] || fail "the Jobs tab after the refused stale Save"
     no_error_box "$WORK/s3-jobs-after-stale.html" "the Jobs tab opened after the refused stale Save" 'changed since the page was opened'
-    ok "the page of Daily backup shows Back up, Subscriptions, Keep and Destination as text, the line why they cannot change yet, and Delete disabled with 'Not available yet'; Save with Runs Hourly was refused with J5 under Run this job and changed neither config.json nor the record; Save with Weekly on Sunday at 01:00 stored it, Leave out log files kept; the page opened after the J5 refusal shows no error box; Save from the page opened before the Weekly save was refused under Name ('$(jq -r '.formMessages.job_name[0]' <<<"$out")'), changed nothing, and the Jobs tab after it shows no error box"
+    ok "the page of Daily backup shows Back up, Subscriptions, Except ('None'), Keep and Destination as text, 'Subscriptions in this job', the line why they cannot change yet (with Except), its live labels and Plesk's hint on its lines (SCREENS-4 5a to 5c, V1a, V4), and Delete disabled with 'Not available yet'; Save with Runs Hourly was refused with J5 under Run this job and changed neither config.json nor the record; Save with Weekly on Sunday at 01:00 stored it, Leave out log files kept; the page opened after the J5 refusal shows no error box; Save from the page opened before the Weekly save was refused under Name ('$(jq -r '.formMessages.job_name[0]' <<<"$out")'), changed nothing, and the Jobs tab after it shows no error box"
 
     say "slice 3.11 the Jobs list; Run all jobs now from the Jobs tab"
     [ "$(get admin "$M/jobs/index" "$WORK/s3-jobs.html")" = 200 ] || fail "the Jobs tab"
     fix_check jobslist "$WORK/s3-jobs.html"
+    # SCREENS-4 V3, V5 and 6a.
+    fix_check mainbtn "$WORK/s3-jobs.html" jobs
+    fix_check listdate "$WORK/s3-jobs.html" jobs
+    fix_check jobcells "$WORK/s3-jobs.html" 'Daily backup|The whole subscription|The whole server (1)'
+    fix_check jobcells "$WORK/s3-jobs.html" 'Mail only|Mail only|The whole server (1)'
     out=$(list_row "$WORK/s3-jobs.html" 'Daily backup')
-    want="Daily backup | The whole subscription / Plesk configuration is not available yet. | The whole server (1) | Lab SFTP | Weekly on Sunday at 01:00 | 14 days · 8 weeks · 12 months | OK "
+    want="Daily backup | The whole subscription | The whole server (1) | Lab SFTP | Weekly on Sunday at 01:00 | 14 days · 8 weeks · 12 months | OK "
     [[ $out == "$want"* ]] && [[ ${out#"$want"} =~ ^(today\ [0-9]{2}:[0-9]{2}|[A-Z][a-z]{2}\ [0-9]{1,2}\ [A-Z][a-z]{2}(\ [0-9]{4})?\ [0-9]{2}:[0-9]{2})\ \|\ (.*)$ ]] && [ "${BASH_REMATCH[3]}" = "$(list_time "$(next_weekday sunday 01:00)")" ] \
         || fail "the Jobs list's row of Daily backup reads '$out', not '$want<time> | $(list_time "$(next_weekday sunday 01:00)")'"
     [[ $(list_row "$WORK/s3-jobs.html" 'Big sites') =~ \|\ Off$ ]] && grep -q 'relical-pill-off">Off</span></td>' "$WORK/s3-jobs.html" || fail "the Jobs list does not show Big sites Off in Next run: '$(list_row "$WORK/s3-jobs.html" 'Big sites')'"
@@ -2643,7 +2737,7 @@ EOS
     msg_page admin "$M/jobs/index" "$WORK/s3-jobs-run.html" 'Started: ' "Started on the Jobs tab after Run all jobs now"
     jobs_idle "$RUN_BUDGET"
     list_refresh_idle
-    ok "the Jobs list has Name, Backs up, Subscriptions, Destination, Runs, Keeps, Last run, Next run; Daily backup reads '$(list_row "$WORK/s3-jobs.html" 'Daily backup')' (SCREENS-3 8c), Mail only 'Mail only', Yearly '1 year', Site archive 'Every backup', Big sites Off; Run all jobs now from the Jobs tab (return=jobs) led back to jobs/index with 'Started: ...', and every job it started finished; with no job running the Jobs list does not reload itself"
+    ok "the Jobs list has Name, Backs up, Subscriptions, Destination, Runs, Keeps, Last run, Next run, Add a job in 'btn action' and Last run in the list form (SCREENS-4 V3, V5); Daily backup reads '$(list_row "$WORK/s3-jobs.html" 'Daily backup')' (SCREENS-3 8c), Mail only 'Mail only', Yearly '1 year', Site archive 'Every backup', Big sites Off; Run all jobs now from the Jobs tab (return=jobs) led back to jobs/index with 'Started: ...', and every job it started finished; with no job running the Jobs list does not reload itself"
 
     say "slice 3.12 the extension's icons"
     for f in 32 64 128; do
@@ -2700,7 +2794,7 @@ regression_3() {
     jw=$JOB_ID
     t=$(px "date -u -d '-1 sec' +%Y-%m-%dT%H:%M:%SZ")
     press_run_now "$jw"
-    job_wait "$jw" "$t" "$RUN_BUDGET" files db:example_wp mail
+    job_wait "$jw" "$t" "$RUN_BUDGET" files db:example_wp mail panel-config
     out=$(px "$R snapshots --subscription example.test --job $jw")
     mail=$(jq -r --arg t "job:$jw" '[.[] | select((.tags | index("mail")) and (.tags | index($t)) and (.tags | index("relical-job")))] | if length == 1 then .[0].id else empty end' <<<"$out")
     [ -n "$mail" ] || fail "the run of $jw left no one mail copy tagged mail, job:$jw and relical-job: $(jq -c '[.[] | {id: .id[:8], tags}]' <<<"$out")"
