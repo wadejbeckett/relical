@@ -287,15 +287,23 @@ exec "`+bin+`" "$@"`)
 	e.Cfg.ResticBin = bin
 	want("(1) after a failed backup", afterOne)
 
-	// A stop while the command runs: SIGTERM ends it, no snapshot,
-	// nothing in staging.
-	standIn(`printf 'partial\n' > "$out"; sleep 600 & wait`)
+	// A stop while the command runs: SIGTERM ends it and its child, no
+	// snapshot, nothing in staging. The stop waits for a file only this
+	// run's stand-in writes, once its child has started, so it never
+	// lands before the command runs.
+	stopPid := filepath.Join(t.TempDir(), "stop-pid")
+	standIn(`printf 'partial\n' > "$out"; sleep 600 & echo $! > "` + stopPid + `"; wait`)
 	stopCtx, cancel := context.WithCancel(ctx)
+	started := make(chan bool, 1)
 	go func() {
-		for i := 0; i < 1000 && readFile(marker) == ""; i++ {
-			time.Sleep(10 * time.Millisecond)
+		ok := false
+		for i := 0; i < 3000 && !ok; i++ {
+			ok = strings.TrimSpace(readFile(stopPid)) != ""
+			if !ok {
+				time.Sleep(10 * time.Millisecond)
+			}
 		}
-		time.Sleep(200 * time.Millisecond)
+		started <- ok
 		cancel()
 	}()
 	os.Remove(marker)
@@ -303,10 +311,17 @@ exec "`+bin+`" "$@"`)
 	e.Job = &j
 	rs = e.BackupJob(stopCtx)
 	cancel()
+	if !<-started {
+		t.Fatalf("(1) stop: the stand-in never started its child: %+v", rs)
+	}
 	stagingEmpty(t, e)
 	if len(rs) != 1 || rs[0].OK || rs[0].Snapshot != "" || !strings.Contains(rs[0].Error, "stopped (context canceled)") {
 		t.Errorf("(1) stop: %+v", rs)
 	}
+	if got := readFile(marker); got != example.Name+"\n" {
+		t.Errorf("(1) stop: calls %q", got)
+	}
+	childGone(t, "(1) stop", stopPid)
 	want("(1) after a stop", afterOne)
 
 	// (2) Seed example.test's repository, each kind on its own days.
@@ -459,23 +474,7 @@ exec "`+bin+`" "$@"`)
 	if took > 10*time.Second {
 		t.Errorf("(11) took %v", took)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(readFile(pidfile)))
-	if err != nil {
-		t.Fatalf("(11) pidfile: %v", err)
-	}
-	// kill -0 fails once the child is gone and reaped (its parent, the
-	// stand-in's shell, was ended with it).
-	gone := false
-	for i := 0; i < 100 && !gone; i++ {
-		gone = syscall.Kill(pid, 0) != nil
-		if !gone {
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-	if !gone {
-		syscall.Kill(pid, syscall.SIGKILL)
-		t.Errorf("(11) the command's child %d outlived the call", pid)
-	}
+	childGone(t, "(11)", pidfile)
 	want("(11) after the limit", afterEight)
 	if locks := strings.TrimSpace(string(direct(example.Name, nil, "list", "locks", "--no-lock"))); locks != "" {
 		t.Errorf("(11) locks left: %s", locks)
@@ -484,4 +483,27 @@ exec "`+bin+`" "$@"`)
 	if r := e.Check(ctx, *example, ""); !r.OK {
 		t.Fatalf("check: %+v", r)
 	}
+}
+
+// childGone fails the test unless the process whose id the stand-in
+// wrote to pidfile has ended. kill -0 fails once the child is gone and
+// reaped (its parent, the stand-in's shell, was ended with it).
+func childGone(t *testing.T, step, pidfile string) {
+	t.Helper()
+	b, err := os.ReadFile(pidfile)
+	if err != nil {
+		t.Fatalf("%s pidfile: %v", step, err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatalf("%s pidfile: %v", step, err)
+	}
+	for i := 0; i < 100; i++ {
+		if syscall.Kill(pid, 0) != nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	syscall.Kill(pid, syscall.SIGKILL)
+	t.Errorf("%s the command's child %d outlived the call", step, pid)
 }
