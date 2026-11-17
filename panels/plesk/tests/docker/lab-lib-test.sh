@@ -16,7 +16,13 @@
 # them, and those of slice 3 (the six tabs, the set-up steps, the pages
 # not built yet, Add a destination, the two lists' columns, no word
 # cover, and screen_nocover) on fixtures shaped as release 3 and release
-# 4 draw them. It uses
+# 4 draw them; and the helpers of slice 4 for plans, add-on plans and the
+# switch (plan_make, addon_make, plan_permission, addon_guid,
+# addon_attach, addon_detach, sub_permission, sub_lock, sub_unlock_sync,
+# sub_owner, with xmlapi and xml_status) with px and xml_send stood in
+# and Plesk's answers canned, and the inventory state set back an hour
+# (inv_back_cmd, inv_back) with docker stood in by the workstation's
+# perl on copies of the extension's fixture of job-members.json. It uses
 # only alpine:3 and atmoz/sftp:alpine (both small), publishes no port,
 # and removes every container and network it made.
 #
@@ -944,5 +950,307 @@ if (fix_check tabs "$WORK/fix-overview-r2.html") > "$WORK/fix-check.txt" 2>&1; t
 grep -qF 'fix-overview-r2.html fails the check tabs: the tabs read' "$WORK/fix-check.txt" || fail "fix_check does not name the page and the fault: $(cat "$WORK/fix-check.txt")"
 (fix_check tabs "$WORK/fix-overview.html") || fail "fix_check failed a passing page"
 pass "fix_check fails the run naming the page, the check and the fault, and passes a passing page"
+
+# Plans, add-on plans and the switch (slice 4), and the inventory state
+# set back an hour. px and xml_send are stood in for in a subshell, as
+# for fact_try: each helper's exact command or packet is recorded and
+# answered with Plesk's answers as a real Plesk gave them (Obsidian 18,
+# 17 November 2026, cut to what the helpers read; the GUIDs made up).
+L1=$WORK/l1
+mkdir -p "$L1"
+XH='<?xml version="1.0" encoding="UTF-8"?>
+<packet version="1.6.9.1">'
+GUID_A=6f1c2d3e-0000-4000-8000-0000000000a1
+GUID_B=6f1c2d3e-0000-4000-8000-0000000000b2
+ANS_GUID="$XH<service-plan-addon><get><result><status>ok</status><id>8</id><name>Backup</name><guid>$GUID_A</guid><external-id></external-id><owner-login>admin</owner-login><limits><limit><name>max_site</name><value>0</value></limit></limits><permissions><permission><name>ext_permission_relical_relical_restore</name><value>true</value></permission></permissions></result></get></service-plan-addon></packet>"
+ANS_GUID_NONE="$XH<service-plan-addon><get><result><status>error</status><errcode>1013</errcode><errtext>There is no such a service plan</errtext><name>Backup</name></result></get></service-plan-addon></packet>"
+ANS_GUID_TWO="$XH<service-plan-addon><get><result><status>ok</status><id>8</id><name>Backup</name><guid>$GUID_A</guid></result><result><status>ok</status><id>9</id><name>Backup</name><guid>$GUID_B</guid></result></get></service-plan-addon></packet>"
+ANS_ATTACH_OK="$XH<webspace><add-subscription><result><status>ok</status><filter-id>example.test</filter-id><id>1</id></result></add-subscription></webspace></packet>"
+ANS_ATTACH_ERR="$XH<webspace><add-subscription><result><status>error</status><errcode>1013</errcode><errtext>There is no such a service plan</errtext><filter-id>example.test</filter-id><id>1</id></result></add-subscription></webspace></packet>"
+ANS_DETACH_OK="$XH<webspace><remove-subscription><result><status>ok</status><filter-id>example.test</filter-id><id>1</id></result></remove-subscription></webspace></packet>"
+ANS_DETACH_ERR="$XH<webspace><remove-subscription><result><status>error</status><errcode>1013</errcode><errtext>There is no such a service plan</errtext><filter-id>example.test</filter-id><id>1</id></result></remove-subscription></webspace></packet>"
+ANS_AUTH="$XH<system><status>error</status><errcode>1001</errcode><errtext>Authentication failed - wrong password.</errtext></system></packet>"
+ANS_SUB_NONE="$XH<webspace><get><result><status>error</status><errcode>1013</errcode><errtext>domain does not exist</errtext><filter-id>nosuch.example.test</filter-id></result></get></webspace></packet>"
+# ans_perm <relical_restore> <relical_backup>: a webspace get with the
+# permissions data set; "" leaves the Relical permissions out.
+ans_perm() {
+    local p=
+    [ -z "$1" ] || p="<permission><name>ext_permission_relical_relical_restore</name><value>$1</value></permission><permission><name>ext_permission_relical_relical_archive</name><value>true</value></permission><permission><name>ext_permission_relical_relical_backup</name><value>$2</value></permission>"
+    printf '%s' "$XH<webspace><get><result><status>ok</status><filter-id>example.test</filter-id><id>1</id><data><permissions><permission><name>manage_sh_access</name><value>false</value></permission><permission><name>manage_dns</name><value>true</value></permission>$p</permissions></data></result></get></webspace></packet>"
+}
+# l1 <add-on plan answer> <other answer> <command...>: runs the command in
+# a subshell with px and xml_send stood in. px records its snippet in
+# $L1/px.txt (and fails with $PX_FAIL as Plesk's output when that is
+# set); xml_send records each packet in $L1/sent.txt and answers a
+# service-plan-addon packet with the first answer, any other with the
+# second. Its output goes to $L1/out.txt and $L1/err.txt.
+l1() {
+    local g=$1 x=$2
+    shift 2
+    : > "$L1/px.txt"
+    : > "$L1/sent.txt"
+    (
+        px() { printf '%s\n' "$1" >> "$L1/px.txt"; [ -z "${PX_FAIL:-}" ] || { printf '%s\n' "$PX_FAIL"; return 1; }; }
+        xml_send() {
+            local req
+            req=$(cat)
+            printf '%s\n' "$req" >> "$L1/sent.txt"
+            case $req in *'<service-plan-addon>'*) printf '%s' "$g" ;; *) printf '%s' "$x" ;; esac
+        }
+        "$@"
+    ) > "$L1/out.txt" 2> "$L1/err.txt"
+}
+# l1_sent <file> <line>...: the file holds exactly these lines.
+l1_sent() {
+    local f=$1
+    shift
+    [ "$(cat "$f")" = "$(printf '%s\n' "$@")" ] || fail "$(basename "$f") holds '$(cat "$f")', not '$(printf '%s\n' "$@")'"
+}
+
+l1 "" "" plan_permission plan 'Default Domain' relical_restore false || fail "plan_permission plan failed: $(cat "$L1/err.txt")"
+l1_sent "$L1/px.txt" "plesk bin service_plan -u 'Default Domain' -ext_permission_relical_relical_restore false"
+[ ! -s "$L1/out.txt" ] && [ ! -s "$L1/sent.txt" ] || fail "plan_permission printed '$(cat "$L1/out.txt")' or used the XML API"
+l1 "" "" plan_permission addon Backup relical_backup true || fail "plan_permission addon failed: $(cat "$L1/err.txt")"
+l1_sent "$L1/px.txt" "plesk bin service_plan_addon -u 'Backup' -ext_permission_relical_relical_backup true"
+l1 "" "" plan_make 'Lab Plan' || fail "plan_make failed: $(cat "$L1/err.txt")"
+l1_sent "$L1/px.txt" "plesk bin service_plan --create 'Lab Plan'"
+l1 "" "" addon_make Backup || fail "addon_make failed: $(cat "$L1/err.txt")"
+l1_sent "$L1/px.txt" "plesk bin service_plan_addon --create 'Backup'"
+if PX_FAIL="Unable to create a hosting plan: A service plan with the name 'Lab Plan' already exists." l1 "" "" plan_make 'Lab Plan'; then fail "plan_make passed when Plesk refused"; fi
+grep -qF "already exists" "$L1/err.txt" || fail "plan_make's failure does not give Plesk's output: $(cat "$L1/err.txt")"
+for bad in 'plan Backup relical_restore yes' 'plan Backup relical-restore true' 'plan Backup Relical_restore true' 'plans Backup relical_restore true'; do
+    # shellcheck disable=SC2086 # the words are the arguments
+    if l1 "" "" plan_permission $bad; then fail "plan_permission $bad passed"; fi
+    [ ! -s "$L1/px.txt" ] || fail "plan_permission $bad ran $(cat "$L1/px.txt")"
+done
+pass "plan_permission sends plesk bin service_plan -u <plan> -ext_permission_relical_<perm> <value>, and service_plan_addon for an add-on plan; plan_make and addon_make send --create; a refusal fails naming Plesk's output; a permission that is not a key, a value not true or false, or a kind not plan or addon is refused"
+
+for bad in "it's" 'back\slash' 'semi;colon' 'dollar$x' 'quote"d' 'tab	x' 'new
+line' 'amp&x' 'lt<x' 'café' ''; do
+    for cmd in "plan_make" "addon_make" "plan_permission plan" "plan_permission addon" "addon_guid" "addon_attach example.test" "addon_attach" "addon_detach example.test" "addon_detach" "sub_permission" "sub_lock" "sub_unlock_sync" "sub_owner" "sub_owner example.test"; do
+        args=()
+        case $cmd in
+            "plan_permission "*) args=("${cmd#* }" "$bad" relical_restore true) ;;
+            "addon_attach example.test" | "addon_detach example.test") args=(example.test "$bad") ;;
+            addon_attach | addon_detach) args=("$bad" Backup) ;;
+            sub_permission) args=("$bad" relical_restore) ;;
+            sub_lock) args=("$bad" relical_restore true) ;;
+            "sub_owner example.test") args=(example.test "$bad") ;;
+            sub_owner) args=("$bad" cust1) ;;
+            *) args=("$bad") ;;
+        esac
+        if l1 "$ANS_GUID" "$ANS_ATTACH_OK" "${cmd%% *}" "${args[@]}"; then fail "$cmd passed the name '$bad'"; fi
+        [ ! -s "$L1/px.txt" ] && [ ! -s "$L1/sent.txt" ] || fail "$cmd with the name '$bad' ran something: $(cat "$L1/px.txt" "$L1/sent.txt")"
+        grep -qF 'is not a plain name' "$L1/err.txt" || fail "$cmd with the name '$bad' failed for another reason: $(cat "$L1/err.txt")"
+    done
+done
+pass "a name with a quote, a backslash or a character outside letters, digits, space, dot, dash and underscore is refused before anything runs, by every plan and subscription helper"
+
+l1 "$ANS_GUID" "$ANS_ATTACH_OK" addon_attach example.test Backup || fail "addon_attach failed: $(cat "$L1/err.txt")"
+l1_sent "$L1/sent.txt" "<packet><service-plan-addon><get><filter><name>Backup</name></filter></get></service-plan-addon></packet>" \
+    "<packet><webspace><add-subscription><filter><name>example.test</name></filter><plan-guid>$GUID_A</plan-guid></add-subscription></webspace></packet>"
+[ ! -s "$L1/out.txt" ] || fail "addon_attach printed $(cat "$L1/out.txt")"
+[ "$(cat "$WORK/xml-addon-attach-request.xml")" = "<packet><webspace><add-subscription><filter><name>example.test</name></filter><plan-guid>$GUID_A</plan-guid></add-subscription></webspace></packet>" ] \
+    && [ "$(cat "$WORK/xml-addon-attach-response.xml")" = "$ANS_ATTACH_OK" ] || fail "xmlapi did not keep the request and the answer as xml-addon-attach-request.xml and -response.xml"
+l1 "$ANS_GUID" "" addon_guid Backup || fail "addon_guid failed: $(cat "$L1/err.txt")"
+[ "$(cat "$L1/out.txt")" = "$GUID_A" ] || fail "addon_guid printed '$(cat "$L1/out.txt")'"
+if l1 "$ANS_GUID" "$ANS_ATTACH_ERR" addon_attach example.test Backup; then fail "addon_attach passed an error result"; fi
+grep -qF 'errcode 1013: There is no such a service plan' "$L1/err.txt" || fail "addon_attach's failure does not name errcode and errtext: $(cat "$L1/err.txt")"
+if l1 "$ANS_GUID" "$ANS_AUTH" addon_attach example.test Backup; then fail "addon_attach passed an answer without a result"; fi
+grep -qF 'errcode 1001: Authentication failed - wrong password.' "$L1/err.txt" || fail "addon_attach's failure on a refused login does not name errcode and errtext: $(cat "$L1/err.txt")"
+if l1 "$ANS_GUID_NONE" "$ANS_ATTACH_OK" addon_attach example.test Backup; then fail "addon_attach passed when no add-on plan has the name"; fi
+grep -qF "the add-on plan 'Backup' none (errcode 1013: There is no such a service plan)" "$L1/err.txt" || fail "addon_attach does not say no GUID was found: $(cat "$L1/err.txt")"
+[ "$(wc -l < "$L1/sent.txt")" = 1 ] || fail "addon_attach sent add-subscription without a GUID: $(cat "$L1/sent.txt")"
+if l1 "$ANS_GUID_TWO" "$ANS_ATTACH_OK" addon_attach example.test Backup; then fail "addon_attach passed when two add-on plans have the name"; fi
+grep -qF "2 add-on plans ($GUID_A, $GUID_B)" "$L1/err.txt" || fail "addon_attach does not name the two GUIDs: $(cat "$L1/err.txt")"
+[ "$(wc -l < "$L1/sent.txt")" = 1 ] || fail "addon_attach sent add-subscription with two GUIDs found: $(cat "$L1/sent.txt")"
+pass "addon_attach looks up the add-on plan GUID by name and sends webspace add-subscription with that GUID; it fails naming errcode and errtext when a result is not ok, and when the GUID lookup finds none or two"
+
+l1 "$ANS_GUID" "$ANS_DETACH_OK" addon_detach example.test Backup || fail "addon_detach failed: $(cat "$L1/err.txt")"
+l1_sent "$L1/sent.txt" "<packet><service-plan-addon><get><filter><name>Backup</name></filter></get></service-plan-addon></packet>" \
+    "<packet><webspace><remove-subscription><filter><name>example.test</name></filter><plan-guid>$GUID_A</plan-guid></remove-subscription></webspace></packet>"
+if l1 "$ANS_GUID" "$ANS_DETACH_ERR" addon_detach example.test Backup; then fail "addon_detach passed an error result"; fi
+grep -qF 'errcode 1013: There is no such a service plan' "$L1/err.txt" || fail "addon_detach's failure does not name errcode and errtext: $(cat "$L1/err.txt")"
+pass "addon_detach sends remove-subscription with the add-on plan's GUID, and fails naming errcode and errtext when the result is not ok"
+
+for want in "true false relical_restore true" "false true relical_restore false" "true false relical_backup false" "false true relical_backup true"; do
+    read -r restore backup perm value <<<"$want"
+    l1 "" "$(ans_perm "$restore" "$backup")" sub_permission example.test "$perm" || fail "sub_permission $perm failed: $(cat "$L1/err.txt")"
+    [ "$(cat "$L1/out.txt")" = "$value" ] || fail "sub_permission $perm read '$(cat "$L1/out.txt")' where Plesk gives $value"
+done
+l1_sent "$L1/sent.txt" "<packet><webspace><get><filter><name>example.test</name></filter><dataset><permissions/></dataset></get></webspace></packet>"
+if l1 "" "$(ans_perm "" "")" sub_permission example.test relical_restore; then fail "sub_permission passed a permission that is not in the answer"; fi
+grep -qF 'example.test no such permission for ext_permission_relical_relical_restore' "$L1/err.txt" || fail "sub_permission does not say the permission is missing: $(cat "$L1/err.txt")"
+if l1 "" "$(ans_perm true false)" sub_permission example.test relical_archive_settings; then fail "sub_permission read a permission that is not in the answer as another"; fi
+if l1 "" "$(ans_perm maybe false)" sub_permission example.test relical_restore; then fail "sub_permission passed a value that is not true or false"; fi
+if l1 "" "$ANS_SUB_NONE" sub_permission nosuch.example.test relical_restore; then fail "sub_permission passed a subscription Plesk does not have"; fi
+grep -qF 'errcode 1013: domain does not exist' "$L1/err.txt" || fail "sub_permission's failure does not name errcode and errtext: $(cat "$L1/err.txt")"
+pass "sub_permission reads the value of ext_permission_relical_<perm> from a webspace get answer, and fails when the permission is not in it, when its value is not true or false, and when the result is not ok"
+
+l1 "" "" sub_lock example.test relical_restore true || fail "sub_lock failed: $(cat "$L1/err.txt")"
+l1_sent "$L1/px.txt" "plesk bin subscription_settings --update 'example.test' -ext_permission_relical_relical_restore true"
+l1 "" "" sub_unlock_sync example.test || fail "sub_unlock_sync failed: $(cat "$L1/err.txt")"
+l1_sent "$L1/px.txt" "plesk bin subscription --unlock-subscription 'example.test'" "plesk bin subscription --sync-subscription 'example.test'"
+[ ! -s "$L1/out.txt" ] && [ ! -s "$L1/sent.txt" ] || fail "sub_unlock_sync printed '$(cat "$L1/out.txt")' or used the XML API"
+if PX_FAIL='Unable to sync subscription' l1 "" "" sub_unlock_sync example.test; then fail "sub_unlock_sync passed when Plesk refused"; fi
+l1_sent "$L1/px.txt" "plesk bin subscription --unlock-subscription 'example.test'"
+pass "sub_lock and sub_unlock_sync send the subscription_settings and subscription commands, and sub_unlock_sync stops at the first that Plesk refuses"
+
+l1 "" "" sub_owner example.test cust1 || fail "sub_owner failed: $(cat "$L1/err.txt")"
+l1_sent "$L1/px.txt" "plesk bin subscription --change-owner 'example.test' -owner 'cust1'"
+pass "sub_owner sends --change-owner"
+
+# The inventory state: inv_back runs the line inv_back_cmd prints, with
+# docker stood in by the workstation's perl, on copies of S4-E3's own
+# fixture of the state file.
+FIX_MEMBERS=$ROOT/panels/plesk/tests/fixtures/job-members.json
+L1C=$T-l1-plesk
+# ib <state file>: inv_back for the lab container $L1C with docker stood
+# in; the container it was given goes to $L1/container.txt.
+ib() {
+    (
+        INV_STATE=$1
+        P=$L1C
+        docker() { printf '%s\n' "$2" > "$L1/container.txt"; [ "$1" = exec ] || return 99; shift 2; "$@"; }
+        inv_back
+    ) > "$L1/out.txt" 2> "$L1/err.txt"
+}
+# shifted <file> <seconds>: the file with every missed time that many
+# seconds earlier, sorted, worked out by jq.
+shifted() { jq -S --argjson s "$2" '.jobs[].members[] |= (if .missed == null then . else .missed |= (fromdateiso8601 - $s | todateiso8601) end)' "$1"; }
+# same_but_missed <before> <after>: the two files differ in missed lines only.
+same_but_missed() {
+    [ "$(wc -l < "$1")" = "$(wc -l < "$2")" ] && diff <(grep -v '"missed": ' "$1") <(grep -v '"missed": ' "$2") > /dev/null \
+        || fail "inv_back changed more than the missed times: $(diff "$1" "$2")"
+}
+mkdir -p "$L1/s1" "$L1/s2"
+cp "$FIX_MEMBERS" "$L1/s1/job-members.json"
+sed 's/"missed": null/"missed": "2026-03-01T00:10:00Z"/' "$FIX_MEMBERS" > "$L1/s2/job-members.json"
+# The copies get a group of the tester's other than the primary one, so a
+# new file that inv_back did not give the old owner would show up: it
+# would carry the primary group.
+l1_group=
+for g in $(id -G); do [ "$g" = "$(id -g)" ] || { l1_group=$g; break; }; done
+[ -n "$l1_group" ] || fail "the tester belongs to no group but the primary one, so inv_back's kept owner cannot be checked"
+for d in s1 s2; do
+    chgrp "$l1_group" "$L1/$d/job-members.json"
+    chmod 0640 "$L1/$d/job-members.json"
+    cp "$L1/$d/job-members.json" "$L1/$d/before.json"
+    owner=$(stat -c %u:%g "$L1/$d/job-members.json")
+    [ "$owner" = "$(id -u):$l1_group" ] || fail "the copy on $d did not take the group $l1_group: $owner"
+    ib "$L1/$d/job-members.json" || fail "inv_back failed on $d: $(cat "$L1/out.txt" "$L1/err.txt")"
+    n=$(grep -c '"missed": "' "$L1/$d/before.json")
+    [ "$(cat "$L1/out.txt")" = "Relical's inventory state is set back one hour: $n times moved." ] || fail "inv_back printed '$(cat "$L1/out.txt")' on $d"
+    [ "$(cat "$L1/container.txt")" = "$L1C" ] || fail "inv_back ran in '$(cat "$L1/container.txt")', not the lab's $L1C"
+    diff <(shifted "$L1/$d/before.json" 3600) <(jq -S . "$L1/$d/job-members.json") > /dev/null || fail "inv_back did not move every time back exactly 3600 s on $d: $(diff <(shifted "$L1/$d/before.json" 3600) <(jq -S . "$L1/$d/job-members.json"))"
+    same_but_missed "$L1/$d/before.json" "$L1/$d/job-members.json"
+    [ "$(stat -c %a "$L1/$d/job-members.json")" = 640 ] && [ "$(stat -c %u:%g "$L1/$d/job-members.json")" = "$owner" ] || fail "inv_back did not keep the mode 640 and the owner $owner: $(stat -c '%a %u:%g' "$L1/$d/job-members.json")"
+    [ "$(cd "$L1/$d" && ls -A | sort | tr '\n' ' ')" = "before.json job-members.json job-members.lock " ] || fail "inv_back left $(ls -A "$L1/$d") in the folder"
+done
+grep -qF '"missed": "2026-02-28T23:10:00Z"' "$L1/s2/job-members.json" && grep -qF '"missed": "2026-11-16T09:00:00Z"' "$L1/s2/job-members.json" || fail "inv_back did not move 2026-03-01T00:10:00Z and 2026-11-16T10:00:00Z back an hour: $(grep missed "$L1/s2/job-members.json")"
+grep -qF '"missed": null' "$L1/s1/job-members.json" || fail "inv_back changed a missed null"
+pass "inv_back moves every time of the inventory state back exactly 3600 s and nothing else, keeps the file's mode and owner, and prints its line"
+
+ib "$L1/s2/job-members.json" || fail "a second inv_back failed: $(cat "$L1/out.txt" "$L1/err.txt")"
+diff <(shifted "$L1/s2/before.json" 7200) <(jq -S . "$L1/s2/job-members.json") > /dev/null || fail "a second inv_back did not move the times another hour: $(grep missed "$L1/s2/job-members.json")"
+[ "$(cat "$L1/out.txt")" = "Relical's inventory state is set back one hour: 2 times moved." ] || fail "a second inv_back printed '$(cat "$L1/out.txt")'"
+pass "a second inv_back moves another hour"
+
+mkdir -p "$L1/s3"
+cp "$FIX_MEMBERS" "$L1/s3/job-members.json"
+cp "$FIX_MEMBERS" "$L1/s3/before.json"
+# The stand-in for an inventory holds the lock until it is let go, or for
+# 30 s at most, so a failing check never leaves it behind.
+flock "$L1/s3/job-members.lock" sh -c 'touch "$1/held"; i=0; while [ ! -e "$1/release" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done' _ "$L1/s3" > /dev/null 2>&1 &
+holder=$!
+l1_let_go() { touch "$L1/s3/release"; wait "$holder" || true; }
+for _ in $(seq 100); do [ -e "$L1/s3/held" ] && break; sleep 0.1; done
+[ -e "$L1/s3/held" ] || { l1_let_go; fail "the stand-in for the inventory did not take the lock"; }
+ib "$L1/s3/job-members.json" &
+setter=$!
+sleep 2
+kill -0 "$setter" 2>/dev/null || { l1_let_go; fail "inv_back did not wait for job-members.lock: $(cat "$L1/out.txt" "$L1/err.txt")"; }
+cmp -s "$L1/s3/before.json" "$L1/s3/job-members.json" || { l1_let_go; wait "$setter" || true; fail "inv_back changed the state while another process held job-members.lock"; }
+l1_let_go
+wait "$setter" || fail "inv_back failed after the lock was let go: $(cat "$L1/out.txt" "$L1/err.txt")"
+diff <(shifted "$L1/s3/before.json" 3600) <(jq -S . "$L1/s3/job-members.json") > /dev/null || fail "inv_back did not move the times after the lock was let go"
+pass "inv_back waits for the lock file job-members.lock while another process holds it, and moves the times only after that process lets go"
+
+# The lock is held from the read to the rename. The state file is a FIFO,
+# so inv_back stops inside its read with the lock taken. While it waits
+# there, a stand-in for an inventory asks for the lock; then the text, in
+# the shape JobMembers writes and long enough that working it through
+# takes a while, goes into the FIFO. The stand-in must get the lock only
+# after the set-back file has replaced the FIFO: had inv_back let go
+# after its read, the stand-in would find the FIFO still in place.
+mkdir -p "$L1/s6"
+jq --indent 4 '.jobs.j1.members = ([range(4000)] | map({key: ("6f1c2d3e-0000-4000-8000-" + ("00000000000" + tostring)[-12:]), value: {name: ("site" + tostring + ".example.test"), locked: false, missed: "2026-11-16T10:00:00Z"}}) | from_entries)' "$FIX_MEMBERS" > "$L1/s6/text.json"
+mkfifo -m 0640 "$L1/s6/job-members.json"
+ib "$L1/s6/job-members.json" &
+setter=$!
+for _ in $(seq 100); do flock -n "$L1/s6/job-members.lock" true 2>/dev/null || break; sleep 0.1; done
+if flock -n "$L1/s6/job-members.lock" true 2>/dev/null; then
+    kill "$setter" 2>/dev/null; timeout 5 cat "$L1/s6/job-members.json" > /dev/null 2>&1; wait "$setter" || true
+    fail "inv_back did not hold job-members.lock while it read the state file"
+fi
+timeout 30 perl -e 'use Fcntl qw(:flock); open(my $L, ">>", $ARGV[0]) or die "$!\n"; open(my $W, ">", $ARGV[2]) or die "$!\n"; close $W; flock($L, LOCK_EX) or die "$!\n"; print((-p $ARGV[1]) ? "fifo\n" : "file\n");' \
+    "$L1/s6/job-members.lock" "$L1/s6/job-members.json" "$L1/s6/asking" > "$L1/s6/seen.txt" 2>&1 &
+asker=$!
+for _ in $(seq 100); do [ -e "$L1/s6/asking" ] && break; sleep 0.1; done
+sleep 0.5
+timeout 30 sh -c 'cat "$1" > "$2"' _ "$L1/s6/text.json" "$L1/s6/job-members.json" || { kill "$setter" "$asker" 2>/dev/null; fail "inv_back did not read the state file"; }
+wait "$setter" || { wait "$asker" || true; fail "inv_back failed on the state file it read: $(cat "$L1/out.txt" "$L1/err.txt")"; }
+wait "$asker" || fail "the stand-in for the inventory did not get the lock: $(cat "$L1/s6/seen.txt")"
+[ "$(cat "$L1/s6/seen.txt")" = file ] || fail "the stand-in for the inventory got the lock before inv_back had saved the state: it saw '$(cat "$L1/s6/seen.txt")'"
+[ "$(cat "$L1/out.txt")" = "Relical's inventory state is set back one hour: 4000 times moved." ] || fail "inv_back printed '$(cat "$L1/out.txt")' on the FIFO"
+diff <(shifted "$L1/s6/text.json" 3600) <(jq -S . "$L1/s6/job-members.json") > /dev/null || fail "inv_back did not move the times it read from the FIFO"
+flock -n "$L1/s6/job-members.lock" true || fail "job-members.lock was still held after inv_back ended"
+pass "inv_back holds job-members.lock from the read of the state file to the rename of the new one"
+
+mkdir -p "$L1/s4"
+ib "$L1/s4/job-members.json" || fail "inv_back without a state file failed: $(cat "$L1/out.txt" "$L1/err.txt")"
+[ "$(cat "$L1/out.txt")" = "Relical has no inventory state yet: nothing to set back." ] || fail "inv_back without a state file printed '$(cat "$L1/out.txt")'"
+[ -z "$(ls -A "$L1/s4")" ] || fail "inv_back without a state file made $(ls -A "$L1/s4")"
+pass "without a state file inv_back changes nothing and prints the nothing-to-set-back line"
+
+mkdir -p "$L1/s5"
+bad_state() { # bad_state <label> <sed script>: a state file inv_back must refuse and leave
+    sed "$2" "$FIX_MEMBERS" > "$L1/s5/job-members.json"
+    cp "$L1/s5/job-members.json" "$L1/s5/before.json"
+    if ib "$L1/s5/job-members.json"; then fail "inv_back took a state file with $1: $(cat "$L1/out.txt")"; fi
+    [ ! -s "$L1/out.txt" ] && [ "$(wc -l < "$L1/err.txt")" = 1 ] && grep -qE '^FAIL: inv_back: The inventory state was not changed: .+\.$' "$L1/err.txt" \
+        || fail "inv_back on a state file with $1 did not fail the run with the one line 'The inventory state was not changed: <reason>.': $(cat "$L1/out.txt" "$L1/err.txt")"
+    cmp -s "$L1/s5/before.json" "$L1/s5/job-members.json" || fail "inv_back changed a state file with $1"
+    [ "$(cd "$L1/s5" && ls -A | grep -v -x -e before.json -e job-members.json -e job-members.lock)" = "" ] || fail "inv_back left a file beside a state file with $1: $(ls -A "$L1/s5")"
+}
+bad_state "version 2" 's/"version": 1,/"version": 2,/'
+bad_state "a key S4-E3 does not write" 's/"locked": false,/"locked": false,\n                    "left": true,/'
+bad_state "a time that is not a real day" 's/2026-11-16T10:00:00Z/2026-02-30T10:00:00Z/'
+bad_state "a real time before one that is not" 's/"missed": "2026-11-16T10:00:00Z"/"missed": "2026-11-16T24:00:00Z"/; s/"missed": null/"missed": "2026-11-16T10:00:00Z"/'
+bad_state "a time in another form" 's/2026-11-16T10:00:00Z/2026-11-16 10:00:00/'
+bad_state "a time with a zone" 's/2026-11-16T10:00:00Z/2026-11-16T10:00:00+02:00/'
+bad_state "locked a string" 's/"locked": true/"locked": "yes"/'
+bad_state "a member key that is not a GUID" 's/6f1c2d3e-0000-4000-8000-000000000002/Example.Test/'
+bad_state "a job id that is not a job id" 's/"j2": {/"job 2": {/'
+bad_state "a file cut short" '$d'
+bad_state "the file not as the extension writes it (on one line)" ':a;N;$!ba;s/\n */ /g'
+rm -f "$L1/s5/job-members.json"
+ln -s "$FIX_MEMBERS" "$L1/s5/job-members.json"
+if ib "$L1/s5/job-members.json"; then fail "inv_back took a state file that is a symbolic link"; fi
+grep -qF "FAIL: inv_back: The inventory state was not changed: $L1/s5/job-members.json is a symbolic link." "$L1/err.txt" || fail "inv_back on a symbolic link said '$(cat "$L1/out.txt" "$L1/err.txt")'"
+[ -z "$(git -C "$ROOT" status --porcelain -- panels/plesk/tests/fixtures/job-members.json)" ] || fail "inv_back changed the fixture through the symbolic link"
+pass "a state file that is not the shape S4-E3 writes (or a symbolic link) is refused and left as it was"
+
+for c in foo relical-v2-demo-4 relical-v2-x-sftp RELICAL-V2-X-PLESK 'relical-v2-x-plesk;rm' 'relical-v2--plesk x' 'relical-v2-x-plesk
+relical-v2-y-plesk' ''; do
+    if (inv_back_cmd "$c") > "$L1/out.txt" 2>&1; then fail "inv_back_cmd took the container '$c'"; fi
+    grep -qF "is not a lab's Plesk container" "$L1/out.txt" || fail "inv_back_cmd refused '$c' for another reason: $(cat "$L1/out.txt")"
+    if (P=$c; docker() { printf 'docker ran\n'; }; inv_back) > "$L1/out.txt" 2>&1; then fail "inv_back took the container '$c'"; fi
+    if grep -qF 'docker ran' "$L1/out.txt"; then fail "inv_back ran docker for the container '$c'"; fi
+done
+line=$(inv_back_cmd relical-v2-demo-4-plesk)
+[ "$(printf '%s\n' "$line" | wc -l)" = 1 ] && [[ $line == "docker exec relical-v2-demo-4-plesk perl -e 'use strict; "*"' /var/lib/relical/job-members.json" ]] \
+    || fail "inv_back_cmd relical-v2-demo-4-plesk printed '$line'"
+pass "inv_back_cmd refuses a container that is not relical-v2-*-plesk, and prints for one that is a single line that runs perl in it on /var/lib/relical/job-members.json"
 
 printf '\nPASS (%s checks)\n' "$PASSES"

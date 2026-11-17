@@ -540,6 +540,23 @@ final class BackupJobsView
     }
 
     /**
+     * The Runs cell of the Jobs list in phrases (SCREENS-4 V6): the text
+     * of runsText() cut before each " on " and " at ", so that the list
+     * keeps a time with its word ("at 01:00", "at minute 0", "on Sunday")
+     * and breaks only before "on" or "at". The first part is the lead
+     * ("Daily", "Hourly, every 6 hours"); the page puts each later part in
+     * a span that does not break.
+     *
+     * @return non-empty-list<string>
+     */
+    public static function runsParts(string $text): array
+    {
+        $parts = preg_split('/ (?=(?:on|at) )/', $text);
+
+        return $parts === false || $parts === [] ? [$text] : $parts;
+    }
+
+    /**
      * The Keeps cell (SCREENS-3 8c): the rows above 0, in order, joined by
      * " · ": "14 days · 8 weeks · 12 months", "24 hours · 7 days",
      * "1 year", "newest 10". A Keep written before years reads them as 0.

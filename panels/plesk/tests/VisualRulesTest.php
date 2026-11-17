@@ -190,9 +190,9 @@ final class VisualRulesTest extends TestCase
 
         // V3: relical-primary and its two colour rules are gone.
         self::assertStringNotContainsString('relical-primary', $file);
-        // V4: the helper line keeps its block, its top margin and Plesk's width, and sets no size or colour.
-        self::assertSame('display: block; margin-top: 4px; max-width: 500px;', $rules['.relical-hint'] ?? null);
-        self::assertDoesNotMatchRegularExpression('/(^|;)\s*(color|font-size|font)\s*:/', $rules['.relical-hint']);
+        // V4: the helper line keeps its block, its top margin and Plesk's width, and sets no colour; its size is S4-V2's.
+        self::assertSame('display: block; margin-top: 4px; max-width: 500px; font-size: 12px;', $rules['.relical-hint'] ?? null);
+        self::assertDoesNotMatchRegularExpression('/(^|;)\s*(color|font)\s*:/', $rules['.relical-hint']);
         // V1: the one rule, after the grey label rule, so it wins.
         $grey = strpos($file, "\n.relical-dest-rows .relical-label { width: 216px; flex: none; color: #555; }\n");
         $live = strpos($file, "\n.relical-dest-rows .relical-label-live { color: inherit; }\n");
@@ -350,22 +350,11 @@ final class VisualRulesTest extends TestCase
     {
         $pages = self::destinationPages();
         $add = $pages['Add a destination'];
-        self::assertMatchesRegularExpression('#<div id="relical-dest-host-key">\s*<button [^>]*id="relical-check-host-key"[^>]*>Check host key</button>\s*<span [^>]*id="relical-host-key"#', $add);
+        // The host key box holds Check host key and the line of its result (S4-V2: the line stands under the whole Host row).
+        self::assertMatchesRegularExpression('#<div id="relical-dest-host-key">\s*<button [^>]*id="relical-check-host-key"[^>]*>Check host key</button>\s*<div id="relical-host-key-line"><span [^>]*id="relical-host-key"#', $add);
         self::assertMatchesRegularExpression('#<button [^>]*id="relical-test"[^>]*>Test connection</button>\s*<span [^>]*id="relical-test-result"[^>]*></span>\s*<span class="relical-hint hint">#', $add);
         $rules = self::rules('index/_destination-style.phtml');
-        // The host key box is a column: the button, then its result at the button's x.
-        // It takes what is left of Host's line (flex basis 0), so a long result
-        // wraps inside it and never widens the box: Check host key keeps its
-        // place beside Port when the result appears (V9), at any window width.
-        self::assertSame('display: inline-flex; flex-direction: column; align-items: flex-start; flex: 1 1 0; margin: 0 0 0 8px;', $rules['#relical-dest-host-key'] ?? null);
-        self::assertSame('margin: 0; vertical-align: baseline; white-space: nowrap;', $rules['#relical-check-host-key'] ?? null);
-        self::assertSame('overflow-wrap: anywhere;', $rules['#relical-host-key'] ?? null);
         self::assertSame('display: flex; flex-wrap: wrap; align-items: baseline;', $rules['#dest_host-form-row > .field-value'] ?? null);
-        foreach (array_keys($rules) as $selector) {
-            if ($selector !== '#relical-host-key') {
-                self::assertStringNotContainsString('#relical-host-key', $selector, 'the host key line is no longer a line of the Host row');
-            }
-        }
 
         // A saved destination: the result right after Test connection, before Remove, on the line under the toolbar.
         $saved = $pages['a saved destination'];
@@ -549,11 +538,10 @@ final class VisualRulesTest extends TestCase
         self::assertStringContainsString('<td class="relical-nowrap"><a href="/jobs/edit?id=j1">Website backup</a></td>', $jobs);
         self::assertStringContainsString('<td class="relical-nowrap">Backup server</td>', $jobs);
         self::assertStringContainsString('<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>', $jobs);
-        self::assertStringContainsString('<td class="relical-list-when"><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> Fri 13 Nov 14:40</span></td>', $jobs);
-        self::assertMatchesRegularExpression('#<td class="relical-list-when relical-nowrap">[^<]*</td>\s*</tr>#', $jobs);
-        self::assertStringContainsString('<th>Runs</th><th>Keeps</th><th class="relical-list-when">Last run</th><th class="relical-list-when">Next run</th>', $jobs);
-        // V6a: Last run and Next run as wide as "Warning" or "Running" with "Fri 31 Dec 2027 23:59".
-        self::assertSame('width: 15.5em;', self::rules('jobs/_style.phtml')['#relical-jobs-table .relical-list-when'] ?? null);
+        self::assertStringContainsString('<td class="relical-list-last-run"><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> Fri 13 Nov 14:40</span></td>', $jobs);
+        self::assertMatchesRegularExpression('#<td class="relical-list-next-run relical-nowrap">[^<]*</td>\s*</tr>#', $jobs);
+        // V6a: Last run and Next run each have a width of their own (S4-V2).
+        self::assertStringContainsString('<th>Runs</th><th>Keeps</th><th class="relical-list-last-run">Last run</th><th class="relical-list-next-run">Next run</th>', $jobs);
 
         // The Destinations list: Name whole, the pill with its time.
         $destinations = $lists['destinations'];
@@ -924,5 +912,141 @@ final class VisualRulesTest extends TestCase
             "\$forecast = BackupJobsView::keepSaidOnce(\$forecast, static fn (string \$element): bool => \$form->getElement(\$element) !== null && \$form->getElement(\$element)->hasErrors());",
             (string) file_get_contents(__DIR__ . '/../plib/controllers/JobsController.php')
         );
+    }
+
+    // ----- S4-V2: the corrections after the look at the held lab (17 November 2026) -----
+
+    /** (1) V4: every helper line of ours is 12 px, the size of Plesk's span.hint in a .form-row, wherever it stands. */
+    public function testEveryHelperLineIsTwelvePixelsWhereverItStands(): void
+    {
+        $rules = self::rules('index/_destination-style.phtml');
+        self::assertSame('display: block; margin-top: 4px; max-width: 500px; font-size: 12px;', $rules['.relical-hint'] ?? null);
+        // No other rule of ours changes a helper line's size.
+        foreach (array_keys(self::COLOURS) as $file) {
+            foreach (self::rules($file) as $selector => $body) {
+                if ($selector !== '.relical-hint' && str_contains($selector, 'relical-hint')) {
+                    self::assertDoesNotMatchRegularExpression('/(^|;)\s*(font-size|font)\s*:/', $body, $file . ': ' . $selector);
+                }
+            }
+        }
+        // Each page with helper lines carries the rule.
+        $pages = self::destinationPages();
+        $pages['Add a job'] = self::call(BackupJobsViewTest::class, 'add');
+        $pages['a job\'s page'] = self::jobPage(['files', 'db']);
+        foreach ($pages as $page => $html) {
+            self::assertGreaterThan(0, self::xpath($html)->query('//*[' . self::hasClass('relical-hint') . ']')->length, $page);
+            self::assertStringContainsString("\n.relical-hint { display: block; margin-top: 4px; max-width: 500px; font-size: 12px; }\n", $html, $page);
+        }
+    }
+
+    /** (2) V3: a main button of our own markup outside a Plesk form is as tall as an ordinary button of ours beside it. */
+    public function testMainButtonsOutsideAFormAreAsTallAsTheOrdinaryOnes(): void
+    {
+        $selector = '.relical-toolbar .btn.action, .relical-step-action .btn.action';
+        $rules = self::rules('index/_destination-style.phtml');
+        // .relical-button: padding 6px 12px inside a 1 px border, font: inherit (34 px at 14 px).
+        // Plesk's btn has no border, so the border's pixel goes into the padding: the same outer box.
+        self::assertSame('padding: 6px 12px; border: 1px solid #c0c0c0; background: #fafafa; border-radius: 4px; text-decoration: none; color: #333; cursor: pointer; font: inherit;', preg_replace('/^display: inline-block; /', '', $rules['.relical-button'] ?? ''));
+        self::assertSame('padding: 7px 13px; font: inherit; vertical-align: baseline;', $rules[$selector] ?? null);
+        self::assertDoesNotMatchRegularExpression('/#[0-9a-fA-F]{3,8}\b|rgba?\(|\b(color|background|border)[a-z-]*\s*:/', $rules[$selector]);
+
+        $destinations = self::call(DestinationsViewTest::class, 'render', self::VIEWS . 'index/destinations.phtml', ['tabs' => [], 'zone' => '', 'addUrl' => '/add', 'error' => '', 'rows' => []]);
+        $rows = BackupJobsView::rows([self::job(['files', 'db'])], ['d1' => 'Backup server'], self::call(BackupJobsViewTest::class, 'fixtureResults'), self::call(BackupJobsViewTest::class, 'locks'), [BackupJobsViewTest::class, 'jobUrl'], self::zone(), null, new DateTimeImmutable('2026-11-11T09:00:00Z'));
+        $pages = [
+            'the Destinations list' => $destinations,
+            'the Jobs list' => self::call(BackupJobsViewTest::class, 'index', $rows),
+            'Overview' => self::call(OverviewPageTest::class, 'render', self::call(OverviewPageTest::class, 'vars')),
+            'Overview, nothing set up' => self::call(OverviewPageTest::class, 'render', self::call(OverviewPageTest::class, 'noJob', [])),
+        ];
+        $seen = 0;
+        foreach ($pages as $page => $html) {
+            self::assertStringContainsString("\n" . $selector . ' { padding: 7px 13px; font: inherit; vertical-align: baseline; }' . "\n", $html, $page);
+            $x = self::xpath($html);
+            foreach ($x->query('//*[' . self::hasClass('btn') . ' and ' . self::hasClass('action') . ']') as $button) {
+                ++$seen;
+                $inside = $x->query('ancestor::*[' . self::hasClass('relical-toolbar') . ' or ' . self::hasClass('relical-step-action') . ']', $button)->length;
+                self::assertGreaterThan(0, $inside, $page . ': ' . $button->getAttribute('id') . ' stands where the rule reaches it');
+            }
+        }
+        // Add a destination, Add a job, Run all jobs now on Overview, Overview's step 1 while not done.
+        self::assertSame(4, $seen);
+        // The Jobs list: Add a job and Run all jobs now in one toolbar.
+        $jobs = self::xpath($pages['the Jobs list']);
+        self::assertSame('btn action', $jobs->query('//div[@class="relical-toolbar"]/a[@id="relical-add-job"]')->item(0)->getAttribute('class'));
+        self::assertSame('relical-button', $jobs->query('//div[@class="relical-toolbar"]/form/button[@id="relical-run-all"]')->item(0)->getAttribute('class'));
+        // Save and run now stands in the form's button row, which the rule does not reach: it keeps Plesk's 40 px.
+        $script = PageMarkup::script(self::call(BackupJobsViewTest::class, 'add'), 'relical-job');
+        self::assertStringContainsString("button.className = 'btn action';", $script);
+        self::assertStringContainsString('send.parentNode.insertBefore(button, send);', $script);
+    }
+
+    /** (3) V4a: the host key result stands on a line of its own under the whole Host row, at the field column. */
+    public function testTheHostKeyResultStandsUnderTheWholeHostRow(): void
+    {
+        $add = self::destinationPages()['Add a destination'];
+        self::assertMatchesRegularExpression(
+            '#<div id="relical-dest-host-key">\s*<button type="button" class="relical-button" id="relical-check-host-key">Check host key</button>\s*'
+            . '<div id="relical-host-key-line"><span class="relical-result relical-hint hint" id="relical-host-key" role="status"></span></div>\s*</div>#',
+            $add
+        );
+        $rules = self::rules('index/_destination-style.phtml');
+        // The box gives its button and its line to the Host row's flex line.
+        self::assertSame('display: contents;', $rules['#relical-dest-host-key'] ?? null);
+        // Host, Port and Check host key on one line; the button 8 px after Port.
+        self::assertSame('margin: 0 0 0 8px; vertical-align: baseline; white-space: nowrap;', $rules['#relical-check-host-key'] ?? null);
+        // Under the row, each on a line of its own: Host's refusal, Port's refusal, the result (release 4's order 5, 6, 7).
+        self::assertSame('flex: 0 0 100%;', $rules['#dest_host-errors, #dest_port-errors, #relical-host-key-line'] ?? null);
+        self::assertSame('order: 5;', $rules['#dest_host-errors'] ?? null);
+        self::assertSame('order: 6;', $rules['#dest_port-errors'] ?? null);
+        self::assertSame('order: 7;', $rules['#relical-host-key-line'] ?? null);
+        // The result starts at the line's left, which is the Host field's, and is at most the helper width.
+        self::assertSame('display: block; margin-top: 4px; max-width: 500px; font-size: 12px;', $rules['.relical-hint'] ?? null);
+        self::assertSame('overflow-wrap: anywhere;', $rules['#relical-host-key'] ?? null);
+        // The lab checks the same rules on the pages Plesk draws.
+        preg_match('/^HOST_ROW_RULES=\(\n(.*?)\n\)$/ms', (string) file_get_contents(__DIR__ . '/docker/v2-lab.sh'), $m);
+        self::assertNotEmpty($m);
+        preg_match_all("/^\s*'([^']*)'$/m", $m[1], $lab);
+        self::assertContains('#relical-dest-host-key { display: contents; }', $lab[1]);
+        self::assertContains('#dest_host-errors { order: 5; } #dest_port-errors { order: 6; } #relical-host-key-line { order: 7; }', $lab[1]);
+        foreach ($lab[1] as $rule) {
+            self::assertStringContainsString("\n" . $rule . "\n", $add, 'the lab\'s rule ' . $rule);
+        }
+    }
+
+    /** (4) V6, V6a: the Runs cell keeps a time with its word; Last run and Next run each as wide as their own widest cell. */
+    public function testTheJobsListKeepsTimesWithTheirWordsAndSizesItsTimeColumnsApart(): void
+    {
+        self::assertSame(['Daily', 'at 01:00'], BackupJobsView::runsParts('Daily at 01:00'));
+        self::assertSame(['Hourly, every hour', 'at minute 0'], BackupJobsView::runsParts('Hourly, every hour at minute 0'));
+        self::assertSame(['Hourly, every 6 hours', 'at minute 15'], BackupJobsView::runsParts('Hourly, every 6 hours at minute 15'));
+        self::assertSame(['Weekly', 'on Sunday', 'at 01:00'], BackupJobsView::runsParts('Weekly on Sunday at 01:00'));
+        self::assertSame(['Monthly', 'on day 1', 'at 01:00'], BackupJobsView::runsParts('Monthly on day 1 at 01:00'));
+        self::assertSame(['Monthly', 'on the last day', 'at 01:00'], BackupJobsView::runsParts('Monthly on the last day at 01:00'));
+        self::assertSame(['Only when I press Run now'], BackupJobsView::runsParts('Only when I press Run now'));
+
+        $jobs = self::lists()['jobs'];
+        self::assertStringContainsString('<td>Daily <span class="relical-nowrap">at 01:00</span></td>', $jobs);
+        $record = self::job(['files', 'db']);
+        $record['runs'] = ['every' => 'weekly', 'hours' => 0, 'minute' => 0, 'at' => '01:00', 'weekday' => 'sunday', 'month_day' => ''];
+        $rows = BackupJobsView::rows([$record], [], self::report([]), self::call(BackupJobsViewTest::class, 'locks'), [BackupJobsViewTest::class, 'jobUrl'], self::zone(), null, self::v1bNow());
+        self::assertStringContainsString('<td>Weekly <span class="relical-nowrap">on Sunday</span> <span class="relical-nowrap">at 01:00</span></td>', self::call(BackupJobsViewTest::class, 'index', $rows));
+
+        $rules = self::rules('jobs/_style.phtml');
+        self::assertArrayNotHasKey('#relical-jobs-table .relical-list-when', $rules);
+        // Worked out from Open Sans (Plesk's font) at the cell's size: the widest time, "Mon 28 May 2027 23:59", 11.11em;
+        // the "Warning" pill 4.60em (its word 600 at 0.85em and 8 px on each side); a space 0.26em.
+        self::assertSame('width: 16em;', $rules['#relical-jobs-table .relical-list-last-run'] ?? null);
+        self::assertSame('width: 11.2em;', $rules['#relical-jobs-table .relical-list-next-run'] ?? null);
+    }
+
+    /** (5) C16: the Log files tick stands at the field column; Plesk's .form-row::after no longer takes a flex gap before it. */
+    public function testTheLogFilesTickStandsAtTheFieldColumn(): void
+    {
+        $rules = self::rules('jobs/_style.phtml');
+        self::assertSame('flex-direction: row-reverse; justify-content: flex-end; align-items: center;', $rules['#relical-job-logs .form-row'] ?? null);
+        self::assertSame('content: none; display: none;', $rules['#relical-job-logs .form-row::after'] ?? null);
+        foreach (['Add a job' => self::call(BackupJobsViewTest::class, 'add'), 'a job\'s page' => self::jobPage(['files', 'db'])] as $page => $html) {
+            self::assertStringContainsString("\n#relical-job-logs .form-row::after { content: none; display: none; }\n", $html, $page);
+        }
     }
 }

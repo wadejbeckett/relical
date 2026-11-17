@@ -352,11 +352,11 @@ final class BackupJobsViewTest extends TestCase
 
         self::assertSame(['Name', 'Backs up', 'Subscriptions', 'Destination', 'Runs', 'Keeps', 'Last run', 'Next run'], BackupJobsView::COLUMNS);
         self::assertStringContainsString('<li class="active"><a href="/modules/relical/index.php/jobs/index">Jobs</a></li>', $html);
-        self::assertStringContainsString('<th>Name</th><th>Backs up</th><th>Subscriptions</th><th>Destination</th><th>Runs</th><th>Keeps</th><th class="relical-list-when">Last run</th><th class="relical-list-when">Next run</th>', $html);
+        self::assertStringContainsString('<th>Name</th><th>Backs up</th><th>Subscriptions</th><th>Destination</th><th>Runs</th><th>Keeps</th><th class="relical-list-last-run">Last run</th><th class="relical-list-next-run">Next run</th>', $html);
         // SCREENS-4 V5 and V6: Last run in the list form; a name, a pill with its time and each Keep part whole.
         self::assertMatchesRegularExpression(
-            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Website backup</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server</td>\s*<td class="relical-nowrap">Backup server</td>\s*<td>Daily at 01:00</td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*'
-            . '<td class="relical-list-when"><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> today 04:00</span></td>\s*<td class="relical-list-when relical-nowrap">–</td>#u',
+            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Website backup</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server</td>\s*<td class="relical-nowrap">Backup server</td>\s*<td>Daily <span class="relical-nowrap">at 01:00</span></td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*'
+            . '<td class="relical-list-last-run"><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> today 04:00</span></td>\s*<td class="relical-list-next-run relical-nowrap">–</td>#u',
             $html
         );
         self::assertStringContainsString('1 item total', $html);
@@ -400,15 +400,15 @@ final class BackupJobsViewTest extends TestCase
         $html = self::index($rows);
         self::assertMatchesRegularExpression(
             '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j3">Daily backup</a></td>\s*<td>The whole subscription<br><span class="relical-muted">Plesk configuration is not available yet\.</span></td>\s*<td>The whole server \(1\)</td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
-            . '<td>Daily at 01:00</td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap">Thu 12 Nov 01:00</td>#u',
+            . '<td>Daily <span class="relical-nowrap">at 01:00</span></td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*<td class="relical-list-last-run">&ndash;</td>\s*<td class="relical-list-next-run relical-nowrap">Thu 12 Nov 01:00</td>#u',
             $html
         );
         self::assertMatchesRegularExpression(
             '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Hourly sites</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server \(1\)</td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
-            . '<td>Hourly, every hour at minute 0</td>\s*<td><span class="relical-nowrap">24 hours</span> · <span class="relical-nowrap">7 days</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap">Thu 12 Nov 12:15</td>#u',
+            . '<td>Hourly, every hour <span class="relical-nowrap">at minute 0</span></td>\s*<td><span class="relical-nowrap">24 hours</span> · <span class="relical-nowrap">7 days</span></td>\s*<td class="relical-list-last-run">&ndash;</td>\s*<td class="relical-list-next-run relical-nowrap">Thu 12 Nov 12:15</td>#u',
             $html
         );
-        self::assertMatchesRegularExpression('#>Site archive</a></td>.*?<td><span class="relical-nowrap">Every backup</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap">–</td>#su', $html);
+        self::assertMatchesRegularExpression('#>Site archive</a></td>.*?<td><span class="relical-nowrap">Every backup</span></td>\s*<td class="relical-list-last-run">&ndash;</td>\s*<td class="relical-list-next-run relical-nowrap">–</td>#su', $html);
         self::assertStringContainsString('3 items total', $html);
         self::assertSame([], PageMarkup::duplicateIds($html));
     }
@@ -449,7 +449,7 @@ final class BackupJobsViewTest extends TestCase
         $off = BackupJobRules::switched($hourly, false, 'admin', self::NOW);
         self::assertSame(['word' => 'Off', 'class' => 'relical-pill-off', 'text' => ''], $cell($off, self::now()));
         $html = self::index(BackupJobsView::rows([$off], self::DESTINATIONS, $results, self::locks(), [self::class, 'jobUrl'], self::zone(), null, self::now()));
-        self::assertMatchesRegularExpression('#<td><span class="relical-nowrap">24 hours</span> · <span class="relical-nowrap">7 days</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap"><span class="relical-pill relical-pill-off">Off</span></td>#u', $html);
+        self::assertMatchesRegularExpression('#<td><span class="relical-nowrap">24 hours</span> · <span class="relical-nowrap">7 days</span></td>\s*<td class="relical-list-last-run">&ndash;</td>\s*<td class="relical-list-next-run relical-nowrap"><span class="relical-pill relical-pill-off">Off</span></td>#u', $html);
         self::assertSame('—', BackupJobsView::facts($off, $results, self::locks(), self::zone())['next_run']);
     }
 
