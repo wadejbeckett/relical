@@ -1552,10 +1552,6 @@ final class CommandTest extends TestCase
     }
 
     /**
-     * restore-read.php names a job with `--job <id>` last; the core gets it
-     * last as well, and every 0.3.0 read keeps its 0.3.0 arguments.
-     */
-    /**
      * A subscription's Plesk configuration is read from a job only, the
      * server's never from a job, and a subscription's is the
      * administrator's: customers are refused it (task S4-C2).
@@ -1601,6 +1597,10 @@ final class CommandTest extends TestCase
         );
     }
 
+    /**
+     * restore-read.php names a job with `--job <id>` last; the core gets it
+     * last as well, and every 0.3.0 read keeps its 0.3.0 arguments.
+     */
     public function testTheReadsOfAJobCarryTheJob(): void
     {
         self::assertSame(['snapshots', '--subscription', 'example.test', '--job', 'j1'], Command::readCliArgs(['snapshots', 'example.test', '--job', 'j1']));
