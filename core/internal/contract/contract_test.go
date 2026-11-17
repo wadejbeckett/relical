@@ -219,6 +219,31 @@ func TestConfigJobsRoundTrip(t *testing.T) {
 	}
 }
 
+// The configs with jobs take the inventory from inventory_command, never
+// from a static subscriptions list: only under inventory_command does the
+// core refuse a key without an owner file, so a job never backs up into,
+// or thins, the repository of an earlier subscription of the same name
+// ("A re-created subscription in a job").
+func TestJobConfigsTakeTheInventoryFromTheCommand(t *testing.T) {
+	for _, name := range []string{"config-jobs.json", "config-jobs-runs.json"} {
+		doc := object(t, read(t, name))
+		if _, ok := doc["subscriptions"]; ok {
+			t.Errorf("%s has a subscriptions key", name)
+		}
+		cmd, ok := doc["inventory_command"].([]any)
+		if !ok || len(cmd) == 0 {
+			t.Errorf("%s: inventory_command %v", name, doc["inventory_command"])
+		}
+		cfg, err := loadConfigFile(t, read(t, name))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(cfg.InventoryCommand) == 0 || cfg.HasStaticInventory() || len(cfg.Jobs) == 0 {
+			t.Errorf("%s: inventory_command %q, static inventory %v, %d jobs", name, cfg.InventoryCommand, cfg.HasStaticInventory(), len(cfg.Jobs))
+		}
+	}
+}
+
 func loadConfigFile(t *testing.T, b []byte) (*config.Config, error) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "config.json")

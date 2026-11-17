@@ -2256,19 +2256,53 @@ final class BackupJobsView
         return self::pill('OK') + ['time' => $time, 'reason' => ''];
     }
 
-    /** The first failed row ("example.test db:example_wp: <error>"), else the report's warning. */
+    /** The first failed row's reason (failureReason()), else the report's warning. */
     private static function failure(array $result): string
     {
         foreach ($result['rows'] as $row) {
             if (($row['ok'] ?? true) === false) {
-                $what = trim(sprintf('%s %s', is_string($row['subscription'] ?? null) ? $row['subscription'] : '', is_string($row['unit'] ?? null) ? $row['unit'] : ''));
-                $error = is_string($row['error'] ?? null) && $row['error'] !== '' ? $row['error'] : 'failed';
-
-                return $what !== '' ? $what . ': ' . $error : $error;
+                return self::failureReason($row);
             }
         }
 
         return $result['warning'];
+    }
+
+    /**
+     * SCREENS-4 5d: what the page says, after "{subscription}: ", in place
+     * of the core's refusal of a subscription whose repository belongs to
+     * an earlier subscription of the same name (rule 7).
+     */
+    public const RECREATED_SENTENCE = 'This repository belongs to an earlier subscription of the same name.';
+
+    /**
+     * The two fragments of the core's messages that mark that refusal: a
+     * repository recorded as another id's (core keys.CheckOwner), and a key
+     * without an owner file under inventory_command (core checkOwner). The
+     * contract (0.4.0.md, "A re-created subscription in a job") holds them;
+     * they change only together with the core.
+     */
+    public const RECREATED_OTHER_ID = 'belongs to subscription id';
+    public const RECREATED_NO_OWNER = 'but no owner file, so it may belong to an earlier subscription of the same name';
+
+    /**
+     * The reason of one failed result row: "{subscription}: " and
+     * RECREATED_SENTENCE when the core refused a re-created subscription,
+     * else "example.test db:example_wp: <error>" (the subscription and the
+     * unit, each when given, then the error or "failed").
+     *
+     * @param array<string, mixed> $row
+     */
+    public static function failureReason(array $row): string
+    {
+        $subscription = is_string($row['subscription'] ?? null) ? $row['subscription'] : '';
+        $error = is_string($row['error'] ?? null) && $row['error'] !== '' ? $row['error'] : 'failed';
+        if (str_contains($error, self::RECREATED_OTHER_ID) || str_contains($error, self::RECREATED_NO_OWNER)) {
+            return $subscription !== '' ? $subscription . ': ' . self::RECREATED_SENTENCE : self::RECREATED_SENTENCE;
+        }
+        $what = trim(sprintf('%s %s', $subscription, is_string($row['unit'] ?? null) ? $row['unit'] : ''));
+
+        return $what !== '' ? $what . ': ' . $error : $error;
     }
 
     /** @param array<string, string> $destinations */

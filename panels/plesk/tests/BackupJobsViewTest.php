@@ -2570,6 +2570,83 @@ final class BackupJobsViewTest extends TestCase
 
     // S4-C5
 
+    /** The core's refusal of a repository recorded as another id's (keys.go:141-143). */
+    private const CORE_OTHER_ID = 'the repository for example.test belongs to subscription id "17" (recorded in /etc/relical/keys/example.test.id), but the inventory gives id "42": '
+        . 'the name was reused or another subscription was renamed onto it. To start a new repository for this subscription, move /etc/relical/keys/example.test.key, '
+        . '/etc/relical/keys/example.test.id and the repository itself aside; relical never deletes them';
+
+    /** The core's refusal of a key without an owner file under inventory_command (run.go:456-457). */
+    private const CORE_NO_OWNER = 'the repository for example.test has a key (/etc/relical/keys/example.test.key) but no owner file, so it may belong to an earlier subscription of the same name: '
+        . 'if it is this subscription\'s (id "42"), run relical adopt --subscription example.test once to record the id';
+
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function recreatedRows(): iterable
+    {
+        $row = ['subscription' => 'example.test', 'ok' => false, 'time' => '2026-11-11T02:00:04Z'];
+        yield 'another id, website files' => [$row + ['unit' => 'files', 'error' => self::CORE_OTHER_ID]];
+        yield 'another id, a database' => [$row + ['unit' => 'db:example_wp', 'error' => self::CORE_OTHER_ID]];
+        yield 'no owner file, website files' => [$row + ['unit' => 'files', 'error' => self::CORE_NO_OWNER]];
+        yield 'another id, the forget' => [$row + ['unit' => 'repository', 'error' => self::CORE_OTHER_ID]];
+        yield 'no owner file, the forget without a unit' => [$row + ['error' => self::CORE_NO_OWNER]];
+    }
+
+    /**
+     * SCREENS-4 5d: when the first failed row is the core's refusal of a
+     * re-created subscription, the Jobs list's Last run and the job page's
+     * Status give "{subscription}: " and the sentence, without the unit and
+     * without the core's text.
+     *
+     * @dataProvider recreatedRows
+     * @param array<string, mixed> $failed
+     */
+    public function testARecreatedSubscriptionIsNamedInPlainWords(array $failed): void
+    {
+        $results = BackupJobsView::results(0, (string) json_encode(['jobs' => [[
+            'job' => 'j1', 'name' => 'Website backup', 'subscriptions' => 2, 'ok' => false, 'failed' => 2,
+            'last_run' => '2026-11-11T02:00:04Z', 'last_success' => null, 'warning' => 'no good backup yet',
+            'rows' => [
+                ['subscription' => 'other.example.test', 'unit' => 'files', 'ok' => true, 'time' => '2026-11-11T02:00:02Z', 'error' => ''],
+                $failed,
+                ['subscription' => 'third.example.test', 'unit' => 'files', 'ok' => false, 'time' => '2026-11-11T02:00:05Z', 'error' => 'restic: unable to open repository'],
+            ],
+        ]]]), false);
+        $want = 'example.test: This repository belongs to an earlier subscription of the same name.';
+
+        self::assertSame('example.test: ' . BackupJobsView::RECREATED_SENTENCE, $want);
+        self::assertSame($want, BackupJobsView::failureReason($failed));
+        $lastRun = BackupJobsView::rows([self::job()], self::DESTINATIONS, $results, self::locks(), [self::class, 'jobUrl'], self::zone(), null, self::now())[0]['last_run'];
+        self::assertSame(['word' => 'Failed', 'class' => 'relical-pill-fail', 'time' => 'today 04:00', 'reason' => $want], $lastRun);
+        self::assertSame($want, BackupJobsView::facts(self::job(), $results, self::locks(), self::zone())['status']['reason']);
+    }
+
+    /**
+     * The page knows the refusal by the core's two fragments, and every
+     * other failure keeps the built reason; the first failed row decides.
+     */
+    public function testOnlyTheCoresTwoRefusalsAreNamedAsARecreatedSubscription(): void
+    {
+        self::assertSame('belongs to subscription id', BackupJobsView::RECREATED_OTHER_ID);
+        self::assertSame('but no owner file, so it may belong to an earlier subscription of the same name', BackupJobsView::RECREATED_NO_OWNER);
+        self::assertStringContainsString(BackupJobsView::RECREATED_OTHER_ID, self::CORE_OTHER_ID);
+        self::assertStringContainsString(BackupJobsView::RECREATED_NO_OWNER, self::CORE_NO_OWNER);
+
+        self::assertSame('example.test db:example_wp: mysqldump: access denied', BackupJobsView::failureReason(['subscription' => 'example.test', 'unit' => 'db:example_wp', 'ok' => false, 'error' => 'mysqldump: access denied']));
+        self::assertSame('example.test files: failed', BackupJobsView::failureReason(['subscription' => 'example.test', 'unit' => 'files', 'ok' => false, 'error' => '']));
+        self::assertSame('restic: exit 1', BackupJobsView::failureReason(['ok' => false, 'error' => 'restic: exit 1']));
+        self::assertSame(BackupJobsView::RECREATED_SENTENCE, BackupJobsView::failureReason(['ok' => false, 'error' => self::CORE_OTHER_ID]));
+
+        $report = static fn (array $rows): array => BackupJobsView::results(0, (string) json_encode(['jobs' => [[
+            'job' => 'j1', 'name' => 'Website backup', 'subscriptions' => 2, 'ok' => false, 'failed' => count($rows),
+            'last_run' => '2026-11-11T02:00:04Z', 'last_success' => null, 'warning' => 'no good backup yet', 'rows' => $rows,
+        ]]]), false);
+        $reason = static fn (array $results): string => BackupJobsView::facts(self::job(), $results, self::locks(), self::zone())['status']['reason'];
+        $dump = ['subscription' => 'example.test', 'unit' => 'db:example_wp', 'ok' => false, 'time' => '2026-11-11T02:00:04Z', 'error' => 'mysqldump: access denied'];
+        $recreated = ['subscription' => 'other.example.test', 'unit' => 'files', 'ok' => false, 'time' => '2026-11-11T02:00:05Z', 'error' => str_replace('example.test', 'other.example.test', self::CORE_OTHER_ID)];
+
+        self::assertSame('example.test db:example_wp: mysqldump: access denied', $reason($report([$dump, $recreated])));
+        self::assertSame('other.example.test: This repository belongs to an earlier subscription of the same name.', $reason($report([$recreated, $dump])));
+    }
+
     // S4-E4a
 
     // S4-E4b
