@@ -1313,7 +1313,12 @@ add_job() {
     fi
     out=$(postForm admin "$M/jobs/add" "$WORK/job-add-s2.html" "${f[@]}")
     grep -q '"redirect":"\\/modules\\/relical\\/index.php\\/jobs\\/index"' <<<"$out" || fail "Add a job '$name' did not save: $(head -c 600 <<<"$out")"
-    [ "$old" = 1 ] || msg_page admin "$M/jobs/index" "$WORK/jobs-after-add.html" "Job $name saved." "J1 on the Jobs tab after Save on Add a job"
+    # J1 ends with a full stop since release 5 (SCREENS-4 section 9).
+    if [ "$old" = 0 ]; then
+        msg_page admin "$M/jobs/index" "$WORK/jobs-after-add.html" "Job $name saved." "J1 on the Jobs tab after Save on Add a job"
+    elif [ "$old" = 4 ]; then
+        msg_page admin "$M/jobs/index" "$WORK/jobs-after-add.html" "Job $name saved" "J1 of release 4 on the Jobs tab after Save on Add a job"
+    fi
     JOB_ID=$(job_id "$name")
 }
 
