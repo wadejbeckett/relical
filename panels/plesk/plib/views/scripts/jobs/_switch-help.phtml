@@ -1,0 +1,37 @@
+<?php
+/**
+ * "How to switch Relical on" (SCREENS-4 3e): a link-button and the box it
+ * opens under its line, with the five paragraphs of 3e. Add a job
+ * includes it in the Subscriptions row (_subscriptions.phtml), whose
+ * script shows the button only after the amber "0 subscriptions" of
+ * "Subscriptions that have Relical switched on" and sets the button on
+ * that line and the box under it; a saved job's page includes it too
+ * (SCREENS-4 5a), with $relicalSwitchShown true when its count is 0.
+ *
+ * Pressing the button opens the box and turns its arrow down, as More
+ * options does; pressing again closes it. Nothing leaves the page. The
+ * box opens closed; without the script it stays closed.
+ *
+ * @var pm_View $this
+ * @var bool $relicalSwitchShown whether the button shows as the page is drawn (default false)
+ */
+use Noiz\Relical\BackupJobsView;
+
+$e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$relicalSwitch = BackupJobsView::subscriptionIds()['switch'];
+$relicalSwitchShown = isset($relicalSwitchShown) && $relicalSwitchShown === true;
+?>
+<button type="button" class="relical-link" id="<?php echo $e($relicalSwitch['how']); ?>" aria-expanded="false" aria-controls="<?php echo $e($relicalSwitch['box']); ?>"<?php echo $relicalSwitchShown ? '' : ' hidden'; ?>><span class="relical-more-arrow">›</span> <?php echo $e(BackupJobsView::SWITCH_HOW); ?></button>
+<div class="relical-switch-help" id="<?php echo $e($relicalSwitch['box']); ?>" hidden>
+    <?php foreach (BackupJobsView::SWITCH_HELP as $paragraph): ?>
+    <p><?php echo $e($paragraph); ?></p>
+    <?php endforeach; ?>
+</div>
+<script type="text/javascript">
+(function () {
+    var how = document.getElementById('<?php echo $e($relicalSwitch['how']); ?>');
+    var help = document.getElementById('<?php echo $e($relicalSwitch['box']); ?>');
+    if (!how || !help) { return; }
+    how.addEventListener('click', function () { help.hidden = !help.hidden; how.setAttribute('aria-expanded', help.hidden ? 'false' : 'true'); });
+})();
+</script>

@@ -157,6 +157,8 @@ class JobsController extends pm_Controller_Action
         $count = self::subscriptionCount();
         $this->view->subscriptions = BackupJobsView::subscriptionCount($count);
         $this->view->subscriptionsHelp = BackupJobsView::subscriptionsHelp($count);
+        // The Subscriptions row asks its counts, lists and picker items here (SCREENS-4 3b, 3c).
+        $this->view->coverageUrl = pm_Context::getActionUrl('jobs', 'coverage');
         $forecast = BackupJobsView::forecast([$form, 'getValue'], null, self::nextRunsCli(), new DateTimeImmutable('now'));
         // After a refused save the line under Keep does not repeat a Keep field's refusal (SCREENS-4 V7).
         $forecast = BackupJobsView::keepSaidOnce($forecast, static fn (string $element): bool => $form->getElement($element) !== null && $form->getElement($element)->hasErrors());

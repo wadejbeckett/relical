@@ -12,10 +12,12 @@
  * wrapping flex line on one baseline; Port's own row and its value give
  * their children to that line (display: contents), and Port's row draws
  * no ::before or ::after, since Plesk's .form-row::after is a block that
- * broke the line after Port. The host key box is a column: Check host key,
- * and its result line right under it, at the button's x (SCREENS-4 V4a).
- * Host's and Port's errors each take a line of their own under the row,
- * in that order; Port keeps Plesk's ordinary colours when only Host is
+ * broke the line after Port. The host key box gives Check host key and
+ * its result line to that line too (display: contents). Under the row,
+ * each on a line of its own at the field column: Host's error, Port's
+ * error, then the host key result (SCREENS-4 V4a, measured 17 November:
+ * a result under the button was a narrow column at 1024 and 800 px).
+ * Port keeps Plesk's ordinary colours when only Host is
  * refused (browser-check.md, slice 3, findings 1 and 3, measured in the
  * lab's browser).
  *
@@ -23,9 +25,15 @@
  * whose row can be used now also carries relical-label-live, which takes
  * the colour of the text around it in place of the grey (V1); a label
  * stands on its row's first line, on the baseline of the first control or
- * text (V2); main buttons are Plesk's own "btn action" (V3); a helper line
- * or a button's result carries Plesk's class hint, which gives its size
- * and colour, and is at most 500 px wide (V4, V4a). On a saved
+ * text (V2); main buttons are Plesk's own "btn action" (V3), and one of
+ * our own markup outside a Plesk form (a toolbar, an Overview step) takes
+ * the box of .relical-button beside it: Plesk's btn has no border, so its
+ * padding is .relical-button's plus that border's pixel, and the font is
+ * the page's (34 px high, 14 px, 400, measured 17 November); its colours
+ * stay Plesk's. A helper line or a button's result carries Plesk's class
+ * hint, which gives its colour, is 12 px (the size of Plesk's span.hint,
+ * whose own size rule reaches only a .form-row) and at most 500 px wide
+ * (V4, V4a). On a saved
  * destination's page the toolbar is a wrapping line and the result of
  * Test connection takes the line under it, at the button's x. No colour
  * value of ours is added for any of these. A list (Jobs, Destinations,
@@ -64,21 +72,22 @@
 .relical-code { font-family: monospace; background: #f3f3f3; padding: 0 4px; border-radius: 3px; }
 .relical-key { font-family: monospace; width: 100%; max-width: 640px; box-sizing: border-box; }
 .relical-copy-row { display: flex; gap: 8px; align-items: center; max-width: 720px; }
-.relical-hint { display: block; margin-top: 4px; max-width: 500px; }
+.relical-hint { display: block; margin-top: 4px; max-width: 500px; font-size: 12px; }
 .relical-dest-rows { margin: 0 0 16px; }
 .relical-dest-rows .relical-row { display: flex; align-items: baseline; margin: 8px 0; }
 .relical-dest-rows .relical-label { width: 216px; flex: none; color: #555; }
 .relical-dest-rows .relical-label-live { color: inherit; }
 .relical-toolbar .btn.action { margin-right: 8px; }
+.relical-toolbar .btn.action, .relical-step-action .btn.action { padding: 7px 13px; font: inherit; vertical-align: baseline; }
 #dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: baseline; }
 #dest_host-form-row > .field-value > #dest_host { margin-bottom: 0; }
 #dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }
 #dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }
-#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; flex: 1 1 0; margin: 0 0 0 8px; }
-#relical-check-host-key { margin: 0; vertical-align: baseline; white-space: nowrap; }
+#relical-dest-host-key { display: contents; }
+#relical-check-host-key { margin: 0 0 0 8px; vertical-align: baseline; white-space: nowrap; }
 #relical-host-key { overflow-wrap: anywhere; }
-#dest_host-errors, #dest_port-errors { flex: 0 0 100%; }
-#dest_host-errors { order: 5; } #dest_port-errors { order: 6; }
+#dest_host-errors, #dest_port-errors, #relical-host-key-line { flex: 0 0 100%; }
+#dest_host-errors { order: 5; } #dest_port-errors { order: 6; } #relical-host-key-line { order: 7; }
 #relical-dest-toolbar { display: flex; flex-wrap: wrap; align-items: baseline; }
 #relical-dest-toolbar > #relical-probe-line { order: 1; flex: 0 0 100%; }
 #dest_host-form-row.error #dest_port-form-row:not(.error) #dest_port { border-color: #b5b5b5; background-color: #fff; }

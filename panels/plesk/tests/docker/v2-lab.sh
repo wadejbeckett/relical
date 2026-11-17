@@ -1595,7 +1595,7 @@ slice_2() {
     [ "$(get admin "$M/jobs/index" "$WORK/jobs-s2-0.html")" = 200 ] || fail "the Jobs list"
     fix_check jobslist "$WORK/jobs-s2-0.html"
     n=$(list_time "$SLOT")
-    [ "$(grep -c "<td class=\"relical-list-when relical-nowrap\">$n</td>" "$WORK/jobs-s2-0.html")" = 2 ] || fail "the Jobs list does not show both new jobs with the next run '$n'"
+    [ "$(grep -c "<td class=\"relical-list-next-run relical-nowrap\">$n</td>" "$WORK/jobs-s2-0.html")" = 2 ] || fail "the Jobs list does not show both new jobs with the next run '$n'"
     grep -q '<td><span class="relical-nowrap">Every backup</span></td>' "$WORK/jobs-s2-0.html" || fail "the Jobs list does not show Keeps 'Every backup' for Site archive"
     delay_h=$(due_started "$jh" "$SLOT" "$mark")
     delay_a=$(due_started "$ja" "$SLOT" "$mark")
@@ -2099,20 +2099,22 @@ msg_page() {
 # page as S3-F1 draws it (browser-check.md, slice 3, findings 1 and 3):
 # a wrapping flex line with Port and Check host key in it, the Port row's
 # ::before and ::after (Plesk's clearing block) off, and the two error
-# lines under it, in that order. Since S4-V1a (SCREENS-4 V4a) the line
-# stands on one baseline and the host key box is a column, so the host
-# key line stands under Check host key, at the button's x; the column
-# takes what is left of Host's line and its result wraps inside it, so
-# the result never widens the box and moves the button.
+# lines under it, in that order. Since S4-V2 (SCREENS-4 V4a, measured
+# 17 November) the line stands on one baseline, the host key box gives
+# Check host key and its result line to it (display: contents), and the
+# result takes a line of its own under the whole row, after Host's and
+# Port's errors, starting at the Host field's x (release 4's order 5,
+# 6, 7); the result line is a helper line, at most 500 px wide.
 HOST_ROW_RULES=(
     '#dest_host-form-row > .field-value { display: flex; flex-wrap: wrap; align-items: baseline; }'
     '#dest_host-form-row #dest_port-form-row, #dest_host-form-row #dest_port-form-row > .field-value { display: contents; }'
     '#dest_host-form-row #dest_port-form-row::before, #dest_host-form-row #dest_port-form-row::after { content: none; display: none; }'
-    '#relical-dest-host-key { display: inline-flex; flex-direction: column; align-items: flex-start; flex: 1 1 0; margin: 0 0 0 8px; }'
-    '#relical-check-host-key { margin: 0; vertical-align: baseline; white-space: nowrap; }'
+    '#relical-dest-host-key { display: contents; }'
+    '#relical-check-host-key { margin: 0 0 0 8px; vertical-align: baseline; white-space: nowrap; }'
     '#relical-host-key { overflow-wrap: anywhere; }'
-    '#dest_host-errors, #dest_port-errors { flex: 0 0 100%; }'
-    '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; }'
+    '#dest_host-errors, #dest_port-errors, #relical-host-key-line { flex: 0 0 100%; }'
+    '#dest_host-errors { order: 5; } #dest_port-errors { order: 6; } #relical-host-key-line { order: 7; }'
+    '.relical-hint { display: block; margin-top: 4px; max-width: 500px; font-size: 12px; }'
 )
 # host_row_rules <page>: the page's own content holds every rule of
 # HOST_ROW_RULES (fix pass check 7).

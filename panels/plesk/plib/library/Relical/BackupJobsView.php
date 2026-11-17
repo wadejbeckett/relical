@@ -51,6 +51,13 @@ final class BackupJobsView
         'runs_at_hour' => 'job_runs_at_hour',
         'runs_at_minute' => 'job_runs_at_minute',
         'keep_mode' => 'job_keep_mode',
+        // The chips of the three pickers and of Except, each the GUIDs
+        // joined by "," (hidden elements the page's script writes;
+        // SCREENS-4 3c). Empty without the script.
+        'covers_plans' => 'job_covers_plans',
+        'covers_clients' => 'job_covers_clients',
+        'covers_subscriptions' => 'job_covers_subscriptions',
+        'except' => 'job_except',
     ];
     /** The six Keep sentences' boxes, in the order of SCREENS-3 6g. */
     public const KEEP_ELEMENTS = [
@@ -163,18 +170,80 @@ final class BackupJobsView
         'server' => 'Every subscription. New ones are included as they are created.',
         'switched_on' => 'Switched on by their service plan or an add-on plan, for example from your billing system.',
     ];
-    /** The disabled button beside a Subscriptions radio (markup of ours, never posted). */
-    public const COVERS_BUTTONS = [
-        'server' => 'Show them',
+    /** The button that opens a choice's picker (SCREENS-4 3a, 3c; markup of ours, never posted). */
+    public const COVERS_CHOOSE = [
         'plans' => 'Choose service plans',
         'clients' => 'Choose',
         'subscriptions' => 'Choose subscriptions',
     ];
-    /** The second sentence of the server helper when Plesk cannot count the subscriptions. */
-    public const COUNT_UNKNOWN = 'The number of subscriptions could not be read now; the job still takes every subscription.';
+    /** The placeholder of each picker's search box (3c). */
+    public const PICKER_SEARCH = [
+        'plans' => 'Search service plans',
+        'clients' => 'Search customers and resellers',
+        'subscriptions' => 'Search subscriptions',
+        'except' => 'Search subscriptions',
+    ];
+    // The count and Show them of each choice (3b).
+    public const COUNTING = 'Counting…';
+    public const COUNT_SEPARATOR = ' · ';
+    public const COUNT_ONE = '1 subscription';
+    public const COUNT_MANY = '%d subscriptions';
+    public const SHOW_THEM = 'Show them';
+    public const HIDE_THEM = 'Hide them';
+    /** The helper's second sentence when a count cannot be had: the reason, then COUNT_FAILED_WHAT of the choice. */
+    public const COUNT_FAILED = 'The number of subscriptions could not be worked out now: %s. The job still takes %s.';
+    public const COUNT_FAILED_WHAT = [
+        'server' => 'every subscription',
+        'switched_on' => 'every subscription that has Relical switched on',
+        'plans' => 'the subscriptions on these service plans',
+        'clients' => 'the subscriptions of these customers or resellers',
+        'subscriptions' => 'the subscriptions chosen',
+    ];
+    /** The reason when Plesk could not list the subscriptions as the page was drawn (the built count). */
+    public const COUNT_NOT_LISTED = 'Plesk did not list the subscriptions';
+    // The list under Show them (3b).
+    public const LIST_COLUMNS = ['Subscription', 'Customer or reseller', 'Service plan'];
+    public const LIST_LOCKED = 'Locked';
+    public const LIST_LOCKED_LINE = 'Set on the subscription itself: changes to its service plan and add-on plans reach it only after it is unlocked and synced in Plesk.';
+    public const LIST_MORE_ONE = '1 more is not shown.';
+    public const LIST_MORE = '%d more are not shown.';
+    public const ITEMS_TOTAL_ONE = '1 item total';
+    public const ITEMS_TOTAL = '%d items total';
+    public const LIST_FAILED = 'The list could not be worked out now: %s.';
+    // The pickers (3c).
+    public const MATCH_LIMIT = 50;
+    public const MATCH_MORE_ONE = '1 more match. Type more to narrow the list.';
+    public const MATCH_MORE = '%d more match. Type more to narrow the list.';
+    public const MATCH_NONE = 'Nothing matches %s.';
+    public const CHIP_REMOVE = 'Remove %s';
+    public const CHIP_NOT_IN_CHOICE = ' (not in the choice above)';
+    public const CHIP_GONE = 'No longer in Plesk';
+    /** The mark of a chip's button; its name for screen readers is CHIP_REMOVE. */
+    public const CHIP_CROSS = '×';
+    /** How long the page waits for jobs/coverage before it gives NEXT_RUNS_UNREACHABLE as the reason, in milliseconds. */
+    public const COVERAGE_WAIT_MS = 25000;
+    /**
+     * How long the page waits after a chip or a choice changes before it
+     * asks jobs/coverage, in milliseconds: a burst of clicks sends one
+     * count, each request of which reads every webspace as root.
+     */
+    public const COVERAGE_SETTLE_MS = 300;
     public const EXCEPT = 'Except';
     public const EXCEPT_BUTTON = 'Choose subscriptions';
     public const EXCEPT_HELP = 'Left out of this job although the choice above includes them.';
+    // Except (3d).
+    public const EXCEPT_LEFT_OUT_ONE = '1 left out';
+    public const EXCEPT_LEFT_OUT = '%d left out';
+    public const EXCEPT_NOT_USED = 'Except is not used with Only these subscriptions.';
+    // "How to switch Relical on" (3e), drawn by jobs/_switch-help.phtml.
+    public const SWITCH_HOW = 'How to switch Relical on';
+    public const SWITCH_HELP = [
+        'Relical is switched on for a subscription by the permission "Backup with Relical" on its service plan or on one of its add-on plans. It is off on every plan until you tick it.',
+        '1. In Plesk, open Service Plans › Add-on Plans and add an add-on plan, for example "Backup". On its Permissions tab tick "Backup with Relical" and press Update & Sync.',
+        '2. Add that add-on plan to a subscription: Subscriptions, tick the subscription, Change Plan, choose Add beside the add-on plan, then OK. Your billing system can add and remove it for you when a customer buys or cancels backups.',
+        '3. Or tick "Backup with Relical" on the Permissions tab of a service plan: every subscription on that plan is then switched on.',
+        '4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until it is unlocked and synced in Plesk.',
+    ];
     /** A Subscriptions choice no screen offers: the whole save is refused. */
     public const COVERS_BAD = 'Subscriptions must be the whole server';
     /** A post whose ticks are not a list (no screen sends one). */
@@ -471,6 +540,23 @@ final class BackupJobsView
     }
 
     /**
+     * The Runs cell of the Jobs list in phrases (SCREENS-4 V6): the text
+     * of runsText() cut before each " on " and " at ", so that the list
+     * keeps a time with its word ("at 01:00", "at minute 0", "on Sunday")
+     * and breaks only before "on" or "at". The first part is the lead
+     * ("Daily", "Hourly, every 6 hours"); the page puts each later part in
+     * a span that does not break.
+     *
+     * @return non-empty-list<string>
+     */
+    public static function runsParts(string $text): array
+    {
+        $parts = preg_split('/ (?=(?:on|at) )/', $text);
+
+        return $parts === false || $parts === [] ? [$text] : $parts;
+    }
+
+    /**
      * The Keeps cell (SCREENS-3 8c): the rows above 0, in order, joined by
      * " · ": "14 days · 8 weeks · 12 months", "24 hours · 7 days",
      * "1 year", "newest 10". A Keep written before years reads them as 0.
@@ -715,6 +801,12 @@ final class BackupJobsView
             self::field(self::ELEMENTS['covers'], 'radio', '', self::COVERS_BUILT, false, self::coversOptions(), '', ['disable' => self::notBuiltCovers()]),
             self::field(self::ELEMENTS['leave_out_logs'], 'checkbox', self::LEAVE_OUT_LOGS, $from === null || $from['leave_out_logs'] === true ? '1' : '0', false),
             self::field(self::ELEMENTS['run_now'], 'hidden', '', '', false),
+            // The chips of the pickers and of Except (SCREENS-4 3c): empty
+            // as the page opens; the page's script writes them.
+            self::field(self::ELEMENTS['covers_plans'], 'hidden', '', '', false),
+            self::field(self::ELEMENTS['covers_clients'], 'hidden', '', '', false),
+            self::field(self::ELEMENTS['covers_subscriptions'], 'hidden', '', '', false),
+            self::field(self::ELEMENTS['except'], 'hidden', '', '', false),
         ];
         if ($destinations !== []) {
             $fields[] = self::field(self::ELEMENTS['destination'], 'select', 'Destination', $destination, true, ['' => self::CHOOSE_DESTINATION] + $destinations);
@@ -944,14 +1036,20 @@ final class BackupJobsView
 
     /**
      * The helper under "The whole server" (6d): what the choice means, and,
-     * when Plesk cannot count the subscriptions, that the job still takes
-     * every one of them.
+     * when Plesk cannot count the subscriptions, 3b's sentence that the
+     * job still takes every one of them.
      */
     public static function subscriptionsHelp(?int $count): string
     {
         $help = self::COVERS_HELP['server'];
 
-        return self::subscriptionCount($count) === '' ? $help . ' ' . self::COUNT_UNKNOWN : $help;
+        return self::subscriptionCount($count) === '' ? $help . ' ' . self::countFailed('server', self::COUNT_NOT_LISTED) : $help;
+    }
+
+    /** 3b's second sentence of a choice's helper: the count of $kind could not be had, for $reason. */
+    public static function countFailed(string $kind, string $reason): string
+    {
+        return sprintf(self::COUNT_FAILED, $reason, self::COUNT_FAILED_WHAT[$kind]);
     }
 
     /**
@@ -1377,9 +1475,10 @@ final class BackupJobsView
      * What Add a job's page script needs: the element names, the order of
      * the rows, the Keep boxes in the order of the Keep row with the words
      * after each, the rows that hide (hours, newest) and the hours count
-     * Hourly sets, the boxes that belong under a radio of Back up and of
-     * Subscriptions, the parts this version builds (the ticks it may
-     * un-grey), More options with the Leave out row, and Save and run now.
+     * Hourly sets, the boxes that belong under a radio of Back up, the
+     * parts this version builds (the ticks it may un-grey), More options
+     * with the Leave out row, and Save and run now. The Subscriptions row
+     * has a script and a config of its own (subscriptionsScript()).
      */
     public static function formScript(): array
     {
@@ -1401,8 +1500,6 @@ final class BackupJobsView
             // Keep every backup greys the six sentences with the shared grey.
             'greyed' => NotAvailable::NOTE_CLASS,
             'backUp' => ['boxes' => ['whole' => 'relical-job-whole', 'parts' => 'relical-job-parts'], 'built' => BackupJobRules::BUILT_SOURCES],
-            // The count of The whole server and its Show them stand on the radio's line (SCREENS-4 C15).
-            'covers' => ['box' => 'relical-job-covers-choice', 'boxes' => self::coversBoxes(), 'countLine' => 'relical-job-count-line'],
             'more' => self::moreScript(),
             'destinationNone' => 'relical-job-destination-none',
             'saveRun' => ['id' => 'relical-save-run', 'label' => self::SAVE_RUN],
@@ -1453,6 +1550,115 @@ final class BackupJobsView
         }
 
         return $boxes;
+    }
+
+    /** The pickers of Add a job's Subscriptions row (SCREENS-4 3c): the three choices that take chips, and Except. */
+    public const PICKERS = ['plans', 'clients', 'subscriptions', 'except'];
+
+    /**
+     * The ids of the Subscriptions row (SCREENS-4 3a to 3e), our own
+     * markup: per choice the node that stands on its radio's line
+     * (`line`; for a choice with a picker its button and its count line
+     * `countLine`), the count, Show them, its list and the helper that takes
+     * 3b's second sentence; per picker its box, the button that opens it,
+     * the search box, the matches and the chips; the Except line; the
+     * switch help.
+     *
+     * @return array{kinds: array<string, array{line: string, countLine: string, count: string, show: string, list: string, help: string}>, pickers: array<string, array{box: string, button: string, search: string, matches: string, chips: string}>, except: array{line: string, count: string, help: string}, switch: array{how: string, box: string}}
+     */
+    public static function subscriptionIds(): array
+    {
+        $kinds = [];
+        foreach (array_keys(self::COVERS_MODES) as $kind) {
+            $d = str_replace('_', '-', $kind);
+            $server = $kind === 'server';
+            $kinds[$kind] = [
+                'line' => $server ? 'relical-job-count-line' : (isset(self::COVERS_CHOOSE[$kind]) ? 'relical-job-line-' . $d : 'relical-job-count-line-' . $d),
+                'countLine' => $server ? 'relical-job-count-line' : 'relical-job-count-line-' . $d,
+                'count' => $server ? 'relical-job-count' : 'relical-job-count-' . $d,
+                'show' => $server ? 'relical-job-show-them' : 'relical-job-show-them-' . $d,
+                'list' => 'relical-job-list-' . $d,
+                'help' => 'relical-job-help-' . $d,
+            ];
+        }
+        $pickers = [];
+        foreach (self::PICKERS as $picker) {
+            $pickers[$picker] = [
+                'box' => 'relical-job-picker-' . $picker,
+                'button' => $picker === 'except' ? 'relical-job-except-button' : 'relical-job-choose-' . $picker,
+                'search' => 'relical-job-search-' . $picker,
+                'matches' => 'relical-job-matches-' . $picker,
+                'chips' => 'relical-job-chips-' . $picker,
+            ];
+        }
+
+        return [
+            'kinds' => $kinds,
+            'pickers' => $pickers,
+            'except' => ['line' => 'relical-job-except', 'count' => 'relical-job-except-count', 'help' => 'relical-job-except-help'],
+            'switch' => ['how' => 'relical-switch-how', 'box' => 'relical-switch-help'],
+        ];
+    }
+
+    /**
+     * What the Subscriptions row's script needs (SCREENS-4 3a to 3e): the
+     * action jobs/coverage ($url) and the fields it posts, the radios and
+     * the four hidden elements the chips are written into, the ids of
+     * subscriptionIds() and the boxes under the radios, and every word the
+     * script writes, so the script's own text holds none.
+     */
+    public static function subscriptionsScript(string $url): array
+    {
+        return [
+            'url' => $url,
+            'post' => ['op' => self::COVERAGE_OP, 'kind' => self::COVERAGE_KIND, 'picker' => self::COVERAGE_PICKER],
+            'covers' => self::ELEMENTS['covers'],
+            'lists' => [
+                'plans' => self::ELEMENTS['covers_plans'],
+                'clients' => self::ELEMENTS['covers_clients'],
+                'subscriptions' => self::ELEMENTS['covers_subscriptions'],
+                'except' => self::ELEMENTS['except'],
+            ],
+            'ids' => self::subscriptionIds(),
+            'choice' => 'relical-job-covers-choice',
+            'boxes' => self::coversBoxes(),
+            'help' => self::COVERS_HELP,
+            'wait' => self::COVERAGE_WAIT_MS,
+            'settle' => self::COVERAGE_SETTLE_MS,
+            'matchLimit' => self::MATCH_LIMIT,
+            'greyed' => NotAvailable::NOTE_CLASS,
+            'pills' => ['zero' => 'relical-pill relical-pill-warn', 'locked' => 'relical-pill relical-pill-info'],
+            'words' => [
+                'counting' => self::COUNTING,
+                'separator' => self::COUNT_SEPARATOR,
+                'one' => self::COUNT_ONE,
+                'many' => self::COUNT_MANY,
+                'show' => self::SHOW_THEM,
+                'hide' => self::HIDE_THEM,
+                'failed' => self::COUNT_FAILED,
+                'what' => self::COUNT_FAILED_WHAT,
+                'unreachable' => self::NEXT_RUNS_UNREACHABLE,
+                'columns' => self::LIST_COLUMNS,
+                'locked' => self::LIST_LOCKED,
+                'lockedLine' => self::LIST_LOCKED_LINE,
+                'moreOne' => self::LIST_MORE_ONE,
+                'more' => self::LIST_MORE,
+                'totalOne' => self::ITEMS_TOTAL_ONE,
+                'total' => self::ITEMS_TOTAL,
+                'listFailed' => self::LIST_FAILED,
+                'matchMoreOne' => self::MATCH_MORE_ONE,
+                'matchMore' => self::MATCH_MORE,
+                'matchNone' => self::MATCH_NONE,
+                'remove' => self::CHIP_REMOVE,
+                'notInChoice' => self::CHIP_NOT_IN_CHOICE,
+                'gone' => self::CHIP_GONE,
+                'cross' => self::CHIP_CROSS,
+                'leftOutOne' => self::EXCEPT_LEFT_OUT_ONE,
+                'leftOut' => self::EXCEPT_LEFT_OUT,
+                'exceptHelp' => self::EXCEPT_HELP,
+                'exceptNotUsed' => self::EXCEPT_NOT_USED,
+            ],
+        ];
     }
 
     /** More options: the link-button, its box and the Leave out row inside it. */

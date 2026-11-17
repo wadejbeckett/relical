@@ -268,6 +268,7 @@ final class BackupJobsViewTest extends TestCase
             'forecast' => self::forecast(self::values($fields), null),
             'runsZone' => BackupJobsView::runsZone('Server time: SAST (UTC+2)'),
             'nextRunsUrl' => '/modules/relical/index.php/jobs/next-runs',
+            'coverageUrl' => '/modules/relical/index.php/jobs/coverage',
             'jobId' => '',
             'form' => self::form($fields, $errors),
             'backUrl' => '/jobs/index',
@@ -351,11 +352,11 @@ final class BackupJobsViewTest extends TestCase
 
         self::assertSame(['Name', 'Backs up', 'Subscriptions', 'Destination', 'Runs', 'Keeps', 'Last run', 'Next run'], BackupJobsView::COLUMNS);
         self::assertStringContainsString('<li class="active"><a href="/modules/relical/index.php/jobs/index">Jobs</a></li>', $html);
-        self::assertStringContainsString('<th>Name</th><th>Backs up</th><th>Subscriptions</th><th>Destination</th><th>Runs</th><th>Keeps</th><th class="relical-list-when">Last run</th><th class="relical-list-when">Next run</th>', $html);
+        self::assertStringContainsString('<th>Name</th><th>Backs up</th><th>Subscriptions</th><th>Destination</th><th>Runs</th><th>Keeps</th><th class="relical-list-last-run">Last run</th><th class="relical-list-next-run">Next run</th>', $html);
         // SCREENS-4 V5 and V6: Last run in the list form; a name, a pill with its time and each Keep part whole.
         self::assertMatchesRegularExpression(
-            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Website backup</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server</td>\s*<td class="relical-nowrap">Backup server</td>\s*<td>Daily at 01:00</td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*'
-            . '<td class="relical-list-when"><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> today 04:00</span></td>\s*<td class="relical-list-when relical-nowrap">–</td>#u',
+            '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Website backup</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server</td>\s*<td class="relical-nowrap">Backup server</td>\s*<td>Daily <span class="relical-nowrap">at 01:00</span></td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*'
+            . '<td class="relical-list-last-run"><span class="relical-nowrap"><span class="relical-pill relical-pill-ok">OK</span> today 04:00</span></td>\s*<td class="relical-list-next-run relical-nowrap">–</td>#u',
             $html
         );
         self::assertStringContainsString('1 item total', $html);
@@ -399,15 +400,15 @@ final class BackupJobsViewTest extends TestCase
         $html = self::index($rows);
         self::assertMatchesRegularExpression(
             '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j3">Daily backup</a></td>\s*<td>The whole subscription<br><span class="relical-muted">Plesk configuration is not available yet\.</span></td>\s*<td>The whole server \(1\)</td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
-            . '<td>Daily at 01:00</td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap">Thu 12 Nov 01:00</td>#u',
+            . '<td>Daily <span class="relical-nowrap">at 01:00</span></td>\s*<td><span class="relical-nowrap">14 days</span> · <span class="relical-nowrap">8 weeks</span> · <span class="relical-nowrap">12 months</span></td>\s*<td class="relical-list-last-run">&ndash;</td>\s*<td class="relical-list-next-run relical-nowrap">Thu 12 Nov 01:00</td>#u',
             $html
         );
         self::assertMatchesRegularExpression(
             '#<td class="relical-nowrap"><a href="/jobs/edit\?id=j1">Hourly sites</a></td>\s*<td>Website files and databases</td>\s*<td>The whole server \(1\)</td>\s*<td class="relical-nowrap">Lab SFTP server</td>\s*'
-            . '<td>Hourly, every hour at minute 0</td>\s*<td><span class="relical-nowrap">24 hours</span> · <span class="relical-nowrap">7 days</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap">Thu 12 Nov 12:15</td>#u',
+            . '<td>Hourly, every hour <span class="relical-nowrap">at minute 0</span></td>\s*<td><span class="relical-nowrap">24 hours</span> · <span class="relical-nowrap">7 days</span></td>\s*<td class="relical-list-last-run">&ndash;</td>\s*<td class="relical-list-next-run relical-nowrap">Thu 12 Nov 12:15</td>#u',
             $html
         );
-        self::assertMatchesRegularExpression('#>Site archive</a></td>.*?<td><span class="relical-nowrap">Every backup</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap">–</td>#su', $html);
+        self::assertMatchesRegularExpression('#>Site archive</a></td>.*?<td><span class="relical-nowrap">Every backup</span></td>\s*<td class="relical-list-last-run">&ndash;</td>\s*<td class="relical-list-next-run relical-nowrap">–</td>#su', $html);
         self::assertStringContainsString('3 items total', $html);
         self::assertSame([], PageMarkup::duplicateIds($html));
     }
@@ -448,7 +449,7 @@ final class BackupJobsViewTest extends TestCase
         $off = BackupJobRules::switched($hourly, false, 'admin', self::NOW);
         self::assertSame(['word' => 'Off', 'class' => 'relical-pill-off', 'text' => ''], $cell($off, self::now()));
         $html = self::index(BackupJobsView::rows([$off], self::DESTINATIONS, $results, self::locks(), [self::class, 'jobUrl'], self::zone(), null, self::now()));
-        self::assertMatchesRegularExpression('#<td><span class="relical-nowrap">24 hours</span> · <span class="relical-nowrap">7 days</span></td>\s*<td class="relical-list-when">&ndash;</td>\s*<td class="relical-list-when relical-nowrap"><span class="relical-pill relical-pill-off">Off</span></td>#u', $html);
+        self::assertMatchesRegularExpression('#<td><span class="relical-nowrap">24 hours</span> · <span class="relical-nowrap">7 days</span></td>\s*<td class="relical-list-last-run">&ndash;</td>\s*<td class="relical-list-next-run relical-nowrap"><span class="relical-pill relical-pill-off">Off</span></td>#u', $html);
         self::assertSame('—', BackupJobsView::facts($off, $results, self::locks(), self::zone())['next_run']);
     }
 
@@ -746,7 +747,7 @@ final class BackupJobsViewTest extends TestCase
             ['job_name', 'job_back_up', '#relical-job-subscriptions', '#relical-job-runs', '#relical-job-type', '#relical-job-keep', 'job_destination', '#relical-job-more'],
             PageMarkup::config($html, 'relical-job')['order']
         );
-        self::assertStringNotContainsString('placeholder=', $html, 'the name field opens filled, with no placeholder');
+        self::assertDoesNotMatchRegularExpression('/<input name="job_name"[^>]*placeholder=/', $html, 'the name field opens filled, with no placeholder');
         // 6c: the whole subscription chosen, its two helper lines, the ticks' helper.
         self::assertStringContainsString('<input type="radio" name="job_back_up" value="whole" checked>The whole subscription', $html);
         self::assertStringContainsString('<input type="radio" name="job_back_up" value="parts">Only these parts:', $html);
@@ -754,16 +755,16 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('<span class="relical-hint hint">Plesk configuration is not available yet; until it is, the job backs up the other three.</span>', $html);
         self::assertStringContainsString(self::escaped(BackupJobsView::PARTS_HELP), $html);
         self::assertStringContainsString('MySQL and MariaDB databases on this server; PostgreSQL and remote databases are skipped and listed on Overview', $html);
-        // 6d: the count, Show them, the helpers and the Except line.
+        // 6d, SCREENS-4 3a: the count, Show them, the helpers and the Except line (S4-E4b pins them in full).
         self::assertStringContainsString('<span class="relical-count" id="relical-job-count">334 subscriptions</span>', $html);
-        self::assertStringContainsString('id="relical-job-show-them">Show them (not yet available)</span>', $html);
-        self::assertStringContainsString('<span class="relical-hint hint">Every subscription. New ones are included as they are created.</span>', $html);
-        self::assertStringContainsString('<span class="relical-hint hint">Switched on by their service plan or an add-on plan, for example from your billing system.</span>', $html);
-        self::assertStringContainsString('id="relical-job-choose-plans">Choose service plans</span>', $html);
-        self::assertStringContainsString('id="relical-job-choose-clients">Choose</span>', $html);
-        self::assertStringContainsString('id="relical-job-choose-subscriptions">Choose subscriptions</span>', $html);
-        self::assertStringContainsString('<span class="relical-not-available">Except</span>', $html);
-        self::assertStringContainsString('<span class="relical-hint hint">Left out of this job although the choice above includes them.</span>', $html);
+        self::assertStringContainsString('id="relical-job-show-them" aria-expanded="false" aria-controls="relical-job-list-server">Show them</button>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint" id="relical-job-help-server">Every subscription. New ones are included as they are created.</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint" id="relical-job-help-switched-on">Switched on by their service plan or an add-on plan, for example from your billing system.</span>', $html);
+        self::assertStringContainsString('id="relical-job-choose-plans" aria-expanded="false" aria-controls="relical-job-picker-plans">Choose service plans</button>', $html);
+        self::assertStringContainsString('id="relical-job-choose-clients" aria-expanded="false" aria-controls="relical-job-picker-clients">Choose</button>', $html);
+        self::assertStringContainsString('id="relical-job-choose-subscriptions" aria-expanded="false" aria-controls="relical-job-picker-subscriptions">Choose subscriptions</button>', $html);
+        self::assertStringContainsString('<span class="relical-except-word">Except</span>', $html);
+        self::assertStringContainsString('<span class="relical-hint hint" id="relical-job-except-help">Left out of this job although the choice above includes them.</span>', $html);
         // 6i: More options with the live Log files tick and the four greyed rows.
         self::assertStringContainsString('<input type="checkbox" name="job_leave_out_logs" value="1" checked>', $html);
         foreach ([
@@ -908,10 +909,10 @@ final class BackupJobsViewTest extends TestCase
         self::assertStringContainsString('<span class="relical-count" id="relical-job-count">334 subscriptions</span>', $html);
         self::assertSame('1 subscription', BackupJobsView::subscriptionCount(1));
 
-        // Plesk cannot count: no count, and the helper says the job still takes every subscription.
+        // Plesk cannot count: no count, and the helper says the job still takes every subscription (SCREENS-4 3b).
         $unknown = self::add(self::DESTINATIONS, [], null);
         self::assertStringContainsString('<span class="relical-count" id="relical-job-count"></span>', $unknown);
-        self::assertStringContainsString('Every subscription. New ones are included as they are created. The number of subscriptions could not be read now; the job still takes every subscription.', $unknown);
+        self::assertStringContainsString('Every subscription. New ones are included as they are created. The number of subscriptions could not be worked out now: Plesk did not list the subscriptions. The job still takes every subscription.', $unknown);
     }
 
     public function testAddJobLeavesOffEveryFieldThatIsNotBuilt(): void
@@ -1174,7 +1175,7 @@ final class BackupJobsViewTest extends TestCase
     public function testEveryRowTheOrderListNamesStandsBeforeItsScriptAndItsFieldsStayInTheForm(): void
     {
         $pages = [
-            'Add job' => [self::add(), 'relical-job', ['relical-runs-fields', 'relical-keep-fields', 'relical-keep-choice']],
+            'Add job' => [self::add(), 'relical-job', ['relical-runs-fields', 'relical-keep-fields', 'relical-keep-choice', 'relical-job-covers-choice']],
             'Add job after Duplicate' => [self::add(self::DESTINATIONS, [], 334, self::fixtureRecords()[2]), 'relical-job', ['relical-runs-fields', 'relical-keep-fields', 'relical-keep-choice']],
             'the page of one job' => [self::edit(self::job(), self::runsResults(), self::locks()), 'relical-job', ['relical-runs-fields']],
         ];
@@ -1236,9 +1237,9 @@ final class BackupJobsViewTest extends TestCase
             'the ticks stand under "Only these parts:"'
         );
         self::assertMatchesRegularExpression(
-            "/if \\(coversRow && coversChoice\\) \\{ coversChoice\\.appendChild\\(coversRow\\); \\}/",
-            $script,
-            'the Subscriptions radios stand in their row'
+            "/if \\(coversRow && choice\\) \\{ choice\\.appendChild\\(coversRow\\); \\}/",
+            PageMarkup::script(self::add(), 'relical-job-subscriptions'),
+            'the Subscriptions radios stand in their row (the row\'s own script, SCREENS-4 3a)'
         );
         self::assertStringNotContainsString('G13', $script, 'the G13 lines are gone');
     }
@@ -2769,6 +2770,347 @@ final class BackupJobsViewTest extends TestCase
     }
 
     // S4-E4b
+
+    /** The Subscriptions row of a blank Add a job, read as a browser reads it. */
+    private static function subscriptionsRow(string $html): \DOMXPath
+    {
+        $dom = new \DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $dom->loadHTML('<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>' . $html . '</body></html>');
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+
+        return new \DOMXPath($dom);
+    }
+
+    /** The markup of the Subscriptions row alone, from its opening tag to the script after it. */
+    private static function subscriptionsMarkup(string $html): string
+    {
+        $start = strpos($html, '<div class="relical-dest-rows relical-job-plain" id="relical-job-subscriptions"');
+        self::assertNotFalse($start, 'the row is on the page');
+        // The row ends at its own script, the one that reads the row: the
+        // script of _switch-help.phtml stands inside the row, before the
+        // pickers and Except, and is taken out rather than cut at.
+        $reads = strpos($html, "document.getElementById('relical-job-subscriptions')", $start);
+        self::assertNotFalse($reads, 'the row has its script');
+        $end = strrpos(substr($html, 0, $reads), '<script');
+        self::assertNotFalse($end);
+        self::assertGreaterThan($start, $end);
+        $row = (string) preg_replace('#<script\b.*?</script>#s', '', substr($html, $start, $end - $start));
+        foreach (['relical-job-except', 'relical-job-picker-except', 'relical-job-picker-plans', 'relical-job-picker-clients', 'relical-job-picker-subscriptions'] as $id) {
+            self::assertStringContainsString('id="' . $id . '"', $row, 'the cut row holds #' . $id);
+        }
+
+        return $row;
+    }
+
+    /**
+     * SCREENS-4 3a to 3e: the five choices in their order, each count and
+     * Show them, the pickers with their search boxes and chips, the live
+     * Except line, "How to switch Relical on" with its box, every button
+     * of the row a button that never sends the form, and the four hidden
+     * elements empty as the page opens.
+     */
+    public function testAddAJobsSubscriptionsRowHasEveryChoiceLive(): void
+    {
+        $html = self::add(self::DESTINATIONS, [], 1);
+        $x = self::subscriptionsRow($html);
+        $node = static function (string $id) use ($x): \DOMElement {
+            $found = $x->query('//*[@id="' . $id . '"]');
+            self::assertSame(1, $found->length, '#' . $id . ' stands once');
+
+            return $found->item(0);
+        };
+
+        // The five radios, in 3a's order and with 3a's words.
+        $values = [];
+        foreach ($x->query('//input[@type="radio"][@name="job_covers"]') as $radio) {
+            $values[] = $radio->getAttribute('value');
+        }
+        self::assertSame(['server', 'switched_on', 'plans', 'clients', 'subscriptions'], $values);
+        self::assertSame(['server' => 'The whole server', 'switched_on' => 'Subscriptions that have Relical switched on', 'plans' => 'Subscriptions on these service plans', 'clients' => 'Subscriptions of these customers or resellers', 'subscriptions' => 'Only these subscriptions'], BackupJobsView::COVERS_MODES);
+        // The lines and boxes of the choices stand in the same order, Except last.
+        $at = -1;
+        foreach (['relical-job-count-line', 'relical-job-covers-server', 'relical-job-count-line-switched-on', 'relical-job-covers-switched-on', 'relical-job-line-plans', 'relical-job-covers-plans', 'relical-job-line-clients', 'relical-job-covers-clients', 'relical-job-line-subscriptions', 'relical-job-covers-subscriptions', 'relical-job-except'] as $id) {
+            $next = strpos($html, 'id="' . $id . '"');
+            self::assertNotFalse($next, $id);
+            self::assertGreaterThan($at, $next, $id . ' follows');
+            $at = $next;
+        }
+
+        // The whole server: the built count written in, then " · " and a live Show them.
+        self::assertSame('1 subscription', $node('relical-job-count')->textContent);
+        self::assertSame(' · ', $x->query('//*[@id="relical-job-count-line"]/*[@class="relical-count-sep"]')->item(0)->textContent);
+        $show = $node('relical-job-show-them');
+        self::assertSame('button', $show->tagName);
+        self::assertSame('button', $show->getAttribute('type'));
+        self::assertSame('Show them', $show->textContent);
+        self::assertFalse($show->hasAttribute('hidden') || $show->hasAttribute('disabled') || $show->hasAttribute('aria-disabled'));
+        self::assertSame('relical-job-list-server', $show->getAttribute('aria-controls'));
+        // The other choices: their counts and Show them, empty until the first answer.
+        foreach (['switched-on', 'plans', 'clients', 'subscriptions'] as $kind) {
+            self::assertSame('', $node('relical-job-count-' . $kind)->textContent, $kind);
+            $other = $node('relical-job-show-them-' . $kind);
+            self::assertSame('button', $other->getAttribute('type'), $kind);
+            self::assertSame('Show them', $other->textContent);
+            self::assertTrue($other->hasAttribute('hidden'), $kind . ': Show them waits for a count');
+            self::assertSame('relical-job-list-' . $kind, $other->getAttribute('aria-controls'));
+            $node('relical-job-list-' . $kind);
+            $node('relical-job-help-' . $kind);
+        }
+        // Each choice's line stands in a grey hint line (V4).
+        foreach (['relical-job-count-line', 'relical-job-count-line-switched-on', 'relical-job-count-line-plans', 'relical-job-count-line-clients', 'relical-job-count-line-subscriptions'] as $id) {
+            self::assertSame('relical-count-line hint', $node($id)->getAttribute('class'), $id);
+        }
+
+        // The pickers: the button that opens each, its search box (never posted) and its chips.
+        $placeholders = ['plans' => 'Search service plans', 'clients' => 'Search customers and resellers', 'subscriptions' => 'Search subscriptions', 'except' => 'Search subscriptions'];
+        $buttons = ['plans' => ['relical-job-choose-plans', 'Choose service plans'], 'clients' => ['relical-job-choose-clients', 'Choose'], 'subscriptions' => ['relical-job-choose-subscriptions', 'Choose subscriptions'], 'except' => ['relical-job-except-button', 'Choose subscriptions']];
+        foreach ($placeholders as $kind => $placeholder) {
+            $picker = $node('relical-job-picker-' . $kind);
+            $search = $node('relical-job-search-' . $kind);
+            self::assertSame($picker, $search->parentNode, $kind . ': the search box is the picker\'s');
+            self::assertSame('input', $search->tagName);
+            self::assertSame('text', $search->getAttribute('type'));
+            self::assertFalse($search->hasAttribute('name'), $kind . ': the search box is never posted');
+            self::assertSame($placeholder, $search->getAttribute('placeholder'), $kind);
+            self::assertSame($picker, $node('relical-job-chips-' . $kind)->parentNode, $kind);
+            [$id, $words] = $buttons[$kind];
+            $button = $node($id);
+            self::assertSame('button', $button->tagName, $id);
+            self::assertSame('button', $button->getAttribute('type'), $id);
+            self::assertSame($words, $button->textContent, $id);
+            self::assertFalse($button->hasAttribute('disabled') || $button->hasAttribute('aria-disabled'), $id . ' is live');
+            self::assertSame('relical-job-picker-' . $kind, $button->getAttribute('aria-controls'));
+        }
+        self::assertSame(BackupJobsView::PICKER_SEARCH, $placeholders);
+
+        // Except: live, its count empty until it has chips, its helper.
+        $except = $node('relical-job-except');
+        self::assertStringNotContainsString('relical-not-available', $except->getAttribute('class'));
+        self::assertSame('Except', $x->query('//*[@id="relical-job-except"]/span[@class="relical-except-word"]')->item(0)->textContent);
+        self::assertSame('', $node('relical-job-except-count')->textContent);
+        self::assertSame('Left out of this job although the choice above includes them.', $node('relical-job-except-help')->textContent);
+
+        // How to switch Relical on: the link-button and its box with 3e's five paragraphs.
+        $how = $node('relical-switch-how');
+        self::assertSame('button', $how->getAttribute('type'));
+        self::assertSame('› How to switch Relical on', $how->textContent);
+        self::assertSame('relical-switch-help', $how->getAttribute('aria-controls'));
+        self::assertSame('false', $how->getAttribute('aria-expanded'));
+        $help = $node('relical-switch-help');
+        self::assertTrue($help->hasAttribute('hidden'), 'the box opens closed');
+        $paragraphs = [];
+        foreach ($x->query('//*[@id="relical-switch-help"]/p') as $p) {
+            $paragraphs[] = $p->textContent;
+        }
+        self::assertSame([
+            'Relical is switched on for a subscription by the permission "Backup with Relical" on its service plan or on one of its add-on plans. It is off on every plan until you tick it.',
+            '1. In Plesk, open Service Plans › Add-on Plans and add an add-on plan, for example "Backup". On its Permissions tab tick "Backup with Relical" and press Update & Sync.',
+            '2. Add that add-on plan to a subscription: Subscriptions, tick the subscription, Change Plan, choose Add beside the add-on plan, then OK. Your billing system can add and remove it for you when a customer buys or cancels backups.',
+            '3. Or tick "Backup with Relical" on the Permissions tab of a service plan: every subscription on that plan is then switched on.',
+            '4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until it is unlocked and synced in Plesk.',
+        ], $paragraphs);
+        self::assertSame(BackupJobsView::SWITCH_HELP, $paragraphs);
+
+        // Every button of the row is type="button": pressing one never sends the form.
+        $all = $x->query('//*[@id="relical-job-subscriptions"]//button');
+        self::assertGreaterThanOrEqual(10, $all->length);
+        foreach ($all as $button) {
+            self::assertSame('button', $button->getAttribute('type'), '#' . $button->getAttribute('id'));
+        }
+
+        // The four hidden elements are the form's, and post empty as the page opens.
+        foreach (['job_covers_plans', 'job_covers_clients', 'job_covers_subscriptions', 'job_except'] as $name) {
+            $input = $x->query('//form[@id="plesk-form"]//input[@name="' . $name . '"]');
+            self::assertSame(1, $input->length, $name . ' is in the form');
+            self::assertSame('hidden', $input->item(0)->getAttribute('type'));
+            self::assertSame('', $input->item(0)->getAttribute('value'));
+        }
+        self::assertSame(['job_covers_plans' => '--plan', 'job_covers_clients' => '--client', 'job_covers_subscriptions' => '--subscription', 'job_except' => '--except'], BackupJobsView::COVERAGE_LISTS);
+        self::assertSame(array_keys(BackupJobsView::COVERAGE_LISTS), array_values(BackupJobsView::subscriptionsScript('')['lists']));
+        self::assertSame('/modules/relical/index.php/jobs/coverage', PageMarkup::config($html, 'relical-job-subscriptions')['url']);
+        self::assertSame([], PageMarkup::duplicateIds($html));
+        self::assertSame([], PageMarkup::scriptsBeforeForm($html));
+        self::assertSame([], PageMarkup::idsLookedUpBeforeTheyStand($html));
+    }
+
+    /**
+     * Nothing on the choices' lines, Show them or Except says "Not
+     * available yet"; the four radios keep their suffix and stay disabled
+     * until S4-E5a makes them live (finding F12).
+     */
+    public function testOnlyTheFourRadiosStillSayTheyAreNotAvailableYet(): void
+    {
+        $html = self::add();
+        $row = self::subscriptionsMarkup($html);
+        self::assertStringNotContainsString('(not yet available)', $row);
+        self::assertStringNotContainsString('aria-disabled', $row);
+        self::assertStringNotContainsString(' disabled', $row);
+        self::assertSame(
+            ['server' => 'The whole server', 'switched_on' => 'Subscriptions that have Relical switched on (not yet available)', 'plans' => 'Subscriptions on these service plans (not yet available)', 'clients' => 'Subscriptions of these customers or resellers (not yet available)', 'subscriptions' => 'Only these subscriptions (not yet available)'],
+            BackupJobsView::coversOptions()
+        );
+        foreach (['switched_on', 'plans', 'clients', 'subscriptions'] as $value) {
+            self::assertStringContainsString('<input type="radio" name="job_covers" value="' . $value . '" disabled>', $html, $value);
+        }
+        self::assertStringContainsString('<input type="radio" name="job_covers" value="server" checked>The whole server<', $html);
+    }
+
+    /** Every word the row's script writes is SCREENS-4 3b, 3c and 3e's, letter for letter, and comes from the view. */
+    public function testTheSubscriptionsScriptsWordsAreTheSheetsLetterForLetter(): void
+    {
+        $words = BackupJobsView::subscriptionsScript('/jobs/coverage')['words'];
+        self::assertSame('Counting…', $words['counting']);
+        self::assertSame('1 subscription · Show them', $words['one'] . $words['separator'] . $words['show']);
+        self::assertSame('334 subscriptions · Show them', str_replace('%d', '334', $words['many']) . $words['separator'] . $words['show']);
+        self::assertSame(BackupJobsView::subscriptionCount(1), $words['one']);
+        self::assertSame(BackupJobsView::subscriptionCount(0), str_replace('%d', '0', $words['many']));
+        self::assertSame('Hide them', $words['hide']);
+        self::assertSame('1 more is not shown.', $words['moreOne']);
+        self::assertSame('{n} more are not shown.', str_replace('%d', '{n}', $words['more']));
+        self::assertSame(\Noiz\Relical\DestinationsView::itemsTotal(1), $words['totalOne']);
+        self::assertSame(\Noiz\Relical\DestinationsView::itemsTotal(7), str_replace('%d', '7', $words['total']));
+        self::assertSame(['Subscription', 'Customer or reseller', 'Service plan'], $words['columns']);
+        self::assertSame('Locked', $words['locked']);
+        self::assertSame('Set on the subscription itself: changes to its service plan and add-on plans reach it only after it is unlocked and synced in Plesk.', $words['lockedLine']);
+        self::assertSame('The list could not be worked out now: {reason}.', str_replace('%s', '{reason}', $words['listFailed']));
+        self::assertSame('1 more match. Type more to narrow the list.', $words['matchMoreOne']);
+        self::assertSame('{n} more match. Type more to narrow the list.', str_replace('%d', '{n}', $words['matchMore']));
+        self::assertSame('Nothing matches {text}.', str_replace('%s', '{text}', $words['matchNone']));
+        self::assertSame('Remove {words}', str_replace('%s', '{words}', $words['remove']));
+        self::assertSame(' (not in the choice above)', $words['notInChoice']);
+        self::assertSame('No longer in Plesk', $words['gone']);
+        self::assertSame('1 left out', $words['leftOutOne']);
+        self::assertSame('{n} left out', str_replace('%d', '{n}', $words['leftOut']));
+        self::assertSame('Except is not used with Only these subscriptions.', $words['exceptNotUsed']);
+        self::assertSame('Left out of this job although the choice above includes them.', $words['exceptHelp']);
+        self::assertSame('The number of subscriptions could not be worked out now: {reason}. The job still takes {what}.', sprintf($words['failed'], '{reason}', '{what}'));
+        self::assertSame([
+            'server' => 'every subscription',
+            'switched_on' => 'every subscription that has Relical switched on',
+            'plans' => 'the subscriptions on these service plans',
+            'clients' => 'the subscriptions of these customers or resellers',
+            'subscriptions' => 'the subscriptions chosen',
+        ], $words['what']);
+        self::assertSame('The number of subscriptions could not be worked out now: the server did not finish in time. The job still takes the subscriptions chosen.', BackupJobsView::countFailed('subscriptions', 'the server did not finish in time'));
+        self::assertSame(BackupJobsView::NEXT_RUNS_UNREACHABLE, $words['unreachable']);
+        self::assertSame('How to switch Relical on', BackupJobsView::SWITCH_HOW);
+        $cfg = BackupJobsView::subscriptionsScript('/jobs/coverage');
+        self::assertSame(25000, $cfg['wait']);
+        self::assertSame(300, $cfg['settle']);
+        self::assertSame(50, $cfg['matchLimit']);
+        self::assertSame(['op' => 'op', 'kind' => 'kind', 'picker' => 'picker'], $cfg['post']);
+        self::assertSame('relical-pill relical-pill-warn', $cfg['pills']['zero']);
+        self::assertSame('relical-pill relical-pill-info', $cfg['pills']['locked']);
+
+        // The script's own text holds none of the words: they all come from its config.
+        $script = PageMarkup::script(self::add(), 'relical-job-subscriptions');
+        self::assertStringContainsString("var cfg = JSON.parse(row.getAttribute('data-config'));", $script);
+        foreach (['Counting', 'subscription ', 'Show them', 'Hide them', 'not shown', 'item total', 'items total', 'Locked', 'match.', 'Nothing matches', 'Remove ', 'not in the choice', 'No longer in Plesk', 'left out', 'Except is not used', 'could not be worked out', 'the page got no answer', '×'] as $word) {
+            self::assertStringNotContainsString($word, $script, $word);
+        }
+    }
+
+    /** The row's script: one request a burst of changes, the newest answer only, 25 s, Enter adds and never sends, chips written and refusals taken away. */
+    public function testTheSubscriptionsScriptAsksTheServerAndKeepsTheNewestAnswer(): void
+    {
+        $script = PageMarkup::script(self::add(), 'relical-job-subscriptions');
+        foreach ([
+            // Plesk's forgery token, the four lists and a raised seq with every request.
+            "seq += 1; var mine = seq; var parts = ['forgery_protection_token=' + encodeURIComponent(token()), 'seq=' + mine];",
+            "pickers.forEach(function (picker) { var input = list(picker); if (input && input.value !== '') { parts.push(encodeURIComponent(cfg.lists[picker]) + '=' + encodeURIComponent(input.value)); } });",
+            "request.setRequestHeader('X-Requested-With', 'XMLHttpRequest'); request.timeout = cfg.wait;",
+            // No JSON, or no answer in time: the reason is the page's own.
+            "if (!answer || typeof answer !== 'object') { answer = {ok: false, reason: words.unreachable}; } if (typeof answer.seq === 'number' && answer.seq !== mine) { return; }",
+            "request.ontimeout = end;",
+            // Only the newest count, list and items are used.
+            "countSeq = ask({op: 'count', kind: chosenKind()}, function (answer, mine) { if (mine !== countSeq) { return; }",
+            "listSeq[kind] = ask({op: 'list', kind: kind}, function (answer, mine) { if (listSeq[kind] !== mine) { return; }",
+            "itemsSeq[picker] = ask(fields, function (answer, mine) { if (itemsSeq[picker] !== mine) { return; }",
+            // The failure sentence with the choice's {what}.
+            "var extra = typeof reason === 'string' ? says(words.failed, reason, words.what[kind]) : '';",
+            // The chips written into the hidden element; Except empty with Only these subscriptions.
+            "input.value = picker === 'except' && exceptUnused() ? '' : chips[picker].map(function (chip) { return chip.guid; }).join(',');",
+            // A chip added or removed: written, the refusal of job_covers taken away, the counts asked again.
+            "function changed(picker) { write(picker); clearRefusal();",
+            // Enter adds the first match and never sends the form.
+            "if (event.key !== 'Enter' && event.keyCode !== 13) { return; } event.preventDefault(); event.stopPropagation(); var first = matches(picker)[0]; if (first) { add(picker, first); }",
+            // The amber 0 of the switched-on line, with How to switch Relical on.
+            "node.className = 'relical-count' + (zero && kind === 'switched_on' ? ' ' + cfg.pills.zero : '');",
+            "if (kind === 'switched_on' && how) { how.hidden = !zero;",
+            // The chips are rebuilt from the hidden elements as the page opens.
+            "(input ? input.value.split(',') : []).forEach(function (guid) {",
+            // A burst of changes asks once, cfg.settle after the last; a newer request aborts the one it supersedes.
+            "if (timer) { window.clearTimeout(timer); } timer = window.setTimeout(function () {",
+            "}, cfg.settle);",
+            "function ask(fields, done, slot) { if (out[slot]) { out[slot](); }",
+            "out[slot] = function () { ended = true; out[slot] = null; request.abort(); };",
+            "}, 'count');",
+            // A choice that needs chips and has none shows no count and no failure sentence (3b).
+            "touched.forEach(function (kind) { setCount(kind, empty(kind) ? null : 'counting'); });",
+            "touched.forEach(function (kind) { setCount(kind, null, empty(kind) ? undefined : answer.reason); });",
+        ] as $part) {
+            self::assertStringContainsString($part, $script);
+        }
+        // The script never writes markup from an answer: only text nodes.
+        self::assertStringNotContainsString('innerHTML = answer', $script);
+        self::assertStringNotContainsString('.innerHTML = item', $script);
+    }
+
+    /**
+     * Without the page's script (layout rule 12) Add a job still saves
+     * "The whole server": the four hidden elements post empty and nothing
+     * of the pickers is a field of the form.
+     */
+    public function testWithoutTheScriptAddAJobStillSavesTheWholeServer(): void
+    {
+        $html = self::add();
+        self::assertStringNotContainsString(' name="', self::subscriptionsMarkup($html), 'no control of the row is posted');
+        $fields = BackupJobsView::addFields(self::DESTINATIONS);
+        $calls = [];
+        $outcome = BackupJobsView::saveNew(self::post($fields, ['job_destination' => 'd1']), ['d1'], 'admin', self::jobsPhp($calls));
+        self::assertTrue($outcome['stored']);
+        self::assertCount(1, $calls);
+        $payload = self::sentPayload($calls[0]);
+        self::assertSame(BackupJobRules::addPayload($calls[0][2]), $payload);
+        foreach (['job_covers_plans', 'job_covers_clients', 'job_covers_subscriptions', 'job_except'] as $name) {
+            self::assertSame('', self::values($fields)($name), $name);
+        }
+        self::assertSame('server', self::values($fields)('job_covers'));
+        self::assertSame(self::sentPayloadWithout($fields), $payload, 'the empty hidden elements change nothing in what is saved');
+    }
+
+    /** The payload Add a job sends when the four hidden elements are left out of the post entirely, as before slice 4. */
+    private static function sentPayloadWithout(array $fields): array
+    {
+        $calls = [];
+        $without = array_values(array_filter($fields, static fn (array $f): bool => !array_key_exists($f['name'], BackupJobsView::COVERAGE_LISTS)));
+        BackupJobsView::saveNew(self::post($without, ['job_destination' => 'd1']), ['d1'], 'admin', self::jobsPhp($calls));
+
+        return self::sentPayload($calls[0]);
+    }
+
+    /** "How to switch Relical on" is one partial a saved job's page can include as well (S4-E5b), with its own script. */
+    public function testTheSwitchHelpIsAPartialWithItsOwnScript(): void
+    {
+        $html = self::render(self::VIEWS . '_switch-help.phtml', []);
+        self::assertStringContainsString('<button type="button" class="relical-link" id="relical-switch-how" aria-expanded="false" aria-controls="relical-switch-help" hidden>', $html);
+        $shown = (static function (): string {
+            $relicalSwitchShown = true;
+            ob_start();
+            include __DIR__ . '/../plib/views/scripts/jobs/_switch-help.phtml';
+
+            return (string) ob_get_clean();
+        })();
+        self::assertStringContainsString('aria-controls="relical-switch-help">', $shown, 'shown when the page says so');
+        self::assertStringContainsString("how.addEventListener('click', function () { help.hidden = !help.hidden; how.setAttribute('aria-expanded', help.hidden ? 'false' : 'true'); });", PageMarkup::script($html, 'relical-switch-how'));
+        self::assertSame([], PageMarkup::idsLookedUpBeforeTheyStand($html));
+        self::assertStringContainsString("<?php include __DIR__ . '/_switch-help.phtml'; ?>", (string) file_get_contents(self::VIEWS . '_subscriptions.phtml'));
+    }
 
     // S4-E5a
 
