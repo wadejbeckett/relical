@@ -70,6 +70,37 @@ final class CoverageScriptTest extends TestCase
         self::assertSame(0, self::answer('count', 'subscriptions', '--subscription', self::g(2), '--except', self::g(2))['except']);
     }
 
+    /**
+     * SCREENS-4 0a-quinquies X3: the count answer carries
+     * `switched_on_all`, the subscriptions with Relical switched on
+     * before Except, so the page tells "0 by Except" from "none switched
+     * on".
+     */
+    public function testTheCountSaysHowManyAreSwitchedOnBeforeExcept(): void
+    {
+        $answer = self::answer('count', 'server');
+        self::assertSame(3, $answer['counts']['switched_on']);
+        self::assertSame(3, $answer['switched_on_all']);
+
+        // Except takes all three switched-on subscriptions out: the count is 0, the number before Except stays 3.
+        $answer = self::answer('count', 'switched_on', '--except', self::g(2), '--except', self::g(3), '--except', self::g(4));
+        self::assertSame(0, $answer['counts']['switched_on']);
+        self::assertSame(3, $answer['switched_on_all']);
+        self::assertSame(3, $answer['except']);
+
+        // The key stands with every kind, as the switched-on count does.
+        self::assertSame(3, self::answer('count', 'subscriptions', '--subscription', self::g(1), '--except', self::g(2))['switched_on_all']);
+
+        // Nothing switched on: 0 before Except.
+        $p = new PleskStandIn();
+        $p->plans = [PleskStandIn::PLAN => []];
+        $p->planNames = [PleskStandIn::PLAN => 'Default Domain'];
+        $p->add(1, ['name' => 'example.test', 'owner' => ['id' => '5'], 'plans' => [PleskStandIn::PLAN], 'switch' => false]);
+        $answer = CoverageRead::answer(Command::coverageArgs(['count', 'switched_on']), CoverageReadTest::reader($p));
+        self::assertSame(0, $answer['counts']['switched_on']);
+        self::assertSame(0, $answer['switched_on_all']);
+    }
+
     public function testAGuidPleskNoLongerHasIsUnknownAndCountsNothing(): void
     {
         $answer = self::answer('count', 'server', '--plan', self::GONE, '--client', self::GONE, '--subscription', self::GONE, '--except', self::GONE);

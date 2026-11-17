@@ -237,10 +237,10 @@ final class BackupJobsView
     public const SWITCH_HOW = 'How to switch Relical on';
     public const SWITCH_HELP = [
         'Relical is switched on for a subscription by the permission "Backup with Relical" on its service plan or on one of its add-on plans. It is off on every plan until you tick it.',
-        '1. In Plesk, open Service Plans and press "Add an Add-on". Name the add-on plan, for example "Backup". On its Permissions tab tick "Backup with Relical" and press OK.',
+        '1. In Plesk, open Service Plans and press "Add an Add-on". Name the add-on plan, for example "Backup". On its Permissions tab tick "Backup with Relical", at the foot of the list, and press OK.',
         '2. Add that add-on plan to a subscription: Subscriptions, tick the subscription, Change Plan, choose "add" beside the add-on plan, then OK. Your billing system can add and remove it for you when a customer buys or cancels backups.',
-        '3. Or tick "Backup with Relical" on the Permissions tab of a service plan and press Update & Sync: every subscription on that plan is then switched on.',
-        '4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until you press "Unlock & sync" on its page in Plesk.',
+        '3. Or open a service plan in Service Plans, tick "Backup with Relical" on its Permissions tab and press Update & Sync: every subscription on that plan is then switched on.',
+        '4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until you press "Unlock & sync" in the Account box at the side of its page in Plesk.',
     ];
     /** A Subscriptions choice no screen offers: the whole save is refused (SCREENS-4 3f). */
     public const COVERS_BAD = 'Subscriptions must be one of the choices on the form.';
@@ -757,7 +757,8 @@ final class BackupJobsView
      * choice that lists items (savedCovers()); the line under it is the
      * number of subscriptions in the job now, from its list ($members),
      * "0 subscriptions" in amber for "Subscriptions that have Relical
-     * switched on" (`warn`, with "How to switch Relical on"), or 3b's
+     * switched on" without Except (`warn`, with "How to switch Relical
+     * on"; with an Except the grey count, SCREENS-4 X3), or 3b's
      * sentence with $reason when the list is not known. Except names its
      * subscriptions or "None"; its line counts those it leaves out, said
      * only where the page knows it: under "The whole server" every
@@ -789,7 +790,8 @@ final class BackupJobsView
                 'label' => self::SUBSCRIPTIONS,
                 'value' => self::savedCovers($record, $words),
                 'lines' => [$count === null ? self::countFailed($kind, $reason !== '' ? $reason : self::MEMBERS_NOT_YET) : self::subscriptionCount($count)],
-                'warn' => $count === 0 && $kind === 'switched_on',
+                // Amber only without Except: with one, 0 may be Except's doing (X3).
+                'warn' => $count === 0 && $kind === 'switched_on' && self::guidsOf($record['except'] ?? []) === [],
             ],
         ];
         if ($kind !== 'subscriptions') {

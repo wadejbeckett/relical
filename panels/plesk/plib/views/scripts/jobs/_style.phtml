@@ -143,6 +143,9 @@ include __DIR__ . '/../index/_not-available-style.phtml';
 #relical-job-subscriptions .relical-nowrap { white-space: nowrap; }
 #relical-job-subscriptions .relical-picker { margin: 4px 0 6px; }
 #relical-job-subscriptions .relical-picker-search { width: 20em; max-width: 100%; }
+/* S4-V5b (X4): in the row Plesk marks .form-row.error after a refusal, a picker's search box keeps the ordinary look of Plesk's text input (main.css's ".error input[type=text]" would make it red); with the focus, main.css's focus colours, which that error rule outranks by standing after them. Plesk's own variables. */
+#relical-job-subscriptions .form-row.error .relical-picker-search { border-color: var(--pul-input--border-color, var(--pul-color-border-subtle)); background-color: var(--pul-input--bg-color, var(--pul-color-bg-input)); }
+#relical-job-subscriptions .form-row.error .relical-picker-search:focus { border-color: var(--pul-color-bg-primary); background-color: var(--pul-color-bg-primary-subtler); }
 /* S4-V3 (4): the matches are a list to pick from, drawn only round at least one match: the border of Plesk's text input (#b5b5b5 in the light theme), a row each, and the backgrounds of Plesk's menu items under the mouse and with the focus. */
 #relical-job-subscriptions .relical-picker-matches { margin: 0; }
 #relical-job-subscriptions .relical-match-list { width: 20em; max-width: 100%; box-sizing: border-box; max-height: 16em; overflow-y: auto; margin: 0; border: 1px solid var(--pul-input--border-color, var(--pul-color-border-subtle)); }

@@ -108,11 +108,15 @@ final class CoverageRead
      * with Plesk read once:
      *
      *  - count: {counts: {server, switched_on, plans, clients,
-     *    subscriptions}, except, unknown: {plans, clients, subscriptions,
-     *    except}, skipped}. Each count is what that choice takes now
-     *    after Except (never for subscriptions); plans, clients and
-     *    subscriptions are null when their flags are empty. `except` is
-     *    how many subscriptions the Except GUIDs take out of <kind>.
+     *    subscriptions}, switched_on_all, except, unknown: {plans,
+     *    clients, subscriptions, except}, skipped}. Each count is what
+     *    that choice takes now after Except (never for subscriptions);
+     *    plans, clients and subscriptions are null when their flags are
+     *    empty. `switched_on_all` is how many subscriptions have Relical
+     *    switched on before Except, from the same read (SCREENS-4 X3: the
+     *    page draws the amber "0 subscriptions" only when it is 0).
+     *    `except` is how many subscriptions the Except GUIDs take out of
+     *    <kind>.
      *    `unknown` lists, per flag, the GUIDs Plesk no longer has.
      *  - list: {kind, rows: [{id, name, owner, plan, locked}], total}, by
      *    name, at most LIST_ROWS rows, what <kind> takes after Except.
@@ -170,6 +174,7 @@ final class CoverageRead
                 ? count(self::taken($subscriptions, self::entry($kind, $args, $args['except'])))
                 : null;
         }
+        $switchedOnAll = count(self::taken($subscriptions, self::entry('switched_on', $args, [])));
         $except = $args['kind'] === 'subscriptions' ? 0 : count(self::taken($subscriptions, self::entry($args['kind'], $args, [])))
             - count(self::taken($subscriptions, self::entry($args['kind'], $args, $args['except'])));
 
@@ -185,7 +190,7 @@ final class CoverageRead
             'except' => $sure ? array_values(array_diff($args['except'], $guids)) : [],
         ];
 
-        return ['counts' => $counts, 'except' => $except, 'unknown' => $unknown, 'skipped' => $read['skipped']];
+        return ['counts' => $counts, 'switched_on_all' => $switchedOnAll, 'except' => $except, 'unknown' => $unknown, 'skipped' => $read['skipped']];
     }
 
     /**

@@ -3,7 +3,10 @@
  * How a restore is getting on, and where its copy is once it has
  * finished. A subscription's Plesk configuration saved as a file (an
  * administrator's, SCREENS-4 7) gets the four paragraphs of its file,
- * from RestoreRecord::configFile() (`configFile`).
+ * from RestoreRecord::configFile() (`configFile`); its command stands
+ * under its sentence in a code box of its own that breaks only where it
+ * must and is selected as one piece (SCREENS-4 X19), styled here so the
+ * other status pages stay as they are.
  *
  * @var pm_View $this
  */
@@ -48,7 +51,12 @@ $r = $this->restore;
 <?php elseif ($r['unit'] === 'panel-config' && is_array($this->configFile ?? null)): ?>
 <?php $c = $this->configFile; $command = 'PLESK_BACKUP_PASSWORD=$(cat ' . $c['key'] . ') plesk bin pleskrestore --restore ' . $c['path'] . ' -level domains -filter list:' . $c['subscription'] . ' -configuration-only'; ?>
 <p id="relical-config-file">The Plesk configuration of <?php echo $e($c['subscription']); ?> from the restore point of <?php echo $e($c['time']); ?> is in the file <code><?php echo $e($c['path']); ?></code> on this server, readable only by root. Nothing was applied.</p>
-<p id="relical-config-command">To put it back, use Plesk's own tool as root: <code><?php echo $e($command); ?></code></p>
+<style type="text/css">
+#relical-config-command-box { display: block; max-width: 100%; box-sizing: border-box; margin: 0 0 1em; padding: 8px 12px; border: 1px solid var(--pul-input--border-color, var(--pul-color-border-subtle)); border-radius: 2px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, "Liberation Mono", Menlo, Courier, monospace; }
+#relical-config-command-box > code { -webkit-user-select: all; user-select: all; }
+</style>
+<p id="relical-config-command">To put it back, use Plesk's own tool as root:</p>
+<pre id="relical-config-command-box"><code><?php echo $e($command); ?></code></pre>
 <p id="relical-config-php">Plesk's own restore may not bring back a site's own PHP settings; check them afterwards.</p>
 <p id="relical-config-delete">Delete the file afterwards: it holds the subscription's settings and, encrypted, its passwords.</p>
 <?php else: ?>
