@@ -427,6 +427,27 @@ final class JobsScriptTest extends TestCase
         self::assertSame(2, $this->writes, 'nothing more written');
     }
 
+    /**
+     * The root script refuses more than 800 picks (the items of the choice
+     * and Except together) under Subscriptions as the page does, storing
+     * nothing, and stores 800.
+     */
+    public function testTheRootScriptRefusesMoreThanEightHundredPicks(): void
+    {
+        $g = static fn (int $from, int $to): array => array_map(static fn (int $n): string => sprintf('6f1c2d3e-0000-4000-8000-%012d', $n), range($from, $to));
+        foreach ([
+            [['kind' => 'clients', 'items' => $g(1, 801)], []],
+            [['kind' => 'server', 'items' => []], $g(1, 801)],
+            [['kind' => 'plans', 'items' => $g(1, 401)], $g(402, 801)],
+        ] as [$covers, $except]) {
+            [$code, $out] = $this->jobs(['add', 'admin', self::json(['covers' => $covers, 'except' => $except] + BackupJobStoreTest::FORM)]);
+            self::assertSame([0, false, ['covers' => 'A job can hold at most 800 picks: the service plans, customers or subscriptions chosen, together with Except. Choose fewer, or use a wider choice with a shorter Except.']], [$code, $out['ok'], $out['errors']]);
+        }
+        self::assertSame(0, $this->writes, 'nothing written');
+        [$code, $out] = $this->jobs(['add', 'admin', self::json(['covers' => ['kind' => 'plans', 'items' => $g(1, 400)], 'except' => $g(401, 800)] + BackupJobStoreTest::FORM)]);
+        self::assertSame([0, true, 400, 400], [$code, $out['ok'], count($out['record']['covers']['items']), count($out['record']['except'])]);
+    }
+
     public function testMailAndTheWholeSubscriptionAreSavedAndASetTakesLeaveOutLogFiles(): void
     {
         [$code, $out] = $this->jobs(['add', 'admin', self::json(['name' => 'Mail', 'sources' => ['mail']] + BackupJobStoreTest::FORM)]);

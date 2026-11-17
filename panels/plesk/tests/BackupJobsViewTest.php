@@ -2965,12 +2965,14 @@ final class BackupJobsViewTest extends TestCase
         }
         self::assertSame([
             'Relical is switched on for a subscription by the permission "Backup with Relical" on its service plan or on one of its add-on plans. It is off on every plan until you tick it.',
-            '1. In Plesk, open Service Plans › Add-on Plans and add an add-on plan, for example "Backup". On its Permissions tab tick "Backup with Relical" and press Update & Sync.',
-            '2. Add that add-on plan to a subscription: Subscriptions, tick the subscription, Change Plan, choose Add beside the add-on plan, then OK. Your billing system can add and remove it for you when a customer buys or cancels backups.',
-            '3. Or tick "Backup with Relical" on the Permissions tab of a service plan: every subscription on that plan is then switched on.',
-            '4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until it is unlocked and synced in Plesk.',
+            '1. In Plesk, open Service Plans and press "Add an Add-on". Name the add-on plan, for example "Backup". On its Permissions tab tick "Backup with Relical" and press OK.',
+            '2. Add that add-on plan to a subscription: Subscriptions, tick the subscription, Change Plan, choose "add" beside the add-on plan, then OK. Your billing system can add and remove it for you when a customer buys or cancels backups.',
+            '3. Or tick "Backup with Relical" on the Permissions tab of a service plan and press Update & Sync: every subscription on that plan is then switched on.',
+            '4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until you press "Unlock & sync" on its page in Plesk.',
         ], $paragraphs);
         self::assertSame(BackupJobsView::SWITCH_HELP, $paragraphs);
+        // Plesk's Service Plans has no tab Add-on Plans (SCREENS-4 0a-quater W1).
+        self::assertStringNotContainsString('Add-on Plans', implode("\n", $paragraphs));
 
         // Every button of the row is type="button": pressing one never sends the form.
         $all = $x->query('//*[@id="relical-job-subscriptions"]//button');
@@ -3606,18 +3608,39 @@ final class BackupJobsViewTest extends TestCase
     }
 
     /**
-     * THE PAYLOAD: more chips than one mod_wrapper argument carries refuse
-     * the whole save under Name, nothing asked or sent; 800 are saved.
+     * More than 800 picks (the chips of the choice and of Except together)
+     * are refused under the Subscriptions radios in plain words, nothing
+     * asked or sent, whether or not the payload would still cross
+     * mod_wrapper (SCREENS-4 3f); 800 are saved. The payload's own limit
+     * stays the last guard, with its own words under Name, for picks whose
+     * GUIDs are long enough to pass it within 800.
      */
     public function testMoreChipsThanThePayloadCarriesRefuseTheWholeSave(): void
     {
         $fields = BackupJobsView::addFields(self::DESTINATIONS);
-        $chips = static fn (int $n): string => implode(',', array_map(static fn (int $i): string => self::guid($i), range(1, $n)));
+        $chips = static fn (int $from, int $to): string => implode(',', array_map(static fn (int $i): string => self::guid($i), range($from, $to)));
+        $tooMany = ['job_covers' => 'A job can hold at most 800 picks: the service plans, customers or subscriptions chosen, together with Except. Choose fewer, or use a wider choice with a shorter Except.'];
         $calls = [];
         $asked = [];
-        $outcome = BackupJobsView::saveNew(self::post($fields, ['job_covers' => 'subscriptions', 'job_covers_subscriptions' => $chips(1000)]), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked));
+        foreach ([
+            ['job_covers' => 'subscriptions', 'job_covers_subscriptions' => $chips(1, 1000)],
+            ['job_covers' => 'subscriptions', 'job_covers_subscriptions' => $chips(1, 801)],
+            ['job_covers' => 'plans', 'job_covers_plans' => $chips(1, 801)],
+            ['job_covers' => 'server', 'job_except' => $chips(1, 801)],
+            ['job_covers' => 'clients', 'job_covers_clients' => $chips(1, 401), 'job_except' => $chips(402, 801)],
+        ] as $post) {
+            $outcome = BackupJobsView::saveNew(self::post($fields, $post), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked));
+            self::assertSame($tooMany, $outcome['errors'], (string) $post['job_covers']);
+        }
+        // A refused name is shown beside it, as any two refusals are.
+        $outcome = BackupJobsView::saveNew(self::post($fields, ['job_name' => '', 'job_covers' => 'subscriptions', 'job_covers_subscriptions' => $chips(1, 1000)]), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked));
+        self::assertSame(['job_name' => 'Give the job a name.'] + $tooMany, $outcome['errors']);
+        // 800 GUIDs of 64 characters pass the limit and not mod_wrapper.
+        $long = implode(',', array_map(static fn (int $i): string => sprintf('%064d', $i), range(1, 800)));
+        $outcome = BackupJobsView::saveNew(self::post($fields, ['job_covers' => 'subscriptions', 'job_covers_subscriptions' => $long]), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked));
         self::assertSame(['job_name' => 'The job must be a JSON object of at most 32768 bytes of printable ASCII.'], $outcome['errors']);
         self::assertSame([[], []], [$calls, $asked]);
+        $chips = static fn (int $n): string => implode(',', array_map(static fn (int $i): string => self::guid($i), range(1, $n)));
         $outcome = BackupJobsView::saveNew(self::post($fields, ['job_covers' => 'subscriptions', 'job_covers_subscriptions' => $chips(800)]), ['d1'], 'admin', self::jobsPhp($calls), self::coverageAtSave($asked, self::countAnswer(['subscriptions' => 800])));
         self::assertTrue($outcome['stored']);
         self::assertCount(800, self::sentPayload($calls[0])['covers']['items']);

@@ -805,6 +805,19 @@ final class ContractFixturesTest extends TestCase
     }
 
     /**
+     * "Which subscriptions a job takes" (S4-E3b) no longer says Add a job
+     * saves only the whole server: since S4-E5a it saves every choice
+     * with its Except.
+     */
+    public function testTheInventorySectionSaysAddAJobSavesEveryChoice(): void
+    {
+        $section = self::section('### Which subscriptions a job takes: the inventory and the restore pages', '### jobs/coverage and coverage.php');
+
+        self::assertStringNotContainsString('Add a job still saves the whole server with no Except', $section);
+        self::assertStringContainsString('Add a job saves every choice of Subscriptions with its Except', $section);
+    }
+
+    /**
      * "Job records: Subscriptions and Except" (slice 4, S4-E5a) names the
      * payload, the parts, the limit and every word as the code has them.
      */
@@ -819,6 +832,8 @@ final class ContractFixturesTest extends TestCase
         foreach (BackupJobRules::COVERS_NONE as $message) {
             self::assertStringContainsString('"' . $message . '"', $section);
         }
+        self::assertStringContainsString('`BackupJobRules::PICKS_MAX`, ' . BackupJobRules::PICKS_MAX . ')', $section);
+        self::assertStringContainsString('"' . BackupJobRules::PICKS_TOO_MANY . '" (`BackupJobRules::PICKS_TOO_MANY`)', $section);
         self::assertStringContainsString('"refused: ' . BackupJobRules::EXCEPT_NOT_USED . '"', $section);
         self::assertStringContainsString('"' . \Noiz\Relical\BackupJobsView::COVERS_BAD . '"', $section);
         foreach (\Noiz\Relical\BackupJobsView::GONE as $message) {

@@ -237,10 +237,10 @@ final class BackupJobsView
     public const SWITCH_HOW = 'How to switch Relical on';
     public const SWITCH_HELP = [
         'Relical is switched on for a subscription by the permission "Backup with Relical" on its service plan or on one of its add-on plans. It is off on every plan until you tick it.',
-        '1. In Plesk, open Service Plans › Add-on Plans and add an add-on plan, for example "Backup". On its Permissions tab tick "Backup with Relical" and press Update & Sync.',
-        '2. Add that add-on plan to a subscription: Subscriptions, tick the subscription, Change Plan, choose Add beside the add-on plan, then OK. Your billing system can add and remove it for you when a customer buys or cancels backups.',
-        '3. Or tick "Backup with Relical" on the Permissions tab of a service plan: every subscription on that plan is then switched on.',
-        '4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until it is unlocked and synced in Plesk.',
+        '1. In Plesk, open Service Plans and press "Add an Add-on". Name the add-on plan, for example "Backup". On its Permissions tab tick "Backup with Relical" and press OK.',
+        '2. Add that add-on plan to a subscription: Subscriptions, tick the subscription, Change Plan, choose "add" beside the add-on plan, then OK. Your billing system can add and remove it for you when a customer buys or cancels backups.',
+        '3. Or tick "Backup with Relical" on the Permissions tab of a service plan and press Update & Sync: every subscription on that plan is then switched on.',
+        '4. Come back here: the count follows. A subscription whose permissions were changed by hand is locked and keeps its own value until you press "Unlock & sync" on its page in Plesk.',
     ];
     /** A Subscriptions choice no screen offers: the whole save is refused (SCREENS-4 3f). */
     public const COVERS_BAD = 'Subscriptions must be one of the choices on the form.';
@@ -1822,8 +1822,13 @@ final class BackupJobsView
             $payload = self::addPayload($posted);
             // Read as jobs.php reads it: a payload past what crosses
             // mod_wrapper (BackupJobRules::PAYLOAD_MAX) is refused here,
-            // before the check at Save asks anything.
-            BackupJobRules::addPayload($payload);
+            // before the check at Save asks anything. More picks than a
+            // job holds are refused under Subscriptions in plain words
+            // first (BackupJobRules::PICKS_TOO_MANY), so the payload's
+            // words are only the last guard.
+            if (($errors[self::ELEMENTS['covers']] ?? '') !== BackupJobRules::PICKS_TOO_MANY) {
+                BackupJobRules::addPayload($payload);
+            }
         } catch (Throwable $e) {
             // One full stop, whether the refusal ends with one (BACK_UP_BAD) or not.
             return self::refused(rtrim(ucfirst($e->getMessage()), '.') . '.');

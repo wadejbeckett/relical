@@ -1491,6 +1491,51 @@ final class BackupJobStoreTest extends TestCase
         BackupJobRules::addPayload($json);
     }
 
+    /** @return iterable<string, array{string, int, int}> the kind, its items and Except's at 800 picks */
+    public static function picksAtTheLimit(): iterable
+    {
+        yield 'service plans alone' => ['plans', 800, 0];
+        yield 'customers alone' => ['clients', 800, 0];
+        yield 'only these subscriptions' => ['subscriptions', 800, 0];
+        yield 'Except alone with the whole server' => ['server', 0, 800];
+        yield 'Except alone with switched on' => ['switched_on', 0, 800];
+        yield 'service plans and Except together' => ['plans', 400, 400];
+    }
+
+    /**
+     * A job holds at most 800 picks, the items of the choice and Except
+     * together (BackupJobRules::PICKS_MAX; SCREENS-4 3f): 800 are stored,
+     * 801 (one more on the list, or on Except when the choice lists none)
+     * are refused under Subscriptions in plain words, nothing stored.
+     *
+     * @dataProvider picksAtTheLimit
+     */
+    public function testAJobHoldsAtMostEightHundredPicks(string $kind, int $items, int $except): void
+    {
+        $g = static fn (int $from, int $count): array => $count === 0 ? [] : array_map(static fn (int $n): string => self::guid($n), range($from, $from + $count - 1));
+        $covers = ['kind' => $kind, 'items' => $g(1, $items)];
+        $exceptList = $g($items + 1, $except);
+        $tooMany = ['kind' => $kind, 'items' => $g(1, $items === 0 ? 0 : $items + 1)];
+        $tooManyExcept = $g($items + 2, $items === 0 ? $except + 1 : $except);
+        self::assertSame(801, count($tooMany['items']) + count($tooManyExcept));
+        self::assertSame(800, BackupJobRules::PICKS_MAX);
+        self::assertSame('A job can hold at most 800 picks: the service plans, customers or subscriptions chosen, together with Except. Choose fewer, or use a wider choice with a shorter Except.', BackupJobRules::PICKS_TOO_MANY);
+        $store = $this->store();
+        $long = self::payload(['covers' => $tooMany, 'except' => $tooManyExcept] + self::FORM);
+        self::assertLessThanOrEqual(BackupJobRules::PAYLOAD_MAX, strlen($long), '801 picks still cross mod_wrapper: the refusal is the limit, not the payload');
+        try {
+            $store->add('admin', BackupJobRules::addPayload($long), ['d1']);
+            self::fail('801 picks were stored');
+        } catch (BackupJobRefused $e) {
+            self::assertSame(['covers' => BackupJobRules::PICKS_TOO_MANY], $e->errors);
+        }
+        self::assertFileDoesNotExist($this->dir . '/etc/jobs/j1.json');
+        self::assertSame(['covers' => BackupJobRules::PICKS_TOO_MANY], BackupJobRules::errors(['covers' => $tooMany, 'except' => $tooManyExcept] + BackupJobRules::addPayload(self::payload(self::FORM)), ['d1']));
+
+        $record = $store->add('admin', BackupJobRules::addPayload(self::payload(['covers' => $covers, 'except' => $exceptList] + self::FORM)), ['d1']);
+        self::assertSame([$covers, $exceptList], [$record['covers'], $record['except']]);
+    }
+
     /**
      * THE PAYLOAD: it crosses Plesk's mod_wrapper as one argument, which
      * takes at most 32768 bytes (measured in the lab): "Only these

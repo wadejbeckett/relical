@@ -56,10 +56,15 @@ PHP;
         return (new Modules_Relical_Permissions())->getPermissions();
     }
 
+    /**
+     * Plesk draws the ticks in the order of the array: Backup with Relical
+     * first, then the three built entries in their release 4 order
+     * (revised-screens.txt:230-232, SCREENS-4 0a-quater W2).
+     */
     public function testFourPermissionsAreDeclaredInTheirOrder(): void
     {
         self::assertSame(
-            [RestoreAccess::PERMISSION, ArchiveAccess::PERMISSION, ArchiveAccess::SETTINGS_PERMISSION, BackupSwitch::PERMISSION],
+            [BackupSwitch::PERMISSION, RestoreAccess::PERMISSION, ArchiveAccess::PERMISSION, ArchiveAccess::SETTINGS_PERMISSION],
             array_keys(self::permissions())
         );
     }
@@ -67,7 +72,8 @@ PHP;
     public function testTheBuiltEntriesAreUnchanged(): void
     {
         $source = (string) file_get_contents(self::HOOK);
-        self::assertStringContainsString("        return [\n" . self::BUILT_ENTRIES . "            BackupSwitch::PERMISSION => [\n", $source);
+        self::assertStringContainsString("            ],\n" . self::BUILT_ENTRIES . "        ];\n", $source);
+        self::assertStringContainsString("        return [\n            BackupSwitch::PERMISSION => [\n", $source);
         foreach ([RestoreAccess::PERMISSION, ArchiveAccess::PERMISSION, ArchiveAccess::SETTINGS_PERMISSION] as $key) {
             self::assertTrue(self::permissions()[$key]['default'], $key);
         }
@@ -117,6 +123,8 @@ PHP;
         self::assertStringContainsString('`' . BackupSwitch::PERMISSION . '`', $section);
         self::assertStringContainsString('`' . BackupSwitch::PLESK_NAME . '`', $section);
         self::assertStringContainsString('off by default', $section);
+        self::assertStringContainsString('first, before the three it registered before', $section);
+        self::assertStringNotContainsString('after the three it registered before', $section);
         self::assertStringContainsString('never change after the first release a real server gets', $section);
     }
 }

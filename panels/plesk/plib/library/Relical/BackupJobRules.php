@@ -188,6 +188,20 @@ final class BackupJobRules
         'subscriptions' => 'Choose at least one subscription.',
     ];
 
+    /**
+     * The most picks a job holds: the items of the choice and of Except
+     * together. Add's payload crosses Plesk's mod_wrapper as one argument
+     * of at most PAYLOAD_MAX (32768) bytes; a GUID costs 39 bytes in it
+     * (36 characters, two quotes and a comma), and the lab stored 800
+     * GUIDs in a payload of 31,462 bytes (S4-E5a), which leaves room for
+     * the longest name. A larger pick is refused under `covers` in plain
+     * words (SCREENS-4 3f); PAYLOAD_MAX stays the last guard.
+     */
+    public const PICKS_MAX = 800;
+
+    /** More than PICKS_MAX picks, under the Subscriptions radios (SCREENS-4 3f). */
+    public const PICKS_TOO_MANY = 'A job can hold at most 800 picks: the service plans, customers or subscriptions chosen, together with Except. Choose fewer, or use a wider choice with a shorter Except.';
+
     /** Except with "Only these subscriptions" (no screen sends it; SCREENS-4 3f). */
     public const EXCEPT_NOT_USED = 'Except is not used with Only these subscriptions.';
 
@@ -230,7 +244,9 @@ final class BackupJobRules
      *
      * Subscriptions: a choice that lists items (service plans, customers
      * or resellers, only these subscriptions) and has none is refused
-     * under `covers` (COVERS_NONE). Add's payload always holds `covers`
+     * under `covers` (COVERS_NONE), and so are more than PICKS_MAX items
+     * of the choice and of Except together (PICKS_TOO_MANY). Add's
+     * payload always holds `covers`
      * and `except`; values built by the code itself may leave them out:
      * the whole server, no Except.
      *
@@ -253,9 +269,11 @@ final class BackupJobRules
             $errors['sources'] = self::NOTHING_TICKED;
         }
         self::bool($input['leave_out_logs'] ?? null, 'leave_out_logs');
-        [$covers] = self::coversInput($input['covers'] ?? self::NEW_COVERS, $input['except'] ?? []);
+        [$covers, $except] = self::coversInput($input['covers'] ?? self::NEW_COVERS, $input['except'] ?? []);
         if (self::COVERS_KINDS[$covers['kind']] && $covers['items'] === []) {
             $errors['covers'] = self::COVERS_NONE[$covers['kind']];
+        } elseif (count($covers['items']) + count($except) > self::PICKS_MAX) {
+            $errors['covers'] = self::PICKS_TOO_MANY;
         }
         $destination = $input['destination'] ?? null;
         if (!is_string($destination) || !in_array($destination, $destinations, true)) {
