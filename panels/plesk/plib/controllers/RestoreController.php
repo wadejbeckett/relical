@@ -46,6 +46,12 @@ use Noiz\Relical\Status;
  * job covering the subscription they are the 0.3.0 pages, unless that
  * read fails and the restore points page says so.
  *
+ * With a job chosen that backs up Plesk configuration, an administrator
+ * also saves the subscription's Plesk configuration from one of its
+ * restore points as a file on the server (configAction, SCREENS-4 7): it
+ * is never applied, and a customer never reaches it (rule 26). The jobs
+ * a subscription left stay on the job choice (SCREENS-4 8b).
+ *
  * Without the nightly backup (no 0.3.0 settings, and no 0.3.0 destination
  * in the config.json in force, which `restore-read.php jobs` reports: a
  * reinstall without settings keeps the old one in force) there are no
@@ -132,6 +138,13 @@ class RestoreController extends pm_Controller_Action
         foreach ($points['points']['files'] ?? [] as $point) {
             $this->view->browseUrls[$point['id']] = $this->url('files', ['snapshot' => $point['id']]);
         }
+        // SCREENS-4 7: the section "Plesk configuration", first; an
+        // administrator's, for a job that backs it up; null keeps the page as built.
+        $this->view->config = RestoreRequest::showsConfig($this->jobs, $this->job, $this->access->isAdmin()) ? [
+            'points' => $points['points']['panel-config'] ?? [],
+            'action' => $this->url('config'),
+            'form' => $this->configForm(),
+        ] : null;
     }
 
     /**
@@ -332,6 +345,52 @@ class RestoreController extends pm_Controller_Action
     }
 
     /**
+     * POST: Save as a file (SCREENS-4 7), an administrator's only (rule
+     * 26): the subscription's Plesk configuration from the chosen restore
+     * point of the chosen job is written to a file on the server
+     * (`restore --unit panel-config --job J`); nothing is applied, no
+     * safety dump is taken, nothing is replaced. The job comes from the
+     * list as on every page and must back up Plesk configuration; the
+     * restore point must be one of that job's, read once. Our own form
+     * posts it with Plesk's forgery token, checked here; a GET or a post
+     * without a valid token goes back to the restore points and starts
+     * nothing.
+     */
+    public function configAction()
+    {
+        if (!$this->gate('config')) {
+            return;
+        }
+        if (!$this->backups('config')) {
+            return;
+        }
+        if (!$this->chooseJob('panel-config')) {
+            return;
+        }
+        $request = $this->getRequest();
+        $form = $this->configForm();
+        if (!$request->isPost() || !$form->isValid($request->getPost())) {
+            $this->redirectTo($this->url('index'));
+            return;
+        }
+        try {
+            if ($this->job === '') {
+                throw new InvalidArgumentException(RestoreRequest::CHOOSE_JOB);
+            }
+            $points = $this->restorePoints();
+            if ($points['error'] !== '') {
+                throw new InvalidArgumentException($points['error']);
+            }
+            $args = RestoreRequest::config($this->subscription(), ['snapshot' => $form->getValue('snapshot')], $points['points'], $this->job);
+        } catch (InvalidArgumentException $e) {
+            $this->_status->addMessage('error', $e->getMessage());
+            $this->redirectTo($this->url('index'));
+            return;
+        }
+        $this->start($args);
+    }
+
+    /**
      * GET `?id=ID`: how a restore is getting on; reloads itself until it
      * has finished. A restore started from a job keeps it (`&job=`, as
      * start() sends it here) in the reload, Reload now and Back to the
@@ -370,6 +429,7 @@ class RestoreController extends pm_Controller_Action
         if ($this->view->readError !== '') {
             $view['refresh'] = true; // try again: the record may just be being written
         }
+        $this->view->configFile = $this->configFile($view);
         $this->view->id = $id;
         $this->view->restore = $view;
         $this->view->refreshUrl = $id !== '' ? $this->url('status', ['id' => $id]) : '';
@@ -377,6 +437,54 @@ class RestoreController extends pm_Controller_Action
     }
 
     // ----- helpers -----
+
+    /**
+     * The form of Save as a file as Plesk checks it: its forgery token and
+     * the restore point. The restore points page draws a form of its own
+     * markup and takes only the token from this one, rendered for it and
+     * never drawn (SCREENS-4 0: one Plesk form at most on a page).
+     */
+    private function configForm(): pm_Form_Simple
+    {
+        $form = new pm_Form_Simple();
+        $form->setAction($this->url('config'));
+        $form->addElement('hidden', 'snapshot', ['value' => '']);
+        $form->addControlButtons([
+            'sendTitle' => 'Save as a file',
+            'cancelLink' => $this->url('index'),
+            'cancelHidden' => true,
+            'hideLegend' => true,
+        ]);
+
+        return $form;
+    }
+
+    /**
+     * The status page's paragraphs of a done Plesk configuration file
+     * (RestoreRecord::configFile()), an administrator's; null for any
+     * other restore. The time of its restore point is read from the job's
+     * restore points, with the job its record names (restore-read.php
+     * checks it as root and keeps the answer cached); when they cannot be
+     * read, configFile() takes the date from the file's name.
+     *
+     * @param array<string, mixed> $view from RestoreRecord::view()
+     * @return ?array{subscription: string, time: string, path: string, key: string}
+     */
+    private function configFile(array $view): ?array
+    {
+        if (!$this->access->isAdmin() || $view['state'] !== 'done' || $view['unit'] !== 'panel-config') {
+            return null;
+        }
+        $points = null;
+        try {
+            $result = RootScripts::run('restore-read.php', RestoreRequest::snapshotsRead($this->subscription(), $view['request']['job'] ?? ''), self::SCRIPT_TIMEOUT);
+            $points = RestoreRequest::restorePoints($result['data'])['panel-config'];
+        } catch (InvalidArgumentException | RuntimeException $e) {
+            $points = null;
+        }
+
+        return RestoreRecord::configFile($view, $this->subscription(), $points);
+    }
 
     /**
      * RestoreFlow's decision for this action, before anything else runs:
@@ -454,7 +562,7 @@ class RestoreController extends pm_Controller_Action
         $this->jobs = $list['jobs'];
         $this->job = $job;
         $this->view->jobs = $this->jobs;
-        $this->view->jobChoices = RestoreRequest::jobChoices($this->jobs, $nightly);
+        $this->view->jobChoices = RestoreRequest::jobChoices($this->jobs, $nightly, $this->subscription());
         $this->view->job = $this->job;
         $this->view->jobName = $this->job === '' ? '' : $this->jobs[$this->job]['name'];
         $this->view->jobsError = $list['error'];
@@ -492,7 +600,7 @@ class RestoreController extends pm_Controller_Action
      * Starts a restore detached and goes to its status page; refuses while
      * another restore of the subscription runs.
      *
-     * @param list<string> $args a customer restore, from RestoreRequest
+     * @param list<string> $args a restore from RestoreRequest (a customer's, or an administrator's)
      */
     private function start(array $args): void
     {
@@ -501,7 +609,7 @@ class RestoreController extends pm_Controller_Action
         $refusal = RestoreRecord::startRefusal($state['code'] === 0 ? $state['data'] : null, $unit, $this->access->isAdmin());
         if ($refusal !== null) {
             $this->_status->addMessage('warning', $refusal);
-            $this->_helper->json(['redirect' => $this->url('index')]);
+            $this->answer($this->url('index'));
             return;
         }
         $id = RestoreRequest::newId(time(), random_bytes(12));
@@ -512,15 +620,30 @@ class RestoreController extends pm_Controller_Action
         $error = RestoreRecord::startError($check, $this->access->isAdmin());
         if ($error !== null) {
             $this->_status->addMessage('error', $error);
-            $this->_helper->json(['redirect' => $this->url('index')]);
+            $this->answer($this->url('index'));
             return;
         }
         if (!RootScripts::startScriptInBackground('restore-run.php', array_merge([$id], $marker, $args))) {
             $this->_status->addMessage('error', RestoreRecord::CANNOT_START);
-            $this->_helper->json(['redirect' => $this->url('index')]);
+            $this->answer($this->url('index'));
             return;
         }
-        $this->_helper->json(['redirect' => $this->url('status', ['id' => $id])]);
+        $this->answer($this->url('status', ['id' => $id]));
+    }
+
+    /**
+     * Sends the browser on after a start: Plesk's own forms post as an
+     * XMLHttpRequest and get the JSON redirect, as built; a plain form
+     * post (Save as a file, our own form) gets an HTTP redirect, as
+     * JobsController::runAction answers its Run now.
+     */
+    private function answer(string $url): void
+    {
+        if (!$this->getRequest()->isXmlHttpRequest()) {
+            $this->redirectTo($url);
+            return;
+        }
+        $this->_helper->json(['redirect' => $url]);
     }
 
     private function restoreRunning(): bool
@@ -539,7 +662,7 @@ class RestoreController extends pm_Controller_Action
         } catch (RuntimeException $e) {
             $message = $result['data'] !== null ? $e->getMessage() : RootScripts::error($result);
 
-            return ['points' => ['mail' => [], 'files' => [], 'db' => []], 'error' => $this->safeError($message)];
+            return ['points' => ['mail' => [], 'files' => [], 'db' => [], 'panel-config' => []], 'error' => $this->safeError($message)];
         }
     }
 

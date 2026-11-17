@@ -17,6 +17,7 @@ final class RestoreRequestTest extends TestCase
     private const FILES = 'aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffff0000000011111111';
     private const DB_WP = 'dddddddd00000000000000000000000000000000000000000000000000000001';
     private const DB_SHOP = 'dddddddd00000000000000000000000000000000000000000000000000000002';
+    private const CONFIG_OLD = 'cccccccc00000000000000000000000000000000000000000000000000000003';
 
     /** @return list<array<string, mixed>> what `snapshots` prints */
     private static function snapshots(): array
@@ -30,6 +31,7 @@ final class RestoreRequestTest extends TestCase
             ['id' => 'eeeeeeee00000000', 'time' => '2026-10-28T01:04:00+02:00', 'tags' => ['db']],
             ['id' => 'eeeeeeee00000001', 'time' => '2026-10-28T01:04:00+02:00', 'tags' => ['db', 'db:x`;drop']],
             ['id' => 'ffffffff00000000', 'time' => '2026-10-28T01:05:00+02:00', 'tags' => ['panel-config']],
+            ['id' => self::CONFIG_OLD, 'time' => '2026-10-21T01:05:00+02:00', 'paths' => ['/panel-config-example.test.tar'], 'tags' => ['panel-config', 'job:j1']],
             ['id' => 'not-hex!', 'time' => '2026-10-28T01:05:00+02:00', 'tags' => ['files']],
             ['id' => 'abababab', 'time' => 'yesterday-ish?', 'tags' => ['files']],
             ['id' => 'abababac', 'tags' => ['files']],
@@ -61,7 +63,105 @@ final class RestoreRequestTest extends TestCase
         self::assertSame(['example_wp', 'shop'], array_column($points['db'], 'database'));
         self::assertSame('22222222', $points['mail'][0]['short']);
         self::assertSame('2026-10-27 23:00', $points['mail'][0]['label']);
-        self::assertSame(['mail', 'files', 'db'], array_keys($points));
+        self::assertSame('27 Oct 2026 23:00', $points['mail'][0]['fact'], 'the fact form (SCREENS-3 dates and times)');
+        self::assertSame(['mail', 'files', 'db', 'panel-config'], array_keys($points));
+    }
+
+    /**
+     * SCREENS-4 7: the restore points of a subscription's Plesk
+     * configuration are the snapshots tagged panel-config of the same one
+     * read (`snapshots --job J` returns every unit's), newest first, each
+     * with its time in the fact form.
+     */
+    public function testThePleskConfigurationHasItsOwnRestorePoints(): void
+    {
+        $points = self::points();
+
+        self::assertSame(['ffffffff00000000', self::CONFIG_OLD], array_column($points['panel-config'], 'id'));
+        self::assertSame(['27 Oct 2026 23:05', '20 Oct 2026 23:05'], array_column($points['panel-config'], 'fact'));
+        self::assertSame('cccccccc', $points['panel-config'][1]['short']);
+        self::assertSame([], RestoreRequest::restorePoints([], new DateTimeZone('UTC'))['panel-config']);
+    }
+
+    /**
+     * The arguments of Save as a file: `restore --subscription S --unit
+     * panel-config --snapshot ID --job J`, an administrator's restore; the
+     * restore point must be one of the job's Plesk configuration points,
+     * and the copies without a job have none.
+     */
+    public function testSaveAsAFileRestoresTheChosenPointOfTheJob(): void
+    {
+        self::assertSame(
+            ['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', self::CONFIG_OLD, '--job', 'j1'],
+            RestoreRequest::config('example.test', ['snapshot' => self::CONFIG_OLD], self::points(), 'j1')
+        );
+        foreach ([
+            'a files restore point' => [['snapshot' => self::FILES], 'j1', 'Choose one of the restore points in the list.'],
+            'latest' => [['snapshot' => 'latest'], 'j1', 'Choose one of the restore points in the list.'],
+            'none' => [[], 'j1', 'Choose one of the restore points in the list.'],
+            'an array' => [['snapshot' => [self::CONFIG_OLD]], 'j1', 'Choose one of the restore points in the list.'],
+            'a short id' => [['snapshot' => 'cccccccc'], 'j1', 'Choose one of the restore points in the list.'],
+            'the nightly backup' => [['snapshot' => self::CONFIG_OLD], '', RestoreRequest::CHOOSE_JOB],
+        ] as $name => [$input, $job, $message]) {
+            try {
+                RestoreRequest::config('example.test', $input, self::points(), $job);
+                self::fail($name . ' was accepted');
+            } catch (InvalidArgumentException $e) {
+                self::assertSame($message, $e->getMessage(), $name);
+            }
+        }
+        $this->expectException(InvalidArgumentException::class);
+        RestoreRequest::config('_server', ['snapshot' => self::CONFIG_OLD], self::points(), 'j1');
+    }
+
+    /**
+     * SCREENS-4 8b: the jobs a subscription left stay on the job choice,
+     * labelled "{job name} ({subscription} has left this job)", so their
+     * backups stay restorable (rule 5).
+     */
+    public function testTheJobsASubscriptionLeftStayChoices(): void
+    {
+        $jobs = RestoreRequest::jobs(['jobs' => [
+            ['id' => 'j1', 'name' => 'Daily backup', 'sources' => ['panel-config', 'mail', 'files', 'db'], 'left' => false],
+            ['id' => 'j2', 'name' => 'Switched on backup', 'sources' => ['panel-config', 'mail', 'files', 'db'], 'left' => true],
+            ['id' => 'j3', 'name' => 'Websites', 'sources' => ['files']],
+        ]]);
+        self::assertSame([
+            'j1' => ['name' => 'Daily backup', 'sources' => ['panel-config', 'mail', 'files', 'db']],
+            'j2' => ['name' => 'Switched on backup', 'sources' => ['panel-config', 'mail', 'files', 'db'], 'left' => true],
+            'j3' => ['name' => 'Websites', 'sources' => ['files']],
+        ], $jobs);
+        self::assertSame([
+            'j1' => 'Daily backup',
+            'j2' => 'Switched on backup (example.test has left this job)',
+            'j3' => 'Websites',
+            '' => RestoreRequest::NO_JOB_LABEL,
+        ], RestoreRequest::jobChoices($jobs, true, 'example.test'));
+        self::assertSame('j2', RestoreRequest::job($jobs, 'j2', true, false));
+
+        // Only a true `left` marks a job; anything else reads as a job it takes.
+        $odd = RestoreRequest::jobs(['jobs' => [['id' => 'j4', 'name' => 'Other', 'sources' => [], 'left' => 'yes']]]);
+        self::assertSame(['j4' => ['name' => 'Other', 'sources' => []]], $odd);
+    }
+
+    /**
+     * As root, an administrator may restore a subscription's Plesk
+     * configuration from a job it left, as from any job whose copies of it
+     * remain (Inventory::jobsOf); a customer never.
+     */
+    public function testAsRootAnAdministratorRestoresTheConfigurationOfAJobItLeft(): void
+    {
+        $covering = static fn (string $subscription): array => $subscription === 'example.test' ? ['j1', 'j2'] : [];
+        $config = ['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', self::CONFIG_OLD, '--job', 'j2'];
+        RestoreRequest::rootJobCheck($config, true, $covering);
+        foreach ([[$config, false], [array_merge(array_slice($config, 0, 6), ['--job', 'j9']), true]] as [$args, $admin]) {
+            try {
+                RestoreRequest::rootJobCheck($args, $admin, $covering);
+                self::fail('accepted');
+            } catch (InvalidArgumentException $e) {
+                self::assertNotSame('', $e->getMessage());
+            }
+        }
     }
 
     public function testRestorePointsLeaveOutWhatTheyCannotUse(): void
@@ -70,10 +170,9 @@ final class RestoreRequestTest extends TestCase
 
         self::assertNotContains('eeeeeeee00000000', $ids, 'a db snapshot without a name tag');
         self::assertNotContains('eeeeeeee00000001', $ids, 'a db snapshot with a bad name');
-        self::assertNotContains('ffffffff00000000', $ids, 'the panel configuration');
         self::assertNotContains('abababab', $ids, 'a snapshot without a readable time');
         self::assertNotContains('abababac', $ids);
-        self::assertCount(5, $ids);
+        self::assertCount(7, $ids, 'five of mail, files and db, and two of the Plesk configuration');
     }
 
     public function testTheCoresErrorIsPassedOn(): void

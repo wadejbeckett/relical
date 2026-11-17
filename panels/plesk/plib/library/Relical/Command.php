@@ -454,7 +454,11 @@ final class Command
                     }
                     return $args;
                 }
-                self::customerRestore($rest);
+                if ($admin) {
+                    self::adminRestore($rest);
+                } else {
+                    self::customerRestore($rest);
+                }
                 return $args;
             case 'restore-result.php':
                 if (count($args) !== 1) {
@@ -788,6 +792,36 @@ final class Command
         if (!in_array($flags['unit'] ?? null, self::CUSTOMER_UNITS, true)) {
             throw new InvalidArgumentException('unit must be one of ' . implode(', ', self::CUSTOMER_UNITS));
         }
+        self::parse($cliArgs);
+
+        return $cliArgs;
+    }
+
+    /**
+     * A restore an administrator may start from the restore pages
+     * (restore-run.php with --admin): what a customer may restore
+     * (customerRestore()), and a subscription's Plesk configuration from a
+     * job, `restore --subscription S --unit panel-config --snapshot ID
+     * --job J` (rule 26; SCREENS-4 7), which writes a file and replaces
+     * nothing. Never `_server`, never the Plesk configuration without a
+     * job; everything else parse() checks.
+     *
+     * @param list<string> $cliArgs the arguments after cli.php
+     * @return list<string> the arguments, unchanged
+     * @throws InvalidArgumentException naming what was refused
+     */
+    public static function adminRestore(array $cliArgs): array
+    {
+        $cliArgs = array_values(array_map('strval', $cliArgs));
+        if (($cliArgs[0] ?? '') !== 'restore') {
+            throw new InvalidArgumentException('only a restore can be started here');
+        }
+        $flags = self::flags(array_slice($cliArgs, 1));
+        if (($flags['unit'] ?? null) !== 'panel-config') {
+            return self::customerRestore($cliArgs);
+        }
+        self::domain(is_string($flags['subscription'] ?? null) ? $flags['subscription'] : '');
+        // parse() refuses a subscription's panel-config without --job.
         self::parse($cliArgs);
 
         return $cliArgs;

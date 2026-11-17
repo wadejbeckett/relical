@@ -1,5 +1,12 @@
 <?php
-/** @var pm_View $this */
+/**
+ * How a restore is getting on, and where its copy is once it has
+ * finished. A subscription's Plesk configuration saved as a file (an
+ * administrator's, SCREENS-4 7) gets the four paragraphs of its file,
+ * from RestoreRecord::configFile() (`configFile`).
+ *
+ * @var pm_View $this
+ */
 $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 echo $this->render('restore/_style.phtml');
 $r = $this->restore;
@@ -38,6 +45,12 @@ $r = $this->restore;
     copy back what you need, then delete the folder. The website does not
     serve this folder.
 </p>
+<?php elseif ($r['unit'] === 'panel-config' && is_array($this->configFile ?? null)): ?>
+<?php $c = $this->configFile; $command = 'PLESK_BACKUP_PASSWORD=$(cat ' . $c['key'] . ') plesk bin pleskrestore --restore ' . $c['path'] . ' -level domains -filter list:' . $c['subscription'] . ' -configuration-only'; ?>
+<p id="relical-config-file">The Plesk configuration of <?php echo $e($c['subscription']); ?> from the restore point of <?php echo $e($c['time']); ?> is in the file <code><?php echo $e($c['path']); ?></code> on this server, readable only by root. Nothing was applied.</p>
+<p id="relical-config-command">To put it back, use Plesk's own tool as root: <code><?php echo $e($command); ?></code></p>
+<p id="relical-config-php">Plesk's own restore may not bring back a site's own PHP settings; check them afterwards.</p>
+<p id="relical-config-delete">Delete the file afterwards: it holds the subscription's settings and, encrypted, its passwords.</p>
 <?php else: ?>
 <p>
     The database dump is the file <code><?php echo $e($r['location']); ?></code>

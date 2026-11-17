@@ -35,21 +35,33 @@ final class RestoreFlow
     public const NOTHING = 'nothing';
 
     /** The actions that read restore points or mailboxes. */
-    private const READS = ['index', 'mail', 'files', 'database'];
+    private const READS = ['index', 'mail', 'files', 'database', 'config'];
 
-    /** Each action of RestoreController and the unit it needs ('' for none). */
+    /**
+     * Each action of RestoreController and the unit it needs ('' for
+     * none). `config` (Save as a file of a subscription's Plesk
+     * configuration, SCREENS-4 7) is the administrator's only (rule 26).
+     */
     public const ACTIONS = [
         'index' => '',
         'mail' => 'mail',
         'files' => 'files',
         'database' => 'db',
+        'config' => 'panel-config',
         'status' => '',
     ];
+
+    /** The unit only an administrator restores (RestoreAccess grants it to nobody). */
+    private const ADMIN_UNIT = 'panel-config';
 
     public static function gate(RestoreAccess $access, string $action): string
     {
         if (!array_key_exists($action, self::ACTIONS)) {
             return self::DENY;
+        }
+        if (self::ACTIONS[$action] === self::ADMIN_UNIT) {
+            // Before the plan's own pages: a customer, covered or not, is denied.
+            return $access->isAdmin() && $access->allowed() ? self::PROCEED : self::DENY;
         }
         if ($access->refusal() === RestoreAccess::NOT_COVERED) {
             return self::NOT_COVERED;
@@ -83,7 +95,8 @@ final class RestoreFlow
      * (RestoreRequest::nightlyInForce()).
      *
      * An administrator's job list is read for every reading page (the
-     * restore points, mail, files and database pages), with or without
+     * restore points, mail, files and database pages, and Save as a file
+     * of the Plesk configuration), with or without
      * the 0.3.0 settings, so mail is restored from a job too (SCREENS-3
      * 9). A customer, who restores no job copies in this version,
      * reads it only without the 0.3.0 settings, for "nightly" alone: no job
@@ -97,7 +110,7 @@ final class RestoreFlow
      * hidden. Any other case, and the status page, is PROCEED, as before.
      *
      * @param callable(string, list<string>, float): array{code: int, data: ?array<mixed>, stdout: string, stderr: string, timed_out: bool} $run RootScripts::run
-     * @return array{decision: string, jobs: array<string, array{name: string, sources: list<string>}>, error: string}
+     * @return array{decision: string, jobs: array<string, array{name: string, sources: list<string>, left?: true}>, error: string}
      */
     public static function backups(RestoreAccess $access, string $action, bool $settings, callable $run, float $timeout): array
     {

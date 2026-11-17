@@ -73,6 +73,88 @@ final class RestoreRecordTest extends TestCase
         self::assertFalse($view['refresh']);
     }
 
+    private const CONFIG = 'cccccccc00000000000000000000000000000000000000000000000000000003';
+    private const CONFIG_ARGS = ['restore', '--subscription', 'example.test', '--unit', 'panel-config', '--snapshot', self::CONFIG, '--job', 'j1'];
+    private const CONFIG_FILE = '/var/lib/relical/restore/panel-config-2026-10-20-cccccccc.tar';
+
+    /** @return array<string, mixed> a done record of Save as a file */
+    private static function configDone(): array
+    {
+        return RestoreRecord::finished(
+            RestoreRecord::running(self::ID, self::CONFIG_ARGS, self::NOW, true),
+            0,
+            '{"subscription":"example.test","unit":"panel-config","snapshot":"' . self::CONFIG . '","restored_to":"' . self::CONFIG_FILE . '","bytes":81920,"note":"x"}',
+            '',
+            false,
+            self::NOW
+        );
+    }
+
+    /**
+     * Save as a file (SCREENS-4 7) is an administrator's restore: its
+     * record keeps the snapshot and the job; a customer's never records.
+     */
+    public function testAnAdministratorsPleskConfigurationRestoreIsRecorded(): void
+    {
+        $record = RestoreRecord::running(self::ID, self::CONFIG_ARGS, self::NOW, true);
+        self::assertSame('panel-config', $record['unit']);
+        self::assertSame(['snapshot' => self::CONFIG, 'job' => 'j1'], $record['request']);
+        self::assertTrue($record['by_admin']);
+        self::assertSame('done', self::configDone()['state']);
+
+        $this->expectException(InvalidArgumentException::class);
+        RestoreRecord::running(self::ID, self::CONFIG_ARGS, self::NOW, false);
+    }
+
+    /**
+     * The status page of a done Plesk configuration restore: the file's
+     * whole path is its location; a customer never reads such a record
+     * (rule 26), it reads as missing.
+     */
+    public function testViewOfADonePleskConfigurationRestore(): void
+    {
+        $view = RestoreRecord::view(self::configDone(), 'example.test', self::NOW, self::NOW, true);
+        self::assertSame('done', $view['state']);
+        self::assertSame('panel-config', $view['unit']);
+        self::assertSame(self::CONFIG_FILE, $view['location']);
+        self::assertSame(self::CONFIG_FILE, $view['restored_to']);
+        self::assertSame(self::CONFIG_FILE, RestoreRecord::location('panel-config', self::CONFIG_FILE));
+
+        $customer = RestoreRecord::view(self::configDone(), 'example.test', self::NOW, self::NOW, false);
+        self::assertSame('missing', $customer['state']);
+        self::assertSame('', $customer['location']);
+        $failed = RestoreRecord::failed(RestoreRecord::running(self::ID, self::CONFIG_ARGS, self::NOW, true), 'snapshot cccccccc not found', self::NOW);
+        self::assertSame('missing', RestoreRecord::view($failed, 'example.test', self::NOW, self::NOW, false)['state']);
+        self::assertSame('snapshot cccccccc not found', RestoreRecord::view($failed, 'example.test', self::NOW, self::NOW, true)['error']);
+    }
+
+    /**
+     * The four paragraphs' values (SCREENS-4 7): {path} the file, {key} the
+     * subscription's own key, {time} the restore point's time in the fact
+     * form from the job's restore points, or else the date the file's name
+     * carries.
+     */
+    public function testThePleskConfigurationFileFacts(): void
+    {
+        $view = RestoreRecord::view(self::configDone(), 'example.test', self::NOW, self::NOW, true);
+        $points = [
+            ['id' => 'ffffffff00000000', 'short' => 'ffffffff', 'fact' => '27 Oct 2026 23:05'],
+            ['id' => self::CONFIG, 'short' => 'cccccccc', 'fact' => '20 Oct 2026 23:05'],
+        ];
+        $facts = RestoreRecord::configFile($view, 'example.test', $points);
+        self::assertSame([
+            'subscription' => 'example.test',
+            'time' => '20 Oct 2026 23:05',
+            'path' => self::CONFIG_FILE,
+            'key' => '/etc/relical/keys/example.test.key',
+        ], $facts);
+
+        self::assertSame('20 Oct 2026', RestoreRecord::configFile($view, 'example.test', null)['time'], 'the points could not be read');
+        self::assertSame('20 Oct 2026', RestoreRecord::configFile($view, 'example.test', [$points[0]])['time'], 'the point is gone');
+        $odd = ['restored_to' => '/var/lib/relical/restore/odd.tar', 'location' => '/var/lib/relical/restore/odd.tar'] + $view;
+        self::assertSame('cccccccc', RestoreRecord::configFile($odd, 'example.test', null)['time'], 'no date in the name: the short id');
+    }
+
     public function testLocations(): void
     {
         self::assertSame('Restored 2026-10-28 abcdef12', RestoreRecord::location('mail', 'Restored 2026-10-28 abcdef12'));

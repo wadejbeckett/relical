@@ -24,7 +24,8 @@ use RuntimeException;
  * An administrator may restore from a backup job (contract 0.4.0, "Reading
  * a job"): the job comes only from the list restore-read.php returns for
  * the subscription (jobs(), job()), and its reads and restores (mail,
- * website files and databases) end in `--job <id>`. Without a job, and for every customer, the arguments are
+ * website files, databases and, the administrator's only, the Plesk
+ * configuration saved as a file: config()) end in `--job <id>`. Without a job, and for every customer, the arguments are
  * the 0.3.0 ones; restore-run.php checks the job again as root
  * (rootJobCheck()).
  */
@@ -42,7 +43,13 @@ final class RestoreRequest
     public const CUSTOMER_JOB = 'a customer restores without the copies of a job in this version';
 
     /** How each unit is named in a refusal. */
-    private const UNIT_WORDS = ['files' => 'website files', 'db' => 'databases', 'mail' => 'mail'];
+    private const UNIT_WORDS = ['files' => 'website files', 'db' => 'databases', 'mail' => 'mail', 'panel-config' => 'Plesk configuration'];
+
+    /** The label of a job the subscription left (SCREENS-4 8b): its name, then the subscription. */
+    public const LEFT_LABEL = '%s (%s has left this job)';
+
+    /** The fact form of a time (SCREENS-3 dates and times): "16 Nov 2026 14:40". */
+    public const FACT_FORMAT = 'j M Y H:i';
 
     // ----- reading the screens' data -----
 
@@ -128,10 +135,13 @@ final class RestoreRequest
 
     /**
      * The jobs restore-read.php listed for the subscription, keyed by id in
-     * its order.
+     * its order. A job the subscription left (Inventory::jobsOf's `left`
+     * true: its copies of the subscription remain, rule 5) carries `left`
+     * true; any other value of `left`, or none, reads as a job that takes
+     * it, and the key is left out.
      *
      * @param mixed $data the decoded output of `restore-read.php jobs`
-     * @return array<string, array{name: string, sources: list<string>}>
+     * @return array<string, array{name: string, sources: list<string>, left?: true}>
      * @throws RuntimeException when the output is not a list of jobs
      */
     public static function jobs($data): array
@@ -154,6 +164,9 @@ final class RestoreRequest
                 throw new RuntimeException(sprintf('the list of backup jobs names %s twice', $id));
             }
             $out[$id] = ['name' => $job['name'], 'sources' => array_values(array_filter($job['sources'], 'is_string'))];
+            if (($job['left'] ?? false) === true) {
+                $out[$id]['left'] = true;
+            }
         }
 
         return $out;
@@ -221,26 +234,41 @@ final class RestoreRequest
      * The choices of the restore points page, value => label: the jobs in
      * their order, then "No job (the nightly backup)" where it is offered,
      * which is where the 0.3.0 settings are saved (the nightly backup
-     * exists). None without a job: the page is the 0.3.0 page.
+     * exists). None without a job: the page is the 0.3.0 page. A job the
+     * subscription left reads "{job name} ({subscription} has left this
+     * job)" (SCREENS-4 8b).
      *
-     * @param array<string, array{name: string, sources: list<string>}> $jobs from jobs()
+     * @param array<string, array{name: string, sources: list<string>, left?: true}> $jobs from jobs()
      * @param bool $nightly whether the 0.3.0 settings are saved (ConfigWriter::hasSettings())
      * @return array<string, string>
      */
-    public static function jobChoices(array $jobs, bool $nightly): array
+    public static function jobChoices(array $jobs, bool $nightly, string $subscription = ''): array
     {
         if ($jobs === []) {
             return [];
         }
         $choices = [];
         foreach ($jobs as $id => $job) {
-            $choices[(string) $id] = $job['name'];
+            $choices[(string) $id] = ($job['left'] ?? false) === true ? sprintf(self::LEFT_LABEL, $job['name'], $subscription) : $job['name'];
         }
         if ($nightly) {
             $choices[''] = self::NO_JOB_LABEL;
         }
 
         return $choices;
+    }
+
+    /**
+     * Whether the restore points page shows the section "Plesk
+     * configuration" (SCREENS-4 7): an administrator's only (rule 26),
+     * with a job chosen whose sources hold panel-config; never the copies
+     * without a job.
+     *
+     * @param array<string, array{name: string, sources: list<string>}> $jobs from jobs()
+     */
+    public static function showsConfig(array $jobs, string $job, bool $admin): bool
+    {
+        return $admin && $job !== '' && in_array('panel-config', $jobs[$job]['sources'] ?? [], true);
     }
 
     /**
@@ -280,13 +308,13 @@ final class RestoreRequest
      * must cover the subscription as the job records say now. A restore
      * without a job is not asked about and reads no record.
      *
-     * @param list<string> $cliArgs a restore (Command::customerRestore())
+     * @param list<string> $cliArgs a restore (Command::customerRestore(), or Command::adminRestore() for an administrator)
      * @param callable(string): list<string> $covering the ids of the jobs that cover a subscription
      * @throws InvalidArgumentException naming what was refused
      */
     public static function rootJobCheck(array $cliArgs, bool $admin, callable $covering): void
     {
-        $flags = self::restoreFlags($cliArgs);
+        $flags = self::restoreFlags($admin ? Command::adminRestore($cliArgs) : Command::customerRestore($cliArgs));
         if (!isset($flags['job'])) {
             return;
         }
@@ -317,11 +345,15 @@ final class RestoreRequest
     /**
      * The restore points of each unit, newest first, from `snapshots`.
      * A db snapshot holds one database (tagged `db:<name>`); one without a
-     * valid name tag is left out, as is anything that is not mail, files or
-     * db.
+     * valid name tag is left out, as is anything that is not mail, files,
+     * db or panel-config. A job's read (`snapshots --job J`) returns every
+     * unit's, so a subscription's Plesk configuration points of the job
+     * come from the same one read (SCREENS-4 7). Each point carries its
+     * time as `label` (the built "2026-10-28 01:00") and `fact` (the fact
+     * form "28 Oct 2026 01:00").
      *
      * @param mixed $data the decoded output of `snapshots`
-     * @return array{mail: list<array{id: string, short: string, time: string, label: string, database: string}>, files: list<array{id: string, short: string, time: string, label: string, database: string}>, db: list<array{id: string, short: string, time: string, label: string, database: string}>}
+     * @return array{mail: list<array{id: string, short: string, time: string, label: string, fact: string, database: string}>, files: list<array{id: string, short: string, time: string, label: string, fact: string, database: string}>, db: list<array{id: string, short: string, time: string, label: string, fact: string, database: string}>, panel-config: list<array{id: string, short: string, time: string, label: string, fact: string, database: string}>}
      * @throws RuntimeException when the output is not a list of snapshots
      */
     public static function restorePoints($data, ?DateTimeZone $zone = null): array
@@ -330,7 +362,7 @@ final class RestoreRequest
             throw new RuntimeException(is_array($data) && is_string($data['error'] ?? null) ? $data['error'] : 'the list of backups could not be read');
         }
         $zone ??= new DateTimeZone(date_default_timezone_get());
-        $points = ['mail' => [], 'files' => [], 'db' => []];
+        $points = ['mail' => [], 'files' => [], 'db' => [], 'panel-config' => []];
         foreach ($data as $snapshot) {
             if (!is_array($snapshot) || !is_string($snapshot['id'] ?? null) || preg_match(self::SNAPSHOT_ID, $snapshot['id']) !== 1) {
                 continue;
@@ -349,6 +381,7 @@ final class RestoreRequest
                 'short' => substr($snapshot['id'], 0, 8),
                 'time' => $time->format(DATE_ATOM),
                 'label' => $time->setTimezone($zone)->format('Y-m-d H:i'),
+                'fact' => $time->setTimezone($zone)->format(self::FACT_FORMAT),
                 'database' => '',
                 'sort' => $time->getTimestamp(),
             ];
@@ -356,6 +389,8 @@ final class RestoreRequest
                 $points['mail'][] = $point;
             } elseif (in_array('files', $tags, true)) {
                 $points['files'][] = $point;
+            } elseif (in_array('panel-config', $tags, true)) {
+                $points['panel-config'][] = $point;
             } elseif (in_array('db', $tags, true)) {
                 foreach ($tags as $tag) {
                     if (str_starts_with($tag, 'db:')) {
@@ -527,6 +562,31 @@ final class RestoreRequest
         ], self::jobArgs($job)));
     }
 
+    /**
+     * Save as a file (SCREENS-4 7): the arguments of an administrator's
+     * restore of the subscription's Plesk configuration from the chosen
+     * job's restore point, written as a file and never applied (rule 26).
+     * The restore point must be one of the job's Plesk configuration
+     * points; the copies without a job have none.
+     *
+     * @param array<string, mixed> $input snapshot
+     * @param array{panel-config?: list<array<string, string>>} $points from restorePoints()
+     * @return list<string> `restore --subscription S --unit panel-config --snapshot ID --job J`
+     * @throws InvalidArgumentException (CHOOSE_JOB) without a job; "Choose one of the restore points in the list." for any other point
+     */
+    public static function config(string $subscription, array $input, array $points, string $job): array
+    {
+        if ($job === '') {
+            throw new InvalidArgumentException(self::CHOOSE_JOB);
+        }
+        $point = self::point($points['panel-config'] ?? [], self::field($input, 'snapshot'));
+
+        return Command::adminRestore(array_merge(
+            ['restore', '--subscription', Command::domain($subscription), '--unit', 'panel-config', '--snapshot', $point['id']],
+            self::jobArgs($job)
+        ));
+    }
+
     // ----- paths and references -----
 
     /**
@@ -608,14 +668,14 @@ final class RestoreRequest
     }
 
     /**
-     * A restore's flags by name (Command::customerRestore() checked them).
+     * A restore's flags by name (Command::customerRestore() or
+     * Command::adminRestore() checked them).
      *
      * @param list<string> $cliArgs
      * @return array<string, string>
      */
     private static function restoreFlags(array $cliArgs): array
     {
-        $cliArgs = Command::customerRestore($cliArgs);
         $flags = [];
         for ($i = 1, $n = count($cliArgs); $i + 1 < $n; $i += 2) {
             $flags[substr($cliArgs[$i], 2)] = $cliArgs[$i + 1];

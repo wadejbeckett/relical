@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Noiz\Relical;
 
+use DateTimeImmutable;
+use DateTimeZone;
+
 /**
  * The record of one customer restore (of mail, files or a database from
  * a backup, or of mail from the email archive: unit `archive`), as
@@ -31,6 +34,9 @@ final class RestoreRecord
     public const DAILY_WINDOW = 86400;
     public const TOO_MANY_RESTORES = 'This subscription has had 3 website or database restores in the last 24 hours. Try again later, or ask your hosting provider.';
     public const READ_SERVER_BUSY = 'The server is busy reading backups for other customers. Try again in a moment.';
+
+    /** The unit of a subscription's Plesk configuration saved as a file (SCREENS-4 7), an administrator's restore only. */
+    public const CONFIG_UNIT = 'panel-config';
 
     /** The unit of a restore of archived mail (restore-run.php's `archive-restore`). */
     public const ARCHIVE_UNIT = 'archive';
@@ -109,7 +115,7 @@ final class RestoreRecord
     ];
 
     /**
-     * @param list<string> $cliArgs a customer restore (Command::customerRestore) or a restore of archived mail (Command::archiveRestoreRun)
+     * @param list<string> $cliArgs a customer restore (Command::customerRestore), an administrator's (Command::adminRestore, with $admin) or a restore of archived mail (Command::archiveRestoreRun)
      * @return array<string, mixed>
      */
     public static function running(string $id, array $cliArgs, int $now, bool $admin = false): array
@@ -131,7 +137,11 @@ final class RestoreRecord
                 'error' => '',
             ];
         }
-        Command::customerRestore($cliArgs);
+        if ($admin) {
+            Command::adminRestore($cliArgs);
+        } else {
+            Command::customerRestore($cliArgs);
+        }
         $request = [];
         for ($i = 1, $n = count($cliArgs); $i + 1 < $n; $i += 2) {
             $request[substr($cliArgs[$i], 2)] = $cliArgs[$i + 1];
@@ -221,6 +231,11 @@ final class RestoreRecord
             return $view;
         }
         $view['unit'] = is_string($record['unit'] ?? null) ? $record['unit'] : '';
+        if ($view['unit'] === self::CONFIG_UNIT && !$admin) {
+            // Rule 26: a subscription's Plesk configuration is the administrator's only.
+            $view['unit'] = '';
+            return $view;
+        }
         $view['request'] = array_filter((array) ($record['request'] ?? []), 'is_string');
         $state = $record['state'] ?? '';
         if ($state === 'running') {
@@ -558,14 +573,61 @@ final class RestoreRecord
     }
 
     /**
+     * The values of the status page's paragraphs of a subscription's Plesk
+     * configuration saved as a file (SCREENS-4 7): {path} the file
+     * (restored_to), {key} the subscription's own key
+     * (Paths::KEYS_DIR/{subscription}.key: a job's configuration copy is
+     * encrypted with it), {time} the restore point's time in the fact form,
+     * from the job's restore points ($points, RestoreRequest::
+     * restorePoints()'s `panel-config`; null when they could not be read).
+     * The record keeps the snapshot's id, not its time: when the point is
+     * not among $points, {time} is the date the file's name carries
+     * (`panel-config-<date>-<short id>.tar`, the snapshot's date in UTC)
+     * in the fact form's date part, and without one the snapshot's short id.
+     *
+     * @param array{restored_to: string, request: array<string, string>} $view from view(), a done panel-config restore
+     * @param ?list<array<string, string>> $points
+     * @return array{subscription: string, time: string, path: string, key: string}
+     */
+    public static function configFile(array $view, string $subscription, ?array $points): array
+    {
+        $snapshot = $view['request']['snapshot'] ?? '';
+        $time = '';
+        foreach ($points ?? [] as $point) {
+            if ($snapshot !== '' && ($point['id'] ?? null) === $snapshot && is_string($point['fact'] ?? null)) {
+                $time = $point['fact'];
+                break;
+            }
+        }
+        if ($time === '' && preg_match('/^panel-config-(\d{4}-\d{2}-\d{2})-[0-9a-f]+\.[a-z0-9]+$/D', basename($view['restored_to']), $m) === 1) {
+            $date = DateTimeImmutable::createFromFormat('!Y-m-d', $m[1], new DateTimeZone('UTC'));
+            $time = $date === false ? '' : $date->format('j M Y');
+        }
+        if ($time === '') {
+            $time = substr($snapshot, 0, 8);
+        }
+
+        return [
+            'subscription' => $subscription,
+            'time' => $time,
+            'path' => $view['restored_to'],
+            'key' => Paths::KEYS_DIR . '/' . $subscription . '.key',
+        ];
+    }
+
+    /**
      * Where the restored copy is, as the customer finds it: the IMAP folder
      * for mail, without Plesk's `INBOX.` namespace prefix that webmail and
-     * mail programs do not show, else the path from the
-     * `restored-<date>-<id>` folder in the subscription's home directory
-     * (above httpdocs) down.
+     * mail programs do not show, the whole path of a Plesk configuration
+     * file (an administrator's, outside any home directory), else the path
+     * from the `restored-<date>-<id>` folder in the subscription's home
+     * directory (above httpdocs) down.
      */
     public static function location(string $unit, string $restoredTo): string
     {
+        if ($unit === self::CONFIG_UNIT) {
+            return $restoredTo;
+        }
         if ($unit === 'mail' || $unit === self::ARCHIVE_UNIT) {
             return str_starts_with($restoredTo, ConfigWriter::MAIL_FOLDER_PREFIX)
                 ? substr($restoredTo, strlen(ConfigWriter::MAIL_FOLDER_PREFIX))

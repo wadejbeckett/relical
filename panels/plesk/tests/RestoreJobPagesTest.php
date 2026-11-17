@@ -51,7 +51,7 @@ final class RestoreJobPagesTest extends TestCase
         // The nightly backup is offered only with jobs and the 0.3.0 settings, read
         // from pm_Settings without a root process; the page offers what job() accepts.
         self::assertStringContainsString("\$nightly = \$list['jobs'] !== [] && self::nightlyBackup();", $choose);
-        self::assertStringContainsString('$this->view->jobChoices = RestoreRequest::jobChoices($this->jobs, $nightly);', $choose);
+        self::assertStringContainsString('$this->view->jobChoices = RestoreRequest::jobChoices($this->jobs, $nightly, $this->subscription());', $choose);
         self::assertMatchesRegularExpression('/private static function nightlyBackup\(\): bool\s*\{\s*return ConfigWriter::hasSettings\(Settings::fromPlesk\(\)->configInput\(\)\);\s*\}/', $source);
         self::assertLessThan(strpos($choose, '$this->job = $job;'), strpos($choose, 'RestoreRequest::job('));
         self::assertStringContainsString("RestoreRequest::jobUnit(\$list['jobs'], \$job, \$unit);", $choose);
@@ -100,7 +100,7 @@ final class RestoreJobPagesTest extends TestCase
         self::assertStringContainsString("RestoreRequest::files(\$this->subscription(), \$form->getValues(), \$points['points'], \$this->job)", $source);
         self::assertStringContainsString("RestoreRequest::database(\$this->subscription(), \$form->getValues(), \$points['points'], \$this->job)", $source);
         // No other read of the subscription's backups.
-        self::assertSame(3, substr_count($source, "RootScripts::run('restore-read.php'"), 'snapshots, mailboxes and ls; the jobs in RestoreFlow::backups()');
+        self::assertSame(4, substr_count($source, "RootScripts::run('restore-read.php'"), 'snapshots, mailboxes, ls and the status page\'s Plesk configuration points; the jobs in RestoreFlow::backups()');
         self::assertStringContainsString("RestoreRequest::jobFeatures(\$this->jobs, \$this->job, \$this->access->features())", $source);
         // Every link and form keeps the job once a list is there, and only then.
         $url = self::method('private function url(string $action, array $query = []): string');
@@ -128,9 +128,11 @@ final class RestoreJobPagesTest extends TestCase
         self::assertStringContainsString('$this->start($args);', self::method('public function mailAction()'));
         self::assertStringContainsString('$this->start(RestoreRequest::files(', self::method('public function filesAction()'));
         self::assertStringContainsString('$this->start(RestoreRequest::database(', self::method('public function databaseAction()'));
-        self::assertSame(3, substr_count($source, '$this->start('));
+        self::assertStringContainsString("\$args = RestoreRequest::config(", self::method('public function configAction()'));
+        self::assertStringContainsString('$this->start($args);', self::method('public function configAction()'));
+        self::assertSame(4, substr_count($source, '$this->start('));
         $start = self::method('private function start(array $args): void');
-        self::assertStringEndsWith("\$this->_helper->json(['redirect' => \$this->url('status', ['id' => \$id])]);", rtrim($start));
+        self::assertStringEndsWith("\$this->answer(\$this->url('status', ['id' => \$id]));", rtrim($start));
         $url = self::method('private function url(string $action, array $query = []): string');
         self::assertMatchesRegularExpression("/\\\$query = \\['dom_id' => \\\$this->domainId\\] \\+ \\\$query;\\s*if \\(\\\$this->jobs !== \\[\\]\\) \\{\\s*\\\$query\\['job'\\] = \\\$this->job;\\s*\\} elseif \\(\\\$this->statusJob !== null\\) \\{\\s*\\\$query\\['job'\\] = \\\$this->statusJob;\\s*\\}/", $url);
 
@@ -149,9 +151,74 @@ final class RestoreJobPagesTest extends TestCase
         // adds nothing; the job list stays empty on the status page.
         self::assertStringNotContainsString('$this->jobs = ', $status);
 
-        // (5) One root call on each reload, as built: the restore's record.
+        // (5) One root call on each reload, as built: the restore's record;
+        // a done Plesk configuration file reads its job's restore points once
+        // more for the time (configFile()), with the record's own job.
         self::assertSame(1, substr_count($status, 'RootScripts::run('));
         self::assertStringContainsString("RootScripts::run('restore-result.php', [\$id], self::SCRIPT_TIMEOUT)", $status);
+        self::assertStringContainsString('$this->view->configFile = $this->configFile($view);', $status);
+        $file = self::method('private function configFile(array $view): ?array');
+        self::assertMatchesRegularExpression("/if \\(!\\\$this->access->isAdmin\\(\\) \\|\\| \\\$view\\['state'\\] !== 'done' \\|\\| \\\$view\\['unit'\\] !== 'panel-config'\\) \\{\\s*return null;/", $file);
+        self::assertStringContainsString("RootScripts::run('restore-read.php', RestoreRequest::snapshotsRead(\$this->subscription(), \$view['request']['job'] ?? ''), self::SCRIPT_TIMEOUT)", $file);
+    }
+
+    /**
+     * SCREENS-4 7, Save as a file: the gate (an administrator only), the
+     * job list, the job chosen from it that backs up Plesk configuration
+     * (the copies without a job refused), the job's restore points read
+     * once, the posted restore point checked against the Plesk
+     * configuration points, then start() as for every restore; a refusal
+     * goes back to the restore points with its reason. A GET or a post
+     * without Plesk's valid token starts nothing.
+     */
+    public function testSaveAsAFileStartsOnlyAChosenPointOfAChosenJob(): void
+    {
+        $config = self::method('public function configAction()');
+        self::assertMatchesRegularExpression(
+            "/public function configAction\\(\\)\\s*\\{\\s*if \\(!\\\$this->gate\\('config'\\)\\) \\{\\s*return;\\s*\\}\\s*if \\(!\\\$this->backups\\('config'\\)\\) \\{\\s*return;\\s*\\}\\s*if \\(!\\\$this->chooseJob\\('panel-config'\\)\\) \\{\\s*return;\\s*\\}/",
+            self::source(self::CONTROLLER)
+        );
+        $order = [
+            "if (!\$request->isPost() || !\$form->isValid(\$request->getPost())) {",
+            "if (\$this->job === '') {",
+            'throw new InvalidArgumentException(RestoreRequest::CHOOSE_JOB);',
+            '$points = $this->restorePoints();',
+            "\$args = RestoreRequest::config(\$this->subscription(), ['snapshot' => \$form->getValue('snapshot')], \$points['points'], \$this->job);",
+            '$this->start($args);',
+        ];
+        $at = -1;
+        foreach ($order as $line) {
+            $next = strpos($config, $line);
+            self::assertIsInt($next, $line);
+            self::assertGreaterThan($at, $next, $line);
+            $at = $next;
+        }
+        self::assertMatchesRegularExpression("/catch \\(InvalidArgumentException \\\$e\\) \\{\\s*\\\$this->_status->addMessage\\('error', \\\$e->getMessage\\(\\)\\);\\s*\\\$this->redirectTo\\(\\\$this->url\\('index'\\)\\);\\s*return;/", $config);
+        self::assertSame(1, substr_count(self::source(self::CONTROLLER), "RestoreRequest::jobUnit(\$list['jobs'], \$job, \$unit);"), 'chooseJob refuses a job without Plesk configuration');
+
+        // The restore points page: the section only for a job that backs up Plesk configuration, an administrator's.
+        $index = self::method('public function indexAction()');
+        self::assertStringContainsString("\$this->view->config = RestoreRequest::showsConfig(\$this->jobs, \$this->job, \$this->access->isAdmin())", $index);
+        self::assertStringContainsString("'points' => \$points['points']['panel-config'] ?? []", $index);
+        self::assertStringContainsString("'action' => \$this->url('config')", $index);
+        self::assertStringContainsString("'form' => \$this->configForm()", $index);
+        $form = self::method('private function configForm(): pm_Form_Simple');
+        self::assertStringContainsString("\$form->setAction(\$this->url('config'));", $form);
+        self::assertStringContainsString("\$form->addElement('hidden', 'snapshot'", $form);
+    }
+
+    /**
+     * Every start answers a plain form post (Save as a file, our own form)
+     * with an HTTP redirect, as JobsController::runAction does; Plesk's own
+     * forms (XMLHttpRequest) keep the JSON redirect.
+     */
+    public function testAPlainFormPostGetsAnHttpRedirect(): void
+    {
+        $answer = self::method('private function answer(string $url): void');
+        self::assertMatchesRegularExpression("/if \\(!\\\$this->getRequest\\(\\)->isXmlHttpRequest\\(\\)\\) \\{\\s*\\\$this->redirectTo\\(\\\$url\\);\\s*return;\\s*\\}\\s*\\\$this->_helper->json\\(\\['redirect' => \\\$url\\]\\);/", $answer);
+        $start = self::method('private function start(array $args): void');
+        self::assertStringNotContainsString('_helper->json', $start);
+        self::assertSame(4, substr_count($start, '$this->answer('));
     }
 
     /**
