@@ -76,11 +76,11 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
 ?><?php endif; ?></p>
 <?php else: ?>
 <?php if ($this->resultsMessage !== ''): ?><p class="relical-muted"><?php echo $e($this->resultsMessage); ?></p><?php endif; ?>
-<?php $when = ['Last run', 'Next run']; ?>
+<?php $when = ['Last run' => 'relical-list-last-run', 'Next run' => 'relical-list-next-run']; ?>
 <div class="relical-list">
 <table id="relical-jobs-table" class="relical-table">
     <thead>
-        <tr><?php foreach (BackupJobsView::COLUMNS as $column): ?><th<?php echo in_array($column, $when, true) ? ' class="relical-list-when"' : ''; ?>><?php echo $e($column); ?></th><?php endforeach; ?></tr>
+        <tr><?php foreach (BackupJobsView::COLUMNS as $column): ?><th<?php echo isset($when[$column]) ? ' class="' . $when[$column] . '"' : ''; ?>><?php echo $e($column); ?></th><?php endforeach; ?></tr>
     </thead>
     <tbody>
         <?php foreach ($this->rows as $row): ?>
@@ -89,10 +89,10 @@ $emptyLink = BackupJobsView::EMPTY_LINK;
             <td><?php echo $e($row['backs_up']['text']); ?><?php if ($row['backs_up']['line'] !== ''): ?><br><span class="relical-muted"><?php echo $e($row['backs_up']['line']); ?></span><?php endif; ?></td>
             <td><?php echo $e($row['covers']); ?></td>
             <td class="relical-nowrap"><?php echo $e($row['destination']); ?></td>
-            <td><?php echo $e($row['runs']); ?></td>
+            <td><?php foreach (BackupJobsView::runsParts($row['runs']) as $i => $part): ?><?php echo $i === 0 ? $e($part) : ' <span class="relical-nowrap">' . $e($part) . '</span>'; ?><?php endforeach; ?></td>
             <td><?php echo implode(' · ', array_map(static fn (string $part): string => '<span class="relical-nowrap">' . $e($part) . '</span>', explode(' · ', $row['keep']))); ?></td>
-            <td class="relical-list-when"><?php $last = $row['last_run']; ?><?php if ($last['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-nowrap"><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?></span><?php endif; ?><?php if ($last['reason'] !== ''): ?><br><span class="relical-muted"><?php echo $e($last['reason']); ?></span><?php endif; ?></td>
-            <td class="relical-list-when relical-nowrap"><?php $next = $row['next_run']; ?><?php if ($next['word'] !== ''): ?><span class="relical-pill <?php echo $e($next['class']); ?>"><?php echo $e($next['word']); ?></span><?php else: ?><?php echo $e($next['text']); ?><?php endif; ?></td>
+            <td class="relical-list-last-run"><?php $last = $row['last_run']; ?><?php if ($last['word'] === ''): ?>&ndash;<?php else: ?><span class="relical-nowrap"><span class="relical-pill <?php echo $e($last['class']); ?>"><?php echo $e($last['word']); ?></span><?php if ($last['time'] !== ''): ?> <?php echo $e($last['time']); ?><?php endif; ?></span><?php endif; ?><?php if ($last['reason'] !== ''): ?><br><span class="relical-muted"><?php echo $e($last['reason']); ?></span><?php endif; ?></td>
+            <td class="relical-list-next-run relical-nowrap"><?php $next = $row['next_run']; ?><?php if ($next['word'] !== ''): ?><span class="relical-pill <?php echo $e($next['class']); ?>"><?php echo $e($next['word']); ?></span><?php else: ?><?php echo $e($next['text']); ?><?php endif; ?></td>
         </tr>
         <?php endforeach; ?>
     </tbody>
